@@ -166,11 +166,8 @@ public static class SyncMapping
             : string.Empty;
     }
 
-    public static string DefaultColumn(FleetSyncConfig config)
-    {
-        var column = ColumnFor(config, TaskStatus.Backlog);
-        return column.Length > 0 ? column : "Todo";
-    }
+    public static string DefaultColumn(FleetSyncConfig config) =>
+        ColumnFor(config, TaskStatus.Backlog);
 
     public static string? ColumnFromLabels(FleetSyncConfig config, IReadOnlyList<string> labels)
     {
