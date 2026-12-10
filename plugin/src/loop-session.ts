@@ -7,20 +7,20 @@ export const loopSessionKey = (projectRoot: string) => `${LOOP_SESSION_KEY}:${pr
 export const loopParentKey = (projectRoot: string) => `${LOOP_PARENT_KEY}:${projectRoot}`
 
 export type LoopSessionIdentity = {
-  readonly id: string
-  readonly agent?: string | null
-  readonly title?: string | null
+    readonly id: string
+    readonly agent?: string | null
+    readonly title?: string | null
 }
 
 export type LoopIdentityOps = {
-  switchAgent(input: { sessionID: string; agent: string }): Promise<void>
-  update(input: { sessionID: string; title: string }): Promise<void>
+    switchAgent(input: { sessionID: string; agent: string }): Promise<void>
+    update(input: { sessionID: string; title: string }): Promise<void>
 }
 
 export type LoopIdentityResult = {
-  skipped: boolean
-  changedAgent: boolean
-  changedTitle: boolean
+    skipped: boolean
+    changedAgent: boolean
+    changedTitle: boolean
 }
 
 /**
@@ -29,23 +29,23 @@ export type LoopIdentityResult = {
  * `parentSessionID`.
  */
 export async function migrateLoopSession(
-  session: LoopSessionIdentity,
-  parentSessionID: string | undefined,
-  ops: LoopIdentityOps,
+    session: LoopSessionIdentity,
+    parentSessionID: string | undefined,
+    ops: LoopIdentityOps,
 ): Promise<LoopIdentityResult> {
-  if (parentSessionID && session.id === parentSessionID) {
-    return { skipped: true, changedAgent: false, changedTitle: false }
-  }
+    if (parentSessionID && session.id === parentSessionID) {
+        return { skipped: true, changedAgent: false, changedTitle: false }
+    }
 
-  const changedAgent = session.agent !== LOOP_AGENT
-  const changedTitle = session.title !== LOOP_TITLE
+    const changedAgent = session.agent !== LOOP_AGENT
+    const changedTitle = session.title !== LOOP_TITLE
 
-  if (changedAgent) {
-    await ops.switchAgent({ sessionID: session.id, agent: LOOP_AGENT })
-  }
-  if (changedTitle) {
-    await ops.update({ sessionID: session.id, title: LOOP_TITLE })
-  }
+    if (changedAgent) {
+        await ops.switchAgent({ sessionID: session.id, agent: LOOP_AGENT })
+    }
+    if (changedTitle) {
+        await ops.update({ sessionID: session.id, title: LOOP_TITLE })
+    }
 
-  return { skipped: false, changedAgent, changedTitle }
+    return { skipped: false, changedAgent, changedTitle }
 }

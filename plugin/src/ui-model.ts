@@ -1,210 +1,215 @@
-import type {
-  BoardStatus,
-  Delivery,
-  LoopInfo,
-  LoopState,
-  QuotaPlan,
-  Stats,
-  SyncStatus,
-} from "./tui-types"
+import type { BoardStatus, Delivery, LoopInfo, LoopState, QuotaPlan, Stats, SyncStatus } from "./tui-types"
 import { deliveryBar, deliverySummary, formatMinutes, formatWhen, truncate } from "./tui-format.ts"
 
 export const TASK_DETAIL_SECTIONS = [
-  { id: "metadata", title: "Metadata" },
-  { id: "blocked", title: "Blocked reason" },
-  { id: "acceptance", title: "Acceptance criteria" },
-  { id: "checkpoint", title: "Checkpoint" },
-  { id: "description", title: "Description" },
-  { id: "dependencies", title: "Dependencies" },
-  { id: "children", title: "Children" },
-  { id: "reviews", title: "Reviews" },
-  { id: "verification", title: "Verification" },
-  { id: "delivery", title: "Delivery" },
-  { id: "sync", title: "Remote sync" },
-  { id: "events", title: "Activity" },
+    { id: "metadata", title: "Metadata" },
+    { id: "blocked", title: "Blocked reason" },
+    { id: "acceptance", title: "Acceptance criteria" },
+    { id: "checkpoint", title: "Checkpoint" },
+    { id: "description", title: "Description" },
+    { id: "dependencies", title: "Dependencies" },
+    { id: "children", title: "Children" },
+    { id: "reviews", title: "Reviews" },
+    { id: "verification", title: "Verification" },
+    { id: "delivery", title: "Delivery" },
+    { id: "sync", title: "Remote sync" },
+    { id: "events", title: "Activity" },
 ] as const
 
 export type TaskDetailSectionId = (typeof TASK_DETAIL_SECTIONS)[number]["id"]
 
 export type DetailMetaTask = {
-  priority: number
-  size: string
-  risk: string
-  parent_id?: string
-  owner?: string
-  lease_until?: string
-  created_at: string
-  updated_at: string
-  completed_at?: string
-  integrated_at?: string
-  branch?: string
-  attempts: number
-  delivery?: Delivery
-  sync_reference?: string
+    priority: number
+    size: string
+    risk: string
+    parent_id?: string
+    owner?: string
+    lease_until?: string
+    created_at: string
+    updated_at: string
+    completed_at?: string
+    integrated_at?: string
+    branch?: string
+    attempts: number
+    delivery?: Delivery
+    sync_reference?: string
 }
 
 export type TaskDetailModel = DetailMetaTask & {
-  id: string
-  title: string
-  status: string
-  body?: string
-  acceptance?: string
-  checkpoint?: string
-  blocked_reason?: string
-  deps: string[]
-  children?: Array<{ id: string; title: string; status: string }>
-  reviews?: Array<{ verdict: string; model_family: string; summary: string; at: string }>
-  verifications?: Array<{ status: string; evidence: string; at: string }>
-  events?: Array<{ kind: string; actor?: string; at: string }>
+    id: string
+    title: string
+    status: string
+    body?: string
+    acceptance?: string
+    checkpoint?: string
+    blocked_reason?: string
+    deps: string[]
+    children?: Array<{ id: string; title: string; status: string }>
+    reviews?: Array<{ verdict: string; model_family: string; summary: string; at: string }>
+    verifications?: Array<{ status: string; evidence: string; at: string }>
+    events?: Array<{ kind: string; actor?: string; at: string }>
 }
 
 export function detailMeta(task: DetailMetaTask): Array<[string, string]> {
-  return [
-    ["Priority", `P${task.priority}`],
-    ["Size", task.size],
-    ["Risk", task.risk],
-    ["Parent", task.parent_id ?? "—"],
-    ["Owner", task.owner ?? "—"],
-    ["Lease", task.lease_until ? formatWhen(task.lease_until) : "—"],
-    ["Created", formatWhen(task.created_at)],
-    ["Updated", formatWhen(task.updated_at)],
-    ["Completed", task.completed_at ? formatWhen(task.completed_at) : "—"],
-    ["Integrated", task.integrated_at ? formatWhen(task.integrated_at) : "—"],
-    ["Sync", task.sync_reference ?? "—"],
-    ["Branch", task.branch ?? "—"],
-    ["Attempts", String(task.attempts)],
-  ]
+    return [
+        ["Priority", `P${task.priority}`],
+        ["Size", task.size],
+        ["Risk", task.risk],
+        ["Parent", task.parent_id ?? "—"],
+        ["Owner", task.owner ?? "—"],
+        ["Lease", task.lease_until ? formatWhen(task.lease_until) : "—"],
+        ["Created", formatWhen(task.created_at)],
+        ["Updated", formatWhen(task.updated_at)],
+        ["Completed", task.completed_at ? formatWhen(task.completed_at) : "—"],
+        ["Integrated", task.integrated_at ? formatWhen(task.integrated_at) : "—"],
+        ["Sync", task.sync_reference ?? "—"],
+        ["Branch", task.branch ?? "—"],
+        ["Attempts", String(task.attempts)],
+    ]
 }
 
 export function detailSectionIds(task: TaskDetailModel): TaskDetailSectionId[] {
-  return TASK_DETAIL_SECTIONS.filter((section) => {
-    switch (section.id) {
-      case "blocked":
-        return Boolean(task.blocked_reason)
-      case "acceptance":
-        return Boolean(task.acceptance?.trim())
-      case "checkpoint":
-        return Boolean(task.checkpoint?.trim())
-      case "description":
-        return Boolean(task.body?.trim())
-      case "dependencies":
-        return task.deps.length > 0
-      case "children":
-        return (task.children?.length ?? 0) > 0
-      case "reviews":
-        return (task.reviews?.length ?? 0) > 0
-      case "verification":
-        return (task.verifications?.length ?? 0) > 0
-      case "delivery":
-        return Boolean(task.delivery)
-      case "sync":
-        return Boolean(task.sync_reference)
-      case "events":
-        return (task.events?.length ?? 0) > 0
-      default:
-        return true
-    }
-  }).map((section) => section.id)
+    return TASK_DETAIL_SECTIONS.filter((section) => {
+        switch (section.id) {
+            case "blocked":
+                return Boolean(task.blocked_reason)
+            case "acceptance":
+                return Boolean(task.acceptance?.trim())
+            case "checkpoint":
+                return Boolean(task.checkpoint?.trim())
+            case "description":
+                return Boolean(task.body?.trim())
+            case "dependencies":
+                return task.deps.length > 0
+            case "children":
+                return (task.children?.length ?? 0) > 0
+            case "reviews":
+                return (task.reviews?.length ?? 0) > 0
+            case "verification":
+                return (task.verifications?.length ?? 0) > 0
+            case "delivery":
+                return Boolean(task.delivery)
+            case "sync":
+                return Boolean(task.sync_reference)
+            case "events":
+                return (task.events?.length ?? 0) > 0
+            default:
+                return true
+        }
+    }).map((section) => section.id)
 }
 
 export function deliveryView(delivery?: Delivery) {
-  if (!delivery) return undefined
-  return {
-    summary: deliverySummary(delivery),
-    bar: deliveryBar(delivery, 10),
-    url: delivery.url ?? "",
-    checks: `${delivery.checks_passing ?? 0}/${delivery.checks_total ?? 0} passing · ${delivery.checks_pending ?? 0} pending · ${delivery.checks_failing ?? 0} failing`,
-    review: delivery.review_state ?? "?",
-    merge: delivery.merged ? "MERGED" : delivery.mergeable ?? delivery.merge_state ?? "?",
-    merged: Boolean(delivery.merged),
-  }
+    if (!delivery) return undefined
+    return {
+        summary: deliverySummary(delivery),
+        bar: deliveryBar(delivery, 10),
+        url: delivery.url ?? "",
+        checks: `${delivery.checks_passing ?? 0}/${delivery.checks_total ?? 0} passing · ${delivery.checks_pending ?? 0} pending · ${delivery.checks_failing ?? 0} failing`,
+        review: delivery.review_state ?? "?",
+        merge: delivery.merged ? "MERGED" : (delivery.mergeable ?? delivery.merge_state ?? "?"),
+        merged: Boolean(delivery.merged),
+    }
 }
 
 export function syncView(status?: SyncStatus) {
-  if (!status) return { summary: "sync —", configured: false, flags: [] as string[] }
-  if (!status.config_exists) return { summary: "sync not configured", configured: false, flags: [] as string[] }
-  return {
-    summary: `sync ${status.config.provider}/${status.config.mode} ${status.config.enabled ? "on" : "off"} · ${status.link_count} links · ${status.state.conflicts} conflicts`,
-    configured: true,
-    flags: [
-      `import_new=${status.config.import_new}`,
-      `export_new=${status.config.export_new}`,
-      `close_remote_on_done=${status.config.close_remote_on_done}`,
-      `conflict_policy=${status.config.conflict_policy}`,
-      `mapping=${Object.entries(status.config.mapping ?? {}).map(([key, value]) => `${key}:${value}`).join(",") || "—"}`,
-    ],
-  }
+    if (!status) return { summary: "sync —", configured: false, flags: [] as string[] }
+    if (!status.config_exists) return { summary: "sync not configured", configured: false, flags: [] as string[] }
+    return {
+        summary: `sync ${status.config.provider}/${status.config.mode} ${status.config.enabled ? "on" : "off"} · ${status.link_count} links · ${status.state.conflicts} conflicts`,
+        configured: true,
+        flags: [
+            `import_new=${status.config.import_new}`,
+            `export_new=${status.config.export_new}`,
+            `close_remote_on_done=${status.config.close_remote_on_done}`,
+            `conflict_policy=${status.config.conflict_policy}`,
+            `mapping=${
+                Object.entries(status.config.mapping ?? {})
+                    .map(([key, value]) => `${key}:${value}`)
+                    .join(",") || "—"
+            }`,
+        ],
+    }
 }
 
 export function loopView(loop?: LoopInfo | null, state?: LoopState | null) {
-  return {
-    running: Boolean(loop?.running),
-    session: loop?.session,
-    parent: loop?.parent,
-    phase: state?.phase ?? (loop?.running ? "running" : "idle"),
-    ticks: state?.ticks ?? loop?.ticks ?? 0,
-    failures: state?.consecutive_failures ?? 0,
-    next: state?.next_tick_at,
-    backoffSeconds: state?.no_progress_backoff_seconds ?? 0,
-  }
+    return {
+        running: Boolean(loop?.running),
+        session: loop?.session,
+        parent: loop?.parent,
+        phase: state?.phase ?? (loop?.running ? "running" : "idle"),
+        ticks: state?.ticks ?? loop?.ticks ?? 0,
+        failures: state?.consecutive_failures ?? 0,
+        next: state?.next_tick_at,
+        backoffSeconds: state?.no_progress_backoff_seconds ?? 0,
+    }
 }
 
 export function quotaView(quota?: QuotaPlan | null) {
-  if (!quota) return "quota —"
-  const selected = quota.selected?.map((item) => item.family).join("+")
-  return selected
-    ? `quota ${selected}${quota.degraded ? " degraded" : ""}`
-    : `quota ${quota.degraded ? "degraded" : "healthy"}${quota.reason ? ` · ${quota.reason}` : ""}`
+    if (!quota) return "quota —"
+    const selected = quota.selected?.map((item) => item.family).join("+")
+    return selected
+        ? `quota ${selected}${quota.degraded ? " degraded" : ""}`
+        : `quota ${quota.degraded ? "degraded" : "healthy"}${quota.reason ? ` · ${quota.reason}` : ""}`
 }
 
 export function statsView(stats?: Stats | null) {
-  return {
-    throughput: `${stats?.throughput_7d ?? 0}/7d`,
-    cycle: formatMinutes(stats?.cycle_time_median_minutes),
-    reviewBlockRate: `${Math.round((stats?.review_block_rate ?? 0) * 100)}%`,
-    assumptions: stats?.active_assumptions ?? 0,
-    blockedReasons: Object.entries(stats?.blocked_reasons ?? {}),
-  }
+    return {
+        throughput: `${stats?.throughput_7d ?? 0}/7d`,
+        cycle: formatMinutes(stats?.cycle_time_median_minutes),
+        reviewBlockRate: `${Math.round((stats?.review_block_rate ?? 0) * 100)}%`,
+        assumptions: stats?.active_assumptions ?? 0,
+        blockedReasons: Object.entries(stats?.blocked_reasons ?? {}),
+    }
 }
 
 export function statusView(status?: BoardStatus | null) {
-  return {
-    counts: status?.counts ?? {},
-    wip: status?.wip,
-    paused: Boolean(status?.paused),
-    needsTick: Boolean(status?.needs_tick),
-    reasons: status?.reasons ?? [],
-    capacity: status?.capacity?.reason ?? "capacity unknown",
-  }
+    return {
+        counts: status?.counts ?? {},
+        wip: status?.wip,
+        paused: Boolean(status?.paused),
+        needsTick: Boolean(status?.needs_tick),
+        reasons: status?.reasons ?? [],
+        capacity: status?.capacity?.reason ?? "capacity unknown",
+    }
 }
 
 /** Deterministic text snapshot shared by TUI render tests and CLI diagnostics. */
 export function renderTaskDetail(task: TaskDetailModel): string[] {
-  const lines = [`${task.id} · ${task.title}`, `${task.status} · P${task.priority} · ${task.size}/${task.risk}`]
-  for (const [label, value] of detailMeta(task)) lines.push(`${label}: ${value}`)
-  for (const section of TASK_DETAIL_SECTIONS) {
-    if (section.id === "metadata" || section.id === "dependencies" || section.id === "children") continue
-    if (!detailSectionIds(task).includes(section.id)) continue
-    lines.push(`## ${section.title}`)
-    if (section.id === "reviews") {
-      for (const review of task.reviews ?? []) {
-        lines.push(`- ${review.verdict} ${review.model_family} ${formatWhen(review.at)} · ${truncate(review.summary, 100)}`)
-      }
-    } else if (section.id === "verification") {
-      for (const item of task.verifications ?? []) lines.push(`- ${item.status} ${formatWhen(item.at)} · ${truncate(item.evidence, 100)}`)
-    } else if (section.id === "events") {
-      for (const event of (task.events ?? []).slice(-10)) lines.push(`- ${formatWhen(event.at)} ${event.kind}${event.actor ? ` · ${event.actor}` : ""}`)
-    } else if (section.id === "delivery") {
-      lines.push(`- ${deliverySummary(task.delivery)}`)
-      lines.push(`- ${deliveryBar(task.delivery, 10)}`)
-    } else if (section.id === "sync") {
-      lines.push(`- ${task.sync_reference ?? "—"}`)
-    } else if (section.id === "blocked") {
-      lines.push(`- ${task.blocked_reason ?? "—"}`)
-    } else {
-      const value = section.id === "acceptance" ? task.acceptance : section.id === "checkpoint" ? task.checkpoint : task.body
-      lines.push(...(value ?? "").split("\n"))
+    const lines = [`${task.id} · ${task.title}`, `${task.status} · P${task.priority} · ${task.size}/${task.risk}`]
+    for (const [label, value] of detailMeta(task)) lines.push(`${label}: ${value}`)
+    for (const section of TASK_DETAIL_SECTIONS) {
+        if (section.id === "metadata" || section.id === "dependencies" || section.id === "children") continue
+        if (!detailSectionIds(task).includes(section.id)) continue
+        lines.push(`## ${section.title}`)
+        if (section.id === "reviews") {
+            for (const review of task.reviews ?? []) {
+                lines.push(
+                    `- ${review.verdict} ${review.model_family} ${formatWhen(review.at)} · ${truncate(review.summary, 100)}`,
+                )
+            }
+        } else if (section.id === "verification") {
+            for (const item of task.verifications ?? [])
+                lines.push(`- ${item.status} ${formatWhen(item.at)} · ${truncate(item.evidence, 100)}`)
+        } else if (section.id === "events") {
+            for (const event of (task.events ?? []).slice(-10))
+                lines.push(`- ${formatWhen(event.at)} ${event.kind}${event.actor ? ` · ${event.actor}` : ""}`)
+        } else if (section.id === "delivery") {
+            lines.push(`- ${deliverySummary(task.delivery)}`)
+            lines.push(`- ${deliveryBar(task.delivery, 10)}`)
+        } else if (section.id === "sync") {
+            lines.push(`- ${task.sync_reference ?? "—"}`)
+        } else if (section.id === "blocked") {
+            lines.push(`- ${task.blocked_reason ?? "—"}`)
+        } else {
+            const value =
+                section.id === "acceptance"
+                    ? task.acceptance
+                    : section.id === "checkpoint"
+                      ? task.checkpoint
+                      : task.body
+            lines.push(...(value ?? "").split("\n"))
+        }
     }
-  }
-  return lines
+    return lines
 }
