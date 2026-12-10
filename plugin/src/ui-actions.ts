@@ -888,6 +888,15 @@ const DEFAULT_MAPPING: Record<string, string> = {
     done: "Done",
 }
 
+function normalizeMapping(mapping: Record<string, string | null | undefined> | undefined): Record<string, string> {
+    const normalized: Record<string, string> = { ...DEFAULT_MAPPING }
+    for (const [key, value] of Object.entries(mapping ?? {})) {
+        if (value === null || value === undefined) continue
+        normalized[key] = value
+    }
+    return normalized
+}
+
 function syncDraft(api: ActionApi, status: SyncStatus): SyncDraft {
     const stored = syncDrafts.get(api.root)
     if (stored) return stored
@@ -906,7 +915,7 @@ function syncDraft(api: ActionApi, status: SyncStatus): SyncDraft {
         exportNew: config.export_new ?? false,
         closeRemoteOnDone: config.close_remote_on_done ?? false,
         conflictPolicy: config.conflict_policy === "block" ? "block" : "skip",
-        mapping: { ...DEFAULT_MAPPING, ...(config.mapping ?? {}) },
+        mapping: normalizeMapping(config.mapping),
     }
 }
 
