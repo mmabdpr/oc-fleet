@@ -11,7 +11,7 @@ export default tseslint.config(
   ...tseslint.configs.recommended,
   prettier,
   {
-    files: ["src/**/*.{ts,tsx}", "test/**/*.ts"],
+    files: ["src/**/*.{ts,tsx}", "test/**/*.{ts,tsx}", "vitest.config.ts"],
     languageOptions: {
       globals: {
         ...globals.node,
@@ -48,10 +48,10 @@ export default tseslint.config(
     },
   },
   {
-    // node:test registers promise-returning tests at module scope; the
-    // runner owns those promises, so the generic floating-promise rule
+    // node:test and Vitest register promise-returning tests at module scope;
+    // the runners own those promises, so the generic floating-promise rule
     // cannot distinguish them from an ignored production promise.
-    files: ["test/**/*.ts"],
+    files: ["test/**/*.{ts,tsx}"],
     rules: {
       "@typescript-eslint/no-floating-promises": "off",
     },
