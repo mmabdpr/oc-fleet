@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { LOOP_AGENT, LOOP_TITLE, migrateLoopSession, selectLoopParent } from "../src/loop-session.ts"
+import { LOOP_AGENT, LOOP_TITLE, migrateLoopSession, pickLoopParent, selectLoopParent } from "../src/loop-session.ts"
 
 function recorder() {
     const calls: string[] = []
@@ -95,4 +95,17 @@ test("returns no parent when every session is a child or archived", () => {
     ])
 
     assert.equal(parent, undefined)
+})
+
+test("uses the root coordinator for a background tick with no explicit parent", () => {
+    assert.equal(pickLoopParent(undefined, "ses_coordinator"), "ses_coordinator")
+})
+
+test("keeps an explicit validated parent instead of the coordinator", () => {
+    assert.equal(pickLoopParent("ses_explicit", "ses_coordinator"), "ses_explicit")
+})
+
+test("resolves no parent when a tick has neither an explicit parent nor a root coordinator", () => {
+    // ensureLoopSession must fail on this result rather than create a top-level loop.
+    assert.equal(pickLoopParent(undefined, undefined), undefined)
 })

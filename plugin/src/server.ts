@@ -11,6 +11,7 @@ import {
     loopParentKey,
     loopSessionKey,
     migrateLoopSession,
+    pickLoopParent,
     selectLoopParent,
 } from "./loop-session.js"
 import { FleetRpc } from "./rpc.js"
@@ -146,8 +147,14 @@ export default Plugin.define({
             }
         }
 
-        const resolveLoopParent = async (projectRoot: string, parentSessionID?: string): Promise<string | undefined> =>
-            (await validParent(projectRoot, parentSessionID)) ?? (await coordinatorSession(projectRoot))
+        const resolveLoopParent = async (
+            projectRoot: string,
+            parentSessionID?: string,
+        ): Promise<string | undefined> => {
+            const explicit = await validParent(projectRoot, parentSessionID)
+            const coordinator = explicit ? undefined : await coordinatorSession(projectRoot)
+            return pickLoopParent(explicit, coordinator)
+        }
 
         const prepareLoopSession = async (
             projectRoot: string,

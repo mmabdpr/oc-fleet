@@ -43,6 +43,22 @@ export function selectLoopParent(sessions: ReadonlyArray<LoopParentCandidate>): 
     return selected?.id
 }
 
+/**
+ * Resolve the session that must own the background loop. An explicit parent is
+ * used only after the caller has validated it; otherwise the loop attaches to
+ * the root coordinator found by the caller. `undefined` means no owner exists,
+ * so the caller must fail instead of creating a top-level loop session.
+ */
+export function pickLoopParent(
+    explicitParent: string | undefined,
+    coordinator: string | undefined,
+): string | undefined {
+    if (explicitParent) {
+        return explicitParent
+    }
+    return coordinator || undefined
+}
+
 export type LoopIdentityOps = {
     switchAgent(input: { sessionID: string; agent: string }): Promise<void>
     update(input: { sessionID: string; title: string }): Promise<void>
