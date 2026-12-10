@@ -12,29 +12,45 @@ public sealed partial class FleetBoard
     {
         var lease = leaseMinutes ?? _config.LeaseMinutes;
         var capacity = DetectCapacity();
-        FleetTask[] candidates;
-        using (var database = _contexts.Create())
+        for (var pass = 0; pass < 2; pass++)
         {
-            candidates = ListTasks(database, TaskStatus.Ready, archived: ArchivedIds())
-                .Where(static task => task.DepsDone)
-                .ToArray();
-        }
-
-        foreach (var candidate in candidates)
-        {
-            if (candidate.Attempts >= _config.MaxAttempts)
+            FleetTask[] candidates;
+            using (var database = _contexts.Create())
             {
-                BlockTask(candidate.Id, "retry limit reached", owner);
-                continue;
+                candidates = ListTasks(database, TaskStatus.Ready, archived: ArchivedIds())
+                    .Where(static task => task.DepsDone)
+                    .ToArray();
             }
 
-            try
+            var retryWorktree = false;
+            foreach (var candidate in candidates)
             {
-                return DoClaim(candidate.Id, owner, session, lease, capacity);
+                if (candidate.Attempts >= _config.MaxAttempts)
+                {
+                    BlockTask(candidate.Id, "retry limit reached", owner);
+                    continue;
+                }
+
+                try
+                {
+                    return DoClaim(candidate.Id, owner, session, lease, capacity);
+                }
+                catch (FleetException exception) when (exception.Code == "worktree_error")
+                {
+                    // The claim was reverted to ready. Rescan once so a
+                    // transient worktree failure does not leave the task
+                    // unclaimed when the other candidates are taken.
+                    retryWorktree = true;
+                }
+                catch (FleetException)
+                {
+                    // Another worker won the race or this candidate became stale.
+                }
             }
-            catch (FleetException)
+
+            if (!retryWorktree)
             {
-                // Another worker won the race or this candidate became stale.
+                return null;
             }
         }
 
@@ -103,9 +119,10 @@ public sealed partial class FleetBoard
 
         if (Directory.Exists(path) || File.Exists(path))
         {
-            throw new FleetException(
-                $"worktree path {path} exists but is not a git worktree",
-                "worktree_error");
+            // An interrupted or failed `git worktree add` can leave a partial
+            // checkout behind. The path is fleet-managed, so discard it
+            // instead of making the task permanently unclaimable.
+            RemoveWorktreePath(path);
         }
 
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
@@ -116,12 +133,39 @@ public sealed partial class FleetBoard
             : GitRunner.Run(Root, "worktree", "add", "-b", branch, path, baseRef);
         if (result.ExitCode != 0)
         {
+            RemoveWorktreePath(path);
             throw new FleetException(
                 $"cannot create worktree for {taskId}: {result.Detail}",
                 "worktree_error");
         }
 
         return path;
+    }
+
+    private void RemoveWorktreePath(string path)
+    {
+        // A registered-but-broken worktree is removed by git; a partial
+        // directory from an aborted `git worktree add` is removed directly.
+        _ = GitRunner.Run(Root, "worktree", "remove", "--force", path);
+        try
+        {
+            if (Directory.Exists(path))
+            {
+                Directory.Delete(path, recursive: true);
+            }
+            else if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new FleetException(
+                $"cannot discard stale worktree path {path}: {exception.Message}",
+                "worktree_error");
+        }
+
+        _ = GitRunner.Run(Root, "worktree", "prune");
     }
 
     public FleetTask AttachSession(string taskId, string session, string actor = "fleet")
