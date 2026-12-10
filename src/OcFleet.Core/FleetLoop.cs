@@ -331,17 +331,17 @@ public sealed class FleetLoop(string root)
         LoopObservation observation,
         string phase,
         LoopState state) => new()
-    {
-        Action = action,
-        Reason = reason,
-        Paused = paused,
-        NeedsTick = status.NeedsTick,
-        Reasons = status.Reasons,
-        ContextTokens = observation.ContextTokens,
-        ContextLimit = ContextLimit,
-        NextTickAt = Iso(state.NextTickAt),
-        Phase = phase,
-    };
+        {
+            Action = action,
+            Reason = reason,
+            Paused = paused,
+            NeedsTick = status.NeedsTick,
+            Reasons = status.Reasons,
+            ContextTokens = observation.ContextTokens,
+            ContextLimit = ContextLimit,
+            NextTickAt = Iso(state.NextTickAt),
+            Phase = phase,
+        };
 
     private static string Phase(LoopObservation observation)
     {
