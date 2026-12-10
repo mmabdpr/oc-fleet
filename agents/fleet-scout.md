@@ -1,7 +1,6 @@
 ---
 description: Fast read-only scout for fleet tasks. Finds files, traces code paths, and returns file:line findings. No edits, no state changes, no delegation.
 mode: subagent
-model: opencodex/combo/deepseek-v4.1-flash#max
 color: "#98c379"
 permissions:
   - action: "*"

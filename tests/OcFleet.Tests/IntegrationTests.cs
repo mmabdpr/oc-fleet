@@ -17,14 +17,14 @@ public sealed class IntegrationTests
         Commit(repo.Root, firstClaim.Worktree!, "first");
         var firstHead = GitRunner.Out(firstClaim.Worktree!, ["rev-parse", "HEAD"]);
         _ = board.Submit(firstClaim.Id, "first", firstHead);
-        _ = board.RecordReview(firstClaim.Id, "sonnet", ReviewVerdict.Approve);
+        _ = board.RecordReview(firstClaim.Id, "primary", ReviewVerdict.Approve);
         _ = board.Finish(firstClaim.Id);
 
         var secondClaim = board.ClaimTask(second.Id)!;
         Commit(repo.Root, secondClaim.Worktree!, "second");
         var secondHead = GitRunner.Out(secondClaim.Worktree!, ["rev-parse", "HEAD"]);
         _ = board.Submit(secondClaim.Id, "second", secondHead);
-        _ = board.RecordReview(secondClaim.Id, "sonnet", ReviewVerdict.Approve);
+        _ = board.RecordReview(secondClaim.Id, "primary", ReviewVerdict.Approve);
         _ = board.Finish(secondClaim.Id);
 
         var firstResult = board.Integrate([first.Id], promote: false);
@@ -56,7 +56,7 @@ public sealed class IntegrationTests
         Commit(repo.Root, claimed.Worktree!, "candidate");
         var head = GitRunner.Out(claimed.Worktree!, ["rev-parse", "HEAD"]);
         _ = board.Submit(claimed.Id, "candidate", head);
-        _ = board.RecordReview(claimed.Id, "sonnet", ReviewVerdict.Approve);
+        _ = board.RecordReview(claimed.Id, "primary", ReviewVerdict.Approve);
         _ = board.Finish(claimed.Id);
 
         var result = board.Integrate([task.Id], promote: true);
@@ -77,7 +77,7 @@ public sealed class IntegrationTests
         Commit(repo.Root, claimed.Worktree!, "candidate");
         var head = GitRunner.Out(claimed.Worktree!, ["rev-parse", "HEAD"]);
         _ = board.Submit(claimed.Id, "candidate", head);
-        _ = board.RecordReview(claimed.Id, "sonnet", ReviewVerdict.Approve);
+        _ = board.RecordReview(claimed.Id, "primary", ReviewVerdict.Approve);
         _ = board.Finish(claimed.Id);
         var before = GitRunner.Out(repo.Root, ["rev-parse", "HEAD"]);
         File.WriteAllText(Path.Combine(repo.Root, "README.md"), "local\n");

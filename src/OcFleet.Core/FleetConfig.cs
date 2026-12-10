@@ -24,7 +24,9 @@ public sealed class FleetConfig
     public string IntegrationDir { get; set; } = ".fleet/integration";
     public int QuotaCacheSeconds { get; set; } = 300;
     public List<string> QuotaProbe { get; set; } = DefaultQuotaProbe();
+    public QuotaStatusKeys QuotaStatusKeys { get; set; } = new();
     public ReviewModels ReviewModels { get; set; } = new();
+    public AgentModels AgentModels { get; set; } = new();
     public string OpencodeBin { get; set; } = "opencode";
     public string AgentName { get; set; } = "fleet";
 
@@ -41,7 +43,9 @@ public sealed class FleetConfig
             var config = JsonSerializer.Deserialize<FleetConfig>(File.ReadAllText(path), FleetJson.ConfigOptions)
                          ?? new FleetConfig();
             config.Wip ??= new WipConfig();
+            config.QuotaStatusKeys ??= new QuotaStatusKeys();
             config.ReviewModels ??= new ReviewModels();
+            config.AgentModels ??= new AgentModels();
             config.QuotaProbe ??= [];
             return config;
         }
@@ -92,9 +96,43 @@ public sealed class WipConfig
     public int Doing { get; set; }
 }
 
+public sealed class QuotaStatusKeys
+{
+    /// <summary>
+    /// Key used by the local quota probe report for the primary reviewer role.
+    /// Defaults to the role name.
+    /// </summary>
+    public string? Primary { get; set; } = "primary";
+
+    /// <summary>
+    /// Key used by the local quota probe report for the secondary reviewer role.
+    /// Defaults to the role name.
+    /// </summary>
+    public string? Secondary { get; set; } = "secondary";
+}
+
 public sealed class ReviewModels
 {
-    public string Sonnet { get; set; } = "claude-agent/sonnet#high";
-    public string Gpt { get; set; } = "opencodex/gpt-6.2-sol#high";
-    public string Deepseek { get; set; } = "opencodex/combo/deepseek-v4.1-flash#max";
+    public string? Primary { get; set; }
+    public string? Secondary { get; set; }
+    public string? Fallback { get; set; }
+
+    [JsonIgnore]
+    public bool IsConfigured =>
+        !string.IsNullOrWhiteSpace(Primary)
+        || !string.IsNullOrWhiteSpace(Secondary)
+        || !string.IsNullOrWhiteSpace(Fallback);
+}
+
+public sealed class AgentModels
+{
+    public string? Fleet { get; set; }
+
+    [JsonPropertyName("fleet-loop")]
+    public string? FleetLoop { get; set; }
+
+    public string? Worker { get; set; }
+    public string? Reviewer { get; set; }
+    public string? Verifier { get; set; }
+    public string? Scout { get; set; }
 }
