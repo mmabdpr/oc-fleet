@@ -23,17 +23,15 @@ export type LoopParentCandidate = {
 }
 
 /**
- * Pick the top-level session that should own the background loop session.
- * Prefer the most recently active root fleet session; fall back to the most
- * recently active root session so the loop never becomes a top-level session
- * of its own.
+ * Pick the root fleet session that should own the background loop session.
+ * Returns the most recently active candidate, or `undefined` when no root
+ * fleet session exists. The caller must fail in that case instead of
+ * attaching the loop to an unrelated session or creating a top-level loop.
  */
 export function selectLoopParent(sessions: ReadonlyArray<LoopParentCandidate>): string | undefined {
-    const roots = sessions.filter(
-        (session) => !session.parentID && !session.time?.archived && session.agent !== LOOP_AGENT,
+    const candidates = sessions.filter(
+        (session) => !session.parentID && !session.time?.archived && session.agent === "fleet",
     )
-    const fleet = roots.filter((session) => session.agent === "fleet")
-    const candidates = fleet.length > 0 ? fleet : roots
     let selected: LoopParentCandidate | undefined
     for (const session of candidates) {
         if (!selected || (session.time?.updated ?? 0) > (selected.time?.updated ?? 0)) {
@@ -57,6 +55,32 @@ export function pickLoopParent(
         return explicitParent
     }
     return coordinator || undefined
+}
+
+export type LoopArchiveOps = {
+    archive(input: { sessionID: string }): Promise<void>
+}
+
+const describeError = (error: unknown): string => (error instanceof Error ? error.message : String(error))
+
+/**
+ * A freshly created loop session must come back as a child session. Archive
+ * the accidental top-level session and return the error the caller must throw.
+ * An archive failure is reported with the session id alongside the original
+ * refusal instead of replacing or hiding it.
+ */
+export async function refuseParentlessLoopSession(sessionID: string, ops: LoopArchiveOps): Promise<Error> {
+    const refusal =
+        `OpenCode created the Fleet loop session ${sessionID} without a parent; ` +
+        "refusing to run a top-level loop session."
+    try {
+        await ops.archive({ sessionID })
+        return new Error(refusal)
+    } catch (error) {
+        return new Error(`${refusal} Archiving session ${sessionID} failed: ${describeError(error)}.`, {
+            cause: error,
+        })
+    }
 }
 
 export type LoopIdentityOps = {

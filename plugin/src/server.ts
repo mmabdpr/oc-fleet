@@ -12,6 +12,7 @@ import {
     loopSessionKey,
     migrateLoopSession,
     pickLoopParent,
+    refuseParentlessLoopSession,
     selectLoopParent,
 } from "./loop-session.js"
 import { FleetRpc } from "./rpc.js"
@@ -337,9 +338,13 @@ export default Plugin.define({
                 )
             }
             if (!created.parentID) {
-                throw new Error(
-                    "OpenCode created the Fleet loop session without a parent; refusing to run a top-level loop session.",
-                )
+                const error = await refuseParentlessLoopSession(created.id, {
+                    archive: async ({ sessionID }) => {
+                        await ctx.session.update({ sessionID: sessionID, archived: true })
+                    },
+                })
+                console.error(`[oc-fleet] ${error.message}`)
+                throw error
             }
             await rememberSession(projectRoot, created.id)
             await prepareLoopSession(projectRoot, created, parent)

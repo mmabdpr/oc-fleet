@@ -1,6 +1,13 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { LOOP_AGENT, LOOP_TITLE, migrateLoopSession, pickLoopParent, selectLoopParent } from "../src/loop-session.ts"
+import {
+    LOOP_AGENT,
+    LOOP_TITLE,
+    migrateLoopSession,
+    pickLoopParent,
+    refuseParentlessLoopSession,
+    selectLoopParent,
+} from "../src/loop-session.ts"
 
 function recorder() {
     const calls: string[] = []
@@ -69,14 +76,14 @@ test("selects the most recently updated root fleet session as the loop parent", 
     assert.equal(parent, "ses_new")
 })
 
-test("falls back to the most recent root session when no fleet session exists", () => {
+test("returns no parent when only non-fleet root sessions exist", () => {
     const parent = selectLoopParent([
         { id: "ses_build_old", agent: "build", time: { updated: 10 } },
         { id: "ses_build_new", agent: "build", time: { updated: 20 } },
-        { id: "ses_child", parentID: "ses_build_new", agent: "build", time: { updated: 30 } },
+        { id: "ses_fleet_child", parentID: "ses_build_new", agent: "fleet", time: { updated: 30 } },
     ])
 
-    assert.equal(parent, "ses_build_new")
+    assert.equal(parent, undefined)
 })
 
 test("does not select a root loop session or a session without a timestamp over a timestamped one", () => {
@@ -108,4 +115,32 @@ test("keeps an explicit validated parent instead of the coordinator", () => {
 test("resolves no parent when a tick has neither an explicit parent nor a root coordinator", () => {
     // ensureLoopSession must fail on this result rather than create a top-level loop.
     assert.equal(pickLoopParent(undefined, undefined), undefined)
+})
+
+test("archives a created loop session that comes back without a parent", async () => {
+    const archived: string[] = []
+    const error = await refuseParentlessLoopSession("ses_new", {
+        archive: async ({ sessionID }) => {
+            archived.push(sessionID)
+        },
+    })
+
+    assert.deepEqual(archived, ["ses_new"])
+    assert.match(error.message, /ses_new/)
+    assert.match(error.message, /without a parent/)
+    assert.match(error.message, /refusing to run a top-level loop/)
+    assert.equal(error.cause, undefined)
+})
+
+test("keeps the parentless refusal and reports an archive failure with the session id", async () => {
+    const error = await refuseParentlessLoopSession("ses_new", {
+        archive: async () => {
+            throw new Error("archive denied")
+        },
+    })
+
+    assert.match(error.message, /ses_new/)
+    assert.match(error.message, /without a parent/)
+    assert.match(error.message, /archive denied/)
+    assert.equal((error.cause as Error).message, "archive denied")
 })
