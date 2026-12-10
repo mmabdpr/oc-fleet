@@ -3,6 +3,11 @@ using OcFleet.Core;
 
 namespace OcFleet.Tests;
 
+/// <summary>
+/// Unit and boundary tests for capacity detection. Host facts arrive through
+/// the internal capacity host port, so drive and memory branches are testable
+/// deterministically on every CI operating system.
+/// </summary>
 public sealed class FleetCapacityTests : IDisposable
 {
     private const long Gigabyte = 1L << 30;
@@ -240,6 +245,269 @@ public sealed class FleetCapacityTests : IDisposable
         Assert.False(Directory.Exists(Path.Combine(_root, FleetRoot.FleetDir)));
     }
 
+    // State-based unit test: out-of-range sizes still weigh one.
+    [Fact]
+    public void UnknownTaskSizeWeighsOne()
+    {
+        Assert.Equal(1, FleetCapacity.Weight((TaskSize)int.MaxValue));
+    }
+
+    // State-based unit test: memory bands drive the ceiling.
+    [Theory]
+    [InlineData(-1, 8)]
+    [InlineData(0, 8)]
+    [InlineData(3, 1)]
+    [InlineData(7, 2)]
+    [InlineData(15, 4)]
+    [InlineData(16, 8)]
+    public void MemoryBandsMapToBudget(double memoryGb, int expected)
+    {
+        var plan = FleetCapacity.Plan(
+            new FleetConfig(),
+            Snapshot(cpu: 16, memoryGb: memoryGb, diskGb: 200, files: 1_000),
+            []);
+
+        Assert.Equal(expected, plan.MaxLoad);
+    }
+
+    // State-based unit test: disk bands drive the ceiling, including pause.
+    [Theory]
+    [InlineData(-1, 8)]
+    [InlineData(0, 0)]
+    [InlineData(0.5, 0)]
+    [InlineData(5, 1)]
+    [InlineData(20, 2)]
+    [InlineData(30, 8)]
+    public void DiskBandsMapToBudget(double diskGb, int expected)
+    {
+        var plan = FleetCapacity.Plan(
+            new FleetConfig(),
+            Snapshot(cpu: 16, memoryGb: 64, diskGb: diskGb, files: 1_000),
+            []);
+
+        Assert.Equal(expected, plan.MaxLoad);
+    }
+
+    // Collaboration test: detection composes the host port with the tracked-file probe.
+    [Fact]
+    public void DetectUsesHostMemoryAndDegradesOutsideARepository()
+    {
+        using var root = new TempDirectory();
+        var driveRoot = Path.GetPathRoot(root.Root)!;
+
+        var unknown = CapacitySnapshot.Detect(root.Root, new FakeCapacityHost
+        {
+            TotalAvailableMemoryBytes = 0,
+            Drives = [new FakeCapacityDrive(isReady: true, driveRoot, 10 * Gigabyte)],
+        });
+        Assert.Equal(-1, unknown.MemoryBytes);
+        Assert.Equal(10 * Gigabyte, unknown.FreeDiskBytes);
+        Assert.Equal(-1, unknown.TrackedFiles);
+
+        var known = CapacitySnapshot.Detect(root.Root, new FakeCapacityHost
+        {
+            TotalAvailableMemoryBytes = 12 * Gigabyte,
+            Drives = [new FakeCapacityDrive(isReady: true, driveRoot, 20 * Gigabyte)],
+        });
+        Assert.Equal(12 * Gigabyte, known.MemoryBytes);
+        Assert.Equal(20 * Gigabyte, known.FreeDiskBytes);
+    }
+
+    // State-based unit test: unready and unrelated drives are skipped.
+    [Fact]
+    public void DetectFreeDiskSkipsUnreadyAndUnrelatedDrives()
+    {
+        var root = UniqueRoot("capacity");
+        var driveRoot = Path.GetPathRoot(root)!;
+        var host = new FakeCapacityHost
+        {
+            Drives =
+            [
+                new FakeCapacityDrive(isReady: false, driveRoot, 111),
+                new FakeCapacityDrive(isReady: true, Path.Combine(driveRoot, "elsewhere"), 222),
+                new FakeCapacityDrive(isReady: true, driveRoot, 333),
+            ],
+        };
+
+        Assert.Equal(333, CapacitySnapshot.DetectFreeDisk(root, host));
+    }
+
+    // State-based unit test: the longest matching drive root wins.
+    [Fact]
+    public void DetectFreeDiskPrefersTheLongestMatchingRoot()
+    {
+        var root = UniqueRoot("capacity");
+        var driveRoot = Path.GetPathRoot(root)!;
+        var host = new FakeCapacityHost
+        {
+            Drives =
+            [
+                new FakeCapacityDrive(isReady: true, driveRoot, 111),
+                new FakeCapacityDrive(isReady: true, Path.GetDirectoryName(root)!, 222),
+                new FakeCapacityDrive(isReady: true, root, 333),
+                new FakeCapacityDrive(isReady: true, driveRoot, 444),
+            ],
+        };
+
+        Assert.Equal(333, CapacitySnapshot.DetectFreeDisk(root, host));
+    }
+
+    // State-based unit test: no matching or no reported drive means unknown.
+    [Fact]
+    public void DetectFreeDiskReportsUnknownWithoutAMatchingDrive()
+    {
+        var root = UniqueRoot("capacity");
+        var driveRoot = Path.GetPathRoot(root)!;
+        var unmatched = new FakeCapacityHost
+        {
+            Drives = [new FakeCapacityDrive(isReady: true, Path.Combine(driveRoot, "elsewhere"), 5)],
+        };
+
+        Assert.Equal(-1, CapacitySnapshot.DetectFreeDisk(root, unmatched));
+        Assert.Equal(-1, CapacitySnapshot.DetectFreeDisk(root, new FakeCapacityHost()));
+    }
+
+    // State-based unit test: Windows drive roots compare without case.
+    [Fact]
+    public void DetectFreeDiskMatchesCaseInsensitivelyOnWindows()
+    {
+        var root = UniqueRoot("capacity");
+        var host = new FakeCapacityHost
+        {
+            IsWindows = true,
+            Drives = [new FakeCapacityDrive(isReady: true, root.ToUpperInvariant(), 42)],
+        };
+
+        Assert.Equal(42, CapacitySnapshot.DetectFreeDisk(root, host));
+    }
+
+    // State-based unit test: every drive failure the policy tolerates maps to unknown.
+    [Theory]
+    [InlineData(typeof(IOException))]
+    [InlineData(typeof(UnauthorizedAccessException))]
+    [InlineData(typeof(ArgumentException))]
+    [InlineData(typeof(NotSupportedException))]
+    public void DetectFreeDiskFallsBackWhenDriveFactsThrow(Type exceptionType)
+    {
+        var root = UniqueRoot("capacity");
+        var error = (Exception)Activator.CreateInstance(exceptionType)!;
+
+        Assert.Equal(-1, CapacitySnapshot.DetectFreeDisk(root, new ThrowingCapacityHost(error)));
+    }
+
+    // State-based unit test: unexpected drive failures still surface.
+    [Fact]
+    public void DetectFreeDiskDoesNotSwallowUnexpectedFailures()
+    {
+        var root = UniqueRoot("capacity");
+        var error = new InvalidOperationException("unexpected");
+
+        Assert.Throws<InvalidOperationException>(
+            () => CapacitySnapshot.DetectFreeDisk(root, new ThrowingCapacityHost(error)));
+    }
+
+    // External-boundary integration test: a fresh cache matching HEAD is trusted.
+    [Fact]
+    public void FreshCacheMatchingHeadSkipsGitListing()
+    {
+        using var repo = new CapacityRepo();
+        repo.WriteCache(CapacityRepo.CacheJson(repo.Head, 999, FleetTime.UtcNow()));
+
+        var snapshot = CapacitySnapshot.Detect(repo.Root, HostFor(repo.Root));
+
+        Assert.Equal(999, snapshot.TrackedFiles);
+    }
+
+    // External-boundary integration test: a cache from another HEAD is ignored.
+    [Fact]
+    public void CacheWithDifferentHeadIsIgnored()
+    {
+        using var repo = new CapacityRepo();
+        repo.WriteCache(CapacityRepo.CacheJson("0000000", 999, FleetTime.UtcNow()));
+
+        Assert.Equal(1, CapacitySnapshot.Detect(repo.Root, HostFor(repo.Root)).TrackedFiles);
+    }
+
+    // External-boundary integration test: an unparsable timestamp is ignored.
+    [Fact]
+    public void CacheWithInvalidTimestampIsIgnored()
+    {
+        using var repo = new CapacityRepo();
+        repo.WriteCache(CapacityRepo.CacheJson(repo.Head, 999, "not-a-timestamp"));
+
+        Assert.Equal(1, CapacitySnapshot.Detect(repo.Root, HostFor(repo.Root)).TrackedFiles);
+    }
+
+    // External-boundary integration test: a stale cache is ignored.
+    [Fact]
+    public void CacheOlderThanTenMinutesIsIgnored()
+    {
+        using var repo = new CapacityRepo();
+        var stale = FleetTime.Format(DateTimeOffset.UtcNow.AddMinutes(-11));
+        repo.WriteCache(CapacityRepo.CacheJson(repo.Head, 999, stale));
+
+        Assert.Equal(1, CapacitySnapshot.Detect(repo.Root, HostFor(repo.Root)).TrackedFiles);
+    }
+
+    // External-boundary integration test: a JSON null cache is ignored.
+    [Fact]
+    public void NullCacheIsIgnored()
+    {
+        using var repo = new CapacityRepo();
+        repo.WriteCache("null");
+
+        Assert.Equal(1, CapacitySnapshot.Detect(repo.Root, HostFor(repo.Root)).TrackedFiles);
+    }
+
+    // External-boundary integration test: malformed cache JSON is ignored.
+    [Fact]
+    public void MalformedCacheIsIgnored()
+    {
+        using var repo = new CapacityRepo();
+        repo.WriteCache("{");
+
+        Assert.Equal(1, CapacitySnapshot.Detect(repo.Root, HostFor(repo.Root)).TrackedFiles);
+    }
+
+    // External-boundary integration test: an unreadable cache falls back to git.
+    [Fact]
+    public void LockedCacheIsTreatedAsMissing()
+    {
+        using var repo = new CapacityRepo();
+        repo.WriteCache(CapacityRepo.CacheJson(repo.Head, 999, FleetTime.UtcNow()));
+        using var holder = new FileStream(repo.CachePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+
+        Assert.Equal(1, CapacitySnapshot.Detect(repo.Root, HostFor(repo.Root)).TrackedFiles);
+    }
+
+    // External-boundary integration test: a cache directory blocked by a file is tolerated.
+    [Fact]
+    public void CacheBlockedByAFileDoesNotStopDetection()
+    {
+        using var repo = new CapacityRepo();
+        Directory.CreateDirectory(Path.Combine(repo.Root, FleetRoot.FleetDir));
+        File.WriteAllText(Path.Combine(repo.Root, FleetRoot.FleetDir, "cache"), "blocking file");
+
+        Assert.Equal(1, CapacitySnapshot.Detect(repo.Root, HostFor(repo.Root)).TrackedFiles);
+    }
+
+    // External-boundary integration test: a read-only cache file is tolerated.
+    [Fact]
+    public void ReadOnlyCacheFileDoesNotStopDetection()
+    {
+        using var repo = new CapacityRepo();
+        repo.WriteCache("{");
+        File.SetAttributes(repo.CachePath, FileAttributes.ReadOnly);
+        try
+        {
+            Assert.Equal(1, CapacitySnapshot.Detect(repo.Root, HostFor(repo.Root)).TrackedFiles);
+        }
+        finally
+        {
+            File.SetAttributes(repo.CachePath, FileAttributes.Normal);
+        }
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_root))
@@ -269,5 +537,131 @@ public sealed class FleetCapacityTests : IDisposable
             path,
             JsonSerializer.Serialize(new { Head, Files = files, CheckedAt = checkedAt }));
         return path;
+    }
+
+    private static FakeCapacityHost HostFor(string root) => new()
+    {
+        TotalAvailableMemoryBytes = 8 * Gigabyte,
+        Drives = [new FakeCapacityDrive(isReady: true, Path.GetPathRoot(root)!, 50 * Gigabyte)],
+    };
+
+    private static string UniqueRoot(string name) =>
+        Path.GetFullPath(Path.Combine(Path.GetTempPath(), "oc-fleet-" + name + "-" + Guid.NewGuid().ToString("N")));
+
+    private sealed class FakeCapacityHost : ICapacityHost
+    {
+        public long TotalAvailableMemoryBytes { get; init; }
+
+        public bool IsWindows { get; init; }
+
+        public IReadOnlyList<ICapacityDrive> Drives { get; init; } = [];
+
+        public IReadOnlyList<ICapacityDrive> GetDrives() => Drives;
+    }
+
+    private sealed class ThrowingCapacityHost(Exception error) : ICapacityHost
+    {
+        public long TotalAvailableMemoryBytes => 8 * Gigabyte;
+
+        public bool IsWindows => false;
+
+        public IReadOnlyList<ICapacityDrive> GetDrives() => throw error;
+    }
+
+    private sealed class FakeCapacityDrive(bool isReady, string rootPath, long availableFreeSpace) : ICapacityDrive
+    {
+        public bool IsReady => isReady;
+
+        public string RootPath => rootPath;
+
+        public long AvailableFreeSpace => availableFreeSpace;
+    }
+
+    private sealed class TempDirectory : IDisposable
+    {
+        public TempDirectory()
+        {
+            Root = Path.Combine(Path.GetTempPath(), "oc-fleet-capacity-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(Root);
+        }
+
+        public string Root { get; }
+
+        public void Dispose()
+        {
+            try
+            {
+                Directory.Delete(Root, recursive: true);
+            }
+            catch (IOException)
+            {
+                // Best effort.
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // Best effort.
+            }
+        }
+    }
+
+    private sealed class CapacityRepo : IDisposable
+    {
+        public CapacityRepo()
+        {
+            Root = Path.Combine(Path.GetTempPath(), "oc-fleet-capacity-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(Root);
+            GitRunner.Ensure(Root, "init", "-q");
+            GitRunner.Ensure(Root, "config", "user.email", "fleet@example.test");
+            GitRunner.Ensure(Root, "config", "user.name", "Fleet Test");
+            File.WriteAllText(Path.Combine(Root, "README.md"), "test\n");
+            GitRunner.Ensure(Root, "add", "README.md");
+            GitRunner.Ensure(Root, "commit", "-q", "-m", "initial");
+            Head = GitRunner.Out(Root, ["rev-parse", "HEAD"])!;
+            CacheDirectory = Path.Combine(Root, FleetRoot.FleetDir, "cache");
+            CachePath = Path.Combine(CacheDirectory, "repo-scale.json");
+        }
+
+        public string Root { get; }
+
+        public string Head { get; }
+
+        public string CacheDirectory { get; }
+
+        public string CachePath { get; }
+
+        public static string CacheJson(string head, int files, string checkedAt) =>
+            JsonSerializer.Serialize(new Dictionary<string, object?>
+            {
+                ["Head"] = head,
+                ["Files"] = files,
+                ["CheckedAt"] = checkedAt,
+            });
+
+        public void WriteCache(string content)
+        {
+            Directory.CreateDirectory(CacheDirectory);
+            File.WriteAllText(CachePath, content);
+        }
+
+        public void Dispose()
+        {
+            try
+            {
+                foreach (var file in Directory.EnumerateFiles(Root, "*", SearchOption.AllDirectories))
+                {
+                    File.SetAttributes(file, FileAttributes.Normal);
+                }
+
+                Directory.Delete(Root, recursive: true);
+            }
+            catch (IOException)
+            {
+                // Best effort.
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // Best effort.
+            }
+        }
     }
 }
