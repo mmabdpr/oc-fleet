@@ -101,6 +101,9 @@ jobs:
       - name: Run tests
         run: npm test
 
+      - name: Run JSX harness tests
+        run: npm run test:jsx
+
       - name: Collect coverage
         run: npm run test:coverage
 
