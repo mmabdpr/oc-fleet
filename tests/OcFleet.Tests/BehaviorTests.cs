@@ -15,7 +15,7 @@ public sealed class BehaviorTests
         _ = Commit(repo.Root, claimed.Worktree!, "first");
         _ = board.Submit(claimed.Id, "first try", head: GitRunner.Out(claimed.Worktree!, ["rev-parse", "HEAD"]));
 
-        _ = board.RecordReview(claimed.Id, "sonnet", ReviewVerdict.Block, findings: "fix it");
+        _ = board.RecordReview(claimed.Id, "primary", ReviewVerdict.Block, findings: "fix it");
         var reopened = board.GetTask(claimed.Id);
         Assert.Equal(TaskStatus.Ready, reopened.Status);
 
@@ -25,7 +25,7 @@ public sealed class BehaviorTests
         GitRunner.Ensure(again.Worktree!, "commit", "-q", "-m", "fix");
         var head = GitRunner.Out(again.Worktree!, ["rev-parse", "HEAD"]);
         _ = board.Submit(again.Id, "fixed", head);
-        _ = board.RecordReview(again.Id, "sonnet", ReviewVerdict.Approve, summary: "ok");
+        _ = board.RecordReview(again.Id, "primary", ReviewVerdict.Approve, summary: "ok");
         var finished = board.Finish(again.Id);
         Assert.Equal(TaskStatus.Done, finished.Status);
     }
@@ -88,8 +88,8 @@ public sealed class BehaviorTests
         _ = Commit(repo.Root, claimed.Worktree!, "risky");
         var head = GitRunner.Out(claimed.Worktree!, ["rev-parse", "HEAD"]);
         _ = board.Submit(claimed.Id, "ready", head);
-        _ = board.RecordReview(claimed.Id, "sonnet", ReviewVerdict.Approve);
-        _ = board.RecordReview(claimed.Id, "gpt", ReviewVerdict.Approve);
+        _ = board.RecordReview(claimed.Id, "primary", ReviewVerdict.Approve);
+        _ = board.RecordReview(claimed.Id, "secondary", ReviewVerdict.Approve);
         var failed = board.RecordVerification(claimed.Id, VerificationStatus.Fail, "no");
         Assert.Equal(TaskStatus.Ready, failed.Status);
 
@@ -99,8 +99,8 @@ public sealed class BehaviorTests
         GitRunner.Ensure(again.Worktree!, "commit", "-q", "-m", "second");
         var secondHead = GitRunner.Out(again.Worktree!, ["rev-parse", "HEAD"]);
         _ = board.Submit(again.Id, "second", secondHead);
-        _ = board.RecordReview(again.Id, "sonnet", ReviewVerdict.Approve);
-        _ = board.RecordReview(again.Id, "gpt", ReviewVerdict.Approve);
+        _ = board.RecordReview(again.Id, "primary", ReviewVerdict.Approve);
+        _ = board.RecordReview(again.Id, "secondary", ReviewVerdict.Approve);
         var verified = board.RecordVerification(again.Id, VerificationStatus.Pass, "pass");
         Assert.True(verified.Verified);
         Assert.Equal(TaskStatus.Done, board.Finish(again.Id).Status);
@@ -276,13 +276,13 @@ public sealed class BehaviorTests
     }
 
     [Fact]
-    public void QuotaFallsBackToDeepSeekAndNeverThrows()
+    public void QuotaFallsBackToTheFallbackRoleAndNeverThrows()
     {
         using var repo = new TestRepo();
         var script = Path.Combine(repo.Root, "probe.sh");
         File.WriteAllText(
             script,
-            "#!/bin/sh\nprintf '%s' '{\"models\":{\"sonnet\":{\"status\":\"exhausted\"},\"gpt\":{\"status\":\"ok\"}}}'\n");
+            "#!/bin/sh\nprintf '%s' '{\"models\":{\"primary\":{\"status\":\"exhausted\"},\"secondary\":{\"status\":\"ok\"}}}'\n");
         if (!OperatingSystem.IsWindows())
         {
             File.SetUnixFileMode(
@@ -292,14 +292,20 @@ public sealed class BehaviorTests
 
         var config = FleetConfig.Load(repo.Root);
         config.QuotaProbe = [script];
+        config.ReviewModels = new ReviewModels
+        {
+            Primary = "primary-model",
+            Secondary = "secondary-model",
+            Fallback = "fallback-model",
+        };
         config.Save(repo.Root);
 
         var plan = FleetQuota.Probe(repo.Root, refresh: true);
         Assert.True(plan.ProbeOk);
         Assert.False(plan.Degraded);
         var selected = FleetQuota.PickReviewers(plan, 2);
-        Assert.Contains(selected, item => item.Family == "gpt");
-        Assert.Contains(selected, item => item.Family == "deepseek");
+        Assert.Contains(selected, item => item.Family == "secondary");
+        Assert.Contains(selected, item => item.Family == "fallback");
         Assert.True(File.Exists(Path.Combine(repo.Root, FleetRoot.FleetDir, "cache", "quota.json")));
     }
 
@@ -311,7 +317,7 @@ public sealed class BehaviorTests
         var script = Path.Combine(repo.Root, "probe.sh");
         File.WriteAllText(
             script,
-            $"#!/bin/sh\ntouch \"{marker}\"\nprintf '%s' '{{\"models\":{{\"sonnet\":{{\"status\":\"ok\"}}}}}}'\n");
+            $"#!/bin/sh\ntouch \"{marker}\"\nprintf '%s' '{{\"models\":{{\"primary\":{{\"status\":\"ok\"}}}}}}'\n");
         if (!OperatingSystem.IsWindows())
         {
             File.SetUnixFileMode(
@@ -321,6 +327,12 @@ public sealed class BehaviorTests
 
         var config = FleetConfig.Load(repo.Root);
         config.QuotaProbe = [script];
+        config.ReviewModels = new ReviewModels
+        {
+            Primary = "primary-model",
+            Secondary = "secondary-model",
+            Fallback = "fallback-model",
+        };
         config.Save(repo.Root);
 
         var unprobed = FleetQuota.Cached(repo.Root);

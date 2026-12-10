@@ -20,9 +20,9 @@ The design goals are deliberate:
   questions are reserved for irreversible or external actions.
 - **Review effort follows risk.** Trivial work can move; risky work gets more
   eyes and independent verification.
-- **Never stops on quota or context.** Reviewers fall back to DeepSeek, workers
-  checkpoint and hand off, and the engine compacts the active session, rotating
-  only if compaction fails.
+- **Never stops on quota or context.** Reviewers fall back to the configured
+  fallback role, workers checkpoint and hand off, and the engine compacts the
+  active session, rotating only if compaction fails.
 
 The board lifecycle, loop policy, ticker lease, pause state, periodic reviews,
 archive state, and tool dispatch are modern C# 15 on .NET 11, exposed over a
@@ -76,6 +76,34 @@ Make sure the plugin is configured in the global `opencode.json(c)`:
 
 Reload OpenCode after installing. The plugin appears as `oc-fleet` in the
 plugin list and provides the board panel, commands, agents, and tools.
+
+### Model configuration
+
+Model selection is local. Public agents intentionally omit `model:` frontmatter
+so they inherit the OpenCode session model, and the repository contains no
+provider or model identifiers. Copy the public template into the ignored local
+config and replace its placeholders:
+
+```sh
+mkdir -p .fleet
+cp config/fleet.example.json .fleet/config.json
+```
+
+`review_models` supplies the `primary`, `secondary`, and `fallback` reviewer
+roles. `quota_status_keys` maps those roles to the keys emitted by your local
+quota probe. `agent_models` is a local checklist of the model to use for each
+installed agent. To pin a model per agent, add an override in your global
+`opencode.json(c)` using the same values:
+
+```jsonc
+{
+  "agent": {
+    "fleet-worker": { "model": "<your local worker model>" }
+  }
+}
+```
+
+Never commit `.fleet/config.json`; the Fleet directory is ignored on purpose.
 
 ## Quick start
 
@@ -234,10 +262,10 @@ repository's own tooling, not to a fleet-specific configuration file.
 | --- | --- | --- | --- |
 | `trivial` | 0 | no | docs, formatting, comments |
 | `standard` | 1 | no | ordinary code change |
-| `risky` | 2 (distinct model families) | 1 independent verifier | auth, data, migrations, concurrency |
+| `risky` | 2 (distinct reviewer roles) | 1 independent verifier | auth, data, migrations, concurrency |
 
 `APPROVE` and `APPROVE_WITH_NOTES` both count as approval. `BLOCK` returns the
-task to `ready` with the finding in its checkpoint. If only one reviewer family
+task to `ready` with the finding in its checkpoint. If only one reviewer role
 is available, `fleet_finish` with a `degraded_review` reason records the
 compromise instead of silently lowering the bar. Verification must pass on the
 current commit; approvals for an old commit do not count after rework.
@@ -345,15 +373,17 @@ use `/fleet remember`, the Rules panel, or the `fleet_rule_*` tools.
 Use `fleet_quota` with `{ "for_review": 1 }` to probe the existing quota
 checker and get a reviewer plan:
 
-- healthy Sonnet and GPT first, with distinct families for risky work
+- healthy primary and secondary reviewer roles first, with distinct roles for
+  risky work
 - unknown/error treated as a last-resort smart option
-- DeepSeek as the always-available fallback
-- if both smart families are exhausted, DeepSeek still reviews, and
-  `degraded_review` records why the second family was unavailable
+- the fallback role as the always-available reserve
+- if both smart roles are exhausted, the fallback role still reviews, and
+  `degraded_review` records why the second role was unavailable
 
-The probe and model IDs are configurable in `.fleet/config.json`
-(`quota_probe`, `review_models`). Quota never blocks the board; it only changes
-who reviews.
+The probe, role-to-probe status keys, and review model IDs are configurable in
+the ignored `.fleet/config.json` (`quota_probe`, `quota_status_keys`,
+`review_models`). Copy `config/fleet.example.json` to start. Quota never blocks
+the board; it only changes who reviews.
 
 ## Context and long-running work
 
@@ -472,7 +502,7 @@ fleet_claim_next({ "owner": "fleet-worker" })
 fleet_checkpoint({ "id": "T-0001", "note": "...", "next": "..." })
 fleet_handoff({ "id": "T-0001", "note": "...", "next": "..." })
 fleet_submit({ "id": "T-0001", "summary": "...", "tests": ["pytest -q => 42 passed"] })
-fleet_review({ "id": "T-0001", "family": "sonnet", "verdict": "APPROVE" })
+fleet_review({ "id": "T-0001", "family": "primary", "verdict": "APPROVE" })
 fleet_verify({ "id": "T-0001", "status": "PASS", "evidence": "..." })
 fleet_finish({ "id": "T-0001" })
 fleet_integrate({ "auto": true })

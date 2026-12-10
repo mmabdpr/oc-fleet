@@ -1,7 +1,6 @@
 ---
 description: Independent verifier for risky fleet tasks. Runs the exact acceptance commands in the task worktree and reports PASS/FAIL with evidence. Never edits or fixes.
 mode: subagent
-model: opencodex/combo/deepseek-v4.1-flash#max
 color: "#56b6c2"
 permissions:
   - action: "*"

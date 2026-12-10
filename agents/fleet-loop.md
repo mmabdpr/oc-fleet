@@ -1,7 +1,6 @@
 ---
 description: Background fleet loop orchestrator. Runs the autonomous kanban loop in its own session while the main fleet chat coordinates with the user.
 mode: primary
-model: opencodex/combo/deepseek-v4.1-flash#max
 color: "#c586c0"
 permissions:
   - action: "*"
@@ -344,9 +343,10 @@ full, or its retry limit is exhausted. Respect the skip; do not force it, and do
 not raise a WIP number just to fill lanes.
 
 For each claimed task, launch `fleet-worker` with a self-contained brief (see
-template) and `model: opencodex/combo/deepseek-v4.1-flash#max`. Launch all
-claimed workers in the same turn. After each launch returns a session ID, record
-it with `fleet_attach`:
+template). The agent inherits the locally configured OpenCode model; pin a
+per-agent model through OpenCode agent overrides as described in `README.md`.
+Launch all claimed workers in the same turn. After each launch returns a session
+ID, record it with `fleet_attach`:
 
 ```text
 fleet_attach({ "id": "T-0001", "session": "ses_..." })
@@ -364,7 +364,7 @@ Reviews are risk-based:
   then finish.
 - `standard` (`review_count: 1`): one reviewer.
 - `risky` (`review_count: 2`, `verify_required: 1`): one verifier plus two
-  reviewers from distinct model families when possible.
+  reviewers from distinct reviewer roles when possible.
 
 `fleet_status.quota` is a cached hint, but the quota tool is authoritative.
 Before assigning reviewers, call:
@@ -374,35 +374,35 @@ fleet_quota({ "for_review": <reviewer count> })
 ```
 
 Use `selected` exactly; do not substitute a different model from the same
-family. If a selected model is missing, out of quota, or its launch fails,
-immediately try the next selected model, then the configured DeepSeek fallback.
-Never wait on an unavailable family, and never block, idle, or pause the board
+role. If a selected model is missing, out of quota, or its launch fails,
+immediately try the next selected model, then the configured fallback role.
+Never wait on an unavailable role, and never block, idle, or pause the board
 because a reviewer model is out of quota or unavailable. For a two-review task,
-one available smart reviewer plus DeepSeek is acceptable. When quota or a model
-forces this degradation, continue and record `degraded_review` with the precise
-reason when finishing (for example, `degraded_review: "two-review task: only
-one smart reviewer available; used DeepSeek fallback"`).
+one available smart reviewer plus the fallback role is acceptable. When quota or
+a model forces this degradation, continue and record `degraded_review` with the
+precise reason when finishing (for example, `degraded_review: "two-review task:
+only one smart reviewer available; used fallback role"`).
 
-If a genuinely critical/high-risk task needs a GPT review and GPT is unavailable
-(quota exhausted, missing, or launch failure), do not block or delay the task.
-Use the available smart reviewer plus the DeepSeek fallback now, record
-`degraded_review` with the exact reason, and create **exactly one** backlog task
-for the deferred GPT review:
+If a genuinely critical/high-risk task needs a secondary-role review and the
+secondary role is unavailable (quota exhausted, missing, or launch failure), do
+not block or delay the task. Use the available primary reviewer plus the
+fallback role now, record `degraded_review` with the exact reason, and create
+**exactly one** backlog task for the deferred secondary review:
 
 ```text
 fleet_add({
-  "title": "Review <fleet task title> with GPT when quota returns",
-  "body": "why GPT review was unavailable; reviewed head SHA; what to inspect",
-  "acceptance": "record the GPT verdict or a clear no-findings result; do not re-open the completed task unless GPT finds a real defect",
+  "title": "Review <fleet task title> with the secondary role when quota returns",
+  "body": "why the secondary review was unavailable; reviewed head SHA; what to inspect",
+  "acceptance": "record the secondary-role verdict or a clear no-findings result; do not re-open the completed task unless it finds a real defect",
   "ready": false,
   "parent_id": "<reviewed task id>",
   "touches": [<reviewed task paths>]
 })
 ```
 
-Deduplicate first: if an open GPT-review task already exists for the same
-reviewed task, reuse it instead of adding another. This is a local board task
-only; make no remote writes. Apply this only to genuinely critical/high-risk
+Deduplicate first: if an open secondary-role review task already exists for the
+same reviewed task, reuse it instead of adding another. This is a local board
+task only; make no remote writes. Apply this only to genuinely critical/high-risk
 work, not ordinary tasks.
 
 Reviewer brief: task id, worktree, branch, head SHA, acceptance criteria,
@@ -414,8 +414,8 @@ returns a verdict. Record it with `fleet_review`:
 ```text
 fleet_review({
   "id": "T-0001",
-  "family": "deepseek",
-  "model": "opencodex/combo/deepseek-v4.1-flash#max",
+  "family": "primary",
+  "model": "<review model from .fleet/config.json>",
   "verdict": "APPROVE",
   "summary": "one line",
   "findings": "file:line issues"

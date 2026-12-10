@@ -10,6 +10,31 @@ public sealed class FleetQuotaCoverageTests : IDisposable
     public FleetQuotaCoverageTests() => Directory.CreateDirectory(_root);
 
     [Fact]
+    public void ProbeWithoutConfiguredModelsReturnsTheTemplatePath()
+    {
+        var config = new FleetConfig { QuotaProbe = [] };
+        config.Save(_root);
+
+        var plan = FleetQuota.Probe(_root, refresh: true);
+
+        Assert.False(plan.ProbeOk);
+        Assert.Equal(
+            "no review models are configured; copy config/fleet.example.json to .fleet/config.json and set review_models",
+            plan.ProbeError);
+        Assert.Equal(plan.ProbeError, plan.Reason);
+        Assert.Empty(plan.Smart);
+        Assert.Empty(plan.Healthy);
+        Assert.Null(plan.Fallback);
+        Assert.True(plan.Degraded);
+        Assert.False(plan.Cached);
+
+        var cached = FleetQuota.Cached(_root);
+        Assert.Equal(plan.ProbeError, cached.ProbeError);
+        Assert.Null(cached.Fallback);
+        Assert.False(cached.Cached);
+    }
+
+    [Fact]
     public void ProbeWithoutCommandReportsAnErrorAndCachesIt()
     {
         SaveConfig();
@@ -22,7 +47,7 @@ public sealed class FleetQuotaCoverageTests : IDisposable
         Assert.Empty(plan.Smart);
         Assert.Empty(plan.Healthy);
         Assert.True(plan.Degraded);
-        Assert.Equal("deepseek", plan.Fallback?.Family);
+        Assert.Equal("fallback", plan.Fallback?.Family);
         Assert.False(plan.Cached);
         Assert.True(File.Exists(CachePath()));
 
@@ -52,7 +77,7 @@ public sealed class FleetQuotaCoverageTests : IDisposable
     [Fact]
     public void ProbeParsesJsonAndBuildsHealthyReviewers()
     {
-        SaveConfig(Shell("""printf '%s' '{"models":{"sonnet":{"status":"ok"},"gpt":{"status":"low"}}}'"""));
+        SaveConfig(Shell("""printf '%s' '{"models":{"primary":{"status":"ok"},"secondary":{"status":"low"}}}'"""));
 
         var plan = FleetQuota.Probe(_root);
 
@@ -61,7 +86,7 @@ public sealed class FleetQuotaCoverageTests : IDisposable
         Assert.Null(plan.Reason);
         Assert.False(plan.Degraded);
         Assert.False(plan.Cached);
-        Assert.Equal(["sonnet", "gpt"], plan.Smart.Select(item => item.Family));
+        Assert.Equal(["primary", "secondary"], plan.Smart.Select(item => item.Family));
         Assert.Equal([0, 0], plan.Smart.Select(item => item.Rank));
         Assert.Equal(2, plan.Healthy.Count);
         Assert.Equal("fallback", plan.Fallback?.Status);
@@ -80,7 +105,7 @@ public sealed class FleetQuotaCoverageTests : IDisposable
     public void ProbeExtractsJsonFromSurroundingNoise()
     {
         SaveConfig(Shell(
-            """printf 'noise {"models":{"sonnet":{"status":"unknown"},"gpt":{"status":"weird"}}} tail'"""));
+            """printf 'noise {"models":{"primary":{"status":"unknown"},"secondary":{"status":"weird"}}} tail'"""));
 
         var plan = FleetQuota.Probe(_root);
 
@@ -90,7 +115,7 @@ public sealed class FleetQuotaCoverageTests : IDisposable
         Assert.Empty(plan.Healthy);
         Assert.True(plan.Degraded);
         Assert.Equal(
-            "smart reviewers are unknown or unavailable; DeepSeek may be used",
+            "smart reviewers are unknown or unavailable; fallback may be used",
             plan.Reason);
     }
 
@@ -143,57 +168,57 @@ public sealed class FleetQuotaCoverageTests : IDisposable
     [Fact]
     public void ProbeCoversExhaustedMissingAndUnknownModelStatuses()
     {
-        var config = SaveConfig(Shell("""printf '%s' '{"models":{"sonnet":{"status":"exhausted"},"gpt":{"status":"exhausted"}}}'"""));
+        var config = SaveConfig(Shell("""printf '%s' '{"models":{"primary":{"status":"exhausted"},"secondary":{"status":"exhausted"}}}'"""));
         var exhausted = FleetQuota.Probe(_root, refresh: true);
         Assert.Empty(exhausted.Smart);
         Assert.True(exhausted.Degraded);
         Assert.Equal("no smart reviewer is usable", exhausted.Reason);
         Assert.True(exhausted.ProbeOk);
 
-        config.ReviewModels.Sonnet = "  ";
-        config.ReviewModels.Gpt = "gpt-model";
-        config.QuotaProbe = Shell("""printf '%s' '{"models":{"sonnet":{"status":"ok"},"gpt":{"status":"ok"}}}'""");
+        config.ReviewModels.Primary = "  ";
+        config.ReviewModels.Secondary = "secondary-model";
+        config.QuotaProbe = Shell("""printf '%s' '{"models":{"primary":{"status":"ok"},"secondary":{"status":"ok"}}}'""");
         config.Save(_root);
         var skippedModel = FleetQuota.Probe(_root, refresh: true);
-        Assert.Equal(["gpt"], skippedModel.Smart.Select(item => item.Family));
-        Assert.Equal("gpt-model", skippedModel.Smart[0].Model);
+        Assert.Equal(["secondary"], skippedModel.Smart.Select(item => item.Family));
+        Assert.Equal("secondary-model", skippedModel.Smart[0].Model);
 
-        config.QuotaProbe = Shell("""printf '%s' '{"models":{"sonnet":{},"gpt":{"status":5}}}'""");
+        config.QuotaProbe = Shell("""printf '%s' '{"models":{"primary":{},"secondary":{"status":5}}}'""");
         config.Save(_root);
         var missingStatus = FleetQuota.Probe(_root, refresh: true);
-        Assert.Equal(["gpt"], missingStatus.Smart.Select(item => item.Family));
+        Assert.Equal(["secondary"], missingStatus.Smart.Select(item => item.Family));
         Assert.Equal("unknown", missingStatus.Smart[0].Status);
         Assert.Equal(1, missingStatus.Smart[0].Rank);
 
-        config.ReviewModels.Sonnet = "sonnet-model";
+        config.ReviewModels.Primary = "primary-model";
         config.QuotaProbe = Shell("""printf '%s' '{"other":{}}'""");
         config.Save(_root);
         var missingModels = FleetQuota.Probe(_root, refresh: true);
         Assert.Equal(2, missingModels.Smart.Count);
         Assert.All(missingModels.Smart, item => Assert.Equal("unknown", item.Status));
         Assert.Equal(
-            "smart reviewers are unknown or unavailable; DeepSeek may be used",
+            "smart reviewers are unknown or unavailable; fallback may be used",
             missingModels.Reason);
     }
 
     [Fact]
-    public void ProbeKeepsTheHealthyFamilyWhenTheOtherIsExhausted()
+    public void ProbeKeepsTheHealthyRoleWhenTheOtherIsExhausted()
     {
-        var config = SaveConfig(Shell("""printf '%s' '{"models":{"sonnet":{"status":"exhausted"},"gpt":{"status":"low"}}}'"""));
+        var config = SaveConfig(Shell("""printf '%s' '{"models":{"primary":{"status":"exhausted"},"secondary":{"status":"low"}}}'"""));
 
         var plan = FleetQuota.Probe(_root, refresh: true);
 
-        Assert.Equal(["gpt"], plan.Smart.Select(item => item.Family));
-        Assert.Equal(["gpt"], plan.Healthy.Select(item => item.Family));
+        Assert.Equal(["secondary"], plan.Smart.Select(item => item.Family));
+        Assert.Equal(["secondary"], plan.Healthy.Select(item => item.Family));
         Assert.False(plan.Degraded);
         Assert.Null(plan.Reason);
 
-        config.QuotaProbe = Shell("""printf '%s' '{"models":{"sonnet":{"status":"ok"},"gpt":{"status":"exhausted"}}}'""");
+        config.QuotaProbe = Shell("""printf '%s' '{"models":{"primary":{"status":"ok"},"secondary":{"status":"exhausted"}}}'""");
         config.Save(_root);
         var reversed = FleetQuota.Probe(_root, refresh: true);
 
-        Assert.Equal(["sonnet"], reversed.Smart.Select(item => item.Family));
-        Assert.Equal(["sonnet"], reversed.Healthy.Select(item => item.Family));
+        Assert.Equal(["primary"], reversed.Smart.Select(item => item.Family));
+        Assert.Equal(["primary"], reversed.Healthy.Select(item => item.Family));
         Assert.False(reversed.Degraded);
         Assert.Null(reversed.Reason);
     }
@@ -235,6 +260,65 @@ public sealed class FleetQuotaCoverageTests : IDisposable
     }
 
     [Fact]
+    public void ProbeMapsRoleStatusKeysToTheLocalProbeReport()
+    {
+        var config = SaveConfig(
+            Shell("""printf '%s' '{"models":{"probe-primary":{"status":"ok"},"probe-secondary":{"status":"low"}}}'"""));
+        config.QuotaStatusKeys.Primary = "probe-primary";
+        config.QuotaStatusKeys.Secondary = "probe-secondary";
+        config.Save(_root);
+
+        var mapped = FleetQuota.Probe(_root, refresh: true);
+
+        Assert.Equal(["primary", "secondary"], mapped.Smart.Select(item => item.Family));
+        Assert.Equal([0, 0], mapped.Smart.Select(item => item.Rank));
+
+        config.QuotaStatusKeys.Primary = "";
+        config.QuotaStatusKeys.Secondary = " ";
+        config.QuotaProbe =
+            Shell("""printf '%s' '{"models":{"primary":{"status":"low"},"secondary":{"status":"ok"}}}'""");
+        config.Save(_root);
+
+        var roleNames = FleetQuota.Probe(_root, refresh: true);
+
+        Assert.Equal(["primary", "secondary"], roleNames.Smart.Select(item => item.Family));
+        Assert.Equal([0, 0], roleNames.Smart.Select(item => item.Rank));
+    }
+
+    [Fact]
+    public void ProbeWithoutAFallbackModelReturnsNoFallback()
+    {
+        var config = SaveConfig(
+            Shell("""printf '%s' '{"models":{"primary":{"status":"ok"},"secondary":{"status":"ok"}}}'"""));
+        config.ReviewModels.Fallback = null;
+        config.Save(_root);
+
+        var plan = FleetQuota.Probe(_root, refresh: true);
+
+        Assert.Null(plan.Fallback);
+        Assert.Equal(["primary", "secondary"], plan.Smart.Select(item => item.Family));
+    }
+
+    [Fact]
+    public void ProbeWithOnlyAFallbackModelSkipsSmartRoles()
+    {
+        var config = new FleetConfig
+        {
+            QuotaProbe =
+                Shell("""printf '%s' '{"models":{"primary":{"status":"ok"},"secondary":{"status":"ok"}}}'"""),
+            ReviewModels = new ReviewModels { Fallback = "fallback-model" },
+        };
+        config.Save(_root);
+
+        var plan = FleetQuota.Probe(_root, refresh: true);
+
+        Assert.Empty(plan.Smart);
+        Assert.Empty(plan.Healthy);
+        Assert.Equal("fallback", plan.Fallback?.Family);
+        Assert.Equal("no smart reviewer is usable", plan.Reason);
+    }
+
+    [Fact]
     public void PickReviewersDeduplicatesAndFallsBack()
     {
         var plan = new QuotaPlan
@@ -242,45 +326,45 @@ public sealed class FleetQuotaCoverageTests : IDisposable
             GeneratedAt = FleetTime.UtcNow(),
             Healthy =
             [
-                Choice("sonnet", 0),
-                Choice("deepseek", 0),
+                Choice("primary", 0),
+                Choice("fallback", 0),
             ],
             Smart =
             [
-                Choice("sonnet", 0),
-                Choice("gpt", 1),
-                Choice("sonnet", 1),
+                Choice("primary", 0),
+                Choice("secondary", 1),
+                Choice("primary", 1),
             ],
-            Fallback = Choice("deepseek", null),
+            Fallback = Choice("fallback", null),
         };
 
         Assert.Empty(FleetQuota.PickReviewers(plan, 0));
         Assert.Empty(FleetQuota.PickReviewers(plan, -5));
-        Assert.Equal(["sonnet"], FleetQuota.PickReviewers(plan, 1).Select(item => item.Family));
+        Assert.Equal(["primary"], FleetQuota.PickReviewers(plan, 1).Select(item => item.Family));
         Assert.Equal(
-            ["sonnet", "deepseek"],
+            ["primary", "fallback"],
             FleetQuota.PickReviewers(plan, 2).Select(item => item.Family));
         Assert.Equal(
-            ["sonnet", "deepseek", "gpt"],
+            ["primary", "fallback", "secondary"],
             FleetQuota.PickReviewers(plan, 3).Select(item => item.Family));
         Assert.Equal(
-            ["sonnet", "deepseek", "gpt"],
+            ["primary", "fallback", "secondary"],
             FleetQuota.PickReviewers(plan, 10).Select(item => item.Family));
 
         var noFallback = plan with { Fallback = null };
         Assert.Equal(
-            ["sonnet", "deepseek", "gpt"],
+            ["primary", "fallback", "secondary"],
             FleetQuota.PickReviewers(noFallback, 4).Select(item => item.Family));
 
         var fallbackAllowed = new QuotaPlan
         {
             GeneratedAt = FleetTime.UtcNow(),
-            Smart = [Choice("sonnet", 1)],
-            Fallback = Choice("deepseek", null),
+            Smart = [Choice("primary", 1)],
+            Fallback = Choice("fallback", null),
         };
         var withFallback = FleetQuota.PickReviewers(fallbackAllowed, 2);
-        Assert.Equal(["sonnet", "deepseek"], withFallback.Select(item => item.Family));
-        Assert.Equal("deepseek", withFallback[1].Family);
+        Assert.Equal(["primary", "fallback"], withFallback.Select(item => item.Family));
+        Assert.Equal("fallback", withFallback[1].Family);
     }
 
     public void Dispose()
@@ -305,7 +389,16 @@ public sealed class FleetQuotaCoverageTests : IDisposable
 
     private FleetConfig SaveConfig(List<string>? command = null)
     {
-        var config = new FleetConfig { QuotaProbe = command ?? [] };
+        var config = new FleetConfig
+        {
+            QuotaProbe = command ?? [],
+            ReviewModels = new ReviewModels
+            {
+                Primary = "primary-model",
+                Secondary = "secondary-model",
+                Fallback = "fallback-model",
+            },
+        };
         config.Save(_root);
         return config;
     }

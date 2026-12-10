@@ -1054,7 +1054,7 @@ export default Plugin.define({
                 input: schema(
                     {
                         id: { type: "string" },
-                        family: { type: "string", enum: ["sonnet", "gpt", "deepseek"] },
+                        family: { type: "string", enum: ["primary", "secondary", "fallback"] },
                         verdict: {
                             type: "string",
                             enum: ["APPROVE", "APPROVE_WITH_NOTES", "BLOCK"],

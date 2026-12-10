@@ -49,7 +49,7 @@ public sealed class BoardSmokeTests : IDisposable
         var submitted = board.Submit(claimed.Id, "done", head, "file changed");
         Assert.Equal(TaskStatus.Review, submitted.Status);
 
-        _ = board.RecordReview(claimed.Id, "deepseek", ReviewVerdict.Approve, summary: "ok");
+        _ = board.RecordReview(claimed.Id, "fallback", ReviewVerdict.Approve, summary: "ok");
         var finished = board.Finish(claimed.Id, "done");
         Assert.Equal(TaskStatus.Done, finished.Status);
 

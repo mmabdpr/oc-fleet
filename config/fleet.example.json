@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "base_branch": "dev",
+  "base_ref": null,
+  "wip": {
+    "doing": 0
+  },
+  "lease_minutes": 90,
+  "max_attempts": 3,
+  "poll_seconds": 30,
+  "tick_minutes": 5,
+  "max_tick_minutes": 30,
+  "max_session_ticks": 50,
+  "auto_promote_local": true,
+  "integration_test": null,
+  "verify_risky": true,
+  "max_output_chars": 12000,
+  "worktree_dir": ".fleet/worktrees",
+  "integration_dir": ".fleet/integration",
+  "quota_cache_seconds": 300,
+  "quota_probe": [],
+  "quota_status_keys": {
+    "primary": "<probe status key for the primary role>",
+    "secondary": "<probe status key for the secondary role>"
+  },
+  "review_models": {
+    "primary": "<primary reviewer model id>",
+    "secondary": "<secondary reviewer model id>",
+    "fallback": "<fallback reviewer model id>"
+  },
+  "agent_models": {
+    "fleet": "<fleet orchestrator model id>",
+    "fleet-loop": "<fleet loop model id>",
+    "worker": "<worker model id>",
+    "reviewer": "<reviewer model id>",
+    "verifier": "<verifier model id>",
+    "scout": "<scout model id>"
+  },
+  "opencode_bin": "opencode",
+  "agent_name": "fleet"
+}

@@ -1,7 +1,6 @@
 ---
-description: Read-only reviewer for fleet task diffs. Model is chosen by the orchestrator (Sonnet, GPT, or DeepSeek fallback). Blocks only concrete S1 issues; notes are advisory.
+description: Read-only reviewer for fleet task diffs. The orchestrator assigns a primary, secondary, or fallback review role. Blocks only concrete S1 issues; notes are advisory.
 mode: subagent
-model: opencodex/combo/deepseek-v4.1-flash#max
 color: "#d19a66"
 permissions:
   - action: "*"

@@ -5,15 +5,27 @@ namespace OcFleet.Core;
 
 public static class FleetQuota
 {
-    private static readonly (string Family, Func<ReviewModels, string?> Model)[] SmartFamilies =
+    private const string FallbackFamily = "fallback";
+    private const string MissingModelsError =
+        "no review models are configured; copy config/fleet.example.json to .fleet/config.json and set review_models";
+
+    private static readonly (
+        string Family,
+        Func<ReviewModels, string?> Model,
+        Func<QuotaStatusKeys, string?> StatusKey)[] SmartFamilies =
     [
-        ("sonnet", static models => models.Sonnet),
-        ("gpt", static models => models.Gpt),
+        ("primary", static models => models.Primary, static keys => keys.Primary),
+        ("secondary", static models => models.Secondary, static keys => keys.Secondary),
     ];
 
     public static QuotaPlan Probe(string root, bool refresh = false, int? maxAgeSeconds = null)
     {
         var config = FleetConfig.Load(root);
+        if (!config.ReviewModels.IsConfigured)
+        {
+            return UnconfiguredPlan();
+        }
+
         var cachePath = Path.Combine(root, FleetRoot.FleetDir, "cache", "quota.json");
         var maxAge = maxAgeSeconds ?? config.QuotaCacheSeconds;
         if (!refresh)
@@ -75,6 +87,11 @@ public static class FleetQuota
     public static QuotaPlan Cached(string root)
     {
         var config = FleetConfig.Load(root);
+        if (!config.ReviewModels.IsConfigured)
+        {
+            return UnconfiguredPlan();
+        }
+
         var cachePath = Path.Combine(root, FleetRoot.FleetDir, "cache", "quota.json");
         var cached = ReadCache(cachePath);
         if (cached is not null)
@@ -118,30 +135,43 @@ public static class FleetQuota
             chosen.Add(item);
         }
 
-        if (chosen.Count < count && seen.Add("deepseek") && plan.Fallback is not null)
+        if (chosen.Count < count && seen.Add(FallbackFamily) && plan.Fallback is not null)
         {
-            chosen.Add(plan.Fallback with { Family = "deepseek" });
+            chosen.Add(plan.Fallback with { Family = FallbackFamily });
         }
 
         return chosen;
     }
+
+    private static QuotaPlan UnconfiguredPlan() => new()
+    {
+        GeneratedAt = FleetTime.UtcNow(),
+        Degraded = true,
+        Reason = MissingModelsError,
+        ProbeOk = false,
+        ProbeError = MissingModelsError,
+        Cached = false,
+    };
 
     private static QuotaPlan BuildPlan(FleetConfig config, JsonDocument? report, string? error)
     {
         var smart = new List<ReviewerChoice>();
         if (report is not null)
         {
-            foreach (var (family, selectModel) in SmartFamilies)
+            foreach (var (family, selectModel, selectStatusKey) in SmartFamilies)
             {
-                var status = ReadStatus(report.RootElement, family);
-                var rank = StatusRank(status);
-                if (rank == 2)
+                var model = selectModel(config.ReviewModels);
+                if (string.IsNullOrWhiteSpace(model))
                 {
                     continue;
                 }
 
-                var model = selectModel(config.ReviewModels);
-                if (string.IsNullOrWhiteSpace(model))
+                var statusKey = selectStatusKey(config.QuotaStatusKeys);
+                var status = ReadStatus(
+                    report.RootElement,
+                    string.IsNullOrWhiteSpace(statusKey) ? family : statusKey);
+                var rank = StatusRank(status);
+                if (rank == 2)
                 {
                     continue;
                 }
@@ -168,21 +198,24 @@ public static class FleetQuota
             }
             else if (degraded)
             {
-                reason = "smart reviewers are unknown or unavailable; DeepSeek may be used";
+                reason = "smart reviewers are unknown or unavailable; fallback may be used";
             }
         }
 
+        var fallbackModel = config.ReviewModels.Fallback;
         return new QuotaPlan
         {
             GeneratedAt = FleetTime.UtcNow(),
             Smart = smart,
             Healthy = healthy,
-            Fallback = new ReviewerChoice
-            {
-                Family = "deepseek",
-                Model = config.ReviewModels.Deepseek,
-                Status = "fallback",
-            },
+            Fallback = string.IsNullOrWhiteSpace(fallbackModel)
+                ? null
+                : new ReviewerChoice
+                {
+                    Family = FallbackFamily,
+                    Model = fallbackModel,
+                    Status = "fallback",
+                },
             Degraded = degraded,
             Reason = reason,
             ProbeOk = false,

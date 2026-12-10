@@ -159,7 +159,7 @@ public sealed class DeliveryTests
         var claimed = board.ClaimNext()!;
         var head = Commit(claimed.Worktree!, "remote");
         _ = board.Submit(claimed.Id, "ready", head);
-        _ = board.RecordReview(claimed.Id, "sonnet", ReviewVerdict.Approve, summary: "ok");
+        _ = board.RecordReview(claimed.Id, "primary", ReviewVerdict.Approve, summary: "ok");
         var reviewed = board.GetTask(claimed.Id);
         Assert.False(reviewed.CanFinish);
 
@@ -209,7 +209,7 @@ public sealed class DeliveryTests
         var claimed = board.ClaimNext()!;
         var head = Commit(claimed.Worktree!, "review");
         _ = board.Submit(claimed.Id, "ready", head);
-        _ = board.RecordReview(claimed.Id, "sonnet", ReviewVerdict.Approve, summary: "local ok");
+        _ = board.RecordReview(claimed.Id, "primary", ReviewVerdict.Approve, summary: "local ok");
 
         _ = new FleetDeliveries(repo.Root).Save(new DeliveryRecord
         {
@@ -228,20 +228,20 @@ public sealed class DeliveryTests
         var reviewed = board.RecordDeliveryReview(
             claimed.Id,
             ReviewVerdict.Approve,
-            "sonnet",
+            "primary",
             "reviewed the delivered diff");
         Assert.Equal("fleet_approved", reviewed.ReviewState);
-        Assert.Equal("sonnet", reviewed.Reviewer);
+        Assert.Equal("primary", reviewed.Reviewer);
         Assert.Equal(head, reviewed.ReviewHeadSha);
         Assert.Equal(1, reviewed.Approvals);
 
         var blocked = board.RecordDeliveryReview(
             claimed.Id,
             ReviewVerdict.Block,
-            "gpt",
+            "secondary",
             "still wrong");
         Assert.Equal("fleet_blocked", blocked.ReviewState);
-        Assert.Equal("gpt", blocked.Reviewer);
+        Assert.Equal("secondary", blocked.Reviewer);
         Assert.Equal(1, blocked.ChangesRequested);
     }
 
