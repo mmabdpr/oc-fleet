@@ -348,6 +348,32 @@ test("dialog tracker settles rejected dialogs and reports transitions", async ()
     assert.equal(await tracked.confirm({ title: "t", message: "m" }), true)
 })
 
+test("dialog tracker releases the count when a port throws synchronously", async () => {
+    const changes: boolean[] = []
+    const tracker = createDialogTracker((open) => changes.push(open))
+    const port: DialogPort = {
+        alert: () => {
+            throw new Error("alert threw")
+        },
+        confirm: () => {
+            throw new Error("confirm threw")
+        },
+        prompt: () => {
+            throw new Error("prompt threw")
+        },
+        select: () => {
+            throw new Error("select threw")
+        },
+    }
+    const tracked = tracker.wrap(port)
+    await assert.rejects(tracked.alert({ title: "t", message: "m" }), /alert threw/)
+    await assert.rejects(tracked.confirm({ title: "t", message: "m" }), /confirm threw/)
+    await assert.rejects(tracked.prompt({ title: "t" }), /prompt threw/)
+    await assert.rejects(tracked.select({ title: "t", options: [] }), /select threw/)
+    assert.equal(tracker.isOpen(), false)
+    assert.deepEqual(changes, [true, false, true, false, true, false, true, false])
+})
+
 test("message and readable normalize unknown errors and values", () => {
     assert.equal(message(new Error("boom")), "boom")
     assert.equal(message({ message: "object message" }), "object message")
@@ -460,7 +486,7 @@ test("runFleetArgument dispatches every intent", async () => {
         task: () => void seen.push("task"),
         init: () => void seen.push("init"),
         toggleView: () => void seen.push("toggle"),
-        setViewMode: (mode) => void seen.push(`view:${mode}`),
+        selectViewMode: (mode) => void seen.push(`view:${mode}`),
         close: () => void seen.push("close"),
         refresh: () => void seen.push("refresh"),
         boardSync: () => void seen.push("boardsync"),
@@ -564,11 +590,12 @@ test("fleet actions open, close, and toggle the board panel", async () => {
     const shown = actionPorts({ viewMode: "panel" })
     const shownActions = createFleetActions(shown.ports)
     shownActions.open()
-    shownActions.closeBoard()
-    shownActions.setViewMode("popup")
+    shownActions.selectViewMode("popup")
     assert.deepEqual(shown.rec.panels, ["panel"])
     assert.equal(shown.rec.closed, 1)
     assert.deepEqual(shown.rec.views, ["popup"])
+    await Promise.resolve()
+    assert.deepEqual(shown.rec.panels, ["panel", "popup"])
 
     const toggled = actionPorts({ viewMode: "panel" })
     createFleetActions(toggled.ports).toggleView()
@@ -864,6 +891,9 @@ test("fleet actions handle arguments including refresh and unknown input", async
     const view = actionPorts()
     await createFleetActions(view.ports).handleArgument("popup")
     assert.deepEqual(view.rec.views, ["popup"])
+    assert.equal(view.rec.closed, 1)
+    await Promise.resolve()
+    assert.deepEqual(view.rec.panels, ["popup"])
 
     const help = fakeDialog()
     await createFleetActions(actionPorts({ dialog: help.port }).ports).handleArgument("help")
@@ -890,6 +920,32 @@ test("fleet actions handle arguments including refresh and unknown input", async
     await createFleetActions(statusFailure.ports).handleArgument("sync")
     assert.equal(statusFailure.rec.toasts[0].message, "status down")
     assert.deepEqual(statusFailure.rec.toasts[1], { message: "Board refreshed.", variant: undefined })
+})
+
+test("fleet actions select popup and panel presentations and reopen the board", async () => {
+    for (const mode of ["popup", "panel"] as const) {
+        const closed = actionPorts({ viewMode: mode === "popup" ? "panel" : "popup" })
+        await createFleetActions(closed.ports).handleArgument(mode)
+        assert.deepEqual(closed.rec.views, [mode])
+        assert.equal(closed.rec.closed, 1)
+        assert.deepEqual(closed.rec.panels, [mode])
+
+        const open = actionPorts({ viewMode: "panel" })
+        const actions = createFleetActions(open.ports)
+        actions.open()
+        open.rec.panels.length = 0
+        await actions.handleArgument(mode)
+        assert.deepEqual(open.rec.views, [mode])
+        assert.equal(open.rec.closed, 1)
+        assert.deepEqual(open.rec.panels, [mode])
+
+        const noSession = actionPorts({ routeIsSession: false })
+        await createFleetActions(noSession.ports).handleArgument(mode)
+        assert.deepEqual(noSession.rec.views, [mode])
+        assert.equal(noSession.rec.closed, 1)
+        assert.deepEqual(noSession.rec.panels, [])
+        assert.match(noSession.rec.toasts[0].message, /Open a session first/)
+    }
 })
 
 test("pure board helpers select, merge, and navigate without host state", () => {

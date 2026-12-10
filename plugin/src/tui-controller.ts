@@ -48,9 +48,13 @@ export function createDialogTracker(onChange?: (open: boolean) => void): DialogT
         count = Math.max(0, count + delta)
         onChange?.(count > 0)
     }
-    const track = <T>(action: () => Promise<T>): Promise<T> => {
+    const track = async <T>(action: () => Promise<T>): Promise<T> => {
         change(1)
-        return action().finally(() => change(-1))
+        try {
+            return await action()
+        } finally {
+            change(-1)
+        }
     }
     return {
         isOpen: () => count > 0,
@@ -243,7 +247,7 @@ export type FleetArgumentHandlers = {
     task(): void | Promise<void>
     init(): void | Promise<void>
     toggleView(): void | Promise<void>
-    setViewMode(mode: ViewMode): void | Promise<void>
+    selectViewMode(mode: ViewMode): void | Promise<void>
     close(): void | Promise<void>
     refresh(): void | Promise<void>
     boardSync(): void | Promise<void>
@@ -280,7 +284,7 @@ export async function runFleetArgument(input: string | undefined, handlers: Flee
         case "toggle-view":
             return handlers.toggleView()
         case "view-mode":
-            return handlers.setViewMode(command.mode)
+            return handlers.selectViewMode(command.mode)
         case "close":
             return handlers.close()
         case "refresh":
@@ -323,7 +327,7 @@ export type FleetActions = {
     open(): void
     closeBoard(): void
     toggleView(): void
-    setViewMode(mode: ViewMode): void
+    selectViewMode(mode: ViewMode): void
     openLoop(): Promise<void>
     init(): Promise<void>
     run(): Promise<void>
@@ -355,13 +359,12 @@ export function createFleetActions(ports: FleetActionPorts): FleetActions {
     }
     const open = () => openMode(ports.viewMode())
     const closeBoard = () => ports.closePanel()
-    const setViewMode = (mode: ViewMode) => ports.setViewMode(mode)
-    const toggleView = () => {
-        const next = ports.viewMode() === "popup" ? "panel" : "popup"
-        setViewMode(next)
+    const selectViewMode = (mode: ViewMode) => {
+        ports.setViewMode(mode)
         closeBoard()
-        queueMicrotask(() => openMode(next))
+        queueMicrotask(() => openMode(mode))
     }
+    const toggleView = () => selectViewMode(ports.viewMode() === "popup" ? "panel" : "popup")
 
     const refreshStatus = async (): Promise<BoardStatus | null> => {
         try {
@@ -614,7 +617,7 @@ export function createFleetActions(ports: FleetActionPorts): FleetActions {
             task,
             init,
             toggleView,
-            setViewMode,
+            selectViewMode,
             close: closeBoard,
             refresh: refreshCommand,
             boardSync: sync,
@@ -628,7 +631,7 @@ export function createFleetActions(ports: FleetActionPorts): FleetActions {
         open,
         closeBoard,
         toggleView,
-        setViewMode,
+        selectViewMode,
         openLoop,
         init,
         run,
@@ -897,7 +900,7 @@ export function createBoardController(ports: BoardPorts): BoardController {
         if (!checkEngine && state.fleetMissing) return
         refreshing = true
         const seq = ++refreshSeq
-        const quiet = silent && state.loaded
+        const quiet = silent && state.loaded && !state.fleetMissing
         if (!quiet) {
             commit({ loading: true, error: null })
         }
