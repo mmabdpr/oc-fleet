@@ -2,7 +2,13 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import {
     LOOP_AGENT,
+    LOOP_PARENT_KEY,
+    LOOP_SESSION_KEY,
     LOOP_TITLE,
+    isLoopParentEligible,
+    loopParentKey,
+    loopSessionArchiveFailure,
+    loopSessionKey,
     migrateLoopSession,
     pickLoopParent,
     refuseParentlessLoopSession,
@@ -104,6 +110,138 @@ test("returns no parent when every session is a child or archived", () => {
     assert.equal(parent, undefined)
 })
 
+test("skips an untracked legacy fleet loop in favor of a real root fleet session", () => {
+    // Legacy loops were created as the fleet agent with the loop title, so the
+    // agent filter alone would pick the orphan and never archive it.
+    const parent = selectLoopParent([
+        { id: "ses_legacy_loop", agent: "fleet", title: LOOP_TITLE, time: { updated: 100 } },
+        { id: "ses_root", agent: "fleet", title: "Main fleet chat", time: { updated: 10 } },
+    ])
+
+    assert.equal(parent, "ses_root")
+})
+
+test("returns no parent when only an untracked legacy fleet loop exists", () => {
+    const parent = selectLoopParent([
+        { id: "ses_legacy_loop", agent: "fleet", title: LOOP_TITLE, time: { updated: 100 } },
+        { id: "ses_loop_child", parentID: "ses_legacy_loop", agent: LOOP_AGENT, time: { updated: 200 } },
+    ])
+
+    assert.equal(parent, undefined)
+})
+
+test("excludes a tracked loop id from the root coordinator candidates", () => {
+    const parent = selectLoopParent(
+        [
+            { id: "ses_orphan", agent: "fleet", title: "Main fleet chat", time: { updated: 100 } },
+            { id: "ses_root", agent: "fleet", title: "Main fleet chat", time: { updated: 10 } },
+        ],
+        ["ses_orphan"],
+    )
+
+    assert.equal(parent, "ses_root")
+})
+
+test("prefers a timestamped root fleet session over one without a timestamp", () => {
+    const parent = selectLoopParent([
+        { id: "ses_untimed", agent: "fleet" },
+        { id: "ses_timed", agent: "fleet", time: { updated: 1 } },
+    ])
+
+    assert.equal(parent, "ses_timed")
+})
+
+test("keeps a timestamped root fleet session over an untimed later candidate", () => {
+    const parent = selectLoopParent([
+        { id: "ses_timed", agent: "fleet", time: { updated: 10 } },
+        { id: "ses_untimed", agent: "fleet" },
+    ])
+
+    assert.equal(parent, "ses_timed")
+})
+
+test("prefixes loop storage keys with the project root", () => {
+    assert.equal(loopSessionKey("/repo"), `${LOOP_SESSION_KEY}:/repo`)
+    assert.equal(loopParentKey("/repo"), `${LOOP_PARENT_KEY}:/repo`)
+})
+
+test("accepts a live root fleet session in the project as a loop parent", () => {
+    const eligible = isLoopParentEligible(
+        {
+            id: "ses_root",
+            agent: "fleet",
+            title: "Main fleet chat",
+            location: { directory: "/repo" },
+            time: { updated: 10 },
+        },
+        { projectRoot: "/repo", loopIDs: ["ses_loop"] },
+    )
+
+    assert.equal(eligible, true)
+})
+
+test("accepts a root fleet session when the parent scope is omitted", () => {
+    assert.equal(isLoopParentEligible({ id: "ses_root", agent: "fleet" }), true)
+})
+
+test("rejects a child session as a loop parent", () => {
+    assert.equal(
+        isLoopParentEligible({
+            id: "ses_worker",
+            parentID: "ses_root",
+            agent: "fleet",
+            title: "Main fleet chat",
+            location: { directory: "/repo" },
+        }),
+        false,
+    )
+})
+
+test("rejects an archived root session as a loop parent", () => {
+    assert.equal(
+        isLoopParentEligible({
+            id: "ses_root",
+            agent: "fleet",
+            title: "Main fleet chat",
+            location: { directory: "/repo" },
+            time: { updated: 10, archived: 20 },
+        }),
+        false,
+    )
+})
+
+test("rejects non-fleet and loop-agent sessions as loop parents", () => {
+    assert.equal(isLoopParentEligible({ id: "ses_build", agent: "build", location: { directory: "/repo" } }), false)
+    assert.equal(isLoopParentEligible({ id: "ses_loop", agent: LOOP_AGENT, location: { directory: "/repo" } }), false)
+})
+
+test("rejects a legacy fleet loop session by its loop title", () => {
+    assert.equal(
+        isLoopParentEligible({
+            id: "ses_legacy_loop",
+            agent: "fleet",
+            title: LOOP_TITLE,
+            location: { directory: "/repo" },
+        }),
+        false,
+    )
+})
+
+test("rejects a known loop session id as a loop parent", () => {
+    assert.equal(isLoopParentEligible({ id: "ses_orphan", agent: "fleet" }, { loopIDs: ["ses_orphan"] }), false)
+})
+
+test("rejects a root session from another project or without a location", () => {
+    assert.equal(
+        isLoopParentEligible(
+            { id: "ses_root", agent: "fleet", location: { directory: "/repo" } },
+            { projectRoot: "/other" },
+        ),
+        false,
+    )
+    assert.equal(isLoopParentEligible({ id: "ses_root", agent: "fleet" }, { projectRoot: "/repo" }), false)
+})
+
 test("uses the root coordinator for a background tick with no explicit parent", () => {
     assert.equal(pickLoopParent(undefined, "ses_coordinator"), "ses_coordinator")
 })
@@ -143,4 +281,22 @@ test("keeps the parentless refusal and reports an archive failure with the sessi
     assert.match(error.message, /without a parent/)
     assert.match(error.message, /archive denied/)
     assert.equal((error.cause as Error).message, "archive denied")
+})
+
+test("reports a failed orphan archive with the loop session id", () => {
+    const error = loopSessionArchiveFailure("ses_loop", new Error("archive denied"))
+
+    assert.match(error.message, /ses_loop/)
+    assert.match(error.message, /cannot be archived/)
+    assert.match(error.message, /refusing to replace it/)
+    assert.match(error.message, /archive denied/)
+    assert.equal((error.cause as Error).message, "archive denied")
+})
+
+test("reports a non-error orphan archive failure with the loop session id", () => {
+    const error = loopSessionArchiveFailure("ses_loop", "archive denied")
+
+    assert.match(error.message, /ses_loop/)
+    assert.match(error.message, /archive denied/)
+    assert.equal(error.cause, "archive denied")
 })

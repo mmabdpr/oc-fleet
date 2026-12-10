@@ -8,7 +8,9 @@ import {
     LOOP_PARENT_KEY,
     LOOP_SESSION_KEY,
     LOOP_TITLE,
+    isLoopParentEligible,
     loopParentKey,
+    loopSessionArchiveFailure,
     loopSessionKey,
     migrateLoopSession,
     pickLoopParent,
@@ -124,24 +126,47 @@ export default Plugin.define({
             }
         }
 
-        const validParent = async (
-            _projectRoot: string,
-            parentSessionID: string | undefined,
-            sessionID?: string,
-        ): Promise<string | undefined> => {
-            if (!parentSessionID || parentSessionID === sessionID) {
-                return undefined
-            }
-            return (await getSessionInfo(parentSessionID)) ? parentSessionID : undefined
+        const loopIDsFor = async (projectRoot: string): Promise<string[]> => {
+            const stored = await ctx.storage.get(sessionKeyFor(projectRoot)).catch(() => undefined)
+            const legacy = await ctx.storage.get(LOOP_SESSION_KEY).catch(() => undefined)
+            return [
+                ...new Set(
+                    [loopSessions.get(projectRoot), stored, legacy].filter(
+                        (value): value is string => typeof value === "string" && value.length > 0,
+                    ),
+                ),
+            ]
         }
 
-        const coordinatorSession = async (projectRoot: string): Promise<string | undefined> => {
+        const validParent = async (
+            projectRoot: string,
+            parentSessionID: string | undefined,
+            loopIDs: ReadonlyArray<string>,
+        ): Promise<string | undefined> => {
+            if (!parentSessionID) {
+                return undefined
+            }
+            const info = await getSessionInfo(parentSessionID)
+            if (!info) {
+                return undefined
+            }
+            return isLoopParentEligible(info, { projectRoot, loopIDs }) ? parentSessionID : undefined
+        }
+
+        const coordinatorSession = async (
+            projectRoot: string,
+            loopIDs: ReadonlyArray<string>,
+        ): Promise<string | undefined> => {
             try {
-                let response = await ctx.session.list({ directory: projectRoot, parentID: null })
+                let response = await ctx.session.list({
+                    directory: projectRoot,
+                    parentID: null,
+                    archived: false,
+                })
                 if (response.data.length === 0) {
-                    response = await ctx.session.list({ directory: projectRoot })
+                    response = await ctx.session.list({ directory: projectRoot, archived: false })
                 }
-                return selectLoopParent(response.data)
+                return selectLoopParent(response.data, loopIDs)
             } catch (error) {
                 console.warn(`[oc-fleet] cannot find a parent session for the loop: ${message(error)}`)
                 return undefined
@@ -152,8 +177,9 @@ export default Plugin.define({
             projectRoot: string,
             parentSessionID?: string,
         ): Promise<string | undefined> => {
-            const explicit = await validParent(projectRoot, parentSessionID)
-            const coordinator = explicit ? undefined : await coordinatorSession(projectRoot)
+            const loopIDs = await loopIDsFor(projectRoot)
+            const explicit = await validParent(projectRoot, parentSessionID, loopIDs)
+            const coordinator = explicit ? undefined : await coordinatorSession(projectRoot, loopIDs)
             return pickLoopParent(explicit, coordinator)
         }
 
@@ -184,16 +210,22 @@ export default Plugin.define({
         }
 
         const retireSession = async (projectRoot: string, sessionID: string, archive = false) => {
+            // Archive before clearing tracking so a failed archive aborts the caller
+            // instead of leaving a live loop behind while a replacement is created.
+            if (archive) {
+                try {
+                    await ctx.session.update({ sessionID: sessionID, archived: true })
+                } catch (error) {
+                    throw loopSessionArchiveFailure(sessionID, error)
+                }
+            } else {
+                await ctx.session.remove({ sessionID: sessionID }).catch(() => undefined)
+            }
             loopSessions.delete(projectRoot)
             await ctx.storage.remove(sessionKeyFor(projectRoot)).catch(() => undefined)
             const legacy = await ctx.storage.get(LOOP_SESSION_KEY).catch(() => undefined)
             if (legacy === sessionID) {
                 await ctx.storage.remove(LOOP_SESSION_KEY).catch(() => undefined)
-            }
-            if (archive) {
-                await ctx.session.update({ sessionID: sessionID, archived: true }).catch(() => undefined)
-            } else {
-                await ctx.session.remove({ sessionID: sessionID }).catch(() => undefined)
             }
             await engineFor(projectRoot)
                 .call("loop_reset", {}, projectRoot)
