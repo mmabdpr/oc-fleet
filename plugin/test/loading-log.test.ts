@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import test from "node:test"
@@ -76,6 +76,60 @@ test("rotates the active file when the next event exceeds the limit", () => {
         assert.doesNotMatch(rotated, /"event":"three"/)
         assert.match(readFileSync(path, "utf8"), /"event":"three"/)
         assert.doesNotMatch(readFileSync(path, "utf8"), /"event":"one"/)
+    } finally {
+        rmSync(root, { recursive: true, force: true })
+    }
+})
+
+test("sanitizes nested payloads and bounds log values", () => {
+    const root = mkdtempSync(join(tmpdir(), "oc-fleet-log-"))
+    try {
+        const path = appendLoadingLog(root, "e".repeat(200), {
+            skip: undefined,
+            big: 10n,
+            symbol: Symbol("fleet"),
+            emptySymbol: Symbol(),
+            fn: () => {},
+            deep: [[[["deep"]]]],
+            list: Array.from({ length: 25 }, (_, index) => index),
+            long: "z".repeat(450),
+            nil: null,
+            ok: false,
+            count: 7,
+            env: { SECRET: "value" },
+        })
+        const entry = JSON.parse(readFileSync(path, "utf8").trim()) as Record<string, unknown>
+        assert.equal("skip" in entry, false)
+        assert.equal(entry.big, "10")
+        assert.equal(entry.symbol, "fleet")
+        assert.equal(entry.emptySymbol, "symbol")
+        assert.equal(entry.fn, "[unserializable]")
+        assert.deepEqual(entry.deep, [[[["[truncated]"]]]])
+        assert.deepEqual(
+            entry.list,
+            Array.from({ length: 20 }, (_, index) => index),
+        )
+        assert.equal(String(entry.long).length, 401)
+        assert.match(String(entry.long), /…$/)
+        assert.equal(entry.nil, null)
+        assert.equal(entry.ok, false)
+        assert.equal(entry.count, 7)
+        assert.equal(entry.env, "[redacted]")
+        assert.equal(String(entry.event).length, 121)
+    } finally {
+        rmSync(root, { recursive: true, force: true })
+    }
+})
+
+test("logging failures never throw and still return the diagnostic path", () => {
+    const root = mkdtempSync(join(tmpdir(), "oc-fleet-log-"))
+    try {
+        const blocker = join(root, "blocker")
+        writeFileSync(blocker, "not a directory")
+        const target = join(root, "blocker", "nested")
+        const path = appendLoadingLog(target, "broken")
+        assert.equal(path, resolve(target, ".fleet/logs/loading.jsonl"))
+        assert.equal(existsSync(path), false)
     } finally {
         rmSync(root, { recursive: true, force: true })
     }
