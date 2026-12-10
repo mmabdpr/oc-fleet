@@ -864,17 +864,17 @@ export async function maintenanceMenu(api: ActionApi, refresh?: () => void | Pro
 }
 
 type SyncDraft = {
-    provider?: "github" | "gitlab"
-    mode?: "import" | "export" | "bidirectional"
-    owner?: string
-    repo?: string
-    number?: string
-    name?: string
-    importNew?: boolean
-    exportNew?: boolean
-    closeRemoteOnDone?: boolean
-    conflictPolicy?: "skip" | "block"
-    mapping?: Record<string, string>
+    provider: "github" | "gitlab"
+    mode: "import" | "export" | "bidirectional"
+    owner: string
+    repo: string
+    number: string
+    name: string
+    importNew: boolean
+    exportNew: boolean
+    closeRemoteOnDone: boolean
+    conflictPolicy: "skip" | "block"
+    mapping: Record<string, string>
 }
 
 const syncDrafts = new Map<string, SyncDraft>()
@@ -898,13 +898,13 @@ function syncDraft(api: ActionApi, status: SyncStatus): SyncDraft {
             config.mode === "import" || config.mode === "export" || config.mode === "bidirectional"
                 ? config.mode
                 : "bidirectional",
-        owner: config.board.owner,
-        repo: config.board.repo,
-        number: config.board.number === undefined ? undefined : String(config.board.number),
-        name: config.board.name,
-        importNew: config.import_new,
-        exportNew: config.export_new,
-        closeRemoteOnDone: config.close_remote_on_done,
+        owner: config.board.owner ?? "",
+        repo: config.board.repo ?? "",
+        number: config.board.number === undefined ? "" : String(config.board.number),
+        name: config.board.name ?? "",
+        importNew: config.import_new ?? true,
+        exportNew: config.export_new ?? false,
+        closeRemoteOnDone: config.close_remote_on_done ?? false,
         conflictPolicy: config.conflict_policy === "block" ? "block" : "skip",
         mapping: { ...DEFAULT_MAPPING, ...(config.mapping ?? {}) },
     }
@@ -927,7 +927,7 @@ async function collectSyncConfig(
             { value: "github", title: "GitHub" },
             { value: "gitlab", title: "GitLab" },
         ],
-        current.provider ?? "github",
+        current.provider,
     )
     if (!provider) return
     const mode = await api.select(
@@ -937,20 +937,16 @@ async function collectSyncConfig(
             { value: "import", title: "Pull/import only" },
             { value: "export", title: "Push/export only" },
         ],
-        current.mode ?? "bidirectional",
+        current.mode,
     )
     if (!mode) return
-    const owner = valueOrAbort(await api.prompt("Board owner/group", { value: current.owner ?? "" }))
+    const owner = valueOrAbort(await api.prompt("Board owner/group", { value: current.owner }))
     if (owner === null) return
-    const repo = valueOrAbort(
-        await api.prompt("Repository (optional full project path)", { value: current.repo ?? "" }),
-    )
+    const repo = valueOrAbort(await api.prompt("Repository (optional full project path)", { value: current.repo }))
     if (repo === null) return
-    const numberText = valueOrAbort(
-        await api.prompt("Project/board number (optional)", { value: current.number ?? "" }),
-    )
+    const numberText = valueOrAbort(await api.prompt("Project/board number (optional)", { value: current.number }))
     if (numberText === null) return
-    const name = valueOrAbort(await api.prompt("Board name (optional)", { value: current.name ?? "" }))
+    const name = valueOrAbort(await api.prompt("Board name (optional)", { value: current.name }))
     if (name === null) return
     const importNew = await api.select(
         "Import new remote issues",
@@ -958,7 +954,7 @@ async function collectSyncConfig(
             { value: true, title: "Yes" },
             { value: false, title: "No" },
         ],
-        current.importNew ?? true,
+        current.importNew,
     )
     if (importNew === undefined) return
     const exportNew = await api.select(
@@ -967,7 +963,7 @@ async function collectSyncConfig(
             { value: false, title: "No" },
             { value: true, title: "Yes, create remote items" },
         ],
-        current.exportNew ?? false,
+        current.exportNew,
     )
     if (exportNew === undefined) return
     const closeRemoteOnDone = await api.select(
@@ -976,7 +972,7 @@ async function collectSyncConfig(
             { value: false, title: "Never (safe)" },
             { value: true, title: "Requested (not applied; never closes)" },
         ],
-        current.closeRemoteOnDone ?? false,
+        current.closeRemoteOnDone,
     )
     if (closeRemoteOnDone === undefined) return
     const conflictPolicy = await api.select(
@@ -985,7 +981,7 @@ async function collectSyncConfig(
             { value: "skip", title: "Skip and mark conflict" },
             { value: "block", title: "Block the Fleet task" },
         ],
-        current.conflictPolicy ?? "skip",
+        current.conflictPolicy,
     )
     if (!conflictPolicy) return
     const mapping: Record<string, string> = {}
@@ -993,7 +989,7 @@ async function collectSyncConfig(
         const value = valueOrAbort(
             await api.prompt(`Mapping: ${key}`, {
                 description: "Board column or issue label",
-                value: current.mapping?.[key] ?? DEFAULT_MAPPING[key],
+                value: current.mapping[key],
             }),
         )
         if (value === null) return
