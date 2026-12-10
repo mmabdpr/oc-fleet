@@ -123,6 +123,25 @@ public sealed class BehaviorTests
     }
 
     [Fact]
+    public void ClaimNextDiscardsAPartialWorktreeAndReclaimsTheTask()
+    {
+        using var repo = new TestRepo();
+        var board = FleetBoard.Open(repo.Root);
+        var task = AddReady(board, "partial worktree", "src/partial.cs");
+        var partial = board.WorktreePath(task.Id);
+        Directory.CreateDirectory(partial);
+        File.WriteAllText(Path.Combine(partial, "leftover.txt"), "partial\n");
+
+        var claimed = board.ClaimNext();
+
+        Assert.NotNull(claimed);
+        Assert.Equal(task.Id, claimed.Id);
+        Assert.Equal(TaskStatus.Doing, claimed.Status);
+        Assert.True(File.Exists(Path.Combine(claimed.Worktree!, ".git")));
+        Assert.False(File.Exists(Path.Combine(partial, "leftover.txt")));
+    }
+
+    [Fact]
     public void QuotaFallsBackToDeepSeekAndNeverThrows()
     {
         using var repo = new TestRepo();
