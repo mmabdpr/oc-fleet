@@ -1314,6 +1314,7 @@ test("syncMenu renders status for configured and empty boards", async () => {
 
     const missingConfig = syncStatus({}, {})
     missingConfig.config_exists = false
+    missingConfig.config.mapping = undefined as unknown as Record<string, string>
     const missing = fakeApi({
         root: "/sync/status/missing",
         selects: ["status"],
@@ -1321,6 +1322,7 @@ test("syncMenu renders status for configured and empty boards", async () => {
     })
     await syncMenu(missing.api)
     assert.match(missing.alerts[0].message, /config: missing/)
+    assert.match(missing.alerts[0].message, /mapping: —/)
 })
 
 test("syncMenu dismisses and disables sync", async () => {
@@ -1616,6 +1618,71 @@ test("syncMenu normalizes malformed stored sync config to safe defaults", async 
             conflict_policy: "skip",
         },
     })
+})
+
+test("syncMenu falls back to defaults for malformed mapping values", async () => {
+    const fake = fakeApi({
+        root: "/sync/plan/malformed/mapping",
+        selects: [...SYNC_SELECTS],
+        prompts: [...SYNC_PROMPTS],
+        call: (method) => {
+            if (method === "sync_status")
+                return syncStatus({
+                    mapping: {
+                        backlog: null,
+                        ready: undefined,
+                        doing: "Backlog",
+                        review: "",
+                    } as unknown as Record<string, string>,
+                })
+            if (method === "sync_plan") return syncPlan()
+            return undefined
+        },
+    })
+    await syncMenu(fake.api, undefined, "plan")
+    assert.equal(fake.prompts[4].options?.value, "Todo")
+    assert.equal(fake.prompts[5].options?.value, "Todo")
+    assert.equal(fake.prompts[6].options?.value, "Backlog")
+    assert.equal(fake.prompts[7].options?.value, "")
+    assert.equal(fake.prompts[8].options?.value, "Blocked")
+    assert.equal(fake.prompts[9].options?.value, "Done")
+})
+
+test("syncMenu starts a fresh export-mode draft from stored config", async () => {
+    const fake = fakeApi({
+        root: "/sync/plan/export/fresh",
+        selects: ["github", "export", true, false, false, "skip"],
+        prompts: [...SYNC_PROMPTS],
+        call: (method) => {
+            if (method === "sync_status") return syncStatus({ mode: "export" })
+            if (method === "sync_plan") return syncPlan({ mode: "export" })
+            return undefined
+        },
+    })
+    await syncMenu(fake.api, undefined, "plan")
+    assert.equal(fake.selectRecords[1].title, "Sync mode")
+    assert.equal(fake.selectRecords[1].current, "export")
+    assert.deepEqual(fake.calls.at(-1), {
+        method: "sync_plan",
+        params: {
+            provider: "github",
+            mode: "export",
+            board: { owner: "acme", repo: "widgets", number: 4, name: "Delivery" },
+            mapping: {
+                backlog: "Todo",
+                ready: "Ready",
+                doing: "In Progress",
+                review: "Review",
+                blocked: "Blocked",
+                done: "Done",
+            },
+            import_new: true,
+            export_new: false,
+            close_remote_on_done: false,
+            conflict_policy: "skip",
+        },
+    })
+    assert.match(fake.alerts[0].message, /^github\/export/)
 })
 
 test("syncMenu enables the planned configuration only after confirmation", async () => {
