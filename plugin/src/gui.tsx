@@ -3,198 +3,43 @@ import { Schema } from "effect"
 import { Command, MenuItem, Panel, Plugin, TitlebarItem, usePlugin } from "@opencode/plugin/gui"
 import { FleetGui, callServer, clearInbox } from "./gui-ipc"
 import { versionLabel } from "./version-label"
-import { isFleetMissingError, isFleetUninitialized } from "./fleet-state"
-import { detailMeta, deliveryView } from "./ui-model"
-import { chooseFleetCommand, chooseTaskAction, runTaskAction, type ActionApi, type SelectOption } from "./ui-actions"
-
-type Status = {
-    root: string
-    counts: Record<string, number>
-    wip: { doing: number; max: number; load: number; max_load: number; mode: string }
-    capacity?: { reason?: string; hard_block?: boolean }
-    needs_tick: boolean
-    reasons: string[]
-    paused?: boolean
-    plugin_version?: string
-    engine_version?: string
-    engine_protocol?: number
-    loading_log?: string
-    in_flight: Array<{ id: string; title: string; size: string; owner?: string }>
-    reviews_pending: Array<{
-        id: string
-        title: string
-        approvals: number
-        required: number
-        verified: boolean
-    }>
-    ready: Array<{ id: string; title: string; size: string; risk: string; claimable: boolean }>
-    blocked: Array<{ id: string; title: string; reason?: string }>
-    done_unintegrated: Array<{ id: string; title: string }>
-    expired_leases: string[]
-}
-
-type Task = { id: string; title: string; status: string }
-
-type LoopInfo = {
-    paused: boolean
-    session?: string
-    parent?: string
-    title?: string
-    running?: boolean
-    ticks?: number
-}
-
-type EngineEnsure = {
-    ok: boolean
-    root: string
-    initialized: boolean
-    version: string
-    protocol: number
-    restarted: boolean
-}
-
-type Delivery = {
-    url?: string
-    provider?: string
-    pull_request_number?: number
-    checks_state?: string
-    checks_total?: number
-    checks_passing?: number
-    checks_failing?: number
-    checks_pending?: number
-    review_state?: string
-    approvals?: number
-    changes_requested?: number
-    mergeable?: string
-    merge_state?: string
-    merged?: boolean
-    merged_at?: string
-    merge_sha?: string
-}
-
-type BoardTask = {
-    id: string
-    title: string
-    status: string
-    size: string
-    risk: string
-    priority: number
-    approvals: number
-    review_count: number
-    deps: string[]
-    blocked_reason?: string
-    lease_expired: boolean
-    integrated_at?: string
-    owner?: string
-    updated_at: string
-    delivery?: Delivery
-}
-
-type TaskLink = { id: string; title: string; status: string }
-
-type ReviewRecord = {
-    id: number
-    at: string
-    model_family: string
-    model_id?: string
-    verdict: string
-    summary: string
-    findings: string
-    session?: string
-    head_sha?: string
-}
-
-type VerificationRecord = {
-    id: number
-    at: string
-    status: string
-    evidence: string
-    session?: string
-    head_sha?: string
-}
-
-type TaskEventRecord = {
-    id: number
-    at: string
-    kind: string
-    actor?: string
-    data?: unknown
-}
-
-type TaskDetail = {
-    id: string
-    title: string
-    status: string
-    body?: string
-    acceptance?: string
-    checkpoint?: string
-    touches: string[]
-    size: string
-    risk: string
-    priority: number
-    review_count: number
-    verify_required: boolean
-    owner?: string
-    owner_session?: string
-    lease_until?: string
-    worktree?: string
-    branch?: string
-    head_sha?: string
-    integration_sha?: string
-    attempts: number
-    block_count: number
-    blocked_reason?: string
-    parent_id?: string
-    children?: TaskLink[]
-    iteration: number
-    created_at: string
-    updated_at: string
-    completed_at?: string
-    integrated_at?: string
-    deps: string[]
-    dependents: string[]
-    deps_done: boolean
-    approvals: number
-    approving_families: string[]
-    review_total: number
-    verified: boolean
-    lease_expired: boolean
-    can_finish: boolean
-    delivery?: Delivery
-    sync_reference?: string
-    reviews?: ReviewRecord[]
-    verifications?: VerificationRecord[]
-    events?: TaskEventRecord[]
-}
-
-type ProjectRule = {
-    id: string
-    title: string
-    text: string
-    kind: string
-    severity: string
-    enforcement: string
-    check?: string
-    scope: string[]
-    source: string
-    source_task?: string
-    prevention_task?: string
-    created_at: string
-    updated_at: string
-    active: boolean
-}
-
-type RulesResponse = {
-    count: number
-    rules: ProjectRule[]
-    markdown: string
-}
-
-type MarkdownBlock = {
-    kind: "heading" | "text" | "bullet" | "code"
-    level?: number
-    text: string
-}
+import { deliveryView } from "./ui-model"
+import type { SelectOption } from "./ui-actions"
+import {
+    EMPTY_DETAIL_STATE,
+    EMPTY_RULES_STATE,
+    compact,
+    coordinatorId,
+    coordinatorLabel,
+    countsLine,
+    createBoardActionsController,
+    createDetailController,
+    createRefreshController,
+    createRulesController,
+    createSetupController,
+    detailChildTasks,
+    detailDependencyTasks,
+    detailMetaRows,
+    detailTrail,
+    loadLine,
+    message,
+    parseMarkdown,
+    riskColor,
+    statusTone,
+    tickLine,
+    verdictTone,
+    visibleTasks,
+    when,
+    type BoardTask,
+    type DetailState,
+    type GuiSession,
+    type LoopInfo,
+    type ProjectRule,
+    type RulesState,
+    type Status,
+    type TaskDetail,
+    type TaskLink,
+} from "./gui-controller"
 
 const definition = Plugin.define({
     i18n: {
@@ -281,13 +126,14 @@ export default Plugin.define({
             boardDialog?.close()
             boardDialog = undefined
         }
-        const openPopup = (current: NonNullable<ReturnType<typeof session>>) => {
+        const openPopup = (current: GuiSession) => {
             closePopup()
-            ctx.layout.close(panelKey(), current)
+            const target = current as NonNullable<ReturnType<typeof session>>
+            ctx.layout.close(panelKey(), target)
             boardDialog = ctx.dialogs.open((dialog) => (
                 <BoardPopup
-                    session={current}
-                    onSwitchView={() => switchView(current)}
+                    session={target}
+                    onSwitchView={() => setup.switchView(target)}
                     onClose={() => {
                         boardDialog = undefined
                         dialog.close()
@@ -295,44 +141,37 @@ export default Plugin.define({
                 />
             ))
         }
-        const openSide = (current: NonNullable<ReturnType<typeof session>>) => {
+        const openSide = (current: GuiSession) => {
             closePopup()
-            if (!ctx.layout.side.opened(current)) ctx.layout.side.toggle(current)
-            ctx.layout.open(panelKey(), current)
+            const target = current as NonNullable<ReturnType<typeof session>>
+            if (!ctx.layout.side.opened(target)) ctx.layout.side.toggle(target)
+            ctx.layout.open(panelKey(), target)
         }
-        const open = () => {
-            const current = session()
-            if (!current) {
-                void ctx.dialogs.alert({
-                    title: ctx.t("title"),
-                    description: ctx.t("board.noSession"),
-                })
-                return
-            }
-            if (viewMode() === "popup") openPopup(current)
-            else openSide(current)
-        }
-        const switchView = (current = session()) => {
-            if (!current) {
-                void ctx.dialogs.alert({
-                    title: ctx.t("title"),
-                    description: ctx.t("board.noSession"),
-                })
-                return
-            }
-            const next = viewMode() === "side" ? "popup" : "side"
-            view.update((draft) => {
-                draft.mode = next
-            })
-            if (next === "popup") openPopup(current)
-            else openSide(current)
-            ctx.toast.show({
-                title: ctx.t("title"),
-                description:
-                    next === "popup" ? "Fleet board opens as a popup." : "Fleet board opens in the side panel.",
-                variant: "default",
-            })
-        }
+        const bridge = ctx.main(FleetGui)
+        const setup = createSetupController({
+            session,
+            t: (key) => ctx.t(key),
+            toast: (description, variant) => ctx.toast.show({ title: ctx.t("title"), description, variant }),
+            dialogs: {
+                alert: (options) => ctx.dialogs.alert(options),
+                prompt: (options) => ctx.dialogs.prompt(options),
+            },
+            bridge: {
+                call: (input) => bridge.call(input),
+                tick: (input) => bridge.tick(input),
+                pause: (input) => bridge.pause(input),
+                resume: (input) => bridge.resume(input),
+                loop: (input) => bridge.loop(input),
+            },
+            openTab: (server, id) => ctx.tabs.open({ server, id }, { focus: true }),
+            viewMode,
+            setViewMode: (mode) =>
+                view.update((draft) => {
+                    draft.mode = mode
+                }),
+            openPopup,
+            openSide,
+        })
 
         ctx.add(Panel, () => {
             const boardTab = {
@@ -346,7 +185,7 @@ export default Plugin.define({
                 width: 640,
                 list: (input) => (input.open.includes("board") ? [boardTab] : []),
                 render: (props) => (
-                    <Board session={props.session} view="side" onSwitchView={() => switchView(props.session)} />
+                    <Board session={props.session} view="side" onSwitchView={() => setup.switchView(props.session)} />
                 ),
             }
         })
@@ -356,14 +195,14 @@ export default Plugin.define({
             title: ctx.t("command.open"),
             group: ctx.t("title"),
             slash: { name: "fleet" },
-            run: open,
+            run: setup.open,
         }))
 
         ctx.add(Command, () => ({
             id: "view",
             title: ctx.t("command.view"),
             group: ctx.t("title"),
-            run: () => switchView(),
+            run: () => setup.switchView(),
         }))
 
         ctx.add(MenuItem, () => ({
@@ -372,7 +211,7 @@ export default Plugin.define({
             title: ctx.t("panel.title"),
             icon: "folder" as const,
             description: "Kanban board",
-            run: open,
+            run: setup.open,
         }))
 
         ctx.add(TitlebarItem, () => ({
@@ -380,200 +219,54 @@ export default Plugin.define({
             label: "Fleet",
             title: ctx.t("command.open"),
             icon: "folder" as const,
-            run: open,
+            run: setup.open,
         }))
 
         ctx.add(Command, () => ({
             id: "run",
             title: ctx.t("command.run"),
             group: ctx.t("title"),
-            run: async () => {
-                const current = session()
-                if (!current) return
-                try {
-                    const result = (await ctx.main(FleetGui).tick({
-                        root: current.directory,
-                        force: true,
-                        parent: current.id,
-                    })) as { started: boolean; reason?: string }
-                    ctx.toast.show({
-                        title: ctx.t("title"),
-                        description: result.started ? "Fleet tick started." : (result.reason ?? "Nothing to do."),
-                        variant: result.started ? "success" : "default",
-                    })
-                } catch (error) {
-                    ctx.toast.show({
-                        title: ctx.t("title"),
-                        description: message(error),
-                        variant: "error",
-                    })
-                }
-            },
+            run: setup.run,
         }))
 
         ctx.add(Command, () => ({
             id: "loop",
             title: ctx.t("command.loop"),
             group: ctx.t("title"),
-            run: async () => {
-                const current = session()
-                if (!current) {
-                    void ctx.dialogs.alert({
-                        title: ctx.t("title"),
-                        description: ctx.t("board.noSession"),
-                    })
-                    return
-                }
-                try {
-                    const loop = (await ctx.main(FleetGui).loop({ root: current.directory })) as LoopInfo
-                    if (!loop.session) {
-                        ctx.toast.show({
-                            title: ctx.t("title"),
-                            description: "No Fleet loop yet. Run a tick first.",
-                            variant: "default",
-                        })
-                        return
-                    }
-                    ctx.tabs.open({ server: current.server.id, id: loop.session }, { focus: true })
-                } catch (error) {
-                    ctx.toast.show({
-                        title: ctx.t("title"),
-                        description: message(error),
-                        variant: "error",
-                    })
-                }
-            },
+            run: setup.openLoop,
         }))
 
         ctx.add(Command, () => ({
             id: "pause",
             title: ctx.t("command.pause"),
             group: ctx.t("title"),
-            run: async () => {
-                const current = session()
-                if (!current) return
-                try {
-                    await ctx.main(FleetGui).pause({ root: current.directory })
-                    ctx.toast.show({
-                        title: ctx.t("title"),
-                        description: "Auto ticks paused.",
-                        variant: "success",
-                    })
-                } catch (error) {
-                    ctx.toast.show({
-                        title: ctx.t("title"),
-                        description: message(error),
-                        variant: "error",
-                    })
-                }
-            },
+            run: setup.pause,
         }))
 
         ctx.add(Command, () => ({
             id: "resume",
             title: ctx.t("command.resume"),
             group: ctx.t("title"),
-            run: async () => {
-                const current = session()
-                if (!current) return
-                try {
-                    await ctx.main(FleetGui).resume({ root: current.directory })
-                    ctx.toast.show({
-                        title: ctx.t("title"),
-                        description: "Auto ticks resumed.",
-                        variant: "success",
-                    })
-                } catch (error) {
-                    ctx.toast.show({
-                        title: ctx.t("title"),
-                        description: message(error),
-                        variant: "error",
-                    })
-                }
-            },
+            run: setup.resume,
         }))
 
         ctx.add(Command, () => ({
             id: "add",
             title: ctx.t("command.add"),
             group: ctx.t("title"),
-            run: async () => {
-                const current = session()
-                if (!current) return
-                const title = await ctx.dialogs.prompt({
-                    title: ctx.t("board.add"),
-                    placeholder: "Thin vertical slice",
-                })
-                if (!title) return
-                const acceptance = await ctx.dialogs.prompt({
-                    title: "Acceptance criteria",
-                    placeholder: "What must be true when this is done?",
-                })
-                try {
-                    const response = (await ctx.main(FleetGui).call({
-                        root: current.directory,
-                        method: "add",
-                        params: {
-                            title,
-                            acceptance: acceptance ?? "",
-                            ready: Boolean(acceptance),
-                        },
-                    })) as { result: Task }
-                    ctx.toast.show({
-                        title: ctx.t("title"),
-                        description: `${response.result.id} created.`,
-                        variant: "success",
-                    })
-                } catch (error) {
-                    ctx.toast.show({
-                        title: ctx.t("title"),
-                        description: message(error),
-                        variant: "error",
-                    })
-                }
-            },
+            run: setup.add,
         }))
 
         ctx.add(Command, () => ({
             id: "context",
             title: ctx.t("command.context"),
             group: ctx.t("title"),
-            run: async () => {
-                const current = session()
-                if (!current) {
-                    void ctx.dialogs.alert({
-                        title: ctx.t("title"),
-                        description: ctx.t("board.noSession"),
-                    })
-                    return
-                }
-                try {
-                    const response = (await ctx.main(FleetGui).call({
-                        root: current.directory,
-                        method: "context",
-                        params: {},
-                    })) as { result: { text?: string } }
-                    await ctx.dialogs.alert({
-                        title: ctx.t("command.context"),
-                        description: response.result.text ?? "No context.",
-                    })
-                } catch (error) {
-                    ctx.toast.show({
-                        title: ctx.t("title"),
-                        description: message(error),
-                        variant: "error",
-                    })
-                }
-            },
+            run: setup.context,
         }))
     },
 })
 
-function BoardPopup(props: {
-    session: { directory: string; id: string; server: { id: string }; location?: unknown }
-    onClose: () => void
-    onSwitchView: () => void
-}) {
+function BoardPopup(props: { session: GuiSession; onClose: () => void; onSwitchView: () => void }) {
     const ctx = usePlugin()
     return (
         <ctx.ui.Dialog
@@ -600,11 +293,7 @@ function BoardPopup(props: {
     )
 }
 
-function Board(props: {
-    session: { directory: string; id: string; server: { id: string }; location?: unknown }
-    view?: "side" | "popup"
-    onSwitchView?: () => void
-}) {
+function Board(props: { session: GuiSession; view?: "side" | "popup"; onSwitchView?: () => void }) {
     const ctx = usePlugin()
     const bridge = ctx.main(FleetGui)
     const call = (method: string, params: Record<string, unknown> = {}, root = props.session.directory) =>
@@ -624,185 +313,107 @@ function Board(props: {
     const [loadingStage, setLoadingStage] = createSignal("")
     const [spinner, setSpinner] = createSignal("⠋")
     const [error, setError] = createSignal<string | null>(null)
-    const [detail, setDetail] = createSignal<TaskDetail | null>(null)
-    const [detailId, setDetailId] = createSignal<string | null>(null)
-    const [detailHistory, setDetailHistory] = createSignal<string[]>([])
-    const [detailLoading, setDetailLoading] = createSignal(false)
-    const [detailError, setDetailError] = createSignal<string | null>(null)
-    const [rulesOpen, setRulesOpen] = createSignal(false)
-    const [rules, setRules] = createSignal<ProjectRule[]>([])
-    const [rulesLoading, setRulesLoading] = createSignal(false)
-    const [rulesError, setRulesError] = createSignal<string | null>(null)
-    let detailSeq = 0
+    const [detailState, setDetailState] = createSignal<DetailState>(EMPTY_DETAIL_STATE)
+    const [rulesState, setRulesState] = createSignal<RulesState>(EMPTY_RULES_STATE)
 
-    const closeDetail = () => {
-        detailSeq += 1
-        setDetail(null)
-        setDetailId(null)
-        setDetailHistory([])
-        setDetailLoading(false)
-        setDetailError(null)
-    }
+    const refreshController = createRefreshController(
+        {
+            refreshing,
+            loaded,
+            fleetMissing,
+            setRefreshing,
+            setError,
+            setFleetMissing,
+            setLoadingStage,
+            setTasks,
+            setLoaded,
+            setStatus,
+            setLoop,
+        },
+        {
+            defaultRoot: () => props.session.directory,
+            call: (method, root, params) => call(method, params, root),
+            loop: async (root) => (await bridge.loop({ root })) as LoopInfo,
+            t: (key) => ctx.t(key),
+            log: (root, event, data) => logStage(root, event, data),
+            now: () => Date.now(),
+            error: (text) => console.error(text),
+        },
+    )
+    const refresh = (root?: string, ensureEngine?: boolean, silent?: boolean) =>
+        refreshController.refresh({ root, ensureEngine, silent })
 
-    const loadTask = async (id: string) => {
-        const seq = ++detailSeq
-        setDetailId(id)
-        setDetail(null)
-        setDetailLoading(true)
-        setDetailError(null)
-        try {
-            const response = await call("show", { id, reviews: true })
-            if (seq !== detailSeq) return
-            setDetail(response.result as TaskDetail)
-        } catch (cause) {
-            if (seq !== detailSeq) return
-            setDetailError(message(cause))
-        } finally {
-            if (seq === detailSeq) setDetailLoading(false)
-        }
-    }
+    const detailController = createDetailController({
+        show: async (id) => (await call("show", { id, reviews: true })).result as TaskDetail,
+        onState: setDetailState,
+    })
+    const detail = () => detailState().task
+    const detailId = () => detailState().id
+    const detailHistory = () => detailState().history
+    const detailLoading = () => detailState().loading
+    const detailError = () => detailState().error
+    const closeDetail = () => detailController.close()
+    const openTask = async (id: string) => await detailController.open(id)
+    const openLinkedTask = async (id: string) => await detailController.openLinked(id)
+    const backDetail = async () => await detailController.back()
+    const jumpDetail = async (id: string, index: number) => await detailController.jump(id, index)
 
-    const openTask = async (id: string) => {
-        setDetailHistory([])
-        await loadTask(id)
-    }
+    const rulesController = createRulesController({
+        call: (method, params) => call(method, params),
+        dialogs: {
+            prompt: (options) => ctx.dialogs.prompt(options),
+            select: <T,>(options: { title: string; options: readonly SelectOption<T>[]; current?: T }) =>
+                ctx.dialogs.select(options),
+            confirm: (options) => ctx.dialogs.confirm(options),
+        },
+        toast: (description, variant) => ctx.toast.show({ title: ctx.t("title"), description, variant }),
+        onState: setRulesState,
+    })
+    const rules = () => rulesState().rules
+    const rulesOpen = () => rulesState().open
+    const rulesLoading = () => rulesState().loading
+    const rulesError = () => rulesState().error
+    const openRules = () => rulesController.open()
+    const closeRules = () => rulesController.close()
+    const addRule = async () => await rulesController.add()
+    const archiveRule = async (rule: ProjectRule) => await rulesController.archive(rule)
+    const loadRules = async () => await rulesController.refresh()
 
-    const openLinkedTask = async (id: string) => {
-        if (id === detailId()) return
-        const current = detailId()
-        if (current) {
-            setDetailHistory((history) => [...history, current])
-        }
-        await loadTask(id)
-    }
-
-    const backDetail = async () => {
-        const history = detailHistory()
-        if (history.length === 0) return
-        const target = history[history.length - 1]
-        setDetailHistory(history.slice(0, -1))
-        await loadTask(target)
-    }
-
-    const jumpDetail = async (id: string, index: number) => {
-        if (id === detailId()) return
-        const history = detailHistory()
-        setDetailHistory(history.slice(0, index))
-        await loadTask(id)
-    }
-
-    const taskLink = (id: string): TaskLink => {
-        const known = tasks().find((item) => item.id === id)
-        return { id, title: known?.title ?? id, status: known?.status ?? "unknown" }
-    }
-
-    const detailTrail = (): TaskLink[] => {
-        const current = detailId()
-        return [...detailHistory(), ...(current ? [current] : [])].map(taskLink)
-    }
-
-    const detailChildren = (): TaskLink[] => detail()?.children ?? (detail()?.dependents ?? []).map(taskLink)
-    const detailDependencies = (): TaskLink[] => (detail()?.deps ?? []).map(taskLink)
-
-    const loadRules = async () => {
-        setRulesLoading(true)
-        setRulesError(null)
-        try {
-            const response = (await call("rules", { include_inactive: false })) as {
-                result: RulesResponse
-            }
-            setRules(response.result.rules ?? [])
-        } catch (cause) {
-            setRulesError(message(cause))
-        } finally {
-            setRulesLoading(false)
-        }
-    }
-
-    const openRules = () => {
-        setRulesOpen(true)
-        void loadRules()
-    }
-
-    const addRule = async () => {
-        const title = await ctx.dialogs.prompt({
-            title: "New project rule",
-            placeholder: "Short name, e.g. no unnecessary heap allocations",
-        })
-        if (!title?.trim()) return
-        const text = await ctx.dialogs.prompt({
-            title: "Rule requirement",
-            placeholder: "What must future work do or avoid?",
-        })
-        if (!text?.trim()) return
-        const severity = await ctx.dialogs.select({
-            title: "Severity",
-            options: [
-                { title: "Must", value: "must" },
-                { title: "Should", value: "should" },
-            ],
-        })
-        if (!severity) return
-        const kind = await ctx.dialogs.select({
-            title: "Rule kind",
-            options: [
-                { title: "Requirement", value: "requirement" },
-                { title: "Policy", value: "policy" },
-                { title: "Convention", value: "convention" },
-                { title: "Prevention", value: "prevention" },
-            ],
-        })
-        if (!kind) return
-        const scope = await ctx.dialogs.prompt({
-            title: "Scope globs",
-            placeholder: "Comma-separated paths; blank = repo-wide",
-        })
-        const check = await ctx.dialogs.prompt({
-            title: "Optional check command",
-            placeholder: "Automated command that enforces this rule",
-        })
-        try {
-            const response = (await call("rule_add", {
-                title: title.trim(),
-                text: text.trim(),
-                severity,
-                kind,
-                scope: scope ?? "",
-                check: check?.trim() || undefined,
-                enforcement: check?.trim() ? "command" : "review",
-                source: "user",
-            })) as { result: ProjectRule }
-            ctx.toast.show({
-                title: ctx.t("title"),
-                description: `${response.result.id} remembered.`,
-                variant: "success",
-            })
-            await loadRules()
-        } catch (cause) {
-            ctx.toast.show({ title: ctx.t("title"), description: message(cause), variant: "error" })
-        }
-    }
-
-    const archiveRule = async (rule: ProjectRule) => {
-        const confirmed = await ctx.dialogs.confirm({
-            title: `Archive ${rule.id}?`,
-            description: rule.title,
-            confirm: "Archive",
-            danger: true,
-        })
-        if (!confirmed) return
-        try {
-            await call("rule_archive", { id: rule.id })
-            await loadRules()
-            ctx.toast.show({
-                title: ctx.t("title"),
-                description: `${rule.id} archived.`,
-                variant: "success",
-            })
-        } catch (cause) {
-            ctx.toast.show({ title: ctx.t("title"), description: message(cause), variant: "error" })
-        }
-    }
+    const actions = createBoardActionsController({
+        root: () => props.session.directory,
+        sessionId: () => props.session.id,
+        paused: () => Boolean(status()?.paused),
+        setBusy,
+        setFilter,
+        call: (method, params) => call(method, params),
+        bridge: {
+            tick: (input) => bridge.tick(input),
+            pause: (input) => bridge.pause(input),
+            resume: (input) => bridge.resume(input),
+        },
+        dialogs: {
+            alert: (options) => ctx.dialogs.alert(options),
+            confirm: (options) => ctx.dialogs.confirm(options),
+            prompt: (options) => ctx.dialogs.prompt(options),
+            select: <T,>(options: { title: string; options: readonly SelectOption<T>[]; current?: T }) =>
+                ctx.dialogs.select(options),
+        },
+        toast: (description, variant) => ctx.toast.show({ title: ctx.t("title"), description, variant }),
+        t: (key) => ctx.t(key),
+        refresh: () => refresh(),
+        detail: {
+            task: () => detailState().task,
+            id: () => detailState().id,
+            open: async (id) => await detailController.open(id),
+            refresh: async () => await detailController.refresh(),
+        },
+    })
+    const run = async () => await actions.run()
+    const togglePause = async () => await actions.togglePause()
+    const add = async () => await actions.add()
+    const search = async () => await actions.search()
+    const task = async (preset?: string) => await actions.task(preset)
+    const fleetActions = async () => await actions.fleetActions()
 
     createEffect(() => {
         if (loaded() && !refreshing()) return
@@ -815,175 +426,6 @@ function Board(props: {
         onCleanup(() => clearInterval(timer))
     })
 
-    let refreshSeq = 0
-    const markFleetMissing = () => {
-        setFleetMissing(true)
-        setLoaded(false)
-        setTasks([])
-        setStatus(null)
-        setLoop(null)
-        setError(null)
-        setLoadingStage("")
-        setRefreshing(false)
-    }
-    const refresh = async (root = props.session.directory, ensureEngine = false, silent = false) => {
-        if (silent && (fleetMissing() || refreshing() || !loaded())) return
-        const seq = ++refreshSeq
-        const quiet = silent && loaded() && !fleetMissing()
-        const started = Date.now()
-        let refreshError: string | null = null
-        let rows: number | undefined
-        const trigger = quiet ? "timer" : ensureEngine ? "manual" : "session"
-        if (!quiet) {
-            setRefreshing(true)
-            setError(null)
-            if (ensureEngine) setFleetMissing(false)
-        }
-        logStage(root, "gui_refresh_start", { trigger, ensure: ensureEngine })
-        try {
-            if (!quiet) {
-                setLoadingStage(ensureEngine ? ctx.t("board.loadingEngine") : ctx.t("board.loadingBoard"))
-            }
-            if (ensureEngine) {
-                const ensureStarted = Date.now()
-                logStage(root, "ensure_start", { method: "ensure" })
-                try {
-                    const response = (await bridge.call({
-                        root,
-                        method: "ensure",
-                        params: {},
-                    })) as { result?: EngineEnsure }
-                    const engine = response.result
-                    if (!engine) {
-                        throw new Error("engine ensure returned no result")
-                    }
-                    if (seq !== refreshSeq) return
-                    if (isFleetUninitialized(engine)) {
-                        logStage(root, "ensure_end", {
-                            method: "ensure",
-                            ok: true,
-                            initialized: false,
-                            duration_ms: Date.now() - ensureStarted,
-                            version: engine.version,
-                            protocol: engine.protocol,
-                            restarted: engine.restarted,
-                        })
-                        markFleetMissing()
-                        return
-                    }
-                    if (!engine.ok) {
-                        throw new Error(
-                            `oc-fleet engine is not ready (${engine.version ?? "unknown"} · protocol ${engine.protocol ?? "unknown"})`,
-                        )
-                    }
-                    logStage(root, "ensure_end", {
-                        method: "ensure",
-                        ok: true,
-                        initialized: true,
-                        duration_ms: Date.now() - ensureStarted,
-                        version: engine.version,
-                        protocol: engine.protocol,
-                        restarted: engine.restarted,
-                    })
-                } catch (cause) {
-                    logStage(root, "ensure_end", {
-                        method: "ensure",
-                        ok: false,
-                        duration_ms: Date.now() - ensureStarted,
-                        error: message(cause),
-                    })
-                    if (isFleetMissingError(cause)) {
-                        markFleetMissing()
-                        return
-                    }
-                    throw cause
-                }
-            }
-            if (!quiet) setLoadingStage(ctx.t("board.loadingBoard"))
-            const boardPromise = call("board_tasks", {}, root)
-            const statusPromise = call("status", {}, root)
-            const loopPromise = bridge.loop({ root }) as Promise<LoopInfo>
-            const boardDone = boardPromise
-                .then((taskResponse) => {
-                    if (seq === refreshSeq) {
-                        const taskRows = taskResponse.result as BoardTask[]
-                        rows = taskRows.length
-                        setTasks(taskRows)
-                        setLoaded(true)
-                        logStage(root, "board_loaded", {
-                            rows,
-                            duration_ms: Date.now() - started,
-                        })
-                        if (!quiet) setLoadingStage(ctx.t("board.loadingLoop"))
-                    }
-                    return taskResponse
-                })
-                .catch((cause: unknown) => {
-                    if (seq === refreshSeq && isFleetMissingError(cause)) {
-                        markFleetMissing()
-                        return { result: [] }
-                    }
-                    throw cause
-                })
-
-            const [boardResult, statusResult, loopResult] = await Promise.allSettled([
-                boardDone,
-                statusPromise,
-                loopPromise,
-            ])
-            if (seq !== refreshSeq || fleetMissing()) return
-            if (boardResult.status === "rejected") throw boardResult.reason
-            if (statusResult.status === "fulfilled") {
-                setStatus(statusResult.value.result as Status)
-            }
-            if (loopResult.status === "fulfilled") {
-                setLoop(loopResult.value)
-                logStage(root, "loop_loaded", {
-                    paused: loopResult.value.paused,
-                    running: loopResult.value.running,
-                    ticks: loopResult.value.ticks,
-                    session: loopResult.value.session,
-                })
-            }
-            if (statusResult.status === "rejected") {
-                if (isFleetMissingError(statusResult.reason)) {
-                    markFleetMissing()
-                    return
-                }
-                throw statusResult.reason
-            }
-            if (loopResult.status === "rejected") {
-                if (isFleetMissingError(loopResult.reason)) {
-                    markFleetMissing()
-                    return
-                }
-                throw loopResult.reason
-            }
-        } catch (cause) {
-            refreshError = message(cause)
-            if (seq === refreshSeq) {
-                if (quiet) {
-                    console.error(`[oc-fleet] background refresh failed: ${message(cause)}`)
-                } else {
-                    setError(message(cause))
-                }
-            }
-        } finally {
-            if (!quiet && seq === refreshSeq) {
-                setRefreshing(false)
-                setLoadingStage("")
-            }
-            logStage(root, "gui_refresh_end", {
-                trigger,
-                ok: refreshError === null,
-                fleet_missing: fleetMissing(),
-                error: refreshError ?? undefined,
-                rows,
-                duration_ms: Date.now() - started,
-            })
-        }
-    }
-
     createEffect(() => {
         const root = props.session.directory
         setStatus(null)
@@ -993,20 +435,17 @@ function Board(props: {
         setFleetMissing(false)
         setLoaded(false)
         closeDetail()
-        setRulesOpen(false)
+        closeRules()
         void refresh(root, true)
     })
 
     const openLoop = () => {
-        const session = loop()?.session
-        if (!session) return
-        ctx.tabs.open({ server: props.session.server.id, id: session }, { focus: true })
+        const sessionId = loop()?.session
+        if (!sessionId) return
+        ctx.tabs.open({ server: props.session.server.id, id: sessionId }, { focus: true })
     }
 
-    const coordinator = () => {
-        const parent = loop()?.parent
-        return parent && parent !== props.session.id ? parent : undefined
-    }
+    const coordinator = () => coordinatorId(loop(), props.session.id)
 
     const openCoordinator = () => {
         const parent = coordinator()
@@ -1014,180 +453,8 @@ function Board(props: {
         ctx.tabs.open({ server: props.session.server.id, id: parent }, { focus: true })
     }
 
-    const coordinatorLabel = () =>
-        loop()?.session === props.session.id ? ctx.t("board.returnCoordinator") : ctx.t("board.openCoordinator")
-
-    const run = async () => {
-        setBusy(true)
-        try {
-            const result = (await bridge.tick({
-                root: props.session.directory,
-                force: true,
-                parent: props.session.id,
-            })) as { started: boolean; reason?: string }
-            ctx.toast.show({
-                title: ctx.t("title"),
-                description: result.started ? "Fleet tick started." : (result.reason ?? "Nothing to do."),
-                variant: result.started ? "success" : "default",
-            })
-            await refresh()
-        } catch (cause) {
-            ctx.toast.show({ title: ctx.t("title"), description: message(cause), variant: "error" })
-        } finally {
-            setBusy(false)
-        }
-    }
-
-    const togglePause = async () => {
-        setBusy(true)
-        try {
-            if (status()?.paused) {
-                await bridge.resume({ root: props.session.directory })
-                ctx.toast.show({
-                    title: ctx.t("title"),
-                    description: "Auto ticks resumed.",
-                    variant: "success",
-                })
-            } else {
-                await bridge.pause({ root: props.session.directory })
-                ctx.toast.show({
-                    title: ctx.t("title"),
-                    description: "Auto ticks paused.",
-                    variant: "success",
-                })
-            }
-            await refresh()
-        } catch (cause) {
-            ctx.toast.show({ title: ctx.t("title"), description: message(cause), variant: "error" })
-        } finally {
-            setBusy(false)
-        }
-    }
-
-    const add = async () => {
-        const title = await ctx.dialogs.prompt({
-            title: ctx.t("board.add"),
-            placeholder: "Thin vertical slice",
-        })
-        if (!title) return
-        const acceptance = await ctx.dialogs.prompt({
-            title: "Acceptance criteria",
-            placeholder: "What must be true when this is done?",
-        })
-        try {
-            const response = (await call("add", {
-                title,
-                acceptance: acceptance ?? "",
-                ready: Boolean(acceptance),
-            })) as { result: Task }
-            ctx.toast.show({
-                title: ctx.t("title"),
-                description: `${response.result.id} created.`,
-                variant: "success",
-            })
-            await refresh()
-        } catch (cause) {
-            ctx.toast.show({ title: ctx.t("title"), description: message(cause), variant: "error" })
-        }
-    }
-
-    const search = async () => {
-        const query = await ctx.dialogs.prompt({
-            title: ctx.t("board.search"),
-            placeholder: "id, title, or owner",
-        })
-        if (query !== undefined) setFilter(query)
-    }
-
-    const api = (): ActionApi => ({
-        root: props.session.directory,
-        call: async (method, params = {}) => (await call(method, params)).result,
-        alert: (title, text) => ctx.dialogs.alert({ title, description: text }),
-        confirm: (title, text, options) =>
-            ctx.dialogs.confirm({
-                title,
-                description: text,
-                confirm: options?.yes,
-                cancel: options?.no,
-            }),
-        prompt: (title, options) =>
-            ctx.dialogs.prompt({
-                title,
-                description: options?.description,
-                placeholder: options?.placeholder,
-                value: options?.value,
-            }),
-        select: <T,>(title: string, options: readonly SelectOption<T>[], current?: T) =>
-            ctx.dialogs.select({ title, options, current }),
-        toast: (text, variant = "info") =>
-            ctx.toast.show({
-                title: ctx.t("title"),
-                description: text,
-                variant: variant === "error" || variant === "success" ? variant : "default",
-            }),
-    })
-
-    const reloadAfterAction = async () => {
-        await refresh()
-        const id = detailId()
-        if (id) await loadTask(id)
-    }
-
-    const task = async (preset?: string) => {
-        let id = preset
-        if (!id) {
-            let tasks: Task[]
-            try {
-                tasks = (await call("list", { include_archived: true })).result as Task[]
-            } catch (cause) {
-                ctx.toast.show({
-                    title: ctx.t("title"),
-                    description: message(cause),
-                    variant: "error",
-                })
-                return
-            }
-            if (tasks.length === 0) {
-                ctx.toast.show({ title: ctx.t("title"), description: ctx.t("board.empty") })
-                return
-            }
-            id =
-                (await ctx.dialogs.select({
-                    title: "Fleet: select task",
-                    options: tasks.map((item) => ({
-                        title: `${item.id}  ${item.status}  ${item.title}`,
-                        value: item.id,
-                    })),
-                })) ?? undefined
-        }
-        if (!id) return
-
-        try {
-            const detail = (await call("show", { id, reviews: true })).result as TaskDetail
-            const action = await chooseTaskAction(api(), detail)
-            if (!action) return
-            if (action === "show") {
-                await openTask(id)
-                return
-            }
-            await runTaskAction(api(), detail, action, reloadAfterAction)
-        } catch (cause) {
-            ctx.toast.show({ title: ctx.t("title"), description: message(cause), variant: "error" })
-        }
-    }
-
-    const fleetActions = async () => {
-        try {
-            const current =
-                detail() ??
-                (detailId()
-                    ? ((await call("show", { id: detailId(), reviews: true })).result as TaskDetail)
-                    : undefined)
-            await chooseFleetCommand(api(), current, "gui", reloadAfterAction)
-        } catch (cause) {
-            ctx.toast.show({ title: ctx.t("title"), description: message(cause), variant: "error" })
-        }
-    }
+    const coordinatorButtonLabel = () =>
+        coordinatorLabel(loop(), props.session.id, ctx.t("board.openCoordinator"), ctx.t("board.returnCoordinator"))
 
     onMount(() => {
         const timer = setInterval(() => {
@@ -1206,16 +473,7 @@ function Board(props: {
         { id: "cancelled", title: "Cancelled" },
     ] as const
 
-    const visible = (status: string) => {
-        const query = filter().trim().toLowerCase()
-        return tasks().filter((task) => {
-            if (task.status !== status) return false
-            if (query.length === 0) return true
-            return `${task.id} ${task.title} ${task.owner ?? ""}`.toLowerCase().includes(query)
-        })
-    }
-
-    const riskColor = (risk: string) => (risk === "risky" ? "#e06c75" : risk === "standard" ? "#61afef" : "#98c379")
+    const visible = (columnStatus: string) => visibleTasks(tasks(), columnStatus, filter())
 
     const s = {
         root: {
@@ -1351,9 +609,7 @@ function Board(props: {
                     <span style={s.heading}>Fleet board</span>
                     <span style={s.muted}>{props.session.directory}</span>
                     <Show when={status()}>
-                        <span style={s.muted}>
-                            {`${status()?.paused ? "PAUSED · " : ""}${status()?.counts.ready ?? 0} ready · ${status()?.counts.doing ?? 0} doing · ${status()?.counts.review ?? 0} review · ${status()?.counts.blocked ?? 0} blocked · ${status()?.counts.done ?? 0} done`}
-                        </span>
+                        <span style={s.muted}>{countsLine(status()!)}</span>
                         <span style={s.muted}>{versionLabel(status())}</span>
                     </Show>
                 </div>
@@ -1401,7 +657,7 @@ function Board(props: {
                         </Show>
                         <Show when={coordinator()}>
                             <ctx.ui.Button size="small" variant="ghost" onClick={openCoordinator}>
-                                {coordinatorLabel()}
+                                {coordinatorButtonLabel()}
                             </ctx.ui.Button>
                         </Show>
                     </Show>
@@ -1409,14 +665,8 @@ function Board(props: {
 
                 <Show when={!fleetMissing()}>
                     <Show when={status()}>
-                        <div style={s.muted}>
-                            {`load ${status()?.wip.load ?? 0}/${status()?.wip.max_load ?? 0} (${status()?.wip.mode ?? "auto"}) · ${status()?.capacity?.reason ?? ""}`}
-                        </div>
-                        <div style={s.muted}>
-                            {status()?.paused
-                                ? `needs tick: suppressed (paused)${status()?.reasons.length ? ` · ${status()?.reasons.join("; ")}` : ""}${loop()?.session ? ` · loop ${loop()?.running ? "running" : "idle"}` : ""}`
-                                : `needs tick: ${status()?.needs_tick ? "yes" : "no"}${status()?.reasons.length ? ` · ${status()?.reasons.join("; ")}` : ""}${loop()?.session ? ` · loop ${loop()?.running ? "running" : "idle"}` : ""}`}
-                        </div>
+                        <div style={s.muted}>{loadLine(status()!)}</div>
+                        <div style={s.muted}>{tickLine(status()!, loop())}</div>
                     </Show>
 
                     <Show when={refreshing() || !loaded()}>
@@ -1532,12 +782,12 @@ function Board(props: {
                     rules={rules()}
                     loading={rulesLoading()}
                     error={rulesError()}
-                    onClose={() => setRulesOpen(false)}
+                    onClose={closeRules}
                     onRefresh={() => void loadRules()}
                     onAdd={() => void addRule()}
                     onArchive={(rule) => void archiveRule(rule)}
                     onOpenTask={(id) => {
-                        setRulesOpen(false)
+                        closeRules()
                         void openTask(id)
                     }}
                 />
@@ -1550,13 +800,13 @@ function Board(props: {
                     loading={detailLoading()}
                     error={detailError()}
                     onClose={closeDetail}
-                    onRefresh={() => void loadTask(detailId()!)}
+                    onRefresh={() => void detailController.refresh()}
                     onBack={() => void backDetail()}
                     canBack={detailHistory().length > 0}
-                    trail={detailTrail()}
+                    trail={detailTrail(detailHistory(), detailId(), tasks())}
                     onTrail={(id, index) => void jumpDetail(id, index)}
-                    childTasks={detailChildren()}
-                    dependencyTasks={detailDependencies()}
+                    childTasks={detailChildTasks(detail(), tasks())}
+                    dependencyTasks={detailDependencyTasks(detail(), tasks())}
                     onActions={() => {
                         const current = detail()?.id ?? detailId()
                         closeDetail()
@@ -1782,14 +1032,7 @@ function TaskDetailPanel(props: {
     const meta = () => {
         const value = task()
         if (!value) return []
-        const delivery = deliveryView(value.delivery)
-        return [
-            ...detailMeta(value),
-            ["PR/MR", delivery?.url || "—"],
-            ["CI", delivery?.checks ?? "—"],
-            ["PR review", delivery?.review ?? "—"],
-            ["Merged", delivery?.merged ? "merged" : "—"],
-        ] as Array<[string, string]>
+        return detailMetaRows(value)
     }
 
     const d = {
@@ -2276,79 +1519,4 @@ function TaskDetailPanel(props: {
             </div>
         </div>
     )
-}
-
-function parseMarkdown(text: string): MarkdownBlock[] {
-    const blocks: MarkdownBlock[] = []
-    let code: string[] | null = null
-    for (const raw of text.split("\n")) {
-        if (raw.trimStart().startsWith("```")) {
-            if (code) {
-                blocks.push({ kind: "code", text: code.join("\n") })
-                code = null
-            } else {
-                code = []
-            }
-            continue
-        }
-        if (code) {
-            code.push(raw)
-            continue
-        }
-        const line = raw.trimEnd()
-        if (line.trim().length === 0) continue
-        const heading = /^(#{1,4})\s+(.*)$/.exec(line)
-        if (heading) {
-            blocks.push({ kind: "heading", level: heading[1].length, text: heading[2] })
-            continue
-        }
-        const bullet = /^[-*]\s+(.*)$/.exec(line)
-        if (bullet) {
-            blocks.push({ kind: "bullet", text: bullet[1] })
-            continue
-        }
-        blocks.push({ kind: "text", text: line })
-    }
-    if (code && code.length > 0) blocks.push({ kind: "code", text: code.join("\n") })
-    return blocks
-}
-
-function statusTone(status: string): string {
-    switch (status) {
-        case "doing":
-            return "#61afef"
-        case "review":
-            return "#c678dd"
-        case "done":
-            return "#98c379"
-        case "blocked":
-            return "#e06c75"
-        case "cancelled":
-            return "#777"
-        default:
-            return "#d19a66"
-    }
-}
-
-function verdictTone(verdict: string): string {
-    return verdict.startsWith("APPROVE") ? "#98c379" : verdict === "BLOCK" ? "#e06c75" : "#d19a66"
-}
-
-function when(value: string): string {
-    return value.replace("T", " ").replace("Z", "")
-}
-
-function compact(value: unknown): string {
-    const text = typeof value === "string" ? value : (JSON.stringify(value) ?? String(value))
-    return text.length > 220 ? `${text.slice(0, 220)}…` : text
-}
-
-function message(error: unknown): string {
-    if (error instanceof Error) {
-        return error.message
-    }
-    if (typeof error === "object" && error !== null && "message" in error) {
-        return String(error.message)
-    }
-    return String(error)
 }
