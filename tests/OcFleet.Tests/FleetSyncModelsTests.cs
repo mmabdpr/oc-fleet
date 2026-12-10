@@ -164,6 +164,12 @@ public sealed class FleetSyncModelsTests
             {
                 Mapping = new Dictionary<string, string>(StringComparer.Ordinal) { ["backlog"] = "Backlog" },
             }));
+        Assert.Equal(
+            "Todo",
+            SyncMapping.DefaultColumn(new FleetSyncConfig
+            {
+                Mapping = new Dictionary<string, string>(StringComparer.Ordinal) { ["backlog"] = "  " },
+            }));
     }
 
     [Fact]
