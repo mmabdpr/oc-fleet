@@ -6,8 +6,21 @@
     <RootNamespace>OcFleet.Tests</RootNamespace>
   </PropertyGroup>
 
+  <!--
+    Opt in with -p:CollectCoverage=true. ThresholdType covers every metric so
+    the same check fails or passes for line, branch, and method together.
+  -->
+  <PropertyGroup Label="Coverage">
+    <Threshold>0</Threshold>
+    <ThresholdType>line,branch,method</ThresholdType>
+    <ThresholdStat>total</ThresholdStat>
+  </PropertyGroup>
+
   <ItemGroup>
-    <PackageReference Include="coverlet.collector" Version="6.0.4" />
+    <PackageReference Include="coverlet.msbuild" Version="6.0.4">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
     <PackageReference Include="xunit" Version="2.9.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" />
@@ -17,7 +30,7 @@
     <ProjectReference Include="../../src/OcFleet.Core/OcFleet.Core.csproj" />
     <ProjectReference Include="../../src/OcFleet.Cli/OcFleet.Cli.csproj" />
     <ProjectReference Include="../../src/OcFleet.Daemon/OcFleet.Daemon.csproj" />
-    <ProjectReference Include="../../src/OcFleet.Engine/OcFleet.Engine.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="../../src/OcFleet.Engine/OcFleet.Engine.csproj" />
   </ItemGroup>
 
   <ItemGroup>
