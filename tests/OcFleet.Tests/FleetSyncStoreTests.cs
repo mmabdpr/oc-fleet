@@ -284,6 +284,26 @@ public sealed class FleetSyncStoreTests : IDisposable
     }
 
     [Fact]
+    public void SaveSwallowsDeleteFailuresThroughTheInjectedPort()
+    {
+        var attempted = new List<string>();
+        var store = new FleetSyncStore(_root, deleteFile: path =>
+        {
+            attempted.Add(path);
+            throw new IOException("simulated delete failure");
+        });
+        Directory.CreateDirectory(Path.GetDirectoryName(store.ConfigPath)!);
+        Directory.CreateDirectory(store.ConfigPath);
+
+        var error = Assert.ThrowsAny<IOException>(() => store.SaveConfig(new FleetSyncConfig()));
+
+        Assert.DoesNotContain("simulated delete failure", error.Message, StringComparison.Ordinal);
+        var temporary = Assert.Single(attempted);
+        Assert.EndsWith(".tmp", temporary, StringComparison.Ordinal);
+        Assert.True(File.Exists(temporary));
+    }
+
+    [Fact]
     public void AcquireLockCreatesAFileAndReleasesItOnDispose()
     {
         using (var stream = _store.AcquireLock())

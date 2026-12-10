@@ -20,7 +20,7 @@ public sealed record SyncEvent
 /// Callers take <see cref="AcquireLock"/> around mutation sequences; read-only
 /// paths can rely on the atomic rename instead.
 /// </summary>
-public sealed class FleetSyncStore(string root)
+public sealed class FleetSyncStore(string root, Action<string>? deleteFile = null)
 {
     private static readonly JsonSerializerOptions LineOptions = new(FleetJson.Options)
     {
@@ -33,6 +33,7 @@ public sealed class FleetSyncStore(string root)
     private readonly string _eventsPath = FleetRoot.SyncEventsPath(root);
     private readonly string _statePath = FleetRoot.SyncStatePath(root);
     private readonly string _lockPath = FleetRoot.SyncLockPath(root);
+    private readonly Action<string> _deleteFile = deleteFile ?? File.Delete;
 
     public string ConfigPath => _configPath;
 
@@ -219,7 +220,7 @@ public sealed class FleetSyncStore(string root)
         }
     }
 
-    private static void Write<T>(string path, T value)
+    private void Write<T>(string path, T value)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var temporary = $"{path}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
@@ -234,7 +235,7 @@ public sealed class FleetSyncStore(string root)
             {
                 try
                 {
-                    File.Delete(temporary);
+                    _deleteFile(temporary);
                 }
                 catch (IOException)
                 {
