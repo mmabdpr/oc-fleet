@@ -11,7 +11,7 @@ jobs:
   release:
     name: Build and publish release
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     permissions:
       contents: write
     steps:
@@ -45,6 +45,60 @@ jobs:
       - name: Restore locked dependencies
         run: dotnet restore OcFleet.slnx --locked-mode
 
+      - name: Verify formatting
+        run: dotnet format OcFleet.slnx --verify-no-changes --no-restore
+
+      - name: Build Release
+        run: dotnet build OcFleet.slnx -c Release --no-restore
+
+      - name: Run tests with coverage
+        run: >-
+          dotnet test OcFleet.slnx -c Release --no-build
+          --collect:"XPlat Code Coverage"
+          --results-directory artifacts/coverage
+          --logger "console;verbosity=normal"
+
+      - name: Install plugin dependencies
+        working-directory: plugin
+        run: npm ci
+
+      - name: Lint plugin
+        working-directory: plugin
+        run: npm run lint
+
+      - name: Check plugin formatting
+        working-directory: plugin
+        run: npm run format:check
+
+      - name: Typecheck plugin
+        working-directory: plugin
+        run: npm run typecheck
+
+      - name: Run plugin tests
+        working-directory: plugin
+        run: npm test
+
+      - name: Run plugin JSX harness tests
+        working-directory: plugin
+        run: npm run test:jsx
+
+      - name: Collect plugin coverage
+        working-directory: plugin
+        run: npm run test:coverage
+
+      - name: Build GUI bundle
+        working-directory: plugin
+        run: npm run build:gui
+
+      - name: Verify validation did not modify tracked files
+        run: |
+          if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+            echo "::error::Tracked files changed during validation"
+            git status --porcelain --untracked-files=no
+            git diff --stat
+            exit 1
+          fi
+
       - name: Publish engine
         run: >-
           dotnet publish src/OcFleet.Engine/OcFleet.Engine.csproj
@@ -52,12 +106,6 @@ jobs:
           -o staging/engine
           -p:ContinuousIntegrationBuild=true
           -p:Deterministic=true
-
-      - name: Build plugin
-        working-directory: plugin
-        run: |
-          npm ci
-          npm run build:gui
 
       - name: Assemble deterministic archives
         run: |
