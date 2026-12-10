@@ -1,5 +1,8 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
+
+[assembly: InternalsVisibleTo("OcFleet.Tests")]
 
 namespace OcFleet.Core;
 
@@ -14,14 +17,16 @@ public sealed record CapacitySnapshot
     public required long FreeDiskBytes { get; init; }
     public required int TrackedFiles { get; init; }
 
-    public static CapacitySnapshot Detect(string root)
+    public static CapacitySnapshot Detect(string root) => Detect(root, new SystemCapacityHost());
+
+    internal static CapacitySnapshot Detect(string root, ICapacityHost host)
     {
-        var memory = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
+        var memory = host.TotalAvailableMemoryBytes;
         return new CapacitySnapshot
         {
             ProcessorCount = Math.Max(1, Environment.ProcessorCount),
             MemoryBytes = memory > 0 ? memory : -1,
-            FreeDiskBytes = DetectFreeDisk(root),
+            FreeDiskBytes = DetectFreeDisk(root, host),
             TrackedFiles = TryDetectTrackedFiles(root),
         };
     }
@@ -39,21 +44,21 @@ public sealed record CapacitySnapshot
         }
     }
 
-    private static long DetectFreeDisk(string root)
+    internal static long DetectFreeDisk(string root, ICapacityHost host)
     {
         try
         {
             var fullRoot = Path.GetFullPath(root);
-            DriveInfo? best = null;
-            foreach (var drive in DriveInfo.GetDrives())
+            ICapacityDrive? best = null;
+            foreach (var drive in host.GetDrives())
             {
                 if (!drive.IsReady)
                 {
                     continue;
                 }
 
-                var name = drive.RootDirectory.FullName;
-                var comparison = OperatingSystem.IsWindows()
+                var name = drive.RootPath;
+                var comparison = host.IsWindows
                     ? StringComparison.OrdinalIgnoreCase
                     : StringComparison.Ordinal;
                 if (!fullRoot.StartsWith(name, comparison))
@@ -62,7 +67,7 @@ public sealed record CapacitySnapshot
                 }
 
                 if (best is null
-                    || name.Length > best.RootDirectory.FullName.Length)
+                    || name.Length > best.RootPath.Length)
                 {
                     best = drive;
                 }
@@ -144,6 +149,50 @@ public sealed record CapacitySnapshot
         public string? Head { get; init; }
         public int Files { get; init; }
         public string CheckedAt { get; init; } = string.Empty;
+    }
+}
+
+/// <summary>
+/// Host facts behind capacity detection. Production wraps the real machine;
+/// tests provide deterministic values on every operating system.
+/// </summary>
+internal interface ICapacityHost
+{
+    long TotalAvailableMemoryBytes { get; }
+
+    bool IsWindows { get; }
+
+    IReadOnlyList<ICapacityDrive> GetDrives();
+}
+
+/// <summary>
+/// One mounted drive as seen by capacity detection.
+/// </summary>
+internal interface ICapacityDrive
+{
+    bool IsReady { get; }
+
+    string RootPath { get; }
+
+    long AvailableFreeSpace { get; }
+}
+
+internal sealed class SystemCapacityHost : ICapacityHost
+{
+    public long TotalAvailableMemoryBytes => GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
+
+    public bool IsWindows => OperatingSystem.IsWindows();
+
+    public IReadOnlyList<ICapacityDrive> GetDrives() =>
+        [.. DriveInfo.GetDrives().Select(drive => (ICapacityDrive)new SystemCapacityDrive(drive))];
+
+    private sealed class SystemCapacityDrive(DriveInfo drive) : ICapacityDrive
+    {
+        public bool IsReady => drive.IsReady;
+
+        public string RootPath => drive.RootDirectory.FullName;
+
+        public long AvailableFreeSpace => drive.AvailableFreeSpace;
     }
 }
 
