@@ -1,0 +1,47 @@
+name: Feature request
+description: Propose a focused improvement to the board, engine, plugin, or automation.
+title: "feat: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What user or maintainer problem should this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the smallest useful slice and its observable behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: What else did you consider, and why is the proposal better?
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - C# engine / board data
+        - OpenCode plugin or RPC
+        - TUI board
+        - GUI board
+        - CI, release, or repository automation
+        - Documentation
+        - Other
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: This request is scoped to a thin, testable slice rather than a broad redesign.
+          required: true
+        - label: I removed secrets and private data from this request.
+          required: true
