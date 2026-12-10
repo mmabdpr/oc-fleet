@@ -1,0 +1,250 @@
+using OcFleet.Core;
+using TaskStatus = OcFleet.Core.TaskStatus;
+
+namespace OcFleet.Tests;
+
+public sealed class BehaviorTests
+{
+    [Fact]
+    public void BlockedReviewCanBeReworkedAndFinished()
+    {
+        using var repo = new TestRepo();
+        var board = FleetBoard.Open(repo.Root);
+        var task = AddReady(board, "review loop", "src/a.cs");
+        var claimed = board.ClaimNext()!;
+        _ = Commit(repo.Root, claimed.Worktree!, "first");
+        _ = board.Submit(claimed.Id, "first try", head: GitRunner.Out(claimed.Worktree!, ["rev-parse", "HEAD"]));
+
+        _ = board.RecordReview(claimed.Id, "sonnet", ReviewVerdict.Block, findings: "fix it");
+        var reopened = board.GetTask(claimed.Id);
+        Assert.Equal(TaskStatus.Ready, reopened.Status);
+
+        var again = board.ClaimTask(claimed.Id)!;
+        File.WriteAllText(Path.Combine(again.Worktree!, "src", "a.cs"), "fixed\n");
+        GitRunner.Ensure(again.Worktree!, "add", "src/a.cs");
+        GitRunner.Ensure(again.Worktree!, "commit", "-q", "-m", "fix");
+        var head = GitRunner.Out(again.Worktree!, ["rev-parse", "HEAD"]);
+        _ = board.Submit(again.Id, "fixed", head);
+        _ = board.RecordReview(again.Id, "sonnet", ReviewVerdict.Approve, summary: "ok");
+        var finished = board.Finish(again.Id);
+        Assert.Equal(TaskStatus.Done, finished.Status);
+    }
+
+    [Fact]
+    public void RefineCanRenameTaskWithoutPromotingIt()
+    {
+        using var repo = new TestRepo();
+        var board = FleetBoard.Open(repo.Root);
+        var task = AddReady(board, "old title", "docs/old.md");
+
+        var renamed = board.Refine(
+            task.Id,
+            ready: false,
+            changes: new UpdateTaskRequest { Title = "  new title  " });
+
+        Assert.Equal("new title", renamed.Title);
+        Assert.Equal(task.Id, renamed.Id);
+        Assert.Equal("new title", board.GetTask(task.Id).Title);
+        Assert.Throws<FleetException>(() => board.Refine(
+            task.Id,
+            ready: false,
+            changes: new UpdateTaskRequest { Title = "   " }));
+    }
+
+    [Fact]
+    public void ObsoleteWorkIsCancelledNotBlocked()
+    {
+        using var repo = new TestRepo();
+        var board = FleetBoard.Open(repo.Root);
+        var task = AddReady(board, "obsolete docs", "docs/old.md");
+        _ = board.BlockTask(task.Id, "obsolete per user");
+
+        var cancelled = board.CancelTask(task.Id, "obsolete per user");
+
+        Assert.Equal(TaskStatus.Cancelled, cancelled.Status);
+        Assert.Equal("obsolete per user", cancelled.BlockedReason);
+        var status = board.StatusSummary();
+        Assert.Equal(0, status.Counts.Blocked);
+        Assert.Equal(1, status.Counts.Cancelled);
+        Assert.Throws<FleetException>(() => board.BlockTask(task.Id, "again"));
+        Assert.Throws<FleetException>(() => board.Retry(task.Id));
+        Assert.Throws<FleetException>(() => board.CancelTask(task.Id, "again"));
+    }
+
+    [Fact]
+    public void RiskyTasksRequireVerificationOnTheCurrentHead()
+    {
+        using var repo = new TestRepo();
+        var board = FleetBoard.Open(repo.Root);
+        _ = board.AddTask(new AddTaskRequest
+        {
+            Title = "risky",
+            Acceptance = "works",
+            Touches = ["src/b.cs"],
+            Risk = TaskRisk.Risky,
+            Ready = true,
+        });
+        var claimed = board.ClaimNext()!;
+        _ = Commit(repo.Root, claimed.Worktree!, "risky");
+        var head = GitRunner.Out(claimed.Worktree!, ["rev-parse", "HEAD"]);
+        _ = board.Submit(claimed.Id, "ready", head);
+        _ = board.RecordReview(claimed.Id, "sonnet", ReviewVerdict.Approve);
+        _ = board.RecordReview(claimed.Id, "gpt", ReviewVerdict.Approve);
+        var failed = board.RecordVerification(claimed.Id, VerificationStatus.Fail, "no");
+        Assert.Equal(TaskStatus.Ready, failed.Status);
+
+        var again = board.ClaimTask(claimed.Id)!;
+        File.WriteAllText(Path.Combine(again.Worktree!, "src", "b.cs"), "second\n");
+        GitRunner.Ensure(again.Worktree!, "add", "src/b.cs");
+        GitRunner.Ensure(again.Worktree!, "commit", "-q", "-m", "second");
+        var secondHead = GitRunner.Out(again.Worktree!, ["rev-parse", "HEAD"]);
+        _ = board.Submit(again.Id, "second", secondHead);
+        _ = board.RecordReview(again.Id, "sonnet", ReviewVerdict.Approve);
+        _ = board.RecordReview(again.Id, "gpt", ReviewVerdict.Approve);
+        var verified = board.RecordVerification(again.Id, VerificationStatus.Pass, "pass");
+        Assert.True(verified.Verified);
+        Assert.Equal(TaskStatus.Done, board.Finish(again.Id).Status);
+    }
+
+    [Fact]
+    public async Task ParallelClaimsDoNotDuplicateWork()
+    {
+        using var repo = new TestRepo();
+        var board = FleetBoard.Open(repo.Root);
+        _ = AddReady(board, "one", "src/one.cs");
+        _ = AddReady(board, "two", "src/two.cs");
+
+        var claimed = await Task.WhenAll(
+            Task.Run(() => board.ClaimNext("worker-1")),
+            Task.Run(() => board.ClaimNext("worker-2")));
+        Assert.All(claimed, task => Assert.NotNull(task));
+        Assert.Equal(2, claimed.Select(task => task!.Id).Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(2, board.StatusSummary().Counts.Doing);
+    }
+
+    [Fact]
+    public void QuotaFallsBackToDeepSeekAndNeverThrows()
+    {
+        using var repo = new TestRepo();
+        var script = Path.Combine(repo.Root, "probe.sh");
+        File.WriteAllText(
+            script,
+            "#!/bin/sh\nprintf '%s' '{\"models\":{\"sonnet\":{\"status\":\"exhausted\"},\"gpt\":{\"status\":\"ok\"}}}'\n");
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(
+                script,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        var config = FleetConfig.Load(repo.Root);
+        config.QuotaProbe = [script];
+        config.Save(repo.Root);
+
+        var plan = FleetQuota.Probe(repo.Root, refresh: true);
+        Assert.True(plan.ProbeOk);
+        Assert.False(plan.Degraded);
+        var selected = FleetQuota.PickReviewers(plan, 2);
+        Assert.Contains(selected, item => item.Family == "gpt");
+        Assert.Contains(selected, item => item.Family == "deepseek");
+        Assert.True(File.Exists(Path.Combine(repo.Root, FleetRoot.FleetDir, "cache", "quota.json")));
+    }
+
+    [Fact]
+    public void CachedQuotaReadsDiskWithoutRunningTheProbe()
+    {
+        using var repo = new TestRepo();
+        var marker = Path.Combine(repo.Root, "probe-ran");
+        var script = Path.Combine(repo.Root, "probe.sh");
+        File.WriteAllText(
+            script,
+            $"#!/bin/sh\ntouch \"{marker}\"\nprintf '%s' '{{\"models\":{{\"sonnet\":{{\"status\":\"ok\"}}}}}}'\n");
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(
+                script,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        var config = FleetConfig.Load(repo.Root);
+        config.QuotaProbe = [script];
+        config.Save(repo.Root);
+
+        var unprobed = FleetQuota.Cached(repo.Root);
+        Assert.False(File.Exists(marker));
+        Assert.False(unprobed.Cached);
+        Assert.Equal("quota has not been probed yet", unprobed.Reason);
+
+        var fresh = FleetQuota.Probe(repo.Root, refresh: true);
+        Assert.True(fresh.ProbeOk);
+        Assert.True(File.Exists(marker));
+        File.Delete(marker);
+
+        var cached = FleetQuota.Cached(repo.Root);
+        Assert.True(cached.Cached);
+        Assert.True(cached.ProbeOk);
+        Assert.False(File.Exists(marker));
+    }
+
+    [Fact]
+    public void RenderedBoardIsSelfContained()
+    {
+        using var repo = new TestRepo();
+        var board = FleetBoard.Open(repo.Root);
+        _ = AddReady(board, "render me", "src/render.cs");
+        var html = FleetBoardRenderer.Render(board, "html");
+        Assert.Contains("render me", html, StringComparison.Ordinal);
+        Assert.Contains("http-equiv=\"refresh\"", html, StringComparison.Ordinal);
+        Assert.Contains("Fleet board", html, StringComparison.Ordinal);
+    }
+
+    private static FleetTask AddReady(FleetBoard board, string title, string touch) =>
+        board.AddTask(new AddTaskRequest
+        {
+            Title = title,
+            Acceptance = "done",
+            Touches = [touch],
+            Ready = true,
+        });
+
+    private static string? Commit(string root, string worktree, string name)
+    {
+        var directory = Path.GetDirectoryName(Path.Combine(worktree, "src", "x"));
+        Directory.CreateDirectory(directory!);
+        var file = Path.Combine(worktree, "src", name + ".cs");
+        File.WriteAllText(file, "// " + name + "\n");
+        GitRunner.Ensure(worktree, "add", ".");
+        GitRunner.Ensure(worktree, "commit", "-q", "-m", name);
+        return GitRunner.Out(worktree, ["rev-parse", "HEAD"]);
+    }
+
+    private sealed class TestRepo : IDisposable
+    {
+        public TestRepo()
+        {
+            Root = Path.Combine(Path.GetTempPath(), "oc-fleet-behavior-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(Root);
+            GitRunner.Ensure(Root, "init", "-q");
+            GitRunner.Ensure(Root, "config", "user.email", "fleet@example.test");
+            GitRunner.Ensure(Root, "config", "user.name", "Fleet Test");
+            File.WriteAllText(Path.Combine(Root, "README.md"), "test\n");
+            GitRunner.Ensure(Root, "add", "README.md");
+            GitRunner.Ensure(Root, "commit", "-q", "-m", "initial");
+            _ = FleetInitializer.Initialize(Root);
+        }
+
+        public string Root { get; }
+
+        public void Dispose()
+        {
+            try
+            {
+                Directory.Delete(Root, recursive: true);
+            }
+            catch (IOException)
+            {
+                // Best effort.
+            }
+        }
+    }
+}

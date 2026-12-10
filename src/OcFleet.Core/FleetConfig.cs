@@ -1,0 +1,100 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
+
+namespace OcFleet.Core;
+
+public sealed class FleetConfig
+{
+    public int Schema { get; set; } = 1;
+    public string? BaseBranch { get; set; }
+    public string? BaseRef { get; set; }
+    public WipConfig Wip { get; set; } = new();
+    public int LeaseMinutes { get; set; } = 90;
+    public int MaxAttempts { get; set; } = 3;
+    public int PollSeconds { get; set; } = 30;
+    public int TickMinutes { get; set; } = 5;
+    public int MaxTickMinutes { get; set; } = 30;
+    public int MaxSessionTicks { get; set; } = 50;
+    public bool AutoPromoteLocal { get; set; } = true;
+    public string? IntegrationTest { get; set; }
+    public bool VerifyRisky { get; set; } = true;
+    public int MaxOutputChars { get; set; } = 12000;
+    public string WorktreeDir { get; set; } = ".fleet/worktrees";
+    public string IntegrationDir { get; set; } = ".fleet/integration";
+    public int QuotaCacheSeconds { get; set; } = 300;
+    public List<string> QuotaProbe { get; set; } = DefaultQuotaProbe();
+    public ReviewModels ReviewModels { get; set; } = new();
+    public string OpencodeBin { get; set; } = "opencode";
+    public string AgentName { get; set; } = "fleet";
+
+    public static FleetConfig Load(string root)
+    {
+        var path = Path.Combine(root, FleetRoot.FleetDir, FleetRoot.ConfigName);
+        if (!File.Exists(path))
+        {
+            return new FleetConfig();
+        }
+
+        try
+        {
+            var config = JsonSerializer.Deserialize<FleetConfig>(File.ReadAllText(path), FleetJson.ConfigOptions)
+                         ?? new FleetConfig();
+            config.Wip ??= new WipConfig();
+            config.ReviewModels ??= new ReviewModels();
+            config.QuotaProbe ??= [];
+            return config;
+        }
+        catch (Exception exception) when (exception is IOException or JsonException)
+        {
+            throw new FleetException($"cannot read fleet config {path}: {exception.Message}", "invalid_config");
+        }
+    }
+
+    public void Save(string root)
+    {
+        var path = Path.Combine(root, FleetRoot.FleetDir, FleetRoot.ConfigName);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, JsonSerializer.Serialize(this, FleetJson.ConfigOptions) + Environment.NewLine);
+    }
+
+    private static List<string> DefaultQuotaProbe()
+    {
+        var python = Environment.GetEnvironmentVariable("FLEET_PYTHON");
+        if (string.IsNullOrWhiteSpace(python))
+        {
+            var known = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                ".miniforge3",
+                "bin",
+                "python3");
+            python = File.Exists(known) ? known : "python3";
+        }
+
+        var script = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            ".config",
+            "opencode",
+            "scripts",
+            "quota-check.py");
+
+        List<string> probe = [with(capacity: 8), python, script, "--gate", "intermediate", "--diagnostic", "--json"];
+        return probe;
+    }
+}
+
+public sealed class WipConfig
+{
+    /// <summary>
+    /// Optional hard cap on active task count. Zero means automatic,
+    /// size-aware capacity derived from the machine and task sizes.
+    /// </summary>
+    public int Doing { get; set; }
+}
+
+public sealed class ReviewModels
+{
+    public string Sonnet { get; set; } = "claude-agent/sonnet#high";
+    public string Gpt { get; set; } = "opencodex/gpt-6.2-sol#high";
+    public string Deepseek { get; set; } = "opencodex/combo/deepseek-v4.1-flash#max";
+}

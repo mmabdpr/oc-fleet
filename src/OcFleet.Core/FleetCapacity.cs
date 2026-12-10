@@ -1,0 +1,284 @@
+using System.Globalization;
+using System.Text.Json;
+
+namespace OcFleet.Core;
+
+/// <summary>
+/// Machine and repository facts used to derive a safe amount of parallel work.
+/// Values are measured automatically; no user configuration is required.
+/// </summary>
+public sealed record CapacitySnapshot
+{
+    public required int ProcessorCount { get; init; }
+    public required long MemoryBytes { get; init; }
+    public required long FreeDiskBytes { get; init; }
+    public required int TrackedFiles { get; init; }
+
+    public static CapacitySnapshot Detect(string root)
+    {
+        var memory = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
+        return new CapacitySnapshot
+        {
+            ProcessorCount = Math.Max(1, Environment.ProcessorCount),
+            MemoryBytes = memory > 0 ? memory : -1,
+            FreeDiskBytes = DetectFreeDisk(root),
+            TrackedFiles = TryDetectTrackedFiles(root),
+        };
+    }
+
+    private static int TryDetectTrackedFiles(string root)
+    {
+        try
+        {
+            return DetectTrackedFiles(root);
+        }
+        catch (FleetException)
+        {
+            // A git failure must degrade capacity, not stop the fleet.
+            return -1;
+        }
+    }
+
+    private static long DetectFreeDisk(string root)
+    {
+        try
+        {
+            var fullRoot = Path.GetFullPath(root);
+            DriveInfo? best = null;
+            foreach (var drive in DriveInfo.GetDrives())
+            {
+                if (!drive.IsReady)
+                {
+                    continue;
+                }
+
+                var name = drive.RootDirectory.FullName;
+                var comparison = OperatingSystem.IsWindows()
+                    ? StringComparison.OrdinalIgnoreCase
+                    : StringComparison.Ordinal;
+                if (!fullRoot.StartsWith(name, comparison))
+                {
+                    continue;
+                }
+
+                if (best is null
+                    || name.Length > best.RootDirectory.FullName.Length)
+                {
+                    best = drive;
+                }
+            }
+
+            return best?.AvailableFreeSpace ?? -1;
+        }
+        catch (Exception exception) when (exception is IOException
+                                              or UnauthorizedAccessException
+                                              or ArgumentException
+                                              or NotSupportedException)
+        {
+            return -1;
+        }
+    }
+
+    private static int DetectTrackedFiles(string root)
+    {
+        var cachePath = Path.Combine(root, FleetRoot.FleetDir, "cache", "repo-scale.json");
+        var head = GitRunner.Out(root, ["rev-parse", "HEAD"]);
+        var cached = ReadCache(cachePath, head);
+        if (cached is not null)
+        {
+            return cached.Value;
+        }
+
+        var result = GitRunner.ListPaths(root, 0, 60_000);
+        var files = result.Count;
+        WriteCache(cachePath, new RepoScaleCache
+        {
+            Head = head,
+            Files = files,
+            CheckedAt = FleetTime.UtcNow(),
+        });
+        return files;
+    }
+
+    private static int? ReadCache(string path, string? head)
+    {
+        if (!File.Exists(path))
+        {
+            return null;
+        }
+
+        try
+        {
+            var cache = JsonSerializer.Deserialize<RepoScaleCache>(File.ReadAllText(path));
+            if (cache is null
+                || !string.Equals(cache.Head, head, StringComparison.Ordinal)
+                || FleetTime.Parse(cache.CheckedAt) is not { } checkedAt
+                || checkedAt < DateTimeOffset.UtcNow.AddMinutes(-10))
+            {
+                return null;
+            }
+
+            return cache.Files;
+        }
+        catch (Exception exception) when (exception is IOException or JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static void WriteCache(string path, RepoScaleCache cache)
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, JsonSerializer.Serialize(cache) + Environment.NewLine);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // Capacity is advisory; a missing cache must never stop the fleet.
+        }
+    }
+
+    private sealed record RepoScaleCache
+    {
+        public string? Head { get; init; }
+        public int Files { get; init; }
+        public string CheckedAt { get; init; } = string.Empty;
+    }
+}
+
+/// <summary>
+/// A derived concurrency budget. The fleet never requires the user to tune
+/// worker counts: task size supplies the weight and the machine supplies the
+/// ceiling. A fixed WIP value remains available as an explicit override.
+/// </summary>
+public sealed record CapacityPlan
+{
+    public required string Mode { get; init; }
+    public required int MaxTasks { get; init; }
+    public required int MaxLoad { get; init; }
+    public required int Load { get; init; }
+    public bool HardBlock { get; init; }
+    public required string Reason { get; init; }
+    public required CapacitySnapshot Snapshot { get; init; }
+
+    public CapacityStatus ToStatus() => new()
+    {
+        Mode = Mode,
+        MaxTasks = MaxTasks,
+        MaxLoad = MaxLoad,
+        Load = Load,
+        HardBlock = HardBlock,
+        Reason = Reason,
+        ProcessorCount = Snapshot.ProcessorCount,
+        MemoryBytes = Snapshot.MemoryBytes,
+        FreeDiskBytes = Snapshot.FreeDiskBytes,
+        TrackedFiles = Snapshot.TrackedFiles,
+    };
+}
+
+public static class FleetCapacity
+{
+    private const long Gigabyte = 1L << 30;
+
+    public static int Weight(TaskSize size) => size switch
+    {
+        TaskSize.Xs or TaskSize.S => 1,
+        TaskSize.M => 2,
+        TaskSize.L => 4,
+        _ => 1,
+    };
+
+    public static CapacityPlan Plan(
+        FleetConfig config,
+        CapacitySnapshot snapshot,
+        IEnumerable<TaskSize> activeSizes)
+    {
+        var sizes = activeSizes.ToArray();
+        if (config.Wip.Doing > 0)
+        {
+            return new CapacityPlan
+            {
+                Mode = "fixed",
+                MaxTasks = config.Wip.Doing,
+                MaxLoad = config.Wip.Doing,
+                Load = sizes.Length,
+                Reason = $"fixed WIP cap of {config.Wip.Doing.ToString(CultureInfo.InvariantCulture)} task(s)",
+                Snapshot = snapshot,
+            };
+        }
+
+        var cpuCap = Math.Clamp(snapshot.ProcessorCount / 2, 1, 8);
+        var memoryCap = snapshot.MemoryBytes <= 0
+            ? 8
+            : snapshot.MemoryBytes switch
+            {
+                < 4 * Gigabyte => 1,
+                < 8 * Gigabyte => 2,
+                < 16 * Gigabyte => 4,
+                _ => 8,
+            };
+        var diskCap = snapshot.FreeDiskBytes < 0
+            ? 8
+            : snapshot.FreeDiskBytes switch
+            {
+                < 1 * Gigabyte => 0,
+                < 10 * Gigabyte => 1,
+                < 30 * Gigabyte => 2,
+                _ => 8,
+            };
+        var repoTrackedFiles = snapshot.TrackedFiles < 0
+            ? 8
+            : snapshot.TrackedFiles switch
+            {
+                >= 50_000 => 1,
+                >= 10_000 => 2,
+                _ => 8,
+            };
+
+        var maxLoad = Math.Min(Math.Min(cpuCap, memoryCap), Math.Min(diskCap, repoTrackedFiles));
+        var load = sizes.Sum(size => Weight(size));
+        var hardBlock = maxLoad == 0;
+        if (!hardBlock)
+        {
+            maxLoad = Math.Max(1, maxLoad);
+        }
+
+        var facts = new List<string>
+        {
+            $"{snapshot.ProcessorCount.ToString(CultureInfo.InvariantCulture)} cpu",
+            FormatBytes(snapshot.MemoryBytes, "RAM"),
+            FormatBytes(snapshot.FreeDiskBytes, "free disk"),
+            snapshot.TrackedFiles < 0
+                ? "repo size unknown"
+                : $"{snapshot.TrackedFiles.ToString("N0", CultureInfo.InvariantCulture)} tracked files",
+        };
+        var reason = hardBlock
+            ? $"capacity paused: free disk is below 1.0 GB ({string.Join(", ", facts)})"
+            : $"auto capacity {maxLoad.ToString(CultureInfo.InvariantCulture)} from {string.Join(", ", facts)}";
+
+        return new CapacityPlan
+        {
+            Mode = "auto",
+            MaxTasks = maxLoad,
+            MaxLoad = maxLoad,
+            Load = load,
+            HardBlock = hardBlock,
+            Reason = reason,
+            Snapshot = snapshot,
+        };
+    }
+
+    private static string FormatBytes(long bytes, string label)
+    {
+        if (bytes < 0)
+        {
+            return $"{label} unknown";
+        }
+
+        var value = bytes / (double)Gigabyte;
+        return value >= 1
+            ? $"{value.ToString("0.0", CultureInfo.InvariantCulture)} GB {label}"
+            : $"{value.ToString("0.00", CultureInfo.InvariantCulture)} GB {label}";
+    }
+}

@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>oc-fleet-engine</AssemblyName>
+    <RootNamespace>OcFleet.Engine</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../OcFleet.Core/OcFleet.Core.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -1,5 +1,590 @@
 # oc-fleet
 
-OpenCode-native fleet board backed by a C# engine.
+A durable, parallel, self-driving agent fleet built around a shared kanban
+board. It runs **inside OpenCode** as a TUI/GUI plugin; there is no separate
+fleet CLI to operate.
 
-Implementation is under active development on the `dev` branch.
+The design goals are deliberate:
+
+- **Parallel by default, sized by the work.** Independent tasks run in separate
+  worktrees; the board's capacity budget is derived from task size and the
+  machine, not from a hand-tuned worker count.
+- **Thin slices, not waterfall.** No design phase. Refine one small task, ship
+  it, review it, integrate it, repeat.
+- **The board is the memory.** Conversations and sessions are disposable.
+- **Autonomous by default.** Reversible decisions become recorded assumptions;
+  questions are reserved for irreversible or external actions.
+- **Review effort follows risk.** Trivial work can move; risky work gets more
+  eyes and independent verification.
+- **Never stops on quota or context.** Reviewers fall back to DeepSeek, workers
+  checkpoint and hand off, and the engine compacts the active session, rotating
+  only if compaction fails.
+
+The board lifecycle, loop policy, ticker lease, pause state, periodic reviews,
+archive state, and tool dispatch are modern C# 15 on .NET 11, exposed over a
+local stdio protocol. The TypeScript plugin is a thin OpenCode adapter: it
+registers tools and commands,
+forwards tool calls to the engine, renders the board, observes the loop session,
+and carries out engine decisions. Data access is EF Core LINQ with typed
+entities and short serializable transactions; there is no hand-written SQL in
+the application. Roslyn analyzers (including Roslynator) run on every build.
+
+## Requirements
+
+- .NET SDK 11 (C# 15)
+- git
+- Node.js/npm for building the plugin's GUI bundle
+- OpenCode V2
+
+The board is SQLite through EF Core; the SDK brings the database engine, so
+there is no separate Python runtime or SQL package to install.
+
+## Install
+
+```sh
+./install.sh
+```
+
+`install.sh` publishes the C# engine, builds the OpenCode plugin, and links the
+`fleet-*` agents into your OpenCode config. It never edits `opencode.jsonc`,
+changes your default agent, or touches any existing board.
+
+Make sure the plugin is configured in the global `opencode.json(c)`:
+
+```jsonc
+{
+  "plugins": [
+    { "package": "/absolute/path/to/oc-fleet/plugin" }
+  ]
+}
+```
+
+Reload OpenCode after installing. The plugin appears as `oc-fleet` in the
+plugin list and provides the board panel, commands, agents, and tools.
+
+## Quick start
+
+Open your project in OpenCode, then use the command palette or slash commands:
+
+```text
+/fleet                 open the board
+/fleet add             add a thin task
+/fleet run             run one fleet tick now
+/fleet loop            open the Fleet orchestrator session
+/fleet pause           stop automatic ticks for this project
+/fleet resume          resume automatic ticks
+/fleet task            inspect/claim/review/finish a task
+/fleet rules           list durable project rules
+/fleet remember        add a rule the fleet must remember
+/fleet context         show board + repository evidence (foreign WIP, branch, commits)
+/fleet close           close the board panel (or press Esc)
+/fleet init            initialize the board in this git repo
+```
+
+You can also ask the `fleet` agent directly, for example:
+
+```text
+Use the fleet to add a health endpoint with acceptance criteria, then start it.
+```
+
+The board opens in a session's side panel by default. Use **Fleet: Toggle board
+view** or the board's **Side panel** / **Popup** button to switch between the
+side panel and a centered pop-up; the choice is remembered. It is also
+available from the command palette (**Fleet: Open board**). The GUI plugin
+renders a full kanban
+with columns for backlog, ready, doing, review, blocked, done, and cancelled.
+Clicking a card opens a centered task-detail pop-up with its acceptance criteria,
+formatted description, metadata, clickable parent/dependencies, children with
+titles and statuses, reviews, verification, activity, and task actions. Parent,
+child, and dependency links push onto a navigation trail with Back and
+breadcrumbs, so related work can be explored without closing the pop-up. The
+panel also links to the Fleet loop
+session. The GUI plugin adds the same panel, commands, and task actions to
+OpenCode Desktop. The engine wakes the `fleet` orchestrator only when the board has work: ready
+tasks, reviews pending, finished tasks waiting for integration, expired leases,
+or backlog tasks missing acceptance criteria. A parked backlog item with
+acceptance criteria does not trigger ticks. It does not burn tokens just because
+a task is in progress or the board is intentionally idle.
+
+Before every tick the engine also checks the loop session: a busy session is not
+sent another tick, a session waiting on a user form is left alone, and a tick
+already queued is not duplicated. If a completed tick made no board progress,
+the engine backs off for 60 seconds. Loop decisions and state live in the C#
+engine (`.fleet/loop/state.json`); the plugin only supplies raw session facts
+and carries out the returned action.
+
+The orchestrator runs in a visible **Fleet loop** session. A tick started from
+a user session creates the loop as its child; the board has a link to it, and
+`/fleet loop` opens it. The loop keeps its own context, model, and compaction
+policy, and the board remains the durable record if it is retired.
+
+## The loop
+
+1. **Refine** a small task: acceptance command, touches, size, risk.
+2. **Claim** it. `fleet_claim_next` atomically checks dependencies, the
+   automatic capacity budget, retry limits, and file-touch overlap, then creates
+   a worktree.
+3. **Implement** the thin slice in that worktree. Commit early and often.
+4. **Checkpoint** durable progress if context grows:
+   `fleet_checkpoint` with the current state and next step.
+5. **Submit** only with a clean worktree and a commit:
+   `fleet_submit` with summary, tests, and evidence.
+6. **Review** according to risk, optionally **verify** risky work.
+7. **Deliver** to the remote: push the reviewed branch, open/reuse a PR/MR,
+   run an independent reviewer model over the delivered diff, wait for green CI
+   and an approving review, then merge it. Only then is the task done.
+   Repositories without an `origin` remote use local finish and integration
+   instead.
+
+Workers run in parallel when their declared `touches` do not overlap and the
+automatic capacity budget allows it. If two tasks might edit the same files, the
+board serializes them rather than risking a merge conflict; if the machine is
+small or the repo is large, the budget naturally lowers concurrency.
+
+## Board states
+
+| State | Meaning |
+| --- | --- |
+| `backlog` | Rough task; needs acceptance/size before it can be claimed |
+| `ready` | Refined and eligible; dependencies and capacity still gate claiming |
+| `doing` | One worker owns a lease and a worktree |
+| `review` | Submitted; waiting for approvals and/or verification |
+| `done` | Accepted and delivered: remote PR/MR merged for remote repos, or integrated locally for local-only repos |
+| `blocked` | Needs attention: retry limit, conflict, missing dependency, or user decision |
+| `cancelled` | Abandoned deliberately |
+
+Blocked means the fleet needs a decision or a fix. Cancelled means the work is
+deliberately not being done. Use `fleet_cancel({ "id": "...", "reason": "..." })`
+for obsolete or superseded tasks; they are terminal and do not wake the fleet.
+Do not park obsolete work in Blocked.
+
+Terminal tasks can be hidden from the active board with
+`fleet_archive({ "id": "...", "reason": "..." })`. Only integrated `done` tasks
+and `cancelled` tasks can be archived; `fleet_restore` brings them back. The
+task remains in SQLite for history, but disappears from board columns and
+counts. Archiving is for board hygiene, not deletion.
+
+Sizes are `XS`, `S`, `M`, `L`. An `L` task cannot be made ready; split it. This
+is the main defense against reintroducing waterfall-sized work.
+
+## Repository context and foreign WIP
+
+The board knows only work the fleet has recorded. An empty board does **not**
+mean the repository is clean or idle. `fleet_context` gives the orchestrator a
+read-only snapshot of branch, HEAD, `git status`, the last commit author, diff
+stat, recent commits, tracked files, the goal, and board state. It is available
+as a tool and requires no shell chaining.
+
+If the repository has uncommitted changes or recent commits that the board did
+not create, those are foreign WIP. The fleet may inspect and summarize them, but
+it must not reset, clean, stash, checkout, or overwrite them. Continuing that
+work becomes a thin task based on the current HEAD, with an assumption recording
+that the foreign changes are preserved; if that is impossible, the task is
+blocked with `foreign WIP conflict`.
+
+## Capacity: automatic, size-aware, language-agnostic
+
+There is no worker-count knob to tune. The fleet assigns weights (`XS`/`S` = 1,
+`M` = 2, `L` = 4) and derives a concurrency budget from the machine: CPU count,
+available memory, free disk, and the repository's tracked file count. A large
+checkout or a memory-constrained laptop automatically gets fewer parallel
+tasks; a big workstation gets more. This works the same for C++, Rust, Go,
+TypeScript, or a docs repository.
+
+The board panel shows the decision under `capacity` and `wip`, including the
+measured facts and the reason. Claiming respects it atomically. Reliable
+fallbacks are built in:
+
+- unknown facts are treated conservatively, never as unlimited capacity;
+- an idle board may run one task even if that task is heavier than the budget,
+  so a single `M` task cannot starve forever;
+- critical free disk space pauses new claims instead of risking a broken
+  checkout;
+- a failed worktree creation reverts the claim, leaving the task ready;
+- `wip.doing` remains an optional fixed cap for an emergency override; `0`
+  (the default) means automatic.
+
+The AI owns the task estimates, not the machine policy: choose `size`, `touches`,
+`risk`, and `priority` from the actual work, and update them when the work
+teaches you something. Do not ask the user to choose a worker count.
+
+For very large repositories, source isolation is still one git worktree per
+active task. Build/test cost is controlled by honest `size` estimates and the
+automatic budget; shared compiler caches or remote build farms belong to the
+repository's own tooling, not to a fleet-specific configuration file.
+
+## Risk and review
+
+| Risk | Approvals | Verification | Typical use |
+| --- | --- | --- | --- |
+| `trivial` | 0 | no | docs, formatting, comments |
+| `standard` | 1 | no | ordinary code change |
+| `risky` | 2 (distinct model families) | 1 independent verifier | auth, data, migrations, concurrency |
+
+`APPROVE` and `APPROVE_WITH_NOTES` both count as approval. `BLOCK` returns the
+task to `ready` with the finding in its checkpoint. If only one reviewer family
+is available, `fleet_finish` with a `degraded_review` reason records the
+compromise instead of silently lowering the bar. Verification must pass on the
+current commit; approvals for an old commit do not count after rework.
+
+## Autonomy policy
+
+Act without asking when the change is local and reversible. Record the choice:
+
+```text
+fleet_assume({ "task_id": "T-0001", "text": "Use SQLite FTS5", "why": "no external service needed" })
+```
+
+Ask a human only for:
+
+- production deployment, release, or destructive remote operations
+- destructive history/database/file operations
+- spending money or changing credentials
+- legal, security, privacy, or compliance decisions
+- a genuine conflict in product intent where both options are expensive
+
+Everything else should become a task, an assumption, or a review finding. Do
+not stop the fleet to ask for permission to do ordinary engineering.
+
+## Project rules and prevention
+
+A task is one unit of work. An assumption is a reversible decision for one
+task. A **project rule** is a constraint that outlives both.
+
+Rules live in `.fleet/rules.json`; `.fleet/RULES.md` is generated for reading.
+They are per repository and apply to every future fleet task. Examples:
+
+- "No unnecessary heap allocations in hot paths."
+- "All new public APIs need XML documentation."
+- "Never edit generated files under `src/Generated/`."
+- "Bug #123 must never recur; CI runs the regression check."
+
+Add one with:
+
+```text
+/fleet remember
+```
+
+or:
+
+```text
+fleet_rule_add({
+  "title": "Avoid unnecessary allocations",
+  "text": "Do not introduce avoidable heap allocations in hot paths; prefer Span<T> and pooled buffers.",
+  "kind": "requirement",
+  "severity": "must",
+  "scope": ["src/**"],
+  "enforcement": "review",
+  "source": "user"
+})
+```
+
+Rules have:
+
+- **kind**: policy, requirement, convention, or prevention
+- **severity**: must or should
+- **scope**: path globs; empty means repository-wide
+- **enforcement**: review, command, or manual
+- **check**: optional command that proves the rule
+- **source**: user, agent, or bug
+- linked **source_task** and **prevention_task**
+
+Every tick loads the rules that apply to the work. The orchestrator puts
+applicable `must` rules into worker, reviewer, and verifier briefs. Reviewers
+block a violated must rule; verifiers fail it with the rule ID as evidence.
+
+When a bug is found and fixed, the fleet records a lasting prevention:
+
+1. add a `prevention` rule with `source: "bug"` and the original task
+2. add an automated check when practical
+3. if automating the check is non-trivial, create a kanban task and link it
+   with `prevention_task`
+
+Rules are reviewed periodically; the default interval is 30 days. The engine
+reports `project rules review due` through the board's tick reasons.
+`fleet_rules_review` creates one maintenance task (or reuses the linked one),
+which merges duplicates, archives stale rules, resolves contradictions, tightens
+scopes, and updates checks and prevention tasks. `fleet_rules_review_complete`
+records the review and schedules the next one. `fleet_rules_review_status`
+shows whether a review is due, when the last one happened, and when the next is
+due.
+
+The board itself is reviewed periodically; the default interval is 7 days. The
+engine reports `board review due`, and `fleet_board_review` creates or reuses
+one maintenance task. That task recovers leases, integrates finished work,
+collects worktrees, fixes stale columns and metadata, splits oversized tasks,
+cancels obsolete work, and archives terminal tasks that no longer need space.
+`fleet_archive` is reversible with `fleet_restore`; archived tasks stay in
+SQLite for history but disappear from the active board and counts.
+`fleet_board_review_complete` records the review and schedules the next one.
+
+That linked task is the promise that prevention is not forgotten. The rule
+itself remains active even while the automation task is still on the board.
+
+Rules are never deleted casually. Archive them when they no longer apply; the
+history remains in `rules.json`. Do not edit `rules.json` or `RULES.md` by hand;
+use `/fleet remember`, the Rules panel, or the `fleet_rule_*` tools.
+
+## Quota-aware reviewers
+
+Use `fleet_quota` with `{ "for_review": 1 }` to probe the existing quota
+checker and get a reviewer plan:
+
+- healthy Sonnet and GPT first, with distinct families for risky work
+- unknown/error treated as a last-resort smart option
+- DeepSeek as the always-available fallback
+- if both smart families are exhausted, DeepSeek still reviews, and
+  `degraded_review` records why the second family was unavailable
+
+The probe and model IDs are configurable in `.fleet/config.json`
+(`quota_probe`, `review_models`). Quota never blocks the board; it only changes
+who reviews.
+
+## Context and long-running work
+
+The board, not the chat, is the source of truth:
+
+- workers write a checkpoint with the exact next step before handing off
+- `fleet_handoff` returns the task to `ready` and reuses its worktree
+- the orchestrator keeps context below ~350K tokens, compresses at ~160-250K,
+  avoids large new work as it approaches 340K, and treats 400K as a hard
+  ceiling
+- the engine decides to run OpenCode full compaction at ~350K and continues in
+  the same session; the plugin executes it. The board is the durable handoff
+- DCP compression is the early, cheap layer. Full compaction is the reliable
+  second layer. Session rotation is an engine decision used only after a
+  context-limit error, a failed compaction, or repeated tick failures
+- OpenCode's own auto-compaction is overflow safety only: with the default 15%
+  buffer it starts around 850K on a 1M-token model, far above the quality
+  budget
+
+These are absolute token budgets, not percentages. A 1M-token context window
+is a capacity limit, not a good working range.
+
+Full compaction is deliberately invisible: it replaces old chat detail with a
+summary and continues in the same session. If a failure forces rotation, a
+fresh session resumes from the board panel, `fleet_status`, and task
+checkpoints. Either way the work is untouched.
+
+## Loop ownership and stale services
+
+Only one automatic ticker may drive a project at a time:
+
+- the engine writes and renews `.fleet/loop/ticker.json` with an owner ID, PID,
+  and heartbeat
+- the lease is renewed every poll and can be taken over after 45 seconds
+- a hot-reloaded or duplicate plugin instance sees a live lease and stays quiet
+- the engine also returns `needs_tick: false` while
+  `.fleet/loop/paused` exists, so even an older loop cannot keep prompting
+  after `/fleet pause`
+- pausing interrupts the current loop turn and removes queued auto-tick
+  prompts, so a tick that was already queued does not run after the pause
+
+OpenCode upgrades can leave an old `opencode serve --service` process behind.
+That is especially easy to miss when one process listens on IPv4 and the newer
+one on IPv6 at the same port. `fleet_doctor()` reports an
+`opencode_services` check; more than one service process is a failure. Stale
+services should be stopped manually, and any test harness that starts one must
+use a unique data directory and clean it up with a trap.
+
+## Post-mortems
+
+A major bug is not closed by the code fix alone. The fleet keeps a durable
+post-mortem so the cause and prevention survive the session.
+
+Post-mortems live in:
+
+```text
+.fleet/postmortems.json       source of truth
+.fleet/POSTMORTEMS.md         generated readable view
+```
+
+Each entry records a `PM-0001` ID, title, summary, impact, root cause,
+detection, resolution, prevention, severity (`major` or `critical`), status,
+the originating task, linked rule IDs, and linked gate-task IDs. Create one with
+`fleet_postmortem_add`, or inspect them with `fleet_postmortems` and
+`fleet_postmortem_show`.
+
+Every post-mortem must end in one or more prevention actions:
+
+- a durable project rule, usually `kind: "prevention"` and `source: "bug"`;
+- an automated check or gate, recorded in the rule's `check` field; or
+- a linked kanban task when building the checker is non-trivial.
+
+The orchestrator loads open post-mortems on every tick and passes any relevant
+ones to reviewers and verifiers. Close a post-mortem with
+`fleet_postmortem_close` only when every prevention action is implemented or
+linked to a board task. Archiving or closing must never silently drop the
+prevention.
+
+## Remote delivery and local integration
+
+For repositories with an `origin` remote, a reviewed task is delivered before
+it can be done:
+
+- `fleet_deliver` pushes the reviewed branch and opens or reuses the PR/MR.
+- `fleet_delivery` refreshes CI checks, remote reviews, mergeability, and merge
+  state.
+- `fleet_merge_pr` requires green checks, an approving review with no changes
+  requested, and a mergeable request; it merges, records the remote merge SHA,
+  and marks the task done.
+
+Workers still never push. The orchestrator performs delivery after local
+reviews and verification. Delivery state lives in `.fleet/deliveries.json`.
+
+For a local-only repository with no `origin` remote, `fleet_integrate` with
+`{ "auto": true }` merges finished task branches into the local
+`fleet/integration` branch with `--no-ff`. It:
+
+- marks each task integrated at the merge commit
+- aborts a conflicting merge, blocks the task, and creates a resolver task
+- recognizes when a resolver has carried the original branch into integration
+- runs `integration_test` from config if set
+- fast-forwards the configured base branch when green; unrelated dirty paths are
+  preserved, and Git refuses safely if promotion would overwrite them
+- never pushes to a remote or opens a PR
+
+## Useful operations
+
+Everything is available from the board panel and the command palette. Agents
+use the typed `fleet_*` tools:
+
+```text
+fleet_status
+fleet_list({ "status": "review" })
+fleet_show({ "id": "T-0001", "reviews": true })
+fleet_claim_next({ "owner": "fleet-worker" })
+fleet_checkpoint({ "id": "T-0001", "note": "...", "next": "..." })
+fleet_handoff({ "id": "T-0001", "note": "...", "next": "..." })
+fleet_submit({ "id": "T-0001", "summary": "...", "tests": ["pytest -q => 42 passed"] })
+fleet_review({ "id": "T-0001", "family": "sonnet", "verdict": "APPROVE" })
+fleet_verify({ "id": "T-0001", "status": "PASS", "evidence": "..." })
+fleet_finish({ "id": "T-0001" })
+fleet_integrate({ "auto": true })
+fleet_rules({ "touches": ["src/**"] })
+fleet_rule_add({ "title": "...", "text": "...", "severity": "must" })
+fleet_board_review({})
+fleet_archive({ "id": "T-0001", "reason": "completed and integrated" })
+fleet_gc({})
+fleet_stats({})
+fleet_doctor({})
+```
+
+The engine-driven loop starts automatically while the plugin is loaded. It uses
+the same board-driven check and does not require `fleetd`.
+
+## Layout
+
+```
+agents/                 fleet, fleet-loop, fleet-worker, fleet-reviewer, fleet-verifier, fleet-scout
+plugin/                 OpenCode server/TUI/GUI plugin (TypeScript/TSX)
+src/OcFleet.Core/       EF Core board, task lifecycle, integration, quota, renderer
+src/OcFleet.Engine/     stdio engine process used by the plugin
+src/OcFleet.Cli/        optional headless CLI (development/debug)
+src/OcFleet.Daemon/     legacy headless heartbeat (not used by the plugin)
+tests/OcFleet.Tests/    xUnit behavior, concurrency, and integration tests
+.fleet/                 per-project board, rules, worktrees, logs (git-excluded)
+```
+
+The board directory is created inside each project. It is added to
+`.git/info/exclude`, so product commits stay clean.
+
+## Loading diagnostics
+
+Each project writes structured plugin loading diagnostics to
+`.fleet/logs/loading.jsonl`. The file rotates at 5 MB to `loading.jsonl.1`.
+Entries include a timestamp, event, project root, optional session/method,
+duration, success or error, and small counts such as board rows. Secrets,
+prompts, commands, and message bodies are redacted or omitted. The path is also
+returned as `loading_log` by the plugin `ping`/`ensure`/`status` paths, and on
+Linux/macOS can be followed with:
+
+```sh
+tail -f .fleet/logs/loading.jsonl | jq .
+```
+
+## Memory and allocation discipline
+
+The engine is optimized for long-lived, low-drama operation rather than
+short-lived CLI calls:
+
+- **Status is a projection**, not a full task load. It reads only the columns
+  the board needs and batches dependencies, reviews, and verifications instead
+  of issuing per-task queries.
+- **List hydration is batched.** Dependencies, dependents, review counts, and
+  verification state are loaded in bulk and joined in memory.
+- **Glob matching is span-based.** Touch-overlap checks no longer build a
+  regular expression and string per comparison.
+- **Large process output is capped.** Commands stream through pooled buffers;
+  runaway build or test output cannot consume unbounded memory.
+- **Git path scanning is streaming.** `git ls-files -z` is counted from bytes,
+  and only the requested sample paths are decoded. A million-file repository is
+  not materialized as one giant string.
+- **Engine responses stream to stdout.** JSON is written directly to the output
+  stream instead of building a second full-size string.
+- **EF Core reads are `AsNoTracking()`**, contexts are short-lived, and capacity
+  detection is cached briefly so a 3-second board refresh does not spawn git on
+  every poll.
+- **EF Core uses a generated compiled model**, so the runtime does not build the
+  model on first query. Regenerate it when entities change.
+- **Board rendering uses a display projection**, not full task records. Titles,
+  sizes, risks, review counts, dependencies, and lease state are selected
+  without loading bodies, acceptance text, checkpoints, or verification rows.
+- **One engine serves every project root.** The plugin keeps a single stdio
+  engine process and sends the project root with each request; the process stops
+  after an idle timeout and respawns lazily.
+
+On a synthetic 2,000-task board, the changes reduced measured allocations by
+roughly:
+
+| Operation | Before | After |
+| --- | ---: | ---: |
+| `StatusSummary` | ~182 MB, 480 ms | ~2.1 MB, 8.5 ms |
+| `ListTasks` | ~140 MB, 451 ms | ~12.6 MB, 79 ms |
+| Text board render | ~323 MB, 437 ms | ~8.9 MB, 51 ms |
+
+`Span<T>` and pooled buffers are used where they remove real copies; normal
+string-based code remains where the clarity cost would outweigh the allocation
+savings. The .NET runtime and EF Core still have a fixed baseline footprint —
+this is a small sidecar process, not a zero-memory one.
+
+## Tests
+
+```sh
+dotnet test -c Release
+cd plugin && npm run typecheck
+```
+
+The suite covers atomic parallel claims, dependency/capacity/touch gating, leases,
+head-aware reviews and verification, degraded review, integration conflicts,
+quota fallback, rendering, and the board-driven loop.
+
+See `CHARTER.md` for the short list of principles this design is meant to
+enforce.
+
+## Optional board sync
+
+Fleet can optionally mirror its board with a GitHub Project or GitLab issue
+board. Sync is **disabled by default** and must never be enabled silently.
+
+Start with a dry run:
+
+```text
+fleet_sync_plan({ "provider": "github", "board": { "owner": "acme", "number": 4 } })
+```
+
+The plan discovers the board, snapshots remote items, and reports imports,
+links, conflicts, and warnings without writing anything. Show the plan to the
+user and wait for explicit confirmation before:
+
+```text
+fleet_sync_enable({ "confirmed": true, ... })
+```
+
+Once enabled, `fleet_sync_now` does pull → compare → push. It never deletes or
+closes remote items, never creates a board, never overwrites unmapped fields,
+and imports new remote issues into **Backlog**, never Ready. A remote Done is a
+conflict unless Fleet has merged delivery evidence. `fleet_sync_status` reports
+links, last run, and conflicts; `fleet_sync_disable` stops syncing and leaves
+the remote untouched. See `docs/BOARD_SYNC.md` for the full reconciliation
+model.

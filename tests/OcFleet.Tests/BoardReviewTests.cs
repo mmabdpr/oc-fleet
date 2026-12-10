@@ -1,0 +1,125 @@
+using OcFleet.Core;
+
+namespace OcFleet.Tests;
+
+public sealed class BoardReviewAndArchiveTests
+{
+    [Fact]
+    public void BoardReviewIsDueWhenTheBoardHasWorkAndCanBeScheduled()
+    {
+        using var repo = new TestRepo();
+        var reviews = new FleetBoardReviews(repo.Root);
+
+        Assert.False(reviews.Status().Due);
+
+        var board = FleetBoard.Open(repo.Root);
+        var task = board.AddTask(new AddTaskRequest
+        {
+            Title = "work",
+            Acceptance = "done",
+            Size = TaskSize.Xs,
+            Ready = true,
+        });
+
+        var initial = reviews.Status();
+        Assert.True(initial.Due);
+        Assert.Null(initial.LastReviewedAt);
+        Assert.NotNull(initial.NextReviewAt);
+
+        reviews.SetTask(task.Id);
+        Assert.Equal(task.Id, reviews.Status().TaskId);
+
+        var reviewed = reviews.MarkReviewed();
+        Assert.False(reviewed.Due);
+        Assert.NotNull(reviewed.LastReviewedAt);
+        Assert.Null(reviewed.TaskId);
+    }
+
+    [Fact]
+    public void CorruptBoardReviewFileFailsWithoutOverwriting()
+    {
+        using var repo = new TestRepo();
+        var path = FleetRoot.BoardReviewsPath(repo.Root);
+        File.WriteAllText(path, "{broken");
+
+        var error = Assert.Throws<FleetException>(() => new FleetBoardReviews(repo.Root).Status());
+        Assert.Equal("invalid_board_reviews", error.Code);
+        Assert.Equal("{broken", File.ReadAllText(path));
+    }
+
+    [Fact]
+    public void CancelledTaskCanBeArchivedAndRestored()
+    {
+        using var repo = new TestRepo();
+        var board = FleetBoard.Open(repo.Root);
+        var task = board.AddTask(new AddTaskRequest
+        {
+            Title = "obsolete",
+            Acceptance = "not needed",
+            Size = TaskSize.Xs,
+            Ready = true,
+        });
+        _ = board.CancelTask(task.Id, "no longer needed");
+
+        var archived = board.ArchiveTask(task.Id, "board cleanup");
+
+        Assert.NotNull(archived.ArchivedAt);
+        Assert.Empty(board.BoardTasks());
+        Assert.Empty(board.ListTasks());
+        Assert.Single(board.ListTasks(includeArchived: true));
+        Assert.NotNull(board.ListTasks(includeArchived: true)[0].ArchivedAt);
+        Assert.Equal(0, board.StatusSummary().Counts.Cancelled);
+
+        var restored = board.RestoreTask(task.Id);
+        Assert.Null(restored.ArchivedAt);
+        Assert.Single(board.ListTasks());
+        Assert.Equal(1, board.StatusSummary().Counts.Cancelled);
+    }
+
+    [Fact]
+    public void ActiveTasksCannotBeArchived()
+    {
+        using var repo = new TestRepo();
+        var board = FleetBoard.Open(repo.Root);
+        var task = board.AddTask(new AddTaskRequest
+        {
+            Title = "active",
+            Acceptance = "still active",
+            Size = TaskSize.Xs,
+            Ready = true,
+        });
+
+        var error = Assert.Throws<FleetException>(() => board.ArchiveTask(task.Id, "not terminal"));
+        Assert.Equal("invalid_archive", error.Code);
+    }
+
+    private sealed class TestRepo : IDisposable
+    {
+        public TestRepo()
+        {
+            Root = Path.Combine(Path.GetTempPath(), "oc-fleet-board-review-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(Root);
+            GitRunner.Ensure(Root, "init", "-q");
+            GitRunner.Ensure(Root, "config", "user.email", "fleet@example.test");
+            GitRunner.Ensure(Root, "config", "user.name", "Fleet Test");
+            File.WriteAllText(Path.Combine(Root, "README.md"), "test\n");
+            GitRunner.Ensure(Root, "add", "README.md");
+            GitRunner.Ensure(Root, "commit", "-q", "-m", "initial");
+            _ = FleetInitializer.Initialize(Root);
+        }
+
+        public string Root { get; }
+
+        public void Dispose()
+        {
+            try
+            {
+                Directory.Delete(Root, recursive: true);
+            }
+            catch (IOException)
+            {
+                // Best effort.
+            }
+        }
+    }
+}

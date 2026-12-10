@@ -1,0 +1,355 @@
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Metadata.Builders;
+
+namespace OcFleet.Core;
+
+public sealed class MetaEntity
+{
+    public string Key { get; set; } = string.Empty;
+    public string Value { get; set; } = string.Empty;
+}
+
+public sealed class TaskEntity
+{
+    public string Id { get; set; } = string.Empty;
+    public string Title { get; set; } = string.Empty;
+    public string Body { get; set; } = string.Empty;
+    public TaskStatus Status { get; set; }
+    public int Priority { get; set; }
+    public TaskSize Size { get; set; }
+    public TaskRisk Risk { get; set; }
+    public int ReviewCount { get; set; }
+    public bool VerifyRequired { get; set; }
+    public int Iteration { get; set; }
+    public string Acceptance { get; set; } = string.Empty;
+    public string TouchesJson { get; set; } = "[]";
+    public string? ParentId { get; set; }
+    public string? Owner { get; set; }
+    public string? OwnerSession { get; set; }
+    public string? LeaseUntil { get; set; }
+    public string? Worktree { get; set; }
+    public string? Branch { get; set; }
+    public string? HeadSha { get; set; }
+    public string Checkpoint { get; set; } = string.Empty;
+    public int Attempts { get; set; }
+    public string? BlockedReason { get; set; }
+    public string? IntegratedAt { get; set; }
+    public string? IntegrationSha { get; set; }
+    public string CreatedAt { get; set; } = string.Empty;
+    public string UpdatedAt { get; set; } = string.Empty;
+    public string? CompletedAt { get; set; }
+}
+
+public sealed class DependencyEntity
+{
+    public string TaskId { get; set; } = string.Empty;
+    public string DependsOn { get; set; } = string.Empty;
+}
+
+public sealed class EventEntity
+{
+    public long Id { get; set; }
+    public string? TaskId { get; set; }
+    public string At { get; set; } = string.Empty;
+    public string Kind { get; set; } = string.Empty;
+    public string? Actor { get; set; }
+    public string DataJson { get; set; } = "{}";
+}
+
+public sealed class ReviewEntity
+{
+    public long Id { get; set; }
+    public string TaskId { get; set; } = string.Empty;
+    public string At { get; set; } = string.Empty;
+    public string ModelFamily { get; set; } = string.Empty;
+    public string? ModelId { get; set; }
+    public ReviewVerdict Verdict { get; set; }
+    public string Summary { get; set; } = string.Empty;
+    public string Findings { get; set; } = string.Empty;
+    public string? Session { get; set; }
+    public string? HeadSha { get; set; }
+}
+
+public sealed class VerificationEntity
+{
+    public long Id { get; set; }
+    public string TaskId { get; set; } = string.Empty;
+    public string At { get; set; } = string.Empty;
+    public VerificationStatus Status { get; set; }
+    public string Evidence { get; set; } = string.Empty;
+    public string? Session { get; set; }
+    public string? HeadSha { get; set; }
+}
+
+public sealed class AssumptionEntity
+{
+    public long Id { get; set; }
+    public string? TaskId { get; set; }
+    public string At { get; set; } = string.Empty;
+    public string Text { get; set; } = string.Empty;
+    public string Rationale { get; set; } = string.Empty;
+    public bool Reversible { get; set; } = true;
+    public string Status { get; set; } = "active";
+}
+
+public sealed class FleetDbContext(DbContextOptions<FleetDbContext> options) : DbContext(options)
+{
+    // The compiled model in CompiledModels/ is auto-discovered. Regenerate it after
+    // changing this model: dotnet ef dbcontext optimize --project src/OcFleet.Core
+    // --startup-project src/OcFleet.Core --context FleetDbContext --output-dir
+    // CompiledModels --namespace OcFleet.Core.CompiledModels --configuration Release
+    public DbSet<MetaEntity> Meta => Set<MetaEntity>();
+    public DbSet<TaskEntity> Tasks => Set<TaskEntity>();
+    public DbSet<DependencyEntity> Dependencies => Set<DependencyEntity>();
+    public DbSet<EventEntity> Events => Set<EventEntity>();
+    public DbSet<ReviewEntity> Reviews => Set<ReviewEntity>();
+    public DbSet<VerificationEntity> Verifications => Set<VerificationEntity>();
+    public DbSet<AssumptionEntity> Assumptions => Set<AssumptionEntity>();
+
+    public string? GetMeta(string key, string? fallback = null) =>
+        Meta.AsNoTracking().FirstOrDefault(entry => entry.Key == key)?.Value ?? fallback;
+
+    public void SetMeta(string key, string value)
+    {
+        var entry = Meta.Find(key);
+        if (entry is null)
+        {
+            Meta.Add(new MetaEntity { Key = key, Value = value });
+            return;
+        }
+
+        entry.Value = value;
+    }
+
+    public void LogEvent(string? taskId, string kind, string? actor = null, object? data = null)
+    {
+        Events.Add(new EventEntity
+        {
+            TaskId = taskId,
+            At = FleetTime.UtcNow(),
+            Kind = kind,
+            Actor = actor,
+            DataJson = data is null ? "{}" : JsonSerializer.Serialize(data, FleetJson.Options),
+        });
+    }
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<MetaEntity>(entity =>
+        {
+            entity.ToTable("meta");
+            entity.HasKey(entry => entry.Key);
+            entity.Property(entry => entry.Key).HasColumnName("key");
+            entity.Property(entry => entry.Value).HasColumnName("value").IsRequired();
+        });
+
+        modelBuilder.Entity<TaskEntity>(ConfigureTask);
+        modelBuilder.Entity<DependencyEntity>(entity =>
+        {
+            entity.ToTable("deps");
+            entity.HasKey(dependency => new { dependency.TaskId, dependency.DependsOn });
+            entity.Property(dependency => dependency.TaskId).HasColumnName("task_id");
+            entity.Property(dependency => dependency.DependsOn).HasColumnName("depends_on");
+        });
+        modelBuilder.Entity<EventEntity>(entity =>
+        {
+            entity.ToTable("events");
+            entity.HasKey(item => item.Id);
+            entity.Property(item => item.Id).HasColumnName("id");
+            entity.Property(item => item.TaskId).HasColumnName("task_id");
+            entity.Property(item => item.At).HasColumnName("at").IsRequired();
+            entity.Property(item => item.Kind).HasColumnName("kind").IsRequired();
+            entity.Property(item => item.Actor).HasColumnName("actor");
+            entity.Property(item => item.DataJson).HasColumnName("data").HasDefaultValue("{}");
+            entity.HasIndex(item => new { item.TaskId, item.Id }).HasDatabaseName("idx_events_task");
+        });
+        modelBuilder.Entity<ReviewEntity>(entity =>
+        {
+            entity.ToTable("reviews");
+            entity.HasKey(item => item.Id);
+            entity.Property(item => item.Id).HasColumnName("id");
+            entity.Property(item => item.TaskId).HasColumnName("task_id").IsRequired();
+            entity.Property(item => item.At).HasColumnName("at").IsRequired();
+            entity.Property(item => item.ModelFamily).HasColumnName("model_family").IsRequired();
+            entity.Property(item => item.ModelId).HasColumnName("model_id");
+            entity.Property(item => item.Verdict)
+                .HasColumnName("verdict")
+                .HasConversion(value => value.ToDb(), value => FleetValues.ParseVerdict(value))
+                .IsRequired();
+            entity.Property(item => item.Summary).HasColumnName("summary").HasDefaultValue(string.Empty);
+            entity.Property(item => item.Findings).HasColumnName("findings").HasDefaultValue(string.Empty);
+            entity.Property(item => item.Session).HasColumnName("session");
+            entity.Property(item => item.HeadSha).HasColumnName("head_sha");
+            entity.HasIndex(item => new { item.TaskId, item.Id }).HasDatabaseName("idx_reviews_task");
+        });
+        modelBuilder.Entity<VerificationEntity>(entity =>
+        {
+            entity.ToTable("verifications");
+            entity.HasKey(item => item.Id);
+            entity.Property(item => item.Id).HasColumnName("id");
+            entity.Property(item => item.TaskId).HasColumnName("task_id").IsRequired();
+            entity.Property(item => item.At).HasColumnName("at").IsRequired();
+            entity.Property(item => item.Status)
+                .HasColumnName("status")
+                .HasConversion(value => value.ToDb(), value => FleetValues.ParseVerification(value))
+                .IsRequired();
+            entity.Property(item => item.Evidence).HasColumnName("evidence").HasDefaultValue(string.Empty);
+            entity.Property(item => item.Session).HasColumnName("session");
+            entity.Property(item => item.HeadSha).HasColumnName("head_sha");
+            entity.HasIndex(item => new { item.TaskId, item.Id }).HasDatabaseName("idx_verifications_task");
+        });
+        modelBuilder.Entity<AssumptionEntity>(entity =>
+        {
+            entity.ToTable("assumptions");
+            entity.HasKey(item => item.Id);
+            entity.Property(item => item.Id).HasColumnName("id");
+            entity.Property(item => item.TaskId).HasColumnName("task_id");
+            entity.Property(item => item.At).HasColumnName("at").IsRequired();
+            entity.Property(item => item.Text).HasColumnName("text").IsRequired();
+            entity.Property(item => item.Rationale).HasColumnName("rationale").HasDefaultValue(string.Empty);
+            entity.Property(item => item.Reversible).HasColumnName("reversible");
+            entity.Property(item => item.Status).HasColumnName("status").HasDefaultValue("active");
+        });
+    }
+
+    private static void ConfigureTask(EntityTypeBuilder<TaskEntity> entity)
+    {
+        entity.ToTable("tasks");
+        entity.HasKey(task => task.Id);
+        entity.Property(task => task.Id).HasColumnName("id");
+        entity.Property(task => task.Title).HasColumnName("title").IsRequired();
+        entity.Property(task => task.Body).HasColumnName("body").HasDefaultValue(string.Empty);
+        entity.Property(task => task.Status)
+            .HasColumnName("status")
+            .HasConversion(value => value.ToDb(), value => FleetValues.ParseStatus(value))
+            .HasDefaultValue(TaskStatus.Backlog)
+            .IsRequired();
+        entity.Property(task => task.Priority).HasColumnName("priority").HasDefaultValue(50);
+        entity.Property(task => task.Size)
+            .HasColumnName("size")
+            .HasConversion(value => value.ToDb(), value => FleetValues.ParseSize(value))
+            .HasDefaultValue(TaskSize.S)
+            .IsRequired();
+        entity.Property(task => task.Risk)
+            .HasColumnName("risk")
+            .HasConversion(value => value.ToDb(), value => FleetValues.ParseRisk(value))
+            .HasDefaultValue(TaskRisk.Standard)
+            .IsRequired();
+        entity.Property(task => task.ReviewCount).HasColumnName("review_count").HasDefaultValue(1);
+        entity.Property(task => task.VerifyRequired).HasColumnName("verify_required");
+        entity.Property(task => task.Iteration).HasColumnName("iteration");
+        entity.Property(task => task.Acceptance).HasColumnName("acceptance").HasDefaultValue(string.Empty);
+        entity.Property(task => task.TouchesJson).HasColumnName("touches").HasDefaultValue("[]");
+        entity.Property(task => task.ParentId).HasColumnName("parent_id");
+        entity.Property(task => task.Owner).HasColumnName("owner");
+        entity.Property(task => task.OwnerSession).HasColumnName("owner_session");
+        entity.Property(task => task.LeaseUntil).HasColumnName("lease_until");
+        entity.Property(task => task.Worktree).HasColumnName("worktree");
+        entity.Property(task => task.Branch).HasColumnName("branch");
+        entity.Property(task => task.HeadSha).HasColumnName("head_sha");
+        entity.Property(task => task.Checkpoint).HasColumnName("checkpoint").HasDefaultValue(string.Empty);
+        entity.Property(task => task.Attempts).HasColumnName("attempts");
+        entity.Property(task => task.BlockedReason).HasColumnName("blocked_reason");
+        entity.Property(task => task.IntegratedAt).HasColumnName("integrated_at");
+        entity.Property(task => task.IntegrationSha).HasColumnName("integration_sha");
+        entity.Property(task => task.CreatedAt).HasColumnName("created_at").IsRequired();
+        entity.Property(task => task.UpdatedAt).HasColumnName("updated_at").IsRequired();
+        entity.Property(task => task.CompletedAt).HasColumnName("completed_at");
+        entity.HasIndex(task => task.Status).HasDatabaseName("idx_tasks_status");
+    }
+}
+
+public sealed class FleetDbContextFactory
+{
+    private const int BusyTimeoutSeconds = 30;
+    private readonly DbContextOptions<FleetDbContext> _options;
+
+    public FleetDbContextFactory(string root, bool create = false)
+    {
+        DatabasePath = FleetRoot.BoardPath(root);
+        if (!File.Exists(DatabasePath) && !create)
+        {
+            throw new FleetException(
+                $"no fleet board at {DatabasePath}; run `fleetctl init`",
+                "not_initialized");
+        }
+
+        Directory.CreateDirectory(Path.GetDirectoryName(DatabasePath)!);
+        var connectionString = new SqliteConnectionStringBuilder
+        {
+            DataSource = DatabasePath,
+            Mode = SqliteOpenMode.ReadWriteCreate,
+            DefaultTimeout = BusyTimeoutSeconds,
+            Pooling = true,
+        }.ToString();
+        _options = new DbContextOptionsBuilder<FleetDbContext>()
+            .UseSqlite(connectionString)
+            .Options;
+    }
+
+    public string DatabasePath { get; }
+
+    public FleetDbContext Create() => new(_options);
+
+    public void EnsureCreated()
+    {
+        using var context = Create();
+        context.Database.EnsureCreated();
+    }
+}
+
+public static class FleetMapping
+{
+    public static FleetTask ToDomain(this TaskEntity entity) => new()
+    {
+        Id = entity.Id,
+        Title = entity.Title,
+        Body = entity.Body,
+        Status = entity.Status,
+        Priority = entity.Priority,
+        Size = entity.Size,
+        Risk = entity.Risk,
+        ReviewCount = entity.ReviewCount,
+        VerifyRequired = entity.VerifyRequired,
+        Iteration = entity.Iteration,
+        Acceptance = entity.Acceptance,
+        Touches = ParseTouches(entity.TouchesJson),
+        ParentId = entity.ParentId,
+        Owner = entity.Owner,
+        OwnerSession = entity.OwnerSession,
+        LeaseUntil = entity.LeaseUntil,
+        Worktree = entity.Worktree,
+        Branch = entity.Branch,
+        HeadSha = entity.HeadSha,
+        Checkpoint = entity.Checkpoint,
+        Attempts = entity.Attempts,
+        BlockedReason = entity.BlockedReason,
+        IntegratedAt = entity.IntegratedAt,
+        IntegrationSha = entity.IntegrationSha,
+        CreatedAt = entity.CreatedAt,
+        UpdatedAt = entity.UpdatedAt,
+        CompletedAt = entity.CompletedAt,
+    };
+
+    public static IReadOnlyList<string> ParseTouches(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return [];
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<string[]>(json) ?? [];
+        }
+        catch (JsonException)
+        {
+            return [];
+        }
+    }
+
+    public static string SerializeTouches(IEnumerable<string> touches) =>
+        JsonSerializer.Serialize(FleetValues.NormalizeTouches(touches));
+}

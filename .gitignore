@@ -1,0 +1,12 @@
+bin/Debug/
+bin/Release/
+src/**/bin/
+src/**/obj/
+tests/**/bin/
+tests/**/obj/
+obj/
+artifacts/
+.fleet/
+*.user
+.DS_Store
+plugin/node_modules/

@@ -1,0 +1,509 @@
+using OcFleet.Core;
+using TaskStatus = OcFleet.Core.TaskStatus;
+
+namespace OcFleet.Tests;
+
+public sealed class BoardSyncTests
+{
+    [Fact]
+    public void DisabledConfigHasNoActionsOrWrites()
+    {
+        using var repo = new TestRepo();
+        var provider = new FakeProvider();
+
+        var plan = new FleetSyncService(repo.Root, provider).Plan();
+
+        Assert.False(plan.Enabled);
+        Assert.False(plan.Discovered);
+        Assert.Empty(plan.Actions);
+        Assert.True(plan.RequiresConfirmation);
+        Assert.Equal(0, provider.SnapshotCalls);
+        Assert.Empty(FleetBoard.Open(repo.Root).ListTasks());
+        Assert.False(File.Exists(FleetRoot.SyncConfigPath(repo.Root)));
+        Assert.False(File.Exists(FleetRoot.SyncEventsPath(repo.Root)));
+    }
+
+    [Fact]
+    public void PlanRequiresConfirmationAndDoesNotMutateRemote()
+    {
+        using var repo = new TestRepo();
+        var provider = new FakeProvider();
+        provider.Items.Add(Issue("11", "import me"));
+
+        var plan = new FleetSyncService(repo.Root, provider).Plan(Config());
+
+        Assert.True(plan.RequiresConfirmation);
+        Assert.True(plan.Discovered);
+        Assert.False(plan.Enabled);
+        Assert.Contains(plan.Actions, action => action.Action == "import_to_backlog");
+        Assert.Equal(1, provider.SnapshotCalls);
+        Assert.Empty(provider.Updates);
+        Assert.Empty(provider.Creates);
+        Assert.Empty(FleetBoard.Open(repo.Root).ListTasks());
+        Assert.False(File.Exists(FleetRoot.SyncConfigPath(repo.Root)));
+        Assert.Contains(
+            "\"kind\":\"plan\"",
+            File.ReadAllText(FleetRoot.SyncEventsPath(repo.Root)),
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void EnableWithoutConfirmationThrows()
+    {
+        using var repo = new TestRepo();
+        var provider = new FakeProvider();
+        var service = new FleetSyncService(repo.Root, provider);
+
+        var rejected = Assert.Throws<FleetException>(() => service.Enable(Config(), confirmed: false));
+        Assert.Equal("confirmation_required", rejected.Code);
+        Assert.False(File.Exists(FleetRoot.SyncConfigPath(repo.Root)));
+
+        var status = service.Enable(Config(), confirmed: true);
+        Assert.True(status.Config.Enabled);
+        Assert.True(status.ConfigExists);
+        Assert.Equal(0, provider.SnapshotCalls);
+        Assert.Empty(provider.Creates);
+        Assert.Empty(provider.Updates);
+    }
+
+    [Fact]
+    public void ImportUnlinkedIssueCreatesBacklogTaskNotReady()
+    {
+        using var repo = new TestRepo();
+        var provider = new FakeProvider();
+        provider.Items.Add(Issue("21", "remote issue", body: "remote body"));
+        var service = new FleetSyncService(repo.Root, provider);
+        _ = service.Enable(Config(), confirmed: true);
+
+        var result = service.Now();
+
+        Assert.Equal(1, result.Imported);
+        Assert.Equal(0, result.Conflicts);
+        var task = Assert.Single(FleetBoard.Open(repo.Root).ListTasks());
+        Assert.Equal(TaskStatus.Backlog, task.Status);
+        Assert.Equal("remote issue", task.Title);
+        Assert.Equal("remote body", task.Body);
+        Assert.DoesNotContain(task.Id, FleetBoard.Open(repo.Root).ListTasks(TaskStatus.Ready).Select(item => item.Id));
+
+        var links = new FleetSyncStore(repo.Root).LoadLinks();
+        var link = Assert.Single(links.Links);
+        Assert.Equal(task.Id, link.TaskId);
+        Assert.Equal("21", link.RemoteId);
+        Assert.False(string.IsNullOrWhiteSpace(link.LastFleetHash));
+        Assert.False(string.IsNullOrWhiteSpace(link.LastRemoteHash));
+
+        Assert.Contains(
+            "\"kind\":\"import\"",
+            File.ReadAllText(FleetRoot.SyncEventsPath(repo.Root)),
+            StringComparison.Ordinal);
+
+        var second = service.Now();
+        Assert.Equal(0, second.Imported);
+        Assert.Single(FleetBoard.Open(repo.Root).ListTasks());
+    }
+
+    [Fact]
+    public void ImportNewDisabledDoesNotImportRemoteIssues()
+    {
+        using var repo = new TestRepo();
+        var provider = new FakeProvider();
+        provider.Items.Add(Issue("22", "must stay remote"));
+        var service = new FleetSyncService(repo.Root, provider);
+        _ = service.Enable(Config() with { ImportNew = false }, confirmed: true);
+
+        var result = service.Now();
+
+        Assert.Equal(0, result.Imported);
+        Assert.Empty(FleetBoard.Open(repo.Root).ListTasks());
+        Assert.Single(provider.Items);
+        Assert.Empty(new FleetSyncStore(repo.Root).LoadLinks().Links);
+        Assert.Contains(result.Warnings, warning => warning.Contains("import_new is disabled", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ExportNewCreatesRemoteOnlyWhenEnabledAndIsIdempotent()
+    {
+        using var repo = new TestRepo();
+        var provider = new FakeProvider();
+        var board = FleetBoard.Open(repo.Root);
+        var task = board.AddTask(new AddTaskRequest
+        {
+            Title = "local issue to export",
+            Body = "local body",
+            Acceptance = "remote issue exists",
+            Priority = 10,
+        });
+        var service = new FleetSyncService(repo.Root, provider);
+        _ = service.Enable(Config() with
+        {
+            ImportNew = false,
+            ExportNew = true,
+            Mode = "export",
+        }, confirmed: true);
+
+        var result = service.Now();
+
+        Assert.Equal(0, result.Imported);
+        Assert.Equal(1, result.Pushed);
+        var created = Assert.Single(provider.Creates);
+        Assert.Equal(task.Title, created.Title);
+        Assert.Equal("Todo", created.Status);
+        var link = Assert.Single(new FleetSyncStore(repo.Root).LoadLinks().Links);
+        Assert.Equal(task.Id, link.TaskId);
+        Assert.Equal("new-1", link.RemoteId);
+        Assert.Contains(result.Actions, action => action.Action == "export_new");
+        Assert.Contains(
+            "\"kind\":\"export_new\"",
+            File.ReadAllText(FleetRoot.SyncEventsPath(repo.Root)),
+            StringComparison.Ordinal);
+
+        var second = service.Now();
+        Assert.Equal(0, second.Pushed);
+        Assert.Single(provider.Creates);
+    }
+
+    [Fact]
+    public void ConflictBlockPolicyBlocksFleetTaskWithoutRemoteWrite()
+    {
+        using var repo = new TestRepo();
+        var provider = new FakeProvider();
+        provider.Items.Add(Issue("42", "original title"));
+        var service = new FleetSyncService(repo.Root, provider);
+        _ = service.Enable(Config() with { ConflictPolicy = "block" }, confirmed: true);
+        _ = service.Now();
+        var board = FleetBoard.Open(repo.Root);
+        var task = Assert.Single(board.ListTasks());
+        _ = board.UpdateTask(task.Id, new UpdateTaskRequest { Title = "local title", Actor = "test" });
+        provider.Items[0] = provider.Items[0] with { Title = "remote title" };
+
+        var result = service.Now();
+
+        Assert.Equal(1, result.Conflicts);
+        Assert.Empty(provider.Updates);
+        Assert.Equal("remote title", provider.Items[0].Title);
+        var blocked = board.GetTask(task.Id);
+        Assert.Equal(TaskStatus.Blocked, blocked.Status);
+        Assert.Contains("sync conflict", blocked.BlockedReason ?? string.Empty, StringComparison.Ordinal);
+        Assert.Contains(
+            "conflict_policy=block",
+            Assert.Single(result.Actions, action => action.Action == "conflict").Reason,
+            StringComparison.Ordinal);
+        Assert.Equal("conflict", Assert.Single(new FleetSyncStore(repo.Root).LoadLinks().Links).Status);
+    }
+
+    [Fact]
+    public void ListTasksOffsetPagesWithoutOverlap()
+    {
+        using var repo = new TestRepo();
+        var board = FleetBoard.Open(repo.Root);
+        var first = board.AddTask(new AddTaskRequest { Title = "first", Priority = 10 });
+        var second = board.AddTask(new AddTaskRequest { Title = "second", Priority = 20 });
+        var third = board.AddTask(new AddTaskRequest { Title = "third", Priority = 30 });
+
+        var pageOne = board.ListTasks(limit: 2);
+        var pageTwo = board.ListTasks(limit: 2, offset: 2);
+
+        Assert.Equal(new[] { first.Id, second.Id }, pageOne.Select(task => task.Id));
+        Assert.Equal(new[] { third.Id }, pageTwo.Select(task => task.Id));
+    }
+
+    [Fact]
+    public void LocalOnlyChangePushesMappedFields()
+    {
+        using var repo = new TestRepo();
+        var provider = new FakeProvider();
+        provider.Items.Add(Issue("31", "original title"));
+        var service = new FleetSyncService(repo.Root, provider);
+        _ = service.Enable(Config(), confirmed: true);
+        _ = service.Now();
+        var board = FleetBoard.Open(repo.Root);
+        var task = Assert.Single(board.ListTasks());
+        _ = board.UpdateTask(task.Id, new UpdateTaskRequest { Title = "local title", Actor = "test" });
+
+        var result = service.Now();
+
+        Assert.Equal(1, result.Pushed);
+        Assert.Equal(0, result.Conflicts);
+        var pushed = Assert.Single(provider.Updates);
+        Assert.Equal("local title", pushed.Title);
+        Assert.Equal("Todo", pushed.Status);
+        Assert.Empty(provider.Creates);
+    }
+
+    [Fact]
+    public void BothChangedCreatesConflictAndNoWrite()
+    {
+        using var repo = new TestRepo();
+        var provider = new FakeProvider();
+        provider.Items.Add(Issue("41", "original title"));
+        var service = new FleetSyncService(repo.Root, provider);
+        _ = service.Enable(Config(), confirmed: true);
+        _ = service.Now();
+        var board = FleetBoard.Open(repo.Root);
+        var task = Assert.Single(board.ListTasks());
+        _ = board.UpdateTask(task.Id, new UpdateTaskRequest { Title = "local title", Actor = "test" });
+        provider.Items[0] = provider.Items[0] with { Title = "remote title" };
+
+        var result = service.Now();
+
+        Assert.Equal(1, result.Conflicts);
+        Assert.Empty(provider.Updates);
+        Assert.Equal("local title", FleetBoard.Open(repo.Root).GetTask(task.Id).Title);
+        Assert.Equal("remote title", provider.Items[0].Title);
+        var link = Assert.Single(new FleetSyncStore(repo.Root).LoadLinks().Links);
+        Assert.Equal("conflict", link.Status);
+    }
+
+    [Fact]
+    public void RemoteDoneWithoutDeliveryIsConflict()
+    {
+        using var repo = new TestRepo();
+        var provider = new FakeProvider();
+        provider.Items.Add(Issue("51", "remote issue"));
+        var service = new FleetSyncService(repo.Root, provider);
+        _ = service.Enable(Config(), confirmed: true);
+        _ = service.Now();
+        var board = FleetBoard.Open(repo.Root);
+        var task = Assert.Single(board.ListTasks());
+        provider.Items[0] = provider.Items[0] with { Status = "Done" };
+
+        var result = service.Now();
+
+        Assert.Equal(1, result.Conflicts);
+        Assert.Empty(provider.Updates);
+        Assert.Equal(TaskStatus.Backlog, FleetBoard.Open(repo.Root).GetTask(task.Id).Status);
+        Assert.NotEqual(TaskStatus.Done, FleetBoard.Open(repo.Root).GetTask(task.Id).Status);
+    }
+
+    [Fact]
+    public void PullRequestsAreNeverImportedOrUpdated()
+    {
+        using var repo = new TestRepo();
+        var provider = new FakeProvider();
+        provider.Items.Add(Issue("55", "a pull request") with { IsPullRequest = true });
+        var service = new FleetSyncService(repo.Root, provider);
+        _ = service.Enable(Config(), confirmed: true);
+
+        var result = service.Now();
+
+        Assert.Equal(0, result.Imported);
+        Assert.Equal(0, result.Pushed);
+        Assert.Empty(provider.Creates);
+        Assert.Empty(provider.Updates);
+        Assert.Empty(FleetBoard.Open(repo.Root).ListTasks());
+        Assert.Contains(result.Warnings, warning => warning.Contains("pull request", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void NeverDeletesOrClosesRemoteOrFleetHistory()
+    {
+        using var repo = new TestRepo();
+        var provider = new FakeProvider();
+        provider.Items.Add(Issue("61", "remote issue"));
+        var service = new FleetSyncService(repo.Root, provider);
+        _ = service.Enable(Config(), confirmed: true);
+        _ = service.Now();
+        var board = FleetBoard.Open(repo.Root);
+        var task = Assert.Single(board.ListTasks());
+
+        provider.Items[0] = provider.Items[0] with { IsClosed = true };
+        _ = service.Now();
+
+        Assert.Single(provider.Items);
+        Assert.Empty(provider.Updates);
+        Assert.Empty(provider.Creates);
+        Assert.NotNull(board.GetTask(task.Id));
+        Assert.False(provider.Items[0].IsPullRequest);
+
+        provider.Items.Clear();
+        var missing = service.Now();
+        Assert.Contains(missing.Actions, action => action.Action == "remote_missing");
+        Assert.Empty(provider.Updates);
+        Assert.Empty(provider.Creates);
+        Assert.NotNull(board.GetTask(task.Id));
+        Assert.Equal(
+            "remote_closed",
+            Assert.Single(new FleetSyncStore(repo.Root).LoadLinks().Links).Status);
+    }
+
+    [Fact]
+    public void GetTaskHydratesActiveSyncReference()
+    {
+        using var repo = new TestRepo();
+        var board = FleetBoard.Open(repo.Root);
+        var task = board.AddTask(new AddTaskRequest
+        {
+            Title = "linked task",
+            Acceptance = "done",
+        });
+        var store = new FleetSyncStore(repo.Root);
+        var link = new SyncLink
+        {
+            TaskId = task.Id,
+            Provider = "github",
+            RemoteId = "PVTI_1",
+            RemoteNumber = "24",
+            RemoteUrl = "https://github.com/acme/repo/issues/24",
+            Status = "active",
+        };
+        store.SaveLinks(new SyncLinkBook { Links = [link] });
+
+        Assert.Equal("#24", board.GetTask(task.Id).SyncReference);
+
+        store.SaveLinks(new SyncLinkBook { Links = [link with { Status = "conflict" }] });
+        Assert.Null(board.GetTask(task.Id).SyncReference);
+    }
+
+    [Fact]
+    public void CorruptLinksDoNotBreakCoreBoardReads()
+    {
+        using var repo = new TestRepo();
+        var board = FleetBoard.Open(repo.Root);
+        var task = board.AddTask(new AddTaskRequest
+        {
+            Title = "core board remains usable",
+            Acceptance = "done",
+        });
+        Directory.CreateDirectory(FleetRoot.SyncDir(repo.Root));
+        File.WriteAllText(FleetRoot.SyncLinksPath(repo.Root), "{ not valid json");
+
+        var loaded = board.GetTask(task.Id);
+
+        Assert.Equal(task.Id, loaded.Id);
+        Assert.Null(loaded.SyncReference);
+    }
+
+    [Fact]
+    public void CorruptConfigIsSafeError()
+    {
+        using var repo = new TestRepo();
+        var provider = new FakeProvider();
+        Directory.CreateDirectory(FleetRoot.SyncDir(repo.Root));
+        File.WriteAllText(FleetRoot.SyncConfigPath(repo.Root), "{ not valid json");
+        var service = new FleetSyncService(repo.Root, provider);
+
+        var planError = Assert.Throws<FleetException>(() => service.Plan());
+        Assert.Equal("invalid_sync", planError.Code);
+        var statusError = Assert.Throws<FleetException>(() => service.Status());
+        Assert.Equal("invalid_sync", statusError.Code);
+        Assert.Equal(0, provider.SnapshotCalls);
+    }
+
+    private static FleetSyncConfig Config() => new()
+    {
+        Enabled = false,
+        Provider = "github",
+        Mode = "bidirectional",
+        Board = new SyncBoardRef
+        {
+            Owner = "acme",
+            Repo = "repo",
+            Number = 1,
+            Name = "Fleet",
+        },
+        ImportNew = true,
+    };
+
+    private static RemoteItem Issue(string number, string title, string body = "") => new()
+    {
+        Id = number,
+        Number = number,
+        Title = title,
+        Body = body,
+        Status = "Todo",
+        Url = $"https://github.com/acme/repo/issues/{number}",
+    };
+
+    private sealed class FakeProvider : IKanbanProvider
+    {
+        public string Name => "github";
+
+        public RemoteBoard Board { get; set; } = new()
+        {
+            Provider = "github",
+            Exists = true,
+            Name = "Fleet",
+            Url = "https://github.com/acme/repo",
+            Owner = "acme",
+            Repo = "acme/repo",
+            Number = 1,
+        };
+
+        public List<RemoteItem> Items { get; } = [];
+
+        public List<RemoteDraft> Updates { get; } = [];
+
+        public List<RemoteDraft> Creates { get; } = [];
+
+        public int SnapshotCalls { get; private set; }
+
+        public RemoteBoard Discover(FleetSyncConfig config) => Board;
+
+        public IReadOnlyList<RemoteItem> Snapshot(FleetSyncConfig config, RemoteBoard board)
+        {
+            SnapshotCalls++;
+            return [.. Items];
+        }
+
+        public RemoteItem Create(FleetSyncConfig config, RemoteBoard board, RemoteDraft draft)
+        {
+            Creates.Add(draft);
+            var item = new RemoteItem
+            {
+                Id = $"new-{Creates.Count}",
+                Number = $"new-{Creates.Count}",
+                Title = draft.Title,
+                Body = draft.Body,
+                Status = draft.Status,
+                Labels = draft.Labels,
+            };
+            Items.Add(item);
+            return item;
+        }
+
+        public void Update(FleetSyncConfig config, RemoteBoard board, RemoteItem item, RemoteDraft draft)
+        {
+            Updates.Add(draft);
+            var index = Items.FindIndex(candidate => string.Equals(candidate.Id, item.Id, StringComparison.Ordinal));
+            if (index >= 0)
+            {
+                Items[index] = Items[index] with
+                {
+                    Title = draft.Title,
+                    Status = draft.Status,
+                    Labels = draft.Labels,
+                };
+            }
+        }
+    }
+
+    private sealed class TestRepo : IDisposable
+    {
+        public TestRepo()
+        {
+            Root = Path.Combine(Path.GetTempPath(), "oc-fleet-sync-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(Root);
+            GitRunner.Ensure(Root, "init", "-q");
+            GitRunner.Ensure(Root, "config", "user.email", "fleet@example.test");
+            GitRunner.Ensure(Root, "config", "user.name", "Fleet Test");
+            File.WriteAllText(Path.Combine(Root, "README.md"), "test\n");
+            GitRunner.Ensure(Root, "add", "README.md");
+            GitRunner.Ensure(Root, "commit", "-q", "-m", "initial");
+            _ = FleetInitializer.Initialize(Root);
+        }
+
+        public string Root { get; }
+
+        public void Dispose()
+        {
+            try
+            {
+                Directory.Delete(Root, recursive: true);
+            }
+            catch (IOException)
+            {
+                // Best effort.
+            }
+        }
+    }
+}

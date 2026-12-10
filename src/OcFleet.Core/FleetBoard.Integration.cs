@@ -1,0 +1,454 @@
+using System.Data;
+using Microsoft.EntityFrameworkCore;
+
+namespace OcFleet.Core;
+
+internal sealed record MergeConflictOutcome(string Id, IReadOnlyList<string> Files, string? Resolver);
+
+internal sealed record MergeSkipped(string Id, string Reason);
+
+internal union MergeOutcome(MergedTask, MergeConflictOutcome, MergeSkipped);
+
+public sealed partial class FleetBoard
+{
+    public IntegrationResult Integrate(
+        IReadOnlyList<string>? taskIds = null,
+        bool auto = false,
+        string? runTest = null,
+        bool? promote = null,
+        bool createConflictTasks = true,
+        string actor = "fleet")
+    {
+        IReadOnlyList<string> ids;
+        if (taskIds is { Count: > 0 })
+        {
+            ids = taskIds;
+        }
+        else if (auto)
+        {
+            using var database = _contexts.Create();
+            ids = database.Tasks
+                .AsNoTracking()
+                .Where(task => task.Status == TaskStatus.Done && task.IntegratedAt == null)
+                .OrderBy(task => task.CompletedAt)
+                .ThenBy(task => task.Id)
+                .Select(task => task.Id)
+                .ToList();
+        }
+        else
+        {
+            ids = [];
+        }
+
+        if (ids.Count == 0)
+        {
+            return new IntegrationResult { Message = "nothing to integrate" };
+        }
+
+        var (integrationPath, integrationBranch) = EnsureIntegrationWorktree();
+        var dirty = GitRunner.Run(integrationPath, "status", "--porcelain");
+        if (!string.IsNullOrWhiteSpace(dirty.StdOut))
+        {
+            throw new FleetException(
+                $"integration worktree {integrationPath} is dirty",
+                "integration_error");
+        }
+
+        var merged = new List<MergedTask>();
+        var conflicts = new List<IntegrationConflict>();
+        foreach (var taskId in ids)
+        {
+            var task = GetTask(taskId);
+            if (task.Status != TaskStatus.Done || !string.IsNullOrWhiteSpace(task.IntegratedAt))
+            {
+                continue;
+            }
+
+            var outcome = MergeOne(task, integrationBranch, integrationPath, createConflictTasks, actor);
+            switch (outcome)
+            {
+                case MergedTask success:
+                    merged.Add(success);
+                    break;
+                case MergeConflictOutcome conflict:
+                    conflicts.Add(new IntegrationConflict
+                    {
+                        Id = conflict.Id,
+                        Files = conflict.Files,
+                        Resolver = conflict.Resolver,
+                    });
+                    break;
+                case MergeSkipped skipped:
+                    conflicts.Add(new IntegrationConflict { Id = skipped.Id, Reason = skipped.Reason });
+                    break;
+            }
+        }
+
+        var testResult = RunIntegrationTest(integrationPath, runTest, merged.Count > 0, actor);
+        var testOk = testResult is null || testResult.ExitCode == 0;
+        var promotion = Promote(integrationBranch, integrationPath, merged.Count > 0, testOk, promote, actor);
+
+        return new IntegrationResult
+        {
+            Merged = merged,
+            Conflicts = conflicts,
+            Test = testResult,
+            Promoted = promotion,
+            IntegrationBranch = integrationBranch,
+            IntegrationWorktree = integrationPath,
+        };
+    }
+
+    public GcResult GarbageCollect(bool force = false, bool dryRun = false, string actor = "fleet")
+    {
+        var removed = new List<string>();
+        var skipped = new List<GcSkipped>();
+        List<TaskEntity> rows;
+        using (var database = _contexts.Create())
+        {
+            rows = database.Tasks
+                .AsNoTracking()
+                .Where(task => task.Status == TaskStatus.Done
+                               && task.IntegratedAt != null
+                               && task.Worktree != null)
+                .ToList();
+        }
+
+        foreach (var task in rows)
+        {
+            var path = task.Worktree!;
+            if (!Directory.Exists(path))
+            {
+                ClearWorktree(task.Id);
+                continue;
+            }
+
+            var status = GitRunner.Run(path, "status", "--porcelain");
+            if (!string.IsNullOrWhiteSpace(status.StdOut) && !force)
+            {
+                skipped.Add(new GcSkipped { Id = task.Id, Reason = "worktree is dirty" });
+                continue;
+            }
+
+            if (dryRun)
+            {
+                removed.Add(task.Id);
+                continue;
+            }
+
+            var args = new List<string> { "worktree", "remove", path };
+            if (force)
+            {
+                args.Add("--force");
+            }
+
+            var result = GitRunner.Run(Root, [.. args]);
+            if (result.ExitCode != 0)
+            {
+                skipped.Add(new GcSkipped { Id = task.Id, Reason = result.Detail });
+                continue;
+            }
+
+            var branch = task.Branch ?? BranchName(task.Id);
+            _ = GitRunner.Run(Root, "branch", "-d", branch);
+            ClearWorktree(task.Id, actor, true);
+            removed.Add(task.Id);
+        }
+
+        _ = GitRunner.Run(Root, "worktree", "prune");
+        return new GcResult { Removed = removed, Skipped = skipped, DryRun = dryRun };
+    }
+
+    private void ClearWorktree(string taskId, string actor = "fleet", bool log = false) =>
+        WriteWithRetry(() =>
+        {
+            using var database = _contexts.Create();
+            using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+            var entity = database.Tasks.SingleOrDefault(task => task.Id == taskId);
+            if (entity is not null)
+            {
+                entity.Worktree = null;
+                entity.UpdatedAt = FleetTime.UtcNow();
+                if (log)
+                {
+                    database.LogEvent(taskId, "gc", actor);
+                }
+
+                database.SaveChanges();
+            }
+
+            transaction.Commit();
+            return true;
+        });
+
+    private MergeOutcome MergeOne(
+        FleetTask task,
+        string integrationBranch,
+        string integrationPath,
+        bool createConflictTasks,
+        string actor)
+    {
+        var taskBranch = task.Branch ?? BranchName(task.Id);
+        if (!GitRunner.RefExists(Root, taskBranch))
+        {
+            var reason = $"integration branch {taskBranch} is missing";
+            BlockTask(task.Id, reason, actor);
+            return new MergeSkipped(task.Id, reason);
+        }
+
+        var merge = GitRunner.Run(
+            integrationPath,
+            "merge",
+            "--no-ff",
+            "-m",
+            FleetValues.CommitMessage(task.Title, task.SyncReference),
+            taskBranch);
+        if (merge.ExitCode != 0)
+        {
+            var files = ConflictFiles(integrationPath);
+            _ = GitRunner.Run(integrationPath, "merge", "--abort");
+            BlockTask(
+                task.Id,
+                "merge conflict: " + (files.Length > 0 ? string.Join(", ", files) : "unknown files"),
+                actor);
+            string? resolverId = null;
+            if (createConflictTasks)
+            {
+                var resolver = AddTask(new AddTaskRequest
+                {
+                    Title = $"Resolve integration conflict for {task.Id}: {task.Title}",
+                    Body = $"""
+                        Integration of `{taskBranch}` into `{integrationBranch}` conflicted.
+
+                        Conflicted files: {(files.Length > 0 ? string.Join(", ", files) : "unknown")}
+
+                        Merge or rebase the task branch onto the integration branch, resolve the
+                        conflict, run the acceptance checks, and submit the resolution.
+                        """,
+                    Acceptance = $"`git -C {integrationPath} status --porcelain` is clean and the integration branch contains {task.Id}",
+                    Touches = files,
+                    Size = TaskSize.S,
+                    Risk = TaskRisk.Standard,
+                    Priority = task.Priority,
+                    ParentId = task.Id,
+                    Ready = true,
+                    Actor = actor,
+                });
+                resolverId = resolver.Id;
+            }
+
+            WriteWithRetry(() =>
+            {
+                using var database = _contexts.Create();
+                using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+                database.LogEvent(task.Id, "integration_conflict", actor, new { files });
+                database.SaveChanges();
+                transaction.Commit();
+                return true;
+            });
+            return new MergeConflictOutcome(task.Id, files, resolverId);
+        }
+
+        var sha = GitRunner.Out(integrationPath, ["rev-parse", "HEAD"]) ?? string.Empty;
+        var parent = task.ParentId is null ? null : GetTask(task.ParentId);
+        var parentBranch = parent?.Branch ?? (parent is null ? null : BranchName(parent.Id));
+        var parentBlocked = parent is not null
+                            && parent.Status == TaskStatus.Blocked
+                            && (parent.BlockedReason ?? string.Empty).StartsWith("merge conflict", StringComparison.Ordinal);
+        var parentIsAncestor = parentBlocked
+                               && parentBranch is not null
+                               && GitRunner.Run(
+                                   integrationPath,
+                                   "merge-base",
+                                   "--is-ancestor",
+                                   parentBranch,
+                                   "HEAD").ExitCode == 0;
+
+        var stamp = FleetTime.UtcNow();
+        WriteWithRetry(() =>
+        {
+            using var database = _contexts.Create();
+            using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+            var entity = database.Tasks.Single(item => item.Id == task.Id);
+            entity.IntegratedAt = stamp;
+            entity.IntegrationSha = sha;
+            entity.UpdatedAt = stamp;
+            database.LogEvent(task.Id, "integrated", actor, new { integration_sha = sha });
+            if (parent is not null && parentIsAncestor)
+            {
+                var parentEntity = database.Tasks.Single(item => item.Id == parent.Id);
+                parentEntity.Status = TaskStatus.Done;
+                parentEntity.IntegratedAt = stamp;
+                parentEntity.IntegrationSha = sha;
+                parentEntity.BlockedReason = null;
+                parentEntity.UpdatedAt = stamp;
+                database.LogEvent(
+                    parent.Id,
+                    "integrated_via_resolver",
+                    actor,
+                    new { resolver = task.Id, integration_sha = sha });
+            }
+
+            database.SaveChanges();
+            transaction.Commit();
+            return true;
+        });
+
+        return new MergedTask { Id = task.Id, Sha = sha };
+    }
+
+    private (string Path, string Branch) EnsureIntegrationWorktree()
+    {
+        var path = Path.GetFullPath(Path.Combine(Root, _config.IntegrationDir));
+        const string branch = "fleet/integration";
+        var gitDirectory = Path.Combine(path, ".git");
+        if (Directory.Exists(gitDirectory) || File.Exists(gitDirectory))
+        {
+            if (!GitRunner.BranchExists(Root, branch))
+            {
+                throw new FleetException(
+                    $"integration worktree exists but branch {branch} is missing",
+                    "integration_error");
+            }
+
+            return (path, branch);
+        }
+
+        if (Directory.Exists(path) || File.Exists(path))
+        {
+            throw new FleetException(
+                $"integration path {path} exists but is not a worktree",
+                "integration_error");
+        }
+
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        GitResult result;
+        if (GitRunner.BranchExists(Root, branch))
+        {
+            result = GitRunner.Run(Root, "worktree", "add", path, branch);
+        }
+        else
+        {
+            using var database = _contexts.Create();
+            var baseBranch = database.GetMeta("base_branch") ?? _config.BaseBranch ?? "main";
+            if (!GitRunner.RefExists(Root, baseBranch))
+            {
+                baseBranch = "HEAD";
+            }
+
+            result = GitRunner.Run(Root, "worktree", "add", "-b", branch, path, baseBranch);
+        }
+
+        if (result.ExitCode != 0)
+        {
+            throw new FleetException(
+                $"cannot create integration worktree: {result.Detail}",
+                "integration_error");
+        }
+
+        return (path, branch);
+    }
+
+    private static string[] ConflictFiles(string path) =>
+        GitRunner.Run(path, "diff", "--name-only", "--diff-filter=U")
+            .StdOut.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+    private IntegrationTestResult? RunIntegrationTest(
+        string integrationPath,
+        string? runTest,
+        bool hasMerges,
+        string actor)
+    {
+        var command = runTest ?? _config.IntegrationTest;
+        if (string.IsNullOrWhiteSpace(command) || !hasMerges)
+        {
+            return null;
+        }
+
+        var result = ProcessRunner.RunShell(command, integrationPath, 120_000);
+        var output = result.StdOut + result.StdErr;
+        if (output.Length > _config.MaxOutputChars)
+        {
+            output = output[^_config.MaxOutputChars..];
+        }
+
+        WriteWithRetry(() =>
+        {
+            using var database = _contexts.Create();
+            using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+            database.LogEvent(
+                null,
+                "integration_test",
+                actor,
+                new { command, exit_code = result.ExitCode, output });
+            database.SaveChanges();
+            transaction.Commit();
+            return true;
+        });
+        return new IntegrationTestResult
+        {
+            Command = command,
+            ExitCode = result.ExitCode,
+            Output = output,
+        };
+    }
+
+    private PromotionResult? Promote(
+        string integrationBranch,
+        string integrationPath,
+        bool hasMerges,
+        bool testOk,
+        bool? promote,
+        string actor)
+    {
+        var shouldPromote = promote ?? _config.AutoPromoteLocal;
+        if (!shouldPromote || !hasMerges || !testOk)
+        {
+            return null;
+        }
+
+        string baseBranch;
+        using (var database = _contexts.Create())
+        {
+            baseBranch = database.GetMeta("base_branch") ?? _config.BaseBranch ?? "main";
+        }
+
+        var current = GitRunner.CurrentBranch(Root) ?? string.Empty;
+        var ancestor = GitRunner.Run(Root, "merge-base", "--is-ancestor", "HEAD", integrationBranch).ExitCode == 0;
+        var reason = current != baseBranch
+            ? $"main checkout is on {current}, not {baseBranch}"
+            : !ancestor
+                ? $"{baseBranch} is not an ancestor of {integrationBranch}"
+                : null;
+        if (reason is not null)
+        {
+            return new PromotionResult { Ok = false, Reason = reason };
+        }
+
+        // Dirty paths do not block a fast-forward by themselves: Git permits the
+        // update when local changes do not overlap the incoming paths, and aborts
+        // safely before touching anything when they do overlap.
+        var merge = GitRunner.Run(Root, "merge", "--ff-only", integrationBranch);
+        var sha = GitRunner.Out(Root, ["rev-parse", "HEAD"]);
+        var result = new PromotionResult
+        {
+            Ok = merge.ExitCode == 0,
+            Reason = merge.ExitCode == 0 ? null : merge.Detail,
+            Sha = sha,
+        };
+        WriteWithRetry(() =>
+        {
+            using var database = _contexts.Create();
+            using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+            database.LogEvent(
+                null,
+                "promoted",
+                actor,
+                new { ok = result.Ok, reason = result.Reason, sha = result.Sha });
+            database.SaveChanges();
+            transaction.Commit();
+            return true;
+        });
+        return result;
+    }
+}

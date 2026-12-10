@@ -1,0 +1,153 @@
+import { Ipc } from "@opencode/plugin/gui"
+import { Schema } from "effect"
+
+/**
+ * GUI bridge to the local OpenCode server.
+ *
+ * The GUI's `ctx.client` is the desktop app's server client. In some desktop windows that client is
+ * unavailable even though the sidecar server is healthy. Main always has the sidecar endpoint and its auth
+ * headers, so the GUI calls the server RPC through this IPC instead of through `ctx.client`.
+ */
+export const FleetGui = Ipc.define({
+  id: "oc-fleet.gui",
+  methods: {
+    call: {
+      input: Schema.Struct({
+        root: Schema.String,
+        method: Schema.String,
+        params: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+      }),
+      output: Schema.Unknown,
+    },
+    ensure: {
+      input: Schema.Struct({ root: Schema.String }),
+      output: Schema.Unknown,
+    },
+    tick: {
+      input: Schema.Struct({
+        root: Schema.String,
+        force: Schema.optional(Schema.Boolean),
+        parent: Schema.optional(Schema.String),
+      }),
+      output: Schema.Unknown,
+    },
+    pause: {
+      input: Schema.Struct({ root: Schema.String }),
+      output: Schema.Unknown,
+    },
+    resume: {
+      input: Schema.Struct({ root: Schema.String }),
+      output: Schema.Unknown,
+    },
+    loop: {
+      input: Schema.Struct({ root: Schema.String }),
+      output: Schema.Unknown,
+    },
+  },
+})
+
+export type FleetGuiCallInput = {
+  root: string
+  method: string
+  params?: Record<string, unknown>
+}
+
+export type FleetGuiTickInput = {
+  root: string
+  force?: boolean
+  parent?: string
+}
+
+type BridgeContext = {
+  serverEndpoints: {
+    get(id: string): { url: string; headers: Readonly<Record<string, string>> } | undefined
+  }
+}
+
+export async function callServer(
+  ctx: BridgeContext,
+  root: string,
+  path: "ensure" | "call" | "tick" | "pause" | "resume" | "loop",
+  input: Record<string, unknown>,
+): Promise<unknown> {
+  const endpoint = await waitForEndpoint(ctx)
+  const url = new URL(`/api/rpc/oc-fleet/${path}`, endpoint.url)
+  url.searchParams.set("location[directory]", root)
+
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {
+      ...endpoint.headers,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ input: { root, ...input } }),
+  })
+
+  const text = await response.text()
+  let payload: unknown
+  try {
+    payload = text.length > 0 ? JSON.parse(text) : null
+  } catch {
+    throw new Error(`OpenCode server returned a non-JSON response (${response.status})`)
+  }
+
+  if (!response.ok) {
+    throw new Error(readError(payload) ?? `OpenCode server request failed (${response.status})`)
+  }
+  if (typeof payload !== "object" || payload === null || !("output" in payload)) {
+    throw new Error("OpenCode server response did not include output")
+  }
+
+  return (payload as { output: unknown }).output
+}
+
+export async function clearInbox(ctx: BridgeContext, sessionID: string): Promise<number> {
+  const endpoint = await waitForEndpoint(ctx)
+  const listURL = new URL(`/api/session/${encodeURIComponent(sessionID)}/inbox`, endpoint.url)
+  const response = await fetch(listURL, { headers: endpoint.headers })
+  if (!response.ok) {
+    throw new Error(`OpenCode inbox request failed (${response.status})`)
+  }
+  const payload = (await response.json()) as { data?: Array<{ id?: string }> }
+  const items = payload.data ?? []
+  await Promise.all(
+    items
+      .filter((item): item is { id: string } => typeof item.id === "string")
+      .map(async (item) => {
+        const cancelURL = new URL(
+          `/api/session/${encodeURIComponent(sessionID)}/inbox/${encodeURIComponent(item.id)}`,
+          endpoint.url,
+        )
+        const cancelled = await fetch(cancelURL, {
+          method: "DELETE",
+          headers: endpoint.headers,
+        })
+        if (!cancelled.ok && cancelled.status !== 404) {
+          throw new Error(`OpenCode inbox cancel failed (${cancelled.status})`)
+        }
+      }),
+  )
+  return items.length
+}
+
+async function waitForEndpoint(
+  ctx: BridgeContext,
+): Promise<{ url: string; headers: Readonly<Record<string, string>> }> {
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    const endpoint = ctx.serverEndpoints.get("sidecar")
+    if (endpoint) return endpoint
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+
+  throw new Error("OpenCode's local server is not ready. Try again in a moment.")
+}
+
+function readError(payload: unknown): string | undefined {
+  if (typeof payload !== "object" || payload === null) return undefined
+  if ("error" in payload && typeof payload.error === "object" && payload.error !== null) {
+    const error = payload.error as { message?: unknown }
+    if (typeof error.message === "string") return error.message
+  }
+  if ("message" in payload && typeof payload.message === "string") return payload.message
+  return undefined
+}

@@ -1,0 +1,458 @@
+using System.Globalization;
+using System.Text.Json;
+
+namespace OcFleet.Core;
+
+public sealed record LoopObservation
+{
+    public bool Force { get; init; }
+    public int? ContextTokens { get; init; }
+    public bool CompactionFailed { get; init; }
+    public bool SessionExists { get; init; } = true;
+    public long? SessionBusyAt { get; init; }
+    public long? SessionIdleAt { get; init; }
+    public int PendingForms { get; init; }
+    public string? FormTitle { get; init; }
+    public string? LastMessageType { get; init; }
+    public string? LastMessageText { get; init; }
+}
+
+public sealed record LoopDecision
+{
+    public required string Action { get; init; }
+    public required string Reason { get; init; }
+    public required bool Paused { get; init; }
+    public required bool NeedsTick { get; init; }
+    public IReadOnlyList<string> Reasons { get; init; } = [];
+    public int? ContextTokens { get; init; }
+    public required int ContextLimit { get; init; }
+    public string? NextTickAt { get; init; }
+    public required string Phase { get; init; }
+}
+
+public sealed record LoopState
+{
+    public int Schema { get; init; } = 1;
+    public int Ticks { get; init; }
+    public long? LastTickAt { get; init; }
+    public long? NextTickAt { get; init; }
+    public string? LastBoardSignature { get; init; }
+    public int ConsecutiveFailures { get; init; }
+    public string? LastReason { get; init; }
+}
+
+public sealed record LoopStatusInfo
+{
+    public int Ticks { get; init; }
+    public string? LastTickAt { get; init; }
+    public string? NextTickAt { get; init; }
+    public string? LastReason { get; init; }
+    public int ConsecutiveFailures { get; init; }
+    public int ContextLimit { get; init; }
+    public int NoProgressBackoffSeconds { get; init; }
+    public string? Phase { get; init; }
+    public string? WaitingFor { get; init; }
+    public bool Paused { get; init; }
+}
+
+public sealed class FleetLoop(string root)
+{
+    public const int ContextLimit = 350_000;
+    public const int NoProgressBackoffSeconds = 60;
+
+    private static readonly long BackoffMs = NoProgressBackoffSeconds * 1_000L;
+    private readonly string _path = FleetRoot.LoopStatePath(root);
+    private readonly string _lockPath = Path.Combine(FleetRoot.LoopDir(root), "state.lock");
+
+    public bool Paused()
+    {
+        return File.Exists(FleetRoot.PausePath(root));
+    }
+
+    public bool Pause()
+    {
+        var path = FleetRoot.PausePath(root);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(
+            path,
+            DateTimeOffset.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture) + "\n");
+        return true;
+    }
+
+    public bool Resume()
+    {
+        File.Delete(FleetRoot.PausePath(root));
+        return true;
+    }
+
+    public BoardStatus Status(bool force = false)
+    {
+        var paused = Paused();
+        var status = FleetBoard.Open(root).StatusSummary();
+        if (paused)
+        {
+            status = status with
+            {
+                Paused = true,
+                NeedsTick = force && status.NeedsTick,
+                Reasons = force ? status.Reasons : ["paused"],
+            };
+        }
+
+        var allowed = force || !paused;
+        if (allowed && new FleetRuleReviews(root).Status().Due)
+        {
+            status = status with
+            {
+                NeedsTick = true,
+                Reasons = [.. status.Reasons, "project rules review due"],
+            };
+        }
+
+        if (allowed && new FleetBoardReviews(root).Status().Due)
+        {
+            status = status with
+            {
+                NeedsTick = true,
+                Reasons = [.. status.Reasons, "board review due"],
+            };
+        }
+
+        return status;
+    }
+
+    public LoopDecision Decide(LoopObservation observation)
+    {
+        var paused = Paused();
+        var status = Status(observation.Force);
+        var phase = Phase(observation);
+        var now = Now();
+        var state = Load();
+
+        if (paused && !observation.Force)
+        {
+            return Decision("wait", "fleet auto-ticks are paused", paused, status, observation, phase, state);
+        }
+
+        if (phase == "working")
+        {
+            return Decision(
+                "wait",
+                "loop session is already working",
+                paused,
+                status,
+                observation,
+                phase,
+                state);
+        }
+
+        if (phase == "waiting_for_user")
+        {
+            var detail = string.IsNullOrWhiteSpace(observation.FormTitle)
+                ? string.Empty
+                : $": {observation.FormTitle}";
+            return Decision(
+                "wait",
+                $"loop session is waiting for user{detail}",
+                paused,
+                status,
+                observation,
+                phase,
+                state);
+        }
+
+        if (!observation.Force && phase == "queued_tick")
+        {
+            return Decision(
+                "wait",
+                "a fleet tick is already queued",
+                paused,
+                status,
+                observation,
+                phase,
+                state);
+        }
+
+        if (state.ConsecutiveFailures >= 3)
+        {
+            return Decision(
+                "rotate",
+                $"loop session failed {state.ConsecutiveFailures} consecutive ticks",
+                paused,
+                status,
+                observation,
+                phase,
+                state);
+        }
+
+        if (observation.ContextTokens is int tokens && tokens >= ContextLimit)
+        {
+            if (observation.CompactionFailed)
+            {
+                return Decision(
+                    "rotate",
+                    $"full compaction failed at {tokens} context tokens",
+                    paused,
+                    status,
+                    observation,
+                    phase,
+                    state);
+            }
+
+            return Decision(
+                "compact",
+                $"loop context is {tokens} tokens; compacting before the next tick",
+                paused,
+                status,
+                observation,
+                phase,
+                state);
+        }
+
+        var signature = Signature(status);
+        if (!observation.Force
+            && state.NextTickAt is long nextTickAt
+            && nextTickAt > now
+            && state.LastBoardSignature == signature)
+        {
+            return Decision(
+                "wait",
+                "no board progress since the last tick",
+                paused,
+                status,
+                observation,
+                phase,
+                state);
+        }
+
+        if (!observation.Force && !status.NeedsTick)
+        {
+            return Decision(
+                "wait",
+                "no actionable board work",
+                paused,
+                status,
+                observation,
+                phase,
+                state);
+        }
+
+        Save(state with
+        {
+            LastTickAt = now,
+            NextTickAt = null,
+            LastBoardSignature = signature,
+            LastReason = null,
+        });
+        return Decision(
+            "tick",
+            status.Reasons.Count > 0 ? string.Join("; ", status.Reasons) : "forced tick",
+            paused,
+            status,
+            observation,
+            phase,
+            state);
+    }
+
+    public LoopStatusInfo RecordTick(bool success, bool waitingForUser, bool contextError, string? error)
+    {
+        var now = Now();
+        var state = Load();
+        var next = state with
+        {
+            LastReason = error,
+            ConsecutiveFailures = success
+                ? 0
+                : contextError
+                    ? 3
+                    : state.ConsecutiveFailures + 1,
+        };
+
+        if (success)
+        {
+            next = next with { Ticks = state.Ticks + 1 };
+            if (!waitingForUser)
+            {
+                var signature = Signature(Status(force: true));
+                next = signature == state.LastBoardSignature
+                    ? next with { NextTickAt = now + BackoffMs }
+                    : next with { NextTickAt = null };
+            }
+            else
+            {
+                next = next with { NextTickAt = null };
+            }
+        }
+        else
+        {
+            next = next with { NextTickAt = now + BackoffMs };
+        }
+
+        Save(next);
+        return StatusInfo(next);
+    }
+
+    public LoopStatusInfo StatusInfo()
+    {
+        return StatusInfo(Load());
+    }
+
+    public LoopStatusInfo StatusInfo(LoopObservation observation)
+    {
+        return StatusInfo(Load(), observation);
+    }
+
+    public LoopStatusInfo Reset()
+    {
+        var next = new LoopState();
+        Save(next);
+        return StatusInfo(next);
+    }
+
+    private LoopStatusInfo StatusInfo(LoopState state, LoopObservation? observation = null) => new()
+    {
+        Ticks = state.Ticks,
+        LastTickAt = Iso(state.LastTickAt),
+        NextTickAt = Iso(state.NextTickAt),
+        LastReason = state.LastReason,
+        ConsecutiveFailures = state.ConsecutiveFailures,
+        ContextLimit = ContextLimit,
+        NoProgressBackoffSeconds = NoProgressBackoffSeconds,
+        Phase = observation is null ? null : Phase(observation),
+        WaitingFor = observation?.PendingForms > 0 ? observation.FormTitle : null,
+        Paused = Paused(),
+    };
+
+    private static LoopDecision Decision(
+        string action,
+        string reason,
+        bool paused,
+        BoardStatus status,
+        LoopObservation observation,
+        string phase,
+        LoopState state) => new()
+    {
+        Action = action,
+        Reason = reason,
+        Paused = paused,
+        NeedsTick = status.NeedsTick,
+        Reasons = status.Reasons,
+        ContextTokens = observation.ContextTokens,
+        ContextLimit = ContextLimit,
+        NextTickAt = Iso(state.NextTickAt),
+        Phase = phase,
+    };
+
+    private static string Phase(LoopObservation observation)
+    {
+        if (observation.SessionBusyAt is long busy
+            && (observation.SessionIdleAt is null || busy > observation.SessionIdleAt))
+        {
+            return "working";
+        }
+
+        if (observation.PendingForms > 0)
+        {
+            return "waiting_for_user";
+        }
+
+        if (string.Equals(observation.LastMessageType, "user", StringComparison.Ordinal)
+            && string.Equals(
+                observation.LastMessageText?.Trim(),
+                "fleet tick",
+                StringComparison.Ordinal))
+        {
+            return "queued_tick";
+        }
+
+        return "idle";
+    }
+
+    private static string Signature(BoardStatus status)
+    {
+        var stable = new
+        {
+            counts = status.Counts,
+            wip = new
+            {
+                status.Wip.Doing,
+                status.Wip.Max,
+                status.Wip.Review,
+                status.Wip.Load,
+                status.Wip.MaxLoad,
+                status.Wip.Mode,
+            },
+            needs_tick = status.NeedsTick,
+            reasons = status.Reasons,
+            in_flight = status.InFlight.Select(static task => new
+            {
+                task.Id,
+                task.Owner,
+                task.OwnerSession,
+                task.Attempts,
+                task.Worktree,
+            }),
+            reviews = status.ReviewsPending,
+            ready = status.Ready,
+            blocked = status.Blocked,
+            done = status.DoneUnintegrated,
+            expired = status.ExpiredLeases,
+        };
+        return JsonSerializer.Serialize(stable, FleetJson.Options);
+    }
+
+    private LoopState Load()
+    {
+        if (!File.Exists(_path))
+        {
+            return new LoopState();
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<LoopState>(File.ReadAllText(_path), FleetJson.Options)
+                ?? new LoopState();
+        }
+        catch (JsonException)
+        {
+            return new LoopState();
+        }
+    }
+
+    private void Save(LoopState state)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+        using var guard = Acquire();
+        var temporary = $"{_path}.{Environment.ProcessId}.tmp";
+        File.WriteAllText(temporary, JsonSerializer.Serialize(state, FleetJson.Options));
+        File.Move(temporary, _path, overwrite: true);
+    }
+
+    private FileStream Acquire()
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(3);
+        while (true)
+        {
+            try
+            {
+                return new FileStream(_lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException) when (DateTime.UtcNow < deadline)
+            {
+                Thread.Sleep(50);
+            }
+            catch (IOException)
+            {
+                throw new FleetException("loop state is locked", "loop_state_locked");
+            }
+        }
+    }
+
+    private static long Now() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+
+    private static string? Iso(long? value) =>
+        value is long timestamp
+            ? DateTimeOffset.FromUnixTimeMilliseconds(timestamp)
+                .ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture)
+            : null;
+}
