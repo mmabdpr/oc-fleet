@@ -136,6 +136,136 @@ export function loopSessionArchiveFailure(sessionID: string, error: unknown): Er
     )
 }
 
+export type LoopSessionInfo = {
+    readonly id: string
+    readonly parentID?: string | null
+    readonly agent?: string | null
+    readonly title?: string | null
+    readonly location?: {
+        readonly directory?: string | null
+    } | null
+}
+
+export type LoopSessionCreateInput = {
+    readonly title: string
+    readonly agent: string
+    readonly parentID: string
+}
+
+export type LoopSessionCreated = LoopSessionInfo
+
+/** Narrow ports the server wires to the OpenCode session host. */
+export type LoopSessionDeps = {
+    /** Resolve the root fleet session that must own the loop; undefined means none exists. */
+    resolveParent(projectRoot: string, parentSessionID?: string): Promise<string | undefined>
+    /** Loop session id tracked in memory for this project root, if any. */
+    liveSession(projectRoot: string): string | undefined
+    /** Drop the in-memory tracking for this project root. */
+    forgetSession(projectRoot: string): void
+    /** Session metadata, or undefined when the session no longer exists. */
+    sessionInfo(sessionID: string): Promise<LoopSessionInfo | undefined>
+    /** Persisted per-root loop session key, or undefined when unset. */
+    readSessionKey(projectRoot: string): Promise<string | undefined>
+    /** Legacy shared loop session key, or undefined when unset. */
+    readLegacySessionKey(): Promise<string | undefined>
+    rememberSession(projectRoot: string, sessionID: string): Promise<void>
+    prepareSession(projectRoot: string, session: LoopSessionInfo, parentSessionID?: string): Promise<void>
+    /** Archive a live loop session that cannot be used or replaced in place. */
+    retireSession(projectRoot: string, sessionID: string): Promise<void>
+    /** Archive a created session that OpenCode returned without a parent. */
+    archiveSession(sessionID: string): Promise<void>
+    createSession(input: LoopSessionCreateInput): Promise<LoopSessionCreated>
+    logError(message: string): void
+}
+
+function requireLoopParent(): never {
+    throw new Error("Fleet loop sessions must be a subagent of a fleet session. Open a Fleet session and run a tick.")
+}
+
+/**
+ * Ensure the project root has a live background loop session parented to the
+ * resolved root fleet session. Reuse only sessions that are owned by the root
+ * and already have a parent; archive orphan sessions and replace them. Never
+ * create a top-level loop: fail when no parent resolves or when the created
+ * session comes back without a parent.
+ */
+export async function ensureLoopSession(
+    projectRoot: string,
+    parentSessionID: string | undefined,
+    deps: LoopSessionDeps,
+): Promise<string> {
+    const parent = await deps.resolveParent(projectRoot, parentSessionID)
+    const ownsSession = (info: LoopSessionInfo) => info.location?.directory === projectRoot
+
+    const live = deps.liveSession(projectRoot)
+    if (live) {
+        const info = await deps.sessionInfo(live)
+        if (info && ownsSession(info)) {
+            if (info.parentID) {
+                await deps.prepareSession(projectRoot, info, parent)
+                return live
+            }
+            if (!parent) requireLoopParent()
+            await deps.retireSession(projectRoot, live)
+        } else {
+            deps.forgetSession(projectRoot)
+        }
+    }
+
+    const stored = await deps.readSessionKey(projectRoot).catch(() => undefined)
+    if (typeof stored === "string" && stored.length > 0) {
+        const info = await deps.sessionInfo(stored)
+        if (info && ownsSession(info)) {
+            if (info.parentID) {
+                await deps.rememberSession(projectRoot, stored)
+                await deps.prepareSession(projectRoot, info, parent)
+                return stored
+            }
+            if (!parent) requireLoopParent()
+            await deps.retireSession(projectRoot, stored)
+        }
+    }
+
+    // Migrate the old shared key only when its session belongs to this root.
+    const legacy = await deps.readLegacySessionKey().catch(() => undefined)
+    if (typeof legacy === "string" && legacy.length > 0 && legacy !== stored) {
+        const info = await deps.sessionInfo(legacy)
+        if (info && ownsSession(info)) {
+            if (info.parentID) {
+                await deps.rememberSession(projectRoot, legacy)
+                await deps.prepareSession(projectRoot, info, parent)
+                return legacy
+            }
+            if (!parent) requireLoopParent()
+            await deps.retireSession(projectRoot, legacy)
+        }
+    }
+
+    if (!parent) requireLoopParent()
+    let created: LoopSessionCreated
+    try {
+        created = await deps.createSession({ title: LOOP_TITLE, agent: LOOP_AGENT, parentID: parent })
+    } catch (error) {
+        throw new Error(
+            `Fleet loop sessions require agent ${LOOP_AGENT} and a parent fleet session: ${describeError(error)}. ` +
+                "Install agents/fleet-loop.md and reload OpenCode.",
+            { cause: error },
+        )
+    }
+    if (!created.parentID) {
+        const error = await refuseParentlessLoopSession(created.id, {
+            archive: async ({ sessionID }) => {
+                await deps.archiveSession(sessionID)
+            },
+        })
+        deps.logError(`[oc-fleet] ${error.message}`)
+        throw error
+    }
+    await deps.rememberSession(projectRoot, created.id)
+    await deps.prepareSession(projectRoot, created, parent)
+    return created.id
+}
+
 export type LoopIdentityOps = {
     switchAgent(input: { sessionID: string; agent: string }): Promise<void>
     update(input: { sessionID: string; title: string }): Promise<void>
