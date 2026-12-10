@@ -1,0 +1,111 @@
+# Contributing to oc-fleet
+
+Thanks for helping improve oc-fleet. This repository uses a two-branch model:
+
+- `dev` is the integration branch and the default target for pull requests.
+- `main` is the stable/release branch. It is intentionally minimal and must not
+  receive implementation changes directly.
+
+Create a short-lived branch from `dev`, keep the change focused, and open a pull
+request back into `dev`.
+
+## Prerequisites
+
+- .NET SDK 11 (C# 15)
+- Node.js 25+ and npm 11+
+- git
+
+The repository pins the .NET SDK in `global.json` and NuGet dependencies in
+`packages.lock.json` files. Use the locked restore command below; do not commit
+`bin/`, `obj/`, `node_modules/`, `coverage/`, or `artifacts/` output.
+
+## Local checks
+
+Run the same checks CI runs before opening a pull request.
+
+```sh
+dotnet restore OcFleet.slnx --locked-mode
+dotnet format OcFleet.slnx --verify-no-changes
+dotnet build OcFleet.slnx -c Release --no-restore
+dotnet test OcFleet.slnx -c Release --no-build \
+  --collect:"XPlat Code Coverage" --results-directory artifacts/coverage
+
+cd plugin
+npm ci
+npm run lint
+npm run format:check
+npm run typecheck
+npm test
+npm run test:coverage
+npm run build:gui
+```
+
+CI also verifies that the build leaves tracked files unchanged. If a build
+generates `plugin/dist/gui-experimental.cjs`, commit the regenerated file.
+
+## Commit and pull request conventions
+
+- Commit messages and pull request titles must follow
+  [Conventional Commits](https://www.conventionalcommits.org/), for example
+  `fix(plugin): handle an expired engine lease` or `docs: add contributing guide`.
+- Keep commits focused. Do not mix formatting-only changes with behavior changes.
+- Pull request bodies use four sections: **Summary**, **Changes**,
+  **Verification**, and **Risk**. The repository template provides the structure.
+- Do not include task identifiers, board references, worktree paths, or other
+  internal process metadata in commits, pull request titles, or pull request
+  bodies.
+- Do not add secrets, tokens, credentials, or private machine paths.
+
+## Code style
+
+- C# formatting is enforced by `dotnet format` and `.editorconfig`. Analyzers
+  run with `TreatWarningsAsErrors`; fix warnings instead of suppressing them.
+- TypeScript is formatted with Prettier and linted with ESLint. Run
+  `npm run format` and `npm run lint:fix` before committing.
+- Do not lower warning levels, disable analyzers, or add broad suppressions to
+  make CI pass. If a rule must be deferred, explain the exact reason in the
+  configuration and the pull request.
+
+## Tests and coverage
+
+Add or update tests for behavior changes. CI collects .NET coverage with
+coverlet and plugin coverage with Node's built-in test coverage, then uploads
+the reports as artifacts. There is no coverage threshold yet; keep the measured
+baseline visible rather than introducing a brittle gate.
+
+Bug fixes should include a regression test when the failure is reproducible.
+
+## CI and security automation
+
+- `CI` runs the .NET build and tests on Ubuntu and macOS, plus plugin lint,
+  format, typecheck, tests, coverage, and GUI build on Ubuntu.
+- `CodeQL` analyzes C# and JavaScript/TypeScript on pull requests, pushes to
+  `dev`, and a weekly schedule.
+- `Dependency review` blocks new high-severity vulnerable dependencies in pull
+  requests.
+- `OpenSSF Scorecard` runs weekly and uploads SARIF results.
+- Dependabot proposes NuGet, npm, and GitHub Actions updates. Grouped update
+  pull requests still follow Conventional Commits.
+
+Do not weaken or skip these checks to merge a change. Fix the failure or explain
+the exact platform limitation in the pull request.
+
+## Releases
+
+Releases are built from `v<version>` tags. The tag must match the version in
+`plugin/package.json`. The release workflow publishes deterministic archives and
+SBOMs to a GitHub Release. It does not publish packages to NuGet or npm.
+
+`main` stays minimal until release management is explicitly enabled; do not
+merge `dev` into `main` as part of normal development.
+
+## Security reports
+
+Do not open a public issue for a security problem. Follow
+[`SECURITY.md`](SECURITY.md) and use GitHub's private vulnerability reporting.
+
+## License
+
+Contributions are accepted under the GNU Affero General Public License v3.0 or
+later (`AGPL-3.0-or-later`). By opening a pull request you agree that your
+contribution may be distributed under that license.
