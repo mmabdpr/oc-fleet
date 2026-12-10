@@ -33,7 +33,7 @@ public sealed partial class FleetBoard
 
                 try
                 {
-                    return DoClaim(candidate.Id, owner, session, lease, capacity);
+                    return DoClaim(candidate.Id, owner, session, lease, capacity, internalRetry: pass > 0);
                 }
                 catch (FleetException exception) when (exception.Code == "worktree_error")
                 {
@@ -110,7 +110,7 @@ public sealed partial class FleetBoard
 
     public string EnsureWorktree(string taskId)
     {
-        var path = WorktreePath(taskId);
+        var path = ManagedWorktreePath(WorktreePath(taskId));
         var gitDirectory = Path.Combine(path, ".git");
         if (Directory.Exists(gitDirectory) || File.Exists(gitDirectory))
         {
@@ -144,8 +144,11 @@ public sealed partial class FleetBoard
 
     private void RemoveWorktreePath(string path)
     {
-        // A registered-but-broken worktree is removed by git; a partial
-        // directory from an aborted `git worktree add` is removed directly.
+        path = ManagedWorktreePath(path);
+        // A locked or damaged registration survives `worktree remove` and
+        // keeps the branch checked out; unlock it first, then fall back to
+        // deleting the directory and pruning the registration below.
+        _ = GitRunner.Run(Root, "worktree", "unlock", path);
         _ = GitRunner.Run(Root, "worktree", "remove", "--force", path);
         try
         {
@@ -166,6 +169,21 @@ public sealed partial class FleetBoard
         }
 
         _ = GitRunner.Run(Root, "worktree", "prune");
+    }
+
+    private string ManagedWorktreePath(string path)
+    {
+        var root = Path.TrimEndingDirectorySeparator(
+            Path.GetFullPath(Path.Combine(Root, _config.WorktreeDir)));
+        var resolved = Path.GetFullPath(path);
+        if (!resolved.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+        {
+            throw new FleetException(
+                $"refusing to manage a path outside the worktree directory: {path}",
+                "worktree_error");
+        }
+
+        return resolved;
     }
 
     public FleetTask AttachSession(string taskId, string session, string actor = "fleet")
@@ -765,7 +783,8 @@ public sealed partial class FleetBoard
         string owner,
         string? session,
         int leaseMinutes,
-        CapacitySnapshot capacitySnapshot)
+        CapacitySnapshot capacitySnapshot,
+        bool internalRetry = false)
     {
         var lease = FleetTime.MinutesFromNow(leaseMinutes);
         var worktree = WorktreePath(taskId);
@@ -836,6 +855,13 @@ public sealed partial class FleetBoard
                 var entity = database.Tasks.SingleOrDefault(item => item.Id == taskId);
                 if (entity is not null)
                 {
+                    if (internalRetry)
+                    {
+                        // The rescan retried this claim internally, so that
+                        // pass must not consume the task's retry budget.
+                        entity.Attempts = Math.Max(0, entity.Attempts - 1);
+                    }
+
                     entity.Status = TaskStatus.Ready;
                     entity.Owner = null;
                     entity.OwnerSession = null;
