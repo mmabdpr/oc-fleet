@@ -10,3 +10,5 @@ artifacts/
 *.user
 .DS_Store
 plugin/node_modules/
+plugin/coverage/
+TestResults/
