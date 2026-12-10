@@ -151,15 +151,45 @@ public sealed class FleetCapacityTests : IDisposable
         Assert.Equal(snapshot.TrackedFiles, status.TrackedFiles);
     }
 
+    // External-boundary integration test: a broken .git marker makes git fail
+    // deterministically even when the temp directory happens to live inside
+    // another repository, so the tracked-file fallback does not depend on TMPDIR.
     [Fact]
-    public void DetectDegradesGracefullyOutsideGit()
+    public void DetectDegradesGracefullyWhenGitFails()
     {
+        File.WriteAllText(Path.Combine(_root, ".git"), "not a git directory\n");
+
         var snapshot = CapacitySnapshot.Detect(_root);
 
         Assert.Equal(Math.Max(1, Environment.ProcessorCount), snapshot.ProcessorCount);
         Assert.NotEqual(0, snapshot.MemoryBytes);
         Assert.True(snapshot.FreeDiskBytes >= 0);
         Assert.Equal(-1, snapshot.TrackedFiles);
+    }
+
+    /// <summary>
+    /// True external-boundary integration test: the production host adapter must
+    /// report the real GC memory and the real free space of the volume that
+    /// contains the root. Free space can move while the test runs, so the
+    /// snapshot must stay near the DriveInfo readings taken around Detect.
+    /// </summary>
+    [Fact]
+    public void DetectMapsRealMemoryAndDriveFreeSpace()
+    {
+        const long slack = 256L * 1024 * 1024;
+        var drive = new DriveInfo(Path.GetPathRoot(_root)!);
+        var freeBefore = drive.AvailableFreeSpace;
+
+        var snapshot = CapacitySnapshot.Detect(_root);
+
+        var freeAfter = drive.AvailableFreeSpace;
+        Assert.True(
+            snapshot.MemoryBytes > 0,
+            $"expected positive memory, got {snapshot.MemoryBytes}");
+        Assert.InRange(
+            snapshot.FreeDiskBytes,
+            Math.Min(freeBefore, freeAfter) - slack,
+            Math.Max(freeBefore, freeAfter) + slack);
     }
 
     [Fact]
@@ -395,6 +425,20 @@ public sealed class FleetCapacityTests : IDisposable
         Assert.Equal(-1, CapacitySnapshot.DetectFreeDisk(root, new ThrowingCapacityHost(error)));
     }
 
+    // State-based unit test: free space is read lazily for the selected drive,
+    // so an IOException from that drive degrades to unknown.
+    [Fact]
+    public void DetectFreeDiskFallsBackWhenTheSelectedDriveThrows()
+    {
+        var root = UniqueRoot("capacity");
+        var host = new FakeCapacityHost
+        {
+            Drives = [new ThrowingCapacityDrive(Path.GetPathRoot(root)!)],
+        };
+
+        Assert.Equal(-1, CapacitySnapshot.DetectFreeDisk(root, host));
+    }
+
     // State-based unit test: unexpected drive failures still surface.
     [Fact]
     public void DetectFreeDiskDoesNotSwallowUnexpectedFailures()
@@ -575,6 +619,15 @@ public sealed class FleetCapacityTests : IDisposable
         public string RootPath => rootPath;
 
         public long AvailableFreeSpace => availableFreeSpace;
+    }
+
+    private sealed class ThrowingCapacityDrive(string rootPath) : ICapacityDrive
+    {
+        public bool IsReady => true;
+
+        public string RootPath => rootPath;
+
+        public long AvailableFreeSpace => throw new IOException("drive free space failed");
     }
 
     private sealed class TempDirectory : IDisposable
