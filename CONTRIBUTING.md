@@ -56,6 +56,32 @@ generates `plugin/dist/gui-experimental.cjs`, commit the regenerated file.
   bodies.
 - Do not add secrets, tokens, credentials, or private machine paths.
 
+### Pull request title rule
+
+CI enforces Conventional Commit pull request titles for pull requests that
+target `dev` or `main`. The title must match:
+
+```text
+^(feat|fix|docs|chore|ci|test|refactor|perf|build|style|revert)(\([a-z0-9][a-z0-9._/-]*\))?!?: [^[:space:]].*$
+```
+
+The type must be lowercase and followed by `: `. The scope is optional and
+lowercase; it may contain letters, digits, `.`, `_`, `/`, or `-`. Add `!` after
+the scope for a breaking change. The description must be non-empty.
+
+Accepted titles:
+
+- `feat(plugin): handle an expired engine lease`
+- `fix!: drop the legacy config key`
+- `docs: explain the pull request title rule`
+
+Rejected titles:
+
+- `Feature: add a thing` (type is not lowercase)
+- `fix plugin handle lease` (missing `: `)
+- `feat(plugin) add lease` (missing `: `)
+- `chore: ` (description is empty)
+
 ## Code style
 
 - C# formatting is enforced by `dotnet format` and `.editorconfig`. Analyzers
@@ -78,7 +104,8 @@ Bug fixes should include a regression test when the failure is reproducible.
 ## CI and security automation
 
 - `CI` runs the .NET build and tests on Ubuntu and macOS, plus plugin lint,
-  format, typecheck, tests, coverage, and GUI build on Ubuntu.
+  format, typecheck, tests, coverage, and GUI build on Ubuntu. It also rejects
+  pull request titles that do not match the Conventional Commit rule above.
 - `CodeQL` analyzes C# and JavaScript/TypeScript on pull requests, pushes to
   `dev`, and a weekly schedule.
 - `Dependency review` blocks new high-severity vulnerable dependencies in pull
