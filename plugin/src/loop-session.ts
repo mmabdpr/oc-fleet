@@ -12,6 +12,37 @@ export type LoopSessionIdentity = {
     readonly title?: string | null
 }
 
+export type LoopParentCandidate = {
+    readonly id: string
+    readonly parentID?: string | null
+    readonly agent?: string | null
+    readonly time?: {
+        readonly archived?: number
+        readonly updated?: number
+    }
+}
+
+/**
+ * Pick the top-level session that should own the background loop session.
+ * Prefer the most recently active root fleet session; fall back to the most
+ * recently active root session so the loop never becomes a top-level session
+ * of its own.
+ */
+export function selectLoopParent(sessions: ReadonlyArray<LoopParentCandidate>): string | undefined {
+    const roots = sessions.filter(
+        (session) => !session.parentID && !session.time?.archived && session.agent !== LOOP_AGENT,
+    )
+    const fleet = roots.filter((session) => session.agent === "fleet")
+    const candidates = fleet.length > 0 ? fleet : roots
+    let selected: LoopParentCandidate | undefined
+    for (const session of candidates) {
+        if (!selected || (session.time?.updated ?? 0) > (selected.time?.updated ?? 0)) {
+            selected = session
+        }
+    }
+    return selected?.id
+}
+
 export type LoopIdentityOps = {
     switchAgent(input: { sessionID: string; agent: string }): Promise<void>
     update(input: { sessionID: string; title: string }): Promise<void>

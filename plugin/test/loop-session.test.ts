@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { LOOP_AGENT, LOOP_TITLE, migrateLoopSession } from "../src/loop-session.ts"
+import { LOOP_AGENT, LOOP_TITLE, migrateLoopSession, selectLoopParent } from "../src/loop-session.ts"
 
 function recorder() {
     const calls: string[] = []
@@ -55,4 +55,44 @@ test("updates a stale loop title without switching an already correct agent", as
 
     assert.deepEqual(result, { skipped: false, changedAgent: false, changedTitle: true })
     assert.deepEqual(calls, [`title:ses_loop:${LOOP_TITLE}`])
+})
+
+test("selects the most recently updated root fleet session as the loop parent", () => {
+    const parent = selectLoopParent([
+        { id: "ses_old", agent: "fleet", time: { updated: 10 } },
+        { id: "ses_new", agent: "fleet", time: { updated: 30 } },
+        { id: "ses_child", parentID: "ses_new", agent: "fleet", time: { updated: 50 } },
+        { id: "ses_loop", agent: LOOP_AGENT, time: { updated: 60 } },
+        { id: "ses_archived", agent: "fleet", time: { updated: 70, archived: 70 } },
+    ])
+
+    assert.equal(parent, "ses_new")
+})
+
+test("falls back to the most recent root session when no fleet session exists", () => {
+    const parent = selectLoopParent([
+        { id: "ses_build_old", agent: "build", time: { updated: 10 } },
+        { id: "ses_build_new", agent: "build", time: { updated: 20 } },
+        { id: "ses_child", parentID: "ses_build_new", agent: "build", time: { updated: 30 } },
+    ])
+
+    assert.equal(parent, "ses_build_new")
+})
+
+test("does not select a root loop session or a session without a timestamp over a timestamped one", () => {
+    const parent = selectLoopParent([
+        { id: "ses_loop", agent: LOOP_AGENT, time: { updated: 100 } },
+        { id: "ses_unknown", agent: "fleet" },
+    ])
+
+    assert.equal(parent, "ses_unknown")
+})
+
+test("returns no parent when every session is a child or archived", () => {
+    const parent = selectLoopParent([
+        { id: "ses_child", parentID: "ses_other", agent: "fleet" },
+        { id: "ses_archived", agent: "fleet", time: { archived: 1 } },
+    ])
+
+    assert.equal(parent, undefined)
 })
