@@ -22,4 +22,24 @@
       <_Parameter1>false</_Parameter1>
     </AssemblyAttribute>
   </ItemGroup>
+
+  <!--
+    Coverage is opt-in; normal builds and CI are unchanged until the final
+    threshold gate lands. Run:
+
+      dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -p:CollectCoverage=true
+
+    That emits the coverlet line/branch/method table and Cobertura XML at
+    artifacts/coverage/dotnet/coverage.cobertura.xml, and passes at the default
+    Threshold=0. Raise the gate with -p:Threshold=100 (ThresholdType is
+    line,branch,method) to prove the check fails against the current baseline.
+
+    src/OcFleet.Core/CompiledModels/*.cs is EF Core generated code and is
+    excluded from the denominator; hand-written code has no exclusions.
+  -->
+  <PropertyGroup Label="Coverage">
+    <CoverletOutputFormat>cobertura</CoverletOutputFormat>
+    <CoverletOutput>$(MSBuildThisFileDirectory)artifacts/coverage/dotnet/</CoverletOutput>
+    <ExcludeByFile>**/CompiledModels/*.cs</ExcludeByFile>
+  </PropertyGroup>
 </Project>
