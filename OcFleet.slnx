@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/OcFleet.Cli/OcFleet.Cli.csproj" />
+    <Project Path="src/OcFleet.Core/OcFleet.Core.csproj" />
+    <Project Path="src/OcFleet.Daemon/OcFleet.Daemon.csproj" />
+    <Project Path="src/OcFleet.Engine/OcFleet.Engine.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/OcFleet.Tests/OcFleet.Tests.csproj" />
+  </Folder>
+</Solution>

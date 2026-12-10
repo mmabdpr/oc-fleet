@@ -1,0 +1,270 @@
+using System.Globalization;
+using System.Text.Json;
+
+namespace OcFleet.Core;
+
+public static class FleetQuota
+{
+    private static readonly string[] SmartFamilies = ["sonnet", "gpt"];
+
+    public static QuotaPlan Probe(string root, bool refresh = false, int? maxAgeSeconds = null)
+    {
+        var config = FleetConfig.Load(root);
+        var cachePath = Path.Combine(root, FleetRoot.FleetDir, "cache", "quota.json");
+        var maxAge = maxAgeSeconds ?? config.QuotaCacheSeconds;
+        if (!refresh)
+        {
+            var cached = ReadCache(cachePath);
+            if (cached is not null
+                && FleetTime.Parse(cached.GeneratedAt) is { } cachedAt
+                && (DateTimeOffset.UtcNow - cachedAt).TotalSeconds < maxAge)
+            {
+                return cached with { Cached = true };
+            }
+        }
+
+        var command = config.QuotaProbe;
+        JsonDocument? report = null;
+        string? error = null;
+        if (command.Count == 0)
+        {
+            error = "no quota probe configured";
+        }
+        else
+        {
+            try
+            {
+                var result = ProcessRunner.Run(command[0], command.Skip(1), root, 45_000);
+                if (result.ExitCode != 0)
+                {
+                    error = $"quota probe exited {result.ExitCode}";
+                }
+
+                report = ExtractJson(result.StdOut);
+                if (report is null)
+                {
+                    error ??= "quota probe returned no JSON";
+                }
+            }
+            catch (FleetException exception)
+            {
+                error = $"quota probe failed: {exception.Message}";
+            }
+        }
+
+        var plan = BuildPlan(config, report, error);
+        plan = plan with
+        {
+            ProbeOk = report is not null && error is null,
+            ProbeError = error,
+            Cached = false,
+        };
+        if (report is not null)
+        {
+            report.Dispose();
+        }
+
+        WriteCache(cachePath, plan);
+        return plan;
+    }
+
+    public static QuotaPlan Cached(string root)
+    {
+        var config = FleetConfig.Load(root);
+        var cachePath = Path.Combine(root, FleetRoot.FleetDir, "cache", "quota.json");
+        var cached = ReadCache(cachePath);
+        if (cached is not null)
+        {
+            return cached with { Cached = true };
+        }
+
+        return BuildPlan(config, null, "quota has not been probed yet");
+    }
+
+    public static IReadOnlyList<ReviewerChoice> PickReviewers(QuotaPlan plan, int count)
+    {
+        count = Math.Max(0, count);
+        var chosen = new List<ReviewerChoice>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in plan.Healthy)
+        {
+            if (chosen.Count >= count)
+            {
+                break;
+            }
+
+            if (seen.Add(item.Family))
+            {
+                chosen.Add(item);
+            }
+        }
+
+        foreach (var item in plan.Smart)
+        {
+            if (chosen.Count >= count)
+            {
+                break;
+            }
+
+            if (item.Rank == 0 || !seen.Add(item.Family))
+            {
+                continue;
+            }
+
+            chosen.Add(item);
+        }
+
+        if (chosen.Count < count && seen.Add("deepseek") && plan.Fallback is not null)
+        {
+            chosen.Add(plan.Fallback with { Family = "deepseek" });
+        }
+
+        return chosen;
+    }
+
+    private static QuotaPlan BuildPlan(FleetConfig config, JsonDocument? report, string? error)
+    {
+        var smart = new List<ReviewerChoice>();
+        if (report is not null)
+        {
+            foreach (var family in SmartFamilies)
+            {
+                var status = ReadStatus(report.RootElement, family);
+                if (status == "exhausted")
+                {
+                    continue;
+                }
+
+                var model = family switch
+                {
+                    "sonnet" => config.ReviewModels.Sonnet,
+                    "gpt" => config.ReviewModels.Gpt,
+                    _ => null,
+                };
+                if (string.IsNullOrWhiteSpace(model))
+                {
+                    continue;
+                }
+
+                smart.Add(new ReviewerChoice
+                {
+                    Family = family,
+                    Model = model,
+                    Status = status ?? "unknown",
+                    Rank = StatusRank(status),
+                });
+            }
+        }
+
+        smart = smart.OrderBy(item => item.Rank).ToList();
+        var healthy = smart.Where(static item => item.Rank == 0).ToArray();
+        var degraded = healthy.Length == 0;
+        var reason = error;
+        if (string.IsNullOrWhiteSpace(reason))
+        {
+            if (smart.Count == 0)
+            {
+                reason = "no smart reviewer is usable";
+            }
+            else if (degraded)
+            {
+                reason = "smart reviewers are unknown or unavailable; DeepSeek may be used";
+            }
+        }
+
+        return new QuotaPlan
+        {
+            GeneratedAt = FleetTime.UtcNow(),
+            Smart = smart,
+            Healthy = healthy,
+            Fallback = new ReviewerChoice
+            {
+                Family = "deepseek",
+                Model = config.ReviewModels.Deepseek,
+                Status = "fallback",
+            },
+            Degraded = degraded,
+            Reason = reason,
+            ProbeOk = false,
+            ProbeError = error,
+            Cached = false,
+        };
+    }
+
+    private static string? ReadStatus(JsonElement report, string family)
+    {
+        if (!report.TryGetProperty("models", out var models)
+            || !models.TryGetProperty(family, out var info)
+            || !info.TryGetProperty("status", out var status))
+        {
+            return null;
+        }
+
+        return status.ValueKind == JsonValueKind.String ? status.GetString() : null;
+    }
+
+    private static int StatusRank(string? status) => status switch
+    {
+        "ok" or "low" => 0,
+        "unknown" or "error" or "stale" or null => 1,
+        "exhausted" => 2,
+        _ => 1,
+    };
+
+    private static JsonDocument? ExtractJson(string text)
+    {
+        var trimmed = text.Trim();
+        if (trimmed.Length == 0)
+        {
+            return null;
+        }
+
+        try
+        {
+            return JsonDocument.Parse(trimmed);
+        }
+        catch (JsonException)
+        {
+            var start = trimmed.IndexOf('{', StringComparison.Ordinal);
+            var end = trimmed.LastIndexOf('}', StringComparison.Ordinal);
+            if (start < 0 || end <= start)
+            {
+                return null;
+            }
+
+            try
+            {
+                return JsonDocument.Parse(trimmed[start..(end + 1)]);
+            }
+            catch (JsonException)
+            {
+                return null;
+            }
+        }
+    }
+
+    private static QuotaPlan? ReadCache(string path)
+    {
+        if (!File.Exists(path))
+        {
+            return null;
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<QuotaPlan>(File.ReadAllText(path), FleetJson.Options);
+        }
+        catch (Exception exception) when (exception is IOException or JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static void WriteCache(string path, QuotaPlan plan)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(
+            path,
+            JsonSerializer.Serialize(plan with { Cached = false }, FleetJson.Options) + Environment.NewLine);
+    }
+}

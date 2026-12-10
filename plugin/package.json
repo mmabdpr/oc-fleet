@@ -1,0 +1,34 @@
+{
+  "name": "oc-fleet",
+  "version": "0.8.22",
+  "type": "module",
+  "description": "OpenCode-native fleet board backed by the OcFleet C# engine",
+  "exports": {
+    ".": "./src/server.ts",
+    "./tui": "./src/tui.tsx",
+    "./rpc": "./src/rpc.ts",
+    "./gui-experimental": "./dist/gui-experimental.cjs"
+  },
+  "files": [
+    "src",
+    "dist"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --test test/*.test.ts",
+    "build:gui": "vite build"
+  },
+  "dependencies": {
+    "@opencode/plugin": "^2.0.4",
+    "effect": "^4.1.0"
+  },
+  "devDependencies": {
+    "@opentui/core": "^0.8.0",
+    "@opentui/solid": "^0.8.0",
+    "@types/node": "^25.0.0",
+    "solid-js": "^1.9.0",
+    "typescript": "^6.0.0",
+    "vite": "^7.0.0",
+    "vite-plugin-solid": "^2.11.0"
+  }
+}

@@ -1,0 +1,102 @@
+using OcFleet.Core;
+
+namespace OcFleet.Tests;
+
+public sealed class CapacityTests
+{
+    private const long Gigabyte = 1L << 30;
+
+    [Fact]
+    public void SizeWeightsAreOrdered()
+    {
+        Assert.Equal(1, FleetCapacity.Weight(TaskSize.Xs));
+        Assert.Equal(1, FleetCapacity.Weight(TaskSize.S));
+        Assert.Equal(2, FleetCapacity.Weight(TaskSize.M));
+        Assert.Equal(4, FleetCapacity.Weight(TaskSize.L));
+    }
+
+    [Fact]
+    public void AutoCapacityUsesTheMostConstrainingResource()
+    {
+        var plan = FleetCapacity.Plan(
+            new FleetConfig(),
+            Snapshot(cpu: 16, memoryGb: 64, diskGb: 200, files: 1_000),
+            []);
+        Assert.Equal("auto", plan.Mode);
+        Assert.Equal(8, plan.MaxLoad);
+        Assert.False(plan.HardBlock);
+    }
+
+    [Fact]
+    public void SmallMachinesAndLargeRepositoriesReduceTheBudget()
+    {
+        var lowMemory = FleetCapacity.Plan(
+            new FleetConfig(),
+            Snapshot(cpu: 8, memoryGb: 2, diskGb: 100, files: 1_000),
+            []);
+        Assert.Equal(1, lowMemory.MaxLoad);
+
+        var largeRepo = FleetCapacity.Plan(
+            new FleetConfig(),
+            Snapshot(cpu: 16, memoryGb: 64, diskGb: 200, files: 10_000),
+            []);
+        Assert.Equal(2, largeRepo.MaxLoad);
+
+        var hugeRepo = FleetCapacity.Plan(
+            new FleetConfig(),
+            Snapshot(cpu: 16, memoryGb: 64, diskGb: 200, files: 200_000),
+            []);
+        Assert.Equal(1, hugeRepo.MaxLoad);
+    }
+
+    [Fact]
+    public void CriticalDiskSpacePausesClaims()
+    {
+        var plan = FleetCapacity.Plan(
+            new FleetConfig(),
+            Snapshot(cpu: 16, memoryGb: 64, diskGb: 0.5, files: 1_000),
+            []);
+        Assert.True(plan.HardBlock);
+        Assert.Equal(0, plan.MaxLoad);
+        Assert.Contains("free disk", plan.Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void UnknownFactsFallBackConservatively()
+    {
+        var plan = FleetCapacity.Plan(
+            new FleetConfig(),
+            new CapacitySnapshot
+            {
+                ProcessorCount = 1,
+                MemoryBytes = -1,
+                FreeDiskBytes = -1,
+                TrackedFiles = -1,
+            },
+            []);
+        Assert.False(plan.HardBlock);
+        Assert.Equal(1, plan.MaxLoad);
+        Assert.Contains("unknown", plan.Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void FixedWipRemainsAnExplicitEscapeHatch()
+    {
+        var plan = FleetCapacity.Plan(
+            new FleetConfig { Wip = new WipConfig { Doing = 2 } },
+            Snapshot(cpu: 16, memoryGb: 64, diskGb: 200, files: 1_000),
+            [TaskSize.M, TaskSize.S]);
+        Assert.Equal("fixed", plan.Mode);
+        Assert.Equal(2, plan.MaxTasks);
+        Assert.Equal(2, plan.Load);
+        Assert.False(plan.HardBlock);
+    }
+
+    private static CapacitySnapshot Snapshot(int cpu, double memoryGb, double diskGb, int files) => new()
+    {
+        ProcessorCount = cpu,
+        MemoryBytes = (long)(memoryGb * Gigabyte),
+        FreeDiskBytes = (long)(diskGb * Gigabyte),
+        TrackedFiles = files,
+    };
+}

@@ -1,0 +1,454 @@
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
+import { existsSync } from "node:fs"
+import { homedir } from "node:os"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
+import { appendLoadingLog } from "./loading-log.ts"
+
+type EngineResponse =
+  | { id: string | null; result: unknown }
+  | { id: string | null; error: { message: string; code?: string } }
+
+type Pending = {
+  resolve: (value: unknown) => void
+  reject: (error: Error) => void
+  timer: ReturnType<typeof setTimeout>
+}
+
+type EngineCommand = {
+  command: string
+  args: string[]
+  label: string
+}
+
+type EngineRegistry = typeof globalThis & {
+  __ocFleetEngine?: EngineClient
+  /** Registry from the previous per-root transport; stopped on first use. */
+  __ocFleetEngines?: Map<string, EngineClient>
+}
+
+const registry = globalThis as EngineRegistry
+
+/** One engine per OpenCode server/process, shared across plugin hot reloads and project roots. */
+export function engineFor(root: string): EngineClient {
+  const legacy = registry.__ocFleetEngines
+  if (legacy) {
+    for (const engine of legacy.values()) {
+      engine.stop()
+    }
+    delete registry.__ocFleetEngines
+  }
+
+  const existing = registry.__ocFleetEngine
+  if (
+    existing &&
+    existing.clientProtocol === ENGINE_PROTOCOL &&
+    existing.clientVersion === ENGINE_VERSION
+  ) {
+    return existing
+  }
+  if (existing) {
+    existing.stop("replaced")
+  }
+  const engine = new EngineClient(root)
+  registry.__ocFleetEngine = engine
+  return engine
+}
+
+const IDLE_STOP_MS = 10 * 60_000
+export const ENGINE_PROTOCOL = 12
+export const ENGINE_VERSION = "0.8.1"
+
+export type EnginePing = {
+  ok: boolean
+  root: string
+  initialized: boolean
+  version: string
+  protocol: number
+}
+
+export type EngineEnsure = EnginePing & {
+  restarted: boolean
+}
+
+export class EngineClient {
+  readonly clientProtocol = ENGINE_PROTOCOL
+  readonly clientVersion = ENGINE_VERSION
+  private readonly root: string
+  private readonly dotnet: string
+  private readonly logging: boolean
+  private lastRoot: string
+  private child: ChildProcessWithoutNullStreams | null = null
+  private readonly pending = new Map<string, Pending>()
+  private sequence = 0
+  private stdout = ""
+  private stderr = ""
+  private lastError: string | null = null
+  private idleTimer: ReturnType<typeof setTimeout> | null = null
+
+  constructor(root: string, options: { dotnet?: string; logging?: boolean } = {}) {
+    this.root = root
+    this.lastRoot = root
+    this.logging = options.logging ?? true
+    this.dotnet = options.dotnet ?? process.env.OC_FLEET_DOTNET ?? "dotnet"
+  }
+
+  async call<T = unknown>(
+    method: string,
+    params: Record<string, unknown> = {},
+    root: string = this.root,
+  ): Promise<T> {
+    try {
+      return await this.callOnce<T>(method, params, root)
+    } catch (error) {
+      if (!isUnknownMethod(error)) {
+        throw error
+      }
+      // A plugin hot reload can keep an engine child from an older build alive.
+      // Restart it and retry once so new methods are not permanently unavailable.
+      this.log("engine_restart", { reason: "unknown_method", method, trigger_root: root })
+      this.stop("unknown_method")
+      return await this.callOnce<T>(method, params, root)
+    }
+  }
+
+  private log(event: string, data: Record<string, unknown> = {}, root = this.lastRoot): void {
+    if (!this.logging) return
+    appendLoadingLog(root, event, {
+      ...data,
+      root,
+      owner_root: this.root,
+      pid: this.child?.pid,
+    })
+  }
+
+  private async callOnce<T = unknown>(
+    method: string,
+    params: Record<string, unknown> = {},
+    root: string = this.root,
+  ): Promise<T> {
+    this.lastRoot = root
+    await this.ensureStarted(root)
+    this.scheduleIdleStop()
+    const child = this.child
+    if (!child || !child.stdin.writable) {
+      throw new Error(this.lastError ?? "oc-fleet engine is not running")
+    }
+
+    const id = `req-${++this.sequence}`
+    const payload = `${JSON.stringify({ id, method, params: { ...params, root } })}\n`
+    return await new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id)
+        reject(new Error(`oc-fleet engine timed out on ${method}`))
+      }, 600_000)
+
+      this.pending.set(id, {
+        resolve: (value) => resolve(value as T),
+        reject,
+        timer,
+      })
+
+      child.stdin.write(payload, (error) => {
+        if (error) {
+          const item = this.pending.get(id)
+          if (item) {
+            clearTimeout(item.timer)
+            this.pending.delete(id)
+            reject(error)
+          }
+        }
+      })
+    })
+  }
+
+  async ping(root: string = this.root): Promise<EnginePing> {
+    return await this.call("ping", {}, root)
+  }
+
+  /**
+   * Ensure the shared engine process matches both the plugin protocol and the
+   * published engine version. A stale or missing child is replaced exactly once.
+   */
+  async ensure(root: string = this.root): Promise<EngineEnsure> {
+    const started = Date.now()
+    this.lastRoot = root
+    this.log("ensure_start", { method: "ensure", trigger_root: root })
+    let info: EnginePing | undefined
+    try {
+      info = await this.ping(root)
+    } catch {
+      // No engine is running yet; the restart below will start the current build.
+    }
+
+    let restarted = false
+    if (!info || mismatch(info)) {
+      this.log("engine_restart", {
+        reason: info ? "incompatible" : "missing",
+        trigger_root: root,
+      })
+      this.stop("incompatible")
+      restarted = true
+      try {
+        info = await this.ping(root)
+      } catch (error) {
+        this.log("ensure_end", {
+          method: "ensure",
+          ok: false,
+          duration_ms: Date.now() - started,
+          error: errorMessage(error),
+        })
+        throw new Error(
+          `oc-fleet engine is not available after restart for ${root}: ${errorMessage(error)}`,
+        )
+      }
+    }
+
+    const reason = mismatch(info)
+    if (reason) {
+      this.log("ensure_end", {
+        method: "ensure",
+        ok: false,
+        duration_ms: Date.now() - started,
+        error: reason,
+      })
+      throw new Error(
+        `oc-fleet engine ${reason}; rebuild the engine or update the plugin so they match`,
+      )
+    }
+
+    this.log("engine_ready", {
+      version: info.version,
+      protocol: info.protocol,
+    })
+    this.log("ensure_end", {
+      method: "ensure",
+      ok: true,
+      duration_ms: Date.now() - started,
+      version: info.version,
+      protocol: info.protocol,
+      restarted,
+    })
+    return {
+      ok: true,
+      root: info.root || root,
+      initialized: info.initialized,
+      version: info.version,
+      protocol: info.protocol,
+      restarted,
+    }
+  }
+
+  async ensureCompatible(root: string = this.root): Promise<void> {
+    await this.ensure(root)
+  }
+
+  stop(reason = "requested"): void {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer)
+      this.idleTimer = null
+    }
+    const child = this.child
+    if (child) {
+      this.log("engine_stop", { reason, pid: child.pid }, this.lastRoot)
+    }
+    this.child = null
+    if (child && !child.killed) {
+      child.kill("SIGTERM")
+    }
+
+    for (const item of this.pending.values()) {
+      clearTimeout(item.timer)
+      item.reject(new Error("oc-fleet engine stopped"))
+    }
+    this.pending.clear()
+  }
+
+  private scheduleIdleStop(): void {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer)
+    }
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null
+      if (this.pending.size > 0) {
+        this.scheduleIdleStop()
+        return
+      }
+      if (this.child) {
+        this.stop("idle")
+      }
+    }, IDLE_STOP_MS)
+    this.idleTimer.unref?.()
+  }
+
+  private async ensureStarted(root = this.lastRoot): Promise<void> {
+    if (this.child && !this.child.killed) {
+      return
+    }
+
+    const command = resolveEngine()
+    if (!command) {
+      throw new Error(
+        "cannot find the oc-fleet engine; build it with `dotnet build -c Release` or set OC_FLEET_ENGINE",
+      )
+    }
+
+    this.log("engine_spawn_start", { command: command.label, trigger_root: root }, root)
+    const child = spawn(command.command, command.args, {
+      // The root travels with every request; the process cwd is only a neutral fallback.
+      cwd: homedir(),
+      env: {
+        ...process.env,
+        DOTNET_NOLOGO: "1",
+        DOTNET_CLI_TELEMETRY_OPTOUT: "1",
+        DOTNET_EnableDiagnostics: "0",
+      },
+      stdio: ["pipe", "pipe", "pipe"],
+    })
+    this.child = child
+    this.stdout = ""
+    this.stderr = ""
+    this.lastError = null
+    this.log("engine_spawn", { trigger_root: root, pid: child.pid }, root)
+
+    child.stdout.setEncoding("utf8")
+    child.stderr.setEncoding("utf8")
+    child.stdout.on("data", (chunk: string) => this.onStdout(chunk))
+    child.stderr.on("data", (chunk: string) => {
+      this.stderr = (this.stderr + chunk).slice(-4_000)
+      console.error(`[oc-fleet engine] ${chunk.trimEnd()}`)
+    })
+    child.on("error", (error) => {
+      this.lastError = `${command.label}: ${error.message}`
+      this.log("engine_error", { error: error.message }, root)
+      this.failAll(new Error(this.lastError))
+    })
+    child.on("exit", (code, signal) => {
+      const pid = child.pid
+      this.child = null
+      if (this.idleTimer) {
+        clearTimeout(this.idleTimer)
+        this.idleTimer = null
+      }
+      const detail = this.stderr.trim()
+      const message = `oc-fleet engine exited (${code ?? signal ?? "unknown"})${detail ? `: ${detail}` : ""}`
+      this.lastError = message
+      this.log("engine_exit", {
+        trigger_root: root,
+        pid,
+        code,
+        signal,
+        error: detail ? detail.slice(-300) : undefined,
+      }, root)
+      this.failAll(new Error(message))
+    })
+  }
+
+  private onStdout(chunk: string): void {
+    this.stdout += chunk
+    for (;;) {
+      const newline = this.stdout.indexOf("\n")
+      if (newline < 0) {
+        return
+      }
+
+      const line = this.stdout.slice(0, newline).trim()
+      this.stdout = this.stdout.slice(newline + 1)
+      if (line.length === 0) {
+        continue
+      }
+
+      let response: EngineResponse
+      try {
+        response = JSON.parse(line) as EngineResponse
+      } catch {
+        console.error(`[oc-fleet engine] ignored non-JSON output: ${line}`)
+        continue
+      }
+
+      if (response.id === null || response.id === undefined) {
+        continue
+      }
+
+      const item = this.pending.get(response.id)
+      if (!item) {
+        continue
+      }
+
+      clearTimeout(item.timer)
+      this.pending.delete(response.id)
+      if ("error" in response) {
+        const error = new Error(response.error.message) as Error & { code?: string }
+        error.code = response.error.code
+        item.reject(error)
+      } else {
+        item.resolve(response.result)
+      }
+    }
+  }
+
+  private failAll(error: Error): void {
+    for (const item of this.pending.values()) {
+      clearTimeout(item.timer)
+      item.reject(error)
+    }
+    this.pending.clear()
+  }
+}
+
+function resolveEngine(): EngineCommand | null {
+  const here = dirname(fileURLToPath(import.meta.url))
+  const repoRoot = join(here, "..", "..")
+  const candidates = [
+    process.env.OC_FLEET_ENGINE,
+    join(repoRoot, "src", "OcFleet.Engine", "bin", "Release", "net11.0", "oc-fleet-engine.dll"),
+    join(repoRoot, "artifacts", "engine", "oc-fleet-engine.dll"),
+    join(homedir(), ".local", "share", "oc-fleet", "engine", "oc-fleet-engine.dll"),
+  ].filter((candidate): candidate is string => Boolean(candidate))
+
+  for (const candidate of candidates) {
+    if (!existsSync(candidate)) {
+      continue
+    }
+
+    if (candidate.endsWith(".dll")) {
+      return {
+        command: process.env.OC_FLEET_DOTNET ?? "dotnet",
+        args: [candidate],
+        label: candidate,
+      }
+    }
+
+    return { command: candidate, args: [], label: candidate }
+  }
+
+  return null
+}
+
+function mismatch(info: EnginePing): string | null {
+  if (!info.ok) {
+    return "reported not ok"
+  }
+  if (info.protocol !== ENGINE_PROTOCOL) {
+    return `protocol mismatch (expected ${ENGINE_PROTOCOL}, got ${info.protocol ?? "legacy"})`
+  }
+  if (info.version !== ENGINE_VERSION) {
+    return `version mismatch (expected ${ENGINE_VERSION}, got ${info.version ?? "unknown"})`
+  }
+  return null
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function isUnknownMethod(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) {
+    return false
+  }
+  const value = error as { code?: unknown; message?: unknown }
+  return (
+    value.code === "unknown_method" ||
+    (typeof value.message === "string" && value.message.includes("unknown method"))
+  )
+}

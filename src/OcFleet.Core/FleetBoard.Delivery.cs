@@ -1,0 +1,834 @@
+using System.Data;
+using System.Globalization;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Microsoft.EntityFrameworkCore;
+
+namespace OcFleet.Core;
+
+public sealed partial class FleetBoard
+{
+    private static readonly IReadOnlyDictionary<string, string?> DeliveryEnvironment =
+        new Dictionary<string, string?>
+        {
+            ["GIT_TERMINAL_PROMPT"] = "0",
+            ["GH_PROMPT_DISABLED"] = "1",
+        };
+
+    /// <summary>
+    /// Push the reviewed task branch and create (or reuse) its pull/merge request.
+    /// This is the remote half of the delivery gate: a task cannot finish until
+    /// that request is green, approved, and merged.
+    /// </summary>
+    public DeliveryRecord Deliver(string taskId, string actor = "fleet")
+    {
+        var task = GetTask(taskId, includeReviews: true);
+        EnsureDeliverable(task);
+
+        var (provider, _) = RemoteProvider();
+        var branch = string.IsNullOrWhiteSpace(task.Branch) ? BranchName(task.Id) : task.Branch;
+        if (string.IsNullOrWhiteSpace(task.Worktree) || !Directory.Exists(task.Worktree))
+        {
+            throw new FleetException($"task {task.Id} has no worktree to deliver", "no_worktree");
+        }
+
+        var worktree = task.Worktree;
+        var dirty = GitRunner.Run(worktree, "status", "--porcelain");
+        if (!string.IsNullOrWhiteSpace(dirty.StdOut))
+        {
+            throw new FleetException("worktree has uncommitted changes", "dirty_worktree");
+        }
+
+        var head = GitRunner.Out(worktree, ["rev-parse", "HEAD"])
+                   ?? throw new FleetException("cannot read task HEAD", "git_failed");
+        if (!string.IsNullOrWhiteSpace(task.HeadSha)
+            && !string.Equals(head, task.HeadSha, StringComparison.Ordinal))
+        {
+            throw new FleetException(
+                $"worktree HEAD {head} does not match reviewed HEAD {task.HeadSha}",
+                "candidate_moved");
+        }
+        var push = GitRunner.Run(worktree, "push", "-u", "origin", branch);
+        if (push.ExitCode != 0)
+        {
+            throw new FleetException($"cannot push {branch}: {push.Detail}", "delivery_push_failed");
+        }
+
+        var baseBranch = BaseBranch();
+        var existing = provider == "github"
+            ? FindGithubPullRequest(branch)
+            : FindGitlabMergeRequest(branch);
+        var record = existing
+                     ?? (provider == "github"
+                         ? CreateGithubPullRequest(task, branch, baseBranch)
+                         : CreateGitlabMergeRequest(task, branch, baseBranch));
+
+        record = record with
+        {
+            TaskId = task.Id,
+            Provider = provider,
+            BaseBranch = baseBranch,
+            Branch = branch,
+            HeadSha = head,
+            PushedAt = record.PushedAt ?? FleetTime.UtcNow(),
+            UpdatedAt = FleetTime.UtcNow(),
+            LastError = null,
+        };
+        record = new FleetDeliveries(Root).Save(record);
+        LogDelivery(task.Id, "delivery_started", actor, record);
+        return record;
+    }
+
+    /// <summary>Refresh CI, review, mergeability, and merge state from the remote.</summary>
+    public DeliveryRecord RefreshDelivery(string taskId, string actor = "fleet")
+    {
+        var record = new FleetDeliveries(Root).Get(taskId) ?? DiscoverDelivery(taskId);
+        if (record.PullRequestNumber is null)
+        {
+            throw new FleetException($"delivery for {taskId} has no PR/MR number", "delivery_incomplete");
+        }
+
+        var updated = record.Provider == "gitlab"
+            ? RefreshGitlab(record)
+            : RefreshGithub(record);
+        updated = updated with
+        {
+            TaskId = taskId,
+            UpdatedAt = FleetTime.UtcNow(),
+            LastError = null,
+        };
+        updated = new FleetDeliveries(Root).Save(updated);
+        LogDelivery(taskId, "delivery_checked", actor, updated);
+        return updated;
+    }
+
+    /// <summary>
+    /// Record a fleet reviewer's verdict on the delivered PR/MR. This is the
+    /// reviewer-model gate for providers where the fleet account cannot approve
+    /// its own PR, and it is tied to the reviewed head SHA.
+    /// </summary>
+    public DeliveryRecord RecordDeliveryReview(
+        string taskId,
+        ReviewVerdict verdict,
+        string reviewer,
+        string summary = "",
+        string actor = "fleet")
+    {
+        if (string.IsNullOrWhiteSpace(reviewer))
+        {
+            throw new FleetException("delivery reviewer is required", "invalid_params");
+        }
+
+        var task = GetTask(taskId);
+        if (task.Status != TaskStatus.Review)
+        {
+            throw new FleetException(
+                $"cannot review delivery for {taskId} in status {task.Status.ToDb()}",
+                "invalid_state");
+        }
+
+        var deliveries = new FleetDeliveries(Root);
+        var record = deliveries.Get(taskId) ?? RefreshDelivery(taskId, actor);
+        if (record.Merged)
+        {
+            return record;
+        }
+
+        var head = record.HeadSha ?? task.HeadSha;
+        if (string.IsNullOrWhiteSpace(head))
+        {
+            throw new FleetException($"{taskId} delivery has no head SHA", "delivery_incomplete");
+        }
+
+        if (!string.IsNullOrWhiteSpace(task.HeadSha)
+            && !string.Equals(head, task.HeadSha, StringComparison.Ordinal))
+        {
+            throw new FleetException(
+                $"{taskId} worktree moved after the reviewed head",
+                "candidate_moved");
+        }
+
+        var approved = verdict is ReviewVerdict.Approve or ReviewVerdict.ApproveWithNotes;
+        var stamp = FleetTime.UtcNow();
+        var updated = record with
+        {
+            ReviewState = approved ? "fleet_approved" : "fleet_blocked",
+            Approvals = approved ? Math.Max(1, record.Approvals) : record.Approvals,
+            ChangesRequested = approved ? 0 : 1,
+            Reviewer = reviewer.Trim(),
+            ReviewSummary = summary,
+            ReviewedAt = stamp,
+            ReviewHeadSha = head,
+            UpdatedAt = stamp,
+            LastError = null,
+        };
+        updated = new FleetDeliveries(Root).Save(updated);
+        LogDelivery(taskId, "delivery_reviewed", actor, updated);
+        return updated;
+    }
+
+    /// <summary>
+    /// Merge only when CI is green, the remote review is approved, and the
+    /// provider reports the request mergeable. Finish() then records Done.
+    /// </summary>
+    public FleetTask MergeDelivery(string taskId, string actor = "fleet")
+    {
+        var task = GetTask(taskId);
+        var record = RefreshDelivery(taskId, actor);
+        if (record.Merged)
+        {
+            return Finish(taskId, "remote delivery already merged", actor: actor);
+        }
+
+        if (!string.Equals(record.ChecksState, "success", StringComparison.Ordinal))
+        {
+            throw new FleetException(
+                $"{taskId} delivery checks are {record.ChecksState}: "
+                + $"{record.ChecksPassing}/{record.ChecksTotal} passing, {record.ChecksFailing} failing, "
+                + $"{record.ChecksPending} pending",
+                "delivery_checks");
+        }
+
+        if (!string.Equals(record.ReviewState, "approved", StringComparison.Ordinal)
+            && !string.Equals(record.ReviewState, "fleet_approved", StringComparison.Ordinal))
+        {
+            throw new FleetException(
+                $"{taskId} delivery review is {record.ReviewState}; "
+                + "record an approving fleet delivery review or wait for an approved PR/MR",
+                "delivery_review");
+        }
+
+        if (!string.Equals(record.Mergeable, "MERGEABLE", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(record.Mergeable, "mergeable", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new FleetException(
+                $"{taskId} delivery is not mergeable ({record.Mergeable ?? record.MergeState ?? "unknown"})",
+                "delivery_not_mergeable");
+        }
+
+        var number = record.PullRequestNumber
+                     ?? throw new FleetException($"{taskId} has no PR/MR number", "delivery_incomplete");
+        var subject = FleetValues.CommitMessage(task.Title, task.SyncReference);
+        var merge = record.Provider == "gitlab"
+            ? Provider("glab", Root, "mr", "merge", number.ToString(CultureInfo.InvariantCulture),
+                "--yes", "--squash", "--squash-message", subject, "--remove-source-branch")
+            : Provider("gh", Root, "pr", "merge", number.ToString(CultureInfo.InvariantCulture),
+                "--squash", "--delete-branch", "--subject", subject, "--body", "See pull request for details.");
+        if (merge.ExitCode != 0)
+        {
+            var failed = record with
+            {
+                LastError = merge.Combined,
+                UpdatedAt = FleetTime.UtcNow(),
+            };
+            _ = new FleetDeliveries(Root).Save(failed);
+            throw new FleetException($"cannot merge {taskId}: {merge.Combined}", "delivery_merge_failed");
+        }
+
+        record = RefreshDelivery(taskId, actor);
+        if (!record.Merged)
+        {
+            throw new FleetException(
+                $"{taskId} was merged remotely but the PR/MR state is not merged yet",
+                "delivery_not_merged");
+        }
+
+        return Finish(taskId, "remote delivery merged", actor: actor);
+    }
+
+    private DeliveryRecord DiscoverDelivery(string taskId)
+    {
+        var task = GetTask(taskId);
+        if (!HasRemote)
+        {
+            throw new FleetException("this repository has no origin remote", "no_remote");
+        }
+
+        var (provider, _) = RemoteProvider();
+        var branch = string.IsNullOrWhiteSpace(task.Branch) ? BranchName(task.Id) : task.Branch;
+        var found = provider == "gitlab"
+            ? FindGitlabMergeRequest(branch)
+            : FindGithubPullRequest(branch);
+        if (found is null)
+        {
+            throw new FleetException(
+                $"no open pull/merge request found for {branch}",
+                "delivery_missing");
+        }
+
+        var record = found with
+        {
+            TaskId = task.Id,
+            Provider = provider,
+            Branch = branch,
+            BaseBranch = string.IsNullOrWhiteSpace(found.BaseBranch) ? BaseBranch() : found.BaseBranch,
+            HeadSha = string.IsNullOrWhiteSpace(found.HeadSha) ? task.HeadSha : found.HeadSha,
+            PushedAt = found.PushedAt ?? FleetTime.UtcNow(),
+            UpdatedAt = FleetTime.UtcNow(),
+            LastError = null,
+        };
+        record = new FleetDeliveries(Root).Save(record);
+        LogDelivery(task.Id, "delivery_discovered", "fleet", record);
+        return record;
+    }
+
+    private void EnsureDeliverable(FleetTask task)
+    {
+        if (task.Status != TaskStatus.Review)
+        {
+            throw new FleetException(
+                $"cannot deliver {task.Id} in status {task.Status.ToDb()}",
+                "invalid_state");
+        }
+
+        if (task.ReviewCount > 0 && task.Approvals < task.ReviewCount)
+        {
+            throw new FleetException(
+                $"{task.Id} has {task.Approvals}/{task.ReviewCount} approving reviewers",
+                "review_incomplete");
+        }
+
+        if (task.VerifyRequired && !task.Verified)
+        {
+            throw new FleetException($"{task.Id} requires a PASS verification", "verify_incomplete");
+        }
+
+        if (!HasRemote)
+        {
+            throw new FleetException("this repository has no origin remote", "no_remote");
+        }
+    }
+
+    private string BaseBranch()
+    {
+        using var database = _contexts.Create();
+        return database.GetMeta("base_branch")
+               ?? _config.BaseBranch
+               ?? "main";
+    }
+
+    private (string Provider, string Remote) RemoteProvider()
+    {
+        var remote = GitRunner.Out(Root, ["remote", "get-url", "origin"]);
+        if (string.IsNullOrWhiteSpace(remote))
+        {
+            throw new FleetException("this repository has no origin remote", "no_remote");
+        }
+
+        var lower = remote.ToLowerInvariant();
+        if (lower.Contains("github", StringComparison.Ordinal))
+        {
+            return ("github", remote);
+        }
+
+        if (lower.Contains("gitlab", StringComparison.Ordinal))
+        {
+            return ("gitlab", remote);
+        }
+
+        throw new FleetException($"unsupported origin remote: {remote}", "unsupported_remote");
+    }
+
+    private DeliveryRecord? FindGithubPullRequest(string branch)
+    {
+        var result = Provider(
+            "gh",
+            Root,
+            "pr", "list",
+            "--head", branch,
+            "--state", "all",
+            "--json", "number,url,headRefOid,state",
+            "--limit", "1");
+        if (result.ExitCode != 0)
+        {
+            return null;
+        }
+
+        using var document = ParseJson(result.StdOut, "gh pr list");
+        if (document.RootElement.ValueKind != JsonValueKind.Array
+            || document.RootElement.GetArrayLength() == 0)
+        {
+            return null;
+        }
+
+        var item = document.RootElement[0];
+        return new DeliveryRecord
+        {
+            TaskId = string.Empty,
+            Branch = branch,
+            Provider = "github",
+            PullRequestNumber = Int(item, "number"),
+            Url = Text(item, "url"),
+            HeadSha = Text(item, "headRefOid"),
+            ReviewState = "pending",
+            ChecksState = "pending",
+            Mergeable = "UNKNOWN",
+        };
+    }
+
+    private DeliveryRecord CreateGithubPullRequest(FleetTask task, string branch, string baseBranch)
+    {
+        if (ProcessRunner.Which("gh") is null)
+        {
+            throw new FleetException("gh is required for GitHub delivery", "provider_missing");
+        }
+
+        var args = new List<string>
+        {
+            "pr", "create",
+            "--base", baseBranch,
+            "--head", branch,
+            "--title", FleetValues.CommitMessage(task.Title, task.SyncReference),
+            "--body", PullRequestBody(task),
+        };
+        var result = Provider("gh", Root, [.. args]);
+        if (result.ExitCode != 0)
+        {
+            var existing = FindGithubPullRequest(branch);
+            if (existing is not null)
+            {
+                return existing;
+            }
+
+            throw new FleetException($"gh pr create failed: {result.Combined}", "delivery_create_failed");
+        }
+
+        var url = ExtractUrl(result.StdOut);
+        var number = NumberFromUrl(url);
+        if (number is null)
+        {
+            var existing = FindGithubPullRequest(branch);
+            if (existing is not null)
+            {
+                return existing;
+            }
+
+            throw new FleetException("gh pr create did not return a pull request URL", "delivery_create_failed");
+        }
+
+        return new DeliveryRecord
+        {
+            TaskId = task.Id,
+            Branch = branch,
+            Provider = "github",
+            PullRequestNumber = number,
+            Url = url,
+            HeadSha = task.HeadSha,
+            ReviewState = "pending",
+            ChecksState = "pending",
+            Mergeable = "UNKNOWN",
+        };
+    }
+
+    private DeliveryRecord RefreshGithub(DeliveryRecord record)
+    {
+        var number = DeliveryNumber(record);
+        var args = new List<string>
+        {
+            "pr", "view", number.ToString(CultureInfo.InvariantCulture),
+            "--json", "number,url,state,isDraft,reviewDecision,mergeable,mergeStateStatus,"
+                      + "statusCheckRollup,reviews,headRefOid,mergedAt,mergeCommit",
+        };
+        var result = Provider("gh", Root, [.. args]);
+        if (result.ExitCode != 0)
+        {
+            return record with
+            {
+                LastError = result.Combined,
+                UpdatedAt = FleetTime.UtcNow(),
+            };
+        }
+
+        using var document = ParseJson(result.StdOut, "gh pr view");
+        var item = document.RootElement;
+        var checks = ReadChecks(item);
+        var (approvals, changes) = ReadReviews(item);
+        var reviewDecision = Text(item, "reviewDecision");
+        var reviewState = changes > 0
+            ? "changes_requested"
+            : string.Equals(reviewDecision, "APPROVED", StringComparison.OrdinalIgnoreCase)
+                ? "approved"
+                : string.Equals(reviewDecision, "CHANGES_REQUESTED", StringComparison.OrdinalIgnoreCase)
+                    ? "changes_requested"
+                    : string.Equals(reviewDecision, "REVIEW_REQUIRED", StringComparison.OrdinalIgnoreCase)
+                        ? "pending"
+                        : approvals > 0
+                            ? "approved"
+                            : "pending";
+        var state = Text(item, "state");
+        var mergedAt = Text(item, "mergedAt");
+        var mergeSha = item.TryGetProperty("mergeCommit", out var mergeCommit)
+                       && mergeCommit.ValueKind == JsonValueKind.Object
+            ? Text(mergeCommit, "oid")
+            : null;
+        var merged = string.Equals(state, "MERGED", StringComparison.OrdinalIgnoreCase)
+                     || !string.IsNullOrWhiteSpace(mergedAt)
+                     || !string.IsNullOrWhiteSpace(mergeSha);
+
+        return PreserveFleetReview(record with
+        {
+            Url = Text(item, "url") ?? record.Url,
+            HeadSha = Text(item, "headRefOid") ?? record.HeadSha,
+            ChecksState = checks.State,
+            ChecksTotal = checks.Total,
+            ChecksPassing = checks.Passing,
+            ChecksFailing = checks.Failing,
+            ChecksPending = checks.Pending,
+            ReviewState = reviewState,
+            Approvals = approvals,
+            ChangesRequested = changes,
+            Mergeable = Text(item, "mergeable"),
+            MergeState = Text(item, "mergeStateStatus"),
+            Merged = merged,
+            MergedAt = merged ? mergedAt ?? FleetTime.UtcNow() : null,
+            MergeSha = mergeSha,
+        }, record);
+    }
+
+    private DeliveryRecord RefreshGitlab(DeliveryRecord record)
+    {
+        var result = Provider(
+            "glab",
+            Root,
+            "mr", "view", DeliveryNumber(record).ToString(CultureInfo.InvariantCulture),
+            "--output", "json");
+        if (result.ExitCode != 0)
+        {
+            return record with
+            {
+                LastError = result.Combined,
+                UpdatedAt = FleetTime.UtcNow(),
+            };
+        }
+
+        using var document = ParseJson(result.StdOut, "glab mr view");
+        var item = document.RootElement;
+        var pipeline = item.TryGetProperty("head_pipeline", out var headPipeline)
+                       && headPipeline.ValueKind == JsonValueKind.Object
+            ? Text(headPipeline, "status")
+            : null;
+        var checksState = pipeline?.ToLowerInvariant() switch
+        {
+            "success" => "success",
+            "failed" => "failure",
+            "running" or "pending" or "created" => "pending",
+            _ => "none",
+        };
+        var approvedBy = item.TryGetProperty("approved_by", out var approvals)
+                         && approvals.ValueKind == JsonValueKind.Array
+            ? approvals.GetArrayLength()
+            : 0;
+        var state = Text(item, "state");
+        var detailed = Text(item, "detailed_merge_status");
+        var conflicts = item.TryGetProperty("has_conflicts", out var conflict)
+                        && conflict.ValueKind == JsonValueKind.True;
+        var mergedSha = Text(item, "squash_commit_sha") ?? Text(item, "merge_commit_sha");
+        var merged = string.Equals(state, "merged", StringComparison.OrdinalIgnoreCase)
+                     || !string.IsNullOrWhiteSpace(mergedSha);
+
+        return PreserveFleetReview(record with
+        {
+            Url = Text(item, "web_url") ?? record.Url,
+            HeadSha = Text(item, "sha") ?? record.HeadSha,
+            ChecksState = checksState,
+            ChecksTotal = checksState == "none" ? 0 : 1,
+            ChecksPassing = checksState == "success" ? 1 : 0,
+            ChecksFailing = checksState == "failure" ? 1 : 0,
+            ChecksPending = checksState == "pending" ? 1 : 0,
+            ReviewState = approvedBy > 0 ? "approved" : "pending",
+            Approvals = approvedBy,
+            Mergeable = conflicts ? "CONFLICTING" : detailed?.ToLowerInvariant() == "mergeable"
+                ? "MERGEABLE"
+                : "UNKNOWN",
+            MergeState = detailed,
+            Merged = merged,
+            MergedAt = Text(item, "merged_at"),
+            MergeSha = mergedSha,
+        }, record);
+    }
+
+    private DeliveryRecord? FindGitlabMergeRequest(string branch)
+    {
+        var result = Provider(
+            "glab",
+            Root,
+            "mr", "list",
+            "--source-branch", branch,
+            "--output", "json");
+        if (result.ExitCode != 0)
+        {
+            return null;
+        }
+
+        using var document = ParseJson(result.StdOut, "glab mr list");
+        if (document.RootElement.ValueKind != JsonValueKind.Array
+            || document.RootElement.GetArrayLength() == 0)
+        {
+            return null;
+        }
+
+        var item = document.RootElement[0];
+        return new DeliveryRecord
+        {
+            TaskId = string.Empty,
+            Branch = branch,
+            Provider = "gitlab",
+            PullRequestNumber = Int(item, "iid"),
+            Url = Text(item, "web_url"),
+            HeadSha = Text(item, "sha"),
+            ReviewState = "pending",
+            ChecksState = "pending",
+            Mergeable = "UNKNOWN",
+        };
+    }
+
+    private DeliveryRecord CreateGitlabMergeRequest(FleetTask task, string branch, string baseBranch)
+    {
+        if (ProcessRunner.Which("glab") is null)
+        {
+            throw new FleetException("glab is required for GitLab delivery", "provider_missing");
+        }
+
+        var result = Provider(
+            "glab",
+            Root,
+            "mr", "create",
+            "--source-branch", branch,
+            "--target-branch", baseBranch,
+            "--title", FleetValues.CommitMessage(task.Title, task.SyncReference),
+            "--description", PullRequestBody(task),
+            "--yes");
+        if (result.ExitCode != 0)
+        {
+            var existing = FindGitlabMergeRequest(branch);
+            if (existing is not null)
+            {
+                return existing;
+            }
+
+            throw new FleetException($"glab mr create failed: {result.Combined}", "delivery_create_failed");
+        }
+
+        var url = ExtractUrl(result.StdOut);
+        var number = NumberFromUrl(url);
+        if (number is null)
+        {
+            var existing = FindGitlabMergeRequest(branch);
+            if (existing is not null)
+            {
+                return existing;
+            }
+
+            throw new FleetException("glab mr create did not return a merge request URL", "delivery_create_failed");
+        }
+
+        return new DeliveryRecord
+        {
+            TaskId = task.Id,
+            Branch = branch,
+            Provider = "gitlab",
+            PullRequestNumber = number,
+            Url = url,
+            HeadSha = task.HeadSha,
+            ReviewState = "pending",
+            ChecksState = "pending",
+            Mergeable = "UNKNOWN",
+        };
+    }
+
+    private static DeliveryRecord PreserveFleetReview(
+        DeliveryRecord updated,
+        DeliveryRecord previous)
+    {
+        if (previous.ReviewState != "fleet_approved"
+            && previous.ReviewState != "fleet_blocked")
+        {
+            return updated;
+        }
+
+        if (updated.ReviewState is "approved" or "changes_requested")
+        {
+            return updated;
+        }
+
+        if (!string.IsNullOrWhiteSpace(previous.ReviewHeadSha)
+            && !string.IsNullOrWhiteSpace(updated.HeadSha)
+            && !string.Equals(previous.ReviewHeadSha, updated.HeadSha, StringComparison.Ordinal))
+        {
+            return updated;
+        }
+
+        return updated with
+        {
+            ReviewState = previous.ReviewState,
+            Approvals = previous.Approvals,
+            ChangesRequested = previous.ChangesRequested,
+            Reviewer = previous.Reviewer,
+            ReviewSummary = previous.ReviewSummary,
+            ReviewedAt = previous.ReviewedAt,
+            ReviewHeadSha = previous.ReviewHeadSha,
+        };
+    }
+
+    private static (string State, int Total, int Passing, int Failing, int Pending) ReadChecks(
+        JsonElement item)
+    {
+        if (!item.TryGetProperty("statusCheckRollup", out var rollup)
+            || rollup.ValueKind != JsonValueKind.Array)
+        {
+            return ("none", 0, 0, 0, 0);
+        }
+
+        var total = 0;
+        var passing = 0;
+        var failing = 0;
+        var pending = 0;
+        foreach (var check in rollup.EnumerateArray())
+        {
+            total++;
+            var value = (Text(check, "conclusion") ?? Text(check, "state") ?? string.Empty)
+                .ToUpperInvariant();
+            switch (value)
+            {
+                case "SUCCESS" or "NEUTRAL" or "SKIPPED":
+                    passing++;
+                    break;
+                case "PENDING" or "QUEUED" or "IN_PROGRESS" or "WAITING" or "EXPECTED" or "":
+                    pending++;
+                    break;
+                default:
+                    failing++;
+                    break;
+            }
+        }
+
+        var state = failing > 0 ? "failure" : pending > 0 ? "pending" : "success";
+        return (state, total, passing, failing, pending);
+    }
+
+    private static (int Approvals, int ChangesRequested) ReadReviews(JsonElement item)
+    {
+        if (!item.TryGetProperty("reviews", out var reviews)
+            || reviews.ValueKind != JsonValueKind.Array)
+        {
+            return (0, 0);
+        }
+
+        var latest = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var review in reviews.EnumerateArray())
+        {
+            var author = review.TryGetProperty("author", out var authorValue)
+                         && authorValue.ValueKind == JsonValueKind.Object
+                ? Text(authorValue, "login")
+                : null;
+            var state = Text(review, "state");
+            if (!string.IsNullOrWhiteSpace(author) && !string.IsNullOrWhiteSpace(state))
+            {
+                latest[author] = state.ToUpperInvariant();
+            }
+        }
+
+        var approvals = latest.Values.Count(state => state == "APPROVED");
+        var changes = latest.Values.Count(state => state == "CHANGES_REQUESTED");
+        return (approvals, changes);
+    }
+
+    private static string PullRequestBody(FleetTask task)
+    {
+        var body = new List<string>
+        {
+            FleetValues.CommitMessage(task.Title, task.SyncReference),
+            string.Empty,
+            task.Body,
+            string.Empty,
+            "## Acceptance",
+            task.Acceptance,
+        };
+        return string.Join('\n', body).Trim();
+    }
+
+    private static string? ExtractUrl(string output)
+    {
+        foreach (var line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (line.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+                || line.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            {
+                return line;
+            }
+        }
+
+        return null;
+    }
+
+    private static int? NumberFromUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            return null;
+        }
+
+        var match = Regex.Match(url, @"/(?:pull|merge_requests)/(\d+)");
+        return match.Success && int.TryParse(match.Groups[1].Value, out var number)
+            ? number
+            : null;
+    }
+
+    private static JsonDocument ParseJson(string output, string command)
+    {
+        try
+        {
+            return JsonDocument.Parse(output);
+        }
+        catch (JsonException exception)
+        {
+            throw new FleetException($"{command} returned invalid JSON: {exception.Message}", "provider_failed");
+        }
+    }
+
+    private static ProcessResult Provider(string command, string cwd, params string[] arguments) =>
+        ProcessRunner.Run(
+            command,
+            arguments,
+            cwd,
+            timeoutMilliseconds: 120_000,
+            environment: DeliveryEnvironment);
+
+    private static int DeliveryNumber(DeliveryRecord record) =>
+        record.PullRequestNumber
+        ?? throw new FleetException("delivery has no PR/MR number", "delivery_incomplete");
+
+    private static string? Text(JsonElement item, string name) =>
+        item.ValueKind == JsonValueKind.Object
+        && item.TryGetProperty(name, out var value)
+        && value.ValueKind == JsonValueKind.String
+            ? value.GetString()
+            : null;
+
+    private static int? Int(JsonElement item, string name) =>
+        item.ValueKind == JsonValueKind.Object
+        && item.TryGetProperty(name, out var value)
+        && value.TryGetInt32(out var number)
+            ? number
+            : null;
+
+    private void LogDelivery(string taskId, string kind, string actor, DeliveryRecord record) =>
+        WriteWithRetry(() =>
+        {
+            using var database = _contexts.Create();
+            using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+            database.LogEvent(taskId, kind, actor, new
+            {
+                provider = record.Provider,
+                url = record.Url,
+                checks = record.ChecksState,
+                review = record.ReviewState,
+                mergeable = record.Mergeable,
+                merged = record.Merged,
+                merge_sha = record.MergeSha,
+            });
+            database.SaveChanges();
+            transaction.Commit();
+            return true;
+        });
+}

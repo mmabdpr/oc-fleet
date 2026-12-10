@@ -1,0 +1,51 @@
+export const LOOP_AGENT = "fleet-loop"
+export const LOOP_TITLE = "Fleet loop · background"
+export const LOOP_SESSION_KEY = "fleet-loop-session"
+export const LOOP_PARENT_KEY = "fleet-loop-parent"
+
+export const loopSessionKey = (projectRoot: string) => `${LOOP_SESSION_KEY}:${projectRoot}`
+export const loopParentKey = (projectRoot: string) => `${LOOP_PARENT_KEY}:${projectRoot}`
+
+export type LoopSessionIdentity = {
+  readonly id: string
+  readonly agent?: string | null
+  readonly title?: string | null
+}
+
+export type LoopIdentityOps = {
+  switchAgent(input: { sessionID: string; agent: string }): Promise<void>
+  update(input: { sessionID: string; title: string }): Promise<void>
+}
+
+export type LoopIdentityResult = {
+  skipped: boolean
+  changedAgent: boolean
+  changedTitle: boolean
+}
+
+/**
+ * Existing loop sessions were created as the main `fleet` agent. Move only the
+ * loop session to `fleet-loop`; never touch the coordinator named by
+ * `parentSessionID`.
+ */
+export async function migrateLoopSession(
+  session: LoopSessionIdentity,
+  parentSessionID: string | undefined,
+  ops: LoopIdentityOps,
+): Promise<LoopIdentityResult> {
+  if (parentSessionID && session.id === parentSessionID) {
+    return { skipped: true, changedAgent: false, changedTitle: false }
+  }
+
+  const changedAgent = session.agent !== LOOP_AGENT
+  const changedTitle = session.title !== LOOP_TITLE
+
+  if (changedAgent) {
+    await ops.switchAgent({ sessionID: session.id, agent: LOOP_AGENT })
+  }
+  if (changedTitle) {
+    await ops.update({ sessionID: session.id, title: LOOP_TITLE })
+  }
+
+  return { skipped: false, changedAgent, changedTitle }
+}
