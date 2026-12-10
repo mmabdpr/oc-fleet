@@ -142,6 +142,71 @@ public sealed class BehaviorTests
     }
 
     [Fact]
+    public void ClaimNextDiscardsAFileAtTheWorktreePathAndReclaimsTheTask()
+    {
+        using var repo = new TestRepo();
+        var board = FleetBoard.Open(repo.Root);
+        var task = AddReady(board, "file at worktree path", "src/file.cs");
+        var stale = board.WorktreePath(task.Id);
+        Directory.CreateDirectory(Path.GetDirectoryName(stale)!);
+        File.WriteAllText(stale, "not a worktree\n");
+
+        var claimed = board.ClaimNext();
+
+        Assert.NotNull(claimed);
+        Assert.Equal(task.Id, claimed.Id);
+        Assert.Equal(TaskStatus.Doing, claimed.Status);
+        Assert.True(Directory.Exists(stale));
+        Assert.True(File.Exists(Path.Combine(stale, ".git")));
+    }
+
+    [Fact]
+    public void ClaimTaskRevertsWhenAStaleWorktreeFileCannotBeDeleted()
+    {
+        // Windows does not deny deleting a file when only the parent
+        // directory's write bit is removed; the CI matrix runs Unix hosts.
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        using var repo = new TestRepo();
+        var board = FleetBoard.Open(repo.Root);
+        var task = AddReady(board, "undeletable stale path", "src/stale.cs");
+        var stale = board.WorktreePath(task.Id);
+        var parent = Path.GetDirectoryName(stale)!;
+        Directory.CreateDirectory(parent);
+        File.WriteAllText(stale, "not a worktree\n");
+        var originalMode = File.GetUnixFileMode(parent);
+        File.SetUnixFileMode(parent, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        try
+        {
+            var error = Assert.Throws<FleetException>(() => board.ClaimTask(task.Id));
+
+            Assert.Equal("worktree_error", error.Code);
+            Assert.Contains("cannot discard stale worktree path", error.Message, StringComparison.Ordinal);
+            var reverted = board.GetTask(task.Id);
+            Assert.Equal(TaskStatus.Ready, reverted.Status);
+            Assert.Null(reverted.Owner);
+            Assert.Null(reverted.LeaseUntil);
+            Assert.Null(reverted.Worktree);
+            Assert.Null(reverted.Branch);
+            Assert.Equal(1, reverted.Attempts);
+            Assert.Contains(
+                board.GetTask(task.Id, includeReviews: true).Events!,
+                item => item.Kind == "claim_reverted");
+        }
+        finally
+        {
+            File.SetUnixFileMode(parent, originalMode);
+        }
+
+        var claimed = board.ClaimTask(task.Id);
+        Assert.Equal(TaskStatus.Doing, claimed.Status);
+        Assert.True(File.Exists(Path.Combine(claimed.Worktree!, ".git")));
+    }
+
+    [Fact]
     public void ClaimNextRescansWhenWorktreeCreationFails()
     {
         using var repo = new TestRepo();
