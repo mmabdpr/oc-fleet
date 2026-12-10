@@ -243,7 +243,7 @@ public sealed class FleetRules
 
     private static FileStream AcquireLock(string path)
     {
-        for (var attempt = 0; attempt < 60; attempt++)
+        for (var attempt = 0; ; attempt++)
         {
             try
             {
@@ -254,8 +254,6 @@ public sealed class FleetRules
                 Thread.Sleep(50);
             }
         }
-
-        throw new FleetException("rules.json is locked by another process", "rules_locked");
     }
 
     private static int NextNumber(IReadOnlyList<ProjectRule> rules)

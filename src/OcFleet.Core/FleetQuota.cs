@@ -5,7 +5,11 @@ namespace OcFleet.Core;
 
 public static class FleetQuota
 {
-    private static readonly string[] SmartFamilies = ["sonnet", "gpt"];
+    private static readonly (string Family, Func<ReviewModels, string?> Model)[] SmartFamilies =
+    [
+        ("sonnet", static models => models.Sonnet),
+        ("gpt", static models => models.Gpt),
+    ];
 
     public static QuotaPlan Probe(string root, bool refresh = false, int? maxAgeSeconds = null)
     {
@@ -127,20 +131,16 @@ public static class FleetQuota
         var smart = new List<ReviewerChoice>();
         if (report is not null)
         {
-            foreach (var family in SmartFamilies)
+            foreach (var (family, selectModel) in SmartFamilies)
             {
                 var status = ReadStatus(report.RootElement, family);
-                if (status == "exhausted")
+                var rank = StatusRank(status);
+                if (rank == 2)
                 {
                     continue;
                 }
 
-                var model = family switch
-                {
-                    "sonnet" => config.ReviewModels.Sonnet,
-                    "gpt" => config.ReviewModels.Gpt,
-                    _ => null,
-                };
+                var model = selectModel(config.ReviewModels);
                 if (string.IsNullOrWhiteSpace(model))
                 {
                     continue;
@@ -151,7 +151,7 @@ public static class FleetQuota
                     Family = family,
                     Model = model,
                     Status = status ?? "unknown",
-                    Rank = StatusRank(status),
+                    Rank = rank,
                 });
             }
         }
