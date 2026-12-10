@@ -1,7 +1,6 @@
 ---
 description: Implements one thin kanban task in an isolated worktree, tests it, checkpoints progress, and submits evidence. Never designs, delegates, pushes, or asks the user.
 mode: subagent
-model: opencodex/combo/deepseek-v4.1-flash#max
 color: "#e0af68"
 permissions:
   - action: "*"
