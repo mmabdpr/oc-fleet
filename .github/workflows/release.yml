@@ -1,0 +1,105 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Build and publish release
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Validate tag against package version
+        run: |
+          version="$(node -p "require('./plugin/package.json').version")"
+          if [ "v${version}" != "${GITHUB_REF_NAME}" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match plugin version v${version}"
+            exit 1
+          fi
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 11.0.x
+          cache: true
+          cache-dependency-path: "**/packages.lock.json"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 25
+          cache: npm
+          cache-dependency-path: plugin/package-lock.json
+
+      - name: Restore locked dependencies
+        run: dotnet restore OcFleet.slnx --locked-mode
+
+      - name: Publish engine
+        run: >-
+          dotnet publish src/OcFleet.Engine/OcFleet.Engine.csproj
+          -c Release --no-restore
+          -o staging/engine
+          -p:ContinuousIntegrationBuild=true
+          -p:Deterministic=true
+
+      - name: Build plugin
+        working-directory: plugin
+        run: |
+          npm ci
+          npm run build:gui
+
+      - name: Assemble deterministic archives
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./plugin/package.json').version")"
+          epoch="$(git log -1 --format=%ct "${GITHUB_SHA}")"
+          mkdir -p dist
+
+          tar --sort=name --mtime="@${epoch}" --owner=0 --group=0 --numeric-owner \
+            -C staging/engine -cf - . | gzip -n > "dist/oc-fleet-engine-${version}.tar.gz"
+
+          git archive --format=tar --prefix="oc-fleet-${version}/" "${GITHUB_SHA}" \
+            | gzip -n > "dist/oc-fleet-${version}-source.tar.gz"
+
+          (cd plugin && npm pack --pack-destination "${GITHUB_WORKSPACE}/dist")
+
+      - name: Generate plugin SBOM
+        working-directory: plugin
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          npm sbom --sbom-format=spdx --omit=dev \
+            > "${GITHUB_WORKSPACE}/dist/oc-fleet-plugin-${version}.spdx.json"
+
+      - name: Generate engine SBOM
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          path: staging/engine
+          format: spdx-json
+          output-file: dist/oc-fleet-engine.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Write checksums
+        working-directory: dist
+        run: |
+          sha256sum ./* > SHA256SUMS
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" ./dist/* \
+            --verify-tag \
+            --title "${GITHUB_REF_NAME}" \
+            --generate-notes
