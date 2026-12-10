@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 using System.Text.Json;
 using OcFleet.Core;
 using TaskStatus = OcFleet.Core.TaskStatus;
@@ -436,7 +436,7 @@ internal static class Program
                 parsed,
                 assumptions,
                 string.Join(Environment.NewLine, assumptions.Select(item => $"A{item.Id}  {item.Text}")) is
-                    { Length: > 0 } text
+                { Length: > 0 } text
                     ? text
                     : "no active assumptions");
             return 0;
