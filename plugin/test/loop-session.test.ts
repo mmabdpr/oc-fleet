@@ -5,6 +5,7 @@ import {
     LOOP_PARENT_KEY,
     LOOP_SESSION_KEY,
     LOOP_TITLE,
+    ensureLoopSession,
     isLoopParentEligible,
     loopParentKey,
     loopSessionArchiveFailure,
@@ -14,6 +15,7 @@ import {
     refuseParentlessLoopSession,
     selectLoopParent,
 } from "../src/loop-session.ts"
+import type { LoopSessionCreateInput, LoopSessionDeps, LoopSessionInfo } from "../src/loop-session.ts"
 
 function recorder() {
     const calls: string[] = []
@@ -299,4 +301,320 @@ test("reports a non-error orphan archive failure with the loop session id", () =
     assert.match(error.message, /ses_loop/)
     assert.match(error.message, /archive denied/)
     assert.equal(error.cause, "archive denied")
+})
+
+// Collaboration tests: ensureLoopSession is the server boundary that calls
+// session create/archive. The fakes implement the narrow LoopSessionDeps port;
+// no OpenCode host types are mocked.
+const LOOP_ROOT = "/repo"
+
+function loopSessionFixture(
+    overrides: Partial<LoopSessionDeps> = {},
+    createResult: (input: LoopSessionCreateInput) => LoopSessionInfo = (input) => ({
+        id: "ses_created",
+        parentID: input.parentID,
+        agent: input.agent,
+        title: input.title,
+    }),
+) {
+    const calls: string[] = []
+    const created: LoopSessionCreateInput[] = []
+    const archived: string[] = []
+    const infos = new Map<string, LoopSessionInfo>()
+    const live = new Map<string, string>()
+    const stored = new Map<string, string>()
+    const legacy: { value: string | undefined } = { value: undefined }
+    const deps: LoopSessionDeps = {
+        resolveParent: async () => "ses_parent",
+        liveSession: (projectRoot) => live.get(projectRoot),
+        forgetSession: (projectRoot) => {
+            calls.push(`forget:${projectRoot}`)
+            live.delete(projectRoot)
+        },
+        sessionInfo: async (sessionID) => infos.get(sessionID),
+        readSessionKey: async (projectRoot) => stored.get(projectRoot),
+        readLegacySessionKey: async () => legacy.value,
+        rememberSession: async (_projectRoot, sessionID) => {
+            calls.push(`remember:${sessionID}`)
+        },
+        prepareSession: async (_projectRoot, session, parentSessionID) => {
+            calls.push(`prepare:${session.id}:${parentSessionID ?? ""}`)
+        },
+        retireSession: async (_projectRoot, sessionID) => {
+            calls.push(`retire:${sessionID}`)
+            archived.push(sessionID)
+        },
+        archiveSession: async (sessionID) => {
+            calls.push(`archive:${sessionID}`)
+            archived.push(sessionID)
+        },
+        createSession: async (input) => {
+            calls.push(`create:${input.parentID}`)
+            created.push(input)
+            return createResult(input)
+        },
+        logError: (message) => {
+            calls.push(`error:${message}`)
+        },
+        ...overrides,
+    }
+    const track = (sessionID: string, info: Omit<LoopSessionInfo, "id"> = {}) => {
+        infos.set(sessionID, { id: sessionID, ...info })
+    }
+    return { deps, calls, created, archived, infos, live, stored, legacy, track }
+}
+
+test("reuses a tracked live loop session that already has a parent", async () => {
+    const fixture = loopSessionFixture()
+    fixture.live.set(LOOP_ROOT, "ses_live")
+    fixture.track("ses_live", { parentID: "ses_parent", location: { directory: LOOP_ROOT } })
+
+    const sessionID = await ensureLoopSession(LOOP_ROOT, undefined, fixture.deps)
+
+    assert.equal(sessionID, "ses_live")
+    assert.deepEqual(fixture.created, [])
+    assert.deepEqual(fixture.calls, ["prepare:ses_live:ses_parent"])
+})
+
+test("forgets a tracked live loop session that no longer exists", async () => {
+    const fixture = loopSessionFixture()
+    fixture.live.set(LOOP_ROOT, "ses_gone")
+
+    const sessionID = await ensureLoopSession(LOOP_ROOT, undefined, fixture.deps)
+
+    assert.equal(sessionID, "ses_created")
+    assert.deepEqual(fixture.calls.slice(0, 2), ["forget:/repo", "create:ses_parent"])
+})
+
+test("forgets a tracked live loop session owned by another project", async () => {
+    const fixture = loopSessionFixture()
+    fixture.live.set(LOOP_ROOT, "ses_other")
+    fixture.track("ses_other", { parentID: "ses_parent", location: { directory: "/other" } })
+
+    const sessionID = await ensureLoopSession(LOOP_ROOT, undefined, fixture.deps)
+
+    assert.equal(sessionID, "ses_created")
+    assert.deepEqual(fixture.calls.slice(0, 2), ["forget:/repo", "create:ses_parent"])
+})
+
+test("archives a tracked orphan loop session before creating a replacement", async () => {
+    const fixture = loopSessionFixture()
+    fixture.live.set(LOOP_ROOT, "ses_live")
+    fixture.track("ses_live", { location: { directory: LOOP_ROOT } })
+
+    const sessionID = await ensureLoopSession(LOOP_ROOT, undefined, fixture.deps)
+
+    assert.equal(sessionID, "ses_created")
+    assert.deepEqual(fixture.archived, ["ses_live"])
+    assert.deepEqual(fixture.created, [{ title: LOOP_TITLE, agent: LOOP_AGENT, parentID: "ses_parent" }])
+    assert.ok(fixture.calls.indexOf("retire:ses_live") < fixture.calls.indexOf("create:ses_parent"))
+})
+
+test("refuses to replace a tracked orphan loop session without a parent", async () => {
+    const fixture = loopSessionFixture({ resolveParent: async () => undefined })
+    fixture.live.set(LOOP_ROOT, "ses_live")
+    fixture.track("ses_live", { location: { directory: LOOP_ROOT } })
+
+    await assert.rejects(ensureLoopSession(LOOP_ROOT, undefined, fixture.deps), /must be a subagent of a fleet session/)
+    assert.deepEqual(fixture.archived, [])
+    assert.deepEqual(fixture.created, [])
+})
+
+test("refuses to create a loop session when no parent resolves", async () => {
+    const fixture = loopSessionFixture({ resolveParent: async () => undefined })
+
+    const outcome = await ensureLoopSession(LOOP_ROOT, undefined, fixture.deps).then(
+        () => "resolved",
+        (reason: unknown) => reason,
+    )
+
+    assert.deepEqual(fixture.created, [])
+    assert.ok(outcome instanceof Error)
+    assert.match(outcome.message, /must be a subagent of a fleet session/)
+})
+
+test("reuses a persisted loop session that already has a parent", async () => {
+    const fixture = loopSessionFixture()
+    fixture.stored.set(LOOP_ROOT, "ses_stored")
+    fixture.track("ses_stored", { parentID: "ses_parent", location: { directory: LOOP_ROOT } })
+
+    const sessionID = await ensureLoopSession(LOOP_ROOT, undefined, fixture.deps)
+
+    assert.equal(sessionID, "ses_stored")
+    assert.deepEqual(fixture.created, [])
+    assert.deepEqual(fixture.calls, ["remember:ses_stored", "prepare:ses_stored:ses_parent"])
+})
+
+test("archives an untracked orphan loop session and recreates it with a parent", async () => {
+    const fixture = loopSessionFixture()
+    fixture.stored.set(LOOP_ROOT, "ses_orphan")
+    fixture.track("ses_orphan", { location: { directory: LOOP_ROOT } })
+
+    const sessionID = await ensureLoopSession(LOOP_ROOT, undefined, fixture.deps)
+
+    assert.equal(sessionID, "ses_created")
+    assert.deepEqual(fixture.archived, ["ses_orphan"])
+    assert.deepEqual(fixture.created, [{ title: LOOP_TITLE, agent: LOOP_AGENT, parentID: "ses_parent" }])
+    assert.ok(fixture.calls.indexOf("retire:ses_orphan") < fixture.calls.indexOf("create:ses_parent"))
+})
+
+test("refuses to replace a persisted orphan loop session without a parent", async () => {
+    const fixture = loopSessionFixture({ resolveParent: async () => undefined })
+    fixture.stored.set(LOOP_ROOT, "ses_orphan")
+    fixture.track("ses_orphan", { location: { directory: LOOP_ROOT } })
+
+    await assert.rejects(ensureLoopSession(LOOP_ROOT, undefined, fixture.deps), /must be a subagent of a fleet session/)
+    assert.deepEqual(fixture.archived, [])
+    assert.deepEqual(fixture.created, [])
+})
+
+test("ignores a persisted loop session owned by another project", async () => {
+    const fixture = loopSessionFixture()
+    fixture.stored.set(LOOP_ROOT, "ses_other")
+    fixture.track("ses_other", { parentID: "ses_parent", location: { directory: "/other" } })
+
+    const sessionID = await ensureLoopSession(LOOP_ROOT, undefined, fixture.deps)
+
+    assert.equal(sessionID, "ses_created")
+    assert.ok(!fixture.calls.includes("remember:ses_other"))
+    assert.ok(!fixture.calls.some((call) => call.startsWith("prepare:ses_other:")))
+})
+
+test("adopts a legacy loop session that already has a parent", async () => {
+    const fixture = loopSessionFixture()
+    fixture.legacy.value = "ses_legacy"
+    fixture.track("ses_legacy", { parentID: "ses_parent", location: { directory: LOOP_ROOT } })
+
+    const sessionID = await ensureLoopSession(LOOP_ROOT, undefined, fixture.deps)
+
+    assert.equal(sessionID, "ses_legacy")
+    assert.deepEqual(fixture.created, [])
+    assert.deepEqual(fixture.calls, ["remember:ses_legacy", "prepare:ses_legacy:ses_parent"])
+})
+
+test("archives a legacy orphan loop session before creating a replacement", async () => {
+    const fixture = loopSessionFixture()
+    fixture.legacy.value = "ses_legacy"
+    fixture.track("ses_legacy", { location: { directory: LOOP_ROOT } })
+
+    const sessionID = await ensureLoopSession(LOOP_ROOT, undefined, fixture.deps)
+
+    assert.equal(sessionID, "ses_created")
+    assert.deepEqual(fixture.archived, ["ses_legacy"])
+    assert.deepEqual(fixture.created, [{ title: LOOP_TITLE, agent: LOOP_AGENT, parentID: "ses_parent" }])
+})
+
+test("refuses to replace a legacy orphan loop session without a parent", async () => {
+    const fixture = loopSessionFixture({ resolveParent: async () => undefined })
+    fixture.legacy.value = "ses_legacy"
+    fixture.track("ses_legacy", { location: { directory: LOOP_ROOT } })
+
+    await assert.rejects(ensureLoopSession(LOOP_ROOT, undefined, fixture.deps), /must be a subagent of a fleet session/)
+    assert.deepEqual(fixture.archived, [])
+    assert.deepEqual(fixture.created, [])
+})
+
+test("ignores a legacy loop session owned by another project", async () => {
+    const fixture = loopSessionFixture()
+    fixture.legacy.value = "ses_other"
+    fixture.track("ses_other", { parentID: "ses_parent", location: { directory: "/other" } })
+
+    const sessionID = await ensureLoopSession(LOOP_ROOT, undefined, fixture.deps)
+
+    assert.equal(sessionID, "ses_created")
+    assert.ok(!fixture.calls.includes("remember:ses_other"))
+    assert.ok(!fixture.calls.some((call) => call.startsWith("prepare:ses_other:")))
+})
+
+test("creates a loop session when tracked session keys are empty", async () => {
+    const fixture = loopSessionFixture()
+    fixture.stored.set(LOOP_ROOT, "")
+    fixture.legacy.value = ""
+
+    const sessionID = await ensureLoopSession(LOOP_ROOT, undefined, fixture.deps)
+
+    assert.equal(sessionID, "ses_created")
+    assert.deepEqual(fixture.created, [{ title: LOOP_TITLE, agent: LOOP_AGENT, parentID: "ses_parent" }])
+})
+
+test("does not treat the legacy key as a separate session when it matches the stored key", async () => {
+    const fixture = loopSessionFixture()
+    fixture.stored.set(LOOP_ROOT, "ses_gone")
+    fixture.legacy.value = "ses_gone"
+
+    const sessionID = await ensureLoopSession(LOOP_ROOT, undefined, fixture.deps)
+
+    assert.equal(sessionID, "ses_created")
+    assert.equal(fixture.created.length, 1)
+})
+
+test("creates a loop session when tracked session lookups fail", async () => {
+    const fixture = loopSessionFixture({
+        readSessionKey: async () => {
+            throw new Error("storage unavailable")
+        },
+        readLegacySessionKey: async () => {
+            throw new Error("storage unavailable")
+        },
+    })
+
+    const sessionID = await ensureLoopSession(LOOP_ROOT, undefined, fixture.deps)
+
+    assert.equal(sessionID, "ses_created")
+    assert.deepEqual(fixture.created, [{ title: LOOP_TITLE, agent: LOOP_AGENT, parentID: "ses_parent" }])
+})
+
+test("passes a resolved parent to session create", async () => {
+    const resolved: Array<string | undefined> = []
+    const fixture = loopSessionFixture({
+        resolveParent: async (_projectRoot, parentSessionID) => {
+            resolved.push(parentSessionID)
+            return "ses_parent"
+        },
+    })
+
+    const sessionID = await ensureLoopSession(LOOP_ROOT, "ses_explicit", fixture.deps)
+
+    assert.equal(sessionID, "ses_created")
+    assert.deepEqual(resolved, ["ses_explicit"])
+    assert.deepEqual(fixture.created, [{ title: LOOP_TITLE, agent: LOOP_AGENT, parentID: "ses_parent" }])
+    assert.ok(fixture.calls.includes("remember:ses_created"))
+    assert.ok(fixture.calls.includes("prepare:ses_created:ses_parent"))
+})
+
+test("archives a created session that comes back without a parent before surfacing the error", async () => {
+    const fixture = loopSessionFixture({}, (input) => ({ id: "ses_new", agent: input.agent, title: input.title }))
+
+    const error = await ensureLoopSession(LOOP_ROOT, undefined, fixture.deps).then(
+        () => undefined,
+        (reason: unknown) => reason,
+    )
+
+    assert.deepEqual(fixture.archived, ["ses_new"])
+    assert.ok(error instanceof Error)
+    assert.match(error.message, /ses_new/)
+    assert.match(error.message, /without a parent/)
+    assert.match(error.message, /refusing to run a top-level loop/)
+    assert.ok(!fixture.calls.includes("remember:ses_new"))
+    assert.ok(!fixture.calls.includes("prepare:ses_new:ses_parent"))
+    assert.ok(fixture.calls.some((call) => call.startsWith("error:")))
+})
+
+test("reports a session create failure with the loop agent requirement", async () => {
+    const fixture = loopSessionFixture({
+        createSession: async () => {
+            throw new Error("agent is unavailable")
+        },
+    })
+
+    const error = await ensureLoopSession(LOOP_ROOT, undefined, fixture.deps).then(
+        () => undefined,
+        (reason: unknown) => reason,
+    )
+
+    assert.ok(error instanceof Error)
+    assert.match(error.message, /require agent fleet-loop and a parent fleet session/)
+    assert.match(error.message, /agent is unavailable/)
+    assert.match(error.message, /Install agents\/fleet-loop\.md/)
+    assert.equal((error.cause as Error).message, "agent is unavailable")
 })
