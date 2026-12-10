@@ -1,5 +1,9 @@
 # oc-fleet
 
+[![CI](https://github.com/mmabdpr/oc-fleet/actions/workflows/ci.yml/badge.svg?branch=dev)](https://github.com/mmabdpr/oc-fleet/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/mmabdpr/oc-fleet/actions/workflows/codeql.yml/badge.svg?branch=dev)](https://github.com/mmabdpr/oc-fleet/actions/workflows/codeql.yml)
+[![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue.svg)](LICENSE)
+
 A durable, parallel, self-driving agent fleet built around a shared kanban
 board. It runs **inside OpenCode** as a TUI/GUI plugin; there is no separate
 fleet CLI to operate.
@@ -29,11 +33,22 @@ and carries out engine decisions. Data access is EF Core LINQ with typed
 entities and short serializable transactions; there is no hand-written SQL in
 the application. Roslyn analyzers (including Roslynator) run on every build.
 
+## Branches and releases
+
+`main` is the stable/release branch. `dev` is the integration branch and carries
+active implementation; short-lived feature branches merge into `dev` through pull
+requests. Do not push implementation directly to `main`.
+
+Commits and pull request titles use [Conventional Commits](https://www.conventionalcommits.org/),
+for example `ci: add plugin checks`, `test: cover engine routing`, or
+`chore: configure dependabot`. Releases are cut from `v<version>` tags, and the
+tag must match the version in `plugin/package.json`.
+
 ## Requirements
 
 - .NET SDK 11 (C# 15)
 - git
-- Node.js/npm for building the plugin's GUI bundle
+- Node.js 25+ and npm 11+ (plugin typecheck, tests, and GUI bundle)
 - OpenCode V2
 
 The board is SQLite through EF Core; the SDK brings the database engine, so
@@ -548,12 +563,39 @@ string-based code remains where the clarity cost would outweigh the allocation
 savings. The .NET runtime and EF Core still have a fixed baseline footprint —
 this is a small sidecar process, not a zero-memory one.
 
-## Tests
+## Tests and quality gates
+
+Run the same checks locally that CI runs.
+
+.NET:
 
 ```sh
-dotnet test -c Release
-cd plugin && npm run typecheck
+dotnet restore OcFleet.slnx --locked-mode
+dotnet format OcFleet.slnx --verify-no-changes
+dotnet build OcFleet.slnx -c Release --no-restore
+dotnet test OcFleet.slnx -c Release --no-build \
+  --collect:"XPlat Code Coverage" --results-directory artifacts/coverage
 ```
+
+Plugin:
+
+```sh
+cd plugin
+npm ci
+npm run lint
+npm run format:check
+npm run typecheck
+npm test
+npm run test:coverage
+npm run build:gui
+```
+
+CI runs the .NET job on Ubuntu and macOS and the plugin job on Ubuntu. It uses
+locked NuGet restores, rejects tracked-file changes produced by the build,
+uploads coverage artifacts, and runs CodeQL, dependency review, and OpenSSF
+Scorecard. Coverage is reported without a threshold until a stable baseline is
+established. See [`CONTRIBUTING.md`](CONTRIBUTING.md) for the full pull request
+checklist.
 
 The suite covers atomic parallel claims, dependency/capacity/touch gating, leases,
 head-aware reviews and verification, degraded review, integration conflicts,
@@ -588,3 +630,8 @@ conflict unless Fleet has merged delivery evidence. `fleet_sync_status` reports
 links, last run, and conflicts; `fleet_sync_disable` stops syncing and leaves
 the remote untouched. See `docs/BOARD_SYNC.md` for the full reconciliation
 model.
+
+## License
+
+Licensed under the [GNU Affero General Public License v3.0 or later](LICENSE)
+(SPDX: `AGPL-3.0-or-later`).

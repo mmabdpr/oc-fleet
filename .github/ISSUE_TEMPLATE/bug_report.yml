@@ -1,0 +1,83 @@
+name: Bug report
+description: Report a reproducible defect in the engine, plugin, GUI/TUI, or automation.
+title: "fix: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. Remove tokens, credentials, private paths, and
+        board contents from logs before submitting.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: Describe the observed behavior and the impact.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Provide the smallest reliable reproduction, including commands.
+      placeholder: |
+        1. Open a project with ...
+        2. Run /fleet ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: input
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What should have happened instead?
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - C# engine / board data
+        - OpenCode plugin or RPC
+        - TUI board
+        - GUI board
+        - CI, release, or repository automation
+        - Documentation
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      description: Tag, commit SHA, or `oc-fleet-engine --version` output.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, .NET SDK, Node.js, and OpenCode versions.
+      placeholder: |
+        - OS:
+        - .NET SDK:
+        - Node.js:
+        - OpenCode:
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Relevant output after redacting secrets and private data.
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: I removed secrets, tokens, and private data from this report.
+          required: true
+        - label: This is not a security vulnerability; security reports go through private reporting.
+          required: true
