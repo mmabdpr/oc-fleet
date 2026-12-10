@@ -233,7 +233,7 @@ public sealed class FleetPostmortems(string root)
     private void Save(PostmortemBook book)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-        for (var attempt = 0; attempt < 60; attempt++)
+        for (var attempt = 0; ; attempt++)
         {
             try
             {
@@ -250,8 +250,6 @@ public sealed class FleetPostmortems(string root)
                 Thread.Sleep(50);
             }
         }
-
-        throw new FleetException("postmortems_locked: could not acquire .fleet/postmortems.lock", "postmortems_locked");
     }
 
     private static void AppendSection(StringBuilder builder, string title, string text)
