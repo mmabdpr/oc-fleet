@@ -3,6 +3,7 @@
   "version": "0.8.22",
   "type": "module",
   "description": "OpenCode-native fleet board backed by the OcFleet C# engine",
+  "license": "AGPL-3.0-or-later",
   "exports": {
     ".": "./src/server.ts",
     "./tui": "./src/tui.tsx",
