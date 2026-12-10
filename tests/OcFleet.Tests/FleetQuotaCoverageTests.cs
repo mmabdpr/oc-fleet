@@ -177,6 +177,28 @@ public sealed class FleetQuotaCoverageTests : IDisposable
     }
 
     [Fact]
+    public void ProbeKeepsTheHealthyFamilyWhenTheOtherIsExhausted()
+    {
+        var config = SaveConfig(Shell("""printf '%s' '{"models":{"sonnet":{"status":"exhausted"},"gpt":{"status":"low"}}}'"""));
+
+        var plan = FleetQuota.Probe(_root, refresh: true);
+
+        Assert.Equal(["gpt"], plan.Smart.Select(item => item.Family));
+        Assert.Equal(["gpt"], plan.Healthy.Select(item => item.Family));
+        Assert.False(plan.Degraded);
+        Assert.Null(plan.Reason);
+
+        config.QuotaProbe = Shell("""printf '%s' '{"models":{"sonnet":{"status":"ok"},"gpt":{"status":"exhausted"}}}'""");
+        config.Save(_root);
+        var reversed = FleetQuota.Probe(_root, refresh: true);
+
+        Assert.Equal(["sonnet"], reversed.Smart.Select(item => item.Family));
+        Assert.Equal(["sonnet"], reversed.Healthy.Select(item => item.Family));
+        Assert.False(reversed.Degraded);
+        Assert.Null(reversed.Reason);
+    }
+
+    [Fact]
     public void ProbeUsesOnlyFreshCachesOfTheConfiguredAge()
     {
         SaveConfig();
