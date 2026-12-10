@@ -171,7 +171,7 @@ test("only present detail sections are addressable", () => {
         body: "Body",
         deps: ["T-0002"],
         children: [{ id: "T-0003", title: "Child", status: "ready" }],
-        reviews: [{ verdict: "APPROVE", model_family: "gpt", summary: "ok", at: "2026-01-02T00:00:00Z" }],
+        reviews: [{ verdict: "APPROVE", model_family: "secondary", summary: "ok", at: "2026-01-02T00:00:00Z" }],
         verifications: [{ status: "PASS", evidence: "npm test", at: "2026-01-02T00:00:00Z" }],
         delivery: { pull_request_number: 7 },
         sync_reference: "#24",
@@ -314,11 +314,11 @@ test("quota view covers selected, degraded, healthy, and reason states", () => {
     assert.equal(quotaView(null), "quota —")
 
     const selected = [
-        { family: "gpt", model: "gpt-5", status: "ok" },
-        { family: "sonnet", model: "sonnet-5", status: "ok" },
+        { family: "primary", model: "model-a", status: "ok" },
+        { family: "secondary", model: "model-b", status: "ok" },
     ]
-    assert.equal(quotaView(quotaPlan({ selected })), "quota gpt+sonnet")
-    assert.equal(quotaView(quotaPlan({ selected, degraded: true })), "quota gpt+sonnet degraded")
+    assert.equal(quotaView(quotaPlan({ selected })), "quota primary+secondary")
+    assert.equal(quotaView(quotaPlan({ selected, degraded: true })), "quota primary+secondary degraded")
     assert.equal(
         quotaView(quotaPlan({ selected: [], degraded: false, reason: "all healthy" })),
         "quota healthy · all healthy",
@@ -439,8 +439,8 @@ test("renderTaskDetail renders every populated section in board order", () => {
             deps: ["T-0002"],
             children: [{ id: "T-0003", title: "Child", status: "ready" }],
             reviews: [
-                { verdict: "APPROVE", model_family: "gpt", summary: "ok", at: "2026-01-02T00:00:00Z" },
-                { verdict: "BLOCK", model_family: "sonnet", summary: "x".repeat(140), at: "2026-01-03T00:00:00Z" },
+                { verdict: "APPROVE", model_family: "secondary", summary: "ok", at: "2026-01-02T00:00:00Z" },
+                { verdict: "BLOCK", model_family: "primary", summary: "x".repeat(140), at: "2026-01-03T00:00:00Z" },
             ],
             verifications: [
                 { status: "PASS", evidence: "npm test", at: "2026-01-02T00:00:00Z" },
@@ -450,7 +450,7 @@ test("renderTaskDetail renders every populated section in board order", () => {
             sync_reference: "#24",
             events: [
                 { kind: "created", at: "2026-01-01T00:00:00Z" },
-                { kind: "review", actor: "gpt", at: "2026-01-02T00:00:00Z" },
+                { kind: "review", actor: "secondary", at: "2026-01-02T00:00:00Z" },
             ],
         }),
     )
@@ -480,15 +480,15 @@ test("renderTaskDetail renders every populated section in board order", () => {
     assert.ok(lines.includes("second line"))
     assert.ok(lines.includes("Checkpoint text"))
     assert.ok(lines.includes("Body text"))
-    assert.ok(lines.includes("- APPROVE gpt 2026-01-02 00:00:00 · ok"))
-    assert.ok(lines.includes(`- BLOCK sonnet 2026-01-03 00:00:00 · ${"x".repeat(99)}…`))
+    assert.ok(lines.includes("- APPROVE secondary 2026-01-02 00:00:00 · ok"))
+    assert.ok(lines.includes(`- BLOCK primary 2026-01-03 00:00:00 · ${"x".repeat(99)}…`))
     assert.ok(lines.includes("- PASS 2026-01-02 00:00:00 · npm test"))
     assert.ok(lines.includes(`- FAIL 2026-01-03 00:00:00 · ${"y".repeat(99)}…`))
     assert.ok(lines.includes("- #7 · CI 2/2 ? · review ? · merge ?"))
     assert.ok(lines.includes("- CI ██████████ 2/2"))
     assert.ok(lines.includes("- #24"))
     assert.ok(lines.includes("- 2026-01-01 00:00:00 created"))
-    assert.ok(lines.includes("- 2026-01-02 00:00:00 review · gpt"))
+    assert.ok(lines.includes("- 2026-01-02 00:00:00 review · secondary"))
 })
 
 test("renderTaskDetail keeps only the last ten activity events", () => {
