@@ -142,6 +142,75 @@ public sealed class BehaviorTests
     }
 
     [Fact]
+    public void ClaimNextRescansWhenWorktreeCreationFails()
+    {
+        using var repo = new TestRepo();
+        var board = FleetBoard.Open(repo.Root);
+        var task = AddReady(board, "retry me", "src/retry.cs");
+        var conflict = CreateConflictingWorktree(repo.Root, task);
+
+        var first = board.ClaimNext();
+
+        Assert.Null(first);
+        var stillReady = board.GetTask(task.Id);
+        Assert.Equal(TaskStatus.Ready, stillReady.Status);
+        Assert.Equal(1, stillReady.Attempts);
+        Assert.False(Directory.Exists(board.WorktreePath(task.Id)));
+        var events = board.GetTask(task.Id, includeReviews: true).Events!;
+        Assert.Equal(2, events.Count(item => item.Kind == "claim_reverted"));
+
+        GitRunner.Ensure(repo.Root, "worktree", "remove", "--force", conflict);
+
+        var claimed = board.ClaimNext();
+        Assert.NotNull(claimed);
+        Assert.Equal(task.Id, claimed.Id);
+        Assert.Equal(TaskStatus.Doing, claimed.Status);
+        Assert.True(File.Exists(Path.Combine(claimed.Worktree!, ".git")));
+    }
+
+    [Fact]
+    public void ClaimNextClaimsAnotherTaskWhenOneWorktreeCreationFails()
+    {
+        using var repo = new TestRepo();
+        var config = FleetConfig.Load(repo.Root);
+        config.Wip.Doing = 2;
+        config.Save(repo.Root);
+        var board = FleetBoard.Open(repo.Root);
+        var blocked = AddReady(board, "conflicting branch", "src/conflict.cs", priority: 10);
+        var other = AddReady(board, "claimable", "src/claimable.cs", priority: 20);
+        var conflict = CreateConflictingWorktree(repo.Root, blocked);
+
+        var claimed = board.ClaimNext();
+
+        Assert.NotNull(claimed);
+        Assert.Equal(other.Id, claimed.Id);
+        var stillReady = board.GetTask(blocked.Id);
+        Assert.Equal(TaskStatus.Ready, stillReady.Status);
+        Assert.Equal(1, stillReady.Attempts);
+
+        GitRunner.Ensure(repo.Root, "worktree", "remove", "--force", conflict);
+        var recovered = board.ClaimNext();
+        Assert.NotNull(recovered);
+        Assert.Equal(blocked.Id, recovered.Id);
+    }
+
+    [Fact]
+    public void EnsureWorktreeRejectsPathsOutsideTheWorktreeRoot()
+    {
+        using var repo = new TestRepo();
+        var board = FleetBoard.Open(repo.Root);
+        var outside = Path.Combine(repo.Root, ".fleet", "outside");
+        Directory.CreateDirectory(outside);
+        var marker = Path.Combine(outside, "keep.txt");
+        File.WriteAllText(marker, "keep\n");
+
+        var error = Assert.Throws<FleetException>(() => board.EnsureWorktree("../outside"));
+
+        Assert.Equal("worktree_error", error.Code);
+        Assert.True(File.Exists(marker));
+    }
+
+    [Fact]
     public void QuotaFallsBackToDeepSeekAndNeverThrows()
     {
         using var repo = new TestRepo();
@@ -217,14 +286,22 @@ public sealed class BehaviorTests
         Assert.Contains("Fleet board", html, StringComparison.Ordinal);
     }
 
-    private static FleetTask AddReady(FleetBoard board, string title, string touch) =>
+    private static FleetTask AddReady(FleetBoard board, string title, string touch, int priority = 50) =>
         board.AddTask(new AddTaskRequest
         {
             Title = title,
             Acceptance = "done",
             Touches = [touch],
+            Priority = priority,
             Ready = true,
         });
+
+    private static string CreateConflictingWorktree(string root, FleetTask task)
+    {
+        var path = Path.Combine(root, ".fleet", "conflict-" + task.Id);
+        GitRunner.Ensure(root, "worktree", "add", "-b", FleetBoard.BranchName(task.Id), path, "HEAD");
+        return path;
+    }
 
     private static string? Commit(string root, string worktree, string name)
     {
