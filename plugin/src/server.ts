@@ -8,16 +8,17 @@ import {
     LOOP_PARENT_KEY,
     LOOP_SESSION_KEY,
     LOOP_TITLE,
+    ensureLoopSession,
     isLoopParentEligible,
     loopParentKey,
     loopSessionArchiveFailure,
     loopSessionKey,
     migrateLoopSession,
     pickLoopParent,
-    refuseParentlessLoopSession,
     selectLoopParent,
 } from "./loop-session.js"
 import { FleetRpc } from "./rpc.js"
+import type { LoopSessionDeps } from "./loop-session.js"
 import { PLUGIN_VERSION, withPluginVersion } from "./version.js"
 
 type JsonObject = Record<string, unknown>
@@ -124,6 +125,11 @@ export default Plugin.define({
             } catch {
                 return undefined
             }
+        }
+
+        const getStorageString = async (key: string): Promise<string | undefined> => {
+            const value = await ctx.storage.get(key)
+            return typeof value === "string" ? value : undefined
         }
 
         const loopIDsFor = async (projectRoot: string): Promise<string[]> => {
@@ -302,86 +308,31 @@ export default Plugin.define({
             }
         }
 
-        const ensureLoopSession = async (projectRoot: string, parentSessionID?: string): Promise<string> => {
-            const parent = await resolveLoopParent(projectRoot, parentSessionID)
-            const requireParent = (): never => {
-                throw new Error(
-                    "Fleet loop sessions must be a subagent of a fleet session. Open a Fleet session and run a tick.",
-                )
-            }
-
-            const live = loopSessions.get(projectRoot)
-            if (live) {
-                const info = await getSessionInfo(live)
-                if (info && ownsSession(projectRoot, info)) {
-                    if (info.parentID) {
-                        await prepareLoopSession(projectRoot, info, parent)
-                        return live
-                    }
-                    if (!parent) requireParent()
-                    await retireSession(projectRoot, live, true)
-                } else {
-                    loopSessions.delete(projectRoot)
-                }
-            }
-
-            const stored = await ctx.storage.get(sessionKeyFor(projectRoot)).catch(() => undefined)
-            if (typeof stored === "string" && stored.length > 0) {
-                const info = await getSessionInfo(stored)
-                if (info && ownsSession(projectRoot, info)) {
-                    if (info.parentID) {
-                        await rememberSession(projectRoot, stored)
-                        await prepareLoopSession(projectRoot, info, parent)
-                        return stored
-                    }
-                    if (!parent) requireParent()
-                    await retireSession(projectRoot, stored, true)
-                }
-            }
-
-            // Migrate the old shared key only when its session belongs to this root.
-            const legacy = await ctx.storage.get(LOOP_SESSION_KEY).catch(() => undefined)
-            if (typeof legacy === "string" && legacy.length > 0 && legacy !== stored) {
-                const info = await getSessionInfo(legacy)
-                if (info && ownsSession(projectRoot, info)) {
-                    if (info.parentID) {
-                        await rememberSession(projectRoot, legacy)
-                        await prepareLoopSession(projectRoot, info, parent)
-                        return legacy
-                    }
-                    if (!parent) requireParent()
-                    await retireSession(projectRoot, legacy, true)
-                }
-            }
-
-            if (!parent) requireParent()
-            let created: Awaited<ReturnType<typeof ctx.session.create>>
-            try {
-                created = await ctx.session.create({
-                    title: LOOP_TITLE,
-                    agent: LOOP_AGENT,
-                    parentID: parent,
-                })
-            } catch (error) {
-                throw new Error(
-                    `Fleet loop sessions require agent ${LOOP_AGENT} and a parent fleet session: ${message(error)}. ` +
-                        "Install agents/fleet-loop.md and reload OpenCode.",
-                    { cause: error },
-                )
-            }
-            if (!created.parentID) {
-                const error = await refuseParentlessLoopSession(created.id, {
-                    archive: async ({ sessionID }) => {
-                        await ctx.session.update({ sessionID: sessionID, archived: true })
-                    },
-                })
-                console.error(`[oc-fleet] ${error.message}`)
-                throw error
-            }
-            await rememberSession(projectRoot, created.id)
-            await prepareLoopSession(projectRoot, created, parent)
-            return created.id
+        const loopSessionDeps: LoopSessionDeps = {
+            resolveParent: resolveLoopParent,
+            liveSession: (projectRoot) => loopSessions.get(projectRoot),
+            forgetSession: (projectRoot) => {
+                loopSessions.delete(projectRoot)
+            },
+            sessionInfo: getSessionInfo,
+            readSessionKey: (projectRoot) => getStorageString(sessionKeyFor(projectRoot)),
+            readLegacySessionKey: () => getStorageString(LOOP_SESSION_KEY),
+            rememberSession: rememberSession,
+            prepareSession: prepareLoopSession,
+            retireSession: async (projectRoot, sessionID) => {
+                await retireSession(projectRoot, sessionID, true)
+            },
+            archiveSession: async (sessionID) => {
+                await ctx.session.update({ sessionID: sessionID, archived: true })
+            },
+            createSession: (input) => ctx.session.create(input),
+            logError: (message) => {
+                console.error(message)
+            },
         }
+
+        const ensureLoopSessionFor = (projectRoot: string, parentSessionID?: string): Promise<string> =>
+            ensureLoopSession(projectRoot, parentSessionID, loopSessionDeps)
 
         const runTick = async (projectRoot: string, force = false, parentSessionID?: string) => {
             if (disposed) {
@@ -410,7 +361,7 @@ export default Plugin.define({
 
             let sessionID: string
             try {
-                sessionID = await ensureLoopSession(projectRoot, parentSessionID)
+                sessionID = await ensureLoopSessionFor(projectRoot, parentSessionID)
             } catch (error) {
                 return fail(message(error))
             }
@@ -448,7 +399,7 @@ export default Plugin.define({
                     console.info(`[oc-fleet] engine requested loop rotation: ${decision.reason}`)
                     await retireSession(projectRoot, sessionID)
                     try {
-                        sessionID = await ensureLoopSession(projectRoot, parentSessionID)
+                        sessionID = await ensureLoopSessionFor(projectRoot, parentSessionID)
                     } catch (error) {
                         return fail(message(error))
                     }
