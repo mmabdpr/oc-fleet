@@ -15,6 +15,32 @@ permissions:
   contents: read
 
 jobs:
+  pr-title:
+    name: Pull request title
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Enforce Conventional Commits
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          pattern='^(feat|fix|docs|chore|ci|test|refactor|perf|build|style|revert)(\([a-z0-9][a-z0-9._/-]*\))?!?: [^[:space:]].*$'
+          if [[ "$PR_TITLE" =~ $pattern ]]; then
+            echo "Pull request title is a valid Conventional Commit."
+            exit 0
+          fi
+          echo "::error::Pull request titles must follow Conventional Commits."
+          {
+            echo "Expected: <type>(<optional scope>)<optional !>: <description>"
+            echo "Accepted types: feat, fix, docs, chore, ci, test, refactor, perf, build, style, revert"
+            echo "Example: feat(plugin): add lease heartbeat"
+          } >&2
+          printf 'Received: %q\n' "$PR_TITLE" >&2
+          exit 1
+
   dotnet:
     name: .NET (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
