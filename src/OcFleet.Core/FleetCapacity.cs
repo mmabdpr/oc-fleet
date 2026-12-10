@@ -208,7 +208,10 @@ public static class FleetCapacity
             };
         }
 
-        var cpuCap = Math.Clamp(snapshot.ProcessorCount / 2, 1, 8);
+        // Round up: flooring an odd core count to (cores - 1) / 2 lets a
+        // 3-core CI machine run only one task even when memory, disk, and
+        // repository size all allow two.
+        var cpuCap = Math.Clamp((snapshot.ProcessorCount + 1) / 2, 1, 8);
         var memoryCap = snapshot.MemoryBytes <= 0
             ? 8
             : snapshot.MemoryBytes switch
