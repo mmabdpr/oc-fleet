@@ -150,6 +150,18 @@ public sealed class FleetValuesTests
     }
 
     [Fact]
+    public void TouchesOverlapTreatsTrailingWildcardsThroughTrimmedBases()
+    {
+        Assert.True(FleetValues.TouchesOverlap(["src/**"], ["src"]));
+        Assert.True(FleetValues.TouchesOverlap(["src/core/**"], ["src"]));
+        Assert.True(FleetValues.TouchesOverlap(["src/core/*"], ["src/core/file.cs"]));
+        Assert.True(FleetValues.TouchesOverlap(["src/core/file.cs"], ["src/core/*"]));
+        Assert.False(FleetValues.TouchesOverlap(["src/**"], ["src2"]));
+        Assert.False(FleetValues.TouchesOverlap(["src/core/**"], ["src/core2"]));
+        Assert.False(FleetValues.TouchesOverlap(["src/core/*"], ["src/core2/file.cs"]));
+    }
+
+    [Fact]
     public void TouchesOverlapHandlesWildcardsAndLazyEnumerables()
     {
         Assert.True(FleetValues.TouchesOverlap(["src/*/x"], ["src/deep/x/y"]));

@@ -242,12 +242,17 @@ public static class FleetValues
                     || IsUnder(aBase, bBase)
                     || IsUnder(bBase, aBase)
                     || GlobMatch(a, b)
-                    || GlobMatch(b, a)
-                    || (HasWildcard(aBase) || HasWildcard(bBase)
-                        ? GlobMatch(a, b.TrimEnd('/') + "/**") || GlobMatch(b, a.TrimEnd('/') + "/**")
-                        : IsUnder(a, bBase) || IsUnder(b, aBase)))
+                    || GlobMatch(b, a))
                 {
                     return true;
+                }
+
+                if (HasWildcard(aBase) || HasWildcard(bBase))
+                {
+                    if (GlobMatch(a, b.TrimEnd('/') + "/**") || GlobMatch(b, a.TrimEnd('/') + "/**"))
+                    {
+                        return true;
+                    }
                 }
             }
         }
@@ -300,11 +305,6 @@ public static class FleetValues
         var suffix = $" ({normalized})";
         var available = Math.Max(1, CommitSubjectWidth - suffix.Length);
         var shortened = Shorten(subject, available).TrimEnd(' ', '-', ':');
-        if (shortened.Length == 0)
-        {
-            shortened = "chore: update repository";
-        }
-
         return shortened + suffix;
     }
 
