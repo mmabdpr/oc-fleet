@@ -14,10 +14,25 @@ type Pending = {
     timer: ReturnType<typeof setTimeout>
 }
 
-type EngineCommand = {
+export type EngineCommand = {
     command: string
     args: string[]
     label: string
+}
+
+export type EngineClientOptions = {
+    dotnet?: string
+    logging?: boolean
+    spawn?: typeof spawn
+    engineCommand?: () => EngineCommand | null
+    requestTimeoutMs?: number
+    idleStopMs?: number
+}
+
+export type EngineResolveOptions = {
+    env?: NodeJS.ProcessEnv
+    exists?: (path: string) => boolean
+    home?: string
 }
 
 type EngineRegistry = typeof globalThis & {
@@ -72,6 +87,10 @@ export class EngineClient {
     private readonly root: string
     private readonly dotnet: string
     private readonly logging: boolean
+    private readonly spawnProcess: typeof spawn
+    private readonly engineCommand: () => EngineCommand | null
+    private readonly requestTimeoutMs: number
+    private readonly idleStopMs: number
     private lastRoot: string
     private child: ChildProcessWithoutNullStreams | null = null
     private readonly pending = new Map<string, Pending>()
@@ -81,11 +100,15 @@ export class EngineClient {
     private lastError: string | null = null
     private idleTimer: ReturnType<typeof setTimeout> | null = null
 
-    constructor(root: string, options: { dotnet?: string; logging?: boolean } = {}) {
+    constructor(root: string, options: EngineClientOptions = {}) {
         this.root = root
         this.lastRoot = root
         this.logging = options.logging ?? true
         this.dotnet = options.dotnet ?? process.env.OC_FLEET_DOTNET ?? "dotnet"
+        this.spawnProcess = options.spawn ?? spawn
+        this.engineCommand = options.engineCommand ?? resolveEngine
+        this.requestTimeoutMs = options.requestTimeoutMs ?? 600_000
+        this.idleStopMs = options.idleStopMs ?? IDLE_STOP_MS
     }
 
     async call<T = unknown>(
@@ -117,11 +140,7 @@ export class EngineClient {
         })
     }
 
-    private async callOnce<T = unknown>(
-        method: string,
-        params: Record<string, unknown> = {},
-        root: string = this.root,
-    ): Promise<T> {
+    private async callOnce<T = unknown>(method: string, params: Record<string, unknown>, root: string): Promise<T> {
         this.lastRoot = root
         await this.ensureStarted(root)
         this.scheduleIdleStop()
@@ -136,7 +155,7 @@ export class EngineClient {
             const timer = setTimeout(() => {
                 this.pending.delete(id)
                 reject(new Error(`oc-fleet engine timed out on ${method}`))
-            }, 600_000)
+            }, this.requestTimeoutMs)
 
             this.pending.set(id, {
                 resolve: (value) => resolve(value as T),
@@ -267,19 +286,17 @@ export class EngineClient {
                 this.scheduleIdleStop()
                 return
             }
-            if (this.child) {
-                this.stop("idle")
-            }
-        }, IDLE_STOP_MS)
-        this.idleTimer.unref?.()
+            this.stop("idle")
+        }, this.idleStopMs)
+        this.idleTimer.unref()
     }
 
-    private async ensureStarted(root = this.lastRoot): Promise<void> {
+    private async ensureStarted(root: string): Promise<void> {
         if (this.child && !this.child.killed) {
             return
         }
 
-        const command = resolveEngine()
+        const command = this.engineCommand()
         if (!command) {
             throw new Error(
                 "cannot find the oc-fleet engine; build it with `dotnet build -c Release` or set OC_FLEET_ENGINE",
@@ -287,7 +304,7 @@ export class EngineClient {
         }
 
         this.log("engine_spawn_start", { command: command.label, trigger_root: root }, root)
-        const child = spawn(command.command, command.args, {
+        const child = this.spawnProcess(command.command, command.args, {
             // The root travels with every request; the process cwd is only a neutral fallback.
             cwd: homedir(),
             env: {
@@ -393,24 +410,27 @@ export class EngineClient {
     }
 }
 
-function resolveEngine(): EngineCommand | null {
+export function resolveEngine(options: EngineResolveOptions = {}): EngineCommand | null {
+    const env = options.env ?? process.env
+    const exists = options.exists ?? existsSync
+    const home = options.home ?? homedir()
     const here = dirname(fileURLToPath(import.meta.url))
     const repoRoot = join(here, "..", "..")
     const candidates = [
-        process.env.OC_FLEET_ENGINE,
+        env.OC_FLEET_ENGINE,
         join(repoRoot, "src", "OcFleet.Engine", "bin", "Release", "net11.0", "oc-fleet-engine.dll"),
         join(repoRoot, "artifacts", "engine", "oc-fleet-engine.dll"),
-        join(homedir(), ".local", "share", "oc-fleet", "engine", "oc-fleet-engine.dll"),
+        join(home, ".local", "share", "oc-fleet", "engine", "oc-fleet-engine.dll"),
     ].filter((candidate): candidate is string => Boolean(candidate))
 
     for (const candidate of candidates) {
-        if (!existsSync(candidate)) {
+        if (!exists(candidate)) {
             continue
         }
 
         if (candidate.endsWith(".dll")) {
             return {
-                command: process.env.OC_FLEET_DOTNET ?? "dotnet",
+                command: env.OC_FLEET_DOTNET ?? "dotnet",
                 args: [candidate],
                 label: candidate,
             }
@@ -439,7 +459,7 @@ function errorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error)
 }
 
-function isUnknownMethod(error: unknown): boolean {
+export function isUnknownMethod(error: unknown): boolean {
     if (typeof error !== "object" || error === null) {
         return false
     }
