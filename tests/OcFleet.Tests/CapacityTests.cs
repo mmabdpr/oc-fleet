@@ -28,6 +28,18 @@ public sealed class CapacityTests
     }
 
     [Fact]
+    public void OddProcessorCountsRoundTheCpuBudgetUp()
+    {
+        // macos-latest is a 3-core M1; flooring 3 / 2 to one slot starved two
+        // parallel S claims even though the rest of the budget allows two.
+        var plan = FleetCapacity.Plan(
+            new FleetConfig(),
+            Snapshot(cpu: 3, memoryGb: 7, diskGb: 18, files: 1_000),
+            []);
+        Assert.Equal(2, plan.MaxLoad);
+    }
+
+    [Fact]
     public void SmallMachinesAndLargeRepositoriesReduceTheBudget()
     {
         var lowMemory = FleetCapacity.Plan(
