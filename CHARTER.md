@@ -28,7 +28,7 @@ machine rather than making the user tune a worker count.
 ## 4. Review effort follows risk
 
 Trivial changes can move without review. Standard changes get one independent
-reviewer. Risky changes get two distinct reviewer families and independent
+reviewer. Risky changes get two distinct reviewer roles and independent
 verification. A reviewer only blocks on a concrete correctness, security, data,
 or maintainability defect that matters at this slice; style and optional
 improvements are notes, not blocks. `APPROVE_WITH_NOTES` is approval.
@@ -72,8 +72,8 @@ fails. A fresh session must be able to continue from the board alone.
 
 The heartbeat is board-driven: wake for reviews, integration, expired leases,
 claimable work, or refinement, not merely because a timer fired. Quota
-exhaustion changes reviewer choice, not the existence of the fleet. DeepSeek is
-the fallback; degraded review is recorded, never hidden.
+exhaustion changes reviewer choice, not the existence of the fleet. The fallback
+reviewer role is always available; degraded review is recorded, never hidden.
 
 ## 10. Integrate continuously
 

@@ -308,13 +308,13 @@ export async function runTaskAction(
             }
             case "review": {
                 const family = await api.select(
-                    "Review family",
+                    "Review role",
                     [
-                        { value: "deepseek", title: "DeepSeek" },
-                        { value: "gpt", title: "GPT" },
-                        { value: "sonnet", title: "Sonnet" },
+                        { value: "fallback", title: "Fallback" },
+                        { value: "secondary", title: "Secondary" },
+                        { value: "primary", title: "Primary" },
                     ],
-                    "deepseek",
+                    "fallback",
                 )
                 if (!family) return
                 const verdict = await api.select(

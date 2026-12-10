@@ -350,18 +350,18 @@ test("runTaskAction forwards prompt and select values for editing commands", asy
         { method: "submit", params: { id: "T-0010", summary: "summary", evidence: "evidence" } },
     ])
 
-    const review = fakeApi({ selects: ["gpt", "BLOCK"], prompts: [" summary ", " file:1 "] })
+    const review = fakeApi({ selects: ["secondary", "BLOCK"], prompts: [" summary ", " file:1 "] })
     await runTaskAction(review.api, task(), "review")
     assert.deepEqual(
         review.selectRecords.map((record) => record.title),
-        ["Review family", "Verdict"],
+        ["Review role", "Verdict"],
     )
     assert.deepEqual(review.calls, [
         {
             method: "review",
             params: {
                 id: "T-0010",
-                family: "gpt",
+                family: "secondary",
                 verdict: "BLOCK",
                 summary: "summary",
                 findings: "file:1",
@@ -472,9 +472,9 @@ test("runTaskAction aborts without calls when prompts are missing, empty, or dec
         { action: "submit", prompts: [undefined] },
         { action: "submit", prompts: ["summary", undefined] },
         { action: "review", selects: [undefined] },
-        { action: "review", selects: ["gpt", undefined] },
-        { action: "review", selects: ["gpt", "APPROVE"], prompts: [undefined] },
-        { action: "review", selects: ["gpt", "APPROVE"], prompts: ["summary", undefined] },
+        { action: "review", selects: ["secondary", undefined] },
+        { action: "review", selects: ["secondary", "APPROVE"], prompts: [undefined] },
+        { action: "review", selects: ["secondary", "APPROVE"], prompts: ["summary", undefined] },
         { action: "verify", selects: [undefined] },
         { action: "verify", selects: ["PASS"], prompts: [undefined] },
         { action: "finish", confirms: [undefined] },
@@ -1883,8 +1883,11 @@ test("syncStatusLine, quotaLine, and reviewRateLine render every state", () => {
     )
 
     assert.equal(quotaLine(), "quota —")
-    assert.equal(quotaLine({ degraded: true, selected: [{ family: "gpt", model: "m" }] }), "quota gpt degraded")
-    assert.equal(quotaLine({ degraded: false, selected: [{ family: "sonnet", model: "m" }] }), "quota sonnet")
+    assert.equal(
+        quotaLine({ degraded: true, selected: [{ family: "secondary", model: "m" }] }),
+        "quota secondary degraded",
+    )
+    assert.equal(quotaLine({ degraded: false, selected: [{ family: "primary", model: "m" }] }), "quota primary")
     assert.equal(quotaLine({ degraded: true, selected: [] }), "quota degraded")
     assert.equal(quotaLine({ degraded: false, selected: [] }), "quota healthy")
     assert.equal(quotaLine({ degraded: false, reason: "none left" }), "quota healthy · none left")

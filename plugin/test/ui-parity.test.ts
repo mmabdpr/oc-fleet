@@ -85,11 +85,11 @@ test("every shared task detail section is addressable", () => {
         created_at: "2026-01-01T00:00:00Z",
         updated_at: "2026-01-02T00:00:00Z",
         attempts: 2,
-        reviews: [{ verdict: "APPROVE", model_family: "gpt", summary: "ok", at: "2026-01-02T00:00:00Z" }],
+        reviews: [{ verdict: "APPROVE", model_family: "secondary", summary: "ok", at: "2026-01-02T00:00:00Z" }],
         verifications: [{ status: "PASS", evidence: "npm test", at: "2026-01-02T00:00:00Z" }],
         delivery: { pull_request_number: 7, checks_passing: 2, checks_total: 2, merged: false },
         sync_reference: "#24",
-        events: [{ kind: "review", actor: "gpt", at: "2026-01-02T00:00:00Z" }],
+        events: [{ kind: "review", actor: "secondary", at: "2026-01-02T00:00:00Z" }],
     }
 
     assert.deepEqual(
