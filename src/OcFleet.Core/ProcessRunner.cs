@@ -17,7 +17,66 @@ public static class ProcessRunner
         string workingDirectory,
         int timeoutMilliseconds = 120_000,
         IReadOnlyDictionary<string, string?>? environment = null,
-        int maxOutputChars = 2_000_000)
+        int maxOutputChars = 2_000_000) =>
+        Run(
+            fileName,
+            arguments,
+            workingDirectory,
+            timeoutMilliseconds,
+            environment,
+            maxOutputChars,
+            new SystemProcessStarter());
+
+    internal static ProcessResult Run(
+        string fileName,
+        IEnumerable<string> arguments,
+        string workingDirectory,
+        int timeoutMilliseconds,
+        IReadOnlyDictionary<string, string?>? environment,
+        int maxOutputChars,
+        IProcessStarter starter)
+    {
+        var startInfo = CreateStartInfo(fileName, arguments, workingDirectory, environment);
+
+        try
+        {
+            using var process = starter.Create(startInfo);
+            if (!process.Start())
+            {
+                throw new FleetException($"cannot start {fileName}", "process_failed");
+            }
+
+            var stdout = ReadCappedAsync(process.Output, maxOutputChars);
+            var stderr = ReadCappedAsync(process.Error, maxOutputChars);
+            var exited = process.WaitForExit(timeoutMilliseconds);
+            if (!exited)
+            {
+                try
+                {
+                    process.Kill();
+                }
+                catch (InvalidOperationException)
+                {
+                    // The process exited between the timeout check and the kill.
+                }
+
+                process.WaitForExit(5_000);
+                return new ProcessResult(-1, stdout.GetAwaiter().GetResult(), stderr.GetAwaiter().GetResult(), true);
+            }
+
+            return new ProcessResult(process.ExitCode, stdout.GetAwaiter().GetResult(), stderr.GetAwaiter().GetResult());
+        }
+        catch (Exception exception) when (exception is not FleetException)
+        {
+            throw new FleetException($"cannot run {fileName}: {exception.Message}", "process_failed");
+        }
+    }
+
+    private static ProcessStartInfo CreateStartInfo(
+        string fileName,
+        IEnumerable<string> arguments,
+        string workingDirectory,
+        IReadOnlyDictionary<string, string?>? environment)
     {
         var startInfo = new ProcessStartInfo
         {
@@ -42,38 +101,7 @@ public static class ProcessRunner
             }
         }
 
-        try
-        {
-            using var process = new Process { StartInfo = startInfo };
-            if (!process.Start())
-            {
-                throw new FleetException($"cannot start {fileName}", "process_failed");
-            }
-
-            var stdout = ReadCappedAsync(process.StandardOutput, maxOutputChars);
-            var stderr = ReadCappedAsync(process.StandardError, maxOutputChars);
-            var exited = process.WaitForExit(timeoutMilliseconds);
-            if (!exited)
-            {
-                try
-                {
-                    process.Kill(entireProcessTree: true);
-                }
-                catch (InvalidOperationException)
-                {
-                    // The process exited between the timeout check and the kill.
-                }
-
-                process.WaitForExit(5_000);
-                return new ProcessResult(-1, stdout.GetAwaiter().GetResult(), stderr.GetAwaiter().GetResult(), true);
-            }
-
-            return new ProcessResult(process.ExitCode, stdout.GetAwaiter().GetResult(), stderr.GetAwaiter().GetResult());
-        }
-        catch (Exception exception) when (exception is not FleetException)
-        {
-            throw new FleetException($"cannot run {fileName}: {exception.Message}", "process_failed");
-        }
+        return startInfo;
     }
 
     private static async Task<string> ReadCappedAsync(StreamReader reader, int maxChars)
@@ -119,14 +147,43 @@ public static class ProcessRunner
         string command,
         string workingDirectory,
         int timeoutMilliseconds = 120_000,
-        IReadOnlyDictionary<string, string?>? environment = null)
+        IReadOnlyDictionary<string, string?>? environment = null) =>
+        RunShell(
+            command,
+            workingDirectory,
+            timeoutMilliseconds,
+            environment,
+            OperatingSystem.IsWindows(),
+            new SystemProcessStarter());
+
+    internal static ProcessResult RunShell(
+        string command,
+        string workingDirectory,
+        int timeoutMilliseconds,
+        IReadOnlyDictionary<string, string?>? environment,
+        bool windows,
+        IProcessStarter starter)
     {
-        var fileName = OperatingSystem.IsWindows() ? "cmd.exe" : "/bin/sh";
-        var arguments = OperatingSystem.IsWindows() ? new[] { "/c", command } : ["-c", command];
-        return Run(fileName, arguments, workingDirectory, timeoutMilliseconds, environment);
+        string fileName;
+        string[] arguments;
+        if (windows)
+        {
+            fileName = "cmd.exe";
+            arguments = ["/c", command];
+        }
+        else
+        {
+            fileName = "/bin/sh";
+            arguments = ["-c", command];
+        }
+
+        return Run(fileName, arguments, workingDirectory, timeoutMilliseconds, environment, 2_000_000, starter);
     }
 
-    public static string? Which(string command)
+    public static string? Which(string command) =>
+        Which(command, Environment.GetEnvironmentVariable("PATH"), File.Exists);
+
+    internal static string? Which(string command, string? path, Func<string, bool> fileExists)
     {
         if (string.IsNullOrWhiteSpace(command))
         {
@@ -135,14 +192,13 @@ public static class ProcessRunner
 
         if (Path.IsPathRooted(command))
         {
-            return File.Exists(command) ? command : null;
+            return fileExists(command) ? command : null;
         }
 
-        var path = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
-        foreach (var directory in path.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+        foreach (var directory in (path ?? string.Empty).Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
         {
             var candidate = Path.Combine(directory, command);
-            if (File.Exists(candidate))
+            if (fileExists(candidate))
             {
                 return candidate;
             }
@@ -205,7 +261,10 @@ public static class GitRunner
     public static bool RefExists(string root, string reference) =>
         Run(root, "rev-parse", "--verify", "--quiet", $"{reference}^{{commit}}").ExitCode == 0;
 
-    public static PathListing ListPaths(string root, int sampleLimit = 0, int timeoutMilliseconds = 60_000)
+    public static PathListing ListPaths(string root, int sampleLimit = 0, int timeoutMilliseconds = 60_000) =>
+        ListPaths(root, sampleLimit, timeoutMilliseconds, new SystemProcessStarter());
+
+    internal static PathListing ListPaths(string root, int sampleLimit, int timeoutMilliseconds, IProcessStarter starter)
     {
         var startInfo = new ProcessStartInfo
         {
@@ -221,13 +280,13 @@ public static class GitRunner
         startInfo.ArgumentList.Add("ls-files");
         startInfo.ArgumentList.Add("-z");
 
-        using var process = new Process { StartInfo = startInfo };
+        using var process = starter.Create(startInfo);
         if (!process.Start())
         {
             throw new FleetException("cannot start git ls-files", "process_failed");
         }
 
-        var stderr = process.StandardError.ReadToEndAsync();
+        var stderr = process.Error.ReadToEndAsync();
         var count = 0;
         var sample = sampleLimit > 0 ? new List<string>(Math.Min(sampleLimit, 256)) : null;
         var buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
@@ -237,7 +296,7 @@ public static class GitRunner
         {
             while (true)
             {
-                var read = process.StandardOutput.BaseStream.Read(buffer);
+                var read = process.Output.BaseStream.Read(buffer);
                 if (read == 0)
                 {
                     break;
@@ -280,7 +339,7 @@ public static class GitRunner
         {
             try
             {
-                process.Kill(entireProcessTree: true);
+                process.Kill();
             }
             catch (InvalidOperationException)
             {
@@ -319,3 +378,46 @@ public readonly record struct GitResult(int ExitCode, string StdOut, string StdE
 }
 
 public readonly record struct PathListing(int Count, string[] Sample);
+
+internal interface IProcessSession : IDisposable
+{
+    bool Start();
+
+    StreamReader Output { get; }
+
+    StreamReader Error { get; }
+
+    bool WaitForExit(int milliseconds);
+
+    int ExitCode { get; }
+
+    void Kill();
+}
+
+internal interface IProcessStarter
+{
+    IProcessSession Create(ProcessStartInfo startInfo);
+}
+
+internal sealed class SystemProcessStarter : IProcessStarter
+{
+    public IProcessSession Create(ProcessStartInfo startInfo) =>
+        new SystemProcessSession(new Process { StartInfo = startInfo });
+}
+
+internal sealed class SystemProcessSession(Process process) : IProcessSession
+{
+    public bool Start() => process.Start();
+
+    public StreamReader Output => process.StandardOutput;
+
+    public StreamReader Error => process.StandardError;
+
+    public bool WaitForExit(int milliseconds) => process.WaitForExit(milliseconds);
+
+    public int ExitCode => process.ExitCode;
+
+    public void Kill() => process.Kill(entireProcessTree: true);
+
+    public void Dispose() => process.Dispose();
+}
