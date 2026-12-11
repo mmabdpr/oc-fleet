@@ -240,6 +240,12 @@ public sealed record BoardStatus
 
     public bool Paused { get; init; }
     public bool NeedsTick { get; init; }
+    public int ActionableBacklog { get; init; }
+    public bool Stalled { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? StallReason { get; init; }
+
     public IReadOnlyList<string> Reasons { get; init; } = [];
     public IReadOnlyList<InFlightTask> InFlight { get; init; } = [];
     public IReadOnlyList<ReviewPendingTask> ReviewsPending { get; init; } = [];
