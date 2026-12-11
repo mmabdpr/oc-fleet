@@ -132,6 +132,7 @@ export type BoardStatus = {
     needs_tick: boolean
     reasons: string[]
     paused?: boolean
+    paused_reason?: string | null
     plugin_version?: string
     engine_version?: string
     engine_protocol?: number
@@ -185,6 +186,7 @@ export type BoardStatus = {
 
 export type LoopInfo = {
     paused: boolean
+    paused_reason?: string | null
     session?: string
     parent?: string
     title?: string
@@ -203,6 +205,7 @@ export type LoopState = {
     phase?: string
     waiting_for?: string
     paused: boolean
+    paused_reason?: string | null
 }
 
 export type Stats = {

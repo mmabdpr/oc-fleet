@@ -12,6 +12,7 @@ export type Status = {
     needs_tick: boolean
     reasons: string[]
     paused?: boolean
+    paused_reason?: string | null
     plugin_version?: string
     engine_version?: string
     engine_protocol?: number
@@ -269,7 +270,7 @@ export function coordinatorLabel(loop: LoopInfo | null, sessionId: string, open:
 }
 
 export function countsLine(status: Status): string {
-    const paused = status.paused ? "PAUSED · " : ""
+    const paused = status.paused ? `PAUSED${status.paused_reason ? ` · ${status.paused_reason}` : ""} · ` : ""
     const ready = status.counts.ready ?? 0
     const doing = status.counts.doing ?? 0
     const review = status.counts.review ?? 0
@@ -288,7 +289,11 @@ export function loadLine(status: Status): string {
 export function tickLine(status: Status, loop: LoopInfo | null): string {
     const reasons = status.reasons.length ? ` · ${status.reasons.join("; ")}` : ""
     const loopText = loop?.session ? ` · loop ${loop.running ? "running" : "idle"}` : ""
-    if (status.paused) return `needs tick: suppressed (paused)${reasons}${loopText}`
+    if (status.paused) {
+        const pausedReason = status.paused_reason ? `: ${status.paused_reason}` : ""
+        const pausedReasons = status.paused_reason ? "" : reasons
+        return `needs tick: suppressed (paused${pausedReason})${pausedReasons}${loopText}`
+    }
     return `needs tick: ${status.needs_tick ? "yes" : "no"}${reasons}${loopText}`
 }
 
