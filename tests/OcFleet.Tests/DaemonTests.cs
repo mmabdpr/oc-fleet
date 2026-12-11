@@ -1412,7 +1412,7 @@ public sealed class DaemonTests
     [Fact]
     public void SystemClock_ReportsTimeSleepsAndTimers()
     {
-        var clock = new SystemClock();
+        var clock = new OcFleet.Daemon.SystemClock();
         var before = DateTimeOffset.UtcNow.AddMinutes(-1);
         var now = clock.UtcNow;
         var after = DateTimeOffset.UtcNow.AddMinutes(1);
