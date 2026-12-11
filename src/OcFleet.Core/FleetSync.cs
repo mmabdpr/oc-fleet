@@ -15,13 +15,20 @@ public sealed class FleetSyncService
     private readonly string _root;
     private readonly IKanbanProvider? _provider;
     private readonly FleetSyncStore _store;
+    private readonly ISyncLock _lock;
     private FleetBoard? _board;
 
     public FleetSyncService(string root, IKanbanProvider? provider = null)
+        : this(root, provider, null)
+    {
+    }
+
+    internal FleetSyncService(string root, IKanbanProvider? provider, ISyncLock? syncLock)
     {
         _root = root;
         _provider = provider;
         _store = new FleetSyncStore(root);
+        _lock = syncLock ?? new StoreSyncLock(_store);
     }
 
     /// <summary>
@@ -298,7 +305,7 @@ public sealed class FleetSyncService
         }
 
         var normalized = Normalize(config) with { Enabled = true };
-        using var guard = _store.AcquireLock();
+        using var guard = _lock.Acquire();
         _store.SaveConfig(normalized);
         _store.AppendEvent(new SyncEvent
         {
@@ -340,7 +347,7 @@ public sealed class FleetSyncService
                 "sync_disabled");
         }
 
-        using var guard = dryRun ? null : _store.AcquireLock();
+        using var guard = dryRun ? null : _lock.Acquire();
         config = Sanitize(_store.LoadConfig());
         if (!config.Enabled)
         {
@@ -813,7 +820,7 @@ public sealed class FleetSyncService
 
     public SyncStatus Disable()
     {
-        using var guard = _store.AcquireLock();
+        using var guard = _lock.Acquire();
         var config = Sanitize(_store.LoadConfig());
         _store.SaveConfig(config with { Enabled = false });
         _store.AppendEvent(new SyncEvent
@@ -1029,4 +1036,18 @@ public sealed class FleetSyncService
                 "invalid_params"),
         };
     }
+}
+
+/// <summary>
+/// Narrow boundary around the sync-state lock so callers that must coordinate
+/// with another process can supply an explicit handshake instead of racing.
+/// </summary>
+internal interface ISyncLock
+{
+    IDisposable Acquire();
+}
+
+internal sealed class StoreSyncLock(FleetSyncStore store) : ISyncLock
+{
+    public IDisposable Acquire() => store.AcquireLock();
 }

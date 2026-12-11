@@ -406,26 +406,25 @@ public sealed class SyncCoverageTests
         var error = Assert.Throws<FleetException>(() => new FleetSyncService(repo.Root, provider).Now());
 
         Assert.Equal("sync_disabled", error.Code);
+        Assert.Contains("sync is disabled", error.Message, StringComparison.Ordinal);
         Assert.Equal(0, provider.SnapshotCalls);
     }
 
     [Fact]
-    public async Task NowThrowsWhenAnotherProcessDisablesSyncWhileLockIsHeld()
+    public async Task NowThrowsWhenAnotherProcessDisablesSyncWhileWaitingForTheLock()
     {
         using var repo = new TestRepo();
         var provider = new FakeProvider();
-        var service = new FleetSyncService(repo.Root, provider);
-        _ = service.Enable(Config(), confirmed: true);
+        var store = new FleetSyncStore(repo.Root);
+        store.SaveConfig(Config() with { Enabled = true });
+        using var syncLock = new HandshakeSyncLock(store);
+        var service = new FleetSyncService(repo.Root, provider, syncLock);
 
-        using var held = new FileStream(
-            FleetRoot.SyncLockPath(repo.Root),
-            FileMode.OpenOrCreate,
-            FileAccess.ReadWrite,
-            FileShare.None);
         var pending = Task.Run(() => service.Now());
-        Thread.Sleep(300);
-        new FleetSyncStore(repo.Root).SaveConfig(Config() with { Enabled = false });
-        held.Dispose();
+        Assert.True(syncLock.Waiting.Wait(TimeSpan.FromSeconds(30)), "sync never reached the lock handshake");
+
+        store.SaveConfig(Config() with { Enabled = false });
+        syncLock.Proceed.Set();
 
         var error = await Assert.ThrowsAsync<FleetException>(() => pending);
         Assert.Equal("sync_disabled", error.Code);
@@ -900,6 +899,30 @@ public sealed class SyncCoverageTests
                     Labels = draft.Labels,
                 };
             }
+        }
+    }
+
+    private sealed class HandshakeSyncLock(FleetSyncStore store) : ISyncLock, IDisposable
+    {
+        public ManualResetEventSlim Waiting { get; } = new();
+
+        public ManualResetEventSlim Proceed { get; } = new();
+
+        public IDisposable Acquire()
+        {
+            Waiting.Set();
+            if (!Proceed.Wait(TimeSpan.FromSeconds(30)))
+            {
+                throw new TimeoutException("the lock handshake was never released");
+            }
+
+            return store.AcquireLock();
+        }
+
+        public void Dispose()
+        {
+            Waiting.Dispose();
+            Proceed.Dispose();
         }
     }
 
