@@ -51,13 +51,22 @@ def class_element(
     )
 
 
-def report(classes: list[str], package: str = "OcFleet.Core") -> str:
-    body = "".join(classes)
+def report(
+    classes: list[str],
+    package: str = "OcFleet.Core",
+    omitted: tuple[str, ...] = (),
+) -> str:
+    packages = "".join(
+        f'<package name="{name}" line-rate="1" branch-rate="1">'
+        f"<classes>{''.join(classes) if name == package else ''}</classes>"
+        "</package>"
+        for name in checker.EXPECTED_PACKAGES
+        if name not in omitted
+    )
     return (
         '<?xml version="1.0" encoding="utf-8"?>'
         '<coverage line-rate="1" branch-rate="1" version="1.9" timestamp="0">'
-        f'<packages><package name="{package}" line-rate="1" branch-rate="1">'
-        f'<classes>{body}</classes></package></packages></coverage>'
+        f"<packages>{packages}</packages></coverage>"
     )
 
 
@@ -95,6 +104,35 @@ class CheckDotnetCoverageTests(unittest.TestCase):
         self.assertEqual(0, code, stderr)
         self.assertIn("100.00%", stdout)
         self.assertIn("Coverage is 100%", stdout)
+
+    def test_missing_expected_package_fails(self) -> None:
+        # Arrange
+        covered_line = line(10)
+        fixture = report(
+            [
+                class_element(
+                    "OcFleet.Core.Foo",
+                    "src/Foo.cs",
+                    [covered_line],
+                    [method("Bar", [covered_line])],
+                )
+            ],
+            omitted=("fleetd",),
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "coverage.cobertura.xml").write_text(fixture, encoding="utf-8")
+
+            # Act
+            code, _, stderr = run_checker(root)
+
+        # Assert
+        self.assertEqual(1, code)
+        self.assertIn(
+            "expected package fleetd missing from coverage reports", stderr
+        )
+        self.assertNotIn("expected package OcFleet.Core missing", stderr)
 
     def test_below_100_line_coverage_fails(self) -> None:
         # Arrange
