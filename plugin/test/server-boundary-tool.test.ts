@@ -1,0 +1,88 @@
+// Tool execution and ticker root-resolution collaboration tests: tool calls
+// resolve the session root through the fake host and report engine failures
+// through the registered tool contract.
+import assert from "node:assert/strict"
+import test from "node:test"
+import { ENGINE_PROTOCOL, ENGINE_VERSION } from "../src/engine.ts"
+import { flush, harness, sessionInfo } from "./support/server-boundary.ts"
+
+// ---------------------------------------------------------------------------
+// Tool execution and session root resolution
+// ---------------------------------------------------------------------------
+
+test("tool execution resolves the session root and reports engine failures", async () => {
+    const h = await harness()
+    try {
+        const missing = await h.tool("fleet_show").execute({ id: "T-1" }, {})
+        assert.equal(missing.content, "fleet error: fleet tool request is missing its session")
+
+        h.behavior.get = async (sessionID) => sessionInfo(sessionID, { location: { directory: "  " } })
+        const noRoot = await h.tool("fleet_show").execute({ id: "T-1" }, { sessionID: "ses_blank" })
+        assert.equal(noRoot.content, "fleet error: fleet tool session ses_blank has no project root")
+
+        h.behavior.get = async () => {
+            throw new Error("session offline")
+        }
+        const unreadable = await h.tool("fleet_show").execute({ id: "T-1" }, { sessionID: "ses_error" })
+        assert.equal(unreadable.content, "fleet error: fleet tool session ses_error has no project root")
+
+        h.behavior.get = async (sessionID) => sessionInfo(sessionID, { location: { directory: " /other " } })
+        h.setEngine("tool", () => ({ content: undefined }))
+        const empty = await h.tool("fleet_list").execute(undefined, { sessionID: "ses_other" })
+        assert.equal(empty.content, "")
+        const call = h.engineCalls.findLast((entry) => entry.method === "tool")
+        assert.equal(call?.root, "/other")
+        assert.deepEqual(call?.params.input, {})
+
+        h.setEngine("tool", () => {
+            throw new Error("tool offline")
+        })
+        const failed = await h.tool("fleet_list").execute({ ready: true }, { sessionID: "ses_other" })
+        assert.equal(failed.content, "fleet error: tool offline")
+        const end = h.loading.findLast((entry) => entry.event === "tool_end")
+        assert.equal(end?.data?.ok, false)
+        assert.equal(end?.data?.error, "tool offline")
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("tool execution remembers a second project root for ticker release", async () => {
+    const h = await harness()
+    try {
+        h.behavior.get = async (sessionID) => sessionInfo(sessionID, { location: { directory: "/second" } })
+        await h.tool("fleet_board").execute({}, { sessionID: "ses_second" })
+        h.runCleanup()
+        await flush()
+        const releaseRoots = h.engineCalls
+            .filter((call) => call.method === "loop_ticker" && call.params.action === "release")
+            .map((call) => call.root)
+        assert.deepEqual(releaseRoots.sort(), ["/repo", "/second"])
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("rpc roots are remembered for the ticker loop", async () => {
+    const h = await harness()
+    try {
+        h.setEngine("ping", () => ({
+            ok: true,
+            root: "",
+            initialized: true,
+            version: ENGINE_VERSION,
+            protocol: ENGINE_PROTOCOL,
+        }))
+        await h.handlers().ping({ root: " /other " })
+        h.interval()
+        await flush()
+        const claims = h.engineCalls
+            .filter((call) => call.method === "loop_ticker" && call.params.action === "claim")
+            .map((call) => call.root)
+        assert.deepEqual(claims.sort(), ["/other", "/repo"])
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
