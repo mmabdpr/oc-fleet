@@ -53,10 +53,12 @@ jobs:
 
       - name: Run tests with coverage
         run: >-
-          dotnet test OcFleet.slnx -c Release --no-build
+          dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-build
           --collect:"XPlat Code Coverage"
           --results-directory artifacts/coverage
-          --logger "console;verbosity=normal"
+
+      - name: Enforce 100% .NET coverage
+        run: python3 scripts/check_dotnet_coverage.py artifacts/coverage
 
       - name: Install plugin dependencies
         working-directory: plugin

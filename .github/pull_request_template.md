@@ -18,7 +18,7 @@ Do not include task identifiers, board references, worktree paths, or secrets.
 
 - [ ] `dotnet format OcFleet.slnx --verify-no-changes`
 - [ ] `dotnet build OcFleet.slnx -c Release --no-restore`
-- [ ] `dotnet test OcFleet.slnx -c Release --no-build`
+- [ ] `dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-build --collect:"XPlat Code Coverage" --results-directory artifacts/coverage && python3 scripts/check_dotnet_coverage.py artifacts/coverage`
 - [ ] `cd plugin && npm run lint && npm run format:check && npm run typecheck && npm test`
 - [ ] `cd plugin && npm run build:gui` leaves tracked files unchanged
 

@@ -13,6 +13,7 @@ request back into `dev`.
 
 - .NET SDK 11 (C# 15)
 - Node.js 25+ and npm 11+
+- Python 3 (for the .NET coverage checker)
 - git
 
 The repository pins the .NET SDK in `global.json` and NuGet dependencies in
@@ -27,8 +28,9 @@ Run the same checks CI runs before opening a pull request.
 dotnet restore OcFleet.slnx --locked-mode
 dotnet format OcFleet.slnx --verify-no-changes
 dotnet build OcFleet.slnx -c Release --no-restore
-dotnet test OcFleet.slnx -c Release --no-build \
+dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-build \
   --collect:"XPlat Code Coverage" --results-directory artifacts/coverage
+python3 scripts/check_dotnet_coverage.py artifacts/coverage
 
 cd plugin
 npm ci
@@ -94,10 +96,14 @@ Rejected titles:
 
 ## Tests and coverage
 
-Add or update tests for behavior changes. CI collects .NET coverage with
-coverlet and plugin coverage with Node's built-in test coverage, then uploads
-the reports as artifacts. There is no coverage threshold yet; keep the measured
-baseline visible rather than introducing a brittle gate.
+Add or update tests for behavior changes. Coverage is enforced at 100% line and
+branch for every hand-written .NET assembly and at 100% statements, branches,
+functions, and lines for the plugin. CI runs the runtime `XPlat Code Coverage`
+collector, then `scripts/check_dotnet_coverage.py` on Ubuntu; the plugin merge
+step fails closed when any included file or total is below the floor. Only the
+documented generated-code families are excluded; hand-written code has no
+exclusions, ignores, or suppressions. See [`docs/COVERAGE.md`](docs/COVERAGE.md)
+for the exact commands and the negative proof.
 
 Bug fixes should include a regression test when the failure is reproducible.
 
