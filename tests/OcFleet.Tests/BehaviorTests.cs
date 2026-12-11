@@ -22,7 +22,7 @@ public sealed class BehaviorTests
         var again = board.ClaimTask(claimed.Id)!;
         File.WriteAllText(Path.Combine(again.Worktree!, "src", "a.cs"), "fixed\n");
         GitRunner.Ensure(again.Worktree!, "add", "src/a.cs");
-        GitRunner.Ensure(again.Worktree!, "commit", "-q", "-m", "fix");
+        GitRunner.Ensure(again.Worktree!, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "fix");
         var head = GitRunner.Out(again.Worktree!, ["rev-parse", "HEAD"]);
         _ = board.Submit(again.Id, "fixed", head);
         _ = board.RecordReview(again.Id, "primary", ReviewVerdict.Approve, summary: "ok");
@@ -96,7 +96,7 @@ public sealed class BehaviorTests
         var again = board.ClaimTask(claimed.Id)!;
         File.WriteAllText(Path.Combine(again.Worktree!, "src", "b.cs"), "second\n");
         GitRunner.Ensure(again.Worktree!, "add", "src/b.cs");
-        GitRunner.Ensure(again.Worktree!, "commit", "-q", "-m", "second");
+        GitRunner.Ensure(again.Worktree!, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "second");
         var secondHead = GitRunner.Out(again.Worktree!, ["rev-parse", "HEAD"]);
         _ = board.Submit(again.Id, "second", secondHead);
         _ = board.RecordReview(again.Id, "primary", ReviewVerdict.Approve);
@@ -387,7 +387,7 @@ public sealed class BehaviorTests
         var file = Path.Combine(worktree, "src", name + ".cs");
         File.WriteAllText(file, "// " + name + "\n");
         GitRunner.Ensure(worktree, "add", ".");
-        GitRunner.Ensure(worktree, "commit", "-q", "-m", name);
+        GitRunner.Ensure(worktree, "-c", "commit.gpgsign=false", "commit", "-q", "-m", name);
         return GitRunner.Out(worktree, ["rev-parse", "HEAD"]);
     }
 
@@ -397,12 +397,13 @@ public sealed class BehaviorTests
         {
             Root = Path.Combine(Path.GetTempPath(), "oc-fleet-behavior-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(Root);
-            GitRunner.Ensure(Root, "init", "-q");
+            GitRunner.Ensure(Root, "init", "-q", "--initial-branch=main");
             GitRunner.Ensure(Root, "config", "user.email", "fleet@example.test");
             GitRunner.Ensure(Root, "config", "user.name", "Fleet Test");
+            GitRunner.Ensure(Root, "config", "commit.gpgsign", "false");
             File.WriteAllText(Path.Combine(Root, "README.md"), "test\n");
             GitRunner.Ensure(Root, "add", "README.md");
-            GitRunner.Ensure(Root, "commit", "-q", "-m", "initial");
+            GitRunner.Ensure(Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
             _ = FleetInitializer.Initialize(Root);
         }
 
