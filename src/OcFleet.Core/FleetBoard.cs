@@ -62,17 +62,11 @@ public sealed partial class FleetBoard
             _ = GetTask(check, dependency);
         }
 
-        var reviewCount = request.ReviewCount ?? request.Risk switch
-        {
-            TaskRisk.Trivial => 0,
-            TaskRisk.Standard => 1,
-            TaskRisk.Risky => 2,
-            _ => 1,
-        };
-        reviewCount = Math.Clamp(reviewCount, 0, 2);
-        var verifyRequired = request.VerifyRequired ?? request.Risk == TaskRisk.Risky;
+        var defaults = RiskDefaults(request.Risk);
+        var reviewCount = Math.Clamp(request.ReviewCount ?? defaults.ReviewCount, 0, 2);
+        var verifyRequired = request.VerifyRequired ?? defaults.VerifyRequired;
         var iteration = request.Iteration
-                        ?? int.Parse(check.GetMeta("current_iteration", "1") ?? "1", CultureInfo.InvariantCulture);
+                        ?? int.Parse(check.GetMeta("current_iteration", "1")!, CultureInfo.InvariantCulture);
         var touches = FleetValues.NormalizeTouches(request.Touches);
         var status = request.Ready ? TaskStatus.Ready : TaskStatus.Backlog;
         if (request.Ready)
@@ -86,7 +80,7 @@ public sealed partial class FleetBoard
             using var database = _contexts.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
             var next = int.Parse(
-                database.GetMeta("next_task", "1") ?? "1",
+                database.GetMeta("next_task", "1")!,
                 CultureInfo.InvariantCulture);
             var id = $"T-{next:0000}";
             database.SetMeta("next_task", (next + 1).ToString(CultureInfo.InvariantCulture));
@@ -139,8 +133,7 @@ public sealed partial class FleetBoard
         {
             using var database = _contexts.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
-            var task = database.Tasks.SingleOrDefault(item => item.Id == taskId)
-                       ?? throw new FleetException($"unknown task {taskId}", "unknown_task");
+            var task = RequireTask(database, taskId);
 
             var fields = new Dictionary<string, object?>(StringComparer.Ordinal);
             var title = request.Title?.Trim() ?? task.Title;
@@ -187,14 +180,9 @@ public sealed partial class FleetBoard
                 fields["risk"] = risk.ToDb();
                 if (request.ReviewCount is null && request.VerifyRequired is null)
                 {
-                    reviewCount = risk switch
-                    {
-                        TaskRisk.Trivial => 0,
-                        TaskRisk.Standard => 1,
-                        TaskRisk.Risky => 2,
-                        _ => 1,
-                    };
-                    verifyRequired = risk == TaskRisk.Risky;
+                    var defaults = RiskDefaults(risk);
+                    reviewCount = defaults.ReviewCount;
+                    verifyRequired = defaults.VerifyRequired;
                 }
             }
 
@@ -267,8 +255,7 @@ public sealed partial class FleetBoard
         {
             using var database = _contexts.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
-            var entity = database.Tasks.SingleOrDefault(item => item.Id == taskId)
-                         ?? throw new FleetException($"unknown task {taskId}", "unknown_task");
+            var entity = RequireTask(database, taskId);
             if (entity.Status == TaskStatus.Backlog)
             {
                 entity.Status = TaskStatus.Ready;
@@ -528,7 +515,8 @@ public sealed partial class FleetBoard
                     row.Size,
                     touches,
                     active,
-                    capacity) is null)
+                    capacity,
+                    _config.MaxAttempts) is null)
             {
                 claimableIds.Add(row.Id);
             }
@@ -618,9 +606,11 @@ public sealed partial class FleetBoard
             reasons.Add($"{claimableIds.Count} ready task(s)");
         }
 
-        if (backlogNeedingRefinement > 0
-            && claimableIds.Count == 0
-            && (!capacity.HardBlock && (doing.Length == 0 || capacity.Load < capacity.MaxLoad)))
+        if (ShouldReportBacklogRefinement(
+                backlogNeedingRefinement,
+                claimableIds.Count,
+                doing.Length,
+                capacity))
         {
             reasons.Add($"{backlogNeedingRefinement} backlog task(s) lack acceptance criteria");
         }
@@ -1114,7 +1104,7 @@ public sealed partial class FleetBoard
         }
     }
 
-    private string? ClaimReason(
+    internal string? ClaimReason(
         FleetTask task,
         IReadOnlyList<ActiveWork> active,
         CapacityPlan capacity) =>
@@ -1126,9 +1116,10 @@ public sealed partial class FleetBoard
             task.Size,
             task.Touches,
             active,
-            capacity);
+            capacity,
+            _config.MaxAttempts);
 
-    private string? ClaimReason(
+    internal static string? ClaimReason(
         string taskId,
         TaskStatus status,
         bool depsDone,
@@ -1136,7 +1127,8 @@ public sealed partial class FleetBoard
         TaskSize size,
         IReadOnlyList<string> touches,
         IReadOnlyList<ActiveWork> active,
-        CapacityPlan capacity)
+        CapacityPlan capacity,
+        int maxAttempts)
     {
         if (status != TaskStatus.Ready)
         {
@@ -1148,7 +1140,7 @@ public sealed partial class FleetBoard
             return "dependencies are not done";
         }
 
-        if (attempts >= _config.MaxAttempts)
+        if (attempts >= maxAttempts)
         {
             return "retry limit reached";
         }
@@ -1182,6 +1174,28 @@ public sealed partial class FleetBoard
         return null;
     }
 
+    internal static TaskEntity RequireTask(FleetDbContext database, string taskId) =>
+        database.Tasks.SingleOrDefault(item => item.Id == taskId)
+        ?? throw new FleetException($"unknown task {taskId}", "unknown_task");
+
+    internal static (int ReviewCount, bool VerifyRequired) RiskDefaults(TaskRisk risk) => risk switch
+    {
+        TaskRisk.Trivial => (0, false),
+        TaskRisk.Standard => (1, false),
+        TaskRisk.Risky => (2, true),
+        _ => (1, false),
+    };
+
+    internal static bool ShouldReportBacklogRefinement(
+        int backlogNeedingRefinement,
+        int claimableCount,
+        int doingCount,
+        CapacityPlan capacity) =>
+        backlogNeedingRefinement > 0
+        && claimableCount == 0
+        && !capacity.HardBlock
+        && (doingCount == 0 || capacity.Load < capacity.MaxLoad);
+
     internal static void ValidateReady(string acceptance, TaskSize size)
     {
         if (string.IsNullOrWhiteSpace(acceptance))
@@ -1199,10 +1213,8 @@ public sealed partial class FleetBoard
 
     private static void ValidateDependency(FleetDbContext database, string taskId, string dependsOn)
     {
-        _ = database.Tasks.AsNoTracking().SingleOrDefault(task => task.Id == taskId)
-            ?? throw new FleetException($"unknown task {taskId}", "unknown_task");
-        _ = database.Tasks.AsNoTracking().SingleOrDefault(task => task.Id == dependsOn)
-            ?? throw new FleetException($"unknown task {dependsOn}", "unknown_task");
+        _ = RequireTask(database, taskId);
+        _ = RequireTask(database, dependsOn);
         if (taskId == dependsOn)
         {
             throw new FleetException("a task cannot depend on itself", "invalid_dep");
