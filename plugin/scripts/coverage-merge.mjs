@@ -12,6 +12,8 @@ const vitestReport = path.join(pluginRoot, "coverage/vitest/coverage-final.json"
 const nodeReport = path.join(pluginRoot, "coverage/node/coverage-final.json")
 const outputDir = path.join(pluginRoot, "coverage")
 const sourceRoot = path.join(pluginRoot, "src")
+const REQUIRED_COVERAGE = 100
+const COVERAGE_METRICS = ["statements", "branches", "functions", "lines"]
 
 function fail(message) {
     console.error(`coverage-merge: ${message}`)
@@ -164,6 +166,37 @@ export function mergeCoverageReports(vitestReportData, nodeReportData, sourceRoo
     return { merged, omitted, missing }
 }
 
+function appendMetricFailures(failures, scope, summary) {
+    for (const metric of COVERAGE_METRICS) {
+        const totals = summary[metric]
+        if (totals.covered === totals.total) continue
+        failures.push(
+            `${scope} ${metric}: ${totals.covered}/${totals.total} (${totals.pct}%), required ${REQUIRED_COVERAGE}%`,
+        )
+    }
+}
+
+/**
+ * Enforces the all-source floor on the merged report. The check is
+ * count-based, not percentage-based, so a value that rounds to 100% still
+ * fails when even one statement, branch, function, or line is uncovered. It
+ * also fails closed when an expected source file is absent from the merged
+ * report. Each failure names the scope (total or file) and the metric.
+ */
+export function verifyCoverage(coverageMap, expectedFiles) {
+    const failures = []
+    const coveredFiles = new Set(coverageMap.files())
+    const expected = [...expectedFiles].map((file) => path.resolve(file)).sort()
+    for (const file of expected) {
+        if (!coveredFiles.has(file)) failures.push(`missing from the all-source report: ${file}`)
+    }
+    appendMetricFailures(failures, "total", coverageMap.getCoverageSummary())
+    for (const file of coverageMap.files().sort()) {
+        appendMetricFailures(failures, file, coverageMap.fileCoverageFor(file).toSummary())
+    }
+    return failures
+}
+
 function run() {
     const { merged, omitted, missing } = mergeCoverageReports(
         readCoverageReport(vitestReport),
@@ -175,6 +208,21 @@ function run() {
         fail(
             `all-source report is missing ${missing.length} file(s):\n${missing
                 .map((file) => `  ${path.relative(pluginRoot, file)}`)
+                .join("\n")}`,
+        )
+    }
+
+    // mergeCoverageReports already failed above when a source file is absent
+    // from both authoritative reports, before declaration-only omission. The
+    // threshold gate therefore checks the remaining (non-omitted) files.
+    const expectedFiles = sourceFiles(sourceRoot)
+        .map((file) => path.resolve(file))
+        .filter((file) => !omitted.includes(file))
+    const failures = verifyCoverage(merged, expectedFiles)
+    if (failures.length > 0) {
+        fail(
+            `coverage gate failed: every included file and the total must reach ${REQUIRED_COVERAGE}% on ${COVERAGE_METRICS.join(", ")}:\n${failures
+                .map((failure) => `  ${failure}`)
                 .join("\n")}`,
         )
     }
