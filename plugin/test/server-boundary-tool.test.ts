@@ -151,13 +151,15 @@ test("fleet_pause from the loop session does not interrupt itself", async () => 
 test("fleet_resume clears the engine pause through the tool contract", async () => {
     // Arrange
     const h = await harness()
+    try {
+        // Act
+        const result = await h.tool("fleet_resume").execute({}, { sessionID: "ses_root" })
 
-    // Act
-    const result = await h.tool("fleet_resume").execute({}, { sessionID: "ses_root" })
-
-    // Assert
-    assert.deepEqual(JSON.parse(result.content), { paused: false })
-    assert.ok(h.engineCalls.some((call) => call.method === "loop_resume"))
-    h.runCleanup()
-    await flush()
+        // Assert
+        assert.deepEqual(JSON.parse(result.content), { paused: false })
+        assert.ok(h.engineCalls.some((call) => call.method === "loop_resume"))
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
 })

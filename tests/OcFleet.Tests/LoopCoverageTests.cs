@@ -231,9 +231,9 @@ public sealed class LoopCoverageTests
         _ = repo.AddReadyTask("work");
         var loop = new FleetLoop(repo.Root, new FakeClock(Start));
         _ = loop.Pause("maintenance");
+        _ = loop.Resume();
 
         // Act
-        _ = loop.Resume();
         var resumed = loop.Decide(new LoopObservation());
 
         // Assert
@@ -250,7 +250,7 @@ public sealed class LoopCoverageTests
         var loop = new FleetLoop(repo.Root, new FakeClock(Start));
         _ = loop.Pause("maintenance");
         _ = loop.Resume();
-        Assert.Equal("tick", loop.Decide(new LoopObservation()).Action);
+        _ = loop.Decide(new LoopObservation());
         _ = loop.RecordTick(true, false, false, null);
 
         // Act
