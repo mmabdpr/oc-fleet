@@ -15,12 +15,25 @@ public sealed record TickerLease
 /// One cross-process lease for the background tick loop. The lease lives under
 /// <c>.fleet/loop</c> and expires if its heartbeat stops advancing.
 /// </summary>
-public sealed class FleetTicker(string root)
+public sealed class FleetTicker
 {
     public const int LeaseMs = 45_000;
 
-    private readonly string _path = FleetRoot.TickerPath(root);
-    private readonly string _lockPath = FleetRoot.TickerLockPath(root);
+    private readonly IFleetClock _clock;
+    private readonly string _path;
+    private readonly string _lockPath;
+
+    public FleetTicker(string root)
+        : this(root, new SystemFleetClock())
+    {
+    }
+
+    internal FleetTicker(string root, IFleetClock clock)
+    {
+        _clock = clock;
+        _path = FleetRoot.TickerPath(root);
+        _lockPath = FleetRoot.TickerLockPath(root);
+    }
 
     public bool Claim(string owner, int pid)
     {
@@ -47,7 +60,7 @@ public sealed class FleetTicker(string root)
         {
             Owner = owner,
             Pid = pid,
-            Heartbeat = DateTimeOffset.UtcNow.ToString(
+            Heartbeat = _clock.UtcNow.ToString(
                 "yyyy-MM-ddTHH:mm:ssZ",
                 CultureInfo.InvariantCulture),
         };
@@ -71,14 +84,14 @@ public sealed class FleetTicker(string root)
         return true;
     }
 
-    private static bool Fresh(string heartbeat)
+    private bool Fresh(string heartbeat)
     {
         return DateTimeOffset.TryParse(
                    heartbeat,
                    CultureInfo.InvariantCulture,
                    DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
                    out var at)
-               && DateTimeOffset.UtcNow - at < TimeSpan.FromMilliseconds(LeaseMs);
+               && _clock.UtcNow - at < TimeSpan.FromMilliseconds(LeaseMs);
     }
 
     private TickerLease? Load()
@@ -108,7 +121,7 @@ public sealed class FleetTicker(string root)
     private FileStream Acquire()
     {
         Directory.CreateDirectory(Path.GetDirectoryName(_lockPath)!);
-        var deadline = DateTime.UtcNow.AddSeconds(3);
+        var deadline = _clock.UtcNow.AddSeconds(3);
         while (true)
         {
             try
@@ -119,9 +132,9 @@ public sealed class FleetTicker(string root)
                     FileAccess.ReadWrite,
                     FileShare.None);
             }
-            catch (IOException) when (DateTime.UtcNow < deadline)
+            catch (IOException) when (_clock.UtcNow < deadline)
             {
-                Thread.Sleep(50);
+                _clock.Sleep(TimeSpan.FromMilliseconds(50));
             }
             catch (IOException)
             {
