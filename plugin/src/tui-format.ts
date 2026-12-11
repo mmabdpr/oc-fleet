@@ -139,6 +139,11 @@ export function deliveryBar(delivery?: Delivery, width = 8): string {
     return `CI ${bar(passing, total, width)} ${passing}/${total}`
 }
 
+/**
+ * TUI lane palette. The GUI palette in ./gui-controller.ts intentionally
+ * differs in the `ready` and `cancelled` lanes; see that statusTone comment
+ * before consolidating the two helpers.
+ */
 export function statusTone(status: string): string {
     switch (status) {
         case "doing":
