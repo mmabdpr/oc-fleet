@@ -55,40 +55,69 @@ public sealed record LoopStatusInfo
     public bool Paused { get; init; }
 }
 
-public sealed class FleetLoop(string root)
+internal interface IFleetClock
+{
+    DateTimeOffset UtcNow { get; }
+
+    void Sleep(TimeSpan duration);
+}
+
+internal sealed class SystemFleetClock : IFleetClock
+{
+    public DateTimeOffset UtcNow => DateTimeOffset.UtcNow;
+
+    public void Sleep(TimeSpan duration) => Thread.Sleep(duration);
+}
+
+public sealed class FleetLoop
 {
     public const int ContextLimit = 350_000;
     public const int NoProgressBackoffSeconds = 60;
 
     private static readonly long BackoffMs = NoProgressBackoffSeconds * 1_000L;
-    private readonly string _path = FleetRoot.LoopStatePath(root);
-    private readonly string _lockPath = Path.Combine(FleetRoot.LoopDir(root), "state.lock");
+    private readonly string _root;
+    private readonly IFleetClock _clock;
+    private readonly string _path;
+    private readonly string _lockPath;
+
+    public FleetLoop(string root)
+        : this(root, new SystemFleetClock())
+    {
+    }
+
+    internal FleetLoop(string root, IFleetClock clock)
+    {
+        _root = root;
+        _clock = clock;
+        _path = FleetRoot.LoopStatePath(root);
+        _lockPath = Path.Combine(FleetRoot.LoopDir(root), "state.lock");
+    }
 
     public bool Paused()
     {
-        return File.Exists(FleetRoot.PausePath(root));
+        return File.Exists(FleetRoot.PausePath(_root));
     }
 
     public bool Pause()
     {
-        var path = FleetRoot.PausePath(root);
+        var path = FleetRoot.PausePath(_root);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(
             path,
-            DateTimeOffset.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture) + "\n");
+            _clock.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture) + "\n");
         return true;
     }
 
     public bool Resume()
     {
-        File.Delete(FleetRoot.PausePath(root));
+        File.Delete(FleetRoot.PausePath(_root));
         return true;
     }
 
     public BoardStatus Status(bool force = false)
     {
         var paused = Paused();
-        var status = FleetBoard.Open(root).StatusSummary();
+        var status = FleetBoard.Open(_root).StatusSummary();
         if (paused)
         {
             status = status with
@@ -100,7 +129,7 @@ public sealed class FleetLoop(string root)
         }
 
         var allowed = force || !paused;
-        if (allowed && new FleetRuleReviews(root).Status().Due)
+        if (allowed && new FleetRuleReviews(_root).Status().Due)
         {
             status = status with
             {
@@ -109,7 +138,7 @@ public sealed class FleetLoop(string root)
             };
         }
 
-        if (allowed && new FleetBoardReviews(root).Status().Due)
+        if (allowed && new FleetBoardReviews(_root).Status().Due)
         {
             status = status with
             {
@@ -430,16 +459,16 @@ public sealed class FleetLoop(string root)
 
     private FileStream Acquire()
     {
-        var deadline = DateTime.UtcNow.AddSeconds(3);
+        var deadline = _clock.UtcNow.AddSeconds(3);
         while (true)
         {
             try
             {
                 return new FileStream(_lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             }
-            catch (IOException) when (DateTime.UtcNow < deadline)
+            catch (IOException) when (_clock.UtcNow < deadline)
             {
-                Thread.Sleep(50);
+                _clock.Sleep(TimeSpan.FromMilliseconds(50));
             }
             catch (IOException)
             {
@@ -448,7 +477,7 @@ public sealed class FleetLoop(string root)
         }
     }
 
-    private static long Now() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+    private long Now() => _clock.UtcNow.ToUnixTimeMilliseconds();
 
     private static string? Iso(long? value) =>
         value is long timestamp
