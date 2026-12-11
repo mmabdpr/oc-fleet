@@ -90,11 +90,7 @@ public sealed partial class FleetBoard
         }
 
         var weekAgo = DateTimeOffset.UtcNow.AddDays(-7);
-        var throughput = done.Count(task =>
-        {
-            var completed = FleetTime.Parse(task.CompletedAt);
-            return completed is not null && completed >= weekAgo;
-        });
+        var throughput = done.Count(task => CompletedSince(task, weekAgo));
 
         List<ReviewVerdict> reviewVerdicts;
         using (var database = _contexts.Create())
@@ -136,6 +132,17 @@ public sealed partial class FleetBoard
             ActiveAssumptions = ListAssumptions().Count,
             ByRisk = byRisk,
         };
+    }
+
+    private static bool CompletedSince(FleetTask task, DateTimeOffset since)
+    {
+        var completed = FleetTime.Parse(task.CompletedAt);
+        if (completed is null)
+        {
+            return false;
+        }
+
+        return completed.Value >= since;
     }
 
     private static double Median(List<double> values)
