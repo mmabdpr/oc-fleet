@@ -27,7 +27,18 @@ public static class FleetRoot
     public const string SyncStateName = "state.json";
     public const string SyncLockName = "sync.lock";
 
-    public static string Find(string? explicitRoot = null)
+    public static string Find(string? explicitRoot = null) =>
+        Find(
+            explicitRoot,
+            Environment.GetEnvironmentVariable("FLEET_ROOT"),
+            Environment.CurrentDirectory,
+            new SystemGitProbe());
+
+    internal static string Find(
+        string? explicitRoot,
+        string? environmentRoot,
+        string currentDirectory,
+        IGitProbe git)
     {
         if (!string.IsNullOrWhiteSpace(explicitRoot))
         {
@@ -42,7 +53,6 @@ public static class FleetRoot
             return root;
         }
 
-        var environmentRoot = Environment.GetEnvironmentVariable("FLEET_ROOT");
         if (!string.IsNullOrWhiteSpace(environmentRoot))
         {
             var root = Path.GetFullPath(ExpandHome(environmentRoot));
@@ -52,7 +62,7 @@ public static class FleetRoot
             }
         }
 
-        var current = Path.GetFullPath(Environment.CurrentDirectory);
+        var current = Path.GetFullPath(currentDirectory);
         var directory = new DirectoryInfo(current);
         while (directory is not null)
         {
@@ -64,7 +74,7 @@ public static class FleetRoot
             directory = directory.Parent;
         }
 
-        var common = GitRunner.Out(current, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+        var common = git.Out(current, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
         if (!string.IsNullOrWhiteSpace(common))
         {
             var candidate = Path.GetDirectoryName(Path.GetFullPath(common));
@@ -84,10 +94,12 @@ public static class FleetRoot
             ? Path.GetFullPath(Environment.CurrentDirectory)
             : Path.GetFullPath(ExpandHome(root));
 
-    public static string CanonicalRoot(string start)
+    public static string CanonicalRoot(string start) => CanonicalRoot(start, new SystemGitProbe());
+
+    internal static string CanonicalRoot(string start, IGitProbe git)
     {
         var current = Path.GetFullPath(start);
-        var common = GitRunner.Out(current, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+        var common = git.Out(current, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
         if (!string.IsNullOrWhiteSpace(common))
         {
             var parent = Path.GetDirectoryName(Path.GetFullPath(common));
@@ -181,4 +193,22 @@ public static class FleetRoot
 
         return value;
     }
+}
+
+internal interface IGitProbe
+{
+    string? Out(string root, IReadOnlyList<string> arguments);
+
+    bool IsInsideWorkTree(string root);
+
+    string? CurrentBranch(string root);
+}
+
+internal sealed class SystemGitProbe : IGitProbe
+{
+    public string? Out(string root, IReadOnlyList<string> arguments) => GitRunner.Out(root, arguments);
+
+    public bool IsInsideWorkTree(string root) => GitRunner.IsInsideWorkTree(root);
+
+    public string? CurrentBranch(string root) => GitRunner.CurrentBranch(root);
 }
