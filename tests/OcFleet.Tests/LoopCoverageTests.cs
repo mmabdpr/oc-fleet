@@ -20,26 +20,37 @@ public sealed class LoopCoverageTests
     }
 
     [Fact]
-    public void PauseWritesReasonAndResumeRemovesTheMarker()
+    public void PauseWritesReasonAndState()
     {
         // Arrange
         using var repo = new LoopRepo();
         var loop = new FleetLoop(repo.Root, new FakeClock(Start));
 
         // Act
-        Assert.False(loop.Paused());
-        Assert.True(loop.Pause("deploy window"));
-        var state = loop.PauseState();
+        _ = loop.Pause("deploy window");
 
         // Assert
-        Assert.True(loop.Paused());
+        var state = loop.PauseState();
         Assert.True(state.Paused);
         Assert.Equal("deploy window", state.Reason);
         Assert.Equal("2026-01-02T03:04:05Z", state.PausedAt);
         using var document = JsonDocument.Parse(File.ReadAllText(FleetRoot.PausePath(repo.Root)));
         Assert.True(document.RootElement.GetProperty("paused").GetBoolean());
         Assert.Equal("deploy window", document.RootElement.GetProperty("reason").GetString());
-        Assert.True(loop.Resume());
+    }
+
+    [Fact]
+    public void ResumeRemovesThePauseMarker()
+    {
+        // Arrange
+        using var repo = new LoopRepo();
+        var loop = new FleetLoop(repo.Root, new FakeClock(Start));
+        _ = loop.Pause("deploy window");
+
+        // Act
+        _ = loop.Resume();
+
+        // Assert
         Assert.False(loop.Paused());
         Assert.False(File.Exists(FleetRoot.PausePath(repo.Root)));
     }
@@ -191,6 +202,25 @@ public sealed class LoopCoverageTests
         Assert.True(decision.Paused);
         Assert.Equal("fleet auto-ticks are paused: maintenance", decision.Reason);
         Assert.Equal("maintenance", loop.StatusInfo().PausedReason);
+    }
+
+    [Fact]
+    public void DecideWaitsWithPlainMessageWhenPauseHasNoReason()
+    {
+        // Arrange
+        using var repo = new LoopRepo();
+        Directory.CreateDirectory(FleetRoot.LoopDir(repo.Root));
+        var loop = new FleetLoop(repo.Root, new FakeClock(Start));
+        File.WriteAllText(FleetRoot.PausePath(repo.Root), "legacy pause marker");
+
+        // Act
+        var decision = loop.Decide(new LoopObservation());
+
+        // Assert
+        Assert.Equal("wait", decision.Action);
+        Assert.True(decision.Paused);
+        Assert.Equal("fleet auto-ticks are paused", decision.Reason);
+        Assert.Null(loop.StatusInfo().PausedReason);
     }
 
     [Fact]

@@ -62,6 +62,21 @@ public sealed class EngineCoverageTests
     }
 
     [Fact]
+    public void LoopPreflightReportsActiveWithoutAPauseMarker()
+    {
+        // Arrange
+        using var harness = new Harness();
+
+        // Act
+        var result = Json(harness.Dispatch("loop_preflight"));
+
+        // Assert
+        Assert.True(result.GetProperty("initialized").GetBoolean());
+        Assert.False(result.GetProperty("paused").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, result.GetProperty("paused_reason").ValueKind);
+    }
+
+    [Fact]
     public void LoopPauseRecordsAReason()
     {
         // Arrange
