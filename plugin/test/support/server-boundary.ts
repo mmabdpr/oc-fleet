@@ -1,0 +1,389 @@
+import assert from "node:assert/strict"
+import { setupFleetServer } from "../../src/server.ts"
+import type { FleetEnginePort, FleetServerDeps, FleetServerHost, FleetServerRpcHandlers } from "../../src/server.ts"
+import { ENGINE_PROTOCOL, ENGINE_VERSION } from "../../src/engine.ts"
+import { LOOP_AGENT, LOOP_TITLE } from "../../src/loop-session.ts"
+
+// Collaboration tests: setupFleetServer receives a fake OpenCode host (session,
+// storage, rpc, tool) and injected engine/process/logging ports. The fakes
+// implement the narrow FleetServerHost/FleetServerDeps contracts; no unowned
+// host types are mocked.
+
+export type HostSessionInfo = Awaited<ReturnType<FleetServerHost["session"]["get"]>>
+export type HostSessionMessage = Awaited<ReturnType<FleetServerHost["session"]["context"]>>[number]
+export type HostSessionForm = Awaited<ReturnType<FleetServerHost["session"]["form"]["list"]>>[number]
+export type ListInput = Parameters<FleetServerHost["session"]["list"]>[0]
+export type ToolRegistration = {
+    name: string
+    description: string
+    input: { type: "object"; properties: Record<string, unknown>; required?: string[]; additionalProperties: false }
+    execute: (input: unknown, context: { sessionID?: string }) => Promise<{ content: string }>
+}
+export type HookHandler = (event: { agent: string; tool: string; input: unknown }) => void
+export type EngineHandler = (params: Record<string, unknown>, root: string | undefined) => unknown
+
+export const ROOT = "/repo"
+export const PARENT = "ses_parent"
+
+export function sessionInfo(id: string, overrides: Partial<HostSessionInfo> = {}): HostSessionInfo {
+    return {
+        id,
+        parentID: null,
+        agent: "fleet",
+        title: "Main fleet chat",
+        location: { directory: ROOT },
+        time: {},
+        ...overrides,
+    }
+}
+
+export function loopInfo(sessionID: string, overrides: Partial<HostSessionInfo> = {}): HostSessionInfo {
+    return sessionInfo(sessionID, {
+        parentID: PARENT,
+        agent: LOOP_AGENT,
+        title: LOOP_TITLE,
+        ...overrides,
+    })
+}
+
+export function deferred<T>() {
+    let resolve!: (value: T) => void
+    let reject!: (error: unknown) => void
+    const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+        resolve = resolvePromise
+        reject = rejectPromise
+    })
+    return { promise, resolve, reject }
+}
+
+export async function flush(turns = 4): Promise<void> {
+    for (let index = 0; index < turns; index += 1) {
+        await new Promise<void>((resolve) => setImmediate(resolve))
+    }
+}
+
+export type HookMode = "ok" | "missing" | "reject"
+
+export type HarnessOptions = {
+    root?: string
+    canonical?: string | null
+    hook?: HookMode
+    ensureCompatible?: () => Promise<void>
+}
+
+export function createHarness(options: HarnessOptions = {}) {
+    const root = options.root ?? ROOT
+    const canonical = options.canonical === undefined ? root : options.canonical
+
+    const logs = { info: [] as string[], warn: [] as string[], error: [] as string[] }
+    const loading: Array<{ root: string; event: string; data: Record<string, unknown> | undefined }> = []
+    const storageValues = new Map<string, unknown>()
+    const storageSets: Array<[string, string]> = []
+    const storageRemoves: string[] = []
+    const sessionCalls = {
+        get: [] as string[],
+        list: [] as ListInput[],
+        switchAgent: [] as Array<{ sessionID: string; agent: string }>,
+        update: [] as Array<{ sessionID: string; title?: string; archived?: boolean }>,
+        remove: [] as string[],
+        context: [] as string[],
+        forms: [] as string[],
+        compact: [] as string[],
+        wait: [] as string[],
+        create: [] as Array<{ title: string; agent: string; parentID: string }>,
+        interrupt: [] as string[],
+        prompt: [] as Array<{ sessionID: string; text: string; delivery: "queue" }>,
+    }
+    const engineCalls: Array<{ method: string; params: Record<string, unknown>; root: string | undefined }> = []
+    const engineRoots: string[] = []
+    const engineHandlers = new Map<string, EngineHandler>([
+        [
+            "loop_ticker",
+            (params) => {
+                if (params.action === "claim") return true
+                return undefined
+            },
+        ],
+        ["loop_preflight", () => ({ initialized: true })],
+        ["loop_decision", () => ({ action: "tick", reason: "ready" })],
+        ["loop_tick", () => ({ ok: true })],
+        ["loop_status", () => ({ paused: false, ticks: 1 })],
+        ["loop_reset", () => ({})],
+        ["loop_pause", () => ({})],
+        ["loop_resume", () => ({})],
+        ["tool", () => ({ content: "tool output" })],
+        [
+            "ping",
+            () => ({
+                ok: true,
+                root: ROOT,
+                initialized: true,
+                version: ENGINE_VERSION,
+                protocol: ENGINE_PROTOCOL,
+            }),
+        ],
+        [
+            "ensure",
+            () => ({
+                ok: true,
+                root: ROOT,
+                initialized: true,
+                version: ENGINE_VERSION,
+                protocol: ENGINE_PROTOCOL,
+                restarted: false,
+            }),
+        ],
+    ])
+
+    const behavior = {
+        ensureCompatible: options.ensureCompatible ?? (async (): Promise<void> => undefined),
+        get: async (sessionID: string): Promise<HostSessionInfo> => sessionInfo(sessionID),
+        list: async (_input: ListInput): Promise<{ data: HostSessionInfo[] }> => ({ data: [sessionInfo(PARENT)] }),
+        switchAgent: async (_input: { sessionID: string; agent: string }): Promise<void> => undefined,
+        update: async (_input: { sessionID: string; title?: string; archived?: boolean }): Promise<void> => undefined,
+        remove: async (_sessionID: string): Promise<void> => undefined,
+        context: async (_sessionID: string): Promise<HostSessionMessage[]> => [],
+        forms: async (_sessionID: string): Promise<HostSessionForm[]> => [],
+        compact: async (_sessionID: string): Promise<void> => undefined,
+        wait: async (_sessionID: string): Promise<unknown> => undefined,
+        create: async (input: { title: string; agent: string; parentID: string }): Promise<HostSessionInfo> =>
+            loopInfo("ses_created", { parentID: input.parentID, agent: input.agent, title: input.title }),
+        interrupt: async (_sessionID: string): Promise<void> => undefined,
+        prompt: async (_input: { sessionID: string; text: string; delivery: "queue" }): Promise<unknown> => undefined,
+        storageGet: async (key: string): Promise<unknown> => storageValues.get(key),
+        storageSet: async (key: string, value: string): Promise<void> => {
+            storageSets.push([key, value])
+            storageValues.set(key, value)
+        },
+        storageRemove: async (key: string): Promise<void> => {
+            storageRemoves.push(key)
+            storageValues.delete(key)
+        },
+        dispose: async (): Promise<void> => undefined,
+    }
+
+    async function engineCall<T = unknown>(
+        method: string,
+        params: Record<string, unknown> = {},
+        callRoot?: string,
+    ): Promise<T> {
+        engineCalls.push({ method, params, root: callRoot })
+        const handler = engineHandlers.get(method)
+        if (!handler) return undefined as T
+        return (await handler(params, callRoot)) as T
+    }
+
+    const engine: FleetEnginePort = {
+        ensureCompatible: async () => await behavior.ensureCompatible(),
+        call: engineCall,
+        ping: async (callRoot) => await engineCall("ping", {}, callRoot),
+        ensure: async (callRoot) => await engineCall("ensure", {}, callRoot),
+    }
+
+    const registrations = {
+        handlers: undefined as FleetServerRpcHandlers | undefined,
+        tools: new Map<string, ToolRegistration>(),
+        hook: undefined as HookHandler | undefined,
+        namespace: undefined as { name: string; description: string } | undefined,
+    }
+    let intervalCallback: (() => void) | undefined
+    const intervalHandle = 1 as unknown as ReturnType<typeof setInterval>
+    const clearIntervalCalls: Array<ReturnType<typeof setInterval>> = []
+
+    const host: FleetServerHost = {
+        location: {
+            project: canonical === null ? undefined : { canonical },
+            directory: root,
+        },
+        storage: {
+            get: async (key) => await behavior.storageGet(key),
+            set: async (key, value) => {
+                await behavior.storageSet(key, value)
+            },
+            remove: async (key) => {
+                await behavior.storageRemove(key)
+            },
+        },
+        session: {
+            get: async ({ sessionID }) => {
+                sessionCalls.get.push(sessionID)
+                return await behavior.get(sessionID)
+            },
+            list: async (input) => {
+                sessionCalls.list.push(input)
+                return await behavior.list(input)
+            },
+            switchAgent: async (input) => {
+                sessionCalls.switchAgent.push(input)
+                await behavior.switchAgent(input)
+            },
+            update: async (input) => {
+                sessionCalls.update.push(input)
+                await behavior.update(input)
+            },
+            remove: async ({ sessionID }) => {
+                sessionCalls.remove.push(sessionID)
+                await behavior.remove(sessionID)
+            },
+            context: async ({ sessionID }) => {
+                sessionCalls.context.push(sessionID)
+                return await behavior.context(sessionID)
+            },
+            form: {
+                list: async ({ sessionID }) => {
+                    sessionCalls.forms.push(sessionID)
+                    return await behavior.forms(sessionID)
+                },
+            },
+            compact: async ({ sessionID }) => {
+                sessionCalls.compact.push(sessionID)
+                await behavior.compact(sessionID)
+            },
+            wait: async ({ sessionID }) => {
+                sessionCalls.wait.push(sessionID)
+                return await behavior.wait(sessionID)
+            },
+            create: async (input) => {
+                sessionCalls.create.push(input)
+                return await behavior.create(input)
+            },
+            interrupt: async ({ sessionID }) => {
+                sessionCalls.interrupt.push(sessionID)
+                await behavior.interrupt(sessionID)
+            },
+            prompt: async (input) => {
+                sessionCalls.prompt.push(input)
+                return await behavior.prompt(input)
+            },
+        },
+        rpc: {
+            register: async (_definition, handlers) => {
+                registrations.handlers = handlers
+                return { registered: true }
+            },
+        },
+        tool: {
+            transform: async (editor) => {
+                editor({
+                    namespace: (input) => {
+                        registrations.namespace = input
+                    },
+                    add: (input) => {
+                        registrations.tools.set(input.name, input)
+                    },
+                })
+            },
+        },
+    }
+
+    if (options.hook !== "missing") {
+        host.tool.hook =
+            options.hook === "reject"
+                ? async () => {
+                      throw new Error("hook denied")
+                  }
+                : async (_event, handler) => {
+                      registrations.hook = handler
+                      return {
+                          dispose: async () => {
+                              await behavior.dispose()
+                          },
+                      }
+                  }
+    }
+
+    const deps: FleetServerDeps = {
+        engine: (projectRoot) => {
+            engineRoots.push(projectRoot)
+            return engine
+        },
+        loading: (projectRoot, event, data) => {
+            loading.push({ root: projectRoot, event, data })
+        },
+        loadingLogPath: (projectRoot) => `${projectRoot}/.fleet/logs/loading.jsonl`,
+        uuid: () => "ticker-owner",
+        now: () => 1234,
+        pid: 4242,
+        setInterval: (callback) => {
+            intervalCallback = callback
+            return intervalHandle
+        },
+        clearInterval: (handle) => {
+            clearIntervalCalls.push(handle)
+        },
+        console: {
+            info: (message) => logs.info.push(String(message)),
+            warn: (message) => logs.warn.push(String(message)),
+            error: (message) => logs.error.push(String(message)),
+        },
+    }
+
+    let cleanup: (() => void) | undefined
+    const setup = setupFleetServer(host, deps).then((value) => {
+        cleanup = value
+        return value
+    })
+
+    function handlers(): FleetServerRpcHandlers {
+        assert.ok(registrations.handlers, "rpc handlers were registered")
+        return registrations.handlers
+    }
+
+    function tool(name: string): ToolRegistration {
+        const registration = registrations.tools.get(name)
+        assert.ok(registration, `${name} was registered`)
+        return registration
+    }
+
+    function setEngine(method: string, handler: EngineHandler): void {
+        engineHandlers.set(method, handler)
+    }
+
+    return {
+        root,
+        host,
+        deps,
+        behavior,
+        engineCalls,
+        engineRoots,
+        setEngine,
+        logs,
+        loading,
+        storage: { values: storageValues, sets: storageSets, removes: storageRemoves },
+        sessionCalls,
+        registrations,
+        handlers,
+        tool,
+        clearIntervalCalls,
+        async ready() {
+            await setup
+            return this
+        },
+        interval() {
+            assert.ok(intervalCallback, "ticker interval was registered")
+            intervalCallback()
+        },
+        runCleanup() {
+            assert.ok(cleanup, "setup returned a cleanup")
+            cleanup()
+        },
+        flush,
+    }
+}
+
+export async function harness(options: HarnessOptions = {}) {
+    return await createHarness(options).ready()
+}
+
+export function engineMethods(h: Awaited<ReturnType<typeof harness>>): string[] {
+    return h.engineCalls.map((call) => call.method)
+}
+
+export function decisionSequence(decisions: Array<Record<string, unknown>>): EngineHandler {
+    let index = 0
+    return () => {
+        const decision = decisions[Math.min(index, decisions.length - 1)]
+        index += 1
+        return decision
+    }
+}
