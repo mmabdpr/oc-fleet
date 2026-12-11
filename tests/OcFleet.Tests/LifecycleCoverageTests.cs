@@ -1,0 +1,758 @@
+using OcFleet.Core;
+using TaskStatus = OcFleet.Core.TaskStatus;
+
+namespace OcFleet.Tests;
+
+/// <summary>
+/// Collaboration tests for the lifecycle partial. Each scenario drives the
+/// public board API over a real SQLite board and real git worktrees, then
+/// asserts the observable state transitions. The guard tests at the end cover
+/// the shared task and status checks used by the lifecycle writes.
+/// </summary>
+public sealed class LifecycleCoverageTests
+{
+    // --------------------------------------------------------------- claims
+
+    [Fact]
+    public void ClaimNextUsesTheRequestedLeaseAndBlocksAtTheRetryLimit()
+    {
+        using var repo = new Repo();
+        Configure(repo.Root, config => config.MaxAttempts = 1);
+        var board = FleetBoard.Open(repo.Root);
+        var task = AddReady(board, "retry limit");
+
+        var claimed = board.ClaimNext("worker", "session-1", leaseMinutes: 5);
+
+        Assert.NotNull(claimed);
+        Assert.Equal(TaskStatus.Doing, claimed.Status);
+        Assert.Equal("worker", claimed.Owner);
+        Assert.Equal("session-1", claimed.OwnerSession);
+        var lease = FleetTime.Parse(claimed.LeaseUntil);
+        Assert.NotNull(lease);
+        Assert.InRange(
+            lease.Value,
+            DateTimeOffset.UtcNow.AddMinutes(4),
+            DateTimeOffset.UtcNow.AddMinutes(6));
+
+        _ = board.Handoff(claimed.Id, "handed back", "claim again");
+        Assert.Equal(TaskStatus.Ready, board.GetTask(task.Id).Status);
+
+        Assert.Null(board.ClaimNext("worker"));
+
+        var blocked = board.GetTask(task.Id);
+        Assert.Equal(TaskStatus.Blocked, blocked.Status);
+        Assert.Equal("retry limit reached", blocked.BlockedReason);
+        Assert.Equal(1, blocked.Attempts);
+    }
+
+    [Fact]
+    public void ClaimTaskUsesTheRequestedLease()
+    {
+        using var repo = new Repo();
+        var board = FleetBoard.Open(repo.Root);
+        var task = AddReady(board, "claim directly");
+
+        var claimed = board.ClaimTask(task.Id, "worker", "session-2", leaseMinutes: 15);
+
+        Assert.Equal(TaskStatus.Doing, claimed.Status);
+        Assert.Equal("worker", claimed.Owner);
+        Assert.Equal("session-2", claimed.OwnerSession);
+        var lease = FleetTime.Parse(claimed.LeaseUntil);
+        Assert.NotNull(lease);
+        Assert.InRange(
+            lease.Value,
+            DateTimeOffset.UtcNow.AddMinutes(14),
+            DateTimeOffset.UtcNow.AddMinutes(16));
+    }
+
+    [Fact]
+    public void ResolveBaseRefPrefersTheRemoteRefThenFallsBackToConfiguredRefs()
+    {
+        using var repo = new Repo();
+        var board = FleetBoard.Open(repo.Root);
+        GitRunner.Ensure(repo.Root, "remote", "add", "origin", repo.Root);
+
+        // The remote exists but has no fetched base yet, so the configured
+        // local branch wins.
+        Assert.Equal("main", board.ResolveBaseRef());
+
+        GitRunner.Ensure(repo.Root, "update-ref", "refs/remotes/origin/main", "HEAD");
+        Assert.Equal("origin/main", board.ResolveBaseRef());
+    }
+
+    [Fact]
+    public void ResolveBaseRefFallsBackToHeadWhenNoCandidateExists()
+    {
+        using var repo = new Repo(commit: false);
+        var board = FleetBoard.Open(repo.Root);
+
+        Assert.Equal("HEAD", board.ResolveBaseRef());
+    }
+
+    // ---------------------------------------------------------- work session
+
+    [Fact]
+    public void AttachSessionStoresTheSessionAndLogsIt()
+    {
+        using var repo = new Repo();
+        var board = FleetBoard.Open(repo.Root);
+        var task = AddReady(board, "attach session");
+
+        var attached = board.AttachSession(task.Id, "session-3", "worker");
+
+        Assert.Equal("session-3", attached.OwnerSession);
+        Assert.Contains(
+            board.GetTask(task.Id, includeReviews: true).Events!,
+            item => item.Kind == "session_attached");
+    }
+
+    [Fact]
+    public void HeartbeatExtendsTheLeaseAndRejectsInactiveTasks()
+    {
+        using var repo = new Repo();
+        var board = FleetBoard.Open(repo.Root);
+        _ = AddReady(board, "heartbeat");
+        var claimed = board.ClaimNext("worker", "session-4")!;
+        var idle = AddReady(board, "idle heartbeat");
+
+        var beat = board.Heartbeat(claimed.Id, 10);
+        var lease = FleetTime.Parse(beat.LeaseUntil);
+        Assert.NotNull(lease);
+        Assert.InRange(
+            lease.Value,
+            DateTimeOffset.UtcNow.AddMinutes(9),
+            DateTimeOffset.UtcNow.AddMinutes(11));
+
+        var defaulted = board.Heartbeat(claimed.Id);
+        var defaultLease = FleetTime.Parse(defaulted.LeaseUntil);
+        Assert.NotNull(defaultLease);
+        Assert.InRange(
+            defaultLease.Value,
+            DateTimeOffset.UtcNow.AddMinutes(89),
+            DateTimeOffset.UtcNow.AddMinutes(91));
+
+        var notInProgress = Assert.Throws<FleetException>(() => board.Heartbeat(idle.Id));
+        Assert.Equal("not_in_progress", notInProgress.Code);
+
+        var unknown = Assert.Throws<FleetException>(() => board.Heartbeat("T-9999"));
+        Assert.Equal("unknown_task", unknown.Code);
+    }
+
+    [Fact]
+    public void CheckpointAppendsNotesAndHonorsTheLeaseOption()
+    {
+        using var repo = new Repo();
+        var board = FleetBoard.Open(repo.Root);
+        _ = AddReady(board, "checkpoint");
+        var claimed = board.ClaimNext("worker")!;
+        var extended = board.Heartbeat(claimed.Id, 30).LeaseUntil;
+
+        var withoutLease = board.Checkpoint(
+            claimed.Id,
+            "  first note  ",
+            "  do next  ",
+            extendLease: false);
+
+        Assert.Equal(extended, withoutLease.LeaseUntil);
+        Assert.Contains("first note", withoutLease.Checkpoint, StringComparison.Ordinal);
+        Assert.Contains("NEXT: do next", withoutLease.Checkpoint, StringComparison.Ordinal);
+
+        var noteOnly = board.Checkpoint(claimed.Id, "second note");
+
+        Assert.Contains("second note", noteOnly.Checkpoint, StringComparison.Ordinal);
+        Assert.Equal(1, CountOccurrences(noteOnly.Checkpoint, "NEXT:"));
+        var lease = FleetTime.Parse(noteOnly.LeaseUntil);
+        Assert.NotNull(lease);
+        Assert.InRange(
+            lease.Value,
+            DateTimeOffset.UtcNow.AddMinutes(89),
+            DateTimeOffset.UtcNow.AddMinutes(91));
+
+        _ = board.BlockTask(claimed.Id, "waiting");
+        var blockedNote = board.Checkpoint(claimed.Id, "blocked note");
+        Assert.Contains("blocked note", blockedNote.Checkpoint, StringComparison.Ordinal);
+
+        var idle = AddReady(board, "idle checkpoint");
+        var invalid = Assert.Throws<FleetException>(() => board.Checkpoint(idle.Id, "nope"));
+        Assert.Equal("invalid_state", invalid.Code);
+
+        var unknown = Assert.Throws<FleetException>(() => board.Checkpoint("T-9999", "nope"));
+        Assert.Equal("unknown_task", unknown.Code);
+    }
+
+    [Fact]
+    public void HandoffReturnsTheTaskToReadyWithACheckpoint()
+    {
+        using var repo = new Repo();
+        var board = FleetBoard.Open(repo.Root);
+        _ = AddReady(board, "handoff");
+        var claimed = board.ClaimNext("worker", "session-5")!;
+
+        var handed = board.Handoff(claimed.Id, "half done", "finish the rest");
+
+        Assert.Equal(TaskStatus.Ready, handed.Status);
+        Assert.Null(handed.Owner);
+        Assert.Null(handed.OwnerSession);
+        Assert.Null(handed.LeaseUntil);
+        Assert.Contains("half done", handed.Checkpoint, StringComparison.Ordinal);
+        Assert.Contains("NEXT: finish the rest", handed.Checkpoint, StringComparison.Ordinal);
+        Assert.Contains(
+            board.GetTask(claimed.Id, includeReviews: true).Events!,
+            item => item.Kind == "handoff");
+    }
+
+    // --------------------------------------------------------------- submit
+
+    [Fact]
+    public void SubmitRejectsTasksThatAreNotInProgressOrLackACleanWorktree()
+    {
+        using var repo = new Repo();
+        var board = FleetBoard.Open(repo.Root);
+
+        var idle = AddTask(board, "idle submit");
+        var notInProgress = Assert.Throws<FleetException>(() => board.Submit(idle.Id, head: "abc"));
+        Assert.Equal("not_in_progress", notInProgress.Code);
+
+        var missing = AddTask(board, "missing worktree");
+        var missingPath = board.WorktreePath(missing.Id);
+        SetState(repo.Root, missing.Id, entity =>
+        {
+            entity.Status = TaskStatus.Doing;
+            entity.Worktree = missingPath;
+        });
+        var missingError = Assert.Throws<FleetException>(() => board.Submit(missing.Id, head: "abc"));
+        Assert.Equal("worktree_error", missingError.Code);
+
+        var outside = Directory.CreateTempSubdirectory("oc-fleet-not-git-");
+        try
+        {
+            var notGit = AddTask(board, "not a git worktree");
+            SetState(repo.Root, notGit.Id, entity =>
+            {
+                entity.Status = TaskStatus.Doing;
+                entity.Worktree = outside.FullName;
+            });
+            var gitError = Assert.Throws<FleetException>(() => board.Submit(notGit.Id, head: "abc"));
+            Assert.Equal("git_failed", gitError.Code);
+        }
+        finally
+        {
+            outside.Delete(recursive: true);
+        }
+
+        var unborn = AddTask(board, "unborn worktree");
+        var unbornPath = InitRepository(board.WorktreePath(unborn.Id));
+        SetState(repo.Root, unborn.Id, entity =>
+        {
+            entity.Status = TaskStatus.Doing;
+            entity.Worktree = unbornPath;
+        });
+        var headError = Assert.Throws<FleetException>(() => board.Submit(unborn.Id, head: "abc"));
+        Assert.Equal("missing_head", headError.Code);
+    }
+
+    [Fact]
+    public void SubmitChecksTheHeadAndMovesTheTaskToReview()
+    {
+        using var repo = new Repo();
+        var board = FleetBoard.Open(repo.Root);
+        _ = AddReady(board, "submit");
+        var claimed = board.ClaimNext("worker")!;
+
+        File.WriteAllText(Path.Combine(claimed.Worktree!, "dirty.txt"), "uncommitted\n");
+        var dirty = Assert.Throws<FleetException>(() => board.Submit(claimed.Id, head: "abc"));
+        Assert.Equal("dirty_worktree", dirty.Code);
+
+        File.Delete(Path.Combine(claimed.Worktree!, "dirty.txt"));
+        var head = Commit(claimed.Worktree!, "change");
+
+        var mismatch = Assert.Throws<FleetException>(() => board.Submit(claimed.Id, head: "0000"));
+        Assert.Equal("head_mismatch", mismatch.Code);
+
+        var submitted = board.Submit(claimed.Id, "done", head, "tests pass", ["dotnet test"]);
+
+        Assert.Equal(TaskStatus.Review, submitted.Status);
+        Assert.Equal(head, submitted.HeadSha);
+        Assert.Null(submitted.Owner);
+        Assert.Null(submitted.LeaseUntil);
+        Assert.Contains(
+            board.GetTask(claimed.Id, includeReviews: true).Events!,
+            item => item.Kind == "submitted");
+    }
+
+    // ---------------------------------------------------- review and finish
+
+    [Fact]
+    public void RecordReviewValidatesStateAndFallsBackToTheSummary()
+    {
+        using var repo = new Repo();
+        var board = FleetBoard.Open(repo.Root);
+        var idle = AddTask(board, "idle review");
+        var invalid = Assert.Throws<FleetException>(
+            () => board.RecordReview(idle.Id, "primary", ReviewVerdict.Approve));
+        Assert.Equal("invalid_state", invalid.Code);
+
+        var task = AddTask(board, "review");
+        SetState(repo.Root, task.Id, entity => entity.Status = TaskStatus.Review);
+
+        var blocked = board.RecordReview(
+            task.Id,
+            "fallback",
+            ReviewVerdict.Block,
+            summary: "needs work");
+
+        Assert.Equal(TaskStatus.Ready, blocked.Status);
+        Assert.Contains("REVIEW BLOCK (fallback): needs work", blocked.Checkpoint, StringComparison.Ordinal);
+        Assert.Contains(
+            board.GetTask(task.Id, includeReviews: true).Events!,
+            item => item.Kind == "review_blocked");
+    }
+
+    [Fact]
+    public void RecordVerificationValidatesStateAndStoresTheVerdict()
+    {
+        using var repo = new Repo();
+        var board = FleetBoard.Open(repo.Root);
+        var idle = AddTask(board, "idle verify");
+        var invalid = Assert.Throws<FleetException>(
+            () => board.RecordVerification(idle.Id, VerificationStatus.Pass));
+        Assert.Equal("invalid_state", invalid.Code);
+
+        var task = AddTask(board, "verify");
+        SetState(repo.Root, task.Id, entity => entity.Status = TaskStatus.Review);
+
+        var verified = board.RecordVerification(task.Id, VerificationStatus.Pass, "evidence");
+
+        Assert.True(verified.Verified);
+        Assert.Contains(
+            board.GetTask(task.Id, includeReviews: true).Events!,
+            item => item.Kind == "verification");
+    }
+
+    [Fact]
+    public void FinishRequiresApprovalsOrADegradedReason()
+    {
+        using var repo = new Repo();
+        var board = FleetBoard.Open(repo.Root);
+        var idle = AddTask(board, "idle finish");
+        var invalid = Assert.Throws<FleetException>(() => board.Finish(idle.Id));
+        Assert.Equal("invalid_state", invalid.Code);
+
+        var unapproved = AddTask(board, "unapproved", reviewCount: 2);
+        SetState(repo.Root, unapproved.Id, entity => entity.Status = TaskStatus.Review);
+        var missing = Assert.Throws<FleetException>(() => board.Finish(unapproved.Id));
+        Assert.Equal("review_incomplete", missing.Code);
+
+        var partial = AddTask(board, "partial", reviewCount: 2);
+        SetState(repo.Root, partial.Id, entity => entity.Status = TaskStatus.Review);
+        _ = board.RecordReview(partial.Id, "primary", ReviewVerdict.Approve, summary: "ok");
+        var undegraded = Assert.Throws<FleetException>(() => board.Finish(partial.Id));
+        Assert.Equal("review_incomplete", undegraded.Code);
+
+        var finished = board.Finish(partial.Id, "done", degradedReason: "single reviewer");
+
+        Assert.Equal(TaskStatus.Done, finished.Status);
+        Assert.NotNull(finished.CompletedAt);
+        Assert.Null(finished.Owner);
+        Assert.Null(finished.LeaseUntil);
+        Assert.Contains(
+            board.GetTask(partial.Id, includeReviews: true).Events!,
+            item => item.Kind == "finished");
+    }
+
+    [Fact]
+    public void FinishRequiresAPassingVerificationWhenRequested()
+    {
+        using var repo = new Repo();
+        var board = FleetBoard.Open(repo.Root);
+        var task = AddTask(board, "verified", reviewCount: 0, verifyRequired: true);
+        SetState(repo.Root, task.Id, entity => entity.Status = TaskStatus.Review);
+
+        var unverified = Assert.Throws<FleetException>(() => board.Finish(task.Id));
+        Assert.Equal("verify_incomplete", unverified.Code);
+
+        _ = board.RecordVerification(task.Id, VerificationStatus.Pass, "pass");
+
+        Assert.Equal(TaskStatus.Done, board.Finish(task.Id).Status);
+    }
+
+    [Fact]
+    public void FinishOnlyForcesTrivialRiskTasks()
+    {
+        using var repo = new Repo();
+        var board = FleetBoard.Open(repo.Root);
+        var trivial = AddTask(board, "trivial", risk: TaskRisk.Trivial);
+        SetState(repo.Root, trivial.Id, entity => entity.Status = TaskStatus.Review);
+
+        Assert.Equal(TaskStatus.Done, board.Finish(trivial.Id, force: true).Status);
+
+        var standard = AddTask(board, "standard", reviewCount: 0);
+        SetState(repo.Root, standard.Id, entity => entity.Status = TaskStatus.Review);
+        var forced = Assert.Throws<FleetException>(() => board.Finish(standard.Id, force: true));
+        Assert.Equal("invalid_force", forced.Code);
+    }
+
+    [Fact]
+    public void FinishRejectsDirtyAndMovedWorktrees()
+    {
+        using var repo = new Repo();
+        var board = FleetBoard.Open(repo.Root);
+
+        var dirty = AddTask(board, "dirty worktree", reviewCount: 0);
+        var dirtyPath = InitRepository(board.WorktreePath(dirty.Id));
+        File.WriteAllText(Path.Combine(dirtyPath, "dirty.txt"), "x\n");
+        SetState(repo.Root, dirty.Id, entity =>
+        {
+            entity.Status = TaskStatus.Review;
+            entity.Worktree = dirtyPath;
+        });
+        var dirtyError = Assert.Throws<FleetException>(() => board.Finish(dirty.Id));
+        Assert.Equal("dirty_worktree", dirtyError.Code);
+
+        // A clean repository without a commit has no HEAD to compare, so the
+        // task can still finish.
+        File.Delete(Path.Combine(dirtyPath, "dirty.txt"));
+        Assert.Equal(TaskStatus.Done, board.Finish(dirty.Id).Status);
+
+        var moved = AddTask(board, "moved worktree", reviewCount: 0);
+        var movedPath = InitRepository(board.WorktreePath(moved.Id));
+        _ = Commit(movedPath, "committed");
+        SetState(repo.Root, moved.Id, entity =>
+        {
+            entity.Status = TaskStatus.Review;
+            entity.Worktree = movedPath;
+            entity.HeadSha = new string('0', 40);
+        });
+        var movedError = Assert.Throws<FleetException>(() => board.Finish(moved.Id));
+        Assert.Equal("candidate_moved", movedError.Code);
+    }
+
+    // -------------------------------------------------- cancel and reschedule
+
+    [Fact]
+    public void CancelRejectsInProgressAndTerminalWork()
+    {
+        using var repo = new Repo();
+        var board = FleetBoard.Open(repo.Root);
+        _ = AddReady(board, "doing cancel");
+        var doing = board.ClaimNext("worker")!;
+        var inProgress = Assert.Throws<FleetException>(() => board.CancelTask(doing.Id, "stop"));
+        Assert.Equal("invalid_state", inProgress.Code);
+
+        var review = AddTask(board, "review cancel");
+        SetState(repo.Root, review.Id, entity => entity.Status = TaskStatus.Review);
+        var inReview = Assert.Throws<FleetException>(() => board.CancelTask(review.Id, "stop"));
+        Assert.Equal("invalid_state", inReview.Code);
+
+        var done = AddTask(board, "done cancel");
+        SetState(repo.Root, done.Id, entity => entity.Status = TaskStatus.Done);
+        var finished = Assert.Throws<FleetException>(() => board.CancelTask(done.Id, "stop"));
+        Assert.Equal("invalid_state", finished.Code);
+
+        var unknown = Assert.Throws<FleetException>(() => board.CancelTask("T-9999", "stop"));
+        Assert.Equal("unknown_task", unknown.Code);
+
+        var idle = AddTask(board, "idle cancel");
+        var cancelled = board.CancelTask(idle.Id, "obsolete");
+
+        Assert.Equal(TaskStatus.Cancelled, cancelled.Status);
+        Assert.Equal("obsolete", cancelled.BlockedReason);
+        Assert.Null(cancelled.Owner);
+    }
+
+    [Fact]
+    public void UnblockReturnsBlockedTasksToReadyWithAFreshRetryBudget()
+    {
+        using var repo = new Repo();
+        var board = FleetBoard.Open(repo.Root);
+        _ = AddReady(board, "unblock");
+        var claimed = board.ClaimNext("worker")!;
+        _ = board.BlockTask(claimed.Id, "waiting");
+
+        var unblocked = board.Unblock(claimed.Id);
+
+        Assert.Equal(TaskStatus.Ready, unblocked.Status);
+        Assert.Equal(0, unblocked.Attempts);
+        Assert.Null(unblocked.BlockedReason);
+        Assert.Null(unblocked.Owner);
+        Assert.Null(unblocked.LeaseUntil);
+        Assert.Contains(
+            board.GetTask(claimed.Id, includeReviews: true).Events!,
+            item => item.Kind == "unblocked");
+
+        var unknown = Assert.Throws<FleetException>(() => board.Unblock("T-9999"));
+        Assert.Equal("unknown_task", unknown.Code);
+
+        var idle = AddTask(board, "idle unblock");
+        var invalid = Assert.Throws<FleetException>(() => board.Unblock(idle.Id));
+        Assert.Equal("invalid_state", invalid.Code);
+    }
+
+    [Fact]
+    public void RetryRequeuesUnfinishedTasksOnly()
+    {
+        using var repo = new Repo();
+        var board = FleetBoard.Open(repo.Root);
+        var blocked = AddTask(board, "blocked retry");
+        _ = board.BlockTask(blocked.Id, "waiting");
+        SetState(repo.Root, blocked.Id, entity => entity.Attempts = 2);
+
+        var retried = board.Retry(blocked.Id);
+
+        Assert.Equal(TaskStatus.Ready, retried.Status);
+        Assert.Equal(0, retried.Attempts);
+        Assert.Null(retried.BlockedReason);
+        Assert.Null(retried.Owner);
+        Assert.Contains(
+            board.GetTask(blocked.Id, includeReviews: true).Events!,
+            item => item.Kind == "retry");
+
+        var done = AddTask(board, "done retry");
+        SetState(repo.Root, done.Id, entity => entity.Status = TaskStatus.Done);
+        var finished = Assert.Throws<FleetException>(() => board.Retry(done.Id));
+        Assert.Equal("invalid_state", finished.Code);
+
+        var cancelled = AddTask(board, "cancelled retry");
+        SetState(repo.Root, cancelled.Id, entity => entity.Status = TaskStatus.Cancelled);
+        var cancelledError = Assert.Throws<FleetException>(() => board.Retry(cancelled.Id));
+        Assert.Equal("invalid_state", cancelledError.Code);
+
+        var unknown = Assert.Throws<FleetException>(() => board.Retry("T-9999"));
+        Assert.Equal("unknown_task", unknown.Code);
+    }
+
+    // -------------------------------------------------------------- recover
+
+    [Fact]
+    public void RecoverRequeuesExpiredLeases()
+    {
+        using var repo = new Repo();
+        Configure(repo.Root, config => config.Wip.Doing = 8);
+        var board = FleetBoard.Open(repo.Root);
+
+        var noLease = AddTask(board, "no lease");
+        SetState(repo.Root, noLease.Id, entity =>
+        {
+            entity.Status = TaskStatus.Doing;
+            entity.Owner = "worker";
+            entity.Attempts = 2;
+        });
+
+        var expiredTask = AddReady(board, "expired lease");
+        var expired = board.ClaimTask(expiredTask.Id, "worker", null, leaseMinutes: -5);
+
+        var liveTask = AddReady(board, "live lease");
+        var live = board.ClaimTask(liveTask.Id, "worker", null, leaseMinutes: 90);
+
+        var recovered = board.Recover();
+
+        Assert.Equal(2, recovered.Count);
+        var requeuedNoLease = Assert.Single(recovered, item => item.Id == noLease.Id);
+        Assert.Equal(TaskStatus.Ready, requeuedNoLease.Status);
+        Assert.Null(requeuedNoLease.Reason);
+        var requeuedExpired = Assert.Single(recovered, item => item.Id == expired.Id);
+        Assert.Equal(TaskStatus.Ready, requeuedExpired.Status);
+        Assert.Null(requeuedExpired.Reason);
+
+        var noLeaseState = board.GetTask(noLease.Id);
+        Assert.Equal(TaskStatus.Ready, noLeaseState.Status);
+        Assert.Null(noLeaseState.Owner);
+        Assert.Null(noLeaseState.LeaseUntil);
+        Assert.Contains(
+            "LEASE EXPIRED after 2 attempt(s); requeued.",
+            noLeaseState.Checkpoint,
+            StringComparison.Ordinal);
+        Assert.Equal(TaskStatus.Doing, board.GetTask(live.Id).Status);
+        Assert.Contains(
+            board.GetTask(expired.Id, includeReviews: true).Events!,
+            item => item.Kind == "lease_expired");
+        Assert.Empty(board.Recover());
+    }
+
+    [Fact]
+    public void RecoverBlocksTasksThatExhaustedTheirAttempts()
+    {
+        using var repo = new Repo();
+        Configure(repo.Root, config =>
+        {
+            config.MaxAttempts = 1;
+            config.Wip.Doing = 8;
+        });
+        var board = FleetBoard.Open(repo.Root);
+        var task = AddReady(board, "exhausted lease");
+        var claimed = board.ClaimTask(task.Id, "worker", null, leaseMinutes: -5);
+        Assert.Equal(1, claimed.Attempts);
+
+        var recovered = board.Recover();
+
+        var entry = Assert.Single(recovered);
+        Assert.Equal(task.Id, entry.Id);
+        Assert.Equal(TaskStatus.Blocked, entry.Status);
+        Assert.Equal("lease expired after 1 attempts", entry.Reason);
+        var blocked = board.GetTask(task.Id);
+        Assert.Equal(TaskStatus.Blocked, blocked.Status);
+        Assert.Equal("lease expired after 1 attempts", blocked.BlockedReason);
+        Assert.Null(blocked.Owner);
+        Assert.Null(blocked.LeaseUntil);
+    }
+
+    // --------------------------------------------------------------- guards
+
+    [Fact]
+    public void LifecycleGuardsRejectMissingTasksAndUnexpectedStatuses()
+    {
+        using var repo = new Repo();
+        var board = FleetBoard.Open(repo.Root);
+        var task = AddTask(board, "guards");
+        using var database = new FleetDbContextFactory(repo.Root).Create();
+
+        var unknown = Assert.Throws<FleetException>(() => FleetBoard.RequireTask(database, "T-9999"));
+        Assert.Equal("unknown_task", unknown.Code);
+        var entity = FleetBoard.RequireTask(database, task.Id);
+        Assert.Equal(task.Id, entity.Id);
+
+        FleetBoard.RequireStatus(entity, TaskStatus.Backlog, "unexpected");
+        var invalid = Assert.Throws<FleetException>(
+            () => FleetBoard.RequireStatus(entity, TaskStatus.Doing, "cannot move", "not_claimable"));
+        Assert.Equal("not_claimable", invalid.Code);
+        Assert.Equal("cannot move", invalid.Message);
+    }
+
+    [Fact]
+    public void RequeueExpiredLeavesTasksThatAreNoLongerInProgressAlone()
+    {
+        using var repo = new Repo();
+        var board = FleetBoard.Open(repo.Root);
+        var idle = AddTask(board, "idle requeue");
+        var doing = AddTask(board, "doing requeue");
+        SetState(repo.Root, doing.Id, entity => entity.Status = TaskStatus.Doing);
+
+        Assert.False(board.RequeueExpired(idle.Id, 1, TaskStatus.Ready, null, "fleetd"));
+        Assert.True(board.RequeueExpired(doing.Id, 1, TaskStatus.Ready, null, "fleetd"));
+        Assert.Equal(TaskStatus.Ready, board.GetTask(doing.Id).Status);
+        Assert.Throws<FleetException>(
+            () => board.RequeueExpired("T-9999", 1, TaskStatus.Ready, null, "fleetd"));
+    }
+
+    // -------------------------------------------------------------- helpers
+
+    private static FleetTask AddTask(
+        FleetBoard board,
+        string title,
+        int? reviewCount = null,
+        bool? verifyRequired = null,
+        TaskRisk risk = TaskRisk.Standard,
+        bool ready = false,
+        TaskSize size = TaskSize.Xs)
+    {
+        var created = board.AddTask(new AddTaskRequest
+        {
+            Title = title,
+            Acceptance = "done",
+            Size = size,
+            Risk = risk,
+            ReviewCount = reviewCount,
+            VerifyRequired = verifyRequired,
+            Ready = ready,
+        });
+
+        // Task defaults such as trivial risk, zero reviews, and extra-small
+        // size coincide with the CLR defaults the SQLite schema treats as
+        // "unset", so pin the intended values explicitly.
+        var effectiveReviewCount = reviewCount ?? risk switch
+        {
+            TaskRisk.Trivial => 0,
+            TaskRisk.Standard => 1,
+            TaskRisk.Risky => 2,
+            _ => 1,
+        };
+        SetState(board.Root, created.Id, entity =>
+        {
+            entity.Size = size;
+            entity.Risk = risk;
+            entity.ReviewCount = effectiveReviewCount;
+            entity.VerifyRequired = verifyRequired ?? risk == TaskRisk.Risky;
+        });
+        return board.GetTask(created.Id);
+    }
+
+    private static FleetTask AddReady(FleetBoard board, string title) =>
+        AddTask(board, title, ready: true);
+
+    private static void Configure(string root, Action<FleetConfig> change)
+    {
+        var config = FleetConfig.Load(root);
+        change(config);
+        config.Save(root);
+    }
+
+    private static void SetState(string root, string taskId, Action<TaskEntity> mutate)
+    {
+        using var database = new FleetDbContextFactory(root).Create();
+        var entity = database.Tasks.Single(task => task.Id == taskId);
+        mutate(entity);
+        entity.UpdatedAt = FleetTime.UtcNow();
+        database.SaveChanges();
+    }
+
+    private static string InitRepository(string path)
+    {
+        Directory.CreateDirectory(path);
+        GitRunner.Ensure(path, "init", "-q", "--initial-branch=main");
+        GitRunner.Ensure(path, "config", "user.email", "fleet@example.test");
+        GitRunner.Ensure(path, "config", "user.name", "Fleet Test");
+        GitRunner.Ensure(path, "config", "commit.gpgsign", "false");
+        return path;
+    }
+
+    private static string Commit(string worktree, string message)
+    {
+        File.WriteAllText(Path.Combine(worktree, "change.txt"), message + "\n");
+        GitRunner.Ensure(worktree, "add", "change.txt");
+        GitRunner.Ensure(worktree, "-c", "commit.gpgsign=false", "commit", "-q", "-m", message);
+        return GitRunner.Out(worktree, ["rev-parse", "HEAD"])!;
+    }
+
+    private static int CountOccurrences(string text, string value) =>
+        text.Split(value, StringSplitOptions.None).Length - 1;
+
+    private sealed class Repo : IDisposable
+    {
+        public Repo(bool commit = true)
+        {
+            Root = Path.Combine(
+                Path.GetTempPath(),
+                "oc-fleet-lifecycle-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(Root);
+            GitRunner.Ensure(Root, "init", "-q", "--initial-branch=main");
+            GitRunner.Ensure(Root, "config", "user.email", "fleet@example.test");
+            GitRunner.Ensure(Root, "config", "user.name", "Fleet Test");
+            GitRunner.Ensure(Root, "config", "commit.gpgsign", "false");
+            if (commit)
+            {
+                File.WriteAllText(Path.Combine(Root, "README.md"), "lifecycle\n");
+                GitRunner.Ensure(Root, "add", "README.md");
+                GitRunner.Ensure(Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
+            }
+
+            _ = FleetInitializer.Initialize(Root);
+        }
+
+        public string Root { get; }
+
+        public void Dispose()
+        {
+            try
+            {
+                if (Directory.Exists(Root))
+                {
+                    Directory.Delete(Root, recursive: true);
+                }
+            }
+            catch (IOException)
+            {
+                // Best effort cleanup.
+            }
+        }
+    }
+}
