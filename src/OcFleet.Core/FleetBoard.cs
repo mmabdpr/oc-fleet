@@ -63,7 +63,9 @@ public sealed partial class FleetBoard
         }
 
         var defaults = RiskDefaults(request.Risk);
-        var reviewCount = Math.Clamp(request.ReviewCount ?? defaults.ReviewCount, 0, 2);
+        var reviewCount = request.ReviewCount is null or < 0
+            ? defaults.ReviewCount
+            : Math.Clamp(request.ReviewCount.Value, 0, 2);
         var verifyRequired = request.VerifyRequired ?? defaults.VerifyRequired;
         var iteration = request.Iteration
                         ?? int.Parse(check.GetMeta("current_iteration", "1")!, CultureInfo.InvariantCulture);
@@ -150,7 +152,7 @@ public sealed partial class FleetBoard
             var priority = request.Priority ?? task.Priority;
             var iteration = request.Iteration ?? task.Iteration;
             var body = request.Body ?? task.Body;
-            var reviewCount = request.ReviewCount is null
+            var reviewCount = request.ReviewCount is null or < 0
                 ? task.ReviewCount
                 : Math.Clamp(request.ReviewCount.Value, 0, 2);
             var verifyRequired = request.VerifyRequired ?? task.VerifyRequired;

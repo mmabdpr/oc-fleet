@@ -39,8 +39,7 @@ public sealed class FleetBoardCoverageTests
         using var fixture = new BoardFixture();
 
         var trivial = fixture.Board.AddTask(new AddTaskRequest { Title = "trivial", Risk = TaskRisk.Trivial });
-        // The review_count column default stores 1 for a zero value on insert.
-        Assert.Equal(1, trivial.ReviewCount);
+        Assert.Equal(0, trivial.ReviewCount);
         Assert.False(trivial.VerifyRequired);
 
         var standard = fixture.Board.AddTask(new AddTaskRequest { Title = "standard" });
