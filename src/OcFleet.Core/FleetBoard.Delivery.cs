@@ -95,7 +95,10 @@ public sealed partial class FleetBoard
     }
 
     /// <summary>Refresh CI, review, mergeability, and merge state from the remote.</summary>
-    public DeliveryRecord RefreshDelivery(string taskId, string actor = "fleet")
+    public DeliveryRecord RefreshDelivery(string taskId, string actor = "fleet") =>
+        RefreshDeliveryCore(taskId, actor, requireOpen: false);
+
+    private DeliveryRecord RefreshDeliveryCore(string taskId, string actor, bool requireOpen)
     {
         var record = new FleetDeliveries(Root).Get(taskId) ?? DiscoverDelivery(taskId);
         if (string.IsNullOrWhiteSpace(record.BaseBranch))
@@ -109,8 +112,8 @@ public sealed partial class FleetBoard
         }
 
         var updated = record.Provider == "gitlab"
-            ? RefreshGitlab(record)
-            : RefreshGithub(record);
+            ? RefreshGitlab(record, requireOpen)
+            : RefreshGithub(record, requireOpen);
         updated = updated with
         {
             TaskId = taskId,
@@ -194,7 +197,11 @@ public sealed partial class FleetBoard
     public FleetTask MergeDelivery(string taskId, string actor = "fleet")
     {
         var task = GetTask(taskId);
-        var record = RefreshDelivery(taskId, actor);
+
+        // Confirm the refreshed request is still live before rewriting or
+        // merging it. An already-merged request stays idempotent and is
+        // finished below; a closed request fails closed before any write.
+        var record = RefreshDeliveryCore(taskId, actor, requireOpen: true);
         if (record.Merged)
         {
             return Finish(taskId, "remote delivery already merged", actor: actor);
@@ -515,7 +522,7 @@ public sealed partial class FleetBoard
         };
     }
 
-    private DeliveryRecord RefreshGithub(DeliveryRecord record)
+    private DeliveryRecord RefreshGithub(DeliveryRecord record, bool requireOpen)
     {
         var number = DeliveryNumber(record);
         var args = new List<string>
@@ -551,6 +558,11 @@ public sealed partial class FleetBoard
                             ? "approved"
                             : "pending";
         var state = Text(item, "state");
+        if (requireOpen)
+        {
+            RequireOpenOrMerged(state);
+        }
+
         var mergedAt = Text(item, "mergedAt");
         var mergeSha = item.TryGetProperty("mergeCommit", out var mergeCommit)
                        && mergeCommit.ValueKind == JsonValueKind.Object
@@ -580,7 +592,7 @@ public sealed partial class FleetBoard
         }, record);
     }
 
-    private DeliveryRecord RefreshGitlab(DeliveryRecord record)
+    private DeliveryRecord RefreshGitlab(DeliveryRecord record, bool requireOpen)
     {
         var result = Provider(
             "glab",
@@ -614,6 +626,11 @@ public sealed partial class FleetBoard
             ? approvals.GetArrayLength()
             : 0;
         var state = Text(item, "state");
+        if (requireOpen)
+        {
+            RequireOpenOrMerged(state);
+        }
+
         var detailed = Text(item, "detailed_merge_status");
         var conflicts = item.TryGetProperty("has_conflicts", out var conflict)
                         && conflict.ValueKind == JsonValueKind.True;
@@ -649,6 +666,7 @@ public sealed partial class FleetBoard
             Root,
             "mr", "list",
             "--source-branch", branch,
+            "--state", "all",
             "--output", "json");
         if (result.ExitCode != 0)
         {
@@ -893,6 +911,26 @@ public sealed partial class FleetBoard
 
         throw new FleetException(
             $"an existing pull/merge request in state {state ?? "unknown"} cannot be reused",
+            "delivery_unsafe");
+    }
+
+    /// <summary>
+    /// A requested merge only proceeds when the refreshed request is still
+    /// open. A merged request stays allowed so an idempotent repeat merge can
+    /// finish; a closed request fails closed before any rewrite or merge
+    /// command runs.
+    /// </summary>
+    private static void RequireOpenOrMerged(string? state)
+    {
+        if (string.Equals(state, "OPEN", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(state, "OPENED", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(state, "MERGED", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        throw new FleetException(
+            $"a refreshed pull/merge request in state {state ?? "unknown"} is not open",
             "delivery_unsafe");
     }
 
