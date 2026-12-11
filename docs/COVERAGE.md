@@ -27,3 +27,19 @@ The report is written to `artifacts/coverage/dotnet/coverage.cobertura.xml`. The
 All seven files are at 100% line, branch, and method coverage. The test run passes 205 tests with no failures or skips. No production or test changes were required to reach these rates.
 
 The only coverage exclusion is the generated compiled-model code in `src/OcFleet.Core/CompiledModels/`, configured in `Directory.Build.props`. Hand-written code has no coverage exclusions.
+
+## Plugin coverage
+
+```sh
+cd plugin
+npm run test:coverage
+```
+
+The plugin gate runs the Vitest V8 report for the JSX/TUI surfaces and the c8 all-source report for the `node:test` suite, then merges them in `plugin/scripts/coverage-merge.mjs`. Each file is taken from the runner that exercised it; ties fall back to c8 because it carries the complete `src/**/*.ts(x)` denominator. The merge fails closed when any source file is absent from both authoritative reports.
+
+A module is treated as declaration-only only when both conditions hold:
+
+- the merged report contains c8's synthetic all-source entry, meaning neither runner executed the module; and
+- the TypeScript emitter produces no runtime statements for the module, so it contains only interfaces, type aliases, `declare` declarations, and type-only imports/exports.
+
+Declaration-only modules are printed as omitted, with the reason `no executable statements emitted`, and are removed from the merged denominator. They are reported as omitted, never as covered: they contribute no statements, branches, functions, or lines to the totals. A module that emits even one runtime statement stays in the denominator and must be covered. This is not a per-file ignore pragma, and it does not exclude hand-written runtime code.

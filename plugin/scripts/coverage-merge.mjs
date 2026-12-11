@@ -4,8 +4,10 @@ import { fileURLToPath } from "node:url"
 import libCoverage from "istanbul-lib-coverage"
 import libReport from "istanbul-lib-report"
 import reports from "istanbul-reports"
+import ts from "typescript"
 
-const pluginRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
+const modulePath = fileURLToPath(import.meta.url)
+const pluginRoot = path.resolve(path.dirname(modulePath), "..")
 const vitestReport = path.join(pluginRoot, "coverage/vitest/coverage-final.json")
 const nodeReport = path.join(pluginRoot, "coverage/node/coverage-final.json")
 const outputDir = path.join(pluginRoot, "coverage")
@@ -16,15 +18,13 @@ function fail(message) {
     process.exit(1)
 }
 
-function readCoverageMap(file) {
+function readCoverageReport(file) {
     if (!existsSync(file)) fail(`missing coverage report: ${path.relative(pluginRoot, file)}`)
-    let json
     try {
-        json = JSON.parse(readFileSync(file, "utf8"))
+        return JSON.parse(readFileSync(file, "utf8"))
     } catch (error) {
         fail(`cannot parse ${path.relative(pluginRoot, file)}: ${error.message}`)
     }
-    return libCoverage.createCoverageMap(json)
 }
 
 function coveredLines(fileCoverage) {
@@ -48,54 +48,158 @@ function sourceFiles(dir) {
     return found
 }
 
-const vitest = readCoverageMap(vitestReport)
-const node = readCoverageMap(nodeReport)
+function isNoRuntimeEffect(statement) {
+    if (ts.isEmptyStatement(statement)) return true
+    if (
+        ts.isExpressionStatement(statement) &&
+        ts.isStringLiteral(statement.expression) &&
+        statement.expression.text === "use strict"
+    ) {
+        return true
+    }
+    if (
+        ts.isExportDeclaration(statement) &&
+        !statement.moduleSpecifier &&
+        (!statement.exportClause ||
+            (ts.isNamedExports(statement.exportClause) && statement.exportClause.elements.length === 0))
+    ) {
+        return true
+    }
+    return false
+}
 
-// Vitest remaps V8 data through the Vite transform and reports AST-level
-// statements, functions and branches. c8 remaps raw V8 data from node:test and
-// reports line-level statements. Merging those two maps by id mixes unrelated
-// positions and corrupts the counts, so each file is taken from the runner that
-// actually exercised it. Ties (including fully uncovered files) use c8 because
-// `c8 --all --src src` carries the complete all-source denominator.
-const merged = libCoverage.createCoverageMap({})
-const vitestFiles = new Set(vitest.files())
-const nodeFiles = new Set(node.files())
-const files = new Set([...vitestFiles, ...nodeFiles])
-for (const file of files) {
-    const vitestFile = vitestFiles.has(file) ? vitest.fileCoverageFor(file) : undefined
-    const nodeFile = nodeFiles.has(file) ? node.fileCoverageFor(file) : undefined
-    if (vitestFile && nodeFile) {
-        const vitestCovered = coveredLines(vitestFile)
-        const nodeCovered = coveredLines(nodeFile)
-        const chosen =
-            vitestCovered > nodeCovered ||
-            (vitestCovered === nodeCovered && totalLines(vitestFile) > totalLines(nodeFile))
-                ? vitestFile
-                : nodeFile
-        merged.addFileCoverage(chosen)
-    } else {
-        merged.addFileCoverage(vitestFile ?? nodeFile)
+/**
+ * A declaration-only module is a file whose TypeScript emit contains no
+ * runtime statements: interfaces, type aliases, `declare` declarations and
+ * type-only imports/exports only. The emitter is the authority here; a file
+ * that emits even one runtime statement is never considered declaration-only.
+ * A module with syntax errors is kept so the failure stays visible.
+ */
+export function isDeclarationOnlyModule(sourceText, fileName = "module.ts") {
+    const transpiled = ts.transpileModule(sourceText, {
+        fileName,
+        reportDiagnostics: true,
+        compilerOptions: {
+            target: ts.ScriptTarget.ES2022,
+            module: ts.ModuleKind.ESNext,
+            jsx: ts.JsxEmit.Preserve,
+            isolatedModules: true,
+        },
+    })
+    if (transpiled.diagnostics && transpiled.diagnostics.length > 0) return false
+    const emitted = ts.createSourceFile(
+        "emitted.js",
+        transpiled.outputText,
+        ts.ScriptTarget.ES2022,
+        false,
+        ts.ScriptKind.JS,
+    )
+    return emitted.statements.every(isNoRuntimeEffect)
+}
+
+/**
+ * Merges the Vitest V8 map and the c8 all-source map into one authoritative
+ * map. Vitest remaps V8 data through the Vite transform and reports AST-level
+ * statements, functions and branches. c8 remaps raw V8 data from node:test and
+ * reports line-level statements. Merging those two maps by id mixes unrelated
+ * positions and corrupts the counts, so each file is taken from the runner that
+ * actually exercised it. Ties (including fully uncovered files) use c8 because
+ * `c8 --all --src src` carries the complete all-source denominator.
+ *
+ * Files that c8 only knows through its synthetic all-source placeholder and
+ * that emit no runtime statements are declaration-only modules. They are
+ * removed from the denominator and returned separately so the caller can list
+ * them explicitly. The missing-file list is computed before that removal so a
+ * source file absent from both authoritative reports still fails the gate.
+ */
+export function mergeCoverageReports(vitestReportData, nodeReportData, sourceRootDir) {
+    const vitest = libCoverage.createCoverageMap(vitestReportData)
+    const node = libCoverage.createCoverageMap(nodeReportData)
+    const merged = libCoverage.createCoverageMap({})
+    const vitestFiles = new Set(vitest.files())
+    const nodeFiles = new Set(node.files())
+    const files = new Set([...vitestFiles, ...nodeFiles])
+    for (const file of files) {
+        const vitestFile = vitestFiles.has(file) ? vitest.fileCoverageFor(file) : undefined
+        const nodeFile = nodeFiles.has(file) ? node.fileCoverageFor(file) : undefined
+        if (vitestFile && nodeFile) {
+            const vitestCovered = coveredLines(vitestFile)
+            const nodeCovered = coveredLines(nodeFile)
+            const chosen =
+                vitestCovered > nodeCovered ||
+                (vitestCovered === nodeCovered && totalLines(vitestFile) > totalLines(nodeFile))
+                    ? vitestFile
+                    : nodeFile
+            merged.addFileCoverage(chosen)
+        } else {
+            merged.addFileCoverage(vitestFile ?? nodeFile)
+        }
+    }
+
+    const allSourceFiles = sourceFiles(sourceRootDir)
+        .map((file) => path.resolve(file))
+        .sort()
+    const missing = allSourceFiles.filter((file) => !merged.files().includes(file))
+
+    const omitted = []
+    for (const file of allSourceFiles) {
+        if (!merged.files().includes(file)) continue
+        const fileCoverage = merged.fileCoverageFor(file)
+        // A module that actually executed always has real V8 coverage. Only
+        // c8's all-source placeholder can describe a module with no runtime
+        // execution, and only the emitter can prove it is declaration-only.
+        if (fileCoverage.all !== true) continue
+        let sourceText
+        try {
+            sourceText = readFileSync(file, "utf8")
+        } catch {
+            continue
+        }
+        if (!isDeclarationOnlyModule(sourceText, file)) continue
+        omitted.push(file)
+    }
+
+    const omittedFiles = new Set(omitted)
+    merged.filter((file) => !omittedFiles.has(file))
+    return { merged, omitted, missing }
+}
+
+function run() {
+    const { merged, omitted, missing } = mergeCoverageReports(
+        readCoverageReport(vitestReport),
+        readCoverageReport(nodeReport),
+        sourceRoot,
+    )
+
+    if (missing.length > 0) {
+        fail(
+            `all-source report is missing ${missing.length} file(s):\n${missing
+                .map((file) => `  ${path.relative(pluginRoot, file)}`)
+                .join("\n")}`,
+        )
+    }
+
+    if (omitted.length > 0) {
+        console.log(
+            `coverage-merge: omitted ${omitted.length} declaration-only module(s) from the merged denominator (no executable statements emitted):`,
+        )
+        for (const file of omitted) {
+            console.log(`  ${path.relative(pluginRoot, file)}`)
+        }
+    }
+
+    mkdirSync(outputDir, { recursive: true })
+    const context = libReport.createContext({ dir: outputDir, coverageMap: merged })
+    for (const reporter of ["text", "text-summary", "lcov", "json-summary", "json"]) {
+        reports.create(reporter, {}).execute(context)
+    }
+
+    const expectedReports = ["lcov.info", "coverage-summary.json", "coverage-final.json"]
+    for (const report of expectedReports) {
+        if (!existsSync(path.join(outputDir, report))) fail(`reporter did not write ${report}`)
     }
 }
 
-const missing = sourceFiles(sourceRoot)
-    .map((file) => path.resolve(file))
-    .filter((file) => !merged.files().includes(file))
-if (missing.length > 0) {
-    fail(
-        `all-source report is missing ${missing.length} file(s):\n${missing
-            .map((file) => `  ${path.relative(pluginRoot, file)}`)
-            .join("\n")}`,
-    )
-}
-
-mkdirSync(outputDir, { recursive: true })
-const context = libReport.createContext({ dir: outputDir, coverageMap: merged })
-for (const reporter of ["text", "text-summary", "lcov", "json-summary", "json"]) {
-    reports.create(reporter, {}).execute(context)
-}
-
-const expectedReports = ["lcov.info", "coverage-summary.json", "coverage-final.json"]
-for (const report of expectedReports) {
-    if (!existsSync(path.join(outputDir, report))) fail(`reporter did not write ${report}`)
+if (process.argv[1] && path.resolve(process.argv[1]) === modulePath) {
+    run()
 }
