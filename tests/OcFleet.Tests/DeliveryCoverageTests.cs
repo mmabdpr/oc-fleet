@@ -159,6 +159,33 @@ public sealed class DeliveryCoverageTests
     }
 
     [Fact]
+    public void DeliverReusesTheOpenGithubRequestBehindAClosedOne()
+    {
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree, branch: null, reviewCount: 1);
+        harness.Approve(id);
+        Script(
+            harness.Process,
+            Ok("""
+                [
+                  {"number":40,"url":"https://github.com/acme/repo/pull/40","headRefOid":"reviewed-head","state":"CLOSED"},
+                  {"number":41,"url":"https://github.com/acme/repo/pull/41","headRefOid":"reviewed-head","state":"OPEN"}
+                ]
+                """),
+            Ok());
+
+        var record = harness.Board.Deliver(id);
+
+        Assert.Equal(41, record.PullRequestNumber);
+        Assert.Equal("https://github.com/acme/repo/pull/41", record.Url);
+        Assert.Equal(41, new FleetDeliveries(harness.Root).Get(id)!.PullRequestNumber);
+        Assert.Contains("--limit 100", harness.Process.ProviderCalls[0], StringComparison.Ordinal);
+        Assert.Equal(2, harness.Process.ProviderCalls.Count);
+        Assert.DoesNotContain("gh pr edit 40", harness.Process.ProviderCalls[1], StringComparison.Ordinal);
+        Assert.Contains("gh pr edit 41", harness.Process.ProviderCalls[1], StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void DeliverCreatesGithubPullRequestWhenNoneExists()
     {
         using var harness = new Harness();
