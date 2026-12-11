@@ -1,13 +1,56 @@
 import assert from "node:assert/strict"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 import test from "node:test"
+import libCoverage from "istanbul-lib-coverage"
+import type { CoverageMap } from "istanbul-lib-coverage"
 // @ts-expect-error -- the coverage harness is plain JavaScript without type declarations
-import { mergeCoverageReports } from "../scripts/coverage-merge.mjs"
+import { mergeCoverageReports, verifyCoverage } from "../scripts/coverage-merge.mjs"
 
 type Position = { line: number; column: number }
 type Location = { start: Position; end: Position }
+type MetricHits = {
+    statements?: [number, number]
+    functions?: [number, number]
+    branches?: [number, number]
+}
+
+function fixturePath(name: string): string {
+    return resolve("/fixture", name)
+}
+
+function sourceRange(line: number): Location {
+    return { start: { line, column: 0 }, end: { line, column: 8 } }
+}
+
+function fileCoverage(file: string, hits: MetricHits = {}) {
+    const statements = hits.statements ?? [1, 1]
+    const functions = hits.functions ?? [1, 1]
+    const branches = hits.branches ?? [1, 1]
+    return {
+        path: file,
+        statementMap: { "0": sourceRange(1), "1": sourceRange(2) },
+        fnMap: {
+            "0": { name: "first", decl: sourceRange(1), loc: sourceRange(1), line: 1 },
+            "1": { name: "second", decl: sourceRange(2), loc: sourceRange(2), line: 2 },
+        },
+        branchMap: {
+            "0": { type: "if", line: 1, loc: sourceRange(1), locations: [sourceRange(1), sourceRange(2)] },
+        },
+        s: { "0": statements[0], "1": statements[1] },
+        f: { "0": functions[0], "1": functions[1] },
+        b: { "0": [branches[0], branches[1]] },
+    }
+}
+
+function coverageMapFixture(files: Record<string, MetricHits>): CoverageMap {
+    const data: Record<string, ReturnType<typeof fileCoverage>> = {}
+    for (const [file, hits] of Object.entries(files)) {
+        data[file] = fileCoverage(file, hits)
+    }
+    return libCoverage.createCoverageMap(data)
+}
 
 function allSourcePlaceholder(file: string, lineCount: number) {
     const location: Location = {
@@ -61,6 +104,84 @@ test("omits a declaration-only module but keeps a module with a runtime statemen
     } finally {
         rmSync(root, { recursive: true, force: true })
     }
+})
+
+test("passes the coverage gate when every file and the total are at 100%", () => {
+    // Arrange
+    const first = fixturePath("first.ts")
+    const second = fixturePath("second.ts")
+    const merged = coverageMapFixture({ [first]: {}, [second]: {} })
+
+    // Act
+    const failures = verifyCoverage(merged, [first, second])
+
+    // Assert
+    assert.deepEqual(failures, [])
+})
+
+test("fails the coverage gate when a statement is uncovered", () => {
+    // Arrange
+    const file = fixturePath("statements.ts")
+    const merged = coverageMapFixture({ [file]: { statements: [1, 0] } })
+
+    // Act
+    const failures = verifyCoverage(merged, [file])
+
+    // Assert
+    assert.ok(failures.includes(`${file} statements: 1/2 (50%), required 100%`))
+    assert.ok(failures.includes("total statements: 1/2 (50%), required 100%"))
+})
+
+test("fails the coverage gate when a branch is uncovered", () => {
+    // Arrange
+    const file = fixturePath("branches.ts")
+    const merged = coverageMapFixture({ [file]: { branches: [1, 0] } })
+
+    // Act
+    const failures = verifyCoverage(merged, [file])
+
+    // Assert
+    assert.ok(failures.includes(`${file} branches: 1/2 (50%), required 100%`))
+    assert.ok(failures.includes("total branches: 1/2 (50%), required 100%"))
+})
+
+test("fails the coverage gate when a function is uncovered", () => {
+    // Arrange
+    const file = fixturePath("functions.ts")
+    const merged = coverageMapFixture({ [file]: { functions: [1, 0] } })
+
+    // Act
+    const failures = verifyCoverage(merged, [file])
+
+    // Assert
+    assert.ok(failures.includes(`${file} functions: 1/2 (50%), required 100%`))
+    assert.ok(failures.includes("total functions: 1/2 (50%), required 100%"))
+})
+
+test("fails the coverage gate when a line is uncovered", () => {
+    // Arrange
+    const file = fixturePath("lines.ts")
+    const merged = coverageMapFixture({ [file]: { statements: [0, 1] } })
+
+    // Act
+    const failures = verifyCoverage(merged, [file])
+
+    // Assert
+    assert.ok(failures.includes(`${file} lines: 1/2 (50%), required 100%`))
+    assert.ok(failures.includes("total lines: 1/2 (50%), required 100%"))
+})
+
+test("fails the coverage gate when an expected source file is missing from the report", () => {
+    // Arrange
+    const present = fixturePath("present.ts")
+    const missing = fixturePath("missing.ts")
+    const merged = coverageMapFixture({ [present]: {} })
+
+    // Act
+    const failures = verifyCoverage(merged, [present, missing])
+
+    // Assert
+    assert.deepEqual(failures, [`missing from the all-source report: ${missing}`])
 })
 
 test("still reports a declaration-only module missing from both reports", () => {

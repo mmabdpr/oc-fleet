@@ -69,12 +69,12 @@ jobs:
       - name: Build Release
         run: dotnet build OcFleet.slnx -c Release --no-restore
 
-      - name: Run tests with coverage
+      - name: Run tests with 100% coverage gate
         run: >-
-          dotnet test OcFleet.slnx -c Release --no-build
-          --collect:"XPlat Code Coverage"
-          --results-directory artifacts/coverage
-          --logger "console;verbosity=normal"
+          dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-build
+          -p:CollectCoverage=true
+          -p:Threshold=100
+          -p:ThresholdType=line%2Cbranch%2Cmethod
 
       - name: Verify the build did not modify tracked files
         run: |
@@ -130,7 +130,7 @@ jobs:
       - name: Run JSX harness tests
         run: npm run test:jsx
 
-      - name: Collect coverage
+      - name: Enforce 100% coverage
         run: npm run test:coverage
 
       - name: Build GUI bundle
