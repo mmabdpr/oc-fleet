@@ -1,0 +1,1776 @@
+using System.Text.Json;
+using OcFleet.Core;
+using TaskStatus = OcFleet.Core.TaskStatus;
+
+namespace OcFleet.Tests;
+
+/// <summary>
+/// Focused coverage for the remote-delivery paths. Tests are state-based
+/// (records and board state in a real temporary repository), collaboration
+/// (narrow delivery process and filesystem ports), or contract tests for the
+/// adapters that touch the real git/filesystem boundaries.
+/// </summary>
+public sealed class DeliveryCoverageTests
+{
+    private const string Head = "reviewed-head";
+    private const string GithubRemote = "https://github.com/acme/repo.git";
+    private const string GitlabRemote = "https://gitlab.com/acme/repo.git";
+
+    // ---------------------------------------------------------------- store
+
+    [Fact]
+    public void DeliveryStoreLoadsSavesReplacesAndUpdatesRecords()
+    {
+        using var repo = new RepoFixture();
+        var store = new FleetDeliveries(repo.Root);
+
+        Assert.Null(store.Get("T-0001"));
+        Assert.Empty(store.All());
+
+        var invalid = Assert.Throws<FleetException>(() => store.Save(new DeliveryRecord
+        {
+            TaskId = " ",
+            Branch = "fleet/T-0001",
+        }));
+        Assert.Equal("invalid_params", invalid.Code);
+
+        var first = store.Save(Record("T-0001", number: 3));
+        Assert.Equal("T-0001", first.TaskId);
+        Assert.Single(store.All());
+        Assert.Equal(3, store.Get("T-0001")!.PullRequestNumber);
+
+        var replaced = store.Save(Record("T-0001", number: 9));
+        Assert.Equal(9, replaced.PullRequestNumber);
+        Assert.Single(store.All());
+        Assert.Equal(9, store.Get("T-0001")!.PullRequestNumber);
+
+        var missing = Assert.Throws<FleetException>(
+            () => store.Update("T-9999", item => item));
+        Assert.Equal("delivery_missing", missing.Code);
+
+        var updated = store.Update("T-0001", item => item with { Merged = true, MergeSha = "merge" });
+        Assert.True(updated.Merged);
+        Assert.Equal("merge", store.Get("T-0001")!.MergeSha);
+    }
+
+    [Fact]
+    public void DeliveryStoreRejectsInvalidJsonAndTreatsNullBookAsEmpty()
+    {
+        using var repo = new RepoFixture();
+        var path = FleetRoot.DeliveriesPath(repo.Root);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+
+        File.WriteAllText(path, "{ not json");
+        var store = new FleetDeliveries(repo.Root);
+        var invalid = Assert.Throws<FleetException>(() => store.Get("T-0001"));
+        Assert.Equal("invalid_deliveries", invalid.Code);
+        Assert.Contains(path, invalid.Message, StringComparison.Ordinal);
+
+        File.WriteAllText(path, "null");
+        Assert.Null(store.Get("T-0001"));
+        Assert.Empty(store.All());
+    }
+
+    [Fact]
+    public void DeliveryStoreFailsAfterLockContentionDeadline()
+    {
+        using var repo = new RepoFixture();
+        var files = new AlwaysLockedFileSystem();
+        var store = new FleetDeliveries(repo.Root, files);
+
+        var locked = Assert.Throws<FleetException>(
+            () => store.Save(Record("T-0001", number: 1)));
+        Assert.Equal("deliveries_locked", locked.Code);
+        Assert.True(files.CreateDirectoryCalls > 0);
+    }
+
+    // ------------------------------------------------------- real adapters
+
+    [Fact]
+    public void SystemDeliveryProcessAdaptsGitAndProviderCommands()
+    {
+        using var repo = new RepoFixture();
+        var process = SystemDeliveryProcess.Instance;
+
+        Assert.True(process.HasCommand("git"));
+        Assert.False(process.HasCommand("oc-fleet-delivery-missing-command"));
+
+        var git = process.Git(repo.Root, ["rev-parse", "HEAD"]);
+        Assert.Equal(0, git.ExitCode);
+        Assert.False(string.IsNullOrWhiteSpace(git.StdOut));
+
+        var output = process.GitOutput(repo.Root, ["rev-parse", "HEAD"]);
+        Assert.False(string.IsNullOrWhiteSpace(output));
+
+        var provider = process.Provider("git", repo.Root, ["rev-parse", "HEAD"]);
+        Assert.Equal(0, provider.ExitCode);
+        Assert.False(string.IsNullOrWhiteSpace(provider.StdOut));
+    }
+
+    // ------------------------------------------------------------- deliver
+
+    [Fact]
+    public void DeliverReusesExistingGithubPullRequest()
+    {
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree, branch: null, reviewCount: 1);
+        harness.Approve(id);
+        Script(
+            harness.Process,
+            Ok("""
+                [{"number":42,"url":"https://github.com/acme/repo/pull/42","headRefOid":"reviewed-head","state":"OPEN"}]
+                """));
+
+        var record = harness.Board.Deliver(id);
+
+        Assert.Equal(id, record.TaskId);
+        Assert.Equal("github", record.Provider);
+        Assert.Equal("fleet/" + id, record.Branch);
+        Assert.Equal("main", record.BaseBranch);
+        Assert.Equal(42, record.PullRequestNumber);
+        Assert.Equal("https://github.com/acme/repo/pull/42", record.Url);
+        Assert.Equal(Head, record.HeadSha);
+        Assert.NotNull(record.PushedAt);
+        Assert.NotNull(record.UpdatedAt);
+        Assert.Null(record.LastError);
+        Assert.Contains("gh pr list", harness.Process.ProviderCalls[0], StringComparison.Ordinal);
+        Assert.Contains("push -u origin fleet/" + id, harness.Process.GitCalls);
+        Assert.Equal(42, new FleetDeliveries(harness.Root).Get(id)!.PullRequestNumber);
+    }
+
+    [Fact]
+    public void DeliverCreatesGithubPullRequestWhenNoneExists()
+    {
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree);
+        Script(
+            harness.Process,
+            Ok("[]"),
+            Ok("https://github.com/acme/repo/pull/12\n"));
+
+        var record = harness.Board.Deliver(id);
+
+        Assert.Equal(12, record.PullRequestNumber);
+        Assert.Equal("https://github.com/acme/repo/pull/12", record.Url);
+        Assert.Contains("gh pr create", harness.Process.ProviderCalls[1], StringComparison.Ordinal);
+        Assert.Contains("--base main", harness.Process.ProviderCalls[1], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DeliverReusesExistingGitlabMergeRequest()
+    {
+        using var harness = new Harness(remoteUrl: GitlabRemote);
+        var id = harness.NewTask(harness.Worktree, branch: "fleet/custom");
+        Script(
+            harness.Process,
+            Ok("""
+                [{"iid":7,"web_url":"https://gitlab.com/acme/repo/-/merge_requests/7","sha":"reviewed-head"}]
+                """));
+
+        var record = harness.Board.Deliver(id);
+
+        Assert.Equal("gitlab", record.Provider);
+        Assert.Equal("fleet/custom", record.Branch);
+        Assert.Equal(7, record.PullRequestNumber);
+        Assert.Equal("https://gitlab.com/acme/repo/-/merge_requests/7", record.Url);
+        Assert.Contains("glab mr list", harness.Process.ProviderCalls[0], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DeliverCreatesGitlabMergeRequestWhenNoneExists()
+    {
+        using var harness = new Harness(remoteUrl: GitlabRemote);
+        var id = harness.NewTask(harness.Worktree);
+        Script(
+            harness.Process,
+            Ok("[]"),
+            Ok("https://gitlab.com/acme/repo/-/merge_requests/8"));
+
+        var record = harness.Board.Deliver(id);
+
+        Assert.Equal(8, record.PullRequestNumber);
+        Assert.Equal("https://gitlab.com/acme/repo/-/merge_requests/8", record.Url);
+        Assert.Contains("glab mr create", harness.Process.ProviderCalls[1], StringComparison.Ordinal);
+        Assert.Contains("--target-branch main", harness.Process.ProviderCalls[1], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DeliverRejectsTaskOutsideReview()
+    {
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree, status: TaskStatus.Ready);
+
+        var invalid = Assert.Throws<FleetException>(() => harness.Board.Deliver(id));
+
+        Assert.Equal("invalid_state", invalid.Code);
+        Assert.Contains(id, invalid.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DeliverRejectsIncompleteReviewsAndVerification()
+    {
+        using var harness = new Harness();
+        var unapproved = harness.NewTask(harness.Worktree, reviewCount: 1);
+        var reviewError = Assert.Throws<FleetException>(() => harness.Board.Deliver(unapproved));
+        Assert.Equal("review_incomplete", reviewError.Code);
+
+        var unverified = harness.NewTask(harness.Worktree, verifyRequired: true);
+        var verifyError = Assert.Throws<FleetException>(() => harness.Board.Deliver(unverified));
+        Assert.Equal("verify_incomplete", verifyError.Code);
+
+        harness.Verify(unverified);
+        Script(
+            harness.Process,
+            Ok("""
+                [{"number":9,"url":"https://github.com/acme/repo/pull/9","headRefOid":"reviewed-head","state":"OPEN"}]
+                """));
+        Assert.Equal(9, harness.Board.Deliver(unverified).PullRequestNumber);
+    }
+
+    [Fact]
+    public void DeliverRequiresARepositoryRemote()
+    {
+        using var harness = new Harness(recordRemote: false);
+        var id = harness.NewTask(harness.Worktree);
+
+        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(id));
+
+        Assert.Equal("no_remote", error.Code);
+    }
+
+    [Fact]
+    public void DeliverRequiresARemoteUrlFromGit()
+    {
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree);
+        harness.Process.GitOutputHandler = (_, arguments) =>
+            arguments[0] == "remote" ? null : Head;
+
+        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(id));
+
+        Assert.Equal("no_remote", error.Code);
+    }
+
+    [Fact]
+    public void DeliverRejectsUnsupportedRemotes()
+    {
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree);
+        harness.Process.GitOutputHandler = (_, arguments) =>
+            arguments[0] == "remote" ? "https://example.com/acme/repo.git" : Head;
+
+        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(id));
+
+        Assert.Equal("unsupported_remote", error.Code);
+        Assert.Contains("example.com", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DeliverRequiresAnExistingWorktree()
+    {
+        using var harness = new Harness();
+        var missing = harness.NewTask(worktree: null);
+        var blank = harness.NewTask(worktree: "  ");
+        var absent = harness.NewTask(worktree: Path.Combine(harness.Root, "absent"));
+
+        Assert.Equal(
+            "no_worktree",
+            Assert.Throws<FleetException>(() => harness.Board.Deliver(missing)).Code);
+        Assert.Equal(
+            "no_worktree",
+            Assert.Throws<FleetException>(() => harness.Board.Deliver(blank)).Code);
+        Assert.Equal(
+            "no_worktree",
+            Assert.Throws<FleetException>(() => harness.Board.Deliver(absent)).Code);
+    }
+
+    [Fact]
+    public void DeliverRejectsDirtyWorktrees()
+    {
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree);
+        harness.Process.GitHandler = (_, arguments) => arguments[0] == "status"
+            ? new GitResult(0, " M src/file.cs", string.Empty)
+            : new GitResult(0, string.Empty, string.Empty);
+
+        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(id));
+
+        Assert.Equal("dirty_worktree", error.Code);
+    }
+
+    [Fact]
+    public void DeliverFailsWhenHeadCannotBeRead()
+    {
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree);
+        harness.Process.GitOutputHandler = (_, arguments) =>
+            arguments[0] == "remote" ? GithubRemote : null;
+
+        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(id));
+
+        Assert.Equal("git_failed", error.Code);
+    }
+
+    [Fact]
+    public void DeliverRejectsAWorktreeThatMovedAfterReview()
+    {
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree);
+        harness.Process.GitOutputHandler = (_, arguments) =>
+            arguments[0] == "remote" ? GithubRemote : "moved-head";
+
+        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(id));
+
+        Assert.Equal("candidate_moved", error.Code);
+        Assert.Contains("moved-head", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DeliverFailsWhenThePushFails()
+    {
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree);
+        harness.Process.GitHandler = (_, arguments) => arguments[0] == "push"
+            ? new GitResult(1, string.Empty, "denied")
+            : new GitResult(0, string.Empty, string.Empty);
+
+        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(id));
+
+        Assert.Equal("delivery_push_failed", error.Code);
+        Assert.Contains("denied", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DeliverRequiresTheGithubCli()
+    {
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree);
+        harness.Process.HasCommandHandler = command => command != "gh";
+        Script(harness.Process, Ok("[]"));
+
+        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(id));
+
+        Assert.Equal("provider_missing", error.Code);
+        Assert.Contains("gh", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DeliverRequiresTheGitlabCli()
+    {
+        using var harness = new Harness(remoteUrl: GitlabRemote);
+        var id = harness.NewTask(harness.Worktree);
+        harness.Process.HasCommandHandler = command => command != "glab";
+        Script(harness.Process, Ok("[]"));
+
+        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(id));
+
+        Assert.Equal("provider_missing", error.Code);
+        Assert.Contains("glab", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DeliverFallsBackToAnExistingGithubPullRequestWhenCreateFails()
+    {
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree);
+        Script(
+            harness.Process,
+            Ok("[]"),
+            Fail("create exploded"),
+            Ok("""
+                [{"number":77,"url":"https://github.com/acme/repo/pull/77","headRefOid":"reviewed-head","state":"OPEN"}]
+                """));
+
+        var record = harness.Board.Deliver(id);
+
+        Assert.Equal(77, record.PullRequestNumber);
+    }
+
+    [Fact]
+    public void DeliverFailsWhenGithubCreateFailsWithoutAnExistingRequest()
+    {
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree);
+        Script(harness.Process, Ok("[]"), Fail("create exploded"), Ok("[]"));
+
+        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(id));
+
+        Assert.Equal("delivery_create_failed", error.Code);
+        Assert.Contains("create exploded", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DeliverFallsBackToAnExistingGithubPullRequestWhenCreateReturnsNoUrl()
+    {
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree);
+        Script(
+            harness.Process,
+            Ok("[]"),
+            Ok("no url in output"),
+            Ok("""
+                [{"number":78,"url":"https://github.com/acme/repo/pull/78","headRefOid":"reviewed-head","state":"OPEN"}]
+                """));
+
+        Assert.Equal(78, harness.Board.Deliver(id).PullRequestNumber);
+    }
+
+    [Fact]
+    public void DeliverFallsBackWhenCreateReturnsAUrlWithoutAUsablePullRequestNumber()
+    {
+        using var harness = new Harness();
+        var unnumbered = harness.NewTask(harness.Worktree, title: "unnumbered");
+        Script(
+            harness.Process,
+            Ok("[]"),
+            Ok("https://github.com/acme/repo/compare/main"),
+            Ok("""
+                [{"number":79,"url":"https://github.com/acme/repo/pull/79","headRefOid":"reviewed-head","state":"OPEN"}]
+                """));
+        Assert.Equal(79, harness.Board.Deliver(unnumbered).PullRequestNumber);
+
+        var overflowing = harness.NewTask(harness.Worktree, title: "overflowing");
+        Script(
+            harness.Process,
+            Ok("[]"),
+            Ok("https://github.com/acme/repo/pull/99999999999999"),
+            Ok("""
+                [{"number":80,"url":"https://github.com/acme/repo/pull/80","headRefOid":"reviewed-head","state":"OPEN"}]
+                """));
+        Assert.Equal(80, harness.Board.Deliver(overflowing).PullRequestNumber);
+    }
+
+    [Fact]
+    public void DeliverFailsWhenGithubCreateReturnsNoUrlOrExistingRequest()
+    {
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree);
+        Script(harness.Process, Ok("[]"), Ok("no url in output"), Ok("[]"));
+
+        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(id));
+
+        Assert.Equal("delivery_create_failed", error.Code);
+        Assert.Contains("did not return a pull request URL", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DeliverFallsBackToAnExistingGitlabMergeRequestWhenCreateFails()
+    {
+        using var harness = new Harness(remoteUrl: GitlabRemote);
+        var id = harness.NewTask(harness.Worktree);
+        Script(
+            harness.Process,
+            Ok("[]"),
+            Fail("create exploded"),
+            Ok("""
+                [{"iid":17,"web_url":"https://gitlab.com/acme/repo/-/merge_requests/17","sha":"reviewed-head"}]
+                """));
+
+        Assert.Equal(17, harness.Board.Deliver(id).PullRequestNumber);
+    }
+
+    [Fact]
+    public void DeliverFailsWhenGitlabCreateFailsWithoutAnExistingRequest()
+    {
+        using var harness = new Harness(remoteUrl: GitlabRemote);
+        var id = harness.NewTask(harness.Worktree);
+        Script(harness.Process, Ok("[]"), Fail("create exploded"), Ok("[]"));
+
+        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(id));
+
+        Assert.Equal("delivery_create_failed", error.Code);
+        Assert.Contains("create exploded", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DeliverFallsBackToAnExistingGitlabMergeRequestWhenCreateReturnsNoUrl()
+    {
+        using var harness = new Harness(remoteUrl: GitlabRemote);
+        var id = harness.NewTask(harness.Worktree);
+        Script(
+            harness.Process,
+            Ok("[]"),
+            Ok("no url in output"),
+            Ok("""
+                [{"iid":18,"web_url":"https://gitlab.com/acme/repo/-/merge_requests/18","sha":"reviewed-head"}]
+                """));
+
+        Assert.Equal(18, harness.Board.Deliver(id).PullRequestNumber);
+    }
+
+    [Fact]
+    public void DeliverFailsWhenGitlabCreateReturnsNoUrlOrExistingRequest()
+    {
+        using var harness = new Harness(remoteUrl: GitlabRemote);
+        var id = harness.NewTask(harness.Worktree);
+        Script(harness.Process, Ok("[]"), Ok("no url in output"), Ok("[]"));
+
+        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(id));
+
+        Assert.Equal("delivery_create_failed", error.Code);
+        Assert.Contains("did not return a merge request URL", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DeliverUsesTheConfiguredBaseBranchWhenTheBoardHasNoMetaValue()
+    {
+        using var harness = new Harness();
+        harness.Config.BaseBranch = "trunk";
+        harness.RemoveBaseBranchMeta();
+        var id = harness.NewTask(harness.Worktree);
+        Script(
+            harness.Process,
+            Ok("""
+                [{"number":5,"url":"https://github.com/acme/repo/pull/5","headRefOid":"reviewed-head","state":"OPEN"}]
+                """));
+
+        Assert.Equal("trunk", harness.Board.Deliver(id).BaseBranch);
+    }
+
+    [Fact]
+    public void DeliverFallsBackToMainWhenNoBaseBranchIsConfigured()
+    {
+        using var harness = new Harness();
+        harness.Config.BaseBranch = null;
+        harness.RemoveBaseBranchMeta();
+        var id = harness.NewTask(harness.Worktree);
+        Script(
+            harness.Process,
+            Ok("""
+                [{"number":6,"url":"https://github.com/acme/repo/pull/6","headRefOid":"reviewed-head","state":"OPEN"}]
+                """));
+
+        Assert.Equal("main", harness.Board.Deliver(id).BaseBranch);
+    }
+
+    [Fact]
+    public void DeliverHandlesGithubListFailuresAndEmptyBodies()
+    {
+        using var harness = new Harness();
+        var failed = harness.NewTask(harness.Worktree);
+        Script(harness.Process, Fail("list failed"), Ok("https://github.com/acme/repo/pull/21"));
+        Assert.Equal(21, harness.Board.Deliver(failed).PullRequestNumber);
+
+        var notArray = harness.NewTask(harness.Worktree);
+        Script(harness.Process, Ok("{}"), Ok("https://github.com/acme/repo/pull/22"));
+        Assert.Equal(22, harness.Board.Deliver(notArray).PullRequestNumber);
+
+        var malformed = harness.NewTask(harness.Worktree);
+        Script(harness.Process, Ok("not json"), Ok("https://github.com/acme/repo/pull/23"));
+        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(malformed));
+        Assert.Equal("provider_failed", error.Code);
+        Assert.Contains("gh pr list", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DeliverHandlesGitlabListFailuresAndEmptyBodies()
+    {
+        using var harness = new Harness(remoteUrl: GitlabRemote);
+        var failed = harness.NewTask(harness.Worktree);
+        Script(harness.Process, Fail("list failed"), Ok("https://gitlab.com/acme/repo/-/merge_requests/31"));
+        Assert.Equal(31, harness.Board.Deliver(failed).PullRequestNumber);
+
+        var notArray = harness.NewTask(harness.Worktree);
+        Script(harness.Process, Ok("{}"), Ok("https://gitlab.com/acme/repo/-/merge_requests/32"));
+        Assert.Equal(32, harness.Board.Deliver(notArray).PullRequestNumber);
+
+        var malformed = harness.NewTask(harness.Worktree);
+        Script(harness.Process, Ok("not json"), Ok("https://gitlab.com/acme/repo/-/merge_requests/33"));
+        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(malformed));
+        Assert.Equal("provider_failed", error.Code);
+        Assert.Contains("glab mr list", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DeliverReadsOptionalGithubFieldsDefensively()
+    {
+        using var harness = new Harness();
+        var missingNumber = harness.NewTask(harness.Worktree);
+        Script(harness.Process, Ok("[{}]"));
+        var record = harness.Board.Deliver(missingNumber);
+        Assert.Null(record.PullRequestNumber);
+        Assert.Null(record.Url);
+
+        var scalarItem = harness.NewTask(harness.Worktree);
+        Script(harness.Process, Ok("[\"scalar\"]"));
+        var scalar = harness.Board.Deliver(scalarItem);
+        Assert.Null(scalar.PullRequestNumber);
+        Assert.Null(scalar.Url);
+
+        var nonStringFields = harness.NewTask(harness.Worktree);
+        Script(harness.Process, Ok("""[{"number":99999999999999,"url":7,"headRefOid":false}]"""));
+        var typed = harness.Board.Deliver(nonStringFields);
+        Assert.Null(typed.PullRequestNumber);
+        Assert.Null(typed.Url);
+    }
+
+    // ------------------------------------------------------------- refresh
+
+    [Fact]
+    public void RefreshDeliveryGithubCollectsChecksAndReviews()
+    {
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree);
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(id, checks: "pending", review: "pending"));
+        Script(
+            harness.Process,
+            Ok(GithubView(
+                statusCheckRollup: new object[]
+                {
+                    Check("SUCCESS"),
+                    Check("NEUTRAL"),
+                    Check("SKIPPED"),
+                    Check("PENDING"),
+                    Check(null, "QUEUED"),
+                    Check(null, "IN_PROGRESS"),
+                    Check(null, "WAITING"),
+                    Check(null, "EXPECTED"),
+                    Check(null, "SUCCESS"),
+                    Check("FAILURE"),
+                    Check(),
+                },
+                reviews: new object[]
+                {
+                    Review("alice", "APPROVED"),
+                    Review("bob", "CHANGES_REQUESTED"),
+                    Review(null, "APPROVED"),
+                    Review("carol", null),
+                    Review("alice", "APPROVED"),
+                },
+                reviewDecision: "APPROVED")));
+
+        var record = harness.Board.RefreshDelivery(id);
+
+        Assert.Equal("failure", record.ChecksState);
+        Assert.Equal(11, record.ChecksTotal);
+        Assert.Equal(4, record.ChecksPassing);
+        Assert.Equal(1, record.ChecksFailing);
+        Assert.Equal(6, record.ChecksPending);
+        Assert.Equal("changes_requested", record.ReviewState);
+        Assert.Equal(1, record.Approvals);
+        Assert.Equal(1, record.ChangesRequested);
+        Assert.Equal("MERGEABLE", record.Mergeable);
+        Assert.Equal("CLEAN", record.MergeState);
+        Assert.False(record.Merged);
+        Assert.Null(record.LastError);
+        Assert.Equal("failure", new FleetDeliveries(harness.Root).Get(id)!.ChecksState);
+    }
+
+    [Fact]
+    public void RefreshDeliveryGithubMapsPendingOnlyChecks()
+    {
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree);
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(id, checks: "pending", review: "pending"));
+        Script(
+            harness.Process,
+            Ok(GithubView(statusCheckRollup: new object[] { Check(null, "QUEUED") })));
+
+        var record = harness.Board.RefreshDelivery(id);
+
+        Assert.Equal("pending", record.ChecksState);
+        Assert.Equal(1, record.ChecksTotal);
+        Assert.Equal(0, record.ChecksPassing);
+        Assert.Equal(0, record.ChecksFailing);
+        Assert.Equal(1, record.ChecksPending);
+    }
+
+    [Theory]
+    [InlineData("APPROVED", false, "approved")]
+    [InlineData("CHANGES_REQUESTED", false, "changes_requested")]
+    [InlineData("REVIEW_REQUIRED", false, "pending")]
+    [InlineData(null, true, "approved")]
+    [InlineData(null, false, "pending")]
+    public void RefreshDeliveryGithubMapsReviewDecisions(
+        string? decision,
+        bool hasApproval,
+        string expected)
+    {
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree);
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(id, review: "pending"));
+        Script(
+            harness.Process,
+            Ok(GithubView(
+                reviewDecision: decision,
+                reviews: hasApproval
+                    ? new object[] { Review("alice", "APPROVED") }
+                    : null)));
+
+        Assert.Equal(expected, harness.Board.RefreshDelivery(id).ReviewState);
+    }
+
+    [Fact]
+    public void RefreshDeliveryGithubHandlesMissingOrMalformedRollupAndReviews()
+    {
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree);
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(id, review: "pending"));
+        Script(
+            harness.Process,
+            Ok(GithubView(
+                includeRollup: false,
+                statusCheckRollup: new { not = "an array" },
+                reviews: new { not = "an array" })));
+
+        var record = harness.Board.RefreshDelivery(id);
+
+        Assert.Equal("none", record.ChecksState);
+        Assert.Equal(0, record.ChecksTotal);
+        Assert.Equal("pending", record.ReviewState);
+        Assert.Equal(0, record.Approvals);
+        Assert.Equal(0, record.ChangesRequested);
+    }
+
+    [Fact]
+    public void RefreshDeliveryGithubPreservesAFleetReviewAtTheSameHead()
+    {
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree);
+        var previous = Delivery(id, review: "fleet_approved") with
+        {
+            Approvals = 2,
+            ChangesRequested = 0,
+            Reviewer = "primary",
+            ReviewSummary = "looks good",
+            ReviewedAt = "2026-01-01T00:00:00Z",
+            ReviewHeadSha = Head,
+        };
+        _ = new FleetDeliveries(harness.Root).Save(previous);
+        Script(harness.Process, Ok(GithubView(reviewDecision: null, reviews: null)));
+
+        var record = harness.Board.RefreshDelivery(id);
+
+        Assert.Equal("fleet_approved", record.ReviewState);
+        Assert.Equal(2, record.Approvals);
+        Assert.Equal("primary", record.Reviewer);
+        Assert.Equal("looks good", record.ReviewSummary);
+        Assert.Equal("2026-01-01T00:00:00Z", record.ReviewedAt);
+        Assert.Equal(Head, record.ReviewHeadSha);
+    }
+
+    [Fact]
+    public void RefreshDeliveryGithubPreservesABlockedFleetReviewAtTheSameHead()
+    {
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree);
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(id, review: "fleet_blocked") with
+        {
+            ChangesRequested = 1,
+            Reviewer = "secondary",
+            ReviewHeadSha = Head,
+        });
+        Script(harness.Process, Ok(GithubView(reviewDecision: null, reviews: null)));
+
+        var record = harness.Board.RefreshDelivery(id);
+
+        Assert.Equal("fleet_blocked", record.ReviewState);
+        Assert.Equal(1, record.ChangesRequested);
+        Assert.Equal("secondary", record.Reviewer);
+    }
+
+    [Fact]
+    public void RefreshDeliveryGithubDropsTheFleetReviewWhenTheRemoteDecisionOrHeadChanges()
+    {
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree);
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(id, review: "fleet_approved") with
+        {
+            ReviewHeadSha = Head,
+        });
+        Script(harness.Process, Ok(GithubView(reviewDecision: "APPROVED")));
+        Assert.Equal("approved", harness.Board.RefreshDelivery(id).ReviewState);
+
+        var moved = harness.NewTask(harness.Worktree, title: "moved");
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(moved, review: "fleet_approved") with
+        {
+            ReviewHeadSha = Head,
+        });
+        Script(harness.Process, Ok(GithubView(headRefOid: "different-head")));
+        Assert.Equal("pending", harness.Board.RefreshDelivery(moved).ReviewState);
+    }
+
+    [Fact]
+    public void RefreshDeliveryGithubDetectsMergedRequests()
+    {
+        using var harness = new Harness();
+        var byState = harness.NewTask(harness.Worktree, title: "state");
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(byState));
+        Script(harness.Process, Ok(GithubView(state: "MERGED", mergedAt: null)));
+        var mergedByState = harness.Board.RefreshDelivery(byState);
+        Assert.True(mergedByState.Merged);
+        Assert.NotNull(mergedByState.MergedAt);
+        Assert.Null(mergedByState.MergeSha);
+
+        var byTimestamp = harness.NewTask(harness.Worktree, title: "timestamp");
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(byTimestamp));
+        Script(
+            harness.Process,
+            Ok(GithubView(
+                state: "OPEN",
+                mergedAt: "2026-02-03T04:05:06Z",
+                mergeCommit: null)));
+        var mergedByTime = harness.Board.RefreshDelivery(byTimestamp);
+        Assert.True(mergedByTime.Merged);
+        Assert.Equal("2026-02-03T04:05:06Z", mergedByTime.MergedAt);
+
+        var byCommit = harness.NewTask(harness.Worktree, title: "commit");
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(byCommit));
+        Script(
+            harness.Process,
+            Ok(GithubView(
+                state: "OPEN",
+                mergeCommit: new Dictionary<string, object?> { ["oid"] = "merge-sha" })));
+        var mergedBySha = harness.Board.RefreshDelivery(byCommit);
+        Assert.True(mergedBySha.Merged);
+        Assert.Equal("merge-sha", mergedBySha.MergeSha);
+
+        var notMerged = harness.NewTask(harness.Worktree, title: "open");
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(notMerged));
+        Script(harness.Process, Ok(GithubView(state: "OPEN", mergeCommit: 42)));
+        var open = harness.Board.RefreshDelivery(notMerged);
+        Assert.False(open.Merged);
+        Assert.Null(open.MergedAt);
+        Assert.Null(open.MergeSha);
+    }
+
+    [Fact]
+    public void RefreshDeliveryGithubKeepsPreviousUrlAndHeadWhenTheRemoteOmitsThem()
+    {
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree);
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(
+            id,
+            url: "https://github.com/acme/repo/pull/7"));
+        Script(harness.Process, Ok(GithubView(url: null, headRefOid: null)));
+
+        var record = harness.Board.RefreshDelivery(id);
+
+        Assert.Equal("https://github.com/acme/repo/pull/7", record.Url);
+        Assert.Equal(Head, record.HeadSha);
+    }
+
+    [Fact]
+    public void RefreshDeliveryGithubRecordsProviderFailures()
+    {
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree);
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(id));
+        Script(harness.Process, Fail("github is offline"));
+
+        var record = harness.Board.RefreshDelivery(id);
+
+        Assert.Null(record.LastError);
+        Assert.Equal("success", record.ChecksState);
+        Assert.NotNull(record.UpdatedAt);
+    }
+
+    [Fact]
+    public void RefreshDeliveryGithubRejectsInvalidJson()
+    {
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree);
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(id));
+        Script(harness.Process, Ok("not json"));
+
+        var error = Assert.Throws<FleetException>(() => harness.Board.RefreshDelivery(id));
+
+        Assert.Equal("provider_failed", error.Code);
+        Assert.Contains("gh pr view", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RefreshDeliveryGitlabCollectsPipelineAndReview()
+    {
+        using var harness = new Harness(remoteUrl: GitlabRemote);
+        var id = harness.NewTask(harness.Worktree);
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(id, provider: "gitlab"));
+        Script(
+            harness.Process,
+            Ok(GitlabView(
+                headPipeline: Pipeline("success"),
+                approvedBy: new object[] { new Dictionary<string, object?> { ["username"] = "alice" } })));
+
+        var record = harness.Board.RefreshDelivery(id);
+
+        Assert.Equal("success", record.ChecksState);
+        Assert.Equal(1, record.ChecksTotal);
+        Assert.Equal(1, record.ChecksPassing);
+        Assert.Equal(0, record.ChecksFailing);
+        Assert.Equal(0, record.ChecksPending);
+        Assert.Equal("approved", record.ReviewState);
+        Assert.Equal(1, record.Approvals);
+        Assert.Equal("MERGEABLE", record.Mergeable);
+        Assert.Equal("mergeable", record.MergeState);
+        Assert.False(record.Merged);
+        Assert.Null(record.LastError);
+    }
+
+    [Theory]
+    [InlineData("success", "success", 1, 1, 0, 0)]
+    [InlineData("failed", "failure", 1, 0, 1, 0)]
+    [InlineData("running", "pending", 1, 0, 0, 1)]
+    [InlineData("pending", "pending", 1, 0, 0, 1)]
+    [InlineData("created", "pending", 1, 0, 0, 1)]
+    [InlineData("skipped", "none", 0, 0, 0, 0)]
+    [InlineData(null, "none", 0, 0, 0, 0)]
+    public void RefreshDeliveryGitlabMapsPipelineStates(
+        string? status,
+        string expectedState,
+        int total,
+        int passing,
+        int failing,
+        int pending)
+    {
+        using var harness = new Harness(remoteUrl: GitlabRemote);
+        var id = harness.NewTask(harness.Worktree);
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(id, provider: "gitlab"));
+        Script(
+            harness.Process,
+            Ok(GitlabView(
+                headPipeline: status is null ? null : Pipeline(status),
+                approvedBy: null)));
+
+        var record = harness.Board.RefreshDelivery(id);
+
+        Assert.Equal(expectedState, record.ChecksState);
+        Assert.Equal(total, record.ChecksTotal);
+        Assert.Equal(passing, record.ChecksPassing);
+        Assert.Equal(failing, record.ChecksFailing);
+        Assert.Equal(pending, record.ChecksPending);
+        Assert.Equal("pending", record.ReviewState);
+    }
+
+    [Fact]
+    public void RefreshDeliveryGitlabHandlesMissingOrMalformedPipelineAndApprovals()
+    {
+        using var harness = new Harness(remoteUrl: GitlabRemote);
+        var missing = harness.NewTask(harness.Worktree, title: "missing");
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(missing, provider: "gitlab"));
+        Script(harness.Process, Ok(GitlabView(includePipeline: false, approvedBy: new { not = "array" })));
+        var missingRecord = harness.Board.RefreshDelivery(missing);
+        Assert.Equal("none", missingRecord.ChecksState);
+        Assert.Equal(0, missingRecord.Approvals);
+
+        var malformed = harness.NewTask(harness.Worktree, title: "malformed");
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(malformed, provider: "gitlab"));
+        Script(harness.Process, Ok(GitlabView(headPipeline: 12, approvedBy: null)));
+        Assert.Equal("none", harness.Board.RefreshDelivery(malformed).ChecksState);
+    }
+
+    [Fact]
+    public void RefreshDeliveryGitlabMapsMergeAndConflictState()
+    {
+        using var harness = new Harness(remoteUrl: GitlabRemote);
+        var byState = harness.NewTask(harness.Worktree, title: "state");
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(byState, provider: "gitlab"));
+        Script(harness.Process, Ok(GitlabView(state: "merged", mergedAt: "2026-03-04T05:06:07Z")));
+        var merged = harness.Board.RefreshDelivery(byState);
+        Assert.True(merged.Merged);
+        Assert.Equal("2026-03-04T05:06:07Z", merged.MergedAt);
+
+        var bySquash = harness.NewTask(harness.Worktree, title: "squash");
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(bySquash, provider: "gitlab"));
+        Script(harness.Process, Ok(GitlabView(squashCommit: "squash-sha")));
+        var squash = harness.Board.RefreshDelivery(bySquash);
+        Assert.True(squash.Merged);
+        Assert.Equal("squash-sha", squash.MergeSha);
+
+        var byMerge = harness.NewTask(harness.Worktree, title: "merge");
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(byMerge, provider: "gitlab"));
+        Script(harness.Process, Ok(GitlabView(mergeCommit: "merge-sha")));
+        Assert.Equal("merge-sha", harness.Board.RefreshDelivery(byMerge).MergeSha);
+
+        var conflicting = harness.NewTask(harness.Worktree, title: "conflict");
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(conflicting, provider: "gitlab"));
+        Script(harness.Process, Ok(GitlabView(hasConflicts: true)));
+        Assert.Equal("CONFLICTING", harness.Board.RefreshDelivery(conflicting).Mergeable);
+
+        var unknown = harness.NewTask(harness.Worktree, title: "unknown");
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(unknown, provider: "gitlab"));
+        Script(harness.Process, Ok(GitlabView(detailed: "checking")));
+        Assert.Equal("UNKNOWN", harness.Board.RefreshDelivery(unknown).Mergeable);
+
+        var fallback = harness.NewTask(harness.Worktree, title: "fallback");
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(
+            fallback,
+            provider: "gitlab",
+            url: "https://gitlab.com/acme/repo/-/merge_requests/7"));
+        Script(harness.Process, Ok(GitlabView(sha: null, webUrl: null)));
+        var kept = harness.Board.RefreshDelivery(fallback);
+        Assert.Equal(Head, kept.HeadSha);
+        Assert.Equal("https://gitlab.com/acme/repo/-/merge_requests/7", kept.Url);
+
+        var noConflictField = harness.NewTask(harness.Worktree, title: "no-conflict-field");
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(noConflictField, provider: "gitlab"));
+        Script(harness.Process, Ok(GitlabView(includeConflicts: false)));
+        Assert.Equal("MERGEABLE", harness.Board.RefreshDelivery(noConflictField).Mergeable);
+
+        var noDetail = harness.NewTask(harness.Worktree, title: "no-detail");
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(noDetail, provider: "gitlab"));
+        Script(harness.Process, Ok(GitlabView(detailed: null)));
+        var undetailed = harness.Board.RefreshDelivery(noDetail);
+        Assert.Equal("UNKNOWN", undetailed.Mergeable);
+        Assert.Null(undetailed.MergeState);
+    }
+
+    [Fact]
+    public void RefreshDeliveryGitlabRecordsProviderFailuresAndInvalidJson()
+    {
+        using var harness = new Harness(remoteUrl: GitlabRemote);
+        var failed = harness.NewTask(harness.Worktree, title: "failed");
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(failed, provider: "gitlab"));
+        Script(harness.Process, Fail("gitlab is offline"));
+        var failedRecord = harness.Board.RefreshDelivery(failed);
+        Assert.Null(failedRecord.LastError);
+        Assert.Equal("success", failedRecord.ChecksState);
+
+        var malformed = harness.NewTask(harness.Worktree, title: "malformed");
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(malformed, provider: "gitlab"));
+        Script(harness.Process, Ok("not json"));
+        var error = Assert.Throws<FleetException>(() => harness.Board.RefreshDelivery(malformed));
+        Assert.Equal("provider_failed", error.Code);
+        Assert.Contains("glab mr view", error.Message, StringComparison.Ordinal);
+    }
+
+    // ------------------------------------------------------------ discover
+
+    [Fact]
+    public void RefreshDeliveryDiscoversGithubAndGitlabRequests()
+    {
+        using var github = new Harness();
+        var githubTask = github.NewTask(github.Worktree, branch: null, headSha: Head);
+        Script(
+            github.Process,
+            Ok(GithubFind(15, head: null)),
+            Ok(GithubView(reviewDecision: "APPROVED")));
+        var githubRecord = github.Board.RefreshDelivery(githubTask);
+        Assert.Equal(githubTask, githubRecord.TaskId);
+        Assert.Equal("fleet/" + githubTask, githubRecord.Branch);
+        Assert.Equal("github", githubRecord.Provider);
+        Assert.Equal("main", githubRecord.BaseBranch);
+        Assert.Equal(Head, githubRecord.HeadSha);
+        Assert.NotNull(githubRecord.PushedAt);
+        Assert.Equal(15, new FleetDeliveries(github.Root).Get(githubTask)!.PullRequestNumber);
+
+        using var gitlab = new Harness(remoteUrl: GitlabRemote);
+        var gitlabTask = gitlab.NewTask(gitlab.Worktree, branch: "fleet/custom", headSha: "gitlab-head");
+        Script(gitlab.Process, Ok(GitlabFind(16)), Ok(GitlabView(sha: "gitlab-head")));
+        var gitlabRecord = gitlab.Board.RefreshDelivery(gitlabTask);
+        Assert.Equal("fleet/custom", gitlabRecord.Branch);
+        Assert.Equal("gitlab", gitlabRecord.Provider);
+        Assert.Equal("gitlab-head", gitlabRecord.HeadSha);
+        Assert.Equal(16, gitlabRecord.PullRequestNumber);
+    }
+
+    [Fact]
+    public void RefreshDeliveryDiscoverRequiresARemoteAndAnOpenRequest()
+    {
+        using var noRemote = new Harness(recordRemote: false);
+        var noRemoteTask = noRemote.NewTask(noRemote.Worktree);
+        Assert.Equal(
+            "no_remote",
+            Assert.Throws<FleetException>(() => noRemote.Board.RefreshDelivery(noRemoteTask)).Code);
+
+        using var harness = new Harness();
+        var task = harness.NewTask(harness.Worktree);
+        Script(harness.Process, Ok("[]"));
+        var missing = Assert.Throws<FleetException>(() => harness.Board.RefreshDelivery(task));
+        Assert.Equal("delivery_missing", missing.Code);
+        Assert.Contains("fleet/T-0001", missing.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RefreshDeliveryRequiresADiscoveredPullRequestNumber()
+    {
+        using var harness = new Harness();
+        var task = harness.NewTask(harness.Worktree);
+        Script(harness.Process, Ok("""
+            [{"url":"https://github.com/acme/repo/pull/1","headRefOid":"reviewed-head","state":"OPEN"}]
+            """));
+
+        var error = Assert.Throws<FleetException>(() => harness.Board.RefreshDelivery(task));
+
+        Assert.Equal("delivery_incomplete", error.Code);
+        Assert.Contains(task, error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RefreshDeliveryRequiresAStoredPullRequestNumber()
+    {
+        using var harness = new Harness();
+        var task = harness.NewTask(harness.Worktree);
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(task) with { PullRequestNumber = null });
+
+        var error = Assert.Throws<FleetException>(() => harness.Board.RefreshDelivery(task));
+
+        Assert.Equal("delivery_incomplete", error.Code);
+    }
+
+    // ----------------------------------------------------- delivery review
+
+    [Fact]
+    public void RecordDeliveryReviewValidatesReviewerAndTaskState()
+    {
+        using var harness = new Harness();
+        var reviewTask = harness.NewTask(harness.Worktree);
+        var reviewer = Assert.Throws<FleetException>(
+            () => harness.Board.RecordDeliveryReview(reviewTask, ReviewVerdict.Approve, " "));
+        Assert.Equal("invalid_params", reviewer.Code);
+
+        var readyTask = harness.NewTask(harness.Worktree, status: TaskStatus.Ready, title: "ready");
+        var state = Assert.Throws<FleetException>(
+            () => harness.Board.RecordDeliveryReview(readyTask, ReviewVerdict.Approve, "primary"));
+        Assert.Equal("invalid_state", state.Code);
+    }
+
+    [Fact]
+    public void RecordDeliveryReviewDiscoversAMissingDelivery()
+    {
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree);
+        Script(harness.Process, Ok(GithubFind(19)), Ok(GithubView()));
+
+        var record = harness.Board.RecordDeliveryReview(
+            id,
+            ReviewVerdict.Approve,
+            " primary ",
+            "reviewed the diff");
+
+        Assert.Equal("fleet_approved", record.ReviewState);
+        Assert.Equal("primary", record.Reviewer);
+        Assert.Equal("reviewed the diff", record.ReviewSummary);
+        Assert.Equal(Head, record.ReviewHeadSha);
+        Assert.Equal(1, record.Approvals);
+        Assert.Equal(0, record.ChangesRequested);
+        Assert.NotNull(record.ReviewedAt);
+    }
+
+    [Fact]
+    public void RecordDeliveryReviewReturnsAnAlreadyMergedRecord()
+    {
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree);
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(id, merged: true));
+
+        var record = harness.Board.RecordDeliveryReview(id, ReviewVerdict.Block, "secondary");
+
+        Assert.True(record.Merged);
+        Assert.Equal("approved", record.ReviewState);
+        Assert.Empty(harness.Process.ProviderCalls);
+    }
+
+    [Fact]
+    public void RecordDeliveryReviewRequiresAHeadAndAStableWorktree()
+    {
+        using var harness = new Harness();
+        var missingHead = harness.NewTask(harness.Worktree, headSha: null, title: "no head");
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(missingHead, head: null));
+        var missing = Assert.Throws<FleetException>(
+            () => harness.Board.RecordDeliveryReview(missingHead, ReviewVerdict.Approve, "primary"));
+        Assert.Equal("delivery_incomplete", missing.Code);
+
+        var moved = harness.NewTask(harness.Worktree, headSha: "new-head", title: "moved");
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(moved, head: "old-head"));
+        var candidate = Assert.Throws<FleetException>(
+            () => harness.Board.RecordDeliveryReview(moved, ReviewVerdict.Approve, "primary"));
+        Assert.Equal("candidate_moved", candidate.Code);
+    }
+
+    [Fact]
+    public void RecordDeliveryReviewFallsBackToTheTaskHead()
+    {
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree);
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(id, head: null));
+
+        var record = harness.Board.RecordDeliveryReview(id, ReviewVerdict.Approve, "primary");
+
+        Assert.Equal(Head, record.ReviewHeadSha);
+        Assert.Equal("fleet_approved", record.ReviewState);
+    }
+
+    [Fact]
+    public void RecordDeliveryReviewCountsApprovalsAndBlocks()
+    {
+        using var harness = new Harness();
+        var approved = harness.NewTask(harness.Worktree, title: "approved");
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(approved) with { Approvals = 2 });
+        var kept = harness.Board.RecordDeliveryReview(approved, ReviewVerdict.Approve, "primary");
+        Assert.Equal(2, kept.Approvals);
+        Assert.Equal(0, kept.ChangesRequested);
+
+        var blocked = harness.NewTask(harness.Worktree, title: "blocked");
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(blocked));
+        var record = harness.Board.RecordDeliveryReview(
+            blocked,
+            ReviewVerdict.Block,
+            "secondary",
+            "still wrong");
+        Assert.Equal("fleet_blocked", record.ReviewState);
+        Assert.Equal(1, record.ChangesRequested);
+        Assert.Equal("still wrong", record.ReviewSummary);
+    }
+
+    // -------------------------------------------------------------- merge
+
+    [Fact]
+    public void MergeDeliveryFinishesAnAlreadyMergedRequest()
+    {
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree, headSha: null);
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(id, merged: true));
+        Script(harness.Process, Ok(GithubView(state: "MERGED")));
+
+        var task = harness.Board.MergeDelivery(id);
+
+        Assert.Equal(TaskStatus.Done, task.Status);
+        Assert.True(task.Delivery!.Merged);
+        Assert.Single(harness.Process.ProviderCalls);
+    }
+
+    [Fact]
+    public void MergeDeliveryRequiresGreenChecksAndAnApprovedReview()
+    {
+        using var harness = new Harness();
+        var failing = harness.NewTask(harness.Worktree, headSha: null, title: "failing");
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(failing, checks: "pending"));
+        Script(
+            harness.Process,
+            Ok(GithubView(statusCheckRollup: new object[] { Check("FAILURE") })));
+        var checks = Assert.Throws<FleetException>(() => harness.Board.MergeDelivery(failing));
+        Assert.Equal("delivery_checks", checks.Code);
+        Assert.Contains("0/1 passing", checks.Message, StringComparison.Ordinal);
+
+        var pending = harness.NewTask(harness.Worktree, headSha: null, title: "pending");
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(pending, review: "pending"));
+        Script(
+            harness.Process,
+            Ok(GithubView(statusCheckRollup: new object[] { Check("SUCCESS") })));
+        var review = Assert.Throws<FleetException>(() => harness.Board.MergeDelivery(pending));
+        Assert.Equal("delivery_review", review.Code);
+    }
+
+    [Fact]
+    public void MergeDeliveryRejectsARequestThatIsNotMergeable()
+    {
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree, headSha: null);
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(id, mergeable: "UNKNOWN"));
+        Script(
+            harness.Process,
+            Ok(GithubView(
+                statusCheckRollup: new object[] { Check("SUCCESS") },
+                reviewDecision: "APPROVED",
+                mergeable: "UNKNOWN")));
+
+        var error = Assert.Throws<FleetException>(() => harness.Board.MergeDelivery(id));
+
+        Assert.Equal("delivery_not_mergeable", error.Code);
+        Assert.Contains("UNKNOWN", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void MergeDeliveryReportsTheProviderMergeStateWhenMergeableIsMissing()
+    {
+        using var harness = new Harness();
+        var blocked = harness.NewTask(harness.Worktree, headSha: null, title: "blocked");
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(blocked, mergeable: null));
+        Script(
+            harness.Process,
+            Ok(GithubView(
+                statusCheckRollup: new object[] { Check("SUCCESS") },
+                reviewDecision: "APPROVED",
+                mergeable: null,
+                mergeState: "BLOCKED")));
+        var blockedError = Assert.Throws<FleetException>(() => harness.Board.MergeDelivery(blocked));
+        Assert.Equal("delivery_not_mergeable", blockedError.Code);
+        Assert.Contains("BLOCKED", blockedError.Message, StringComparison.Ordinal);
+
+        var unknown = harness.NewTask(harness.Worktree, headSha: null, title: "unknown");
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(unknown, mergeable: null));
+        Script(
+            harness.Process,
+            Ok(GithubView(
+                statusCheckRollup: new object[] { Check("SUCCESS") },
+                reviewDecision: "APPROVED",
+                mergeable: null,
+                mergeState: null)));
+        var unknownError = Assert.Throws<FleetException>(() => harness.Board.MergeDelivery(unknown));
+        Assert.Equal("delivery_not_mergeable", unknownError.Code);
+        Assert.Contains("unknown", unknownError.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void MergeDeliveryMergesAndFinishesGithubRequests()
+    {
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree, headSha: null);
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(id, review: "fleet_approved"));
+        Script(
+            harness.Process,
+            Ok(GithubView(
+                statusCheckRollup: new object[] { Check("SUCCESS") },
+                reviewDecision: "APPROVED")),
+            Ok(),
+            Ok(GithubView(state: "MERGED")));
+
+        var task = harness.Board.MergeDelivery(id);
+
+        Assert.Equal(TaskStatus.Done, task.Status);
+        Assert.Contains(
+            "gh pr merge 7 --squash --delete-branch",
+            harness.Process.ProviderCalls[1],
+            StringComparison.Ordinal);
+        Assert.Contains("--subject", harness.Process.ProviderCalls[1], StringComparison.Ordinal);
+        Assert.Equal(3, harness.Process.ProviderCalls.Count);
+    }
+
+    [Fact]
+    public void MergeDeliveryAcceptsLowercaseMergeableAndApprovedReview()
+    {
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree, headSha: null);
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(id, mergeable: "mergeable"));
+        Script(
+            harness.Process,
+            Ok(GithubView(
+                statusCheckRollup: new object[] { Check("SUCCESS") },
+                reviewDecision: "APPROVED",
+                mergeable: "mergeable")),
+            Ok(),
+            Ok(GithubView(state: "MERGED")));
+
+        Assert.Equal(TaskStatus.Done, harness.Board.MergeDelivery(id).Status);
+    }
+
+    [Fact]
+    public void MergeDeliveryMergesAndFinishesGitlabRequests()
+    {
+        using var harness = new Harness(remoteUrl: GitlabRemote);
+        var id = harness.NewTask(harness.Worktree, headSha: null);
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(id, provider: "gitlab"));
+        Script(
+            harness.Process,
+            Ok(GitlabView(
+                headPipeline: Pipeline("success"),
+                approvedBy: new object[] { new Dictionary<string, object?> { ["username"] = "alice" } })),
+            Ok(),
+            Ok(GitlabView(state: "merged")));
+
+        var task = harness.Board.MergeDelivery(id);
+
+        Assert.Equal(TaskStatus.Done, task.Status);
+        Assert.Contains(
+            "glab mr merge 7 --yes --squash",
+            harness.Process.ProviderCalls[1],
+            StringComparison.Ordinal);
+        Assert.Contains("--remove-source-branch", harness.Process.ProviderCalls[1], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void MergeDeliveryRecordsMergeCommandFailures()
+    {
+        using var harness = new Harness();
+        var github = harness.NewTask(harness.Worktree, headSha: null, title: "github");
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(github));
+        Script(
+            harness.Process,
+            Ok(GithubView(
+                statusCheckRollup: new object[] { Check("SUCCESS") },
+                reviewDecision: "APPROVED")),
+            Fail("merge exploded"));
+        var githubError = Assert.Throws<FleetException>(() => harness.Board.MergeDelivery(github));
+        Assert.Equal("delivery_merge_failed", githubError.Code);
+        Assert.Contains(
+            "merge exploded",
+            new FleetDeliveries(harness.Root).Get(github)!.LastError,
+            StringComparison.Ordinal);
+
+        using var gitlabHarness = new Harness(remoteUrl: GitlabRemote);
+        var gitlab = gitlabHarness.NewTask(gitlabHarness.Worktree, headSha: null);
+        _ = new FleetDeliveries(gitlabHarness.Root).Save(Delivery(gitlab, provider: "gitlab"));
+        Script(
+            gitlabHarness.Process,
+            Ok(GitlabView(
+                headPipeline: Pipeline("success"),
+                approvedBy: new object[] { new Dictionary<string, object?> { ["username"] = "alice" } })),
+            Fail("merge exploded"));
+        var gitlabError = Assert.Throws<FleetException>(() => gitlabHarness.Board.MergeDelivery(gitlab));
+        Assert.Equal("delivery_merge_failed", gitlabError.Code);
+        Assert.Contains(
+            "merge exploded",
+            new FleetDeliveries(gitlabHarness.Root).Get(gitlab)!.LastError,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void MergeDeliveryRequiresTheRemoteToReportMergedAfterTheCommand()
+    {
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree, headSha: null);
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(id));
+        Script(
+            harness.Process,
+            Ok(GithubView(
+                statusCheckRollup: new object[] { Check("SUCCESS") },
+                reviewDecision: "APPROVED")),
+            Ok(),
+            Ok(GithubView(state: "OPEN")));
+
+        var error = Assert.Throws<FleetException>(() => harness.Board.MergeDelivery(id));
+
+        Assert.Equal("delivery_not_merged", error.Code);
+    }
+
+    private sealed class AlwaysLockedFileSystem : IDeliveryFileSystem
+    {
+        public int CreateDirectoryCalls { get; private set; }
+
+        public bool Exists(string path) => false;
+
+        public string ReadAllText(string path) => throw new InvalidOperationException();
+
+        public void CreateDirectory(string directory) => CreateDirectoryCalls++;
+
+        public void WriteAllText(string path, string contents) => throw new InvalidOperationException();
+
+        public void Move(string source, string destination) => throw new InvalidOperationException();
+
+        public Stream OpenExclusive(string path) => throw new IOException("locked");
+    }
+
+    private static DeliveryRecord Record(string taskId, int number) => new()
+    {
+        TaskId = taskId,
+        Branch = "fleet/" + taskId,
+        Provider = "github",
+        BaseBranch = "main",
+        PullRequestNumber = number,
+        Url = $"https://github.com/acme/repo/pull/{number}",
+        HeadSha = Head,
+        ChecksState = "success",
+        ChecksTotal = 1,
+        ChecksPassing = 1,
+        ReviewState = "approved",
+        Approvals = 1,
+        Mergeable = "MERGEABLE",
+    };
+
+    private static DeliveryRecord Delivery(
+        string taskId,
+        int number = 7,
+        string provider = "github",
+        string? head = Head,
+        string checks = "success",
+        string review = "approved",
+        string? mergeable = "MERGEABLE",
+        bool merged = false,
+        string? url = null) => new()
+        {
+            TaskId = taskId,
+            Branch = "fleet/" + taskId,
+            Provider = provider,
+            BaseBranch = "main",
+            PullRequestNumber = number,
+            Url = url ?? $"https://{provider}.example/pull/{number}",
+            HeadSha = head,
+            ChecksState = checks,
+            ChecksTotal = 1,
+            ChecksPassing = checks == "success" ? 1 : 0,
+            ChecksFailing = checks == "failure" ? 1 : 0,
+            ReviewState = review,
+            Approvals = review is "approved" or "fleet_approved" ? 1 : 0,
+            Mergeable = mergeable,
+            Merged = merged,
+        };
+
+    private static string GithubView(
+        string state = "OPEN",
+        string? reviewDecision = null,
+        string? mergedAt = null,
+        object? mergeCommit = null,
+        object? statusCheckRollup = null,
+        object? reviews = null,
+        string? url = "https://github.com/acme/repo/pull/7",
+        string? headRefOid = Head,
+        string? mergeable = "MERGEABLE",
+        string? mergeState = "CLEAN",
+        bool includeRollup = true)
+    {
+        var payload = new Dictionary<string, object?>
+        {
+            ["number"] = 7,
+            ["url"] = url,
+            ["state"] = state,
+            ["isDraft"] = false,
+            ["reviewDecision"] = reviewDecision,
+            ["mergeable"] = mergeable,
+            ["mergeStateStatus"] = mergeState,
+            ["reviews"] = reviews,
+            ["headRefOid"] = headRefOid,
+            ["mergedAt"] = mergedAt,
+            ["mergeCommit"] = mergeCommit,
+        };
+        if (includeRollup)
+        {
+            payload["statusCheckRollup"] = statusCheckRollup;
+        }
+
+        return JsonSerializer.Serialize(payload);
+    }
+
+    private static string GitlabView(
+        string state = "opened",
+        object? headPipeline = null,
+        object? approvedBy = null,
+        string? detailed = "mergeable",
+        bool hasConflicts = false,
+        string? sha = Head,
+        string? webUrl = "https://gitlab.com/acme/repo/-/merge_requests/7",
+        string? squashCommit = null,
+        string? mergeCommit = null,
+        string? mergedAt = null,
+        bool includePipeline = true,
+        bool includeConflicts = true)
+    {
+        var payload = new Dictionary<string, object?>
+        {
+            ["state"] = state,
+            ["detailed_merge_status"] = detailed,
+            ["sha"] = sha,
+            ["web_url"] = webUrl,
+            ["approved_by"] = approvedBy,
+            ["squash_commit_sha"] = squashCommit,
+            ["merge_commit_sha"] = mergeCommit,
+            ["merged_at"] = mergedAt,
+        };
+        if (includePipeline)
+        {
+            payload["head_pipeline"] = headPipeline;
+        }
+
+        if (includeConflicts)
+        {
+            payload["has_conflicts"] = hasConflicts;
+        }
+
+        return JsonSerializer.Serialize(payload);
+    }
+
+    private static Dictionary<string, object?> Check(string? conclusion = null, string? state = null) =>
+        new()
+        {
+            ["conclusion"] = conclusion,
+            ["state"] = state,
+        };
+
+    private static Dictionary<string, object?> Review(string? login, string? state) =>
+        new()
+        {
+            ["author"] = login is null ? null : new Dictionary<string, object?> { ["login"] = login },
+            ["state"] = state,
+        };
+
+    private static Dictionary<string, object?> Pipeline(string status) =>
+        new() { ["status"] = status };
+
+    private static string GithubFind(int number, string? head = Head) =>
+        JsonSerializer.Serialize(new[]
+        {
+            new Dictionary<string, object?>
+            {
+                ["number"] = number,
+                ["url"] = $"https://github.com/acme/repo/pull/{number}",
+                ["headRefOid"] = head,
+                ["state"] = "OPEN",
+            },
+        });
+
+    private static string GitlabFind(int number, string? head = Head) =>
+        JsonSerializer.Serialize(new[]
+        {
+            new Dictionary<string, object?>
+            {
+                ["iid"] = number,
+                ["web_url"] = $"https://gitlab.com/acme/repo/-/merge_requests/{number}",
+                ["sha"] = head,
+            },
+        });
+
+    private sealed class Harness : IDisposable
+    {
+        private readonly RepoFixture _repo;
+
+        public Harness(
+            string remoteUrl = GithubRemote,
+            bool recordRemote = true)
+        {
+            _repo = new RepoFixture();
+            if (recordRemote)
+            {
+                GitRunner.Ensure(_repo.Root, "remote", "add", "origin", remoteUrl);
+            }
+
+            Config = FleetConfig.Load(_repo.Root);
+            Process = new FakeDeliveryProcess
+            {
+                GitOutputHandler = (_, arguments) => arguments[0] switch
+                {
+                    "remote" => remoteUrl,
+                    "rev-parse" => Head,
+                    _ => null,
+                },
+            };
+            Board = new FleetBoard(
+                _repo.Root,
+                new FleetDbContextFactory(_repo.Root),
+                Config,
+                Process);
+        }
+
+        public string Root => _repo.Root;
+
+        public string Worktree => _repo.Worktree;
+
+        public FleetConfig Config { get; }
+
+        public FakeDeliveryProcess Process { get; }
+
+        public FleetBoard Board { get; }
+
+        public string NewTask(
+            string? worktree,
+            string? branch = "fleet/T-0001",
+            string? headSha = Head,
+            int reviewCount = 0,
+            bool verifyRequired = false,
+            TaskStatus status = TaskStatus.Review,
+            string title = "delivery coverage")
+        {
+            var task = Board.AddTask(new AddTaskRequest
+            {
+                Title = title,
+                Acceptance = "done",
+                ReviewCount = reviewCount,
+                VerifyRequired = verifyRequired,
+                Ready = true,
+            });
+            using var database = Board.NewContext();
+            var entity = database.Tasks.Single(row => row.Id == task.Id);
+            entity.ReviewCount = reviewCount;
+            entity.Status = status;
+            entity.Worktree = worktree;
+            entity.Branch = branch;
+            entity.HeadSha = headSha;
+            database.SaveChanges();
+            return task.Id;
+        }
+
+        public void Approve(string taskId, string? headSha = Head) =>
+            Board.RecordReview(taskId, "primary", ReviewVerdict.Approve, headSha: headSha);
+
+        public void Verify(string taskId, string? headSha = Head) =>
+            Board.RecordVerification(taskId, VerificationStatus.Pass, "ok", headSha: headSha);
+
+        public void RemoveBaseBranchMeta()
+        {
+            using var database = Board.NewContext();
+            var meta = database.Meta.Find("base_branch");
+            if (meta is not null)
+            {
+                database.Meta.Remove(meta);
+                database.SaveChanges();
+            }
+        }
+
+        public void Dispose() => _repo.Dispose();
+    }
+
+    private sealed class FakeDeliveryProcess : IDeliveryProcess
+    {
+        public Func<string, IReadOnlyList<string>, GitResult> GitHandler { get; set; } =
+            (_, _) => new GitResult(0, string.Empty, string.Empty);
+
+        public Func<string, IReadOnlyList<string>, string?> GitOutputHandler { get; set; } =
+            (_, _) => null;
+
+        public Func<string, IReadOnlyList<string>, ProcessResult> ProviderHandler { get; set; } =
+            (command, arguments) =>
+                throw new InvalidOperationException(
+                    $"unexpected {command} {string.Join(' ', arguments)}");
+
+        public Func<string, bool> HasCommandHandler { get; set; } = _ => true;
+
+        public List<string> GitCalls { get; } = [];
+
+        public List<string> ProviderCalls { get; } = [];
+
+        public GitResult Git(string root, IReadOnlyList<string> arguments)
+        {
+            GitCalls.Add(string.Join(' ', arguments));
+            return GitHandler(root, arguments);
+        }
+
+        public string? GitOutput(string root, IReadOnlyList<string> arguments) =>
+            GitOutputHandler(root, arguments);
+
+        public ProcessResult Provider(string command, string root, IReadOnlyList<string> arguments)
+        {
+            ProviderCalls.Add($"{command} {string.Join(' ', arguments)}");
+            return ProviderHandler(command, arguments);
+        }
+
+        public bool HasCommand(string command) => HasCommandHandler(command);
+    }
+
+    private static void Script(FakeDeliveryProcess process, params ProcessResult[] responses)
+    {
+        var queue = new Queue<ProcessResult>(responses);
+        process.ProviderHandler = (command, arguments) =>
+            queue.Count > 0
+                ? queue.Dequeue()
+                : throw new InvalidOperationException(
+                    $"unexpected {command} {string.Join(' ', arguments)}");
+    }
+
+    private static ProcessResult Ok(string stdout = "") => new(0, stdout, string.Empty);
+
+    private static ProcessResult Fail(string message) => new(1, string.Empty, message);
+
+    private sealed class RepoFixture : IDisposable
+    {
+        public RepoFixture()
+        {
+            Root = Path.Combine(
+                Path.GetTempPath(),
+                "oc-fleet-delivery-coverage-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(Root);
+            GitRunner.Ensure(Root, "init", "-q", "--initial-branch=main");
+            GitRunner.Ensure(Root, "config", "user.email", "fleet@example.test");
+            GitRunner.Ensure(Root, "config", "user.name", "Fleet Test");
+            File.WriteAllText(Path.Combine(Root, "README.md"), "test\n");
+            GitRunner.Ensure(Root, "add", "README.md");
+            GitRunner.Ensure(Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
+            _ = FleetInitializer.Initialize(Root);
+            Worktree = Path.Combine(Root, "worktree");
+            Directory.CreateDirectory(Worktree);
+        }
+
+        public string Root { get; }
+
+        public string Worktree { get; }
+
+        public void Dispose()
+        {
+            try
+            {
+                Directory.Delete(Root, recursive: true);
+            }
+            catch (IOException)
+            {
+                // Best effort.
+            }
+        }
+    }
+}
