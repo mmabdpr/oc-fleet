@@ -140,19 +140,8 @@ function segments(command: string): string[] {
     const output: string[] = []
     let current = ""
     let quote: string | null = null
-    let escape = false
 
     for (const character of command) {
-        if (escape) {
-            current += character
-            escape = false
-            continue
-        }
-        if (character === "\\" && quote !== "'") {
-            current += character
-            escape = true
-            continue
-        }
         if (quote) {
             current += character
             if (character === quote) quote = null
@@ -178,7 +167,6 @@ function words(segment: string): string[] {
     const output: string[] = []
     let current = ""
     let quote: string | null = null
-    let escape = false
 
     const push = () => {
         if (current.length > 0) output.push(current)
@@ -186,15 +174,6 @@ function words(segment: string): string[] {
     }
 
     for (const character of segment) {
-        if (escape) {
-            current += character
-            escape = false
-            continue
-        }
-        if (character === "\\" && quote !== "'") {
-            escape = true
-            continue
-        }
         if (quote) {
             if (character === quote) quote = null
             else current += character
