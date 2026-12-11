@@ -277,8 +277,7 @@ public sealed partial class FleetBoard
         {
             using var database = _contexts.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
-            var entity = database.Tasks.SingleOrDefault(task => task.Id == taskId)
-                         ?? throw new FleetException($"unknown task {taskId}", "unknown_task");
+            var entity = RequireTask(database, taskId);
             entity.Status = TaskStatus.Ready;
             entity.Owner = null;
             entity.OwnerSession = null;
@@ -349,8 +348,7 @@ public sealed partial class FleetBoard
         {
             using var database = _contexts.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
-            var entity = database.Tasks.SingleOrDefault(item => item.Id == taskId)
-                         ?? throw new FleetException($"unknown task {taskId}", "unknown_task");
+            var entity = RequireTask(database, taskId);
             entity.Status = TaskStatus.Review;
             entity.HeadSha = effectiveHead;
             entity.LeaseUntil = null;
@@ -393,12 +391,11 @@ public sealed partial class FleetBoard
         {
             using var database = _contexts.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
-            var entity = database.Tasks.SingleOrDefault(item => item.Id == taskId)
-                         ?? throw new FleetException($"unknown task {taskId}", "unknown_task");
-            if (entity.Status != TaskStatus.Review)
-            {
-                throw new FleetException($"cannot review {taskId} in status {entity.Status.ToDb()}", "invalid_state");
-            }
+            var entity = RequireTask(database, taskId);
+            RequireStatus(
+                entity,
+                TaskStatus.Review,
+                $"cannot review {taskId} in status {entity.Status.ToDb()}");
 
             database.Reviews.Add(new ReviewEntity
             {
@@ -458,14 +455,11 @@ public sealed partial class FleetBoard
         {
             using var database = _contexts.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
-            var entity = database.Tasks.SingleOrDefault(item => item.Id == taskId)
-                         ?? throw new FleetException($"unknown task {taskId}", "unknown_task");
-            if (entity.Status != TaskStatus.Review)
-            {
-                throw new FleetException(
-                    $"cannot verify {taskId} in status {entity.Status.ToDb()}",
-                    "invalid_state");
-            }
+            var entity = RequireTask(database, taskId);
+            RequireStatus(
+                entity,
+                TaskStatus.Review,
+                $"cannot verify {taskId} in status {entity.Status.ToDb()}");
 
             database.Verifications.Add(new VerificationEntity
             {
@@ -562,8 +556,7 @@ public sealed partial class FleetBoard
         {
             using var database = _contexts.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
-            var entity = database.Tasks.SingleOrDefault(item => item.Id == taskId)
-                         ?? throw new FleetException($"unknown task {taskId}", "unknown_task");
+            var entity = RequireTask(database, taskId);
             entity.Status = TaskStatus.Done;
             entity.CompletedAt = stamp;
             entity.UpdatedAt = stamp;
@@ -731,8 +724,9 @@ public sealed partial class FleetBoard
                 .Where(task => task.Status == TaskStatus.Doing)
                 .Select(task => new { task.Id, task.Attempts, task.LeaseUntil })
                 .AsEnumerable()
-                .Where(task => FleetTime.Parse(task.LeaseUntil) is null
-                               || FleetTime.Parse(task.LeaseUntil) < DateTimeOffset.UtcNow)
+                .Select(task => new { task.Id, task.Attempts, Lease = FleetTime.Parse(task.LeaseUntil) })
+                .Where(task => task.Lease is null
+                               || task.Lease.GetValueOrDefault() < DateTimeOffset.UtcNow)
                 .Select(task => (task.Id, task.Attempts))
                 .ToList();
         }
@@ -744,39 +738,46 @@ public sealed partial class FleetBoard
             var reason = newStatus == TaskStatus.Blocked
                 ? $"lease expired after {attempts} attempts"
                 : null;
-            WriteWithRetry(() =>
-            {
-                using var database = _contexts.Create();
-                using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
-                var entity = database.Tasks.SingleOrDefault(task => task.Id == id)
-                             ?? throw new FleetException($"unknown task {id}", "unknown_task");
-                if (entity.Status != TaskStatus.Doing)
-                {
-                    return false;
-                }
-
-                var stamp = FleetTime.UtcNow();
-                entity.Status = newStatus;
-                entity.BlockedReason = reason;
-                entity.Owner = null;
-                entity.OwnerSession = null;
-                entity.LeaseUntil = null;
-                entity.Checkpoint += $"\n[{stamp}] LEASE EXPIRED after {attempts} attempt(s); requeued.\n";
-                entity.UpdatedAt = stamp;
-                database.LogEvent(
-                    id,
-                    "lease_expired",
-                    actor,
-                    new { attempts, requeued = newStatus == TaskStatus.Ready });
-                database.SaveChanges();
-                transaction.Commit();
-                return true;
-            });
+            _ = RequeueExpired(id, attempts, newStatus, reason, actor);
             recovered.Add(new RecoveredTask { Id = id, Status = newStatus, Reason = reason });
         }
 
         return recovered;
     }
+
+    internal bool RequeueExpired(
+        string id,
+        int attempts,
+        TaskStatus newStatus,
+        string? reason,
+        string actor) =>
+        WriteWithRetry(() =>
+        {
+            using var database = _contexts.Create();
+            using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+            var entity = RequireTask(database, id);
+            if (entity.Status != TaskStatus.Doing)
+            {
+                return false;
+            }
+
+            var stamp = FleetTime.UtcNow();
+            entity.Status = newStatus;
+            entity.BlockedReason = reason;
+            entity.Owner = null;
+            entity.OwnerSession = null;
+            entity.LeaseUntil = null;
+            entity.Checkpoint += $"\n[{stamp}] LEASE EXPIRED after {attempts} attempt(s); requeued.\n";
+            entity.UpdatedAt = stamp;
+            database.LogEvent(
+                id,
+                "lease_expired",
+                actor,
+                new { attempts, requeued = newStatus == TaskStatus.Ready });
+            database.SaveChanges();
+            transaction.Commit();
+            return true;
+        });
 
     private FleetTask DoClaim(
         string taskId,
@@ -805,13 +806,12 @@ public sealed partial class FleetBoard
                 throw new FleetException($"cannot claim {taskId}: {reason}", "not_claimable");
             }
 
-            var entity = database.Tasks.Single(candidate => candidate.Id == taskId);
-            if (entity.Status != TaskStatus.Ready)
-            {
-                throw new FleetException(
-                    $"cannot claim {taskId}: task is no longer ready",
-                    "not_claimable");
-            }
+            var entity = RequireTask(database, taskId);
+            RequireStatus(
+                entity,
+                TaskStatus.Ready,
+                $"cannot claim {taskId}: task is no longer ready",
+                "not_claimable");
 
             entity.Status = TaskStatus.Doing;
             entity.Owner = owner;
@@ -883,8 +883,7 @@ public sealed partial class FleetBoard
         {
             using var database = _contexts.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
-            var entity = database.Tasks.SingleOrDefault(item => item.Id == taskId)
-                         ?? throw new FleetException($"unknown task {taskId}", "unknown_task");
+            var entity = RequireTask(database, taskId);
             entity.Worktree = worktree;
             database.LogEvent(
                 taskId,
@@ -896,5 +895,21 @@ public sealed partial class FleetBoard
             return true;
         });
         return GetTask(taskId);
+    }
+
+    internal static TaskEntity RequireTask(FleetDbContext database, string taskId) =>
+        database.Tasks.SingleOrDefault(task => task.Id == taskId)
+        ?? throw new FleetException($"unknown task {taskId}", "unknown_task");
+
+    internal static void RequireStatus(
+        TaskEntity entity,
+        TaskStatus expected,
+        string message,
+        string code = "invalid_state")
+    {
+        if (entity.Status != expected)
+        {
+            throw new FleetException(message, code);
+        }
     }
 }
