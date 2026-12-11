@@ -1,0 +1,1360 @@
+import type { JSX } from "solid-js"
+import { createComponent } from "solid-js"
+import { createMutable } from "solid-js/store"
+import { render } from "solid-js/web"
+import { afterEach, describe, expect, it, vi } from "vitest"
+import { PluginContextProvider } from "@opencode/plugin/tui"
+import plugin from "../src/tui.tsx"
+import type { BoardStatus, BoardTask, LoopInfo, LoopState, QuotaPlan, Stats, SyncStatus } from "../src/tui-types.ts"
+
+type ViewMode = "panel" | "popup"
+type PanelInput = { name: string; focused: boolean; close: () => void }
+type SlotClaim = { append?: string; render: (panel: PanelInput) => JSX.Element }
+type KeyCommand = { id: string; run: (input?: unknown) => unknown; enabled?: () => boolean }
+type KeyLayer = { mode: string; priority: number; enabled?: () => boolean; commands: KeyCommand[] }
+type ToastCall = { message: string; variant?: string }
+type DialogCall = { kind: string; options: Record<string, unknown> }
+
+type FakeTheme = {
+    background?: { base?: string }
+    text: {
+        base: string
+        muted: string
+        feedback?: {
+            info?: { base?: string }
+            error?: { base?: string }
+            warning?: { base?: string }
+            success?: { base?: string }
+        }
+    }
+}
+
+type FakeRoute = { type: "home" } | { type: "session"; sessionID: string }
+
+type FakeHost = {
+    location?: { directory: string }
+    data: { location: { default: () => { directory: string } } }
+    client: {
+        rpc: () => unknown
+        session: {
+            inbox: {
+                list: (input: { sessionID: string }) => Promise<Array<{ id: string }>>
+                cancel: (input: { sessionID: string; id: string }) => Promise<unknown>
+            }
+        }
+    }
+    storage: {
+        store: <Value extends object>(
+            key: string,
+            options: { initial: Value },
+        ) => readonly [Value, (mutation: (draft: Value) => void) => Promise<void>]
+    }
+    theme: FakeTheme
+    renderer: { width: number; height: number }
+    keymap: { layer: (factory: () => KeyLayer) => void }
+    ui: {
+        toast: { show: (options: { message: string; variant?: string }) => void }
+        dialog: {
+            alert: (options: { title: string; message: string }) => Promise<void>
+            confirm: (options: { title: string; message: string }) => Promise<boolean | undefined>
+            prompt: (options: { title: string; value?: string }) => Promise<string | undefined>
+            select: (options: { title: string }) => Promise<unknown>
+        }
+        panel: { open: (name: string, options: unknown) => boolean; close: () => void }
+        router: { current: () => FakeRoute; navigate: (destination: FakeRoute) => void }
+        tabs: { focus: (sessionID: string) => boolean }
+        slot: (claim: SlotClaim) => void
+    }
+}
+
+type PluginSetupContext = Parameters<typeof plugin.setup>[0]
+
+type Engine = {
+    calls: Array<{ method: string; params?: Record<string, unknown> }>
+    on: (method: string, handler: (params?: Record<string, unknown>) => unknown) => void
+    call: (input: { root: string; method: string; params?: Record<string, unknown> }) => Promise<{ result: unknown }>
+    ensure: () => Promise<unknown>
+    loop: () => Promise<LoopInfo>
+    tick: (input: { force: boolean; parent?: string }) => Promise<unknown>
+    pause: () => Promise<unknown>
+    resume: () => Promise<unknown>
+}
+
+function createEngine(): Engine {
+    const handlers = new Map<string, (params?: Record<string, unknown>) => unknown>()
+    const calls: Engine["calls"] = []
+    const run = async (method: string, params?: Record<string, unknown>) => {
+        calls.push({ method, params })
+        const handler = handlers.get(method)
+        return handler ? await handler(params) : undefined
+    }
+    return {
+        calls,
+        on: (method, handler) => handlers.set(method, handler),
+        call: async (input) => ({ result: await run(input.method, input.params) }),
+        ensure: () => run("ensure"),
+        loop: async () => (await run("loop")) as LoopInfo,
+        tick: (input) => run("tick", input),
+        pause: () => run("pause"),
+        resume: () => run("resume"),
+    }
+}
+
+function createDialogs() {
+    const calls: DialogCall[] = []
+    const queue = {
+        alerts: [] as Array<void>,
+        confirms: [] as Array<boolean | undefined>,
+        prompts: [] as Array<string | undefined>,
+        selects: [] as unknown[],
+    }
+    let held: Promise<void> | undefined
+    let release: (() => void) | undefined
+    const wait = async () => {
+        const promise = held
+        if (!promise) return
+        held = undefined
+        await promise
+        release = undefined
+    }
+    const port = {
+        alert: async (options: { title: string; message: string }) => {
+            calls.push({ kind: "alert", options })
+            await wait()
+            queue.alerts.shift()
+        },
+        confirm: async (options: { title: string; message: string }) => {
+            calls.push({ kind: "confirm", options })
+            await wait()
+            return queue.confirms.shift()
+        },
+        prompt: async (options: { title: string; value?: string }) => {
+            calls.push({ kind: "prompt", options })
+            await wait()
+            return queue.prompts.shift()
+        },
+        select: async (options: { title: string }) => {
+            calls.push({ kind: "select", options })
+            await wait()
+            return queue.selects.shift()
+        },
+    }
+    return {
+        port,
+        calls,
+        queue,
+        gate: () => {
+            held = new Promise<void>((resolve) => {
+                release = resolve
+            })
+        },
+        release: () => release?.(),
+    }
+}
+
+type HarnessOptions = {
+    viewMode?: ViewMode
+    withLocation?: boolean
+    withFeedback?: "full" | "empty" | "missing"
+    withBackground?: boolean
+    route?: FakeRoute
+    focusResult?: boolean
+    panelOpen?: boolean
+    width?: number
+    height?: number
+}
+
+function createHarness(options: HarnessOptions = {}) {
+    const engine = createEngine()
+    const dialogs = createDialogs()
+    const layers: KeyLayer[] = []
+    const slots: SlotClaim[] = []
+    const toasts: ToastCall[] = []
+    const focusCalls: string[] = []
+    const navigations: FakeRoute[] = []
+    const opens: Array<{ name: string; options: unknown }> = []
+    let closes = 0
+    let route: FakeRoute = options.route ?? { type: "session", sessionID: "s-current" }
+    const view = createMutable({ mode: options.viewMode ?? "panel" })
+    let panelOpen = options.panelOpen ?? true
+    let focusResult = options.focusResult ?? true
+    let inboxCancel: () => Promise<unknown> = async () => ({})
+    const feedback =
+        options.withFeedback === "missing"
+            ? undefined
+            : options.withFeedback === "empty"
+              ? { info: {}, error: {}, warning: {}, success: {} }
+              : {
+                    info: { base: "#00ffff" },
+                    error: { base: "#ff0000" },
+                    warning: { base: "#ffff00" },
+                    success: { base: "#00ff00" },
+                }
+    const theme: FakeTheme = {
+        ...(options.withBackground === false ? {} : { background: { base: "#101010" } }),
+        text: { base: "#ffffff", muted: "#888888", ...(feedback ? { feedback } : {}) },
+    }
+    const host: FakeHost = {
+        ...(options.withLocation === false ? {} : { location: { directory: "/sessions/repo" } }),
+        data: { location: { default: () => ({ directory: "/workspace/repo" }) } },
+        client: {
+            rpc: () => engine,
+            session: {
+                inbox: {
+                    list: async () => [{ id: "inbox-1" }, { id: "inbox-2" }],
+                    cancel: () => inboxCancel(),
+                },
+            },
+        },
+        storage: {
+            store: <Value extends object>(_key: string, _storeOptions: { initial: Value }) => {
+                const store = view as Value
+                return [
+                    store,
+                    async (mutation: (draft: Value) => void) => {
+                        mutation(store)
+                    },
+                ] as const
+            },
+        },
+        theme,
+        renderer: { width: options.width ?? 100, height: options.height ?? 30 },
+        keymap: {
+            layer: (factory) => {
+                layers.push(factory())
+            },
+        },
+        ui: {
+            toast: {
+                show: (toast) => {
+                    toasts.push({ message: toast.message, variant: toast.variant })
+                },
+            },
+            dialog: dialogs.port,
+            panel: {
+                open: (name, panelOptions) => {
+                    opens.push({ name, options: panelOptions })
+                    return panelOpen
+                },
+                close: () => {
+                    closes += 1
+                },
+            },
+            router: {
+                current: () => route,
+                navigate: (destination) => {
+                    navigations.push(destination)
+                    route = destination
+                },
+            },
+            tabs: {
+                focus: (sessionID) => {
+                    focusCalls.push(sessionID)
+                    return focusResult
+                },
+            },
+            slot: (claim) => {
+                slots.push(claim)
+            },
+        },
+    }
+    const context = host as unknown as PluginSetupContext
+    return {
+        host,
+        context,
+        engine,
+        dialogs,
+        layers,
+        slots,
+        toasts,
+        focusCalls,
+        navigations,
+        opens,
+        closeCount: () => closes,
+        setRoute: (next: FakeRoute) => {
+            route = next
+        },
+        setPanelOpen: (next: boolean) => {
+            panelOpen = next
+        },
+        setFocusResult: (next: boolean) => {
+            focusResult = next
+        },
+        setInboxCancel: (next: () => Promise<unknown>) => {
+            inboxCancel = next
+        },
+        view,
+    }
+}
+
+type Harness = ReturnType<typeof createHarness>
+
+type Mounted = {
+    harness: Harness
+    panel: PanelInput
+    container: HTMLElement
+    dispose: () => void
+}
+
+async function settle(rounds = 80) {
+    for (let index = 0; index < rounds; index += 1) await Promise.resolve()
+}
+
+async function mount(
+    harness: Harness,
+    panel: Partial<PanelInput> = {},
+    options: { settle?: boolean } = {},
+): Promise<Mounted> {
+    await plugin.setup(harness.context)
+    const claim = harness.slots[0]
+    if (!claim) throw new Error("the plugin did not register a session.panel slot")
+    const input: PanelInput = { name: "oc-fleet.board", focused: true, close: vi.fn(), ...panel }
+    const container = document.createElement("div")
+    document.body.append(container)
+    const dispose = render(
+        () =>
+            createComponent(PluginContextProvider, {
+                value: harness.context,
+                get children() {
+                    return claim.render(input)
+                },
+            }),
+        container,
+    )
+    if (options.settle !== false) await settle()
+    return { harness, panel: input, container, dispose }
+}
+
+function text(container: ParentNode): string {
+    return container.textContent ?? ""
+}
+
+function findByText(container: ParentNode, label: string): Element {
+    const match = [...container.querySelectorAll("text")].find((element) => element.textContent?.includes(label))
+    if (!match) throw new Error(`missing rendered text: ${label}\n${text(container)}`)
+    return match
+}
+
+function press(container: ParentNode, label: string) {
+    const element = findByText(container, label)
+    element.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))
+    return element
+}
+
+function pressExact(container: ParentNode, label: string) {
+    const element = [...container.querySelectorAll("text")].find((node) => node.textContent === label)
+    if (!element) throw new Error(`missing exact text: ${label}\n${text(container)}`)
+    element.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))
+}
+
+function command(harness: Harness, id: string): KeyCommand {
+    const match = harness.layers.flatMap((layer) => layer.commands).find((item) => item.id === id)
+    if (!match) throw new Error(`missing keymap command: ${id}`)
+    return match
+}
+
+function layer(harness: Harness, priority: number): KeyLayer {
+    const match = harness.layers.find((item) => item.priority === priority)
+    if (!match) throw new Error(`missing keymap layer: ${priority}`)
+    return match
+}
+
+function makeTask(overrides: Partial<BoardTask> = {}): BoardTask {
+    return {
+        id: "T-0001",
+        title: "Ship the board",
+        status: "ready",
+        touches: ["plugin/src/tui.tsx"],
+        size: "S",
+        risk: "standard",
+        priority: 10,
+        review_count: 0,
+        verify_required: false,
+        attempts: 0,
+        block_count: 0,
+        iteration: 0,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-02T00:00:00Z",
+        deps: [],
+        dependents: [],
+        deps_done: true,
+        approvals: 0,
+        approving_families: [],
+        review_total: 0,
+        verified: false,
+        lease_expired: false,
+        can_finish: false,
+        ...overrides,
+    }
+}
+
+function makeStatus(overrides: Partial<BoardStatus> = {}): BoardStatus {
+    return {
+        root: "/repo",
+        counts: { backlog: 1, ready: 1, doing: 1, review: 1, blocked: 1, done: 1, cancelled: 0, archived: 1 },
+        wip: { doing: 1, max: 3, review: 1, load: 2, max_load: 4, mode: "auto" },
+        needs_tick: true,
+        reasons: ["ready work"],
+        in_flight: [],
+        reviews_pending: [],
+        delivery_pending: [],
+        ready: [],
+        blocked: [],
+        done_unintegrated: [],
+        expired_leases: [],
+        generated_at: "2026-01-02T00:00:00Z",
+        plugin_version: "0.8.22",
+        engine_version: "1.2.3",
+        engine_protocol: 4,
+        ...overrides,
+    }
+}
+
+const sparseTask = makeTask({ id: "T-0002", title: "Sparse task", status: "doing", touches: [] })
+
+const fullTask = makeTask({
+    id: "T-0100",
+    title: "Populated detail",
+    status: "review",
+    owner: "worker",
+    parent_id: "T-0001",
+    body: "# Body\nImplementation notes",
+    acceptance: "## Acceptance\n- must pass\n```\ncode()\n```\nplain text",
+    checkpoint: "checkpoint notes",
+    blocked_reason: "waiting for input",
+    deps: ["T-0002"],
+    children: [{ id: "T-0101", title: "Child task", status: "ready" }],
+    reviews: [
+        {
+            id: 1,
+            at: "2026-01-03T00:00:00Z",
+            model_family: "reviewer",
+            verdict: "APPROVE",
+            summary: "looks good",
+            findings: "",
+        },
+    ],
+    verifications: [{ id: 1, at: "2026-01-03T01:00:00Z", status: "PASS", evidence: "tests passed" }],
+    events: Array.from({ length: 14 }, (_, index) => ({
+        id: index,
+        at: "2026-01-03T02:00:00Z",
+        kind: "checkpoint",
+        actor: index % 2 === 0 ? "worker" : undefined,
+    })),
+    delivery: {
+        url: "https://example.test/pr/7",
+        pull_request_number: 7,
+        checks_total: 2,
+        checks_passing: 1,
+        checks_pending: 1,
+        checks_failing: 0,
+        review_state: "approved",
+        mergeable: "clean",
+    },
+    sync_reference: "#7",
+    head_sha: "abcdef1234567890",
+    review_count: 2,
+    approvals: 1,
+    verify_required: true,
+    verified: true,
+})
+
+const boardTasks = [
+    makeTask({
+        id: "T-0300",
+        title: "Ready work",
+        status: "ready",
+        owner: "worker",
+        deps: ["T-0001"],
+        review_count: 2,
+        approvals: 1,
+        verify_required: true,
+        delivery: { pull_request_number: 9 },
+    }),
+    sparseTask,
+    fullTask,
+    makeTask({ id: "T-0400", title: "Blocked work", status: "blocked", blocked_reason: "dependency" }),
+    makeTask({ id: "T-0500", title: "Done work", status: "done", integrated_at: "2026-01-03T00:00:00Z" }),
+    makeTask({
+        id: "T-0600",
+        title: "Archived work",
+        status: "done",
+        archived_at: "2026-01-03T00:00:00Z",
+    }),
+]
+
+const fullStats: Stats = {
+    total: 6,
+    counts: { ready: 1, doing: 1, review: 1 },
+    throughput_7d: 4,
+    cycle_time_median_minutes: 90,
+    review_block_rate: 0.25,
+    blocked_reasons: { dependency: 2, "waiting for input": 1 },
+    active_assumptions: 2,
+    by_risk: {},
+}
+
+const fullLoop: LoopInfo = { paused: false, session: "s-loop", parent: "s-parent", running: true, ticks: 3 }
+const fullLoopState: LoopState = {
+    ticks: 5,
+    next_tick_at: "2026-01-04T00:00:00Z",
+    phase: "running",
+    consecutive_failures: 1,
+    context_limit: 100000,
+    no_progress_backoff_seconds: 30,
+    paused: false,
+}
+const fullQuota: QuotaPlan = {
+    generated_at: "2026-01-04T00:00:00Z",
+    smart: [{ family: "primary", model: "primary", status: "ok" }],
+    healthy: [{ family: "primary", model: "primary", status: "ok" }],
+    degraded: false,
+    probe_ok: true,
+    cached: false,
+    selected: [{ family: "primary", model: "primary", status: "ok" }],
+}
+const fullSync: SyncStatus = {
+    config_exists: true,
+    config: {
+        schema: 1,
+        enabled: true,
+        provider: "github",
+        mode: "pull",
+        board: { owner: "acme", repo: "fleet", number: 1 },
+        mapping: { ready: "Todo" },
+        import_new: true,
+        export_new: false,
+        close_remote_on_done: true,
+        conflict_policy: "skip",
+    },
+    state: { schema: 1, conflicts: 1, last_result: "ok" },
+    link_count: 2,
+    by_status: {},
+}
+
+function wireFullBoard(harness: Harness, overrides: { tasks?: BoardTask[]; status?: BoardStatus } = {}) {
+    const tasks = overrides.tasks ?? boardTasks
+    harness.engine.on("list", () => tasks)
+    harness.engine.on("status", () => overrides.status ?? makeStatus())
+    harness.engine.on("loop", () => fullLoop)
+    harness.engine.on("loop_status", () => fullLoopState)
+    harness.engine.on("stats", () => fullStats)
+    harness.engine.on("quota", () => fullQuota)
+    harness.engine.on("sync_status", () => fullSync)
+    harness.engine.on("show", (params) => tasks.find((task) => task.id === params?.id) ?? fullTask)
+    harness.engine.on("delivery", () => ({ pull_request_number: 7, checks_state: "green" }))
+}
+
+afterEach(() => {
+    vi.useRealTimers()
+})
+
+describe("TUI board shell (state-based render tests)", () => {
+    it("renders the populated panel with board, stats, delivery, and columns", async () => {
+        const harness = createHarness()
+        wireFullBoard(harness, {
+            status: makeStatus({
+                delivery_pending: [
+                    {
+                        id: "T-0300",
+                        title: "Ready work",
+                        checks_state: "passing",
+                        checks_total: 2,
+                        checks_passing: 2,
+                        review_state: "approved",
+                        mergeable: "clean",
+                    },
+                    { id: "T-0301", title: "Pending checks" },
+                ],
+            }),
+        })
+        const mounted = await mount(harness)
+        try {
+            const body = text(mounted.container)
+            expect(body).toContain("Fleet board")
+            expect(body).toContain("[ view: panel ]")
+            expect(body).toContain("plugin 0.8.22 · engine 1.2.3 · protocol 4")
+            expect(body).toContain("WIP")
+            expect(body).toContain("distribution")
+            expect(body).toContain("throughput 4/7d")
+            expect(body).toContain("quota primary")
+            expect(body).toContain("sync github/pull on")
+            expect(body).toContain("needs tick: yes — ready work")
+            expect(body).toContain("loop running · ticks 5")
+            expect(body).toContain("blocked reasons")
+            expect(body).toContain("CI T-0300 Ready work")
+            expect(body).toContain("CI T-0301 Pending checks")
+            expect(body).toContain("review ?")
+            expect(body).toContain("T-0300  Ready work")
+            expect(body).toContain("P10 · S/standard · @worker")
+            expect(body).toContain("PR #9")
+            expect(body).toContain("Archived work")
+            await command(harness, "oc-fleet.board.down").run()
+            await settle()
+            expect(text(mounted.container)).toContain("owner worker · deps 1")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("renders the popup shell and toggles between views", async () => {
+        const harness = createHarness({ viewMode: "popup", width: 80, height: 30 })
+        wireFullBoard(harness)
+        const mounted = await mount(harness)
+        try {
+            expect(text(mounted.container)).toContain("[ view: popup ]")
+            expect(text(mounted.container)).toContain("WIP 1/3")
+            const popupLayers = harness.layers.filter((item) => item.priority === 50 || item.priority === 60)
+            for (const item of popupLayers) item.enabled?.()
+            const popupHelp = popupLayers
+                .find((item) => item.priority === 50)
+                ?.commands.find((item) => item.id === "oc-fleet.board.help")
+            await popupHelp?.run()
+            await settle()
+            await command(harness, "oc-fleet.view").run()
+            await settle()
+            expect(text(mounted.container)).toContain("[ view: panel ]")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("renders a popup with partial status counts", async () => {
+        const harness = createHarness({ viewMode: "popup" })
+        wireFullBoard(harness, { status: makeStatus({ wip: undefined, counts: { backlog: 1 } }) })
+        const mounted = await mount(harness)
+        try {
+            expect(text(mounted.container)).toContain("WIP 0/0 · ready 0 · review 0 · blocked 0 · done 0")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("renders fleet-missing guidance when the engine has no board", async () => {
+        const harness = createHarness({ withLocation: false, withFeedback: "missing", withBackground: false })
+        harness.engine.on("list", () => {
+            throw new Error("fleet is not initialized")
+        })
+        harness.engine.on("status", () => makeStatus())
+        harness.engine.on("loop", () => fullLoop)
+        const mounted = await mount(harness)
+        try {
+            expect(text(mounted.container)).toContain("No Fleet board in this workspace")
+            expect(text(mounted.container)).toContain("/workspace/repo")
+            await command(harness, "oc-fleet.board.refresh").run()
+            await settle()
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("renders engine errors with a retry action", async () => {
+        const harness = createHarness()
+        harness.engine.on("list", () => {
+            throw new Error("engine exploded")
+        })
+        harness.engine.on("status", () => {
+            throw new Error("status exploded")
+        })
+        harness.engine.on("loop", () => {
+            throw new Error("loop exploded")
+        })
+        const mounted = await mount(harness)
+        try {
+            expect(text(mounted.container)).toContain("engine exploded")
+            expect(text(mounted.container)).toContain("[ retry ]")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("renders loading and paging indicators", async () => {
+        const harness = createHarness()
+        const tasks = Array.from({ length: 200 }, (_, index) =>
+            makeTask({ id: `T-${String(index).padStart(4, "0")}`, title: `Task ${index}` }),
+        )
+        wireFullBoard(harness, { tasks })
+        const mounted = await mount(harness)
+        try {
+            expect(text(mounted.container)).toContain("[ more · 200 loaded ]")
+            harness.engine.on("list", () => [])
+            await command(harness, "oc-fleet.board.down").run()
+            press(mounted.container, "[ more · 200 loaded ]")
+            await settle()
+        } finally {
+            mounted.dispose()
+        }
+    })
+})
+
+describe("TUI detail view (state-based render tests)", () => {
+    it("renders every detail section and walks the back trail", async () => {
+        const harness = createHarness()
+        wireFullBoard(harness)
+        const mounted = await mount(harness)
+        try {
+            press(mounted.container, "T-0100  Populated detail")
+            await settle()
+            const body = text(mounted.container)
+            expect(body).toContain("T-0100 · Populated detail")
+            expect(body).toContain("review · review 1/2 · verified (required)")
+            expect(body).toContain("Metadata")
+            expect(body).toContain("Blocked reason")
+            expect(body).toContain("Acceptance criteria")
+            expect(body).toContain("Checkpoint")
+            expect(body).toContain("Description")
+            expect(body).toContain("Dependencies")
+            expect(body).toContain("Children")
+            expect(body).toContain("Reviews")
+            expect(body).toContain("Verification")
+            expect(body).toContain("Delivery")
+            expect(body).toContain("Remote sync")
+            press(mounted.container, "  T-0002 [ open ]")
+            await settle()
+            expect(text(mounted.container)).toContain("T-0002 · Sparse task")
+            await command(harness, "oc-fleet.detail.back").run()
+            await settle()
+            expect(text(mounted.container)).toContain("T-0100 · Populated detail")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("renders a detail with missing theme feedback", async () => {
+        const harness = createHarness({ withFeedback: "missing" })
+        wireFullBoard(harness, { tasks: [fullTask] })
+        const mounted = await mount(harness)
+        try {
+            await command(harness, "oc-fleet.board.open").run()
+            await settle()
+            expect(text(mounted.container)).toContain("T-0100 · Populated detail")
+            expect(text(mounted.container)).toContain("must pass")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("renders a sparse detail without optional sections", async () => {
+        const harness = createHarness({ withFeedback: "empty" })
+        wireFullBoard(harness, { tasks: [sparseTask] })
+        const mounted = await mount(harness)
+        try {
+            await command(harness, "oc-fleet.board.open").run()
+            await settle()
+            const body = text(mounted.container)
+            expect(body).toContain("T-0002 · Sparse task")
+            expect(body).toContain("doing · review 0/0")
+            expect(body).not.toContain("Blocked reason")
+            expect(body).not.toContain("Acceptance criteria")
+        } finally {
+            mounted.dispose()
+        }
+    })
+})
+
+describe("TUI board interaction wiring", () => {
+    it("drives the board and detail keymaps and click targets", async () => {
+        const harness = createHarness()
+        wireFullBoard(harness)
+        harness.engine.on("tick", () => ({ started: true, session: "s-tick" }))
+        harness.engine.on("pause", () => ({ paused: true, session: "s-loop" }))
+        const mounted = await mount(harness)
+        try {
+            expect(layer(harness, 50).enabled?.()).toBe(true)
+            expect(layer(harness, 60).enabled?.()).toBe(false)
+
+            await command(harness, "oc-fleet.board.down").run()
+            await command(harness, "oc-fleet.board.up").run()
+            await command(harness, "oc-fleet.board.left").run()
+            await command(harness, "oc-fleet.board.right").run()
+            await command(harness, "oc-fleet.board.actions").run()
+            harness.dialogs.queue.selects.push(undefined)
+            await command(harness, "oc-fleet.board.open").run()
+            await settle()
+            expect(layer(harness, 60).enabled?.()).toBe(true)
+            expect(layer(harness, 50).enabled?.()).toBe(false)
+
+            await command(harness, "oc-fleet.detail.up").run()
+            await command(harness, "oc-fleet.detail.down").run()
+            await command(harness, "oc-fleet.detail.pageup").run()
+            await command(harness, "oc-fleet.detail.pagedown").run()
+            harness.dialogs.queue.selects.push(undefined)
+            await command(harness, "oc-fleet.detail.actions").run()
+            await command(harness, "oc-fleet.detail.back-b").run()
+            await settle()
+            expect(layer(harness, 50).enabled?.()).toBe(true)
+
+            await command(harness, "oc-fleet.board.open").run()
+            await settle()
+            await command(harness, "oc-fleet.detail.backspace").run()
+            await settle()
+            await command(harness, "oc-fleet.board.open").run()
+            await settle()
+            await command(harness, "oc-fleet.detail.back").run()
+            await settle()
+
+            harness.dialogs.gate()
+            const pendingFilter = command(harness, "oc-fleet.board.filter").run()
+            await settle()
+            expect(layer(harness, 50).enabled?.()).toBe(false)
+            harness.dialogs.release()
+            await pendingFilter
+            await settle()
+
+            harness.dialogs.queue.prompts.push("Populated")
+            await command(harness, "oc-fleet.board.filter").run()
+            await settle()
+            expect(text(mounted.container)).toContain("[ filter: Populated ]")
+            harness.dialogs.queue.prompts.push("")
+            await command(harness, "oc-fleet.board.filter").run()
+            await settle()
+
+            await command(harness, "oc-fleet.board.refresh").run()
+            await command(harness, "oc-fleet.board.view").run()
+            await command(harness, "oc-fleet.board.help").run()
+            await command(harness, "oc-fleet.board.close").run()
+            await settle()
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("handles mouse targets across header, board, columns, and detail", async () => {
+        const harness = createHarness()
+        wireFullBoard(harness)
+        harness.engine.on("tick", () => ({ started: true, session: "s-tick" }))
+        const mounted = await mount(harness)
+        try {
+            harness.setRoute({ type: "home" })
+            press(mounted.container, "[ tick ]")
+            await settle()
+            expect(harness.toasts.map((toast) => toast.message)).toContain("Fleet tick started.")
+            press(mounted.container, "[ refresh ]")
+            await settle()
+            press(mounted.container, "[ pause ]")
+            await settle()
+
+            harness.dialogs.queue.selects.push(undefined)
+            press(mounted.container, "[ actions ]")
+            await settle()
+            harness.dialogs.queue.prompts.push(undefined)
+            press(mounted.container, "[ filter ]")
+            await settle()
+            harness.dialogs.queue.selects.push("task", undefined)
+            press(mounted.container, "[ fleet actions ]")
+            await settle()
+
+            harness.engine.on("rule_add", () => ({ id: "R-1" }))
+            harness.dialogs.queue.selects.push("rules", "add", "requirement", "must")
+            harness.dialogs.queue.prompts.push("Rule title", "Rule text")
+            const listCalls = harness.engine.calls.filter((call) => call.method === "list").length
+            press(mounted.container, "[ fleet actions ]")
+            await settle()
+            expect(harness.engine.calls.some((call) => call.method === "rule_add")).toBe(true)
+            expect(harness.engine.calls.filter((call) => call.method === "list").length).toBeGreaterThan(listCalls)
+
+            press(mounted.container, "T-0100  Populated detail")
+            await settle()
+            press(mounted.container, "[ ← back ]")
+            await settle()
+            expect(text(mounted.container)).not.toContain("T-0100 · Populated detail")
+            press(mounted.container, "T-0100  Populated detail")
+            await settle()
+            press(mounted.container, "[ actions ]")
+            await settle()
+            press(mounted.container, "T-0001 [ open ]")
+            await settle()
+            press(mounted.container, "T-0101 Child task")
+            await settle()
+            press(mounted.container, "  T-0002 [ open ]")
+            await settle()
+            expect(text(mounted.container)).toContain("T-0002 · Sparse task")
+            await command(harness, "oc-fleet.detail.back").run()
+            await settle()
+            expect(text(mounted.container)).not.toContain("T-0002 · Sparse task")
+
+            press(mounted.container, "[ view: panel ]")
+            await settle()
+            press(mounted.container, "[ close ]")
+            expect(mounted.panel.close).toHaveBeenCalled()
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("renders paused, idle, and minimal board state", async () => {
+        const paused = createHarness()
+        let status = makeStatus({ paused: true, needs_tick: true, reasons: [] })
+        wireFullBoard(paused, { status })
+        const pausedMount = await mount(paused)
+        try {
+            expect(text(pausedMount.container)).toContain("PAUSED")
+            expect(text(pausedMount.container)).toContain("[ resume ]")
+            expect(text(pausedMount.container)).toContain("needs tick: suppressed (paused)")
+            press(pausedMount.container, "[ resume ]")
+            await settle()
+        } finally {
+            pausedMount.dispose()
+        }
+
+        const pausedQueued = createHarness()
+        status = makeStatus({ paused: true, needs_tick: true, reasons: ["queued tick"] })
+        wireFullBoard(pausedQueued, { status })
+        const pausedQueuedMount = await mount(pausedQueued)
+        try {
+            expect(text(pausedQueuedMount.container)).toContain("needs tick: suppressed (paused) — queued tick")
+        } finally {
+            pausedQueuedMount.dispose()
+        }
+
+        const idle = createHarness()
+        status = makeStatus({ paused: false, needs_tick: false, reasons: [] })
+        wireFullBoard(idle, { status })
+        const idleMount = await mount(idle)
+        try {
+            expect(text(idleMount.container)).toContain("needs tick: no")
+            press(idleMount.container, "[ refresh ]")
+            await settle()
+        } finally {
+            idleMount.dispose()
+        }
+
+        const idleQueued = createHarness()
+        status = makeStatus({ paused: false, needs_tick: false, reasons: ["queued tick"] })
+        wireFullBoard(idleQueued, { status })
+        const idleQueuedMount = await mount(idleQueued)
+        try {
+            expect(text(idleQueuedMount.container)).toContain("needs tick: no — queued tick")
+        } finally {
+            idleQueuedMount.dispose()
+        }
+
+        const readyNow = createHarness()
+        status = makeStatus({ paused: false, needs_tick: true, reasons: [] })
+        wireFullBoard(readyNow, { status })
+        const readyNowMount = await mount(readyNow)
+        try {
+            expect(text(readyNowMount.container)).toContain("needs tick: yes")
+        } finally {
+            readyNowMount.dispose()
+        }
+
+        const minimal = createHarness({ withFeedback: "missing" })
+        minimal.engine.on("list", () => [])
+        minimal.engine.on("status", () => makeStatus({ counts: {}, wip: undefined, reasons: [], delivery_pending: [] }))
+        minimal.engine.on("loop", () => undefined)
+        minimal.engine.on("stats", () => ({ ...fullStats, blocked_reasons: {} }))
+        const minimalMount = await mount(minimal)
+        try {
+            const body = text(minimalMount.container)
+            expect(body).toContain("WIP")
+            expect(body).toContain("capacity unknown")
+            expect(body).not.toContain("blocked reasons")
+            expect(body).not.toContain("loop ")
+            expect(body).not.toContain("[ more ·")
+        } finally {
+            minimalMount.dispose()
+        }
+    })
+
+    it("re-renders when the board data changes", async () => {
+        const harness = createHarness()
+        wireFullBoard(harness)
+        const mounted = await mount(harness)
+        try {
+            harness.engine.on("list", () => [
+                { ...boardTasks[0], title: "Updated ready", status: "blocked", blocked_reason: "waiting" },
+            ])
+            harness.engine.on("status", () =>
+                makeStatus({
+                    paused: true,
+                    needs_tick: true,
+                    reasons: ["queued tick"],
+                    counts: { backlog: 2, ready: 0, doing: 0, review: 0, blocked: 1, done: 0, cancelled: 0 },
+                    wip: { doing: 0, max: 5, review: 0, load: 0, max_load: 5, mode: "manual" },
+                    capacity: { reason: "busy" },
+                }),
+            )
+            harness.engine.on("stats", () => ({ ...fullStats, blocked_reasons: {} }))
+            harness.engine.on("loop", () => ({ ...fullLoop, running: false, paused: true, ticks: 9 }))
+            await command(harness, "oc-fleet.board.refresh").run()
+            await settle()
+            const body = text(mounted.container)
+            expect(body).toContain("Updated ready")
+            expect(body).toContain("PAUSED")
+            expect(body).toContain("needs tick: suppressed (paused) — queued tick")
+            expect(body).toContain("busy")
+            expect(body).toContain("WIP ░░░░░░░░░░ 0/5")
+            expect(body).not.toContain("blocked reasons")
+
+            const added = { ...sparseTask, id: "T-0700", title: "New card", status: "ready" as const, owner: undefined }
+            harness.engine.on("list", () => [added, ...boardTasks])
+            await command(harness, "oc-fleet.board.refresh").run()
+            await settle()
+            expect(text(mounted.container)).toContain("T-0700  New card")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("shows a loading state before the first refresh resolves", async () => {
+        const harness = createHarness()
+        harness.engine.on("list", () => new Promise(() => {}))
+        harness.engine.on("status", () => new Promise(() => {}))
+        harness.engine.on("loop", () => new Promise(() => {}))
+        const mounted = await mount(harness, {}, { settle: false })
+        try {
+            await settle()
+            expect(text(mounted.container)).toContain("loading…")
+            expect(text(mounted.container)).not.toContain("WIP")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("refreshes on the timer until the board goes missing", async () => {
+        vi.useFakeTimers()
+        const harness = createHarness()
+        wireFullBoard(harness)
+        const mounted = await mount(harness)
+        try {
+            const before = harness.engine.calls.filter((call) => call.method === "list").length
+            await vi.advanceTimersByTimeAsync(3000)
+            await settle()
+            const after = harness.engine.calls.filter((call) => call.method === "list").length
+            expect(after).toBeGreaterThan(before)
+
+            harness.engine.on("list", () => {
+                throw new Error("fleet is not initialized")
+            })
+            await command(harness, "oc-fleet.board.refresh").run()
+            await settle()
+            expect(text(mounted.container)).toContain("No Fleet board in this workspace")
+            const missing = harness.engine.calls.filter((call) => call.method === "list").length
+            await vi.advanceTimersByTimeAsync(3000)
+            await settle()
+            expect(harness.engine.calls.filter((call) => call.method === "list").length).toBe(missing)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("hides every keymap when the panel is not focused", async () => {
+        const harness = createHarness()
+        wireFullBoard(harness)
+        const mounted = await mount(harness, { focused: false })
+        try {
+            expect(layer(harness, 50).enabled?.()).toBe(false)
+            expect(layer(harness, 60).enabled?.()).toBe(false)
+        } finally {
+            mounted.dispose()
+        }
+    })
+    it("opens loop sessions and falls back when focus is denied", async () => {
+        const harness = createHarness()
+        wireFullBoard(harness)
+        harness.engine.on("tick", () => ({ started: true, session: "s-tick" }))
+        const mounted = await mount(harness)
+        try {
+            expect(text(mounted.container)).toContain("Fleet loop (running)")
+            press(mounted.container, "Fleet loop (running)")
+            await settle()
+            expect(harness.focusCalls).toContain("s-loop")
+
+            harness.setFocusResult(false)
+            press(mounted.container, "Fleet loop (running)")
+            await settle()
+            press(mounted.container, "[ tick ]")
+            await settle()
+            expect(harness.navigations).toContainEqual({ type: "session", sessionID: "s-loop" })
+            expect(harness.navigations).toContainEqual({ type: "session", sessionID: "s-tick" })
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("opens the coordinator action and falls back when focus is denied", async () => {
+        const harness = createHarness()
+        wireFullBoard(harness)
+        const mounted = await mount(harness)
+        try {
+            expect(text(mounted.container)).toContain("Open coordinator  [ open ]")
+            expect(text(mounted.container)).not.toContain("Return to coordinator")
+            press(mounted.container, "Open coordinator")
+            await settle()
+            expect(harness.focusCalls).toContain("s-parent")
+
+            harness.setFocusResult(false)
+            press(mounted.container, "Open coordinator")
+            await settle()
+            expect(harness.navigations).toContainEqual({ type: "session", sessionID: "s-parent" })
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("labels the coordinator action as return inside the loop session and hides it in the coordinator", async () => {
+        const loopSession = createHarness({ route: { type: "session", sessionID: "s-loop" } })
+        wireFullBoard(loopSession)
+        const insideLoop = await mount(loopSession)
+        try {
+            expect(text(insideLoop.container)).toContain("Return to coordinator  [ open ]")
+            press(insideLoop.container, "Return to coordinator")
+            await settle()
+            expect(loopSession.focusCalls).toContain("s-parent")
+        } finally {
+            insideLoop.dispose()
+        }
+
+        const coordinatorSession = createHarness({ route: { type: "session", sessionID: "s-parent" } })
+        wireFullBoard(coordinatorSession)
+        const insideCoordinator = await mount(coordinatorSession)
+        try {
+            expect(text(insideCoordinator.container)).not.toContain("coordinator")
+        } finally {
+            insideCoordinator.dispose()
+        }
+    })
+
+    it("keeps board actions inert when the lane has no selected task", async () => {
+        const harness = createHarness()
+        harness.engine.on("list", () => [])
+        harness.engine.on("status", () => makeStatus({ counts: {}, delivery_pending: [] }))
+        harness.engine.on("loop", () => undefined)
+        harness.engine.on("stats", () => fullStats)
+        const mounted = await mount(harness)
+        try {
+            await command(harness, "oc-fleet.board.open").run()
+            await command(harness, "oc-fleet.board.actions").run()
+            press(mounted.container, "[ actions ]")
+            await settle()
+            expect(harness.engine.calls.filter((call) => call.method === "show")).toHaveLength(0)
+            expect(harness.dialogs.calls).toHaveLength(0)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("runs task actions and handles refresh removal", async () => {
+        const harness = createHarness()
+        wireFullBoard(harness)
+        harness.engine.on("claim", () => ({}))
+        const mounted = await mount(harness)
+        try {
+            press(mounted.container, "T-0100  Populated detail")
+            await settle()
+            harness.dialogs.queue.selects.push("show")
+            press(mounted.container, "[ actions ]")
+            await settle()
+
+            await command(harness, "oc-fleet.detail.back").run()
+            await settle()
+            harness.dialogs.queue.selects.push("claim")
+            harness.dialogs.queue.prompts.push("tui")
+            press(mounted.container, "[ actions ]")
+            await settle()
+            expect(text(mounted.container)).toContain("T-0100 · Populated detail")
+
+            await command(harness, "oc-fleet.detail.back").run()
+            await settle()
+            harness.engine.on("list", () => [])
+            harness.dialogs.queue.selects.push("claim")
+            harness.dialogs.queue.prompts.push("tui")
+            press(mounted.container, "[ actions ]")
+            await settle()
+            expect(text(mounted.container)).not.toContain("T-0100 · Populated detail")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("focuses lanes from the column header", async () => {
+        const harness = createHarness()
+        wireFullBoard(harness)
+        const mounted = await mount(harness)
+        try {
+            pressExact(mounted.container, "Ready")
+            await settle()
+            await command(harness, "oc-fleet.board.open").run()
+            await settle()
+            expect(
+                harness.engine.calls.filter((call) => call.method === "show").map((call) => call.params?.id),
+            ).toEqual(["T-0300"])
+
+            await command(harness, "oc-fleet.detail.back").run()
+            await settle()
+            pressExact(mounted.container, "Archived")
+            await settle()
+            await command(harness, "oc-fleet.board.open").run()
+            await settle()
+            expect(
+                harness.engine.calls.filter((call) => call.method === "show").map((call) => call.params?.id),
+            ).toEqual(["T-0300", "T-0600"])
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("handles missing-board actions and error retry", async () => {
+        const missing = createHarness()
+        missing.engine.on("list", () => {
+            throw new Error("fleet is not initialized")
+        })
+        const missingMount = await mount(missing)
+        try {
+            press(missingMount.container, "[ check again ]")
+            await settle()
+            press(missingMount.container, "[ close ]")
+            expect(missingMount.panel.close).toHaveBeenCalled()
+        } finally {
+            missingMount.dispose()
+        }
+
+        const broken = createHarness()
+        broken.engine.on("list", () => {
+            throw new Error("list exploded")
+        })
+        broken.engine.on("status", () => {
+            throw new Error("status exploded")
+        })
+        broken.engine.on("loop", () => {
+            throw new Error("loop exploded")
+        })
+        const brokenMount = await mount(broken)
+        try {
+            press(brokenMount.container, "[ retry ]")
+            await settle()
+        } finally {
+            brokenMount.dispose()
+        }
+    })
+
+    it("renders a background-less popup and covers the location fallback", async () => {
+        const popup = createHarness({ viewMode: "popup", withBackground: false })
+        wireFullBoard(popup)
+        const popupMount = await mount(popup)
+        try {
+            expect(text(popupMount.container)).toContain("[ view: popup ]")
+        } finally {
+            popupMount.dispose()
+        }
+
+        const fallback = createHarness({ withLocation: false })
+        fallback.engine.on("tick", () => ({ started: false, reason: "nothing to do" }))
+        await plugin.setup(fallback.context)
+        await command(fallback, "oc-fleet.open").run()
+        expect(fallback.opens).toHaveLength(1)
+        await command(fallback, "oc-fleet.run").run()
+        expect(fallback.engine.calls.some((call) => call.method === "tick")).toBe(true)
+        expect(fallback.toasts.at(-1)?.message).toBe("nothing to do")
+    })
+})
+
+describe("TUI host wiring (collaboration tests)", () => {
+    it("routes every palette command through the host ports", async () => {
+        const harness = createHarness()
+        wireFullBoard(harness)
+        const errors = vi.spyOn(console, "error").mockImplementation(() => {})
+        harness.engine.on("init", () => ({}))
+        harness.engine.on("add", () => ({ id: "T-9000", status: "backlog" }))
+        harness.engine.on("rule_add", () => ({ id: "R-9000" }))
+        harness.engine.on("pause", () => ({ paused: true, session: "s-loop" }))
+        harness.engine.on("resume", () => ({ paused: false }))
+        await plugin.setup(harness.context)
+        try {
+            await command(harness, "oc-fleet.open").run(undefined)
+            expect(harness.opens).toHaveLength(1)
+
+            harness.engine.on("tick", () => ({ started: false, reason: "no work" }))
+            harness.setRoute({ type: "home" })
+            await command(harness, "oc-fleet.open").run(undefined)
+            await command(harness, "oc-fleet.run").run()
+            harness.setRoute({ type: "session", sessionID: "s-current" })
+            harness.setPanelOpen(false)
+            await command(harness, "oc-fleet.open").run(undefined)
+            harness.setPanelOpen(true)
+
+            await command(harness, "oc-fleet.view").run()
+            expect(harness.closeCount()).toBeGreaterThan(0)
+
+            harness.dialogs.queue.prompts.push("New task", "Acceptance")
+            await command(harness, "oc-fleet.add").run()
+
+            harness.engine.on("tick", () => ({ started: true, session: "s-tick" }))
+            await command(harness, "oc-fleet.run").run()
+            harness.engine.on("tick", () => ({ started: false, reason: "nothing to do" }))
+            await command(harness, "oc-fleet.run").run()
+
+            await command(harness, "oc-fleet.loop").run()
+            harness.setFocusResult(false)
+            await command(harness, "oc-fleet.loop").run()
+            harness.engine.on("loop", () => ({ paused: false }))
+            await command(harness, "oc-fleet.loop").run()
+            harness.engine.on("loop", () => fullLoop)
+            harness.setFocusResult(true)
+            expect(harness.focusCalls).toContain("s-loop")
+            expect(harness.navigations).toContainEqual({ type: "session", sessionID: "s-loop" })
+
+            harness.setInboxCancel(async () => {
+                throw new Error("inbox unavailable")
+            })
+            await command(harness, "oc-fleet.pause").run()
+            harness.setInboxCancel(async () => ({}))
+            expect(errors).toHaveBeenCalled()
+            await command(harness, "oc-fleet.resume").run()
+
+            harness.dialogs.queue.selects.push(undefined)
+            await command(harness, "oc-fleet.rules").run()
+            harness.dialogs.queue.selects.push(undefined)
+            await command(harness, "oc-fleet.maintenance").run()
+            harness.dialogs.queue.selects.push(undefined)
+            await command(harness, "oc-fleet.sync").run()
+
+            harness.dialogs.queue.prompts.push("Rule title", "Rule text", "", "")
+            harness.dialogs.queue.selects.push("must", "requirement")
+            await command(harness, "oc-fleet.remember").run()
+            expect(harness.engine.calls.some((call) => call.method === "rule_add")).toBe(true)
+
+            harness.dialogs.queue.selects.push("T-0300", undefined)
+            await command(harness, "oc-fleet.task").run()
+
+            await command(harness, "oc-fleet.init").run()
+
+            expect(command(harness, "oc-fleet.help").enabled?.()).toBe(true)
+            harness.dialogs.gate()
+            const pendingHelp = command(harness, "oc-fleet.help").run()
+            await settle()
+            expect(command(harness, "oc-fleet.help").enabled?.()).toBe(false)
+            harness.dialogs.release()
+            await pendingHelp
+            await settle()
+            expect(command(harness, "oc-fleet.help").enabled?.()).toBe(true)
+
+            await command(harness, "oc-fleet.open").run("nonsense")
+            await command(harness, "oc-fleet.open").run("sync")
+            await command(harness, "oc-fleet.open").run("context")
+            await settle()
+            expect(harness.toasts.some((toast) => toast.message.includes("Unknown fleet command: nonsense"))).toBe(true)
+            expect(harness.engine.calls.some((call) => call.method === "ensure")).toBe(true)
+            expect(
+                harness.dialogs.calls.some((call) => call.kind === "alert" && call.options.title === "Fleet: TUI help"),
+            ).toBe(true)
+        } finally {
+            errors.mockRestore()
+        }
+    })
+
+    it("recovers from resume failures and an empty task board", async () => {
+        const harness = createHarness()
+        harness.engine.on("list", () => [])
+        harness.engine.on("status", () => makeStatus())
+        harness.engine.on("resume", () => {
+            throw new Error("resume failed")
+        })
+        await plugin.setup(harness.context)
+        await command(harness, "oc-fleet.resume").run()
+        await command(harness, "oc-fleet.task").run()
+        expect(harness.toasts.map((toast) => toast.message)).toContain("resume failed")
+        expect(harness.toasts.map((toast) => toast.message)).toContain("The board has no tasks.")
+    })
+})
