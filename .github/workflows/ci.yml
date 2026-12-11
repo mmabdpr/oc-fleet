@@ -75,6 +75,10 @@ jobs:
           --collect:"XPlat Code Coverage"
           --results-directory artifacts/coverage
 
+      - name: Verify coverage checker fixtures
+        if: matrix.os == 'ubuntu-latest'
+        run: python3 -m unittest scripts/test_check_dotnet_coverage.py
+
       - name: Enforce 100% .NET coverage
         if: matrix.os == 'ubuntu-latest'
         run: python3 scripts/check_dotnet_coverage.py artifacts/coverage

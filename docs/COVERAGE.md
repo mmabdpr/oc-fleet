@@ -27,11 +27,15 @@ test run under `artifacts/coverage/<run-id>/coverage.cobertura.xml`.
 
 On ubuntu CI, `scripts/check_dotnet_coverage.py` is the authoritative gate. It
 recursively reads every `*.cobertura.xml` under the results directory and fails
-when no report exists, when the reports parse to no packages or classes, or
-when any included package, class, or method is below 100% line or branch
-coverage. A method with at least one `<line>` must also have a hit on every
-line, so rounding cannot hide an uncovered method. Failure output lists each
-failing package, class, or method with its uncovered lines or branches.
+when no report exists, when the reports parse to no packages or classes, when
+any expected assembly (`OcFleet.Core`, `fleetctl`, `fleetd`, or
+`oc-fleet-engine`) is absent from the reports, or when any included package,
+class, or method is below 100% line or branch coverage. The expected assembly
+set is defined explicitly in the checker, so a collector that omits an assembly
+fails the gate instead of producing a partial 100% report. A method with at
+least one `<line>` must also have a hit on every line, so rounding cannot hide
+an uncovered method. Failure output lists each failing package, class, or
+method with its uncovered lines or branches.
 
 ### Results
 
@@ -74,7 +78,9 @@ python3 -m unittest scripts/test_check_dotnet_coverage.py
 They cover a below-100 line rate, a below-100 branch rate, a method with an
 unhit line, an empty report with no packages, an ignored generated
 `CompiledModels` class, a hand-written path containing `CompiledModels` in its
-directory name, and a missing report.
+directory name, a report missing one of the four expected assemblies, and a
+missing report. CI runs the same command on the .NET ubuntu job next to the
+coverage gate, so a checker regression cannot silently weaken the gate.
 
 ### Local debugging
 
