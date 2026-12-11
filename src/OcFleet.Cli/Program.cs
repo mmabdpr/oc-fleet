@@ -1,21 +1,56 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using OcFleet.Core;
 using TaskStatus = OcFleet.Core.TaskStatus;
+
+[assembly: InternalsVisibleTo("OcFleet.Tests")]
 
 namespace OcFleet.Cli;
 
 internal static class Program
 {
-    private const string Version = "0.2.0";
+    internal const string Version = "0.2.0";
 
+    internal static int Main(string[] args) => CreateHost().Run(args);
+
+    /// <summary>
+    /// Composition root. Wires the real adapters around the process
+    /// boundaries; contains no command logic.
+    /// </summary>
+    internal static CliHost CreateHost()
+    {
+        var console = new SystemConsole();
+        var environment = new SystemEnvironment();
+        var roots = new FleetRootLocator();
+        return new CliHost(
+            console,
+            environment,
+            roots,
+            new FleetBoardSource(roots),
+            new FleetInitializerAdapter(),
+            new FleetQuotaProbe(),
+            new SystemDoctorProbe());
+    }
+}
+
+/// <summary>Parses arguments, dispatches commands, and renders results.</summary>
+internal sealed class CliHost(
+    ICliConsole console,
+    ICliEnvironment environment,
+    IRootLocator roots,
+    IBoardSource boards,
+    IFleetInitializerPort initializer,
+    IQuotaPort quota,
+    IDoctorPort doctor)
+{
     private static readonly HashSet<string> ValueOptions = new(StringComparer.Ordinal)
     {
         "root", "base-branch", "wip", "dep", "parent", "accept", "touches", "size",
         "risk", "priority", "iteration", "review", "verify", "body", "status", "limit",
         "format", "write", "owner", "session", "lease", "minutes", "note", "next",
         "summary", "head", "evidence", "test", "family", "model", "verdict",
-        "degraded-review", "task", "reason", "text", "why", "max-age", "for-review",
+        "findings", "degraded-review", "task", "reason", "text", "why", "max-age", "for-review",
     };
 
     private static readonly HashSet<string> FlagOptions = new(StringComparer.Ordinal)
@@ -25,14 +60,14 @@ internal static class Program
         "refresh", "help", "version", "no-extend",
     };
 
-    private static int Main(string[] args)
+    internal int Run(string[] args)
     {
         try
         {
             var parsed = Parse(args);
             if (parsed.GetFlag("version"))
             {
-                Console.WriteLine($"fleetctl {Version}");
+                console.WriteLine($"fleetctl {Program.Version}");
                 return 0;
             }
 
@@ -83,29 +118,29 @@ internal static class Program
             }
             else
             {
-                Console.Error.WriteLine($"fleetctl: {exception.Message}");
+                console.WriteErrorLine($"fleetctl: {exception.Message}");
             }
 
             return 1;
         }
         catch (JsonException exception)
         {
-            Console.Error.WriteLine($"fleetctl: invalid JSON input: {exception.Message}");
+            console.WriteErrorLine($"fleetctl: invalid JSON input: {exception.Message}");
             return 1;
         }
     }
 
-    private static int Init(Parsed parsed)
+    private int Init(Parsed parsed)
     {
         var root = parsed.Get("root") is { } explicitRoot
             ? Path.GetFullPath(FleetRoot.ExpandHome(explicitRoot))
-            : Path.GetFullPath(Environment.CurrentDirectory);
-        var result = FleetInitializer.Initialize(
+            : Path.GetFullPath(environment.CurrentDirectory);
+        var result = initializer.Initialize(
             root,
             parsed.Get("base-branch"),
             parsed.GetInt("wip"),
             parsed.GetFlag("force"));
-        var wip = result.WipDoing == 0 ? "auto" : result.WipDoing.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var wip = result.WipDoing == 0 ? "auto" : result.WipDoing.ToString(CultureInfo.InvariantCulture);
         Emit(
             parsed,
             result,
@@ -113,7 +148,7 @@ internal static class Program
         return 0;
     }
 
-    private static int Add(Parsed parsed)
+    private int Add(Parsed parsed)
     {
         var board = OpenBoard(parsed);
         var task = board.AddTask(new AddTaskRequest
@@ -138,7 +173,7 @@ internal static class Program
         return 0;
     }
 
-    private static int Refine(Parsed parsed)
+    private int Refine(Parsed parsed)
     {
         var board = OpenBoard(parsed);
         var id = parsed.Positional(0, "id");
@@ -159,7 +194,7 @@ internal static class Program
         return 0;
     }
 
-    private static int Dependency(Parsed parsed)
+    private int Dependency(Parsed parsed)
     {
         var board = OpenBoard(parsed);
         var task = board.AddDependency(parsed.Positional(0, "id"), parsed.Positional(1, "depends_on"));
@@ -167,7 +202,7 @@ internal static class Program
         return 0;
     }
 
-    private static int List(Parsed parsed)
+    private int List(Parsed parsed)
     {
         var board = OpenBoard(parsed);
         TaskStatus? status = parsed.Get("status") is { } value ? FleetValues.ParseStatus(value) : null;
@@ -178,7 +213,7 @@ internal static class Program
         }
         else
         {
-            Console.WriteLine(string.Join(
+            console.WriteLine(string.Join(
                 Environment.NewLine,
                 tasks.Select(task => $"{task.Id}  {task.Status.ToDb(),-8} {task.Title}")));
         }
@@ -186,7 +221,7 @@ internal static class Program
         return 0;
     }
 
-    private static int Show(Parsed parsed)
+    private int Show(Parsed parsed)
     {
         var board = OpenBoard(parsed);
         var reviews = parsed.GetFlag("reviews");
@@ -195,10 +230,10 @@ internal static class Program
         return 0;
     }
 
-    private static int Board(Parsed parsed)
+    private int Board(Parsed parsed)
     {
         var board = OpenBoard(parsed);
-        var text = FleetBoardRenderer.Render(board, parsed.Get("format") ?? "text");
+        var text = board.Render(parsed.Get("format") ?? "text");
         if (parsed.Get("write") is { } write)
         {
             var path = Path.IsPathRooted(write)
@@ -206,17 +241,17 @@ internal static class Program
                 : Path.Combine(board.Root, write);
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
             File.WriteAllText(path, text + Environment.NewLine);
-            Console.WriteLine(path);
+            console.WriteLine(path);
         }
         else
         {
-            Console.WriteLine(text);
+            console.WriteLine(text);
         }
 
         return 0;
     }
 
-    private static int ClaimNext(Parsed parsed)
+    private int ClaimNext(Parsed parsed)
     {
         var board = OpenBoard(parsed);
         var task = board.ClaimNext(
@@ -236,7 +271,7 @@ internal static class Program
         return 0;
     }
 
-    private static int Claim(Parsed parsed)
+    private int Claim(Parsed parsed)
     {
         var board = OpenBoard(parsed);
         var task = board.ClaimTask(
@@ -248,7 +283,7 @@ internal static class Program
         return 0;
     }
 
-    private static int Attach(Parsed parsed)
+    private int Attach(Parsed parsed)
     {
         var board = OpenBoard(parsed);
         var task = board.AttachSession(
@@ -258,7 +293,7 @@ internal static class Program
         return 0;
     }
 
-    private static int Heartbeat(Parsed parsed)
+    private int Heartbeat(Parsed parsed)
     {
         var board = OpenBoard(parsed);
         var task = board.Heartbeat(parsed.Positional(0, "id"), parsed.GetInt("minutes"));
@@ -266,7 +301,7 @@ internal static class Program
         return 0;
     }
 
-    private static int Checkpoint(Parsed parsed)
+    private int Checkpoint(Parsed parsed)
     {
         var board = OpenBoard(parsed);
         var task = board.Checkpoint(
@@ -278,7 +313,7 @@ internal static class Program
         return 0;
     }
 
-    private static int Handoff(Parsed parsed)
+    private int Handoff(Parsed parsed)
     {
         var board = OpenBoard(parsed);
         var next = parsed.Required("next");
@@ -287,7 +322,7 @@ internal static class Program
         return 0;
     }
 
-    private static int Submit(Parsed parsed)
+    private int Submit(Parsed parsed)
     {
         var board = OpenBoard(parsed);
         var task = board.Submit(
@@ -300,7 +335,7 @@ internal static class Program
         return 0;
     }
 
-    private static int Review(Parsed parsed)
+    private int Review(Parsed parsed)
     {
         var board = OpenBoard(parsed);
         var verdict = FleetValues.ParseVerdict(parsed.Required("verdict"));
@@ -319,7 +354,7 @@ internal static class Program
         return 0;
     }
 
-    private static int Verify(Parsed parsed)
+    private int Verify(Parsed parsed)
     {
         var board = OpenBoard(parsed);
         var status = FleetValues.ParseVerification(parsed.Required("status"));
@@ -332,7 +367,7 @@ internal static class Program
         return 0;
     }
 
-    private static int Finish(Parsed parsed)
+    private int Finish(Parsed parsed)
     {
         var board = OpenBoard(parsed);
         var task = board.Finish(
@@ -344,7 +379,7 @@ internal static class Program
         return 0;
     }
 
-    private static int Integrate(Parsed parsed)
+    private int Integrate(Parsed parsed)
     {
         var board = OpenBoard(parsed);
         bool? promote = parsed.GetFlag("no-promote")
@@ -385,7 +420,7 @@ internal static class Program
         return 0;
     }
 
-    private static int GarbageCollect(Parsed parsed)
+    private int GarbageCollect(Parsed parsed)
     {
         var board = OpenBoard(parsed);
         var result = board.GarbageCollect(parsed.GetFlag("force"), parsed.GetFlag("dry-run"));
@@ -393,7 +428,7 @@ internal static class Program
         return 0;
     }
 
-    private static int Block(Parsed parsed)
+    private int Block(Parsed parsed)
     {
         var board = OpenBoard(parsed);
         var reason = parsed.Required("reason");
@@ -402,7 +437,7 @@ internal static class Program
         return 0;
     }
 
-    private static int Unblock(Parsed parsed)
+    private int Unblock(Parsed parsed)
     {
         var board = OpenBoard(parsed);
         var task = board.Unblock(parsed.Positional(0, "id"));
@@ -410,7 +445,7 @@ internal static class Program
         return 0;
     }
 
-    private static int Retry(Parsed parsed)
+    private int Retry(Parsed parsed)
     {
         var board = OpenBoard(parsed);
         var task = board.Retry(parsed.Positional(0, "id"));
@@ -418,7 +453,7 @@ internal static class Program
         return 0;
     }
 
-    private static int Recover(Parsed parsed)
+    private int Recover(Parsed parsed)
     {
         var board = OpenBoard(parsed);
         var recovered = board.Recover();
@@ -426,7 +461,7 @@ internal static class Program
         return 0;
     }
 
-    private static int Assume(Parsed parsed)
+    private int Assume(Parsed parsed)
     {
         var board = OpenBoard(parsed);
         if (parsed.GetFlag("list"))
@@ -451,7 +486,7 @@ internal static class Program
         return 0;
     }
 
-    private static int Stats(Parsed parsed)
+    private int Stats(Parsed parsed)
     {
         var board = OpenBoard(parsed);
         var stats = board.Stats();
@@ -459,13 +494,13 @@ internal static class Program
         return 0;
     }
 
-    private static int Quota(Parsed parsed)
+    private int Quota(Parsed parsed)
     {
-        var root = FleetRoot.Find(parsed.Get("root"));
-        var plan = FleetQuota.Probe(root, parsed.GetFlag("refresh"), parsed.GetInt("max-age"));
+        var root = roots.Find(parsed.Get("root"));
+        var plan = quota.Probe(root, parsed.GetFlag("refresh"), parsed.GetInt("max-age"));
         if (parsed.GetInt("for-review") is { } count)
         {
-            plan = plan with { Selected = FleetQuota.PickReviewers(plan, count) };
+            plan = plan with { Selected = quota.PickReviewers(plan, count) };
         }
 
         var lines = new List<string>
@@ -490,7 +525,7 @@ internal static class Program
         return 0;
     }
 
-    private static int Status(Parsed parsed)
+    private int Status(Parsed parsed)
     {
         var board = OpenBoard(parsed);
         var status = board.StatusSummary();
@@ -498,53 +533,52 @@ internal static class Program
         return 0;
     }
 
-    private static int Doctor(Parsed parsed)
+    private int Doctor(Parsed parsed)
     {
         var root = parsed.Get("root") is { } explicitRoot
-            ? FleetRoot.Find(explicitRoot)
-            : Directory.Exists(Path.Combine(Environment.CurrentDirectory, FleetRoot.FleetDir))
-                ? Path.GetFullPath(Environment.CurrentDirectory)
-                : Environment.CurrentDirectory;
+            ? roots.Find(explicitRoot)
+            : environment.DirectoryExists(Path.Combine(environment.CurrentDirectory, FleetRoot.FleetDir))
+                ? Path.GetFullPath(environment.CurrentDirectory)
+                : environment.CurrentDirectory;
+        var opencodePath = doctor.Which("opencode");
+        var agentPath = Path.Combine(ConfigDir(), "agents", "fleet.md");
         var checks = new List<DoctorCheck>
         {
             new()
             {
                 Check = "git",
-                Ok = GitRunner.IsInsideWorkTree(root),
+                Ok = doctor.IsGitWorkTree(root),
             },
             new()
             {
                 Check = "board",
-                Ok = FleetRoot.HasBoard(root),
+                Ok = doctor.HasBoard(root),
                 Path = FleetRoot.BoardPath(root),
             },
             new()
             {
                 Check = "opencode",
-                Ok = ProcessRunner.Which("opencode") is not null,
-                Path = ProcessRunner.Which("opencode"),
+                Ok = opencodePath is not null,
+                Path = opencodePath,
             },
             new()
             {
                 Check = "fleet agent",
-                Ok = File.Exists(Path.Combine(ConfigDir(), "agents", "fleet.md")),
-                Path = Path.Combine(ConfigDir(), "agents", "fleet.md"),
+                Ok = doctor.FileExists(agentPath),
+                Path = agentPath,
             },
         };
-        if (FleetRoot.HasBoard(root))
+        if (doctor.HasBoard(root))
         {
-            var config = FleetConfig.Load(root);
+            var config = doctor.LoadConfig(root);
             var worktree = Path.Combine(root, config.WorktreeDir);
             checks.Add(new DoctorCheck
             {
                 Check = "worktree dir",
-                Ok = Directory.Exists(Path.GetDirectoryName(worktree)),
+                Ok = environment.DirectoryExists(Path.GetDirectoryName(worktree)),
                 Path = worktree,
             });
-            var capacity = FleetCapacity.Plan(
-                config,
-                CapacitySnapshot.Detect(root),
-                Array.Empty<TaskSize>());
+            var capacity = doctor.PlanCapacity(root, config);
             checks.Add(new DoctorCheck
             {
                 Check = "capacity",
@@ -566,10 +600,9 @@ internal static class Program
         return ok ? 0 : 1;
     }
 
-    private static FleetBoard OpenBoard(Parsed parsed) =>
-        FleetBoard.Open(FleetRoot.Find(parsed.Get("root")));
+    private IBoard OpenBoard(Parsed parsed) => boards.Open(parsed.Get("root"));
 
-    private static void Emit(Parsed parsed, object data, string human)
+    private void Emit(Parsed parsed, object data, string human)
     {
         if (parsed.GetFlag("json"))
         {
@@ -577,12 +610,12 @@ internal static class Program
         }
         else
         {
-            Console.WriteLine(human);
+            console.WriteLine(human);
         }
     }
 
-    private static void EmitJson(object data) =>
-        Console.WriteLine(JsonSerializer.Serialize(data, FleetJson.Options));
+    private void EmitJson(object data) =>
+        console.WriteLine(JsonSerializer.Serialize(data, FleetJson.Options));
 
     private static string TaskHuman(FleetTask task, bool reviews = false)
     {
@@ -680,16 +713,16 @@ internal static class Program
         return string.Join(Environment.NewLine, lines);
     }
 
-    private static string ConfigDir()
+    private string ConfigDir()
     {
-        var explicitDirectory = Environment.GetEnvironmentVariable("OPENCODE_CONFIG_DIR");
+        var explicitDirectory = environment.GetEnvironmentVariable("OPENCODE_CONFIG_DIR");
         if (!string.IsNullOrWhiteSpace(explicitDirectory))
         {
             return Path.GetFullPath(FleetRoot.ExpandHome(explicitDirectory));
         }
 
-        var xdg = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
-        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var xdg = environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
+        var home = environment.HomeDirectory;
         return Path.Combine(string.IsNullOrWhiteSpace(xdg) ? Path.Combine(home, ".config") : xdg, "opencode");
     }
 
@@ -754,8 +787,8 @@ internal static class Program
         return new Parsed(command, options, positionals);
     }
 
-    private static void PrintHelp() =>
-        Console.WriteLine(
+    private void PrintHelp() =>
+        console.WriteLine(
             """
             fleetctl — durable parallel kanban board for an agent fleet
 
@@ -813,4 +846,268 @@ internal static class Program
 
         public bool GetFlag(string name) => options.ContainsKey(name);
     }
+}
+
+internal interface ICliConsole
+{
+    void WriteLine(string text);
+
+    void WriteErrorLine(string text);
+}
+
+internal sealed class SystemConsole : ICliConsole
+{
+    public void WriteLine(string text) => Console.WriteLine(text);
+
+    public void WriteErrorLine(string text) => Console.Error.WriteLine(text);
+}
+
+internal interface ICliEnvironment
+{
+    string CurrentDirectory { get; }
+
+    string HomeDirectory { get; }
+
+    string? GetEnvironmentVariable(string name);
+
+    bool DirectoryExists(string? path);
+}
+
+internal sealed class SystemEnvironment : ICliEnvironment
+{
+    public string CurrentDirectory => Environment.CurrentDirectory;
+
+    public string HomeDirectory => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
+    public string? GetEnvironmentVariable(string name) => Environment.GetEnvironmentVariable(name);
+
+    public bool DirectoryExists(string? path) => Directory.Exists(path);
+}
+
+internal interface IRootLocator
+{
+    string Find(string? explicitRoot);
+}
+
+internal sealed class FleetRootLocator : IRootLocator
+{
+    public string Find(string? explicitRoot) => FleetRoot.Find(explicitRoot);
+}
+
+internal interface IBoardSource
+{
+    IBoard Open(string? explicitRoot);
+}
+
+internal sealed class FleetBoardSource(IRootLocator roots) : IBoardSource
+{
+    public IBoard Open(string? explicitRoot) =>
+        new FleetBoardAdapter(FleetBoard.Open(roots.Find(explicitRoot)));
+}
+
+internal interface IFleetInitializerPort
+{
+    InitResult Initialize(string root, string? baseBranch, int? wipDoing, bool force);
+}
+
+internal sealed class FleetInitializerAdapter : IFleetInitializerPort
+{
+    public InitResult Initialize(string root, string? baseBranch, int? wipDoing, bool force) =>
+        FleetInitializer.Initialize(root, baseBranch, wipDoing, force);
+}
+
+internal interface IQuotaPort
+{
+    QuotaPlan Probe(string root, bool refresh, int? maxAgeSeconds);
+
+    IReadOnlyList<ReviewerChoice> PickReviewers(QuotaPlan plan, int count);
+}
+
+internal sealed class FleetQuotaProbe : IQuotaPort
+{
+    public QuotaPlan Probe(string root, bool refresh, int? maxAgeSeconds) =>
+        FleetQuota.Probe(root, refresh, maxAgeSeconds);
+
+    public IReadOnlyList<ReviewerChoice> PickReviewers(QuotaPlan plan, int count) =>
+        FleetQuota.PickReviewers(plan, count);
+}
+
+internal interface IDoctorPort
+{
+    bool IsGitWorkTree(string root);
+
+    bool HasBoard(string root);
+
+    string? Which(string command);
+
+    bool FileExists(string path);
+
+    FleetConfig LoadConfig(string root);
+
+    CapacityPlan PlanCapacity(string root, FleetConfig config);
+}
+
+internal sealed class SystemDoctorProbe : IDoctorPort
+{
+    public bool IsGitWorkTree(string root) => GitRunner.IsInsideWorkTree(root);
+
+    public bool HasBoard(string root) => FleetRoot.HasBoard(root);
+
+    public string? Which(string command) => ProcessRunner.Which(command);
+
+    public bool FileExists(string path) => File.Exists(path);
+
+    public FleetConfig LoadConfig(string root) => FleetConfig.Load(root);
+
+    public CapacityPlan PlanCapacity(string root, FleetConfig config) =>
+        FleetCapacity.Plan(config, CapacitySnapshot.Detect(root), []);
+}
+
+internal interface IBoard
+{
+    string Root { get; }
+
+    FleetTask AddTask(AddTaskRequest request);
+
+    FleetTask Refine(string id, bool ready, UpdateTaskRequest changes);
+
+    FleetTask AddDependency(string id, string dependsOn);
+
+    IReadOnlyList<FleetTask> ListTasks(TaskStatus? status, bool ready, int? limit);
+
+    FleetTask GetTask(string id, bool includeReviews);
+
+    BoardStatus StatusSummary();
+
+    FleetTask? ClaimNext(string owner, string? session, int? leaseMinutes);
+
+    FleetTask ClaimTask(string id, string owner, string? session, int? leaseMinutes);
+
+    FleetTask AttachSession(string id, string session);
+
+    FleetTask Heartbeat(string id, int? minutes);
+
+    FleetTask Checkpoint(string id, string note, string next, bool extendLease);
+
+    FleetTask Handoff(string id, string note, string next);
+
+    FleetTask Submit(string id, string summary, string? head, string evidence, string[] tests);
+
+    FleetTask RecordReview(
+        string id,
+        string family,
+        ReviewVerdict verdict,
+        string? model,
+        string summary,
+        string findings,
+        string? session);
+
+    FleetTask RecordVerification(string id, VerificationStatus status, string evidence, string? session);
+
+    FleetTask Finish(string id, string summary, string? degradedReview, bool force);
+
+    IntegrationResult Integrate(
+        IReadOnlyList<string>? tasks,
+        bool auto,
+        string? test,
+        bool? promote,
+        bool createConflictTasks);
+
+    GcResult GarbageCollect(bool force, bool dryRun);
+
+    FleetTask BlockTask(string id, string reason);
+
+    FleetTask Unblock(string id);
+
+    FleetTask Retry(string id);
+
+    IReadOnlyList<RecoveredTask> Recover();
+
+    IReadOnlyList<AssumptionRecord> ListAssumptions();
+
+    AssumptionRecord AddAssumption(string text, string why, string? taskId, bool reversible);
+
+    StatsResult Stats();
+
+    string Render(string format);
+}
+
+internal sealed class FleetBoardAdapter(FleetBoard board) : IBoard
+{
+    public string Root => board.Root;
+
+    public FleetTask AddTask(AddTaskRequest request) => board.AddTask(request);
+
+    public FleetTask Refine(string id, bool ready, UpdateTaskRequest changes) =>
+        board.Refine(id, ready, changes: changes);
+
+    public FleetTask AddDependency(string id, string dependsOn) => board.AddDependency(id, dependsOn);
+
+    public IReadOnlyList<FleetTask> ListTasks(TaskStatus? status, bool ready, int? limit) =>
+        board.ListTasks(status, ready, limit);
+
+    public FleetTask GetTask(string id, bool includeReviews) => board.GetTask(id, includeReviews);
+
+    public BoardStatus StatusSummary() => board.StatusSummary();
+
+    public FleetTask? ClaimNext(string owner, string? session, int? leaseMinutes) =>
+        board.ClaimNext(owner, session, leaseMinutes);
+
+    public FleetTask ClaimTask(string id, string owner, string? session, int? leaseMinutes) =>
+        board.ClaimTask(id, owner, session, leaseMinutes);
+
+    public FleetTask AttachSession(string id, string session) => board.AttachSession(id, session);
+
+    public FleetTask Heartbeat(string id, int? minutes) => board.Heartbeat(id, minutes);
+
+    public FleetTask Checkpoint(string id, string note, string next, bool extendLease) =>
+        board.Checkpoint(id, note, next, extendLease: extendLease);
+
+    public FleetTask Handoff(string id, string note, string next) => board.Handoff(id, note, next);
+
+    public FleetTask Submit(string id, string summary, string? head, string evidence, string[] tests) =>
+        board.Submit(id, summary, head, evidence, tests);
+
+    public FleetTask RecordReview(
+        string id,
+        string family,
+        ReviewVerdict verdict,
+        string? model,
+        string summary,
+        string findings,
+        string? session) =>
+        board.RecordReview(id, family, verdict, model, summary, findings, session);
+
+    public FleetTask RecordVerification(string id, VerificationStatus status, string evidence, string? session) =>
+        board.RecordVerification(id, status, evidence, session);
+
+    public FleetTask Finish(string id, string summary, string? degradedReview, bool force) =>
+        board.Finish(id, summary, degradedReview, force);
+
+    public IntegrationResult Integrate(
+        IReadOnlyList<string>? tasks,
+        bool auto,
+        string? test,
+        bool? promote,
+        bool createConflictTasks) =>
+        board.Integrate(tasks, auto, test, promote, createConflictTasks);
+
+    public GcResult GarbageCollect(bool force, bool dryRun) => board.GarbageCollect(force, dryRun);
+
+    public FleetTask BlockTask(string id, string reason) => board.BlockTask(id, reason);
+
+    public FleetTask Unblock(string id) => board.Unblock(id);
+
+    public FleetTask Retry(string id) => board.Retry(id);
+
+    public IReadOnlyList<RecoveredTask> Recover() => board.Recover();
+
+    public IReadOnlyList<AssumptionRecord> ListAssumptions() => board.ListAssumptions();
+
+    public AssumptionRecord AddAssumption(string text, string why, string? taskId, bool reversible) =>
+        board.AddAssumption(text, why, taskId, reversible);
+
+    public StatsResult Stats() => board.Stats();
+
+    public string Render(string format) => FleetBoardRenderer.Render(board, format);
 }
