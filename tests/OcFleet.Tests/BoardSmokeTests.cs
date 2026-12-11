@@ -125,30 +125,46 @@ public sealed class BoardSmokeTests : IDisposable
     }
 
     [Fact]
-    public void BacklogOnlyTicksWhenAcceptanceIsMissing()
+    public void BacklogWithAcceptanceIsActionable()
     {
         _ = FleetInitializer.Initialize(_root);
         var board = FleetBoard.Open(_root);
         _ = board.AddTask(new AddTaskRequest
         {
-            Title = "Parked historical record",
-            Acceptance = "No work is expected; retained as an index.",
+            Title = "Specified backlog task",
+            Acceptance = "The work is small and fully described.",
             Ready = false,
         });
 
-        var parked = board.StatusSummary();
-        Assert.False(parked.NeedsTick);
-        Assert.DoesNotContain(parked.Reasons, reason => reason.Contains("backlog", StringComparison.OrdinalIgnoreCase));
+        var status = board.StatusSummary();
 
+        Assert.True(status.NeedsTick);
+        Assert.True(status.Stalled);
+        Assert.Equal(1, status.ActionableBacklog);
+        Assert.Contains(
+            status.Reasons,
+            reason => reason.Contains("actionable backlog", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(
+            "actionable backlog",
+            status.StallReason,
+            StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void BacklogWithoutAcceptanceReasonsAboutRefinement()
+    {
+        _ = FleetInitializer.Initialize(_root);
+        var board = FleetBoard.Open(_root);
         _ = board.AddTask(new AddTaskRequest
         {
             Title = "Vague idea",
             Ready = false,
         });
 
-        var vague = board.StatusSummary();
-        Assert.True(vague.NeedsTick);
-        Assert.Contains(vague.Reasons, reason => reason.Contains("lack acceptance", StringComparison.OrdinalIgnoreCase));
+        var status = board.StatusSummary();
+
+        Assert.True(status.NeedsTick);
+        Assert.Contains(status.Reasons, reason => reason.Contains("lack acceptance", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]
