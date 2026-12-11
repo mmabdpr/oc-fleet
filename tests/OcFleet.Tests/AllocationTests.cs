@@ -11,7 +11,7 @@ public sealed class AllocationTests
         File.WriteAllText(Path.Combine(repo.Root, "a file.cs"), "a\n");
         File.WriteAllText(Path.Combine(repo.Root, "unicode-λ.cs"), "b\n");
         GitRunner.Ensure(repo.Root, "add", ".");
-        GitRunner.Ensure(repo.Root, "commit", "-q", "-m", "files");
+        GitRunner.Ensure(repo.Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "files");
 
         var listing = GitRunner.ListPaths(repo.Root, 1);
 
@@ -55,12 +55,13 @@ public sealed class AllocationTests
         {
             Root = Path.Combine(Path.GetTempPath(), "oc-fleet-alloc-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(Root);
-            GitRunner.Ensure(Root, "init", "-q");
+            GitRunner.Ensure(Root, "init", "-q", "--initial-branch=main");
             GitRunner.Ensure(Root, "config", "user.email", "fleet@example.test");
             GitRunner.Ensure(Root, "config", "user.name", "Fleet Test");
+            GitRunner.Ensure(Root, "config", "commit.gpgsign", "false");
             File.WriteAllText(Path.Combine(Root, "README.md"), "test\n");
             GitRunner.Ensure(Root, "add", "README.md");
-            GitRunner.Ensure(Root, "commit", "-q", "-m", "initial");
+            GitRunner.Ensure(Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
         }
 
         public string Root { get; }
