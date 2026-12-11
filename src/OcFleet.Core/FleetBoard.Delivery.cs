@@ -435,7 +435,7 @@ public sealed partial class FleetBoard
             "--head", branch,
             "--state", "all",
             "--json", "number,url,headRefOid,state",
-            "--limit", "1");
+            "--limit", "100");
         if (result.ExitCode != 0)
         {
             return null;
@@ -448,8 +448,16 @@ public sealed partial class FleetBoard
             return null;
         }
 
-        var item = document.RootElement[0];
-        RequireOpenRequest(Text(item, "state"));
+        var item = document.RootElement
+            .EnumerateArray()
+            .FirstOrDefault(candidate => IsOpenState(Text(candidate, "state")));
+        if (item.ValueKind == JsonValueKind.Undefined)
+        {
+            // Everything for this head branch is closed or merged; fail
+            // closed rather than reusing a terminal request.
+            throw UnsafeRequest(Text(document.RootElement[0], "state"));
+        }
+
         return new DeliveryRecord
         {
             TaskId = string.Empty,
@@ -701,7 +709,7 @@ public sealed partial class FleetBoard
         {
             // Everything for this source branch is closed or merged; fail
             // closed rather than reusing a terminal request.
-            RequireOpenRequest(Text(document.RootElement[0], "state"));
+            throw UnsafeRequest(Text(document.RootElement[0], "state"));
         }
 
         return new DeliveryRecord
@@ -918,22 +926,15 @@ public sealed partial class FleetBoard
     private static int DeliveryNumber(DeliveryRecord record) => record.PullRequestNumber!.Value;
 
     /// <summary>
-    /// Only an open request can be reused. The provider state is read
-    /// explicitly so a closed or merged request fails with
-    /// <c>delivery_unsafe</c> instead of relying on the provider command to
-    /// fail later.
+    /// Only an open request can be reused. Discovery scans for an open
+    /// candidate first and reaches this factory only when every request for
+    /// the branch is closed or merged, so the failure is explicit instead of
+    /// relying on the provider command to fail later.
     /// </summary>
-    private static void RequireOpenRequest(string? state)
-    {
-        if (IsOpenState(state))
-        {
-            return;
-        }
-
-        throw new FleetException(
+    private static FleetException UnsafeRequest(string? state) =>
+        new(
             $"an existing pull/merge request in state {state ?? "unknown"} cannot be reused",
             "delivery_unsafe");
-    }
 
     private static bool IsOpenState(string? state) =>
         string.Equals(state, "OPEN", StringComparison.OrdinalIgnoreCase)
