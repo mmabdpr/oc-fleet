@@ -590,7 +590,8 @@ test("archives a created session that comes back without a parent before surfaci
         (reason: unknown) => reason,
     )
 
-    assert.deepEqual(fixture.archived, ["ses_new"])
+    assert.ok(fixture.calls.includes("archive:ses_new"))
+    assert.ok(!fixture.calls.includes("retire:ses_new"))
     assert.ok(error instanceof Error)
     assert.match(error.message, /ses_new/)
     assert.match(error.message, /without a parent/)
@@ -617,4 +618,22 @@ test("reports a session create failure with the loop agent requirement", async (
     assert.match(error.message, /agent is unavailable/)
     assert.match(error.message, /Install agents\/fleet-loop\.md/)
     assert.equal((error.cause as Error).message, "agent is unavailable")
+})
+
+test("reports a non-error object message from a session create failure", async () => {
+    const cause = { message: "agent is unavailable" }
+    const fixture = loopSessionFixture({
+        createSession: async () => {
+            throw cause
+        },
+    })
+
+    const error = await ensureLoopSession(LOOP_ROOT, undefined, fixture.deps).then(
+        () => undefined,
+        (reason: unknown) => reason,
+    )
+
+    assert.ok(error instanceof Error)
+    assert.match(error.message, /require agent fleet-loop and a parent fleet session: agent is unavailable/)
+    assert.equal(error.cause, cause)
 })

@@ -102,7 +102,15 @@ export type LoopArchiveOps = {
     archive(input: { sessionID: string }): Promise<void>
 }
 
-const describeError = (error: unknown): string => (error instanceof Error ? error.message : String(error))
+const describeError = (error: unknown): string => {
+    if (error instanceof Error) {
+        return error.message
+    }
+    if (typeof error === "object" && error !== null && "message" in error) {
+        return String(error.message)
+    }
+    return String(error)
+}
 
 /**
  * A freshly created loop session must come back as a child session. Archive
