@@ -897,10 +897,6 @@ public sealed partial class FleetBoard
         return GetTask(taskId);
     }
 
-    internal static TaskEntity RequireTask(FleetDbContext database, string taskId) =>
-        database.Tasks.SingleOrDefault(task => task.Id == taskId)
-        ?? throw new FleetException($"unknown task {taskId}", "unknown_task");
-
     internal static void RequireStatus(
         TaskEntity entity,
         TaskStatus expected,
