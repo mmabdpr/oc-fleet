@@ -43,10 +43,23 @@ public sealed class DeliveryBook
 /// Remote delivery state kept beside the board. It is deliberately a file
 /// instead of a database column so existing boards do not need a migration.
 /// </summary>
-public sealed class FleetDeliveries(string root)
+public sealed class FleetDeliveries
 {
-    private readonly string _path = FleetRoot.DeliveriesPath(root);
-    private readonly string _lockPath = FleetRoot.DeliveriesLockPath(root);
+    private readonly string _path;
+    private readonly string _lockPath;
+    private readonly IDeliveryFileSystem _files;
+
+    public FleetDeliveries(string root)
+        : this(root, SystemDeliveryFileSystem.Instance)
+    {
+    }
+
+    internal FleetDeliveries(string root, IDeliveryFileSystem files)
+    {
+        _files = files;
+        _path = FleetRoot.DeliveriesPath(root);
+        _lockPath = FleetRoot.DeliveriesLockPath(root);
+    }
 
     public DeliveryRecord? Get(string taskId) =>
         Load().Tasks.FirstOrDefault(task => string.Equals(task.TaskId, taskId, StringComparison.Ordinal));
@@ -86,7 +99,7 @@ public sealed class FleetDeliveries(string root)
 
     private DeliveryBook Load()
     {
-        if (!File.Exists(_path))
+        if (!_files.Exists(_path))
         {
             return new DeliveryBook();
         }
@@ -94,7 +107,7 @@ public sealed class FleetDeliveries(string root)
         try
         {
             var book = JsonSerializer.Deserialize<DeliveryBook>(
-                File.ReadAllText(_path),
+                _files.ReadAllText(_path),
                 FleetJson.Options);
             return book ?? new DeliveryBook();
         }
@@ -108,25 +121,21 @@ public sealed class FleetDeliveries(string root)
 
     private void Write(DeliveryBook book)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+        _files.CreateDirectory(Path.GetDirectoryName(_path)!);
         var temporary = $"{_path}.{Environment.ProcessId}.tmp";
-        File.WriteAllText(temporary, JsonSerializer.Serialize(book, FleetJson.Options));
-        File.Move(temporary, _path, overwrite: true);
+        _files.WriteAllText(temporary, JsonSerializer.Serialize(book, FleetJson.Options));
+        _files.Move(temporary, _path);
     }
 
-    private FileStream Acquire()
+    private Stream Acquire()
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(_lockPath)!);
+        _files.CreateDirectory(Path.GetDirectoryName(_lockPath)!);
         var deadline = DateTime.UtcNow.AddSeconds(3);
         while (true)
         {
             try
             {
-                return new FileStream(
-                    _lockPath,
-                    FileMode.OpenOrCreate,
-                    FileAccess.ReadWrite,
-                    FileShare.None);
+                return _files.OpenExclusive(_lockPath);
             }
             catch (IOException) when (DateTime.UtcNow < deadline)
             {
@@ -138,4 +147,33 @@ public sealed class FleetDeliveries(string root)
             }
         }
     }
+}
+
+internal interface IDeliveryFileSystem
+{
+    bool Exists(string path);
+    string ReadAllText(string path);
+    void CreateDirectory(string directory);
+    void WriteAllText(string path, string contents);
+    void Move(string source, string destination);
+    Stream OpenExclusive(string path);
+}
+
+internal sealed class SystemDeliveryFileSystem : IDeliveryFileSystem
+{
+    public static SystemDeliveryFileSystem Instance { get; } = new();
+
+    public bool Exists(string path) => File.Exists(path);
+
+    public string ReadAllText(string path) => File.ReadAllText(path);
+
+    public void CreateDirectory(string directory) => Directory.CreateDirectory(directory);
+
+    public void WriteAllText(string path, string contents) => File.WriteAllText(path, contents);
+
+    public void Move(string source, string destination) =>
+        File.Move(source, destination, overwrite: true);
+
+    public Stream OpenExclusive(string path) =>
+        new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
 }
