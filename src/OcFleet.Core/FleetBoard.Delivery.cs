@@ -216,7 +216,7 @@ public sealed partial class FleetBoard
         }
 
         var number = DeliveryNumber(record);
-        var subject = FleetValues.CommitMessage(task.Title, task.SyncReference);
+        var subject = PublicDelivery.Compose(task, _config).Title;
         var merge = record.Provider == "gitlab"
             ? Provider("glab", Root, "mr", "merge", number.ToString(CultureInfo.InvariantCulture),
                 "--yes", "--squash", "--squash-message", subject, "--remove-source-branch")
@@ -381,13 +381,14 @@ public sealed partial class FleetBoard
             throw new FleetException("gh is required for GitHub delivery", "provider_missing");
         }
 
+        var publicText = PublicDelivery.Compose(task, _config);
         var args = new List<string>
         {
             "pr", "create",
             "--base", baseBranch,
             "--head", branch,
-            "--title", FleetValues.CommitMessage(task.Title, task.SyncReference),
-            "--body", PullRequestBody(task),
+            "--title", publicText.Title,
+            "--body", publicText.Body,
         };
         var result = Provider("gh", Root, [.. args]);
         if (result.ExitCode != 0)
@@ -597,14 +598,15 @@ public sealed partial class FleetBoard
             throw new FleetException("glab is required for GitLab delivery", "provider_missing");
         }
 
+        var publicText = PublicDelivery.Compose(task, _config);
         var result = Provider(
             "glab",
             Root,
             "mr", "create",
             "--source-branch", branch,
             "--target-branch", baseBranch,
-            "--title", FleetValues.CommitMessage(task.Title, task.SyncReference),
-            "--description", PullRequestBody(task),
+            "--title", publicText.Title,
+            "--description", publicText.Body,
             "--yes");
         if (result.ExitCode != 0)
         {
@@ -739,20 +741,6 @@ public sealed partial class FleetBoard
         var approvals = latest.Values.Count(state => state == "APPROVED");
         var changes = latest.Values.Count(state => state == "CHANGES_REQUESTED");
         return (approvals, changes);
-    }
-
-    private static string PullRequestBody(FleetTask task)
-    {
-        var body = new List<string>
-        {
-            FleetValues.CommitMessage(task.Title, task.SyncReference),
-            string.Empty,
-            task.Body,
-            string.Empty,
-            "## Acceptance",
-            task.Acceptance,
-        };
-        return string.Join('\n', body).Trim();
     }
 
     private static string? ExtractUrl(string output)

@@ -157,6 +157,34 @@ public sealed class DeliveryCoverageTests
     }
 
     [Fact]
+    public void DeliverPublishesSanitizedStructuredBodyInsteadOfRawTaskBody()
+    {
+        using var harness = new Harness();
+        harness.Config.ReviewModels.Primary = "provider-alpha/artifact-42";
+        var id = harness.NewTask(
+            harness.Worktree,
+            title: "delivery coverage provider-alpha/artifact-42",
+            body: "internal body leaks provider-alpha/artifact-42",
+            touches: ["src/feature.cs"]);
+        Script(
+            harness.Process,
+            Ok("[]"),
+            Ok("https://github.com/acme/repo/pull/13\n"));
+
+        _ = harness.Board.Deliver(id);
+
+        var call = harness.Process.ProviderCalls[1];
+        Assert.DoesNotContain("provider-alpha", call, StringComparison.Ordinal);
+        Assert.DoesNotContain("artifact-42", call, StringComparison.Ordinal);
+        Assert.DoesNotContain("internal body", call, StringComparison.Ordinal);
+        Assert.Contains("## Summary", call, StringComparison.Ordinal);
+        Assert.Contains("## Changes", call, StringComparison.Ordinal);
+        Assert.Contains("## Verification", call, StringComparison.Ordinal);
+        Assert.Contains("## Risk", call, StringComparison.Ordinal);
+        Assert.Contains("src/feature.cs", call, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void DeliverReusesExistingGitlabMergeRequest()
     {
         using var harness = new Harness(remoteUrl: GitlabRemote);
@@ -192,6 +220,29 @@ public sealed class DeliveryCoverageTests
         Assert.Equal("https://gitlab.com/acme/repo/-/merge_requests/8", record.Url);
         Assert.Contains("glab mr create", harness.Process.ProviderCalls[1], StringComparison.Ordinal);
         Assert.Contains("--target-branch main", harness.Process.ProviderCalls[1], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DeliverPublishesSanitizedStructuredBodyToGitlab()
+    {
+        using var harness = new Harness(remoteUrl: GitlabRemote);
+        var id = harness.NewTask(
+            harness.Worktree,
+            title: "delivery coverage",
+            body: "internal body leaks fleet/T-0042 and ses_synthetic1234");
+        Script(
+            harness.Process,
+            Ok("[]"),
+            Ok("https://gitlab.com/acme/repo/-/merge_requests/14"));
+
+        _ = harness.Board.Deliver(id);
+
+        var call = harness.Process.ProviderCalls[1];
+        Assert.DoesNotContain("internal body", call, StringComparison.Ordinal);
+        Assert.DoesNotContain("ses_synthetic", call, StringComparison.Ordinal);
+        Assert.Contains("--description", call, StringComparison.Ordinal);
+        Assert.Contains("## Summary", call, StringComparison.Ordinal);
+        Assert.Contains("## Risk", call, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1379,6 +1430,32 @@ public sealed class DeliveryCoverageTests
     }
 
     [Fact]
+    public void MergeDeliverySanitizesTheSquashSubject()
+    {
+        using var harness = new Harness();
+        harness.Config.ReviewModels.Primary = "provider-alpha/artifact-42";
+        var id = harness.NewTask(
+            harness.Worktree,
+            headSha: null,
+            title: "provider-alpha/artifact-42 delivery coverage");
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(id, review: "fleet_approved"));
+        Script(
+            harness.Process,
+            Ok(GithubView(
+                statusCheckRollup: new object[] { Check("SUCCESS") },
+                reviewDecision: "APPROVED")),
+            Ok(),
+            Ok(GithubView(state: "MERGED")));
+
+        _ = harness.Board.MergeDelivery(id);
+
+        var call = harness.Process.ProviderCalls[1];
+        Assert.DoesNotContain("provider-alpha", call, StringComparison.Ordinal);
+        Assert.DoesNotContain("artifact-42", call, StringComparison.Ordinal);
+        Assert.Contains("--subject", call, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void MergeDeliveryAcceptsLowercaseMergeableAndApprovedReview()
     {
         using var harness = new Harness();
@@ -1698,12 +1775,16 @@ public sealed class DeliveryCoverageTests
             int reviewCount = 0,
             bool verifyRequired = false,
             TaskStatus status = TaskStatus.Review,
-            string title = "delivery coverage")
+            string title = "delivery coverage",
+            string body = "",
+            IReadOnlyList<string>? touches = null)
         {
             var task = Board.AddTask(new AddTaskRequest
             {
                 Title = title,
+                Body = body,
                 Acceptance = "done",
+                Touches = touches,
                 ReviewCount = reviewCount,
                 VerifyRequired = verifyRequired,
                 Ready = true,
