@@ -4,8 +4,8 @@ namespace OcFleet.Tests;
 
 /// <summary>
 /// True external-boundary tests for the filesystem adapter: atomic writes, reads,
-/// removals, containment, symlink rejection, and restart behavior against a real
-/// temporary directory.
+/// removals, containment, symlink rejection, stale temporary cleanup, and restart
+/// behavior against a real temporary directory.
 /// </summary>
 public sealed class AttachmentFileStoreTests : IDisposable
 {
@@ -81,6 +81,17 @@ public sealed class AttachmentFileStoreTests : IDisposable
     }
 
     [Fact]
+    public void WriteRejectsOversizeContent()
+    {
+        var content = new byte[AttachmentRules.MaxByteSize + 1];
+
+        var error = Assert.Throws<FleetException>(() => _store.Write("T-0001", "A-one", content));
+
+        Assert.Equal("attachment_too_large", error.Code);
+        Assert.False(Directory.Exists(Path.Combine(_store.Root, "T-0001")));
+    }
+
+    [Fact]
     public void ExistsIsTrueAfterWrite()
     {
         _store.Write("T-0001", "A-one", "data"u8.ToArray());
@@ -95,14 +106,16 @@ public sealed class AttachmentFileStoreTests : IDisposable
     }
 
     [Fact]
-    public void ExistsIsFalseForASymlink()
+    public void ExistsRejectsASymlink()
     {
         var taskDirectory = CreateTaskDirectory("T-0001");
         var outside = Path.Combine(_root, "outside.txt");
         File.WriteAllText(outside, "outside");
         File.CreateSymbolicLink(Path.Combine(taskDirectory, "A-link"), outside);
 
-        Assert.False(_store.Exists("T-0001", "A-link"));
+        var error = Assert.Throws<FleetException>(() => _store.Exists("T-0001", "A-link"));
+
+        Assert.Equal("invalid_attachment_path", error.Code);
     }
 
     [Fact]
@@ -154,6 +167,37 @@ public sealed class AttachmentFileStoreTests : IDisposable
     }
 
     [Fact]
+    public void ReadRejectsAnOversizedFileWithoutLoadingIt()
+    {
+        var taskDirectory = CreateTaskDirectory("T-0001");
+        using (var stream = File.Create(Path.Combine(taskDirectory, "A-one")))
+        {
+            stream.SetLength(AttachmentRules.MaxByteSize + 1);
+        }
+
+        var error = Assert.Throws<FleetException>(() => _store.Read("T-0001", "A-one"));
+
+        Assert.Equal("attachment_too_large", error.Code);
+    }
+
+    [Fact]
+    public void ReadWrapsAnUnreadableFileAsIoError()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        _store.Write("T-0001", "A-one", "data"u8.ToArray());
+        var path = Path.Combine(_store.Root, "T-0001", "A-one");
+        File.SetUnixFileMode(path, UnixFileMode.None);
+
+        var error = Assert.Throws<FleetException>(() => _store.Read("T-0001", "A-one"));
+
+        Assert.Equal("attachment_io", error.Code);
+    }
+
+    [Fact]
     public void RemoveDirectoryAtTheTargetReturnsIoError()
     {
         var taskDirectory = CreateTaskDirectory("T-0001");
@@ -181,12 +225,7 @@ public sealed class AttachmentFileStoreTests : IDisposable
     [Fact]
     public void WriteRejectsATaskDirectorySymlink()
     {
-        Directory.CreateDirectory(_store.Root);
-        var outside = Path.Combine(_root, "outside");
-        Directory.CreateDirectory(outside);
-        Directory.CreateSymbolicLink(
-            Path.Combine(_store.Root, "T-0001"),
-            outside);
+        CreateSymbolicTaskDirectory("T-0001");
 
         var error = Assert.Throws<FleetException>(
             () => _store.Write("T-0001", "A-one", "data"u8.ToArray()));
@@ -195,16 +234,72 @@ public sealed class AttachmentFileStoreTests : IDisposable
     }
 
     [Fact]
+    public void ReadRejectsATaskDirectorySymlink()
+    {
+        CreateSymbolicTaskDirectory("T-0001");
+
+        var error = Assert.Throws<FleetException>(() => _store.Read("T-0001", "A-one"));
+
+        Assert.Equal("invalid_attachment_path", error.Code);
+    }
+
+    [Fact]
+    public void ExistsRejectsATaskDirectorySymlink()
+    {
+        CreateSymbolicTaskDirectory("T-0001");
+
+        var error = Assert.Throws<FleetException>(() => _store.Exists("T-0001", "A-one"));
+
+        Assert.Equal("invalid_attachment_path", error.Code);
+    }
+
+    [Fact]
+    public void RemoveRejectsATaskDirectorySymlink()
+    {
+        CreateSymbolicTaskDirectory("T-0001");
+
+        var error = Assert.Throws<FleetException>(() => _store.Remove("T-0001", "A-one"));
+
+        Assert.Equal("invalid_attachment_path", error.Code);
+    }
+
+    [Fact]
     public void WriteRejectsARootSymlink()
     {
-        var parent = Path.GetDirectoryName(_store.Root)!;
-        Directory.CreateDirectory(parent);
-        var outside = Path.Combine(_root, "outside-root");
-        Directory.CreateDirectory(outside);
-        Directory.CreateSymbolicLink(_store.Root, outside);
+        CreateSymbolicRoot();
 
         var error = Assert.Throws<FleetException>(
             () => _store.Write("T-0001", "A-one", "data"u8.ToArray()));
+
+        Assert.Equal("invalid_attachment_path", error.Code);
+    }
+
+    [Fact]
+    public void ReadRejectsARootSymlink()
+    {
+        CreateSymbolicRoot();
+
+        var error = Assert.Throws<FleetException>(() => _store.Read("T-0001", "A-one"));
+
+        Assert.Equal("invalid_attachment_path", error.Code);
+    }
+
+    [Fact]
+    public void ExistsRejectsARootSymlink()
+    {
+        CreateSymbolicRoot();
+
+        var error = Assert.Throws<FleetException>(() => _store.Exists("T-0001", "A-one"));
+
+        Assert.Equal("invalid_attachment_path", error.Code);
+    }
+
+    [Fact]
+    public void RemoveRejectsARootSymlink()
+    {
+        CreateSymbolicRoot();
+
+        var error = Assert.Throws<FleetException>(() => _store.Remove("T-0001", "A-one"));
 
         Assert.Equal("invalid_attachment_path", error.Code);
     }
@@ -339,11 +434,7 @@ public sealed class AttachmentFileStoreTests : IDisposable
     [Fact]
     public void ListFilesRejectsARootSymlink()
     {
-        var parent = Path.GetDirectoryName(_store.Root)!;
-        Directory.CreateDirectory(parent);
-        var outside = Path.Combine(_root, "outside-root");
-        Directory.CreateDirectory(outside);
-        Directory.CreateSymbolicLink(_store.Root, outside);
+        CreateSymbolicRoot();
 
         var error = Assert.Throws<FleetException>(() => _store.ListFiles());
 
@@ -353,11 +444,7 @@ public sealed class AttachmentFileStoreTests : IDisposable
     [Fact]
     public void ListTaskDirectoriesRejectsARootSymlink()
     {
-        var parent = Path.GetDirectoryName(_store.Root)!;
-        Directory.CreateDirectory(parent);
-        var outside = Path.Combine(_root, "outside-root");
-        Directory.CreateDirectory(outside);
-        Directory.CreateSymbolicLink(_store.Root, outside);
+        CreateSymbolicRoot();
 
         var error = Assert.Throws<FleetException>(() => _store.ListTaskDirectories());
 
@@ -388,14 +475,79 @@ public sealed class AttachmentFileStoreTests : IDisposable
     }
 
     [Fact]
-    public void PruneEmptyTaskDirectoryReturnsFalseForASymlink()
+    public void PruneEmptyTaskDirectoryRejectsASymlink()
+    {
+        CreateSymbolicTaskDirectory("T-0001");
+
+        var error = Assert.Throws<FleetException>(() => _store.PruneEmptyTaskDirectory("T-0001"));
+
+        Assert.Equal("invalid_attachment_path", error.Code);
+    }
+
+    [Fact]
+    public void RemoveStaleTemporaryFilesDeletesOnlyOldTemporaryFiles()
+    {
+        var taskDirectory = CreateTaskDirectory("T-0001");
+        var stale = Path.Combine(taskDirectory, ".A-one.abc.tmp");
+        var fresh = Path.Combine(taskDirectory, ".A-two.def.tmp");
+        var notes = Path.Combine(taskDirectory, ".notes.txt");
+        var attachment = Path.Combine(taskDirectory, "A-one");
+        File.WriteAllText(stale, "stale");
+        File.WriteAllText(fresh, "fresh");
+        File.WriteAllText(notes, "notes");
+        File.WriteAllText(attachment, "data");
+        File.SetLastWriteTimeUtc(stale, DateTime.UtcNow.AddHours(-2));
+        File.SetLastWriteTimeUtc(notes, DateTime.UtcNow.AddHours(-2));
+        File.SetLastWriteTimeUtc(attachment, DateTime.UtcNow.AddHours(-2));
+
+        var removed = _store.RemoveStaleTemporaryFiles(DateTimeOffset.UtcNow.AddHours(-1));
+
+        Assert.Equal(1, removed);
+        Assert.False(File.Exists(stale));
+        Assert.True(File.Exists(fresh));
+        Assert.True(File.Exists(notes));
+        Assert.True(File.Exists(attachment));
+    }
+
+    [Fact]
+    public void RemoveStaleTemporaryFilesSkipsSymlinkedAndUnsafeTaskDirectories()
     {
         Directory.CreateDirectory(_store.Root);
         var outside = Path.Combine(_root, "outside");
         Directory.CreateDirectory(outside);
+        var outsideTemporary = Path.Combine(outside, ".A-one.tmp");
+        File.WriteAllText(outsideTemporary, "outside");
+        File.SetLastWriteTimeUtc(outsideTemporary, DateTime.UtcNow.AddHours(-2));
         Directory.CreateSymbolicLink(Path.Combine(_store.Root, "T-0001"), outside);
 
-        Assert.False(_store.PruneEmptyTaskDirectory("T-0001"));
+        var unsafeDirectory = Path.Combine(_store.Root, "bad\\name");
+        Directory.CreateDirectory(unsafeDirectory);
+        var unsafeTemporary = Path.Combine(unsafeDirectory, ".A-two.tmp");
+        File.WriteAllText(unsafeTemporary, "unsafe");
+        File.SetLastWriteTimeUtc(unsafeTemporary, DateTime.UtcNow.AddHours(-2));
+
+        var removed = _store.RemoveStaleTemporaryFiles(DateTimeOffset.UtcNow.AddHours(-1));
+
+        Assert.Equal(0, removed);
+        Assert.True(File.Exists(outsideTemporary));
+        Assert.True(File.Exists(unsafeTemporary));
+    }
+
+    [Fact]
+    public void RemoveStaleTemporaryFilesReturnsZeroWhenTheRootIsMissing()
+    {
+        Assert.Equal(0, _store.RemoveStaleTemporaryFiles(DateTimeOffset.UtcNow));
+    }
+
+    [Fact]
+    public void RemoveStaleTemporaryFilesRejectsARootSymlink()
+    {
+        CreateSymbolicRoot();
+
+        var error = Assert.Throws<FleetException>(
+            () => _store.RemoveStaleTemporaryFiles(DateTimeOffset.UtcNow));
+
+        Assert.Equal("invalid_attachment_path", error.Code);
     }
 
     [Fact]
@@ -413,5 +565,22 @@ public sealed class AttachmentFileStoreTests : IDisposable
         var path = Path.Combine(_store.Root, taskId);
         Directory.CreateDirectory(path);
         return path;
+    }
+
+    private void CreateSymbolicTaskDirectory(string taskId)
+    {
+        Directory.CreateDirectory(_store.Root);
+        var outside = Path.Combine(_root, "outside");
+        Directory.CreateDirectory(outside);
+        Directory.CreateSymbolicLink(Path.Combine(_store.Root, taskId), outside);
+    }
+
+    private void CreateSymbolicRoot()
+    {
+        var parent = Path.GetDirectoryName(_store.Root)!;
+        Directory.CreateDirectory(parent);
+        var outside = Path.Combine(_root, "outside-root");
+        Directory.CreateDirectory(outside);
+        Directory.CreateSymbolicLink(_store.Root, outside);
     }
 }

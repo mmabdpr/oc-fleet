@@ -306,6 +306,24 @@ public sealed class FleetDbContext(DbContextOptions<FleetDbContext> options) : D
 
 public sealed class FleetDbContextFactory
 {
+    private const string CreateAttachmentsTableSql =
+        """
+        CREATE TABLE IF NOT EXISTS "attachments" (
+            "id" TEXT NOT NULL CONSTRAINT "PK_attachments" PRIMARY KEY,
+            "task_id" TEXT NOT NULL,
+            "original_file_name" TEXT NOT NULL,
+            "display_name" TEXT NOT NULL,
+            "media_type" TEXT NOT NULL,
+            "byte_size" INTEGER NOT NULL,
+            "sha256" TEXT NOT NULL,
+            "created_at" TEXT NOT NULL,
+            "storage_path" TEXT NOT NULL
+        )
+        """;
+
+    private const string CreateAttachmentsIndexSql =
+        """CREATE INDEX IF NOT EXISTS "idx_attachments_task" ON "attachments" ("task_id")""";
+
     private const int BusyTimeoutSeconds = 30;
     private readonly DbContextOptions<FleetDbContext> _options;
 
@@ -330,6 +348,15 @@ public sealed class FleetDbContextFactory
         _options = new DbContextOptionsBuilder<FleetDbContext>()
             .UseSqlite(connectionString)
             .Options;
+
+        // Boards created before attachments existed already have a populated
+        // database file, so EnsureCreated is a no-op for them. Upgrade eagerly
+        // when a board is opened; the DDL is idempotent.
+        if (File.Exists(DatabasePath) && new FileInfo(DatabasePath).Length > 0)
+        {
+            using var context = Create();
+            UpgradeSchema(context);
+        }
     }
 
     public string DatabasePath { get; }
@@ -340,6 +367,13 @@ public sealed class FleetDbContextFactory
     {
         using var context = Create();
         context.Database.EnsureCreated();
+        UpgradeSchema(context);
+    }
+
+    private static void UpgradeSchema(FleetDbContext context)
+    {
+        context.Database.ExecuteSqlRaw(CreateAttachmentsTableSql);
+        context.Database.ExecuteSqlRaw(CreateAttachmentsIndexSql);
     }
 }
 

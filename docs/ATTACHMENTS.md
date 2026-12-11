@@ -35,14 +35,14 @@ same original filename. Both references stay explicit and distinct.
 
 `FleetBoard` exposes:
 
-- `AddAttachment(AddAttachmentRequest)` writes bytes, records metadata, and
-  returns the stored attachment.
+- `AddAttachment(AddAttachmentRequest)` validates the request, records
+  metadata, writes bytes, and returns the stored attachment.
 - `ListAttachments(taskId)` returns read-only metadata ordered by creation time
   and id.
 - `OpenAttachment(taskId, attachmentId)` returns the stored bytes.
-- `RemoveAttachment(taskId, attachmentId)` removes bytes and metadata.
-- `CleanupAttachments()` removes orphaned bytes and records and reports missing
-  files.
+- `RemoveAttachment(taskId, attachmentId)` removes metadata and bytes.
+- `CleanupAttachments()` removes orphaned bytes and records, removes stale
+  temporary files, prunes empty directories, and reports missing files.
 
 Reads (`ListAttachments`, `OpenAttachment`) go through a read-only storage port
 and never mutate files or records. Commands (`AddAttachment`,
@@ -50,14 +50,37 @@ and never mutate files or records. Commands (`AddAttachment`,
 default composition root wires both to `FileSystemAttachmentStore`; tests can
 inject a narrow `IAttachmentFileStore`.
 
+## Schema upgrade
+
+The attachments table was added after the first board schema shipped.
+`EnsureCreated()` is a no-op on an existing populated database, so opening a
+board with `FleetBoard.Open` (or constructing `FleetDbContextFactory` for an
+existing board) runs an idempotent upgrade:
+
+- it creates the `attachments` table with `CREATE TABLE IF NOT EXISTS` and the
+  exact column shape used by the EF model;
+- it creates `idx_attachments_task` with `CREATE INDEX IF NOT EXISTS`.
+
+The upgrade is safe to repeat and runs again after `EnsureCreated()` so a fresh
+board and a legacy board converge on the same shape. The `meta.schema` value is
+left unchanged: the upgrade is keyed on object existence, not on a version
+number. An empty database file (0 bytes) is not treated as a board and is not
+touched before `EnsureCreated()` builds the full schema.
+
 ## Validation and limits
 
 - Maximum size: **10 MiB** per attachment (`AttachmentRules.MaxByteSize`).
-  Oversize content is rejected before anything is written.
+  Oversize content is rejected before anything is written. The filesystem
+  adapter also checks the limit, and `Read` checks the file length before
+  `ReadAllBytes`, so an oversize file on disk is rejected without loading it
+  into memory.
 - Allowed media types:
   `image/png`, `image/jpeg`, `image/gif`, `image/webp`, `application/pdf`,
   `application/json`, `text/plain`, `text/markdown`, `text/csv`.
   Unknown or blank media types are rejected.
+- The declared media type is trusted metadata. The board does not sniff file
+  content or run magic-byte checks, so callers must not treat the media type as
+  a security boundary.
 - Filenames must be plain file names: absolute paths, `.`, `..`, path
   separators (`/`, `\`), and embedded NUL characters are rejected. The original
   name is preserved as metadata.
@@ -72,14 +95,25 @@ inject a narrow `IAttachmentFileStore`.
 - **Atomic write:** bytes go to a temporary file in the destination directory,
   are flushed to disk, then renamed onto the final path. A failed rename leaves
   no partial attachment.
-- **Containment:** the attachments root and the per-task directory must not be
-  symbolic links. Target paths that are symlinks are rejected. Paths are
-  resolved and checked under the root before use.
+- **Containment:** the attachments root, the per-task directory, and the target
+  path must not be symbolic links. Read, Exists, Remove, and Write all resolve
+  through the same containment check, so a symlink planted anywhere on the path
+  raises `invalid_attachment_path`.
 - **Integrity:** `OpenAttachment` verifies both the recorded size and SHA-256.
   A missing or tampered file raises a clear `attachment_integrity` error; the
   metadata record is kept so the attachment remains visible, never silently
-  dropped. Removing bytes that are already missing also raises the integrity
-  error and keeps the record.
+  dropped.
+- **Add ordering:** the metadata record is committed before bytes are written.
+  If the write fails the record is deleted again. If even that cleanup fails,
+  the record stays visible and reports an integrity error instead of losing
+  the attachment silently. Cleanup re-checks the database for every candidate
+  file before deleting it, so a concurrent add that commits its record and then
+  writes bytes cannot lose the file to cleanup.
+- **Remove ordering:** `RemoveAttachment` deletes the metadata record first and
+  the bytes second. A byte-delete failure therefore leaves only an orphan file
+  for cleanup to collect; it never leaves a record that later removals reject.
+  Missing bytes are treated as already removed, and the empty directory is
+  pruned by cleanup.
 - Temporary files use a `.` prefix and are not treated as attachments.
 
 ## Cleanup and orphan GC
@@ -88,16 +122,33 @@ inject a narrow `IAttachmentFileStore`.
 
 1. Removes attachment records whose owning task no longer exists in the board
    database.
-2. Removes attachment files that have no matching record.
-3. Removes empty per-task directories.
-4. Reports records whose bytes are missing in `MissingFiles` without deleting
-   their metadata.
+2. Removes attachment files that have no matching record. For every candidate
+   it re-checks the database first, closing the race with an in-flight add.
+3. Tolerates a file that vanished between listing and removal.
+4. Removes abandoned `.*.tmp` files older than one hour. Active writes use
+   fresh temporary files, so this does not disturb them.
+5. Removes empty per-task directories.
+6. Reports records whose bytes are missing (or whose stored path is unsafe) in
+   `MissingFiles` without deleting their metadata.
 
 Archiving a task is reversible, so archiving keeps its attachments. Orphaned
 bytes are collected only when the owning task row is gone. Run cleanup after
 manual database surgery, interrupted imports, or a restore that left files
 behind. Deleting an attachment through `RemoveAttachment` removes its bytes and
 prunes the task directory when it becomes empty.
+
+Cross-process writers are expected to be serialized by SQLite (the standard
+board transaction behavior). The metadata-first add ordering plus the cleanup
+record re-check keep the documented single-writer flow safe; cleanup does not
+promise to protect files written by a process that bypasses the board API.
+
+## Attacker model
+
+The filesystem checks defend against hostile attachment names and accidental
+symlinks under the attachments tree. They do not defend against a local
+attacker who can replace path components between the containment check and the
+filesystem operation (TOCTOU). Run the board on a repository and filesystem
+that only trusted local users can modify.
 
 ## Backup and portability
 

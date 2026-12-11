@@ -50,10 +50,17 @@ public static class AttachmentRules
                 "invalid_attachment_name");
         }
 
-        if (fileName.IndexOfAny(['/', '\\']) >= 0 || fileName.Contains('\0', StringComparison.Ordinal))
+        if (fileName.IndexOfAny(['/', '\\']) >= 0)
         {
             throw new FleetException(
                 "attachment filename must not contain path separators",
+                "invalid_attachment_name");
+        }
+
+        if (fileName.Contains('\0', StringComparison.Ordinal))
+        {
+            throw new FleetException(
+                "attachment filename must not contain NUL characters",
                 "invalid_attachment_name");
         }
 
@@ -66,9 +73,15 @@ public static class AttachmentRules
         for (var index = 0; index < characters.Length; index++)
         {
             var character = characters[index];
-            if (char.IsControl(character)
-                || Array.IndexOf(Path.GetInvalidFileNameChars(), character) >= 0
-                || Array.IndexOf(WindowsReservedCharacters, character) >= 0)
+            if (char.IsControl(character))
+            {
+                characters[index] = '_';
+            }
+            else if (Array.IndexOf(Path.GetInvalidFileNameChars(), character) >= 0)
+            {
+                characters[index] = '_';
+            }
+            else if (Array.IndexOf(WindowsReservedCharacters, character) >= 0)
             {
                 characters[index] = '_';
             }
@@ -123,26 +136,42 @@ public static class AttachmentRules
 
     internal static string ValidateSegment(string? value, string label)
     {
-        if (string.IsNullOrWhiteSpace(value)
-            || value is "." or ".."
-            || Path.IsPathRooted(value)
-            || value.IndexOfAny(['/', '\\']) >= 0
-            || value.Contains('\0', StringComparison.Ordinal))
+        if (IsInvalidSegment(value))
         {
             throw new FleetException(
                 $"attachment {label} must be a single safe path segment",
                 "invalid_attachment_path");
         }
 
-        return value;
+        return value!;
     }
 
-    internal static bool IsSafeSegment(string value) =>
-        !string.IsNullOrWhiteSpace(value)
-        && value is not ("." or "..")
-        && !Path.IsPathRooted(value)
-        && value.IndexOfAny(['/', '\\']) < 0
-        && !value.Contains('\0', StringComparison.Ordinal);
+    internal static bool IsSafeSegment(string value) => !IsInvalidSegment(value);
+
+    private static bool IsInvalidSegment(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return true;
+        }
+
+        if (value is "." or "..")
+        {
+            return true;
+        }
+
+        if (Path.IsPathRooted(value))
+        {
+            return true;
+        }
+
+        if (value.IndexOfAny(['/', '\\']) >= 0)
+        {
+            return true;
+        }
+
+        return value.Contains('\0', StringComparison.Ordinal);
+    }
 
     internal static bool IsAttachmentId(string value) =>
         value.StartsWith("A-", StringComparison.Ordinal)
@@ -184,6 +213,12 @@ public interface IAttachmentFileWriter
     IReadOnlyList<string> ListTaskDirectories();
 
     bool PruneEmptyTaskDirectory(string taskId);
+
+    /// <summary>
+    /// Removes abandoned temporary files older than <paramref name="olderThan"/>
+    /// and returns how many were deleted. Safe to repeat.
+    /// </summary>
+    int RemoveStaleTemporaryFiles(DateTimeOffset olderThan);
 }
 
 public interface IAttachmentFileStore : IAttachmentFileReader, IAttachmentFileWriter;
@@ -206,14 +241,9 @@ public sealed class FileSystemAttachmentStore : IAttachmentFileStore
 
     public void Write(string taskId, string attachmentId, byte[] content)
     {
-        var directory = TaskDirectory(taskId);
+        AttachmentRules.ValidateSize(content.LongLength);
         var target = FilePath(taskId, attachmentId);
-        EnsureRootSafe();
-        if (IsSymbolicLink(target))
-        {
-            throw PathError("attachment target must not be a symbolic link");
-        }
-
+        var directory = Path.GetDirectoryName(target)!;
         EnsureDirectory(directory);
         var temporary = Path.Combine(directory, $".{attachmentId}.{Guid.NewGuid():N}.tmp");
         try
@@ -242,13 +272,24 @@ public sealed class FileSystemAttachmentStore : IAttachmentFileStore
     public byte[] Read(string taskId, string attachmentId)
     {
         var target = FilePath(taskId, attachmentId);
-        if (IsSymbolicLink(target))
+        if (Directory.Exists(target))
         {
-            throw PathError("attachment target must not be a symbolic link");
+            throw IoError(
+                "read",
+                AttachmentRules.StoragePath(taskId, attachmentId),
+                new IOException("target is a directory"));
         }
 
         try
         {
+            var length = new FileInfo(target).Length;
+            if (length > AttachmentRules.MaxByteSize)
+            {
+                throw new FleetException(
+                    $"attachment is {length} bytes; the limit is {AttachmentRules.MaxByteSize} bytes",
+                    "attachment_too_large");
+            }
+
             return File.ReadAllBytes(target);
         }
         catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
@@ -261,20 +302,12 @@ public sealed class FileSystemAttachmentStore : IAttachmentFileStore
         }
     }
 
-    public bool Exists(string taskId, string attachmentId)
-    {
-        var target = FilePath(taskId, attachmentId);
-        return !IsSymbolicLink(target) && File.Exists(target);
-    }
+    public bool Exists(string taskId, string attachmentId) =>
+        File.Exists(FilePath(taskId, attachmentId));
 
     public void Remove(string taskId, string attachmentId)
     {
         var target = FilePath(taskId, attachmentId);
-        if (IsSymbolicLink(target))
-        {
-            throw PathError("attachment target must not be a symbolic link");
-        }
-
         if (!File.Exists(target) && !Directory.Exists(target))
         {
             throw IntegrityError(AttachmentRules.StoragePath(taskId, attachmentId));
@@ -321,7 +354,10 @@ public sealed class FileSystemAttachmentStore : IAttachmentFileStore
             }
         }
 
-        return entries;
+        return entries
+            .OrderBy(static entry => entry.TaskId, StringComparer.Ordinal)
+            .ThenBy(static entry => entry.AttachmentId, StringComparer.Ordinal)
+            .ToArray();
     }
 
     public IReadOnlyList<string> ListTaskDirectories()
@@ -348,11 +384,6 @@ public sealed class FileSystemAttachmentStore : IAttachmentFileStore
             return false;
         }
 
-        if (new DirectoryInfo(directory).LinkTarget is not null)
-        {
-            return false;
-        }
-
         if (Directory.EnumerateFileSystemEntries(directory).Any())
         {
             return false;
@@ -360,6 +391,39 @@ public sealed class FileSystemAttachmentStore : IAttachmentFileStore
 
         Directory.Delete(directory);
         return true;
+    }
+
+    public int RemoveStaleTemporaryFiles(DateTimeOffset olderThan)
+    {
+        if (!Directory.Exists(_root))
+        {
+            return 0;
+        }
+
+        EnsureRootSafe();
+        var removed = 0;
+        foreach (var directoryPath in Directory.EnumerateDirectories(_root))
+        {
+            var directory = new DirectoryInfo(directoryPath);
+            if (directory.LinkTarget is not null || !AttachmentRules.IsSafeSegment(directory.Name))
+            {
+                continue;
+            }
+
+            foreach (var filePath in Directory.EnumerateFiles(directoryPath))
+            {
+                var name = Path.GetFileName(filePath);
+                if (name.StartsWith('.', StringComparison.Ordinal)
+                    && name.EndsWith(".tmp", StringComparison.Ordinal)
+                    && File.GetLastWriteTimeUtc(filePath) < olderThan.UtcDateTime)
+                {
+                    File.Delete(filePath);
+                    removed++;
+                }
+            }
+        }
+
+        return removed;
     }
 
     private void EnsureRootSafe()
@@ -372,12 +436,6 @@ public sealed class FileSystemAttachmentStore : IAttachmentFileStore
 
     private static void EnsureDirectory(string directory)
     {
-        var info = new DirectoryInfo(directory);
-        if (info.LinkTarget is not null)
-        {
-            throw PathError("attachment task directory must not be a symbolic link");
-        }
-
         try
         {
             Directory.CreateDirectory(directory);
@@ -391,17 +449,28 @@ public sealed class FileSystemAttachmentStore : IAttachmentFileStore
     private string TaskDirectory(string taskId)
     {
         var segment = AttachmentRules.ValidateSegment(taskId, "task id");
+        EnsureRootSafe();
         var path = Path.GetFullPath(Path.Combine(_root, segment));
         AttachmentRules.EnsureContained(_root, path);
+        if (Directory.Exists(path) && new DirectoryInfo(path).LinkTarget is not null)
+        {
+            throw PathError("attachment task directory must not be a symbolic link");
+        }
+
         return path;
     }
 
     private string FilePath(string taskId, string attachmentId)
     {
-        var task = AttachmentRules.ValidateSegment(taskId, "task id");
+        var directory = TaskDirectory(taskId);
         var attachment = AttachmentRules.ValidateSegment(attachmentId, "attachment id");
-        var path = Path.GetFullPath(Path.Combine(_root, task, attachment));
+        var path = Path.GetFullPath(Path.Combine(directory, attachment));
         AttachmentRules.EnsureContained(_root, path);
+        if (IsSymbolicLink(path))
+        {
+            throw PathError("attachment target must not be a symbolic link");
+        }
+
         return path;
     }
 

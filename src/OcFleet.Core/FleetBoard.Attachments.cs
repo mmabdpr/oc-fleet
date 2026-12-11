@@ -5,6 +5,8 @@ namespace OcFleet.Core;
 
 public sealed partial class FleetBoard
 {
+    private static readonly TimeSpan StaleTemporaryFileAge = TimeSpan.FromHours(1);
+
     public FleetAttachment AddAttachment(AddAttachmentRequest request)
     {
         var taskId = AttachmentRules.ValidateSegment(request.TaskId, "task id");
@@ -23,7 +25,12 @@ public sealed partial class FleetBoard
         var sha256 = AttachmentRules.ComputeSha256(content);
         var createdAt = FleetTime.UtcNow();
         var storagePath = AttachmentRules.StoragePath(taskId, attachmentId);
-        _attachmentWriter.Write(taskId, attachmentId, content);
+
+        // Commit the record before writing bytes. Cleanup re-checks the record
+        // for every candidate file, so an in-flight add can never have its file
+        // deleted. A failed write is rolled back below; if even that fails the
+        // record stays visible and reports an integrity error instead of losing
+        // the attachment silently.
         WriteWithRetry(() =>
         {
             using var database = Contexts.Create();
@@ -56,6 +63,26 @@ public sealed partial class FleetBoard
             transaction.Commit();
             return true;
         });
+
+        try
+        {
+            _attachmentWriter.Write(taskId, attachmentId, content);
+        }
+        catch
+        {
+            WriteWithRetry(() =>
+            {
+                using var database = Contexts.Create();
+                using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+                var attachment = RequireAttachment(database, taskId, attachmentId);
+                database.Attachments.Remove(attachment);
+                database.LogEvent(taskId, "attachment_write_failed", request.Actor, new { attachment_id = attachmentId });
+                database.SaveChanges();
+                transaction.Commit();
+                return true;
+            });
+            throw;
+        }
 
         return GetAttachment(taskId, attachmentId);
     }
@@ -115,7 +142,9 @@ public sealed partial class FleetBoard
             EnsureStoredPath(RequireAttachment(database, task, id));
         }
 
-        _attachmentWriter.Remove(task, id);
+        // Delete the record first. A failed bytes delete then leaves only an
+        // orphan file that CleanupAttachments collects, never a record whose
+        // bytes are gone and whose later removal is rejected.
         WriteWithRetry(() =>
         {
             using var database = Contexts.Create();
@@ -127,6 +156,17 @@ public sealed partial class FleetBoard
             transaction.Commit();
             return true;
         });
+
+        try
+        {
+            _attachmentWriter.Remove(task, id);
+        }
+        catch (FleetException exception) when (exception.Code == "attachment_integrity")
+        {
+            // The record is gone and the bytes were already absent, so the
+            // requested end state is reached. Any remaining empty directory is
+            // pruned by CleanupAttachments.
+        }
     }
 
     public AttachmentCleanupResult CleanupAttachments()
@@ -169,19 +209,49 @@ public sealed partial class FleetBoard
         var removedFiles = 0;
         foreach (var file in _attachmentWriter.ListFiles())
         {
-            if (activeKeys.Contains((file.TaskId, file.AttachmentId)))
+            if (activeKeys.Contains((file.TaskId, file.AttachmentId))
+                || HasAttachmentRecord(file.TaskId, file.AttachmentId))
             {
                 continue;
             }
 
-            _attachmentWriter.Remove(file.TaskId, file.AttachmentId);
-            removedFiles++;
+            try
+            {
+                _attachmentWriter.Remove(file.TaskId, file.AttachmentId);
+                removedFiles++;
+            }
+            catch (FleetException exception) when (exception.Code == "attachment_integrity")
+            {
+                // The file vanished between listing and removal; there is
+                // nothing left to collect.
+            }
         }
 
-        var missingFiles = active
-            .Where(record => !_attachmentReader.Exists(record.TaskId, record.AttachmentId))
-            .Select(static record => record.AttachmentId)
-            .ToArray();
+        var removedTemporaryFiles = _attachmentWriter.RemoveStaleTemporaryFiles(
+            DateTimeOffset.UtcNow - StaleTemporaryFileAge);
+
+        var missingFiles = new List<string>();
+        foreach (var record in active)
+        {
+            bool exists;
+            try
+            {
+                exists = _attachmentReader.Exists(record.TaskId, record.AttachmentId);
+            }
+            catch (FleetException exception)
+                when (exception.Code is "attachment_integrity" or "invalid_attachment_path")
+            {
+                // An unsafe path is not a valid stored attachment; report it as
+                // missing instead of aborting the whole cleanup run.
+                exists = false;
+            }
+
+            if (!exists)
+            {
+                missingFiles.Add(record.AttachmentId);
+            }
+        }
+
         var removedDirectories = _attachmentWriter
             .ListTaskDirectories()
             .Count(_attachmentWriter.PruneEmptyTaskDirectory);
@@ -191,7 +261,8 @@ public sealed partial class FleetBoard
             RemovedFiles = removedFiles,
             RemovedRecords = removedRecords,
             RemovedDirectories = removedDirectories,
-            MissingFiles = missingFiles,
+            RemovedTemporaryFiles = removedTemporaryFiles,
+            MissingFiles = missingFiles.ToArray(),
         };
     }
 
@@ -199,6 +270,13 @@ public sealed partial class FleetBoard
     {
         using var database = Contexts.Create();
         return AttachmentMapping.ToDomain(RequireAttachment(database, taskId, attachmentId));
+    }
+
+    private bool HasAttachmentRecord(string taskId, string attachmentId)
+    {
+        using var database = Contexts.Create();
+        return database.Attachments.AsNoTracking().Any(
+            attachment => attachment.Id == attachmentId && attachment.TaskId == taskId);
     }
 
     private static AttachmentEntity RequireAttachment(

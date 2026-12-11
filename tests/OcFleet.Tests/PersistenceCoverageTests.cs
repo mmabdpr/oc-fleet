@@ -338,6 +338,20 @@ public sealed class PersistenceCoverageTests : IDisposable
             model,
             "assumptions",
             ["id", "task_id", "at", "text", "rationale", "reversible", "status"]);
+        AssertColumns<AttachmentEntity>(
+            model,
+            "attachments",
+            [
+                "id",
+                "task_id",
+                "original_file_name",
+                "display_name",
+                "media_type",
+                "byte_size",
+                "sha256",
+                "created_at",
+                "storage_path",
+            ]);
 
         AssertKey<MetaEntity>(model, "Key");
         AssertKey<TaskEntity>(model, "Id");
@@ -346,6 +360,7 @@ public sealed class PersistenceCoverageTests : IDisposable
         AssertKey<ReviewEntity>(model, "Id");
         AssertKey<VerificationEntity>(model, "Id");
         AssertKey<AssumptionEntity>(model, "Id");
+        AssertKey<AttachmentEntity>(model, "Id");
 
         AssertDefault<TaskEntity>(model, nameof(TaskEntity.Body), string.Empty);
         AssertDefault<TaskEntity>(model, nameof(TaskEntity.Status), TaskStatus.Backlog);
@@ -385,6 +400,57 @@ public sealed class PersistenceCoverageTests : IDisposable
         AssertIndex<EventEntity>(model, "idx_events_task", "TaskId", "Id");
         AssertIndex<ReviewEntity>(model, "idx_reviews_task", "TaskId", "Id");
         AssertIndex<VerificationEntity>(model, "idx_verifications_task", "TaskId", "Id");
+        AssertIndex<AttachmentEntity>(model, "idx_attachments_task", "TaskId");
+    }
+
+    [Fact]
+    public void AttachmentTableShapeMatchesTheModel()
+    {
+        var factory = CreateFactory();
+        using var context = factory.Create();
+
+        var columns = context.Database
+            .SqlQueryRaw<string>("SELECT name AS \"Value\" FROM pragma_table_info('attachments') ORDER BY cid")
+            .ToList();
+        var indexColumns = context.Database
+            .SqlQueryRaw<string>("SELECT name AS \"Value\" FROM pragma_index_info('idx_attachments_task') ORDER BY seqno")
+            .ToList();
+        var indexNames = context.Database
+            .SqlQueryRaw<string>("SELECT name AS \"Value\" FROM pragma_index_list('attachments') ORDER BY name")
+            .ToList()
+            .Where(name => name.StartsWith("idx_", StringComparison.Ordinal))
+            .ToList();
+
+        Assert.Equal(
+            [
+                "id",
+                "task_id",
+                "original_file_name",
+                "display_name",
+                "media_type",
+                "byte_size",
+                "sha256",
+                "created_at",
+                "storage_path",
+            ],
+            columns);
+        Assert.Equal(["task_id"], indexColumns);
+        Assert.Equal(["idx_attachments_task"], indexNames);
+    }
+
+    [Fact]
+    public void ExistingEmptyBoardFileIsNotUpgradedBeforeEnsureCreated()
+    {
+        var boardPath = FleetRoot.BoardPath(_root);
+        Directory.CreateDirectory(Path.GetDirectoryName(boardPath)!);
+        File.WriteAllBytes(boardPath, []);
+        var factory = new FleetDbContextFactory(_root, create: true);
+
+        factory.EnsureCreated();
+
+        using var context = factory.Create();
+        Assert.True(context.Database.CanConnect());
+        Assert.Empty(context.Attachments);
     }
 
     [Fact]

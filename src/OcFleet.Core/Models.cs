@@ -133,6 +133,9 @@ public sealed record AttachmentCleanupResult
     public int RemovedRecords { get; init; }
     public int RemovedDirectories { get; init; }
 
+    /// <summary>Abandoned temporary files older than the documented age.</summary>
+    public int RemovedTemporaryFiles { get; init; }
+
     /// <summary>Records whose bytes are gone; metadata is kept so they stay visible.</summary>
     public IReadOnlyList<string> MissingFiles { get; init; } = [];
 }
