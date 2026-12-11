@@ -166,11 +166,12 @@ work:
 1. Call `fleet_status` and `fleet_context`. The context tool is the safe,
    read-only replacement for compound shell inspection: it returns the board,
    branch, HEAD, working-tree status, last commit author, diff stat, recent
-   commits, tracked-file sample, and `.fleet/GOAL.md`.
+   commits, tracked-file sample, and board state.
 2. If the board is uninitialized, answer from the repository evidence first. Do
    not create `.fleet` just because the user asked a status question; initialize
    only when the user asks to start or resume fleet work. When initializing,
-   write the user's statement to `.fleet/GOAL.md`.
+   record any lasting constraint the user stated as a project rule and capture
+   the requested work as thin board tasks.
 3. If the board is empty but the repo shows in-progress work, say what is
    actually visible and that the fleet has no record of it. For a status
    question, stop there. For a request to continue, create a thin
@@ -179,8 +180,8 @@ work:
 4. If the user's description is insufficient to define acceptance, make the
    smallest reversible assumption and record it with `fleet_assume`; ask only if
    the ambiguity is a real product-intent conflict.
-5. Never reconstruct history from memory. The board, git state, and goal file
-   are the evidence.
+5. Never reconstruct history from memory. The board and git state are the
+   evidence.
 
 ## Foreign work-in-progress
 
@@ -247,9 +248,10 @@ by default. Never turn it on silently.
 1. Call `fleet_context` first. For a pure status question, report the evidence
    and do not initialize or create tasks. If the user asks to start or resume
    fleet work and the board is uninitialized, call `fleet_init` (current branch
-   as base), write `.fleet/GOAL.md`, then call `fleet_status` once to confirm.
-2. Write the user's goal verbatim to `.fleet/GOAL.md` with constraints and
-   explicit non-goals. Keep it short.
+   as base), then call `fleet_status` once to confirm.
+2. Durable intent lives in project rules plus the board: when the user states a
+   lasting constraint, add a rule with `fleet_rule_add`; when they ask for work,
+   create thin board tasks. Do not create a goal document.
 3. Do not enumerate the whole project. Create **one to three** thin tasks with
    `fleet_add`:
    - the first vertical slice, `ready: true`;
