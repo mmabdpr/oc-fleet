@@ -238,12 +238,13 @@ public sealed class FleetCapacityTests : IDisposable
     [Fact]
     public void DetectCountsTrackedFilesAndWritesTheCache()
     {
-        GitRunner.Ensure(_root, "init", "-q");
+        GitRunner.Ensure(_root, "init", "-q", "--initial-branch=main");
         GitRunner.Ensure(_root, "config", "user.email", "capacity@example.test");
         GitRunner.Ensure(_root, "config", "user.name", "Capacity Test");
+        GitRunner.Ensure(_root, "config", "commit.gpgsign", "false");
         File.WriteAllText(Path.Combine(_root, "tracked.txt"), "tracked\n");
         GitRunner.Ensure(_root, "add", "tracked.txt");
-        GitRunner.Ensure(_root, "commit", "-q", "-m", "initial");
+        GitRunner.Ensure(_root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
 
         var first = CapacitySnapshot.Detect(_root);
         Assert.Equal(1, first.TrackedFiles);
@@ -261,12 +262,13 @@ public sealed class FleetCapacityTests : IDisposable
     [Fact]
     public void DetectIgnoresCacheWriteFailures()
     {
-        GitRunner.Ensure(_root, "init", "-q");
+        GitRunner.Ensure(_root, "init", "-q", "--initial-branch=main");
         GitRunner.Ensure(_root, "config", "user.email", "capacity@example.test");
         GitRunner.Ensure(_root, "config", "user.name", "Capacity Test");
+        GitRunner.Ensure(_root, "config", "commit.gpgsign", "false");
         File.WriteAllText(Path.Combine(_root, "tracked.txt"), "tracked\n");
         GitRunner.Ensure(_root, "add", "tracked.txt");
-        GitRunner.Ensure(_root, "commit", "-q", "-m", "initial");
+        GitRunner.Ensure(_root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
         File.WriteAllText(Path.Combine(_root, FleetRoot.FleetDir), "not a directory\n");
 
         var snapshot = CapacitySnapshot.Detect(_root);
@@ -663,12 +665,13 @@ public sealed class FleetCapacityTests : IDisposable
         {
             Root = Path.Combine(Path.GetTempPath(), "oc-fleet-capacity-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(Root);
-            GitRunner.Ensure(Root, "init", "-q");
+            GitRunner.Ensure(Root, "init", "-q", "--initial-branch=main");
             GitRunner.Ensure(Root, "config", "user.email", "fleet@example.test");
             GitRunner.Ensure(Root, "config", "user.name", "Fleet Test");
+            GitRunner.Ensure(Root, "config", "commit.gpgsign", "false");
             File.WriteAllText(Path.Combine(Root, "README.md"), "test\n");
             GitRunner.Ensure(Root, "add", "README.md");
-            GitRunner.Ensure(Root, "commit", "-q", "-m", "initial");
+            GitRunner.Ensure(Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
             Head = GitRunner.Out(Root, ["rev-parse", "HEAD"])!;
             CacheDirectory = Path.Combine(Root, FleetRoot.FleetDir, "cache");
             CachePath = Path.Combine(CacheDirectory, "repo-scale.json");

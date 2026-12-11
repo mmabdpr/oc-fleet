@@ -12,12 +12,13 @@ public sealed class BoardSmokeTests : IDisposable
     public BoardSmokeTests()
     {
         Directory.CreateDirectory(_root);
-        GitRunner.Ensure(_root, "init", "-q");
+        GitRunner.Ensure(_root, "init", "-q", "--initial-branch=main");
         GitRunner.Ensure(_root, "config", "user.email", "fleet@example.test");
         GitRunner.Ensure(_root, "config", "user.name", "Fleet Test");
+        GitRunner.Ensure(_root, "config", "commit.gpgsign", "false");
         File.WriteAllText(Path.Combine(_root, "README.md"), "smoke\n");
         GitRunner.Ensure(_root, "add", "README.md");
-        GitRunner.Ensure(_root, "commit", "-q", "-m", "initial");
+        GitRunner.Ensure(_root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
     }
 
     [Fact]
@@ -43,7 +44,7 @@ public sealed class BoardSmokeTests : IDisposable
 
         File.AppendAllText(Path.Combine(claimed.Worktree!, "README.md"), "changed\n");
         GitRunner.Ensure(claimed.Worktree!, "add", "README.md");
-        GitRunner.Ensure(claimed.Worktree!, "commit", "-q", "-m", "change");
+        GitRunner.Ensure(claimed.Worktree!, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "change");
         var head = GitRunner.Out(claimed.Worktree!, ["rev-parse", "HEAD"]);
 
         var submitted = board.Submit(claimed.Id, "done", head, "file changed");
