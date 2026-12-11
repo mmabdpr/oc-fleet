@@ -166,7 +166,6 @@ public partial class TaskEntityEntityType
             typeof(int),
             propertyInfo: typeof(TaskEntity).GetProperty("Priority", BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly),
             fieldInfo: typeof(TaskEntity).GetField("<Priority>k__BackingField", BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly),
-            valueGenerated: ValueGenerated.OnAdd,
             sentinel: 0);
         priority.AddAnnotation("Relational:ColumnName", "priority");
         priority.AddAnnotation("Relational:DefaultValue", 50);

@@ -226,11 +226,15 @@ public sealed class FleetDbContext(DbContextOptions<FleetDbContext> options) : D
             .HasConversion(value => value.ToDb(), value => FleetValues.ParseStatus(value))
             .HasDefaultValue(TaskStatus.Backlog)
             .IsRequired();
-        entity.Property(task => task.Priority).HasColumnName("priority").HasDefaultValue(50);
-        // Trivial, Xs and 0 are legitimate values that coincide with the CLR
-        // defaults. The store defaults remain for raw inserts and existing
-        // databases, but ValueGeneratedNever makes EF write the real values
-        // instead of silently replacing them with Standard, S or 1.
+        // Priority 0, Trivial risk, Xs size and a 0 review count are legitimate
+        // values that coincide with the CLR defaults. The store defaults remain
+        // for raw inserts and existing databases, but ValueGeneratedNever makes
+        // EF write the real values instead of silently replacing them with 50,
+        // Standard, S or 1.
+        entity.Property(task => task.Priority)
+            .HasColumnName("priority")
+            .HasDefaultValue(50)
+            .ValueGeneratedNever();
         entity.Property(task => task.Size)
             .HasColumnName("size")
             .HasConversion(value => value.ToDb(), value => FleetValues.ParseSize(value))
