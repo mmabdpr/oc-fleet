@@ -22,10 +22,22 @@ public sealed record ArchiveBook
 /// active board. Archive state is file-backed so it does not require a schema
 /// migration and can be restored at any time.
 /// </summary>
-public sealed class FleetArchives(string root)
+public sealed class FleetArchives
 {
-    private readonly string _path = FleetRoot.ArchivesPath(root);
-    private readonly string _lockPath = Path.Combine(root, FleetRoot.FleetDir, "archives.lock");
+    private readonly string _path;
+    private readonly string _lockPath;
+    private readonly IClock _clock;
+
+    public FleetArchives(string root) : this(root, SystemClock.Instance)
+    {
+    }
+
+    internal FleetArchives(string root, IClock clock)
+    {
+        _path = FleetRoot.ArchivesPath(root);
+        _lockPath = Path.Combine(root, FleetRoot.FleetDir, "archives.lock");
+        _clock = clock;
+    }
 
     public IReadOnlySet<string> Ids() =>
         Load().Tasks.Select(static task => task.Id).ToHashSet(StringComparer.Ordinal);
@@ -110,7 +122,7 @@ public sealed class FleetArchives(string root)
     private FileStream Acquire()
     {
         Directory.CreateDirectory(Path.GetDirectoryName(_lockPath)!);
-        var deadline = DateTime.UtcNow.AddSeconds(3);
+        var deadline = _clock.UtcNow.AddSeconds(3);
         while (true)
         {
             try
@@ -121,7 +133,7 @@ public sealed class FleetArchives(string root)
                     FileAccess.ReadWrite,
                     FileShare.None);
             }
-            catch (IOException) when (DateTime.UtcNow < deadline)
+            catch (IOException) when (_clock.UtcNow < deadline)
             {
                 Thread.Sleep(50);
             }
@@ -131,4 +143,16 @@ public sealed class FleetArchives(string root)
             }
         }
     }
+}
+
+internal interface IClock
+{
+    DateTimeOffset UtcNow { get; }
+}
+
+internal sealed class SystemClock : IClock
+{
+    public static SystemClock Instance { get; } = new();
+
+    public DateTimeOffset UtcNow => DateTimeOffset.UtcNow;
 }

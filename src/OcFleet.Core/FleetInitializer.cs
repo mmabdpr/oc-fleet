@@ -12,14 +12,22 @@ public static class FleetInitializer
         string root,
         string? baseBranch = null,
         int? wipDoing = null,
-        bool force = false)
+        bool force = false) =>
+        Initialize(root, baseBranch, wipDoing, force, SystemGitProbe.Instance);
+
+    internal static InitResult Initialize(
+        string root,
+        string? baseBranch,
+        int? wipDoing,
+        bool force,
+        IGitProbe git)
     {
-        if (!GitRunner.IsInsideWorkTree(root))
+        if (!git.IsInsideWorkTree(root))
         {
             throw new FleetException($"{root} is not a git repository", "not_git");
         }
 
-        var mainRoot = FleetRoot.CanonicalRoot(root);
+        var mainRoot = FleetRoot.CanonicalRoot(root, git);
         var boardPath = FleetRoot.BoardPath(mainRoot);
         if (File.Exists(boardPath) && !force)
         {
@@ -36,7 +44,7 @@ public static class FleetInitializer
         File.WriteAllText(Path.Combine(fleetDirectory, ".gitignore"), "*\n");
 
         var config = FleetConfig.Load(mainRoot);
-        var current = GitRunner.CurrentBranch(mainRoot) ?? string.Empty;
+        var current = git.CurrentBranch(mainRoot) ?? string.Empty;
         var chosenBase = baseBranch ?? config.BaseBranch ?? (current.Length > 0 ? current : "main");
         config.BaseBranch = chosenBase;
         if (wipDoing is not null)
@@ -45,7 +53,7 @@ public static class FleetInitializer
         }
 
         config.Save(mainRoot);
-        AddExcludeEntry(mainRoot);
+        AddExcludeEntry(mainRoot, git);
 
         var factory = new FleetDbContextFactory(mainRoot, create: true);
         factory.EnsureCreated();
@@ -83,9 +91,9 @@ public static class FleetInitializer
         };
     }
 
-    private static void AddExcludeEntry(string mainRoot)
+    private static void AddExcludeEntry(string mainRoot, IGitProbe git)
     {
-        var common = GitRunner.Out(mainRoot, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+        var common = git.Out(mainRoot, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
         if (string.IsNullOrWhiteSpace(common))
         {
             return;

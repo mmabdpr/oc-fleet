@@ -20,10 +20,24 @@ public sealed record RuleReviewState
     public string? TaskId { get; init; }
 }
 
-public sealed class FleetRuleReviews(string root)
+public sealed class FleetRuleReviews
 {
-    private readonly string _path = FleetRoot.RuleReviewsPath(root);
-    private readonly string _lockPath = Path.Combine(root, FleetRoot.FleetDir, "rules-review.lock");
+    private readonly string _root;
+    private readonly string _path;
+    private readonly string _lockPath;
+    private readonly IClock _clock;
+
+    public FleetRuleReviews(string root) : this(root, SystemClock.Instance)
+    {
+    }
+
+    internal FleetRuleReviews(string root, IClock clock)
+    {
+        _root = root;
+        _path = FleetRoot.RuleReviewsPath(root);
+        _lockPath = Path.Combine(root, FleetRoot.FleetDir, "rules-review.lock");
+        _clock = clock;
+    }
 
     public RuleReviewState Load()
     {
@@ -47,7 +61,7 @@ public sealed class FleetRuleReviews(string root)
     {
         var state = Load();
         var interval = state.IntervalDays <= 0 ? 30 : state.IntervalDays;
-        var hasRules = new FleetRules(root).List(includeInactive: true).Count > 0;
+        var hasRules = new FleetRules(_root).List(includeInactive: true).Count > 0;
         if (!hasRules)
         {
             return new RuleReviewStatus { Due = false, IntervalDays = interval, TaskId = state.TaskId };
@@ -64,8 +78,9 @@ public sealed class FleetRuleReviews(string root)
             last = parsed;
         }
 
-        var next = last?.AddDays(interval) ?? DateTimeOffset.UtcNow;
-        var due = DateTimeOffset.UtcNow >= next;
+        var now = _clock.UtcNow;
+        var next = last?.AddDays(interval) ?? now;
+        var due = now >= next;
         return new RuleReviewStatus
         {
             Due = due,
@@ -80,7 +95,7 @@ public sealed class FleetRuleReviews(string root)
     {
         return Update(state => state with
         {
-            LastReviewedAt = FleetTime.UtcNow(),
+            LastReviewedAt = FleetTime.Format(_clock.UtcNow),
             IntervalDays = intervalDays is > 0 ? intervalDays.Value : state.IntervalDays,
             TaskId = null,
         });
@@ -104,14 +119,14 @@ public sealed class FleetRuleReviews(string root)
 
     private FileStream Acquire()
     {
-        var deadline = DateTime.UtcNow.AddSeconds(3);
+        var deadline = _clock.UtcNow.AddSeconds(3);
         while (true)
         {
             try
             {
                 return new FileStream(_lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             }
-            catch (IOException) when (DateTime.UtcNow < deadline)
+            catch (IOException) when (_clock.UtcNow < deadline)
             {
                 Thread.Sleep(50);
             }
