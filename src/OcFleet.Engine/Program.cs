@@ -438,9 +438,6 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
         var lastCommit = SafeGit(["log", "-1", "--pretty=format:%h%x09%an%x09%ar%x09%s"]);
         var diffStat = SafeGit(["diff", "--stat"]);
         var files = SafePaths();
-        var goal = ports.Paths.ReadGoal(_root) is { } goalText
-            ? Truncate(goalText, 8_000)
-            : null;
         var ruleList = initialized ? ports.Rules.List(false, null) : [];
         var rules = ruleList.Select(rule => new
         {
@@ -479,8 +476,7 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
             porcelain,
             diffStat,
             log,
-            files.Count,
-            goal);
+            files.Count);
 
         return new
         {
@@ -509,7 +505,6 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
                 tracked_files = files.Count,
                 sample_files = files.Sample,
             },
-            goal,
             text,
         };
     }
@@ -523,8 +518,7 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
         string porcelain,
         string diffStat,
         string log,
-        int trackedFiles,
-        string? goal)
+        int trackedFiles)
     {
         var counts = status?.Counts;
         var countsLine = counts is null
@@ -568,11 +562,6 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
         if (!string.IsNullOrWhiteSpace(status?.Capacity?.Reason))
         {
             lines.Add($"Capacity: {status.Capacity.Reason}");
-        }
-
-        if (!string.IsNullOrWhiteSpace(goal))
-        {
-            lines.Add($"Goal:\n{goal}");
         }
 
         return string.Join("\n\n", lines);
@@ -1620,8 +1609,6 @@ internal interface IEnginePaths
     string PausePath(string root);
 
     string BoardPath(string root);
-
-    string? ReadGoal(string root);
 }
 
 internal sealed class FleetRootPaths : IEnginePaths
@@ -1636,12 +1623,6 @@ internal sealed class FleetRootPaths : IEnginePaths
     public string PausePath(string root) => FleetRoot.PausePath(root);
 
     public string BoardPath(string root) => FleetRoot.BoardPath(root);
-
-    public string? ReadGoal(string root)
-    {
-        var path = Path.Combine(root, FleetRoot.FleetDir, "GOAL.md");
-        return File.Exists(path) ? File.ReadAllText(path) : null;
-    }
 }
 
 internal interface IEngineGitPort
