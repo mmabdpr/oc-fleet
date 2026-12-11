@@ -1,23 +1,55 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using OcFleet.Core;
 using TaskStatus = OcFleet.Core.TaskStatus;
+
+[assembly: InternalsVisibleTo("OcFleet.Tests")]
 
 namespace OcFleet.Engine;
 
 internal static class Program
 {
+    internal static int Main(string[] args) => CreateHost().RunAsync(args).GetAwaiter().GetResult();
+
+    /// <summary>
+    /// Composition root. Wires the real adapters around the process
+    /// boundaries; contains no command logic.
+    /// </summary>
+    internal static EngineHost CreateHost()
+    {
+        var console = new SystemEngineConsole();
+        var environment = new SystemEngineEnvironment();
+        var paths = new FleetRootPaths();
+        var git = new FleetGitRunner();
+        var processes = new SystemEngineProcesses();
+        var capacity = new FleetCapacityProbe();
+        var configs = new FleetConfigLoader();
+        var clock = new SystemEngineClock();
+        return new EngineHost(
+            console,
+            environment,
+            paths,
+            new FleetEngineFactory(paths, git, processes, environment, capacity, configs, clock));
+    }
+}
+
+/// <summary>
+/// Reads JSON requests from the process input, routes each request to the
+/// engine that owns its root, and writes JSON responses to the output.
+/// </summary>
+internal sealed class EngineHost(
+    IEngineConsole console,
+    IEngineEnvironment environment,
+    IEnginePaths paths,
+    IEngineFactory engines)
+{
     private static readonly JsonSerializerOptions JsonOptions = new(FleetJson.Options)
     {
         WriteIndented = false,
     };
-    private static readonly JsonSerializerOptions ToolJsonOptions = new(FleetJson.Options)
-    {
-        WriteIndented = true,
-    };
-    private static readonly Stream Output = Console.OpenStandardOutput();
 
-    private static async Task<int> Main(string[] args)
+    internal async Task<int> RunAsync(string[] args)
     {
         string? root = null;
         for (var index = 0; index < args.Length; index++)
@@ -32,16 +64,17 @@ internal static class Program
             }
             else if (args[index] is "--help" or "-h")
             {
-                Console.Error.WriteLine("oc-fleet-engine [--root PATH]");
+                console.WriteErrorLine("oc-fleet-engine [--root PATH]");
                 return 0;
             }
         }
 
-        var defaultRoot = ResolveRoot(root ?? Environment.CurrentDirectory);
-        var engines = new Dictionary<string, FleetEngine>(
-            OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        var defaultRoot = paths.Resolve(root ?? environment.CurrentDirectory);
+        var enginesByRoot = new Dictionary<string, IEngine>(
+            environment.IsWindows ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        var output = console.OpenOutput();
         string? line;
-        while ((line = Console.ReadLine()) is not null)
+        while ((line = console.ReadLine()) is not null)
         {
             if (string.IsNullOrWhiteSpace(line))
             {
@@ -56,38 +89,53 @@ internal static class Program
                 var parameters = request.RootElement.TryGetProperty("params", out var value)
                     ? value
                     : default;
-                var requestRoot = ResolveRequestRoot(request.RootElement, parameters, defaultRoot);
-                var engine = EngineFor(engines, requestRoot);
+                var requestRoot = ResolveRequestRoot(paths, request.RootElement, parameters, defaultRoot);
+                var engine = EngineFor(enginesByRoot, engines, requestRoot);
                 var result = engine.Dispatch(method, parameters);
-                await WriteAsync(new { id, result });
+                await WriteAsync(output, new { id, result }).ConfigureAwait(false);
             }
             catch (FleetException exception)
             {
-                await WriteAsync(new { id, error = new { message = exception.Message, code = exception.Code } });
+                await WriteAsync(
+                    output,
+                    new { id, error = new { message = exception.Message, code = exception.Code } })
+                    .ConfigureAwait(false);
             }
             catch (JsonException exception)
             {
-                await WriteAsync(new { id, error = new { message = $"invalid request: {exception.Message}", code = "invalid_request" } });
+                await WriteAsync(
+                    output,
+                    new
+                    {
+                        id,
+                        error = new
+                        {
+                            message = $"invalid request: {exception.Message}",
+                            code = "invalid_request",
+                        },
+                    })
+                    .ConfigureAwait(false);
             }
             catch (Exception exception)
             {
-                await WriteAsync(new { id, error = new { message = exception.Message, code = "engine_error" } });
+                await WriteAsync(
+                    output,
+                    new { id, error = new { message = exception.Message, code = "engine_error" } })
+                    .ConfigureAwait(false);
             }
         }
 
         return 0;
     }
 
-    private static string ResolveRoot(string root) =>
-        Path.TrimEndingDirectorySeparator(Path.GetFullPath(FleetRoot.ExpandHome(root)));
-
     private static string ResolveRequestRoot(
+        IEnginePaths paths,
         JsonElement request,
         JsonElement parameters,
         string defaultRoot)
     {
         var requested = ReadRoot(parameters) ?? ReadRoot(request);
-        return requested is null ? defaultRoot : ResolveRoot(requested);
+        return requested is null ? defaultRoot : paths.Resolve(requested);
     }
 
     private static string? ReadRoot(JsonElement element)
@@ -103,12 +151,15 @@ internal static class Program
         return string.IsNullOrWhiteSpace(value) ? null : value.Trim();
     }
 
-    private static FleetEngine EngineFor(Dictionary<string, FleetEngine> engines, string root)
+    private static IEngine EngineFor(
+        Dictionary<string, IEngine> enginesByRoot,
+        IEngineFactory factory,
+        string root)
     {
-        if (!engines.TryGetValue(root, out var engine))
+        if (!enginesByRoot.TryGetValue(root, out var engine))
         {
-            engine = new FleetEngine(root);
-            engines[root] = engine;
+            engine = factory.Create(root);
+            enginesByRoot[root] = engine;
         }
 
         return engine;
@@ -131,20 +182,90 @@ internal static class Program
             ? id.GetString()
             : null;
 
-    private static string RequiredString(JsonElement element, string name) =>
-        element.TryGetProperty(name, out var property) && property.ValueKind == JsonValueKind.String
-            ? property.GetString() ?? throw new FleetException($"missing {name}", "invalid_request")
-            : throw new FleetException($"missing {name}", "invalid_request");
-
-    private static async Task WriteAsync(object payload)
+    private static string RequiredString(JsonElement element, string name)
     {
-        await JsonSerializer.SerializeAsync(Output, payload, JsonOptions).ConfigureAwait(false);
-        Output.WriteByte((byte)'\n');
-        await Output.FlushAsync().ConfigureAwait(false);
+        if (!element.TryGetProperty(name, out var property)
+            || property.ValueKind != JsonValueKind.String)
+        {
+            throw new FleetException($"missing {name}", "invalid_request");
+        }
+
+        return property.GetString()!;
+    }
+
+    private static async Task WriteAsync(Stream output, object payload)
+    {
+        await JsonSerializer.SerializeAsync(output, payload, JsonOptions).ConfigureAwait(false);
+        output.WriteByte((byte)'\n');
+        await output.FlushAsync().ConfigureAwait(false);
     }
 }
 
-internal sealed class FleetEngine(string root)
+internal interface IEngineFactory
+{
+    IEngine Create(string root);
+}
+
+internal interface IEngine
+{
+    object Dispatch(string method, JsonElement parameters);
+}
+
+/// <summary>
+/// Builds the engine graph for one root. Root-scoped adapters are created
+/// here so the engine only depends on narrow ports.
+/// </summary>
+internal sealed class FleetEngineFactory(
+    IEnginePaths paths,
+    IEngineGitPort git,
+    IEngineProcessPort processes,
+    IEngineEnvironment environment,
+    IEngineCapacityPort capacity,
+    IEngineConfigPort configs,
+    IEngineClockPort clock) : IEngineFactory
+{
+    public IEngine Create(string root) => new FleetEngine(
+        root,
+        new EnginePorts(
+            new FleetBoardSource(paths),
+            paths,
+            environment,
+            git,
+            processes,
+            capacity,
+            configs,
+            clock,
+            new FleetLoopPort(root),
+            new FleetTickerPort(root),
+            new FleetSyncPort(root),
+            new FleetRulesPort(root),
+            new FleetPostmortemsPort(root),
+            new FleetRuleReviewsPort(root),
+            new FleetBoardReviewsPort(root),
+            new FleetInitializerPort(),
+            new FleetQuotaPort()));
+}
+
+internal sealed record EnginePorts(
+    IEngineBoardSource Boards,
+    IEnginePaths Paths,
+    IEngineEnvironment Environment,
+    IEngineGitPort Git,
+    IEngineProcessPort Processes,
+    IEngineCapacityPort Capacity,
+    IEngineConfigPort Configs,
+    IEngineClockPort Clock,
+    IEngineLoopPort Loop,
+    IEngineTickerPort Ticker,
+    IEngineSyncPort Sync,
+    IEngineRulesPort Rules,
+    IEnginePostmortemsPort Postmortems,
+    IEngineRuleReviewsPort RuleReviews,
+    IEngineBoardReviewsPort BoardReviews,
+    IEngineInitializerPort Initializer,
+    IEngineQuotaPort Quota);
+
+internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
 {
     private const string EngineVersion = "0.8.1";
     private const int EngineProtocol = 12;
@@ -158,7 +279,7 @@ internal sealed class FleetEngine(string root)
         WriteIndented = true,
     };
     private readonly string _root = root;
-    private FleetBoard? _board;
+    private IEngineBoard? _board;
 
     public object Dispatch(string method, JsonElement parameters) => method switch
     {
@@ -166,7 +287,7 @@ internal sealed class FleetEngine(string root)
         {
             ok = true,
             root = _root,
-            initialized = FleetRoot.HasBoard(_root),
+            initialized = ports.Paths.HasBoard(_root),
             version = EngineVersion,
             protocol = EngineProtocol,
         },
@@ -243,7 +364,7 @@ internal sealed class FleetEngine(string root)
 
     private InitResult Init(JsonElement parameters)
     {
-        var result = FleetInitializer.Initialize(
+        var result = ports.Initializer.Initialize(
             _root,
             Param(parameters, "base_branch"),
             ParamInt(parameters, "wip"),
@@ -267,13 +388,13 @@ internal sealed class FleetEngine(string root)
     {
         try
         {
-            return FleetQuota.Cached(_root);
+            return ports.Quota.Cached(_root);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
             return new QuotaPlan
             {
-                GeneratedAt = FleetTime.UtcNow(),
+                GeneratedAt = ports.Clock.UtcNow(),
                 Degraded = true,
                 Reason = "quota probe failed",
                 ProbeOk = false,
@@ -285,7 +406,7 @@ internal sealed class FleetEngine(string root)
 
     private bool Paused()
     {
-        return File.Exists(FleetRoot.PausePath(_root));
+        return ports.Paths.FileExists(ports.Paths.PausePath(_root));
     }
 
     private BoardStatus EffectiveStatus()
@@ -308,7 +429,7 @@ internal sealed class FleetEngine(string root)
 
     private object Context()
     {
-        var initialized = FleetRoot.HasBoard(_root);
+        var initialized = ports.Paths.HasBoard(_root);
         BoardStatus? status = initialized ? EffectiveStatus() : null;
         var branch = SafeGit(["branch", "--show-current"]);
         var head = SafeGit(["rev-parse", "--short", "HEAD"]);
@@ -317,11 +438,10 @@ internal sealed class FleetEngine(string root)
         var lastCommit = SafeGit(["log", "-1", "--pretty=format:%h%x09%an%x09%ar%x09%s"]);
         var diffStat = SafeGit(["diff", "--stat"]);
         var files = SafePaths();
-        var goalPath = Path.Combine(_root, FleetRoot.FleetDir, "GOAL.md");
-        var goal = File.Exists(goalPath)
-            ? Truncate(File.ReadAllText(goalPath), 8_000)
+        var goal = ports.Paths.ReadGoal(_root) is { } goalText
+            ? Truncate(goalText, 8_000)
             : null;
-        var ruleList = FleetRoot.HasBoard(_root) ? new FleetRules(_root).List() : [];
+        var ruleList = initialized ? ports.Rules.List(false, null) : [];
         var rules = ruleList.Select(rule => new
         {
             id = rule.Id,
@@ -334,7 +454,7 @@ internal sealed class FleetEngine(string root)
             prevention_task = rule.PreventionTask,
         }).ToArray();
 
-        var postmortemList = FleetRoot.HasBoard(_root) ? new FleetPostmortems(_root).List(includeClosed: false) : [];
+        var postmortemList = initialized ? ports.Postmortems.List(includeClosed: false) : [];
         var postmortems = postmortemList.Select(item => new
         {
             id = item.Id,
@@ -348,8 +468,8 @@ internal sealed class FleetEngine(string root)
             gate_task_ids = item.GateTaskIds,
             created_at = item.CreatedAt,
         }).ToArray();
-        var ruleReview = FleetRoot.HasBoard(_root) ? new FleetRuleReviews(_root).Status() : null;
-        var boardReview = FleetRoot.HasBoard(_root) ? new FleetBoardReviews(_root).Status() : null;
+        var ruleReview = initialized ? ports.RuleReviews.Status() : null;
+        var boardReview = initialized ? ports.BoardReviews.Status() : null;
         var text = ContextText(
             initialized,
             status,
@@ -462,7 +582,7 @@ internal sealed class FleetEngine(string root)
     {
         try
         {
-            return GitRunner.Out(_root, args) ?? string.Empty;
+            return ports.Git.Out(_root, args);
         }
         catch (Exception exception) when (exception is FleetException or InvalidOperationException)
         {
@@ -474,7 +594,7 @@ internal sealed class FleetEngine(string root)
     {
         try
         {
-            return GitRunner.ListPaths(_root, 200);
+            return ports.Git.ListPaths(_root, 200);
         }
         catch (Exception exception) when (exception is FleetException or InvalidOperationException)
         {
@@ -490,27 +610,26 @@ internal sealed class FleetEngine(string root)
     private object NeedsTick(JsonElement parameters)
     {
         var force = ParamBool(parameters, "force") ?? false;
-        var loop = new FleetLoop(_root);
-        var status = loop.Status(force);
+        var status = ports.Loop.Status(force);
         return new
         {
             needs_tick = status.NeedsTick,
             reasons = status.Reasons,
-            paused = loop.Paused(),
+            paused = ports.Loop.Paused(),
             status,
         };
     }
 
     private OcFleet.Core.LoopDecision LoopDecide(JsonElement parameters)
     {
-        return new FleetLoop(_root).Decide(ParseObservation(parameters));
+        return ports.Loop.Decide(ParseObservation(parameters));
     }
 
     private OcFleet.Core.LoopStatusInfo LoopTick(JsonElement parameters)
     {
         var error = Param(parameters, "error");
         var observation = ParseObservation(parameters);
-        return new FleetLoop(_root).RecordTick(
+        return ports.Loop.RecordTick(
             ParamBool(parameters, "success") ?? false,
             ParamBool(parameters, "waiting_for_user") ?? observation.PendingForms > 0,
             ParamBool(parameters, "context_error") ?? LooksLikeContextError(error),
@@ -518,42 +637,41 @@ internal sealed class FleetEngine(string root)
     }
 
     private OcFleet.Core.LoopStatusInfo LoopStatus(JsonElement parameters) =>
-        new FleetLoop(_root).StatusInfo(ParseObservation(parameters));
+        ports.Loop.StatusInfo(ParseObservation(parameters));
 
-    private OcFleet.Core.LoopStatusInfo LoopReset() => new FleetLoop(_root).Reset();
+    private OcFleet.Core.LoopStatusInfo LoopReset() => ports.Loop.Reset();
 
     private object LoopPreflight() => new
     {
-        initialized = FleetRoot.HasBoard(_root),
-        paused = new FleetLoop(_root).Paused(),
+        initialized = ports.Paths.HasBoard(_root),
+        paused = ports.Loop.Paused(),
     };
 
     private object LoopPause()
     {
-        _ = new FleetLoop(_root).Pause();
+        _ = ports.Loop.Pause();
         return new { paused = true };
     }
 
     private object LoopResume()
     {
-        _ = new FleetLoop(_root).Resume();
+        _ = ports.Loop.Resume();
         return new { paused = false };
     }
 
     private bool LoopTicker(JsonElement parameters)
     {
         var action = Required(parameters, "action");
-        if (action == "claim" && !FleetRoot.HasBoard(_root))
+        if (action == "claim" && !ports.Paths.HasBoard(_root))
         {
             return false;
         }
 
-        var ticker = new FleetTicker(_root);
         var owner = Required(parameters, "owner");
         return action switch
         {
-            "claim" => ticker.Claim(owner, ParamInt(parameters, "pid") ?? Environment.ProcessId),
-            "release" => ticker.Release(owner),
+            "claim" => ports.Ticker.Claim(owner, ParamInt(parameters, "pid") ?? ports.Environment.ProcessId),
+            "release" => ports.Ticker.Release(owner),
             _ => throw new FleetException("ticker action must be claim or release", "invalid_params"),
         };
     }
@@ -561,29 +679,29 @@ internal sealed class FleetEngine(string root)
     private SyncPlan SyncPlan(JsonElement parameters)
     {
         var (config, explicitConfig) = ParseSyncConfig(parameters);
-        return new FleetSyncService(_root).Plan(explicitConfig ? config : null);
+        return ports.Sync.Plan(explicitConfig ? config : null);
     }
 
     private SyncStatus SyncEnable(JsonElement parameters)
     {
         var (config, _) = ParseSyncConfig(parameters);
         var confirmed = ParamBool(parameters, "confirmed") ?? false;
-        return new FleetSyncService(_root).Enable(config, confirmed);
+        return ports.Sync.Enable(config, confirmed);
     }
 
     private SyncStatus SyncStatus(JsonElement parameters)
     {
         _ = parameters;
-        return new FleetSyncService(_root).Status();
+        return ports.Sync.Status();
     }
 
     private SyncRunResult SyncNow(JsonElement parameters) =>
-        new FleetSyncService(_root).Now(ParamBool(parameters, "dry_run") ?? false);
+        ports.Sync.Now(ParamBool(parameters, "dry_run") ?? false);
 
     private SyncStatus SyncDisable(JsonElement parameters)
     {
         _ = parameters;
-        return new FleetSyncService(_root).Disable();
+        return ports.Sync.Disable();
     }
 
     /// <summary>
@@ -600,14 +718,14 @@ internal sealed class FleetEngine(string root)
         var hasNested = parameters.TryGetProperty("config", out var nested)
                         && nested.ValueKind == JsonValueKind.Object;
         FleetSyncConfig config;
-        SyncConfigInput? flat;
+        SyncConfigInput flat;
         try
         {
             config = hasNested
-                ? nested.Deserialize<FleetSyncConfig>(FleetJson.ConfigOptions) ?? new FleetSyncConfig()
+                ? nested.Deserialize<FleetSyncConfig>(FleetJson.ConfigOptions)!
                 : new FleetSyncConfig();
             config = config with { Mapping = NormalizeSyncMapping(config.Mapping) };
-            flat = parameters.Deserialize<SyncConfigInput>(FleetJson.ConfigOptions);
+            flat = parameters.Deserialize<SyncConfigInput>(FleetJson.ConfigOptions)!;
         }
         catch (JsonException)
         {
@@ -615,11 +733,6 @@ internal sealed class FleetEngine(string root)
         }
 
         var explicitConfig = hasNested;
-        if (flat is null)
-        {
-            return (config, explicitConfig);
-        }
-
         if (flat.Provider is { } provider)
         {
             config = config with { Provider = NormalizeSyncProvider(provider) };
@@ -651,9 +764,7 @@ internal sealed class FleetEngine(string root)
 
         if (flat.Mapping is { Count: > 0 } mapping)
         {
-            var merged = new Dictionary<string, string>(
-                config.Mapping ?? new Dictionary<string, string>(StringComparer.Ordinal),
-                StringComparer.Ordinal);
+            var merged = new Dictionary<string, string>(config.Mapping, StringComparer.Ordinal);
             foreach (var pair in mapping)
             {
                 if (!string.IsNullOrWhiteSpace(pair.Key))
@@ -834,7 +945,7 @@ internal sealed class FleetEngine(string root)
     private BoardRenderResult Board(JsonElement parameters)
     {
         var format = Param(parameters, "format") ?? "markdown";
-        return new BoardRenderResult(format, FleetBoardRenderer.Render(Board(), format));
+        return new BoardRenderResult(format, Board().Render(format));
     }
 
     private sealed record BoardRenderResult(string Format, string Text);
@@ -1061,23 +1172,22 @@ internal sealed class FleetEngine(string root)
 
     private object Rules(JsonElement parameters)
     {
-        var rules = new FleetRules(_root);
-        var list = rules.List(
+        var list = ports.Rules.List(
             ParamBool(parameters, "include_inactive") ?? false,
             ParamStrings(parameters, "touches"));
         return new
         {
             count = list.Count,
             rules = list,
-            markdown = rules.RenderMarkdown(list),
+            markdown = ports.Rules.RenderMarkdown(list),
         };
     }
 
     private ProjectRule RuleShow(JsonElement parameters) =>
-        new FleetRules(_root).Get(Required(parameters, "id"));
+        ports.Rules.Get(Required(parameters, "id"));
 
     private ProjectRule RuleAdd(JsonElement parameters) =>
-        new FleetRules(_root).Add(
+        ports.Rules.Add(
             Required(parameters, "title"),
             Required(parameters, "text"),
             Param(parameters, "kind") ?? "requirement",
@@ -1105,29 +1215,28 @@ internal sealed class FleetEngine(string root)
                 : null,
             Active = ParamBool(parameters, "active"),
         };
-        return new FleetRules(_root).Update(Required(parameters, "id"), update);
+        return ports.Rules.Update(Required(parameters, "id"), update);
     }
 
     private ProjectRule RuleArchive(JsonElement parameters) =>
-        new FleetRules(_root).Archive(Required(parameters, "id"));
+        ports.Rules.Archive(Required(parameters, "id"));
 
     private object Postmortems(JsonElement parameters)
     {
-        var store = new FleetPostmortems(_root);
-        var items = store.List(ParamBool(parameters, "include_closed") ?? true);
+        var items = ports.Postmortems.List(ParamBool(parameters, "include_closed") ?? true);
         return new
         {
             count = items.Count,
             postmortems = items,
-            markdown = store.RenderMarkdown(items),
+            markdown = ports.Postmortems.RenderMarkdown(items),
         };
     }
 
     private Postmortem PostmortemShow(JsonElement parameters) =>
-        new FleetPostmortems(_root).Get(Required(parameters, "id"));
+        ports.Postmortems.Get(Required(parameters, "id"));
 
     private Postmortem PostmortemAdd(JsonElement parameters) =>
-        new FleetPostmortems(_root).Add(new PostmortemInput
+        ports.Postmortems.Add(new PostmortemInput
         {
             Title = Required(parameters, "title"),
             Summary = Param(parameters, "summary") ?? string.Empty,
@@ -1160,16 +1269,15 @@ internal sealed class FleetEngine(string root)
             RuleIds = Has(parameters, "rule_ids") ? ParamStrings(parameters, "rule_ids") : null,
             GateTaskIds = Has(parameters, "gate_task_ids") ? ParamStrings(parameters, "gate_task_ids") : null,
         };
-        return new FleetPostmortems(_root).Update(Required(parameters, "id"), update);
+        return ports.Postmortems.Update(Required(parameters, "id"), update);
     }
 
     private Postmortem PostmortemClose(JsonElement parameters) =>
-        new FleetPostmortems(_root).Update(Required(parameters, "id"), new PostmortemUpdate { Status = "closed" });
+        ports.Postmortems.Update(Required(parameters, "id"), new PostmortemUpdate { Status = "closed" });
 
     private object RuleReview(JsonElement parameters)
     {
-        var reviews = new FleetRuleReviews(_root);
-        var status = reviews.Status();
+        var status = ports.RuleReviews.Status();
         if (!status.Due)
         {
             return new { due = false, status, task_id = (string?)null, created = false };
@@ -1179,7 +1287,7 @@ internal sealed class FleetEngine(string root)
         {
             try
             {
-                var existing = Board().GetTask(existingId);
+                var existing = Board().GetTask(existingId, includeReviews: false);
                 if (existing.Status is not (TaskStatus.Done or TaskStatus.Cancelled))
                 {
                     return new { due = true, status, task_id = existingId, created = false };
@@ -1203,20 +1311,19 @@ internal sealed class FleetEngine(string root)
             Ready = true,
             Actor = "fleet",
         });
-        reviews.SetTask(task.Id);
-        return new { due = true, status = reviews.Status(), task_id = task.Id, created = true };
+        ports.RuleReviews.SetTask(task.Id);
+        return new { due = true, status = ports.RuleReviews.Status(), task_id = task.Id, created = true };
     }
 
     private RuleReviewStatus RuleReviewStatus(JsonElement parameters) =>
-        new FleetRuleReviews(_root).Status();
+        ports.RuleReviews.Status();
 
     private RuleReviewStatus RuleReviewComplete(JsonElement parameters) =>
-        new FleetRuleReviews(_root).MarkReviewed(ParamInt(parameters, "interval_days"));
+        ports.RuleReviews.MarkReviewed(ParamInt(parameters, "interval_days"));
 
     private object BoardReview(JsonElement parameters)
     {
-        var reviews = new FleetBoardReviews(_root);
-        var status = reviews.Status();
+        var status = ports.BoardReviews.Status();
         if (!status.Due)
         {
             return new { due = false, status, task_id = (string?)null, created = false };
@@ -1226,7 +1333,7 @@ internal sealed class FleetEngine(string root)
         {
             try
             {
-                var existing = Board().GetTask(existingId);
+                var existing = Board().GetTask(existingId, includeReviews: false);
                 if (existing.Status is not (TaskStatus.Done or TaskStatus.Cancelled))
                 {
                     return new { due = true, status, task_id = existingId, created = false };
@@ -1250,15 +1357,15 @@ internal sealed class FleetEngine(string root)
             Ready = true,
             Actor = "fleet",
         });
-        reviews.SetTask(task.Id);
-        return new { due = true, status = reviews.Status(), task_id = task.Id, created = true };
+        ports.BoardReviews.SetTask(task.Id);
+        return new { due = true, status = ports.BoardReviews.Status(), task_id = task.Id, created = true };
     }
 
     private BoardReviewStatus BoardReviewStatus(JsonElement parameters) =>
-        new FleetBoardReviews(_root).Status();
+        ports.BoardReviews.Status();
 
     private BoardReviewStatus BoardReviewComplete(JsonElement parameters) =>
-        new FleetBoardReviews(_root).MarkReviewed(ParamInt(parameters, "interval_days"));
+        ports.BoardReviews.MarkReviewed(ParamInt(parameters, "interval_days"));
 
     private FleetTask Archive(JsonElement parameters) =>
         Board().ArchiveTask(
@@ -1276,12 +1383,12 @@ internal sealed class FleetEngine(string root)
 
     private QuotaPlan Quota(JsonElement parameters)
     {
-        var plan = FleetQuota.Probe(
+        var plan = ports.Quota.Probe(
             _root,
             ParamBool(parameters, "refresh") ?? false,
             ParamInt(parameters, "max_age"));
         return ParamInt(parameters, "for_review") is { } count
-            ? plan with { Selected = FleetQuota.PickReviewers(plan, count) }
+            ? plan with { Selected = ports.Quota.PickReviewers(plan, count) }
             : plan;
     }
 
@@ -1292,14 +1399,14 @@ internal sealed class FleetEngine(string root)
             new()
             {
                 Check = "git",
-                Ok = GitRunner.IsInsideWorkTree(_root),
+                Ok = ports.Git.IsInsideWorkTree(_root),
                 Detail = _root,
             },
             new()
             {
                 Check = "board",
-                Ok = FleetRoot.HasBoard(_root),
-                Path = FleetRoot.BoardPath(_root),
+                Ok = ports.Paths.HasBoard(_root),
+                Path = ports.Paths.BoardPath(_root),
             },
             new()
             {
@@ -1308,13 +1415,10 @@ internal sealed class FleetEngine(string root)
                 Detail = "in-process C# engine",
             },
         };
-        if (FleetRoot.HasBoard(_root))
+        if (ports.Paths.HasBoard(_root))
         {
-            var config = FleetConfig.Load(_root);
-            var capacity = FleetCapacity.Plan(
-                config,
-                CapacitySnapshot.Detect(_root),
-                []);
+            var config = ports.Configs.Load(_root);
+            var capacity = ports.Capacity.Plan(_root, config);
             checks.Add(new DoctorCheck
             {
                 Check = "capacity",
@@ -1335,25 +1439,24 @@ internal sealed class FleetEngine(string root)
 
         return new DoctorResult
         {
-            Ok = checks.Where(static check => check.Check is "git" or "board" or "engine" or "capacity" or "opencode_services")
-                .All(static check => check.Ok),
+            Ok = checks.All(static check => check.Ok),
             Checks = checks,
         };
     }
 
-    private static List<string> OpenCodeServices()
+    private List<string> OpenCodeServices()
     {
-        if (OperatingSystem.IsWindows())
+        if (ports.Environment.IsWindows)
         {
             return [];
         }
 
         try
         {
-            var result = ProcessRunner.Run(
+            var result = ports.Processes.Run(
                 "/bin/ps",
                 ["-axo", "pid=,command="],
-                Environment.CurrentDirectory,
+                ports.Environment.CurrentDirectory,
                 3_000);
             if (result.ExitCode != 0)
             {
@@ -1374,10 +1477,9 @@ internal sealed class FleetEngine(string root)
         }
     }
 
-    private FleetBoard Board() =>
-        _board ??= FleetRoot.HasBoard(_root)
-            ? FleetBoard.Open(_root)
-            : throw new FleetException(
+    private IEngineBoard Board() =>
+        _board ??= ports.Boards.Open(_root)
+            ?? throw new FleetException(
                 $"fleet is not initialized at {_root}",
                 "not_initialized");
 
@@ -1457,7 +1559,7 @@ internal sealed class FleetEngine(string root)
         {
             return value.EnumerateArray()
                 .Where(static item => item.ValueKind == JsonValueKind.String)
-                .Select(static item => item.GetString() ?? string.Empty)
+                .Select(static item => item.GetString()!)
                 .Where(static item => item.Length > 0)
                 .ToArray();
         }
@@ -1469,4 +1571,605 @@ internal sealed class FleetEngine(string root)
 
         return null;
     }
+}
+
+internal interface IEngineConsole
+{
+    string? ReadLine();
+
+    Stream OpenOutput();
+
+    void WriteErrorLine(string text);
+}
+
+internal sealed class SystemEngineConsole : IEngineConsole
+{
+    public string? ReadLine() => Console.ReadLine();
+
+    public Stream OpenOutput() => Console.OpenStandardOutput();
+
+    public void WriteErrorLine(string text) => Console.Error.WriteLine(text);
+}
+
+internal interface IEngineEnvironment
+{
+    string CurrentDirectory { get; }
+
+    int ProcessId { get; }
+
+    bool IsWindows { get; }
+}
+
+internal sealed class SystemEngineEnvironment : IEngineEnvironment
+{
+    public string CurrentDirectory => Environment.CurrentDirectory;
+
+    public int ProcessId => Environment.ProcessId;
+
+    public bool IsWindows => OperatingSystem.IsWindows();
+}
+
+internal interface IEnginePaths
+{
+    string Resolve(string root);
+
+    bool HasBoard(string root);
+
+    bool FileExists(string path);
+
+    string PausePath(string root);
+
+    string BoardPath(string root);
+
+    string? ReadGoal(string root);
+}
+
+internal sealed class FleetRootPaths : IEnginePaths
+{
+    public string Resolve(string root) =>
+        Path.TrimEndingDirectorySeparator(Path.GetFullPath(FleetRoot.ExpandHome(root)));
+
+    public bool HasBoard(string root) => FleetRoot.HasBoard(root);
+
+    public bool FileExists(string path) => File.Exists(path);
+
+    public string PausePath(string root) => FleetRoot.PausePath(root);
+
+    public string BoardPath(string root) => FleetRoot.BoardPath(root);
+
+    public string? ReadGoal(string root)
+    {
+        var path = Path.Combine(root, FleetRoot.FleetDir, "GOAL.md");
+        return File.Exists(path) ? File.ReadAllText(path) : null;
+    }
+}
+
+internal interface IEngineGitPort
+{
+    string Out(string root, string[] arguments);
+
+    PathListing ListPaths(string root, int sampleLimit);
+
+    bool IsInsideWorkTree(string root);
+}
+
+internal sealed class FleetGitRunner : IEngineGitPort
+{
+    public string Out(string root, string[] arguments) => GitRunner.Out(root, arguments) ?? string.Empty;
+
+    public PathListing ListPaths(string root, int sampleLimit) => GitRunner.ListPaths(root, sampleLimit);
+
+    public bool IsInsideWorkTree(string root) => GitRunner.IsInsideWorkTree(root);
+}
+
+internal interface IEngineProcessPort
+{
+    ProcessResult Run(string fileName, string[] arguments, string workingDirectory, int timeoutMilliseconds);
+}
+
+internal sealed class SystemEngineProcesses : IEngineProcessPort
+{
+    public ProcessResult Run(
+        string fileName,
+        string[] arguments,
+        string workingDirectory,
+        int timeoutMilliseconds) =>
+        ProcessRunner.Run(fileName, arguments, workingDirectory, timeoutMilliseconds);
+}
+
+internal interface IEngineCapacityPort
+{
+    CapacityPlan Plan(string root, FleetConfig config);
+}
+
+internal sealed class FleetCapacityProbe : IEngineCapacityPort
+{
+    public CapacityPlan Plan(string root, FleetConfig config) =>
+        FleetCapacity.Plan(config, CapacitySnapshot.Detect(root), []);
+}
+
+internal interface IEngineConfigPort
+{
+    FleetConfig Load(string root);
+}
+
+internal sealed class FleetConfigLoader : IEngineConfigPort
+{
+    public FleetConfig Load(string root) => FleetConfig.Load(root);
+}
+
+internal interface IEngineClockPort
+{
+    string UtcNow();
+}
+
+internal sealed class SystemEngineClock : IEngineClockPort
+{
+    public string UtcNow() => FleetTime.UtcNow();
+}
+
+internal interface IEngineBoardSource
+{
+    IEngineBoard? Open(string root);
+}
+
+internal sealed class FleetBoardSource(IEnginePaths paths) : IEngineBoardSource
+{
+    public IEngineBoard? Open(string root) =>
+        paths.HasBoard(root) ? new FleetBoardAdapter(FleetBoard.Open(root)) : null;
+}
+
+internal interface IEngineBoard
+{
+    FleetTask AddTask(AddTaskRequest request);
+
+    FleetTask Refine(string id, bool ready, string actor, UpdateTaskRequest changes);
+
+    FleetTask AddDependency(string id, string dependsOn);
+
+    IReadOnlyList<FleetTask> ListTasks(
+        TaskStatus? status,
+        bool ready,
+        int? limit,
+        bool includeArchived,
+        int? offset);
+
+    FleetTask GetTask(string id, bool includeReviews);
+
+    BoardStatus StatusSummary();
+
+    IReadOnlyList<BoardTask> BoardTasks();
+
+    FleetTask? ClaimNext(string owner, string? session, int? leaseMinutes);
+
+    FleetTask ClaimTask(string id, string owner, string? session, int? leaseMinutes);
+
+    FleetTask AttachSession(string id, string session);
+
+    FleetTask Heartbeat(string id, int? minutes);
+
+    FleetTask Checkpoint(string id, string note, string next, string actor, bool extendLease);
+
+    FleetTask Handoff(string id, string note, string next);
+
+    FleetTask Submit(string id, string summary, string? head, string evidence, IReadOnlyList<string> tests);
+
+    FleetTask RecordReview(
+        string id,
+        string family,
+        ReviewVerdict verdict,
+        string? model,
+        string summary,
+        string findings,
+        string? session);
+
+    FleetTask RecordVerification(string id, VerificationStatus status, string evidence, string? session);
+
+    FleetTask Finish(string id, string summary, string? degradedReview, bool force);
+
+    DeliveryRecord Deliver(string id, string actor);
+
+    DeliveryRecord RefreshDelivery(string id, string actor);
+
+    DeliveryRecord RecordDeliveryReview(
+        string id,
+        ReviewVerdict verdict,
+        string reviewer,
+        string summary,
+        string actor);
+
+    FleetTask MergeDelivery(string id, string actor);
+
+    IntegrationResult Integrate(
+        IReadOnlyList<string>? tasks,
+        bool auto,
+        string? test,
+        bool? promote,
+        bool createConflictTasks,
+        string actor);
+
+    GcResult GarbageCollect(bool force, bool dryRun, string actor);
+
+    FleetTask BlockTask(string id, string reason, string actor);
+
+    FleetTask CancelTask(string id, string reason, string actor);
+
+    FleetTask Unblock(string id, string actor);
+
+    FleetTask Retry(string id, string actor);
+
+    IReadOnlyList<RecoveredTask> Recover(string actor);
+
+    IReadOnlyList<AssumptionRecord> ListAssumptions();
+
+    AssumptionRecord AddAssumption(string text, string why, string? taskId, bool reversible, string actor);
+
+    FleetTask ArchiveTask(string id, string reason, string actor);
+
+    FleetTask RestoreTask(string id, string actor);
+
+    StatsResult Stats();
+
+    string Render(string format);
+}
+
+internal sealed class FleetBoardAdapter(FleetBoard board) : IEngineBoard
+{
+    public FleetTask AddTask(AddTaskRequest request) => board.AddTask(request);
+
+    public FleetTask Refine(string id, bool ready, string actor, UpdateTaskRequest changes) =>
+        board.Refine(id, ready, actor, changes);
+
+    public FleetTask AddDependency(string id, string dependsOn) => board.AddDependency(id, dependsOn);
+
+    public IReadOnlyList<FleetTask> ListTasks(
+        TaskStatus? status,
+        bool ready,
+        int? limit,
+        bool includeArchived,
+        int? offset) =>
+        board.ListTasks(status, ready, limit, includeArchived, offset);
+
+    public FleetTask GetTask(string id, bool includeReviews) => board.GetTask(id, includeReviews);
+
+    public BoardStatus StatusSummary() => board.StatusSummary();
+
+    public IReadOnlyList<BoardTask> BoardTasks() => board.BoardTasks();
+
+    public FleetTask? ClaimNext(string owner, string? session, int? leaseMinutes) =>
+        board.ClaimNext(owner, session, leaseMinutes);
+
+    public FleetTask ClaimTask(string id, string owner, string? session, int? leaseMinutes) =>
+        board.ClaimTask(id, owner, session, leaseMinutes);
+
+    public FleetTask AttachSession(string id, string session) => board.AttachSession(id, session);
+
+    public FleetTask Heartbeat(string id, int? minutes) => board.Heartbeat(id, minutes);
+
+    public FleetTask Checkpoint(string id, string note, string next, string actor, bool extendLease) =>
+        board.Checkpoint(id, note, next, actor, extendLease);
+
+    public FleetTask Handoff(string id, string note, string next) => board.Handoff(id, note, next);
+
+    public FleetTask Submit(string id, string summary, string? head, string evidence, IReadOnlyList<string> tests) =>
+        board.Submit(id, summary, head, evidence, tests);
+
+    public FleetTask RecordReview(
+        string id,
+        string family,
+        ReviewVerdict verdict,
+        string? model,
+        string summary,
+        string findings,
+        string? session) =>
+        board.RecordReview(id, family, verdict, model, summary, findings, session);
+
+    public FleetTask RecordVerification(
+        string id,
+        VerificationStatus status,
+        string evidence,
+        string? session) =>
+        board.RecordVerification(id, status, evidence, session);
+
+    public FleetTask Finish(string id, string summary, string? degradedReview, bool force) =>
+        board.Finish(id, summary, degradedReview, force);
+
+    public DeliveryRecord Deliver(string id, string actor) => board.Deliver(id, actor);
+
+    public DeliveryRecord RefreshDelivery(string id, string actor) => board.RefreshDelivery(id, actor);
+
+    public DeliveryRecord RecordDeliveryReview(
+        string id,
+        ReviewVerdict verdict,
+        string reviewer,
+        string summary,
+        string actor) =>
+        board.RecordDeliveryReview(id, verdict, reviewer, summary, actor);
+
+    public FleetTask MergeDelivery(string id, string actor) => board.MergeDelivery(id, actor);
+
+    public IntegrationResult Integrate(
+        IReadOnlyList<string>? tasks,
+        bool auto,
+        string? test,
+        bool? promote,
+        bool createConflictTasks,
+        string actor) =>
+        board.Integrate(tasks, auto, test, promote, createConflictTasks, actor);
+
+    public GcResult GarbageCollect(bool force, bool dryRun, string actor) =>
+        board.GarbageCollect(force, dryRun, actor);
+
+    public FleetTask BlockTask(string id, string reason, string actor) =>
+        board.BlockTask(id, reason, actor);
+
+    public FleetTask CancelTask(string id, string reason, string actor) =>
+        board.CancelTask(id, reason, actor);
+
+    public FleetTask Unblock(string id, string actor) => board.Unblock(id, actor);
+
+    public FleetTask Retry(string id, string actor) => board.Retry(id, actor);
+
+    public IReadOnlyList<RecoveredTask> Recover(string actor) => board.Recover(actor);
+
+    public IReadOnlyList<AssumptionRecord> ListAssumptions() => board.ListAssumptions();
+
+    public AssumptionRecord AddAssumption(
+        string text,
+        string why,
+        string? taskId,
+        bool reversible,
+        string actor) =>
+        board.AddAssumption(text, why, taskId, reversible, actor);
+
+    public FleetTask ArchiveTask(string id, string reason, string actor) =>
+        board.ArchiveTask(id, reason, actor);
+
+    public FleetTask RestoreTask(string id, string actor) => board.RestoreTask(id, actor);
+
+    public StatsResult Stats() => board.Stats();
+
+    public string Render(string format) => FleetBoardRenderer.Render(board, format);
+}
+
+internal interface IEngineRulesPort
+{
+    IReadOnlyList<ProjectRule> List(bool includeInactive, IReadOnlyList<string>? touches);
+
+    string RenderMarkdown(IReadOnlyList<ProjectRule> rules);
+
+    ProjectRule Get(string id);
+
+    ProjectRule Add(
+        string title,
+        string text,
+        string kind,
+        string severity,
+        string enforcement,
+        string? check,
+        IReadOnlyList<string> scope,
+        string source,
+        string? sourceTask,
+        string? preventionTask);
+
+    ProjectRule Update(string id, RuleUpdate update);
+
+    ProjectRule Archive(string id);
+}
+
+internal sealed class FleetRulesPort(string root) : IEngineRulesPort
+{
+    public IReadOnlyList<ProjectRule> List(bool includeInactive, IReadOnlyList<string>? touches) =>
+        new FleetRules(root).List(includeInactive, touches);
+
+    public string RenderMarkdown(IReadOnlyList<ProjectRule> rules) =>
+        new FleetRules(root).RenderMarkdown(rules);
+
+    public ProjectRule Get(string id) => new FleetRules(root).Get(id);
+
+    public ProjectRule Add(
+        string title,
+        string text,
+        string kind,
+        string severity,
+        string enforcement,
+        string? check,
+        IReadOnlyList<string> scope,
+        string source,
+        string? sourceTask,
+        string? preventionTask) =>
+        new FleetRules(root).Add(
+            title,
+            text,
+            kind,
+            severity,
+            enforcement,
+            check,
+            scope,
+            source,
+            sourceTask,
+            preventionTask);
+
+    public ProjectRule Update(string id, RuleUpdate update) => new FleetRules(root).Update(id, update);
+
+    public ProjectRule Archive(string id) => new FleetRules(root).Archive(id);
+}
+
+internal interface IEnginePostmortemsPort
+{
+    IReadOnlyList<Postmortem> List(bool includeClosed);
+
+    string RenderMarkdown(IReadOnlyList<Postmortem> items);
+
+    Postmortem Get(string id);
+
+    Postmortem Add(PostmortemInput input);
+
+    Postmortem Update(string id, PostmortemUpdate update);
+}
+
+internal sealed class FleetPostmortemsPort(string root) : IEnginePostmortemsPort
+{
+    public IReadOnlyList<Postmortem> List(bool includeClosed) =>
+        new FleetPostmortems(root).List(includeClosed);
+
+    public string RenderMarkdown(IReadOnlyList<Postmortem> items) =>
+        new FleetPostmortems(root).RenderMarkdown(items);
+
+    public Postmortem Get(string id) => new FleetPostmortems(root).Get(id);
+
+    public Postmortem Add(PostmortemInput input) => new FleetPostmortems(root).Add(input);
+
+    public Postmortem Update(string id, PostmortemUpdate update) =>
+        new FleetPostmortems(root).Update(id, update);
+}
+
+internal interface IEngineRuleReviewsPort
+{
+    RuleReviewStatus Status();
+
+    RuleReviewStatus SetTask(string taskId);
+
+    RuleReviewStatus MarkReviewed(int? intervalDays);
+}
+
+internal sealed class FleetRuleReviewsPort(string root) : IEngineRuleReviewsPort
+{
+    public RuleReviewStatus Status() => new FleetRuleReviews(root).Status();
+
+    public RuleReviewStatus SetTask(string taskId) => new FleetRuleReviews(root).SetTask(taskId);
+
+    public RuleReviewStatus MarkReviewed(int? intervalDays) =>
+        new FleetRuleReviews(root).MarkReviewed(intervalDays);
+}
+
+internal interface IEngineBoardReviewsPort
+{
+    BoardReviewStatus Status();
+
+    BoardReviewStatus SetTask(string taskId);
+
+    BoardReviewStatus MarkReviewed(int? intervalDays);
+}
+
+internal sealed class FleetBoardReviewsPort(string root) : IEngineBoardReviewsPort
+{
+    public BoardReviewStatus Status() => new FleetBoardReviews(root).Status();
+
+    public BoardReviewStatus SetTask(string taskId) => new FleetBoardReviews(root).SetTask(taskId);
+
+    public BoardReviewStatus MarkReviewed(int? intervalDays) =>
+        new FleetBoardReviews(root).MarkReviewed(intervalDays);
+}
+
+internal interface IEngineLoopPort
+{
+    bool Paused();
+
+    BoardStatus Status(bool force);
+
+    LoopDecision Decide(LoopObservation observation);
+
+    LoopStatusInfo RecordTick(bool success, bool waitingForUser, bool contextError, string? error);
+
+    LoopStatusInfo StatusInfo(LoopObservation observation);
+
+    LoopStatusInfo Reset();
+
+    bool Pause();
+
+    bool Resume();
+}
+
+internal sealed class FleetLoopPort(string root) : IEngineLoopPort
+{
+    public bool Paused() => new FleetLoop(root).Paused();
+
+    public BoardStatus Status(bool force) => new FleetLoop(root).Status(force);
+
+    public LoopDecision Decide(LoopObservation observation) => new FleetLoop(root).Decide(observation);
+
+    public LoopStatusInfo RecordTick(bool success, bool waitingForUser, bool contextError, string? error) =>
+        new FleetLoop(root).RecordTick(success, waitingForUser, contextError, error);
+
+    public LoopStatusInfo StatusInfo(LoopObservation observation) =>
+        new FleetLoop(root).StatusInfo(observation);
+
+    public LoopStatusInfo Reset() => new FleetLoop(root).Reset();
+
+    public bool Pause() => new FleetLoop(root).Pause();
+
+    public bool Resume() => new FleetLoop(root).Resume();
+}
+
+internal interface IEngineTickerPort
+{
+    bool Claim(string owner, int pid);
+
+    bool Release(string owner);
+}
+
+internal sealed class FleetTickerPort(string root) : IEngineTickerPort
+{
+    public bool Claim(string owner, int pid) => new FleetTicker(root).Claim(owner, pid);
+
+    public bool Release(string owner) => new FleetTicker(root).Release(owner);
+}
+
+internal interface IEngineSyncPort
+{
+    SyncPlan Plan(FleetSyncConfig? config);
+
+    SyncStatus Enable(FleetSyncConfig config, bool confirmed);
+
+    SyncStatus Status();
+
+    SyncRunResult Now(bool dryRun);
+
+    SyncStatus Disable();
+}
+
+internal sealed class FleetSyncPort(string root) : IEngineSyncPort
+{
+    public SyncPlan Plan(FleetSyncConfig? config) => new FleetSyncService(root).Plan(config);
+
+    public SyncStatus Enable(FleetSyncConfig config, bool confirmed) =>
+        new FleetSyncService(root).Enable(config, confirmed);
+
+    public SyncStatus Status() => new FleetSyncService(root).Status();
+
+    public SyncRunResult Now(bool dryRun) => new FleetSyncService(root).Now(dryRun);
+
+    public SyncStatus Disable() => new FleetSyncService(root).Disable();
+}
+
+internal interface IEngineInitializerPort
+{
+    InitResult Initialize(string root, string? baseBranch, int? wipDoing, bool force);
+}
+
+internal sealed class FleetInitializerPort : IEngineInitializerPort
+{
+    public InitResult Initialize(string root, string? baseBranch, int? wipDoing, bool force) =>
+        FleetInitializer.Initialize(root, baseBranch, wipDoing, force);
+}
+
+internal interface IEngineQuotaPort
+{
+    QuotaPlan Probe(string root, bool refresh, int? maxAgeSeconds);
+
+    QuotaPlan Cached(string root);
+
+    IReadOnlyList<ReviewerChoice> PickReviewers(QuotaPlan plan, int count);
+}
+
+internal sealed class FleetQuotaPort : IEngineQuotaPort
+{
+    public QuotaPlan Probe(string root, bool refresh, int? maxAgeSeconds) =>
+        FleetQuota.Probe(root, refresh, maxAgeSeconds);
+
+    public QuotaPlan Cached(string root) => FleetQuota.Cached(root);
+
+    public IReadOnlyList<ReviewerChoice> PickReviewers(QuotaPlan plan, int count) =>
+        FleetQuota.PickReviewers(plan, count);
 }
