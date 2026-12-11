@@ -24,15 +24,15 @@
   </ItemGroup>
 
   <!--
-    Coverage is opt-in for local debugging. CI is gated by
-    scripts/check_dotnet_coverage.py against the runtime collector report. Run:
+    CI enforces coverage with the runtime XPlat collector plus the 100% checker
+    in scripts/check_dotnet_coverage.py; docs/COVERAGE.md lists the pasteable
+    command. The sample command below uses the optional local thresholded msbuild
+    path, which is not the CI gate:
 
-      dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -p:CollectCoverage=true
+      dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -p:CollectCoverage=true -p:Threshold=100 -p:ThresholdType=line%2Cbranch%2Cmethod
 
-    That emits the coverlet line/branch/method table and Cobertura XML at
-    artifacts/coverage/dotnet/coverage.cobertura.xml, and passes at the default
-    Threshold=0. It is not the CI gate.
-
+    That writes the coverlet line/branch/method table and Cobertura XML at
+    artifacts/coverage/dotnet/coverage.cobertura.xml.
     src/OcFleet.Core/CompiledModels/*.cs is EF Core generated code and is
     excluded from the local msbuild denominator; hand-written code has no
     exclusions.

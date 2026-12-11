@@ -23,7 +23,6 @@
     "test": "node --experimental-strip-types --test test/*.test.ts",
     "pretest:coverage": "node -e \"require('node:fs').rmSync('coverage',{recursive:true,force:true})\"",
     "test:coverage": "vitest run --coverage.enabled --coverage.provider=v8 --coverage.reportsDirectory=coverage/vitest --coverage.reporter=json --coverage.all && c8 --all --src src --include \"src/**/*.ts\" --include \"src/**/*.tsx\" --reporter=json --reports-dir=coverage/node node --experimental-strip-types --test test/*.test.ts && node scripts/coverage-merge.mjs",
-    "coverage:check": "node -e \"const s=require('./coverage/coverage-summary.json').total;const min=Number(process.env.COVERAGE_MIN||0);const metrics=['lines','statements','branches','functions'];const low=metrics.filter(function(k){return s[k].pct<min});console.log(metrics.map(function(k){return k+' '+s[k].pct+'% ('+s[k].covered+'/'+s[k].total+')'}).join(' | '));if(low.length){console.error('FAIL coverage below '+min+'%: '+low.join(', '));process.exit(1)}console.log('PASS coverage >= '+min+'%');\"",
     "test:jsx": "vitest run",
     "build:gui": "vite build"
   },

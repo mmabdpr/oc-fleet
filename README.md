@@ -624,8 +624,9 @@ Run the same checks locally that CI runs.
 dotnet restore OcFleet.slnx --locked-mode
 dotnet format OcFleet.slnx --verify-no-changes
 dotnet build OcFleet.slnx -c Release --no-restore
-dotnet test OcFleet.slnx -c Release --no-build \
+dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-build \
   --collect:"XPlat Code Coverage" --results-directory artifacts/coverage
+python3 scripts/check_dotnet_coverage.py artifacts/coverage
 ```
 
 Plugin:
@@ -644,9 +645,10 @@ npm run build:gui
 CI runs the .NET job on Ubuntu and macOS and the plugin job on Ubuntu. It uses
 locked NuGet restores, rejects tracked-file changes produced by the build,
 uploads coverage artifacts, and runs CodeQL, dependency review, and OpenSSF
-Scorecard. Coverage is reported without a threshold until a stable baseline is
-established. See [`CONTRIBUTING.md`](CONTRIBUTING.md) for the full pull request
-checklist.
+Scorecard. .NET and plugin coverage are enforced at 100% across every metric;
+the checkers reject any included file or method below the floor. See
+[`docs/COVERAGE.md`](docs/COVERAGE.md) for the exact commands, documented
+generated-code exclusions, and the negative proof.
 
 The suite covers atomic parallel claims, dependency/capacity/touch gating, leases,
 head-aware reviews and verification, degraded review, integration conflicts,
