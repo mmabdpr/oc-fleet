@@ -48,7 +48,7 @@ public sealed class IntegrationTests
         var board = FleetBoard.Open(repo.Root);
         File.WriteAllText(Path.Combine(repo.Root, "notes.txt"), "base\n");
         GitRunner.Ensure(repo.Root, "add", "notes.txt");
-        GitRunner.Ensure(repo.Root, "commit", "-q", "-m", "notes");
+        GitRunner.Ensure(repo.Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "notes");
         File.WriteAllText(Path.Combine(repo.Root, "notes.txt"), "local\n");
 
         var task = AddReady(board, "promote");
@@ -104,7 +104,7 @@ public sealed class IntegrationTests
     {
         File.WriteAllText(Path.Combine(worktree, "README.md"), text + "\n");
         GitRunner.Ensure(worktree, "add", "README.md");
-        GitRunner.Ensure(worktree, "commit", "-q", "-m", text);
+        GitRunner.Ensure(worktree, "-c", "commit.gpgsign=false", "commit", "-q", "-m", text);
     }
 
     private sealed class TestRepo : IDisposable
@@ -113,12 +113,13 @@ public sealed class IntegrationTests
         {
             Root = Path.Combine(Path.GetTempPath(), "oc-fleet-integration-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(Root);
-            GitRunner.Ensure(Root, "init", "-q");
+            GitRunner.Ensure(Root, "init", "-q", "--initial-branch=main");
             GitRunner.Ensure(Root, "config", "user.email", "fleet@example.test");
             GitRunner.Ensure(Root, "config", "user.name", "Fleet Test");
+            GitRunner.Ensure(Root, "config", "commit.gpgsign", "false");
             File.WriteAllText(Path.Combine(Root, "README.md"), "base\n");
             GitRunner.Ensure(Root, "add", "README.md");
-            GitRunner.Ensure(Root, "commit", "-q", "-m", "initial");
+            GitRunner.Ensure(Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
             _ = FleetInitializer.Initialize(Root);
         }
 

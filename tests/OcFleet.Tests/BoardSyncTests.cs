@@ -483,12 +483,13 @@ public sealed class BoardSyncTests
         {
             Root = Path.Combine(Path.GetTempPath(), "oc-fleet-sync-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(Root);
-            GitRunner.Ensure(Root, "init", "-q");
+            GitRunner.Ensure(Root, "init", "-q", "--initial-branch=main");
             GitRunner.Ensure(Root, "config", "user.email", "fleet@example.test");
             GitRunner.Ensure(Root, "config", "user.name", "Fleet Test");
+            GitRunner.Ensure(Root, "config", "commit.gpgsign", "false");
             File.WriteAllText(Path.Combine(Root, "README.md"), "test\n");
             GitRunner.Ensure(Root, "add", "README.md");
-            GitRunner.Ensure(Root, "commit", "-q", "-m", "initial");
+            GitRunner.Ensure(Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
             _ = FleetInitializer.Initialize(Root);
         }
 
