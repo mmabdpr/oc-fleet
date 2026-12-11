@@ -493,6 +493,28 @@ public sealed class DeliveryCoverageTests
         Assert.DoesNotContain("ses_synthetic", call, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("closed")]
+    [InlineData("merged")]
+    public void DeliverRejectsATerminalGitlabMergeRequest(string state)
+    {
+        using var harness = new Harness(remoteUrl: GitlabRemote);
+        var id = harness.NewTask(harness.Worktree, branch: "fleet/custom");
+        Script(harness.Process, Ok(GitlabFind(51, state: state)));
+
+        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(id));
+
+        Assert.Equal("delivery_unsafe", error.Code);
+        Assert.Contains(state, error.Message, StringComparison.Ordinal);
+        Assert.Single(harness.Process.ProviderCalls);
+        Assert.Contains("glab mr list", harness.Process.ProviderCalls[0], StringComparison.Ordinal);
+        Assert.Contains("--state all", harness.Process.ProviderCalls[0], StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            harness.Process.ProviderCalls,
+            call => call.Contains("mr update", StringComparison.Ordinal)
+                    || call.Contains("mr create", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void DeliverCreatesGitlabMergeRequestWhenNoneExists()
     {
@@ -1841,6 +1863,38 @@ public sealed class DeliveryCoverageTests
             "merge exploded",
             new FleetDeliveries(gitlabHarness.Root).Get(gitlab)!.LastError,
             StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("closed")]
+    [InlineData(null)]
+    public void MergeDeliveryRejectsARequestThatIsNotOpenBeforeAnyWrite(string? state)
+    {
+        using var harness = new Harness(remoteUrl: GitlabRemote);
+        var id = harness.NewTask(harness.Worktree, headSha: null);
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(id, provider: "gitlab"));
+        var view = state is null
+            ? """
+              {"detailed_merge_status":"mergeable","sha":"reviewed-head",
+               "web_url":"https://gitlab.com/acme/repo/-/merge_requests/7",
+               "approved_by":[],"has_conflicts":false}
+              """
+            : GitlabView(
+                state: state,
+                headPipeline: Pipeline("success"),
+                approvedBy: new object[] { new Dictionary<string, object?> { ["username"] = "alice" } });
+        Script(harness.Process, Ok(view));
+
+        var error = Assert.Throws<FleetException>(() => harness.Board.MergeDelivery(id));
+
+        Assert.Equal("delivery_unsafe", error.Code);
+        Assert.Contains(state ?? "unknown", error.Message, StringComparison.Ordinal);
+        Assert.Single(harness.Process.ProviderCalls);
+        Assert.Contains("glab mr view", harness.Process.ProviderCalls[0], StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            harness.Process.ProviderCalls,
+            call => call.Contains("mr update", StringComparison.Ordinal)
+                    || call.Contains("mr merge", StringComparison.Ordinal));
     }
 
     [Fact]
