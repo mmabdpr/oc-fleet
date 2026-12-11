@@ -1,5 +1,6 @@
 using System.Data;
 using System.Globalization;
+using System.Security;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
@@ -225,7 +226,12 @@ public sealed partial class FleetBoard
         }
 
         var number = DeliveryNumber(record);
-        var subject = PublicDelivery.Compose(task, _config, DeliveryConfigText()).Title;
+        var publicText = PublicDelivery.Compose(task, _config, DeliveryConfigText());
+
+        // Reused requests are rewritten before the merge so the squash subject
+        // and the published body both come from the sanitized text.
+        record = ReconcileExistingDelivery(record.Provider, record, publicText);
+        var subject = publicText.Title;
         var merge = record.Provider == "gitlab"
             ? Provider("glab", Root, "mr", "merge", number.ToString(CultureInfo.InvariantCulture),
                 "--yes", "--squash", "--squash-message", subject, "--remove-source-branch")
@@ -359,7 +365,7 @@ public sealed partial class FleetBoard
         {
             return _readConfig(path);
         }
-        catch (IOException exception)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
         {
             throw new FleetException(
                 $"cannot read the local fleet config for delivery sanitization: {exception.Message}",
@@ -367,14 +373,20 @@ public sealed partial class FleetBoard
         }
     }
 
-    private static string? ReadConfigFile(string path)
+    internal static string? ReadConfigFile(string path)
     {
-        if (!File.Exists(path))
+        try
+        {
+            return File.ReadAllText(path);
+        }
+        catch (FileNotFoundException)
         {
             return null;
         }
-
-        return File.ReadAllText(path);
+        catch (DirectoryNotFoundException)
+        {
+            return null;
+        }
     }
 
     private string BaseBranch()
@@ -430,6 +442,7 @@ public sealed partial class FleetBoard
         }
 
         var item = document.RootElement[0];
+        RequireOpenRequest(Text(item, "state"));
         return new DeliveryRecord
         {
             TaskId = string.Empty,
@@ -650,6 +663,7 @@ public sealed partial class FleetBoard
         }
 
         var item = document.RootElement[0];
+        RequireOpenRequest(Text(item, "state"));
         return new DeliveryRecord
         {
             TaskId = string.Empty,
@@ -862,6 +876,25 @@ public sealed partial class FleetBoard
         _deliveryProcess.Provider(command, cwd, arguments);
 
     private static int DeliveryNumber(DeliveryRecord record) => record.PullRequestNumber!.Value;
+
+    /// <summary>
+    /// Only an open request can be reused. The provider state is read
+    /// explicitly so a closed or merged request fails with
+    /// <c>delivery_unsafe</c> instead of relying on the provider command to
+    /// fail later.
+    /// </summary>
+    private static void RequireOpenRequest(string? state)
+    {
+        if (string.Equals(state, "OPEN", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(state, "OPENED", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        throw new FleetException(
+            $"an existing pull/merge request in state {state ?? "unknown"} cannot be reused",
+            "delivery_unsafe");
+    }
 
     private static string? Text(JsonElement item, string name) =>
         item.ValueKind == JsonValueKind.Object
