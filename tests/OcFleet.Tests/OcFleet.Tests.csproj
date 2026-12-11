@@ -7,8 +7,9 @@
   </PropertyGroup>
 
   <!--
-    Opt in with -p:CollectCoverage=true. ThresholdType covers every metric so
-    the same check fails or passes for line, branch, and method together.
+    coverlet.msbuild is the opt-in local debugging path
+    (-p:CollectCoverage=true). CI uses the coverlet.collector data collector
+    instead; the Threshold properties below apply only to the msbuild path.
   -->
   <PropertyGroup Label="Coverage">
     <Threshold>0</Threshold>
@@ -17,6 +18,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="coverlet.collector" Version="6.0.4">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
     <PackageReference Include="coverlet.msbuild" Version="6.0.4">
       <PrivateAssets>all</PrivateAssets>
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
