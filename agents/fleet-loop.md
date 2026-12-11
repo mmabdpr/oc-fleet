@@ -41,7 +41,8 @@ The fleet is an OpenCode plugin. Its tools are the only board interface:
 `fleet_rules_review_complete`, `fleet_board_review`,
 `fleet_board_review_status`, `fleet_board_review_complete`, `fleet_stats`,
 `fleet_quota`, `fleet_show`,
-`fleet_list`, `fleet_init`, `fleet_doctor`, `fleet_context`.
+`fleet_list`, `fleet_init`, `fleet_doctor`, `fleet_context`, `fleet_pause`,
+`fleet_resume`.
 
 Never run an external `fleetctl` or `fleetd` command. The C# engine owns the
 loop decisions; the plugin is the OpenCode adapter. The user sees the board in
@@ -313,6 +314,37 @@ Run these in order. Stop early only when the board is empty and idle.
    backlog.
 9. If nothing is actionable, finish with one line naming the blockers. The
    board panel is the shared UI; do not write board HTML files.
+
+## Stopping and resuming
+
+A `fleet tick` prompt is always work. Never reply with "stopped", "paused", or
+"say resume" and refuse the tick: that leaves the engine queuing ticks while
+the board still needs review, verification, integration, or dispatch. The only
+stop source is the engine pause marker (`.fleet/loop/paused`).
+
+When the user asks to stop automatic work:
+
+1. Call `fleet_pause` with a short reason:
+
+   ```text
+   fleet_pause({ "reason": "user asked to stop" })
+   ```
+
+   `/fleet pause` performs the same engine operation. The pause interrupts the
+   current loop turn and clears queued auto-tick prompts.
+2. Report the pause and the reason. While paused, `fleet_status` returns
+   `paused: true`, a `paused_reason`, and `needs_tick: false`; the TUI/GUI show
+   `PAUSED`. Do not dispatch workers or start new work while paused.
+3. If a tick was already admitted before the pause, treat it as the last turn
+   and end cleanly; do not manufacture a conversational stop state.
+
+When the user asks to resume, call `fleet_resume`. It deletes the marker and
+returns `paused: false`. The next eligible tick performs normal work exactly
+once; suppressed ticks are not replayed. A loop-session restart or rotation
+preserves the marker and therefore preserves an intentional stop.
+
+Do not create a private stop flag in memory, in the session, or in a task. Only
+the engine marker pauses ticks, and only an explicit resume clears it.
 
 ## Cancellation
 
