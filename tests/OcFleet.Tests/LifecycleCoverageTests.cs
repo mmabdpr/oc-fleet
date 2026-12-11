@@ -282,8 +282,32 @@ public sealed class LifecycleCoverageTests
         Assert.Equal(TaskStatus.Backlog, reverted.Status);
         Assert.Null(reverted.Owner);
         Assert.Null(reverted.Worktree);
-        Assert.Equal(1, reverted.Attempts);
+        Assert.Equal(0, reverted.Attempts);
         Assert.Contains(reverted.Events!, item => item.Kind == "promotion_reverted");
+    }
+
+    [Fact]
+    public void ClaimNextKeepsAFailedBacklogPromotionActionableAtTheRetryLimit()
+    {
+        // Arrange
+        using var repo = new Repo();
+        Configure(repo.Root, config => config.MaxAttempts = 1);
+        var board = FleetBoard.Open(repo.Root);
+        var task = AddTask(board, "retry budget backlog", touches: ["src/retry-budget.cs"]);
+        _ = CreateConflictingWorktree(repo.Root, task);
+
+        // Act
+        var claimed = board.ClaimNext("worker");
+
+        // Assert
+        Assert.Null(claimed);
+        var reverted = board.GetTask(task.Id);
+        Assert.Equal(TaskStatus.Backlog, reverted.Status);
+        Assert.Equal(0, reverted.Attempts);
+        Assert.Null(reverted.BlockedReason);
+        var status = board.StatusSummary();
+        Assert.Equal(1, status.ActionableBacklog);
+        Assert.True(status.Stalled);
     }
 
     [Fact]
