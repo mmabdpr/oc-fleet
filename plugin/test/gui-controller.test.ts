@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import { formatWhen, statusTone as tuiStatusTone } from "../src/tui-format.ts"
 import type { SelectOption } from "../src/ui-actions.ts"
 import {
     EMPTY_DETAIL_STATE,
@@ -144,15 +145,22 @@ test("compact bounds strings and serializes structured values", () => {
 test("when replaces the ISO separators without touching other text", () => {
     assert.equal(when("2026-01-02T03:04:05Z"), "2026-01-02 03:04:05")
     assert.equal(when("no timestamp"), "no timestamp")
+    // Same output as the TUI formatter for present values; only missing values
+    // diverge because the TUI renders a dash and the GUI always has a value.
+    assert.equal(when("2026-01-02T03:04:05Z"), formatWhen("2026-01-02T03:04:05Z"))
 })
 
-test("statusTone preserves the GUI lane palette", () => {
-    assert.equal(statusTone("doing"), "#61afef")
-    assert.equal(statusTone("review"), "#c678dd")
-    assert.equal(statusTone("done"), "#98c379")
-    assert.equal(statusTone("blocked"), "#e06c75")
+test("GUI and TUI status tones stay intentionally distinct in ready and cancelled", () => {
+    // Shared lanes must agree; the GUI palette is not a wholesale copy.
+    for (const lane of ["doing", "review", "done", "blocked", "backlog", "archived"]) {
+        assert.equal(statusTone(lane), tuiStatusTone(lane), lane)
+    }
+    // These two lanes diverge on purpose: consolidating the helpers must not
+    // silently change GUI rendering to the TUI palette.
     assert.equal(statusTone("cancelled"), "#777")
+    assert.equal(tuiStatusTone("cancelled"), "#777777")
     assert.equal(statusTone("ready"), "#d19a66")
+    assert.equal(tuiStatusTone("ready"), "#e5c07b")
 })
 
 test("visibleTasks filters by status and then id, title, or owner text", () => {
