@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import test from "node:test"
-import { PLUGIN_VERSION, withPluginVersion } from "../src/version.ts"
+import { PLUGIN_VERSION, pluginVersion, withPluginVersion } from "../src/version.ts"
 import { versionLabel } from "../src/version-label.ts"
 
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
@@ -11,6 +11,19 @@ const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url),
 test("plugin version comes from package metadata", () => {
     assert.equal(PLUGIN_VERSION, pkg.version)
     assert.match(PLUGIN_VERSION, /^\d+\.\d+\.\d+$/)
+})
+
+test("pluginVersion rejects missing, non-string, and blank versions", () => {
+    const source = new URL("file:///tmp/pkg/package.json")
+    assert.equal(pluginVersion({ version: "1.2.3" }, source), "1.2.3")
+    for (const metadata of [{}, { version: 3 }, { version: "   " }, { version: undefined }]) {
+        assert.throws(
+            () => pluginVersion(metadata, source),
+            (error: unknown) =>
+                error instanceof Error &&
+                error.message === "oc-fleet package metadata is missing a version: /tmp/pkg/package.json",
+        )
+    }
 })
 
 test("withPluginVersion preserves engine status and adds plugin metadata", () => {

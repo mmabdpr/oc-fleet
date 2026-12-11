@@ -182,25 +182,26 @@ export function renderTaskDetail(task: TaskDetailModel): string[] {
         if (section.id === "metadata" || section.id === "dependencies" || section.id === "children") continue
         if (!detailSectionIds(task).includes(section.id)) continue
         lines.push(`## ${section.title}`)
+        // detailSectionIds admits these sections only when their payload exists.
         if (section.id === "reviews") {
-            for (const review of task.reviews ?? []) {
+            for (const review of task.reviews!) {
                 lines.push(
                     `- ${review.verdict} ${review.model_family} ${formatWhen(review.at)} · ${truncate(review.summary, 100)}`,
                 )
             }
         } else if (section.id === "verification") {
-            for (const item of task.verifications ?? [])
+            for (const item of task.verifications!)
                 lines.push(`- ${item.status} ${formatWhen(item.at)} · ${truncate(item.evidence, 100)}`)
         } else if (section.id === "events") {
-            for (const event of (task.events ?? []).slice(-10))
+            for (const event of task.events!.slice(-10))
                 lines.push(`- ${formatWhen(event.at)} ${event.kind}${event.actor ? ` · ${event.actor}` : ""}`)
         } else if (section.id === "delivery") {
             lines.push(`- ${deliverySummary(task.delivery)}`)
             lines.push(`- ${deliveryBar(task.delivery, 10)}`)
         } else if (section.id === "sync") {
-            lines.push(`- ${task.sync_reference ?? "—"}`)
+            lines.push(`- ${task.sync_reference}`)
         } else if (section.id === "blocked") {
-            lines.push(`- ${task.blocked_reason ?? "—"}`)
+            lines.push(`- ${task.blocked_reason}`)
         } else {
             const value =
                 section.id === "acceptance"
@@ -208,7 +209,7 @@ export function renderTaskDetail(task: TaskDetailModel): string[] {
                     : section.id === "checkpoint"
                       ? task.checkpoint
                       : task.body
-            lines.push(...(value ?? "").split("\n"))
+            lines.push(...value!.split("\n"))
         }
     }
     return lines

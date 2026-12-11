@@ -45,3 +45,20 @@ test("stops the timer after a missing board but allows manual rechecks", () => {
     assert.equal(shouldRefreshFleet("session", true), true)
     assert.equal(shouldRefreshFleet("timer", false), true)
 })
+
+test("extracts messages from nested, circular, and primitive error payloads", () => {
+    assert.equal(isFleetMissingError({}), false)
+    assert.equal(isFleetMissingError({ message: "   ", code: "board_not_found" }), true)
+    assert.equal(isFleetMissingError({ message: "board is missing", reason: "ignored" }), true)
+
+    const circular: Record<string, unknown> = {}
+    circular.self = circular
+    assert.equal(isFleetMissingError(circular), false)
+
+    assert.equal(isFleetMissingError(10n), false)
+    assert.equal(isFleetMissingError(Symbol("no board found")), true)
+    assert.equal(isFleetMissingError(Symbol()), false)
+    assert.equal(isFleetMissingError(true), false)
+    assert.equal(isFleetMissingError(undefined), false)
+    assert.equal(isFleetMissingError(null), false)
+})

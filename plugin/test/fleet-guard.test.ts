@@ -1,8 +1,15 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { assertFleetToolAllowed, invokesOpencode, MANUAL_SESSION_BAN } from "../src/fleet-guard.ts"
+import { assertFleetToolAllowed, invokesOpencode, isFleetAgent, MANUAL_SESSION_BAN } from "../src/fleet-guard.ts"
 
 const fleetAgents = ["fleet", "fleet-loop", "fleet-worker"]
+
+function assertBlocked(agent: string, tool: string, input: unknown): void {
+    assert.throws(
+        () => assertFleetToolAllowed({ agent, tool, input }),
+        (error: unknown) => error instanceof Error && error.message === MANUAL_SESSION_BAN,
+    )
+}
 
 test("blocks direct, absolute-path, and wrapped opencode commands for Fleet agents", () => {
     const commands = [
@@ -53,4 +60,81 @@ test("handles Windows and quoted executable paths", () => {
     assert.equal(invokesOpencode('"C:\\Program Files\\OpenCode\\opencode.exe" run'), true)
     assert.equal(invokesOpencode("cmd /c opencode run"), true)
     assert.equal(invokesOpencode('pwsh -Command "opencode run"'), true)
+})
+
+test("resolves wrappers, package runners, and shell command flags", () => {
+    const blocked = [
+        "opencode",
+        "eval opencode run",
+        "xargs opencode run",
+        "timeout 10 opencode run",
+        "sudo -E opencode run",
+        "sudo FOO=1 opencode run",
+        "nohup nice -n 10 opencode run",
+        "pnpm exec opencode run",
+        "bun x opencode run",
+        "yarn dlx opencode run",
+        "sh -c opencode",
+        "bash -x -c opencode",
+        "zsh -lc opencode",
+        "fish -c opencode",
+        "pwsh -NoProfile -Command opencode",
+        "powershell /c opencode",
+        "C:\\tools\\opencode.CMD run",
+        "&opencode run",
+        "echo `opencode run`",
+        "echo $(opencode run)",
+    ]
+    for (const command of blocked) {
+        assert.equal(invokesOpencode(command), true, command)
+    }
+})
+
+test("allows commands that only mention opencode or have nothing to run", () => {
+    const allowed = [
+        "",
+        "FOO=1",
+        "npx -y",
+        "bash script.sh",
+        "bash -c",
+        "echo C:\\Users\\me",
+        "echo 'a\\b'",
+        "echo a\\ b",
+        "echo $()",
+        "echo ``",
+        "grep -R opencode .",
+    ]
+    for (const command of allowed) {
+        assert.equal(invokesOpencode(command), false, command)
+    }
+})
+
+test("guards against runaway recursion depth", () => {
+    assert.equal(invokesOpencode("opencode run", 6), false)
+    assert.equal(invokesOpencode("opencode run", 5), true)
+})
+
+test("agent identity ignores case, whitespace, and path prefixes", () => {
+    assert.equal(isFleetAgent("fleet"), true)
+    assert.equal(isFleetAgent(" Fleet-Worker "), true)
+    assert.equal(isFleetAgent("agents/fleet-loop"), true)
+    assert.equal(isFleetAgent("C:\\agents\\fleet"), true)
+    assert.equal(isFleetAgent("fleet-other"), false)
+    assert.equal(isFleetAgent(""), false)
+})
+
+test("rejects opencode from string, array, and args tool inputs", () => {
+    assertBlocked("fleet", "BASH", "opencode run")
+    assertBlocked("fleet", "shell", { command: ["opencode", "run"] })
+    assertBlocked("fleet", "run", { args: ["opencode", "run"] })
+    assertBlocked("fleet", "cmd", { command: "   ", cmd: "opencode run" })
+    assertBlocked("fleet", "exec", { command: [1, 2], args: ["opencode", "run"] })
+})
+
+test("allows tool calls without a resolvable command", () => {
+    for (const input of [{}, 42, null, true, { command: "   " }, { args: [1, 2] }, { command: [1, 2] }]) {
+        assert.doesNotThrow(() => assertFleetToolAllowed({ agent: "fleet", tool: "bash", input }))
+    }
+    assert.doesNotThrow(() => assertFleetToolAllowed({ agent: "fleet", tool: "read", input: { args: ["opencode"] } }))
+    assert.doesNotThrow(() => assertFleetToolAllowed({ agent: "build", tool: "bash", input: ["opencode"] }))
 })
