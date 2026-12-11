@@ -177,7 +177,9 @@ public sealed class FleetCapacityTests : IDisposable
     public void DetectMapsRealMemoryAndDriveFreeSpace()
     {
         const long slack = 256L * 1024 * 1024;
-        var drive = new DriveInfo(Path.GetPathRoot(_root)!);
+        // DetectFreeDisk picks the longest matching mount, which is not always
+        // Path.GetPathRoot(root) when the temp directory sits on its own volume.
+        var drive = LongestMatchingDrive(_root);
         var freeBefore = drive.AvailableFreeSpace;
 
         var snapshot = CapacitySnapshot.Detect(_root);
@@ -186,6 +188,11 @@ public sealed class FleetCapacityTests : IDisposable
         Assert.True(
             snapshot.MemoryBytes > 0,
             $"expected positive memory, got {snapshot.MemoryBytes}");
+        // Without this guard a volume with under 256 MiB free makes the lower
+        // bound negative, so a failed (-1) detection would fall inside the range.
+        Assert.True(
+            snapshot.FreeDiskBytes > 0,
+            $"expected detected free disk space, got {snapshot.FreeDiskBytes}");
         Assert.InRange(
             snapshot.FreeDiskBytes,
             Math.Min(freeBefore, freeAfter) - slack,
@@ -593,6 +600,21 @@ public sealed class FleetCapacityTests : IDisposable
 
     private static string UniqueRoot(string name) =>
         Path.GetFullPath(Path.Combine(Path.GetTempPath(), "oc-fleet-" + name + "-" + Guid.NewGuid().ToString("N")));
+
+    // Mirrors the production longest-prefix mount selection so the expected
+    // drive matches DetectFreeDisk even on hosts with split mount points.
+    private static DriveInfo LongestMatchingDrive(string root)
+    {
+        var fullRoot = Path.GetFullPath(root);
+        var comparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        return DriveInfo.GetDrives()
+            .Where(drive => drive.IsReady
+                && fullRoot.StartsWith(drive.RootDirectory.FullName, comparison))
+            .OrderByDescending(drive => drive.RootDirectory.FullName.Length)
+            .First();
+    }
 
     private sealed class FakeCapacityHost : ICapacityHost
     {
