@@ -66,6 +66,10 @@ public sealed class PublicDeliveryTests
     [InlineData("provider-alpha/artifact#tag-a")]
     [InlineData("provider-alpha/team-beta/artifact")]
     [InlineData("provider-alpha/team-beta/artifact#tag-b")]
+    [InlineData("Provider-Alpha/Model-42")]
+    [InlineData("PROVIDER-ALPHA/MODEL-42")]
+    [InlineData("provider-alpha/team-beta/model-gamma/artifact-42")]
+    [InlineData("Provider-Alpha/Team-Beta/Model-Gamma/Artifact-42")]
     [InlineData(@"C:\Users\researcher\project\file.cs")]
     [InlineData(@"/Users/researcher/project/file.cs")]
     [InlineData(@"/workspace/researcher/project/file.cs")]
@@ -99,6 +103,7 @@ public sealed class PublicDeliveryTests
             "docs/DELIVERY.md",
             "plugin/src",
             "config/example.json",
+            "config/fleet.example.json",
         ];
 
         var text = PublicDelivery.Compose(MakeTask(touches: paths));
@@ -109,6 +114,20 @@ public sealed class PublicDeliveryTests
         }
 
         Assert.Empty(PublicDelivery.Matches(string.Join('\n', paths)));
+    }
+
+    [Theory]
+    [InlineData("config/fleet.example.json")]
+    [InlineData("config/fleet.example.json,")]
+    [InlineData("docs/fleet-guide.md")]
+    [InlineData("docs/fleet/guide.md")]
+    [InlineData("plugin/fleet-tools")]
+    public void RedactKeepsPathComponentsThatContainProcessWords(string path)
+    {
+        var redacted = PublicDelivery.Redact(path);
+
+        Assert.Equal(path, redacted);
+        Assert.Empty(PublicDelivery.Matches(path));
     }
 
     [Fact]

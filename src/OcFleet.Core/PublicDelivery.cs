@@ -42,8 +42,22 @@ public static class PublicDelivery
         @"\bfleet/[\w./-]+",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
-    private static readonly Regex ProcessMetadata = new(
-        @"\.fleet(?:[/\\]\S*)?|\b(?:fleet|board|worktree|kanban|checkpoint|lease)\b",
+    /// <summary>
+    /// The <c>.fleet</c> directory is always internal metadata, even when it
+    /// appears as the first component of a repository-relative path.
+    /// </summary>
+    private static readonly Regex ProcessDirectory = new(
+        @"\.fleet(?:[/\\]\S*)?",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    /// <summary>
+    /// Process words are metadata in prose, but the same word can be a normal
+    /// component of a repository path such as <c>docs/fleet-guide.md</c>. The
+    /// matcher is applied through a token-aware evaluator so path components
+    /// are preserved.
+    /// </summary>
+    private static readonly Regex ProcessWord = new(
+        @"\b(?:fleet|board|worktree|kanban|checkpoint|lease)\b",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
     private static readonly Regex ModelLabel = new(
@@ -51,14 +65,16 @@ public static class PublicDelivery
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
     /// <summary>
-    /// Provider/model identifiers in tagged or untagged form, with one to three
-    /// vendor/team segments. Digits are not required, so a tagged identifier
-    /// with a non-numeric model name is still recognized.
+    /// Provider/model identifiers in tagged or untagged form, with one or more
+    /// vendor/team segments. Matching is case-insensitive because a structural
+    /// identifier is not required to match the local config's letter case.
+    /// Digits are not required, so a tagged identifier with a non-numeric
+    /// model name is still recognized.
     /// </summary>
     private static readonly Regex ProviderModel = new(
         @"(?<![\w./-])(?:[a-z][a-z0-9_-]{1,}/)+[a-z0-9][a-z0-9._-]*#[a-z0-9][a-z0-9._-]*(?![\w./-])"
-        + @"|(?<![\w./-])(?:[a-z][a-z0-9_-]{2,}/){1,2}[a-z][a-z0-9._-]{2,}(?![\w./-])",
-        RegexOptions.CultureInvariant);
+        + @"|(?<![\w./-])(?:[a-z][a-z0-9_-]{2,}/)+[a-z][a-z0-9._-]{2,}(?![\w./-])",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
     /// <summary>
     /// Repository paths share the <c>vendor/model</c> shape. Source and
@@ -72,16 +88,6 @@ public static class PublicDelivery
     private static readonly Regex RepositoryPath = new(
         @"^(?:src|tests|test|docs|doc|plugin|config|agents|artifacts|scripts|tools|lib|app|packages|node_modules|bin|obj|\.fleet)(?:/|$)",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
-
-    private static readonly Regex[] Patterns =
-    [
-        LocalPath,
-        Session,
-        BranchMetadata,
-        TaskMetadata,
-        ProcessMetadata,
-        ModelLabel,
-    ];
 
     /// <summary>
     /// Compose the public title and the required Summary/Changes/Verification/
@@ -143,11 +149,7 @@ public static class PublicDelivery
     /// <summary>Replace every recognized internal value with a redaction marker.</summary>
     public static string Redact(string? text, IEnumerable<string>? sensitive = null)
     {
-        var value = text ?? string.Empty;
-        foreach (var pattern in Patterns)
-        {
-            value = pattern.Replace(value, Redaction);
-        }
+        var value = ApplyPatterns(text ?? string.Empty, null);
 
         value = ProviderModel.Replace(
             value,
@@ -187,17 +189,11 @@ public static class PublicDelivery
         string? text,
         IEnumerable<string>? sensitive = null)
     {
-        var value = text ?? string.Empty;
+        var original = text ?? string.Empty;
         var matches = new List<string>();
-        foreach (var pattern in Patterns)
-        {
-            foreach (Match match in pattern.Matches(value))
-            {
-                matches.Add(match.Value);
-            }
-        }
+        _ = ApplyPatterns(original, matches);
 
-        foreach (Match match in ProviderModel.Matches(value))
+        foreach (Match match in ProviderModel.Matches(original))
         {
             if (!LooksLikePath(match.Value))
             {
@@ -207,7 +203,7 @@ public static class PublicDelivery
 
         foreach (var token in Tokens(sensitive ?? []))
         {
-            if (value.Contains(token, StringComparison.OrdinalIgnoreCase))
+            if (original.Contains(token, StringComparison.OrdinalIgnoreCase))
             {
                 matches.Add(token);
             }
@@ -215,6 +211,65 @@ public static class PublicDelivery
 
         return matches;
     }
+
+    /// <summary>
+    /// Apply every structural pattern in a fixed order. Path-aware patterns
+    /// keep a match that is a normal repository path so touched paths survive,
+    /// while all other matches are recorded and replaced.
+    /// </summary>
+    private static string ApplyPatterns(string value, List<string>? matches)
+    {
+        value = LocalPath.Replace(value, match => Record(match, matches));
+        value = Session.Replace(value, match => Record(match, matches));
+        value = BranchMetadata.Replace(value, match => KeepOrRedact(value, match, matches));
+        value = TaskMetadata.Replace(value, match => Record(match, matches));
+        value = ProcessDirectory.Replace(value, match => Record(match, matches));
+        value = ProcessWord.Replace(value, match => KeepOrRedact(value, match, matches));
+        value = ModelLabel.Replace(value, match => Record(match, matches));
+        return value;
+    }
+
+    private static string Record(Match match, List<string>? matches)
+    {
+        matches?.Add(match.Value);
+        return Redaction;
+    }
+
+    private static string KeepOrRedact(string text, Match match, List<string>? matches) =>
+        IsPathToken(text, match) ? match.Value : Record(match, matches);
+
+    /// <summary>
+    /// True when the match sits inside a repository-relative path token.
+    /// Process words such as <c>fleet</c> are metadata in prose but a normal
+    /// file-name component in <c>config/fleet.example.json</c>.
+    /// </summary>
+    private static bool IsPathToken(string text, Match match)
+    {
+        var start = match.Index;
+        while (start > 0 && !IsTokenBoundary(text[start - 1]))
+        {
+            start--;
+        }
+
+        var end = match.Index + match.Length;
+        while (end < text.Length && !IsTokenBoundary(text[end]))
+        {
+            end++;
+        }
+
+        var token = text[start..end].Trim(PathTokenDecoration);
+        return token.Contains('/', StringComparison.Ordinal) && LooksLikePath(token);
+    }
+
+    private static bool IsTokenBoundary(char value) =>
+        char.IsWhiteSpace(value) || TokenBoundaries.AsSpan().IndexOf(value) >= 0;
+
+    private const string TokenBoundaries = "\"'`()[]{}<>,;";
+
+    private static readonly char[] PathTokenDecoration =
+    [
+        '"', '\'', '`', '(', ')', '[', ']', '{', '}', '<', '>', ',', ';', ':', '.',
+    ];
 
     /// <summary>
     /// Read every model value from the raw local config, including keys this
