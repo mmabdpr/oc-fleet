@@ -345,8 +345,8 @@ function BoardPanel(props: {
         if (task) void actOn(task)
     }
     const scrollDetail = (delta: number) => {
-        const scroller = detailScroller()
-        if (scroller) scroller.scrollTop = Math.max(0, scroller.scrollTop + delta)
+        const scroller = detailScroller()!
+        scroller.scrollTop = Math.max(0, scroller.scrollTop + delta)
     }
 
     ctx.keymap.layer(() => ({
@@ -381,8 +381,7 @@ function BoardPanel(props: {
                 group: "Fleet",
                 bind: "a",
                 run: () => {
-                    const task = board().detail
-                    if (task) void actOn(task)
+                    void actOn(board().detail!)
                 },
             },
             {
@@ -521,6 +520,10 @@ function BoardPanel(props: {
     const maxBlocked = () => Math.max(1, ...Object.values(blockedReasons()))
 
     const openLoop = () => controller.openLoop()
+    const currentSession = () => controller.currentSession()
+    // Track the board signal so the affordance appears once the async loop load lands.
+    const coordinator = () => (board().loop ? controller.coordinator() : undefined)
+    const openCoordinator = () => controller.openCoordinator()
 
     const popupWidth = () => Math.max(40, Math.min(140, Number(ctx.renderer.width) - 8))
     const popupHeight = () => Math.max(14, Math.min(40, Number(ctx.renderer.height) - 6))
@@ -550,8 +553,7 @@ function BoardPanel(props: {
                     <text
                         fg={muted}
                         onMouseDown={() => {
-                            const task = board().detail
-                            if (task) void actOn(task)
+                            void actOn(board().detail!)
                         }}
                     >
                         [ actions ]
@@ -592,6 +594,11 @@ function BoardPanel(props: {
                     <Show when={board().loop?.session}>
                         <text fg={muted} onMouseDown={openLoop}>
                             {`Fleet loop${board().loop?.running ? " (running)" : ""}  [ open ]`}
+                        </text>
+                    </Show>
+                    <Show when={coordinator()}>
+                        <text fg={muted} onMouseDown={openCoordinator}>
+                            {`${board().loop?.session === currentSession() ? "Return to coordinator" : "Open coordinator"}  [ open ]`}
                         </text>
                     </Show>
                 </box>
@@ -766,15 +773,13 @@ function BoardColumns(props: {
     const [scroller, setScroller] = createSignal<ScrollBoxRenderable | undefined>(undefined)
 
     createEffect(() => {
-        const element = scroller()
-        if (element) {
-            const index = BOARD_LANES.findIndex((item) => item.id === props.focusLane)
-            if (index < 0) return
-            const left = index * 35
-            const viewport = Number(element.width ?? 80)
-            if (left < element.scrollLeft || left + 34 > element.scrollLeft + viewport) {
-                element.scrollLeft = Math.max(0, left - 1)
-            }
+        const element = scroller()!
+        const index = BOARD_LANES.findIndex((item) => item.id === props.focusLane)
+        if (index < 0) return
+        const left = index * 35
+        const viewport = Number(element.width ?? 80)
+        if (left < element.scrollLeft || left + 34 > element.scrollLeft + viewport) {
+            element.scrollLeft = Math.max(0, left - 1)
         }
     })
 

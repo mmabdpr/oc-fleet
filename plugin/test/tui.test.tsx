@@ -1073,6 +1073,68 @@ describe("TUI board interaction wiring", () => {
         }
     })
 
+    it("opens the coordinator action and falls back when focus is denied", async () => {
+        const harness = createHarness()
+        wireFullBoard(harness)
+        const mounted = await mount(harness)
+        try {
+            expect(text(mounted.container)).toContain("Open coordinator  [ open ]")
+            expect(text(mounted.container)).not.toContain("Return to coordinator")
+            press(mounted.container, "Open coordinator")
+            await settle()
+            expect(harness.focusCalls).toContain("s-parent")
+
+            harness.setFocusResult(false)
+            press(mounted.container, "Open coordinator")
+            await settle()
+            expect(harness.navigations).toContainEqual({ type: "session", sessionID: "s-parent" })
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("labels the coordinator action as return inside the loop session and hides it in the coordinator", async () => {
+        const loopSession = createHarness({ route: { type: "session", sessionID: "s-loop" } })
+        wireFullBoard(loopSession)
+        const insideLoop = await mount(loopSession)
+        try {
+            expect(text(insideLoop.container)).toContain("Return to coordinator  [ open ]")
+            press(insideLoop.container, "Return to coordinator")
+            await settle()
+            expect(loopSession.focusCalls).toContain("s-parent")
+        } finally {
+            insideLoop.dispose()
+        }
+
+        const coordinatorSession = createHarness({ route: { type: "session", sessionID: "s-parent" } })
+        wireFullBoard(coordinatorSession)
+        const insideCoordinator = await mount(coordinatorSession)
+        try {
+            expect(text(insideCoordinator.container)).not.toContain("coordinator")
+        } finally {
+            insideCoordinator.dispose()
+        }
+    })
+
+    it("keeps board actions inert when the lane has no selected task", async () => {
+        const harness = createHarness()
+        harness.engine.on("list", () => [])
+        harness.engine.on("status", () => makeStatus({ counts: {}, delivery_pending: [] }))
+        harness.engine.on("loop", () => undefined)
+        harness.engine.on("stats", () => fullStats)
+        const mounted = await mount(harness)
+        try {
+            await command(harness, "oc-fleet.board.open").run()
+            await command(harness, "oc-fleet.board.actions").run()
+            press(mounted.container, "[ actions ]")
+            await settle()
+            expect(harness.engine.calls.filter((call) => call.method === "show")).toHaveLength(0)
+            expect(harness.dialogs.calls).toHaveLength(0)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
     it("runs task actions and handles refresh removal", async () => {
         const harness = createHarness()
         wireFullBoard(harness)
@@ -1113,8 +1175,21 @@ describe("TUI board interaction wiring", () => {
         try {
             pressExact(mounted.container, "Ready")
             await settle()
+            await command(harness, "oc-fleet.board.open").run()
+            await settle()
+            expect(
+                harness.engine.calls.filter((call) => call.method === "show").map((call) => call.params?.id),
+            ).toEqual(["T-0300"])
+
+            await command(harness, "oc-fleet.detail.back").run()
+            await settle()
             pressExact(mounted.container, "Archived")
             await settle()
+            await command(harness, "oc-fleet.board.open").run()
+            await settle()
+            expect(
+                harness.engine.calls.filter((call) => call.method === "show").map((call) => call.params?.id),
+            ).toEqual(["T-0300", "T-0600"])
         } finally {
             mounted.dispose()
         }
