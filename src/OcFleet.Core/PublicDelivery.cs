@@ -258,6 +258,17 @@ public static class PublicDelivery
         }
 
         var token = text[start..end].Trim(PathTokenDecoration);
+
+        // A token that starts with the fleet branch prefix is internal even when
+        // it carries a documentation-like extension (for example
+        // fleet/release-notes.md). A repository-relative path that merely
+        // contains a fleet component (for example docs/fleet/guide.md) is still
+        // a normal path and is preserved.
+        if (token.StartsWith("fleet/", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
         return token.Contains('/', StringComparison.Ordinal) && LooksLikePath(token);
     }
 

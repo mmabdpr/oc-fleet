@@ -130,6 +130,29 @@ public sealed class PublicDeliveryTests
         Assert.Empty(PublicDelivery.Matches(path));
     }
 
+    [Theory]
+    [InlineData("fleet/release-notes.md", "[redacted]")]
+    [InlineData("branch fleet/feature-notes.md is stale", "branch [redacted] is stale")]
+    public void RedactRemovesFleetPrefixedBranchLikeTokens(string input, string expected)
+    {
+        var redacted = PublicDelivery.Redact(input);
+
+        Assert.Equal(expected, redacted);
+        Assert.Empty(PublicDelivery.Matches(redacted));
+    }
+
+    [Fact]
+    public void DeliveryDocumentationMatchesTheProviderModelSegmentMatcher()
+    {
+        var document = File.ReadAllText(Path.Combine(RepositoryRoot(), "docs", "DELIVERY.md"));
+        var normalized = string.Join(
+            ' ',
+            document.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+
+        Assert.Contains("with one or more segments", normalized, StringComparison.Ordinal);
+        Assert.DoesNotContain("one to three", normalized, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void RedactUsesLegacyPerFamilyConfigValues()
     {
@@ -287,6 +310,23 @@ public sealed class PublicDeliveryTests
         Assert.Contains("pull request body", error.Message, StringComparison.Ordinal);
         Assert.Equal("clean text", PublicDelivery.RequireSafe("body", "clean text"));
         Assert.Equal(string.Empty, PublicDelivery.RequireSafe("body", null));
+    }
+
+    private static string RepositoryRoot()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null
+               && !File.Exists(Path.Combine(directory.FullName, "OcFleet.slnx")))
+        {
+            directory = directory.Parent;
+        }
+
+        if (directory is null)
+        {
+            throw new InvalidOperationException("could not locate OcFleet.slnx");
+        }
+
+        return directory.FullName;
     }
 
     private static FleetTask MakeTask(
