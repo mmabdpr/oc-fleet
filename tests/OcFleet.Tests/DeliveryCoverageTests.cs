@@ -1,3 +1,4 @@
+using System.Security;
 using System.Text.Json;
 using OcFleet.Core;
 using TaskStatus = OcFleet.Core.TaskStatus;
@@ -138,6 +139,23 @@ public sealed class DeliveryCoverageTests
         Assert.Contains("gh pr edit 42", harness.Process.ProviderCalls[1], StringComparison.Ordinal);
         Assert.Contains("push -u origin fleet/" + id, harness.Process.GitCalls);
         Assert.Equal(42, new FleetDeliveries(harness.Root).Get(id)!.PullRequestNumber);
+    }
+
+    [Theory]
+    [InlineData("MERGED")]
+    [InlineData("CLOSED")]
+    public void DeliverRejectsAReusedGithubRequestThatIsNotOpen(string state)
+    {
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree);
+        Script(harness.Process, Ok(GithubFind(42, state: state)));
+
+        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(id));
+
+        Assert.Equal("delivery_unsafe", error.Code);
+        Assert.Contains(state, error.Message, StringComparison.Ordinal);
+        Assert.Single(harness.Process.ProviderCalls);
+        Assert.Contains("gh pr list", harness.Process.ProviderCalls[0], StringComparison.Ordinal);
     }
 
     [Fact]
@@ -368,6 +386,21 @@ public sealed class DeliveryCoverageTests
     }
 
     [Fact]
+    public void DeliverFailsClosedWhenTheLegacyConfigReadIsSecurityRestricted()
+    {
+        using var harness = new Harness(
+            readConfig: _ => throw new SecurityException("config denied"));
+        var id = harness.NewTask(harness.Worktree);
+
+        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(id));
+
+        Assert.Equal("delivery_unsafe", error.Code);
+        Assert.Contains("config denied", error.Message, StringComparison.Ordinal);
+        Assert.Empty(harness.Process.ProviderCalls);
+        Assert.Empty(harness.Process.GitCalls);
+    }
+
+    [Fact]
     public void DeliverPropagatesUnexpectedConfigReadFailures()
     {
         using var harness = new Harness(
@@ -399,11 +432,12 @@ public sealed class DeliveryCoverageTests
                 statusCheckRollup: new object[] { Check("SUCCESS") },
                 reviewDecision: "APPROVED")),
             Ok(),
+            Ok(),
             Ok(GithubView(state: "MERGED")));
 
         _ = harness.Board.MergeDelivery(id);
 
-        var call = harness.Process.ProviderCalls[1];
+        var call = harness.Process.ProviderCalls[2];
         Assert.DoesNotContain("artifact-name", call, StringComparison.Ordinal);
         Assert.DoesNotContain("provider-alpha", call, StringComparison.Ordinal);
         Assert.DoesNotContain("tag-a", call, StringComparison.Ordinal);
@@ -418,7 +452,7 @@ public sealed class DeliveryCoverageTests
         Script(
             harness.Process,
             Ok("""
-                [{"iid":7,"web_url":"https://gitlab.com/acme/repo/-/merge_requests/7","sha":"reviewed-head"}]
+                [{"iid":7,"web_url":"https://gitlab.com/acme/repo/-/merge_requests/7","sha":"reviewed-head","state":"opened"}]
                 """),
             Ok());
 
@@ -774,7 +808,7 @@ public sealed class DeliveryCoverageTests
             Ok("[]"),
             Fail("create exploded"),
             Ok("""
-                [{"iid":17,"web_url":"https://gitlab.com/acme/repo/-/merge_requests/17","sha":"reviewed-head"}]
+                [{"iid":17,"web_url":"https://gitlab.com/acme/repo/-/merge_requests/17","sha":"reviewed-head","state":"opened"}]
                 """),
             Ok());
 
@@ -804,7 +838,7 @@ public sealed class DeliveryCoverageTests
             Ok("[]"),
             Ok("no url in output"),
             Ok("""
-                [{"iid":18,"web_url":"https://gitlab.com/acme/repo/-/merge_requests/18","sha":"reviewed-head"}]
+                [{"iid":18,"web_url":"https://gitlab.com/acme/repo/-/merge_requests/18","sha":"reviewed-head","state":"opened"}]
                 """),
             Ok());
 
@@ -901,7 +935,7 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness();
         var missingNumber = harness.NewTask(harness.Worktree);
-        Script(harness.Process, Ok("[{}]"));
+        Script(harness.Process, Ok("""[{"state":"OPEN"}]"""));
         var absent = Assert.Throws<FleetException>(() => harness.Board.Deliver(missingNumber));
         Assert.Equal("delivery_unsafe", absent.Code);
         Assert.Contains("without a number", absent.Message, StringComparison.Ordinal);
@@ -913,7 +947,7 @@ public sealed class DeliveryCoverageTests
             Assert.Throws<FleetException>(() => harness.Board.Deliver(scalarItem)).Code);
 
         var nonStringFields = harness.NewTask(harness.Worktree);
-        Script(harness.Process, Ok("""[{"number":99999999999999,"url":7,"headRefOid":false}]"""));
+        Script(harness.Process, Ok("""[{"number":99999999999999,"url":7,"headRefOid":false,"state":"OPEN"}]"""));
         Assert.Equal(
             "delivery_unsafe",
             Assert.Throws<FleetException>(() => harness.Board.Deliver(nonStringFields)).Code);
@@ -1680,6 +1714,7 @@ public sealed class DeliveryCoverageTests
                 statusCheckRollup: new object[] { Check("SUCCESS") },
                 reviewDecision: "APPROVED")),
             Ok(),
+            Ok(),
             Ok(GithubView(state: "MERGED")));
 
         var task = harness.Board.MergeDelivery(id);
@@ -1687,10 +1722,10 @@ public sealed class DeliveryCoverageTests
         Assert.Equal(TaskStatus.Done, task.Status);
         Assert.Contains(
             "gh pr merge 7 --squash --delete-branch",
-            harness.Process.ProviderCalls[1],
+            harness.Process.ProviderCalls[2],
             StringComparison.Ordinal);
-        Assert.Contains("--subject", harness.Process.ProviderCalls[1], StringComparison.Ordinal);
-        Assert.Equal(3, harness.Process.ProviderCalls.Count);
+        Assert.Contains("--subject", harness.Process.ProviderCalls[2], StringComparison.Ordinal);
+        Assert.Equal(4, harness.Process.ProviderCalls.Count);
     }
 
     [Fact]
@@ -1709,14 +1744,21 @@ public sealed class DeliveryCoverageTests
                 statusCheckRollup: new object[] { Check("SUCCESS") },
                 reviewDecision: "APPROVED")),
             Ok(),
+            Ok(),
             Ok(GithubView(state: "MERGED")));
 
         _ = harness.Board.MergeDelivery(id);
 
-        var call = harness.Process.ProviderCalls[1];
-        Assert.DoesNotContain("provider-alpha", call, StringComparison.Ordinal);
-        Assert.DoesNotContain("artifact-42", call, StringComparison.Ordinal);
-        Assert.Contains("--subject", call, StringComparison.Ordinal);
+        var edit = harness.Process.ProviderCalls[1];
+        Assert.Contains("gh pr edit 7", edit, StringComparison.Ordinal);
+        Assert.Contains("--body", edit, StringComparison.Ordinal);
+        Assert.DoesNotContain("provider-alpha", edit, StringComparison.Ordinal);
+        Assert.DoesNotContain("artifact-42", edit, StringComparison.Ordinal);
+
+        var merge = harness.Process.ProviderCalls[2];
+        Assert.DoesNotContain("provider-alpha", merge, StringComparison.Ordinal);
+        Assert.DoesNotContain("artifact-42", merge, StringComparison.Ordinal);
+        Assert.Contains("--subject", merge, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1731,6 +1773,7 @@ public sealed class DeliveryCoverageTests
                 statusCheckRollup: new object[] { Check("SUCCESS") },
                 reviewDecision: "APPROVED",
                 mergeable: "mergeable")),
+            Ok(),
             Ok(),
             Ok(GithubView(state: "MERGED")));
 
@@ -1749,6 +1792,7 @@ public sealed class DeliveryCoverageTests
                 headPipeline: Pipeline("success"),
                 approvedBy: new object[] { new Dictionary<string, object?> { ["username"] = "alice" } })),
             Ok(),
+            Ok(),
             Ok(GitlabView(state: "merged")));
 
         var task = harness.Board.MergeDelivery(id);
@@ -1756,9 +1800,9 @@ public sealed class DeliveryCoverageTests
         Assert.Equal(TaskStatus.Done, task.Status);
         Assert.Contains(
             "glab mr merge 7 --yes --squash",
-            harness.Process.ProviderCalls[1],
+            harness.Process.ProviderCalls[2],
             StringComparison.Ordinal);
-        Assert.Contains("--remove-source-branch", harness.Process.ProviderCalls[1], StringComparison.Ordinal);
+        Assert.Contains("--remove-source-branch", harness.Process.ProviderCalls[2], StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1772,6 +1816,7 @@ public sealed class DeliveryCoverageTests
             Ok(GithubView(
                 statusCheckRollup: new object[] { Check("SUCCESS") },
                 reviewDecision: "APPROVED")),
+            Ok(),
             Fail("merge exploded"));
         var githubError = Assert.Throws<FleetException>(() => harness.Board.MergeDelivery(github));
         Assert.Equal("delivery_merge_failed", githubError.Code);
@@ -1788,6 +1833,7 @@ public sealed class DeliveryCoverageTests
             Ok(GitlabView(
                 headPipeline: Pipeline("success"),
                 approvedBy: new object[] { new Dictionary<string, object?> { ["username"] = "alice" } })),
+            Ok(),
             Fail("merge exploded"));
         var gitlabError = Assert.Throws<FleetException>(() => gitlabHarness.Board.MergeDelivery(gitlab));
         Assert.Equal("delivery_merge_failed", gitlabError.Code);
@@ -1808,6 +1854,7 @@ public sealed class DeliveryCoverageTests
             Ok(GithubView(
                 statusCheckRollup: new object[] { Check("SUCCESS") },
                 reviewDecision: "APPROVED")),
+            Ok(),
             Ok(),
             Ok(GithubView(state: "OPEN")));
 
@@ -1968,7 +2015,7 @@ public sealed class DeliveryCoverageTests
     private static Dictionary<string, object?> Pipeline(string status) =>
         new() { ["status"] = status };
 
-    private static string GithubFind(int number, string? head = Head) =>
+    private static string GithubFind(int number, string? head = Head, string state = "OPEN") =>
         JsonSerializer.Serialize(new[]
         {
             new Dictionary<string, object?>
@@ -1976,11 +2023,11 @@ public sealed class DeliveryCoverageTests
                 ["number"] = number,
                 ["url"] = $"https://github.com/acme/repo/pull/{number}",
                 ["headRefOid"] = head,
-                ["state"] = "OPEN",
+                ["state"] = state,
             },
         });
 
-    private static string GitlabFind(int number, string? head = Head) =>
+    private static string GitlabFind(int number, string? head = Head, string state = "opened") =>
         JsonSerializer.Serialize(new[]
         {
             new Dictionary<string, object?>
@@ -1988,6 +2035,7 @@ public sealed class DeliveryCoverageTests
                 ["iid"] = number,
                 ["web_url"] = $"https://gitlab.com/acme/repo/-/merge_requests/{number}",
                 ["sha"] = head,
+                ["state"] = state,
             },
         });
 
