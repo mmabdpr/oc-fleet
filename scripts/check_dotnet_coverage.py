@@ -4,9 +4,12 @@
 The .NET CI gate uses the runtime XPlat Code Coverage collector, which writes
 one Cobertura XML file per test run. This checker treats line and branch rates
 as hard requirements: every included package, class, and method must be at
-100%, and every line inside a method must have at least one hit. Only
-documented generated code is skipped: EF compiled models (a `CompiledModels`
-directory segment) and source-generator output (`/obj/` or a leading `obj/`).
+100%, and every line inside a method must have at least one hit. The gate also
+fixes the expected assembly set: each package in ``EXPECTED_PACKAGES`` must
+appear in the reports, so a collector that omits an assembly fails instead of
+reporting a partial 100%. Only documented generated code is skipped: EF
+compiled models (a `CompiledModels` directory segment) and source-generator
+output (`/obj/` or a leading `obj/`).
 """
 
 from __future__ import annotations
@@ -19,6 +22,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 _CONDITION_PATTERN = re.compile(r"^\s*(\d+)%\s*\((\d+)\s*/\s*(\d+)\)\s*$")
+
+# Every assembly the gate must measure, using the Cobertura package name the
+# collector emits (the assembly name). A collector that silently omits an
+# assembly must fail the gate instead of producing a partial 100% report.
+EXPECTED_PACKAGES = ("OcFleet.Core", "fleetctl", "fleetd", "oc-fleet-engine")
 
 
 @dataclass
@@ -215,6 +223,14 @@ def check_coverage(directory: Path) -> tuple[dict[str, Counts], list[str], list[
 
     if not packages or classes_seen == 0:
         failures.append("no packages or classes parsed from coverage reports")
+
+    measured = ", ".join(sorted(packages)) or "none"
+    for name in EXPECTED_PACKAGES:
+        if name not in packages:
+            failures.append(
+                f"expected package {name} missing from coverage reports; "
+                f"the collector did not measure this assembly (measured: {measured})"
+            )
 
     for name, counts in packages.items():
         problems: list[str] = []
