@@ -48,6 +48,19 @@ test("tool execution resolves the session root and reports engine failures", asy
     }
 })
 
+test("fleet_context description omits any goal claim", async () => {
+    const h = await harness()
+    try {
+        const description = h.tool("fleet_context").description.toLowerCase()
+
+        assert.ok(description.includes("board"))
+        assert.ok(!description.includes("goal"))
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
 test("tool execution remembers a second project root for ticker release", async () => {
     const h = await harness()
     try {

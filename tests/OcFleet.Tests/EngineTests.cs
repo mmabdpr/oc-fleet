@@ -600,47 +600,16 @@ public sealed class EngineTests
         // Arrange
         using var repo = new TempRepo(initialize: false);
         var paths = new FleetRootPaths();
-        var goalDirectory = Path.Combine(repo.Root, FleetRoot.FleetDir);
-        Directory.CreateDirectory(goalDirectory);
-        var goalPath = Path.Combine(goalDirectory, "GOAL.md");
-        File.WriteAllText(goalPath, "ship it");
+        var markerDirectory = Path.Combine(repo.Root, FleetRoot.FleetDir);
+        Directory.CreateDirectory(markerDirectory);
+        var markerPath = Path.Combine(markerDirectory, "marker.txt");
+        File.WriteAllText(markerPath, "present");
 
         // Act
-        var exists = paths.FileExists(goalPath);
+        var exists = paths.FileExists(markerPath);
 
         // Assert
         Assert.True(exists);
-    }
-
-    [Fact]
-    public void PathsAdapter_ReadGoal_ReturnsNullWithoutGoalFile()
-    {
-        // Arrange
-        using var repo = new TempRepo(initialize: false);
-        var paths = new FleetRootPaths();
-
-        // Act
-        var goal = paths.ReadGoal(repo.Root);
-
-        // Assert
-        Assert.Null(goal);
-    }
-
-    [Fact]
-    public void PathsAdapter_ReadGoal_ReturnsFileContents()
-    {
-        // Arrange
-        using var repo = new TempRepo(initialize: false);
-        var paths = new FleetRootPaths();
-        var goalDirectory = Path.Combine(repo.Root, FleetRoot.FleetDir);
-        Directory.CreateDirectory(goalDirectory);
-        File.WriteAllText(Path.Combine(goalDirectory, "GOAL.md"), "ship it");
-
-        // Act
-        var goal = paths.ReadGoal(repo.Root);
-
-        // Assert
-        Assert.Equal("ship it", goal);
     }
 
     [Fact]
@@ -2299,13 +2268,13 @@ public sealed class EngineTests
     {
         // Arrange
         var harness = new EngineHarness();
-        harness.Paths.Goal = "  ";
 
         // Act
         var result = Json(harness.Dispatch("context"));
 
         // Assert
         Assert.False(result.GetProperty("initialized").GetBoolean());
+        Assert.False(result.TryGetProperty("goal", out _));
         Assert.Equal(JsonValueKind.Null, result.GetProperty("board").ValueKind);
         Assert.Equal(0, result.GetProperty("rule_count").GetInt32());
         Assert.Equal(0, result.GetProperty("postmortem_count").GetInt32());
@@ -2322,6 +2291,34 @@ public sealed class EngineTests
         Assert.Contains("Diff stat:\nnone", text, StringComparison.Ordinal);
         Assert.Contains("Recent commits:\nnone", text, StringComparison.Ordinal);
         Assert.Contains("Tracked files: 0", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("Goal:", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Dispatch_Context_WithoutGoalFileOmitsGoal()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var factory = new FleetEngineFactory(
+            new FleetRootPaths(),
+            new FleetGitRunner(),
+            new SystemEngineProcesses(),
+            new SystemEngineEnvironment(),
+            new FleetCapacityProbe(),
+            new FleetConfigLoader(),
+            new SystemEngineClock());
+        var engine = factory.Create(repo.Root);
+
+        // Act
+        var result = Json(engine.Dispatch("context", default));
+
+        // Assert
+        Assert.False(File.Exists(Path.Combine(repo.Root, FleetRoot.FleetDir, "GOAL.md")));
+        Assert.True(result.GetProperty("initialized").GetBoolean());
+        Assert.Equal("main", result.GetProperty("git").GetProperty("branch").GetString());
+        Assert.False(result.TryGetProperty("goal", out _));
+        var text = result.GetProperty("text").GetString()!;
+        Assert.Contains("Board:", text, StringComparison.Ordinal);
         Assert.DoesNotContain("Goal:", text, StringComparison.Ordinal);
     }
 
@@ -2345,14 +2342,13 @@ public sealed class EngineTests
         harness.Git.OutQueue.Enqueue(_ => "abc123\tauthor\tnow\tmessage");
         harness.Git.OutQueue.Enqueue(_ => new string('d', 5_000));
         harness.Git.ListPathsHandler = (_, _) => new PathListing(3, ["a.cs", "b.cs"]);
-        var goal = new string('g', 8_100);
-        harness.Paths.Goal = goal;
 
         // Act
         var result = Json(harness.Dispatch("context"));
 
         // Assert
         Assert.True(result.GetProperty("initialized").GetBoolean());
+        Assert.False(result.TryGetProperty("goal", out _));
         Assert.Equal(2, result.GetProperty("board").GetProperty("counts").GetProperty("backlog").GetInt32());
         Assert.Equal("main", result.GetProperty("git").GetProperty("branch").GetString());
         Assert.Equal("abc123", result.GetProperty("git").GetProperty("head").GetString());
@@ -2363,16 +2359,12 @@ public sealed class EngineTests
         Assert.Equal(1, result.GetProperty("postmortem_count").GetInt32());
         Assert.Equal("Outage", result.GetProperty("postmortems")[0].GetProperty("title").GetString());
         Assert.False(result.GetProperty("rule_review").GetProperty("due").GetBoolean());
-        Assert.Equal(
-            goal[..8_000] + "\n…",
-            result.GetProperty("goal").GetString(),
-            StringComparer.Ordinal);
 
         var text = result.GetProperty("text").GetString()!;
         Assert.Contains("Board: backlog 2 · ready 1", text, StringComparison.Ordinal);
         Assert.Contains("Capacity: tight", text, StringComparison.Ordinal);
         Assert.Contains("Tracked files: 3", text, StringComparison.Ordinal);
-        Assert.Contains("Goal:\n" + goal[..8_000], text, StringComparison.Ordinal);
+        Assert.DoesNotContain("Goal:", text, StringComparison.Ordinal);
         Assert.Contains(new string('d', 4_000) + "\n…", text, StringComparison.Ordinal);
     }
 
@@ -5573,8 +5565,6 @@ public sealed class EngineTests
     {
         public bool BoardExists { get; set; }
 
-        public string? Goal { get; set; }
-
         public HashSet<string> ExistingFiles { get; } = new(StringComparer.Ordinal);
 
         public List<string> Resolved { get; } = [];
@@ -5594,8 +5584,6 @@ public sealed class EngineTests
         public string PausePath(string root) => Path.Combine(root, "pause");
 
         public string BoardPath(string root) => Path.Combine(root, "board.sqlite3");
-
-        public string? ReadGoal(string root) => Goal;
     }
 
     private sealed class FakeEngineFactory : IEngineFactory
