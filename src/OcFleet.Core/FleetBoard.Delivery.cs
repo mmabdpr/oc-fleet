@@ -8,12 +8,17 @@ namespace OcFleet.Core;
 
 public sealed partial class FleetBoard
 {
-    private static readonly IReadOnlyDictionary<string, string?> DeliveryEnvironment =
-        new Dictionary<string, string?>
-        {
-            ["GIT_TERMINAL_PROMPT"] = "0",
-            ["GH_PROMPT_DISABLED"] = "1",
-        };
+    private IDeliveryProcess _deliveryProcess = SystemDeliveryProcess.Instance;
+
+    internal FleetBoard(
+        string root,
+        FleetDbContextFactory contexts,
+        FleetConfig config,
+        IDeliveryProcess deliveryProcess)
+        : this(root, contexts, config)
+    {
+        _deliveryProcess = deliveryProcess;
+    }
 
     /// <summary>
     /// Push the reviewed task branch and create (or reuse) its pull/merge request.
@@ -33,13 +38,13 @@ public sealed partial class FleetBoard
         }
 
         var worktree = task.Worktree;
-        var dirty = GitRunner.Run(worktree, "status", "--porcelain");
+        var dirty = _deliveryProcess.Git(worktree, ["status", "--porcelain"]);
         if (!string.IsNullOrWhiteSpace(dirty.StdOut))
         {
             throw new FleetException("worktree has uncommitted changes", "dirty_worktree");
         }
 
-        var head = GitRunner.Out(worktree, ["rev-parse", "HEAD"])
+        var head = _deliveryProcess.GitOutput(worktree, ["rev-parse", "HEAD"])
                    ?? throw new FleetException("cannot read task HEAD", "git_failed");
         if (!string.IsNullOrWhiteSpace(task.HeadSha)
             && !string.Equals(head, task.HeadSha, StringComparison.Ordinal))
@@ -48,7 +53,7 @@ public sealed partial class FleetBoard
                 $"worktree HEAD {head} does not match reviewed HEAD {task.HeadSha}",
                 "candidate_moved");
         }
-        var push = GitRunner.Run(worktree, "push", "-u", "origin", branch);
+        var push = _deliveryProcess.Git(worktree, ["push", "-u", "origin", branch]);
         if (push.ExitCode != 0)
         {
             throw new FleetException($"cannot push {branch}: {push.Detail}", "delivery_push_failed");
@@ -198,16 +203,14 @@ public sealed partial class FleetBoard
                 "delivery_review");
         }
 
-        if (!string.Equals(record.Mergeable, "MERGEABLE", StringComparison.OrdinalIgnoreCase)
-            && !string.Equals(record.Mergeable, "mergeable", StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(record.Mergeable, "MERGEABLE", StringComparison.OrdinalIgnoreCase))
         {
             throw new FleetException(
                 $"{taskId} delivery is not mergeable ({record.Mergeable ?? record.MergeState ?? "unknown"})",
                 "delivery_not_mergeable");
         }
 
-        var number = record.PullRequestNumber
-                     ?? throw new FleetException($"{taskId} has no PR/MR number", "delivery_incomplete");
+        var number = DeliveryNumber(record);
         var subject = FleetValues.CommitMessage(task.Title, task.SyncReference);
         var merge = record.Provider == "gitlab"
             ? Provider("glab", Root, "mr", "merge", number.ToString(CultureInfo.InvariantCulture),
@@ -261,7 +264,7 @@ public sealed partial class FleetBoard
             TaskId = task.Id,
             Provider = provider,
             Branch = branch,
-            BaseBranch = string.IsNullOrWhiteSpace(found.BaseBranch) ? BaseBranch() : found.BaseBranch,
+            BaseBranch = found.BaseBranch,
             HeadSha = string.IsNullOrWhiteSpace(found.HeadSha) ? task.HeadSha : found.HeadSha,
             PushedAt = found.PushedAt ?? FleetTime.UtcNow(),
             UpdatedAt = FleetTime.UtcNow(),
@@ -309,7 +312,7 @@ public sealed partial class FleetBoard
 
     private (string Provider, string Remote) RemoteProvider()
     {
-        var remote = GitRunner.Out(Root, ["remote", "get-url", "origin"]);
+        var remote = _deliveryProcess.GitOutput(Root, ["remote", "get-url", "origin"]);
         if (string.IsNullOrWhiteSpace(remote))
         {
             throw new FleetException("this repository has no origin remote", "no_remote");
@@ -368,7 +371,7 @@ public sealed partial class FleetBoard
 
     private DeliveryRecord CreateGithubPullRequest(FleetTask task, string branch, string baseBranch)
     {
-        if (ProcessRunner.Which("gh") is null)
+        if (!_deliveryProcess.HasCommand("gh"))
         {
             throw new FleetException("gh is required for GitHub delivery", "provider_missing");
         }
@@ -584,7 +587,7 @@ public sealed partial class FleetBoard
 
     private DeliveryRecord CreateGitlabMergeRequest(FleetTask task, string branch, string baseBranch)
     {
-        if (ProcessRunner.Which("glab") is null)
+        if (!_deliveryProcess.HasCommand("glab"))
         {
             throw new FleetException("glab is required for GitLab delivery", "provider_missing");
         }
@@ -786,17 +789,10 @@ public sealed partial class FleetBoard
         }
     }
 
-    private static ProcessResult Provider(string command, string cwd, params string[] arguments) =>
-        ProcessRunner.Run(
-            command,
-            arguments,
-            cwd,
-            timeoutMilliseconds: 120_000,
-            environment: DeliveryEnvironment);
+    private ProcessResult Provider(string command, string cwd, params string[] arguments) =>
+        _deliveryProcess.Provider(command, cwd, arguments);
 
-    private static int DeliveryNumber(DeliveryRecord record) =>
-        record.PullRequestNumber
-        ?? throw new FleetException("delivery has no PR/MR number", "delivery_incomplete");
+    private static int DeliveryNumber(DeliveryRecord record) => record.PullRequestNumber!.Value;
 
     private static string? Text(JsonElement item, string name) =>
         item.ValueKind == JsonValueKind.Object
@@ -831,4 +827,43 @@ public sealed partial class FleetBoard
             transaction.Commit();
             return true;
         });
+}
+
+internal interface IDeliveryProcess
+{
+    GitResult Git(string root, IReadOnlyList<string> arguments);
+
+    string? GitOutput(string root, IReadOnlyList<string> arguments);
+
+    ProcessResult Provider(string command, string root, IReadOnlyList<string> arguments);
+
+    bool HasCommand(string command);
+}
+
+internal sealed class SystemDeliveryProcess : IDeliveryProcess
+{
+    private static readonly IReadOnlyDictionary<string, string?> Environment =
+        new Dictionary<string, string?>
+        {
+            ["GIT_TERMINAL_PROMPT"] = "0",
+            ["GH_PROMPT_DISABLED"] = "1",
+        };
+
+    public static SystemDeliveryProcess Instance { get; } = new();
+
+    public GitResult Git(string root, IReadOnlyList<string> arguments) =>
+        GitRunner.Run(root, arguments);
+
+    public string? GitOutput(string root, IReadOnlyList<string> arguments) =>
+        GitRunner.Out(root, arguments);
+
+    public ProcessResult Provider(string command, string root, IReadOnlyList<string> arguments) =>
+        ProcessRunner.Run(
+            command,
+            arguments,
+            root,
+            timeoutMilliseconds: 120_000,
+            environment: Environment);
+
+    public bool HasCommand(string command) => ProcessRunner.Which(command) is not null;
 }
