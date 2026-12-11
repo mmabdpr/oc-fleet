@@ -345,8 +345,8 @@ function BoardPanel(props: {
         if (task) void actOn(task)
     }
     const scrollDetail = (delta: number) => {
-        const scroller = detailScroller()
-        if (scroller) scroller.scrollTop = Math.max(0, scroller.scrollTop + delta)
+        const scroller = detailScroller()!
+        scroller.scrollTop = Math.max(0, scroller.scrollTop + delta)
     }
 
     ctx.keymap.layer(() => ({
@@ -381,8 +381,7 @@ function BoardPanel(props: {
                 group: "Fleet",
                 bind: "a",
                 run: () => {
-                    const task = board().detail
-                    if (task) void actOn(task)
+                    void actOn(board().detail!)
                 },
             },
             {
@@ -501,11 +500,13 @@ function BoardPanel(props: {
         ],
     }))
 
-    const counts = () => (board().status?.counts ?? {}) as Record<LaneId, number>
+    const counts = () => board().status!.counts
     const laneCount = () => laneCounts(board().tasks)
     const selectedTask = () => selectedTaskFor(board().tasks, board().query, board().selectedId)
     const currentTask = () => selectedTask()
     const wip = () => board().status?.wip
+    const deliveryPending = () => board().status?.delivery_pending
+    const blockedReasons = () => board().stats?.blocked_reasons ?? {}
     const metrics = () => statsView(board().stats)
     const loopDetails = () => loopView(board().loop, board().loopState)
     const syncDetails = () => syncView(board().sync ?? undefined)
@@ -515,12 +516,13 @@ function BoardPanel(props: {
     const errorColor = ctx.theme.text.feedback?.error?.base ?? muted
     const warningColor = ctx.theme.text.feedback?.warning?.base ?? muted
     const successColor = ctx.theme.text.feedback?.success?.base ?? muted
-    const maxLane = () => Math.max(1, ...LANES.map((item) => laneCount()[item.id] ?? 0))
-    const maxBlocked = () => Math.max(1, ...Object.values(board().stats?.blocked_reasons ?? {}))
+    const maxLane = () => Math.max(1, ...LANES.map((item) => laneCount()[item.id]))
+    const maxBlocked = () => Math.max(1, ...Object.values(blockedReasons()))
 
     const openLoop = () => controller.openLoop()
     const currentSession = () => controller.currentSession()
-    const coordinator = () => controller.coordinator()
+    // Track the board signal so the affordance appears once the async loop load lands.
+    const coordinator = () => (board().loop ? controller.coordinator() : undefined)
     const openCoordinator = () => controller.openCoordinator()
 
     const popupWidth = () => Math.max(40, Math.min(140, Number(ctx.renderer.width) - 8))
@@ -551,8 +553,7 @@ function BoardPanel(props: {
                     <text
                         fg={muted}
                         onMouseDown={() => {
-                            const task = board().detail
-                            if (task) void actOn(task)
+                            void actOn(board().detail!)
                         }}
                     >
                         [ actions ]
@@ -621,14 +622,6 @@ function BoardPanel(props: {
                             task={board().detail as BoardTask}
                             onOpen={(id) => void controller.openTask({ id })}
                             onScrollRef={setDetailScroller}
-                            onBack={controller.closeDetail}
-                            onActions={() => void actOn(board().detail as BoardTask)}
-                            onClose={props.onClose}
-                            backLabel={
-                                board().trail.length > 0
-                                    ? `[ ← back · ${board().trail.length} ]`
-                                    : "[ ← back to board ]"
-                            }
                         />
                         <text fg={muted}>esc / backspace / b back · ↑↓ scroll · a actions · wheel scroll</text>
                     </box>
@@ -676,14 +669,9 @@ function BoardPanel(props: {
                                     {`loop ${loopDetails().phase} · ticks ${loopDetails().ticks} · next ${formatWhen(loopDetails().next)} · failures ${loopDetails().failures} · backoff ${loopDetails().backoffSeconds}s`}
                                 </text>
                             </Show>
-                            <Show
-                                when={
-                                    board().stats?.blocked_reasons &&
-                                    Object.keys(board().stats?.blocked_reasons ?? {}).length > 0
-                                }
-                            >
+                            <Show when={Object.keys(blockedReasons()).length > 0}>
                                 <text fg={muted}>blocked reasons</text>
-                                <For each={Object.entries(board().stats?.blocked_reasons ?? {})}>
+                                <For each={Object.entries(blockedReasons())}>
                                     {([reason, amount]) => (
                                         <text
                                             fg={muted}
@@ -726,8 +714,8 @@ function BoardPanel(props: {
                         </text>
                     </box>
 
-                    <Show when={(board().status?.delivery_pending.length ?? 0) > 0}>
-                        <For each={board().status?.delivery_pending ?? []}>
+                    <Show when={(deliveryPending()?.length ?? 0) > 0}>
+                        <For each={deliveryPending()}>
                             {(item) => (
                                 <text fg={muted}>
                                     {`CI ${item.id} ${truncate(item.title, 42)}  ${deliveryBar(item, 8)}  review ${item.review_state ?? "?"}  ${item.mergeable ?? ""}`}
@@ -785,8 +773,7 @@ function BoardColumns(props: {
     const [scroller, setScroller] = createSignal<ScrollBoxRenderable | undefined>(undefined)
 
     createEffect(() => {
-        const element = scroller()
-        if (!element) return
+        const element = scroller()!
         const index = BOARD_LANES.findIndex((item) => item.id === props.focusLane)
         if (index < 0) return
         const left = index * 35
@@ -876,10 +863,6 @@ function DetailView(props: {
     task: BoardTask
     onOpen: (id: string) => void
     onScrollRef?: (element: ScrollBoxRenderable) => void
-    onBack?: () => void
-    onActions?: () => void
-    onClose?: () => void
-    backLabel?: string
 }) {
     const ctx = usePlugin()
     const task = () => props.task
@@ -889,9 +872,13 @@ function DetailView(props: {
     const accent = ctx.theme.text.feedback?.info?.base ?? text
     const errorColor = ctx.theme.text.feedback?.error?.base ?? text
     const section = (id: (typeof TASK_DETAIL_SECTIONS)[number]["id"]) =>
-        TASK_DETAIL_SECTIONS.find((item) => item.id === id)?.title ?? id
+        TASK_DETAIL_SECTIONS.find((item) => item.id === id)?.title
     const has = (id: (typeof TASK_DETAIL_SECTIONS)[number]["id"]) => detailSectionIds(task()).includes(id)
     const delivery = () => deliveryView(task().delivery)
+    const children = () => task().children ?? []
+    const reviews = () => task().reviews ?? []
+    const verifications = () => task().verifications ?? []
+    const events = () => task().events ?? []
 
     return (
         <box flexDirection="column" flexGrow={1} minHeight={0}>
@@ -926,20 +913,20 @@ function DetailView(props: {
 
                     <Show when={has("blocked")}>
                         <text fg={heading}>{section("blocked")}</text>
-                        <text fg={errorColor}>{`  ${task().blocked_reason ?? "—"}`}</text>
+                        <text fg={errorColor}>{`  ${task().blocked_reason}`}</text>
                     </Show>
 
                     <Show when={has("acceptance")}>
                         <text fg={heading}>{section("acceptance")}</text>
-                        <MarkdownView text={task().acceptance} />
+                        <MarkdownView text={task().acceptance!} />
                     </Show>
                     <Show when={has("checkpoint")}>
                         <text fg={heading}>{section("checkpoint")}</text>
-                        <MarkdownView text={task().checkpoint} />
+                        <MarkdownView text={task().checkpoint!} />
                     </Show>
                     <Show when={has("description")}>
                         <text fg={heading}>{section("description")}</text>
-                        <MarkdownView text={task().body} />
+                        <MarkdownView text={task().body!} />
                     </Show>
 
                     <Show when={has("dependencies")}>
@@ -953,9 +940,9 @@ function DetailView(props: {
                         </For>
                     </Show>
 
-                    <Show when={has("children")}>
+                    <Show when={children().length > 0}>
                         <text fg={heading}>{section("children")}</text>
-                        <For each={task().children ?? []}>
+                        <For each={children()}>
                             {(child) => (
                                 <text fg={accent} onMouseDown={() => props.onOpen(child.id)}>
                                     {`  ${child.id} ${truncate(child.title, 60)} · ${child.status} [ open ]`}
@@ -964,9 +951,9 @@ function DetailView(props: {
                         </For>
                     </Show>
 
-                    <Show when={has("reviews")}>
+                    <Show when={reviews().length > 0}>
                         <text fg={heading}>{section("reviews")}</text>
-                        <For each={task().reviews ?? []}>
+                        <For each={reviews()}>
                             {(item) => (
                                 <text fg={muted}>
                                     {`  ${truncate(item.verdict, 18)} ${item.model_family} ${formatWhen(item.at)} · ${truncate(item.summary, 80)}`}
@@ -975,9 +962,9 @@ function DetailView(props: {
                         </For>
                     </Show>
 
-                    <Show when={has("verification")}>
+                    <Show when={verifications().length > 0}>
                         <text fg={heading}>{section("verification")}</text>
-                        <For each={task().verifications ?? []}>
+                        <For each={verifications()}>
                             {(item) => (
                                 <text fg={muted}>
                                     {`  ${item.status.padEnd(4)} ${formatWhen(item.at)} · ${truncate(item.evidence, 90)}`}
@@ -997,12 +984,12 @@ function DetailView(props: {
 
                     <Show when={has("sync")}>
                         <text fg={heading}>{section("sync")}</text>
-                        <text fg={muted}>{`  ${task().sync_reference ?? "—"}`}</text>
+                        <text fg={muted}>{`  ${task().sync_reference}`}</text>
                     </Show>
 
-                    <Show when={has("events")}>
+                    <Show when={events().length > 0}>
                         <text fg={heading}>{section("events")}</text>
-                        <For each={(task().events ?? []).slice(-12)}>
+                        <For each={events().slice(-12)}>
                             {(item) => (
                                 <text
                                     fg={muted}
@@ -1016,13 +1003,13 @@ function DetailView(props: {
     )
 }
 
-function MarkdownView(props: { text?: string }) {
+function MarkdownView(props: { text: string }) {
     const ctx = usePlugin()
     const text = ctx.theme.text.base
     const muted = ctx.theme.text.muted
     const heading = ctx.theme.text.feedback?.info?.base ?? text
     return (
-        <For each={parseMarkdown(props.text ?? "")}>
+        <For each={parseMarkdown(props.text)}>
             {(block) => (
                 <text fg={block.kind === "heading" ? heading : block.kind === "code" ? muted : text}>
                     {block.kind === "bullet"
