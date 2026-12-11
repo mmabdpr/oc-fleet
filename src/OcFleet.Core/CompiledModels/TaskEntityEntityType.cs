@@ -203,8 +203,7 @@ public partial class TaskEntityEntityType
             "Status",
             typeof(TaskStatus),
             propertyInfo: typeof(TaskEntity).GetProperty("Status", BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly),
-            fieldInfo: typeof(TaskEntity).GetField("<Status>k__BackingField", BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly),
-            valueGenerated: ValueGenerated.OnAdd);
+            fieldInfo: typeof(TaskEntity).GetField("<Status>k__BackingField", BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly));
         status.SetValueConverter(new ValueConverter<TaskStatus, string>(string (TaskStatus value) => value.ToDb(), TaskStatus (string value) => FleetValues.ParseStatus(value)));
         status.SetSentinelFromProviderValue("backlog");
         status.AddAnnotation("Relational:ColumnName", "status");

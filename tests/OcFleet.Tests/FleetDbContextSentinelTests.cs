@@ -1,8 +1,11 @@
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using OcFleet.Core;
 
 namespace OcFleet.Tests;
 
+// External-boundary integration: exercises the real SQLite persistence boundary
+// for the sentinel-equal task values added through FleetBoard.AddTask.
 public sealed class FleetDbContextSentinelTests : IDisposable
 {
     private readonly string _root = Path.Combine(
@@ -44,6 +47,7 @@ public sealed class FleetDbContextSentinelTests : IDisposable
 
     public void Dispose()
     {
+        SqliteConnection.ClearAllPools();
         try
         {
             if (Directory.Exists(_root))
@@ -52,6 +56,10 @@ public sealed class FleetDbContextSentinelTests : IDisposable
             }
         }
         catch (IOException)
+        {
+            // Best-effort cleanup.
+        }
+        catch (UnauthorizedAccessException)
         {
             // Best-effort cleanup.
         }
