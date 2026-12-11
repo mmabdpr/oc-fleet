@@ -17,8 +17,52 @@ public static class KanbanProviders
         };
 }
 
-internal static class SyncCli
+/// <summary>
+/// Narrow port over the CLI process boundary so provider flows can be tested
+/// with a collaborating fake instead of spawning gh or glab.
+/// </summary>
+internal interface ISyncProcess
 {
+    string? Which(string command);
+
+    ProcessResult Run(string executable, IReadOnlyList<string> arguments, string workingDirectory);
+}
+
+internal sealed class SystemSyncProcess : ISyncProcess
+{
+    public static SystemSyncProcess Instance { get; } = new();
+
+    private SystemSyncProcess()
+    {
+    }
+
+    public string? Which(string command) => ProcessRunner.Which(command);
+
+    public ProcessResult Run(string executable, IReadOnlyList<string> arguments, string workingDirectory) =>
+        ProcessRunner.Run(executable, arguments, workingDirectory);
+}
+
+/// <summary>Narrow clock port so provider timestamps are deterministic in tests.</summary>
+internal interface ISyncClock
+{
+    string UtcNow();
+}
+
+internal sealed class SystemSyncClock : ISyncClock
+{
+    public static SystemSyncClock Instance { get; } = new();
+
+    private SystemSyncClock()
+    {
+    }
+
+    public string UtcNow() => FleetTime.UtcNow();
+}
+
+internal sealed class SyncCli(ISyncProcess process)
+{
+    public static SyncCli Instance { get; } = new(SystemSyncProcess.Instance);
+
     private static readonly Regex SecretPattern = new(
         @"(?i)\b(?:gh[pousr]_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_\-]{20,}|bearer\s+[A-Za-z0-9._\-]{12,})",
         RegexOptions.CultureInvariant);
@@ -27,17 +71,17 @@ internal static class SyncCli
         @"\b(401|403|404)\b",
         RegexOptions.CultureInvariant);
 
-    public static string Require(string cli)
+    public string Require(string cli)
     {
-        var path = ProcessRunner.Which(cli);
+        var path = process.Which(cli);
         return path ?? throw new FleetException(
             $"{cli} CLI was not found on PATH; install and authenticate it before enabling board sync",
             "sync_cli_missing");
     }
 
-    public static ProcessResult Run(string root, string cli, IReadOnlyList<string> arguments)
+    public ProcessResult Run(string root, string cli, IReadOnlyList<string> arguments)
     {
-        var result = ProcessRunner.Run(Require(cli), arguments, root);
+        var result = process.Run(Require(cli), arguments, root);
         if (result.TimedOut)
         {
             throw new FleetException($"{cli} command timed out", "sync_cli_failed");
@@ -182,16 +226,37 @@ internal static class SyncJson
         values.FirstOrDefault(static value => !string.IsNullOrWhiteSpace(value))?.Trim();
 }
 
-public sealed class GithubKanbanProvider(string root) : IKanbanProvider
+public sealed class GithubKanbanProvider : IKanbanProvider
 {
     private const string StatusField = "status";
+
+    private readonly string _root;
+    private readonly SyncCli _cli;
+    private readonly ISyncClock _clock;
+
+    public GithubKanbanProvider(string root)
+        : this(root, SyncCli.Instance, SystemSyncClock.Instance)
+    {
+    }
+
+    internal GithubKanbanProvider(string root, SyncCli cli, ISyncClock clock)
+    {
+        _root = root;
+        _cli = cli;
+        _clock = clock;
+    }
 
     public string Name => "github";
 
     public RemoteBoard Discover(FleetSyncConfig config)
     {
         var repo = ResolveRepo(config);
-        var owner = SyncJson.FirstNonEmpty(config.Board.Owner, repo.Owner) ?? repo.Owner;
+        var owner = config.Board.Owner?.Trim();
+        if (string.IsNullOrWhiteSpace(owner))
+        {
+            owner = repo.Owner;
+        }
+
         if (config.Board.Number is { } configured)
         {
             return ProjectBoard(owner, configured, repo);
@@ -244,10 +309,20 @@ public sealed class GithubKanbanProvider(string root) : IKanbanProvider
         };
     }
 
-    public IReadOnlyList<RemoteItem> Snapshot(FleetSyncConfig config, RemoteBoard board) =>
-        board.UsedIssuesFallback || board.Number is null
-            ? SnapshotIssues(config, board)
-            : SnapshotProject(config, board);
+    public IReadOnlyList<RemoteItem> Snapshot(FleetSyncConfig config, RemoteBoard board)
+    {
+        if (board.UsedIssuesFallback)
+        {
+            return SnapshotIssues(config, board);
+        }
+
+        if (board.Number is not { } number)
+        {
+            return SnapshotIssues(config, board);
+        }
+
+        return SnapshotProject(config, board, number);
+    }
 
     public RemoteItem Create(FleetSyncConfig config, RemoteBoard board, RemoteDraft draft)
     {
@@ -262,8 +337,8 @@ public sealed class GithubKanbanProvider(string root) : IKanbanProvider
             fields.Add(("labels", string.Join(',', draft.Labels)));
         }
 
-        var result = SyncCli.Run(
-            root,
+        var result = _cli.Run(
+            _root,
             "gh",
             ["api", $"repos/{repo}/issues", "--method", "POST", .. Fields(fields)]);
         if (result.ExitCode != 0)
@@ -282,7 +357,7 @@ public sealed class GithubKanbanProvider(string root) : IKanbanProvider
             Body = draft.Body,
             Status = draft.Status,
             Url = url,
-            UpdatedAt = FleetTime.UtcNow(),
+            UpdatedAt = _clock.UtcNow(),
             Labels = draft.Labels,
         };
         if (board.UsedIssuesFallback || board.Number is null)
@@ -291,8 +366,8 @@ public sealed class GithubKanbanProvider(string root) : IKanbanProvider
         }
 
         var owner = SyncJson.FirstNonEmpty(board.Owner, config.Board.Owner) ?? repo.Split('/')[0];
-        var add = SyncCli.Run(
-            root,
+        var add = _cli.Run(
+            _root,
             "gh",
             [
                 "project", "item-add",
@@ -312,7 +387,7 @@ public sealed class GithubKanbanProvider(string root) : IKanbanProvider
         var addedItem = item with { Id = itemId };
         if (!string.IsNullOrWhiteSpace(draft.Status))
         {
-            UpdateProjectStatus(config, board, addedItem, draft.Status);
+            UpdateProjectStatus(config, board, board.Number.Value, addedItem, draft.Status);
         }
 
         return addedItem;
@@ -324,8 +399,8 @@ public sealed class GithubKanbanProvider(string root) : IKanbanProvider
         if (int.TryParse(item.Number, NumberStyles.Integer, CultureInfo.InvariantCulture, out var number)
             && !string.Equals(item.Title, draft.Title, StringComparison.Ordinal))
         {
-            var edit = SyncCli.Run(
-                root,
+            var edit = _cli.Run(
+                _root,
                 "gh",
                 [
                     "issue", "edit",
@@ -345,13 +420,13 @@ public sealed class GithubKanbanProvider(string root) : IKanbanProvider
             return;
         }
 
-        UpdateProjectStatus(config, board, item, draft.Status);
+        UpdateProjectStatus(config, board, board.Number.Value, item, draft.Status);
     }
 
     private RemoteBoard ProjectBoard(string owner, int number, GhRepo repo)
     {
-        var result = SyncCli.Run(
-            root,
+        var result = _cli.Run(
+            _root,
             "gh",
             [
                 "project", "view",
@@ -392,8 +467,8 @@ public sealed class GithubKanbanProvider(string root) : IKanbanProvider
 
     private (List<GhProject> Projects, string? Error) ListProjects(string owner)
     {
-        var result = SyncCli.Run(
-            root,
+        var result = _cli.Run(
+            _root,
             "gh",
             ["project", "list", "--owner", owner, "--format", "json", "--limit", "100"]);
         if (result.ExitCode != 0)
@@ -428,14 +503,12 @@ public sealed class GithubKanbanProvider(string root) : IKanbanProvider
         return (list, null);
     }
 
-    private List<RemoteItem> SnapshotProject(FleetSyncConfig config, RemoteBoard board)
+    private List<RemoteItem> SnapshotProject(FleetSyncConfig config, RemoteBoard board, int number)
     {
         var owner = SyncJson.FirstNonEmpty(board.Owner, config.Board.Owner)
                     ?? throw new FleetException("GitHub project owner is required", "sync_board_missing");
-        var number = board.Number
-                     ?? throw new FleetException("GitHub project number is required", "sync_board_missing");
-        var result = SyncCli.Run(
-            root,
+        var result = _cli.Run(
+            _root,
             "gh",
             [
                 "project", "item-list",
@@ -492,8 +565,8 @@ public sealed class GithubKanbanProvider(string root) : IKanbanProvider
     private List<RemoteItem> SnapshotIssues(FleetSyncConfig config, RemoteBoard board)
     {
         var repo = board.Repo ?? ResolveRepo(config).Full;
-        var result = SyncCli.Run(
-            root,
+        var result = _cli.Run(
+            _root,
             "gh",
             [
                 "issue", "list",
@@ -589,7 +662,7 @@ public sealed class GithubKanbanProvider(string root) : IKanbanProvider
             return;
         }
 
-        var result = SyncCli.Run(root, "gh", arguments);
+        var result = _cli.Run(_root, "gh", arguments);
         if (result.ExitCode != 0)
         {
             throw SyncCli.Failure("gh issue edit labels", result);
@@ -599,6 +672,7 @@ public sealed class GithubKanbanProvider(string root) : IKanbanProvider
     private void UpdateProjectStatus(
         FleetSyncConfig config,
         RemoteBoard board,
+        int number,
         RemoteItem item,
         string? status)
     {
@@ -610,12 +684,10 @@ public sealed class GithubKanbanProvider(string root) : IKanbanProvider
 
         var owner = SyncJson.FirstNonEmpty(board.Owner, config.Board.Owner)
                     ?? throw new FleetException("GitHub project owner is required", "sync_board_missing");
-        var number = board.Number
-                     ?? throw new FleetException("GitHub project number is required", "sync_board_missing");
         var numberText = number.ToString(CultureInfo.InvariantCulture);
 
-        var view = SyncCli.Run(
-            root,
+        var view = _cli.Run(
+            _root,
             "gh",
             ["project", "view", numberText, "--owner", owner, "--format", "json"]);
         if (view.ExitCode != 0)
@@ -634,8 +706,8 @@ public sealed class GithubKanbanProvider(string root) : IKanbanProvider
             throw new FleetException("gh project view returned no project id", "sync_cli_failed");
         }
 
-        var fields = SyncCli.Run(
-            root,
+        var fields = _cli.Run(
+            _root,
             "gh",
             ["project", "field-list", numberText, "--owner", owner, "--format", "json", "--limit", "100"]);
         if (fields.ExitCode != 0)
@@ -689,8 +761,8 @@ public sealed class GithubKanbanProvider(string root) : IKanbanProvider
                 "sync_unsupported");
         }
 
-        var edit = SyncCli.Run(
-            root,
+        var edit = _cli.Run(
+            _root,
             "gh",
             [
                 "project", "item-edit",
@@ -714,7 +786,7 @@ public sealed class GithubKanbanProvider(string root) : IKanbanProvider
             if (repo.Contains('/', StringComparison.Ordinal))
             {
                 var parts = repo.Split('/', 2, StringSplitOptions.None);
-                if (parts.Length == 2 && parts[0].Length > 0 && parts[1].Length > 0)
+                if (parts[0].Length > 0 && parts[1].Length > 0)
                 {
                     var full = $"{parts[0]}/{parts[1]}";
                     return new GhRepo(parts[0], parts[1], full, $"https://github.com/{full}");
@@ -726,7 +798,7 @@ public sealed class GithubKanbanProvider(string root) : IKanbanProvider
             }
         }
 
-        var result = SyncCli.Run(root, "gh", ["repo", "view", "--json", "nameWithOwner,url"]);
+        var result = _cli.Run(_root, "gh", ["repo", "view", "--json", "nameWithOwner,url"]);
         if (result.ExitCode != 0)
         {
             if (SyncCli.LooksLikeAuth(result.Combined))
@@ -769,8 +841,24 @@ public sealed class GithubKanbanProvider(string root) : IKanbanProvider
     private readonly record struct GhProject(int Number, string Name);
 }
 
-public sealed class GitlabKanbanProvider(string root) : IKanbanProvider
+public sealed class GitlabKanbanProvider : IKanbanProvider
 {
+    private readonly string _root;
+    private readonly SyncCli _cli;
+    private readonly IGit _git;
+
+    public GitlabKanbanProvider(string root)
+        : this(root, SyncCli.Instance, GitRunnerAdapter.Instance)
+    {
+    }
+
+    internal GitlabKanbanProvider(string root, SyncCli cli, IGit git)
+    {
+        _root = root;
+        _cli = cli;
+        _git = git;
+    }
+
     public string Name => "gitlab";
 
     public RemoteBoard Discover(FleetSyncConfig config)
@@ -1039,7 +1127,7 @@ public sealed class GitlabKanbanProvider(string root) : IKanbanProvider
             arguments.Add($"{key}={value}");
         }
 
-        var result = SyncCli.Run(root, "glab", arguments);
+        var result = _cli.Run(_root, "glab", arguments);
         if (result.ExitCode != 0)
         {
             return new ApiResult(
@@ -1084,7 +1172,7 @@ public sealed class GitlabKanbanProvider(string root) : IKanbanProvider
             return owner.Trim('/');
         }
 
-        var remote = GitRunner.Out(root, ["remote", "get-url", "origin"]);
+        var remote = _git.Out(_root, ["remote", "get-url", "origin"]);
         var parsed = ParseRemotePath(remote);
         return parsed ?? throw new FleetException(
             "cannot determine GitLab project; set board.owner and board.repo",
