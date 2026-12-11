@@ -66,6 +66,246 @@ public sealed class LifecycleCoverageTests
     }
 
     [Fact]
+    public void ClaimNextPromotesActionableBacklogWhenNoReadyTaskIsClaimable()
+    {
+        // Arrange
+        using var repo = new Repo();
+        var board = FleetBoard.Open(repo.Root);
+        var task = AddTask(board, "promote me", touches: ["src/promote.cs"]);
+
+        // Act
+        var claimed = board.ClaimNext("worker", "session-promote");
+
+        // Assert
+        Assert.NotNull(claimed);
+        Assert.Equal(task.Id, claimed.Id);
+        Assert.Equal(TaskStatus.Doing, claimed.Status);
+        Assert.Equal("worker", claimed.Owner);
+        Assert.Equal("session-promote", claimed.OwnerSession);
+        var stored = board.GetTask(task.Id, includeReviews: true);
+        Assert.Equal("done", stored.Acceptance);
+        Assert.Equal("src/promote.cs", Assert.Single(stored.Touches));
+        Assert.Contains(stored.Events!, item => item.Kind == "promoted");
+    }
+
+    [Fact]
+    public void StatusSummaryReportsAnActionableBacklogAndStallReason()
+    {
+        // Arrange
+        using var repo = new Repo();
+        var board = FleetBoard.Open(repo.Root);
+        _ = AddTask(board, "promote me", touches: ["src/promote.cs"]);
+
+        // Act
+        var status = board.StatusSummary();
+
+        // Assert
+        Assert.Equal(1, status.ActionableBacklog);
+        Assert.True(status.Stalled);
+        Assert.Contains("no ready tasks", status.StallReason, StringComparison.Ordinal);
+        Assert.Contains("actionable backlog", status.StallReason, StringComparison.Ordinal);
+        Assert.Contains("1 actionable backlog task(s)", status.Reasons);
+    }
+
+    [Fact]
+    public void ClaimNextPrefersAClaimableReadyTaskOverActionableBacklog()
+    {
+        // Arrange
+        using var repo = new Repo();
+        var board = FleetBoard.Open(repo.Root);
+        var backlog = AddTask(board, "higher priority backlog", priority: 10);
+        var ready = AddTask(board, "lower priority ready", ready: true, priority: 20);
+
+        // Act
+        var claimed = board.ClaimNext("worker");
+
+        // Assert
+        Assert.NotNull(claimed);
+        Assert.Equal(ready.Id, claimed.Id);
+        Assert.Equal(TaskStatus.Backlog, board.GetTask(backlog.Id).Status);
+        Assert.DoesNotContain(
+            board.GetTask(backlog.Id, includeReviews: true).Events ?? [],
+            item => item.Kind == "promoted");
+    }
+
+    [Fact]
+    public void StatusSummaryDoesNotStallWhenAReadyTaskIsClaimable()
+    {
+        // Arrange
+        using var repo = new Repo();
+        var board = FleetBoard.Open(repo.Root);
+        _ = AddTask(board, "higher priority backlog", priority: 10);
+        _ = AddTask(board, "lower priority ready", ready: true, priority: 20);
+
+        // Act
+        var status = board.StatusSummary();
+
+        // Assert
+        Assert.Equal(1, status.ActionableBacklog);
+        Assert.False(status.Stalled);
+        Assert.Null(status.StallReason);
+    }
+
+    [Fact]
+    public void ClaimNextRefusesABacklogTaskHeldByAUser()
+    {
+        // Arrange
+        using var repo = new Repo();
+        var board = FleetBoard.Open(repo.Root);
+        var task = AddTask(board, "held by user");
+        SetState(repo.Root, task.Id, entity => entity.Owner = "human");
+
+        // Act
+        var claimed = board.ClaimNext("worker");
+
+        // Assert
+        Assert.Null(claimed);
+        var stored = board.GetTask(task.Id);
+        Assert.Equal(TaskStatus.Backlog, stored.Status);
+        Assert.Equal("human", stored.Owner);
+    }
+
+    [Fact]
+    public void StatusSummaryExcludesAUserHeldBacklogTask()
+    {
+        // Arrange
+        using var repo = new Repo();
+        var board = FleetBoard.Open(repo.Root);
+        var task = AddTask(board, "held by user");
+        SetState(repo.Root, task.Id, entity => entity.Owner = "human");
+
+        // Act
+        var status = board.StatusSummary();
+
+        // Assert
+        Assert.Equal(0, status.ActionableBacklog);
+        Assert.False(status.Stalled);
+        Assert.Null(status.StallReason);
+        Assert.DoesNotContain(
+            status.Reasons,
+            reason => reason.Contains("actionable backlog", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void ClaimNextRefusesBlockedBacklogTasks()
+    {
+        // Arrange
+        using var repo = new Repo();
+        var board = FleetBoard.Open(repo.Root);
+        var task = AddTask(board, "blocked backlog");
+        _ = board.BlockTask(task.Id, "user decision");
+
+        // Act
+        var claimed = board.ClaimNext("worker");
+
+        // Assert
+        Assert.Null(claimed);
+        Assert.Equal(TaskStatus.Blocked, board.GetTask(task.Id).Status);
+    }
+
+    [Fact]
+    public void ClaimNextRefusesBacklogTasksWithUnmetDependencies()
+    {
+        // Arrange
+        using var repo = new Repo();
+        var board = FleetBoard.Open(repo.Root);
+        var blocker = AddTask(board, "unrefined blocker", acceptance: string.Empty);
+        var dependent = AddTask(board, "dependent backlog", dependsOn: [blocker.Id]);
+
+        // Act
+        var claimed = board.ClaimNext("worker");
+
+        // Assert
+        Assert.Null(claimed);
+        Assert.False(board.GetTask(dependent.Id).DepsDone);
+        Assert.Equal(TaskStatus.Backlog, board.GetTask(dependent.Id).Status);
+        Assert.Equal(TaskStatus.Backlog, board.GetTask(blocker.Id).Status);
+    }
+
+    [Fact]
+    public void ClaimNextRefusesBacklogTasksWhoseTouchesOverlapActiveWork()
+    {
+        // Arrange
+        using var repo = new Repo();
+        Configure(repo.Root, config => config.Wip.Doing = 4);
+        var board = FleetBoard.Open(repo.Root);
+        var active = AddTask(board, "active work", touches: ["src/shared.cs"]);
+        SetState(
+            repo.Root,
+            active.Id,
+            entity =>
+            {
+                entity.Status = TaskStatus.Doing;
+                entity.Owner = "worker";
+            });
+        var overlapping = AddTask(board, "overlapping backlog", touches: ["src/shared.cs"]);
+
+        // Act
+        var next = board.ClaimNext("worker");
+
+        // Assert
+        Assert.Null(next);
+        Assert.Equal(TaskStatus.Backlog, board.GetTask(overlapping.Id).Status);
+    }
+
+    [Fact]
+    public void ClaimNextRefusesBacklogTasksThatAreTooLargeToStart()
+    {
+        // Arrange
+        using var repo = new Repo();
+        var board = FleetBoard.Open(repo.Root);
+        var task = AddTask(board, "large backlog", size: TaskSize.L);
+
+        // Act
+        var claimed = board.ClaimNext("worker");
+
+        // Assert
+        Assert.Null(claimed);
+        Assert.Equal(TaskStatus.Backlog, board.GetTask(task.Id).Status);
+    }
+
+    [Fact]
+    public void ClaimNextRevertsBacklogPromotionWhenWorktreeCreationFails()
+    {
+        // Arrange
+        using var repo = new Repo();
+        var board = FleetBoard.Open(repo.Root);
+        var task = AddTask(board, "conflicting backlog", touches: ["src/conflict.cs"]);
+        _ = CreateConflictingWorktree(repo.Root, task);
+
+        // Act
+        var claimed = board.ClaimNext("worker");
+
+        // Assert
+        Assert.Null(claimed);
+        var reverted = board.GetTask(task.Id, includeReviews: true);
+        Assert.Equal(TaskStatus.Backlog, reverted.Status);
+        Assert.Null(reverted.Owner);
+        Assert.Null(reverted.Worktree);
+        Assert.Equal(1, reverted.Attempts);
+        Assert.Contains(reverted.Events!, item => item.Kind == "promotion_reverted");
+    }
+
+    [Fact]
+    public void StatusSummaryReportsAStalledReadyQueueWithItsBlocker()
+    {
+        // Arrange
+        using var repo = new Repo();
+        var board = FleetBoard.Open(repo.Root);
+        var blocker = AddTask(board, "unrefined blocker", acceptance: string.Empty);
+        _ = AddTask(board, "ready but blocked", ready: true, dependsOn: [blocker.Id]);
+
+        // Act
+        var status = board.StatusSummary();
+
+        // Assert
+        Assert.True(status.Stalled);
+        Assert.Equal(0, status.ActionableBacklog);
+        Assert.Contains("no ready task is claimable", status.StallReason, StringComparison.Ordinal);
+        Assert.Contains("dependencies are not done", status.StallReason, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ResolveBaseRefPrefersTheRemoteRefThenFallsBackToConfiguredRefs()
     {
         using var repo = new Repo();
@@ -643,17 +883,24 @@ public sealed class LifecycleCoverageTests
         bool? verifyRequired = null,
         TaskRisk risk = TaskRisk.Standard,
         bool ready = false,
-        TaskSize size = TaskSize.Xs)
+        TaskSize size = TaskSize.Xs,
+        string acceptance = "done",
+        int priority = 50,
+        IReadOnlyList<string>? touches = null,
+        IReadOnlyList<string>? dependsOn = null)
     {
         var created = board.AddTask(new AddTaskRequest
         {
             Title = title,
-            Acceptance = "done",
+            Acceptance = acceptance,
             Size = size,
             Risk = risk,
             ReviewCount = reviewCount,
             VerifyRequired = verifyRequired,
             Ready = ready,
+            Priority = priority,
+            Touches = touches,
+            DependsOn = dependsOn,
         });
 
         // Task defaults such as trivial risk, zero reviews, and extra-small
@@ -693,6 +940,13 @@ public sealed class LifecycleCoverageTests
         mutate(entity);
         entity.UpdatedAt = FleetTime.UtcNow();
         database.SaveChanges();
+    }
+
+    private static string CreateConflictingWorktree(string root, FleetTask task)
+    {
+        var path = Path.Combine(root, ".fleet", "conflict-" + task.Id);
+        GitRunner.Ensure(root, "worktree", "add", "-b", FleetBoard.BranchName(task.Id), path, "HEAD");
+        return path;
     }
 
     private static string InitRepository(string path)

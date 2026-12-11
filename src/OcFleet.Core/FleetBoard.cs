@@ -425,13 +425,23 @@ public sealed partial class FleetBoard
             .OrderBy(static row => row.Priority)
             .ThenBy(static row => row.CreatedAt, StringComparer.Ordinal)
             .ToArray();
+        var backlogRows = rows
+            .Where(static row => row.Status == TaskStatus.Backlog)
+            .OrderBy(static row => row.Priority)
+            .ThenBy(static row => row.CreatedAt, StringComparer.Ordinal)
+            .ToArray();
 
         var readyIds = readyRows.Select(static row => row.Id).ToArray();
-        var deps = readyIds.Length == 0
+        var backlogIds = backlogRows
+            .Where(static row => !string.IsNullOrWhiteSpace(row.Acceptance))
+            .Select(static row => row.Id)
+            .ToArray();
+        var trackedIds = readyIds.Concat(backlogIds).ToArray();
+        var deps = trackedIds.Length == 0
             ? new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
             : database.Dependencies
                 .AsNoTracking()
-                .Where(dependency => readyIds.Contains(dependency.TaskId))
+                .Where(dependency => trackedIds.Contains(dependency.TaskId))
                 .OrderBy(dependency => dependency.DependsOn)
                 .Select(dependency => new { dependency.TaskId, dependency.DependsOn })
                 .ToArray()
@@ -453,8 +463,8 @@ public sealed partial class FleetBoard
                 .Select(task => new { task.Id, task.Status })
                 .ToArray()
                 .ToDictionary(static task => task.Id, static task => task.Status, StringComparer.Ordinal);
-        var depsDone = new Dictionary<string, bool>(readyIds.Length, StringComparer.Ordinal);
-        foreach (var id in readyIds)
+        var depsDone = new Dictionary<string, bool>(trackedIds.Length, StringComparer.Ordinal);
+        foreach (var id in trackedIds)
         {
             var values = deps.GetValueOrDefault(id);
             depsDone[id] = values is null
@@ -501,26 +511,33 @@ public sealed partial class FleetBoard
 
         var ready = new List<ReadyTask>(readyRows.Length);
         var claimableIds = new HashSet<string>(StringComparer.Ordinal);
+        var readyBlockers = new List<string>();
         foreach (var row in readyRows)
         {
-            if (!depsDone.GetValueOrDefault(row.Id))
-            {
-                continue;
-            }
-
+            var depsComplete = depsDone.GetValueOrDefault(row.Id);
             var touches = FleetMapping.ParseTouches(row.TouchesJson);
-            if (ClaimReason(
-                    row.Id,
-                    row.Status,
-                    true,
-                    row.Attempts,
-                    row.Size,
-                    touches,
-                    active,
-                    capacity,
-                    _config.MaxAttempts) is null)
+            var reason = ClaimReason(
+                row.Id,
+                row.Status,
+                depsComplete,
+                row.Attempts,
+                row.Size,
+                touches,
+                active,
+                capacity,
+                _config.MaxAttempts);
+            if (reason is null)
             {
                 claimableIds.Add(row.Id);
+            }
+            else
+            {
+                readyBlockers.Add($"{row.Id}: {reason}");
+            }
+
+            if (!depsComplete)
+            {
+                continue;
             }
 
             ready.Add(new ReadyTask
@@ -535,6 +552,19 @@ public sealed partial class FleetBoard
                 Claimable = claimableIds.Contains(row.Id),
             });
         }
+
+        var actionableBacklog = backlogRows.Count(
+            row => BacklogPromotionReason(
+                row.Id,
+                row.Acceptance,
+                row.Attempts,
+                row.Size,
+                row.Owner,
+                depsDone.GetValueOrDefault(row.Id),
+                FleetMapping.ParseTouches(row.TouchesJson),
+                active,
+                capacity,
+                _config.MaxAttempts) is null);
 
         var reviewsPending = new List<ReviewPendingTask>();
         foreach (var row in review)
@@ -587,6 +617,29 @@ public sealed partial class FleetBoard
         var backlogNeedingRefinement = rows.Count(
             static row => row.Status == TaskStatus.Backlog && string.IsNullOrWhiteSpace(row.Acceptance));
 
+        var stalled = claimableIds.Count == 0
+                      && (readyRows.Length > 0 || actionableBacklog > 0);
+        string? stallReason = null;
+        if (stalled)
+        {
+            var parts = new List<string>();
+            if (readyRows.Length == 0)
+            {
+                parts.Add("no ready tasks");
+            }
+            else
+            {
+                parts.Add($"no ready task is claimable: {string.Join(", ", readyBlockers)}");
+            }
+
+            if (actionableBacklog > 0)
+            {
+                parts.Add($"{actionableBacklog} actionable backlog task(s) can be promoted");
+            }
+
+            stallReason = string.Join("; ", parts);
+        }
+
         var reasons = new List<string>();
         if (reviewsPending.Count > 0)
         {
@@ -606,6 +659,11 @@ public sealed partial class FleetBoard
         if (claimableIds.Count > 0)
         {
             reasons.Add($"{claimableIds.Count} ready task(s)");
+        }
+
+        if (actionableBacklog > 0 && claimableIds.Count == 0)
+        {
+            reasons.Add($"{actionableBacklog} actionable backlog task(s)");
         }
 
         if (ShouldReportBacklogRefinement(
@@ -637,6 +695,9 @@ public sealed partial class FleetBoard
             },
             Capacity = capacity.ToStatus(),
             NeedsTick = reasons.Count > 0,
+            ActionableBacklog = actionableBacklog,
+            Stalled = stalled,
+            StallReason = stallReason,
             Reasons = reasons,
             InFlight = doing.Select(static row => new InFlightTask
             {
