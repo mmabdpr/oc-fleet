@@ -1013,10 +1013,13 @@ public sealed partial class FleetBoard
                 var entity = database.Tasks.SingleOrDefault(item => item.Id == taskId);
                 if (entity is not null)
                 {
-                    if (internalRetry)
+                    if (internalRetry || promoteBacklog)
                     {
-                        // The rescan retried this claim internally, so that
-                        // pass must not consume the task's retry budget.
+                        // A reverted promotion was never claimable work: the
+                        // task returns to backlog with its retry budget
+                        // unchanged, so the rescan (or the next claim_next
+                        // call) can try again instead of the task silently
+                        // falling out of the actionable backlog.
                         entity.Attempts = Math.Max(0, entity.Attempts - 1);
                     }
 
