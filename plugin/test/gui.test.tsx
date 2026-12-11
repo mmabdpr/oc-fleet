@@ -1,25 +1,47 @@
-import { describe, expect, it, vi } from "vitest"
+import { beforeEach, describe, expect, it, vi } from "vitest"
+import { createSignal } from "solid-js"
 import type { JSX } from "solid-js"
 import { render } from "solid-js/web"
 import { Command, MenuItem, Panel, TitlebarItem } from "@opencode/plugin/gui"
-import plugin, { Board, type ShellContext } from "../src/gui.tsx"
-import type { BoardTask, GuiSession, LoopInfo, Status } from "../src/gui-controller"
+import plugin, { Board, RulesPanel, TaskDetailPanel, type ShellContext } from "../src/gui.tsx"
+import { FleetGui } from "../src/gui-ipc"
+import type * as GuiIpc from "../src/gui-ipc"
+import type { BoardTask, GuiSession, LoopInfo, ProjectRule, Status, TaskDetail, TaskLink } from "../src/gui-controller"
+
+const ipc = vi.hoisted(() => ({ callServer: vi.fn(), clearInbox: vi.fn() }))
+
+vi.mock("../src/gui-ipc", async (importOriginal) => {
+    const actual = await importOriginal<typeof GuiIpc>()
+    return { ...actual, callServer: ipc.callServer, clearInbox: ipc.clearInbox }
+})
 
 // Collaboration tests: the JSX shell receives a narrow host context double. The
 // double renders real DOM nodes for the host's Button/Dialog primitives, so the
 // tests drive the same handlers a desktop user drives.
 
+const buttonHandlers = new WeakMap<HTMLButtonElement, (event: MouseEvent) => void>()
+
 function FakeButton(props: Parameters<ShellContext["ui"]["Button"]>[0]) {
-    return (
+    const handler = (event: MouseEvent) => props.onClick?.(event)
+    const element = (
         <button
             type="button"
             disabled={props.disabled}
             data-variant={props.variant ?? "neutral"}
-            onClick={(event: MouseEvent) => props.onClick?.(event)}
+            data-busy={String(props.busy ?? false)}
+            onClick={handler}
         >
             {props.children}
         </button>
-    )
+    ) as HTMLButtonElement
+    buttonHandlers.set(element, handler)
+    return element
+}
+
+function invokeButton(element: HTMLButtonElement) {
+    const handler = buttonHandlers.get(element)
+    if (!handler) throw new Error("button handler not found")
+    handler(new MouseEvent("click"))
 }
 
 function FakeDialog(props: Parameters<ShellContext["ui"]["Dialog"]>[0]) {
@@ -47,7 +69,7 @@ function deferred<T = unknown>() {
     return { promise, resolve, reject }
 }
 
-async function flush(rounds = 12) {
+async function flush(rounds = 40) {
     for (let index = 0; index < rounds; index += 1) await Promise.resolve()
 }
 
@@ -91,6 +113,72 @@ function boardTask(overrides: Partial<BoardTask> = {}): BoardTask {
 
 function loopInfo(overrides: Partial<LoopInfo> = {}): LoopInfo {
     return { paused: false, running: true, ticks: 3, ...overrides }
+}
+
+function projectRule(overrides: Partial<ProjectRule> = {}): ProjectRule {
+    return {
+        id: "R-0001",
+        title: "Rule title",
+        text: "Rule text",
+        kind: "requirement",
+        severity: "must",
+        enforcement: "command",
+        scope: ["src"],
+        source: "user",
+        active: true,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-02T00:00:00Z",
+        ...overrides,
+    }
+}
+
+function taskDetail(overrides: Partial<TaskDetail> = {}): TaskDetail {
+    return {
+        id: "T-0001",
+        title: "Alpha",
+        status: "doing",
+        touches: [],
+        size: "S",
+        risk: "standard",
+        priority: 50,
+        review_count: 2,
+        verify_required: false,
+        attempts: 0,
+        block_count: 0,
+        iteration: 1,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-02T00:00:00Z",
+        deps: [],
+        dependents: [],
+        deps_done: true,
+        approvals: 1,
+        approving_families: [],
+        review_total: 0,
+        verified: false,
+        lease_expired: false,
+        can_finish: false,
+        ...overrides,
+    }
+}
+
+function link(overrides: Partial<TaskLink> = {}): TaskLink {
+    return { id: "T-0000", title: "Linked task", status: "ready", ...overrides }
+}
+
+function divByText(container: HTMLElement, text: string, style?: (element: HTMLElement) => boolean) {
+    const found = [...container.querySelectorAll<HTMLElement>("div")].find(
+        (element) => element.textContent === text && (!style || style(element)),
+    )
+    if (!found) throw new Error(`div not found: ${text}`)
+    return found
+}
+
+function clickableCard(container: HTMLElement, text: string) {
+    const found = [...container.querySelectorAll<HTMLElement>("div")].find(
+        (element) => element.textContent?.includes(text) && element.style.cursor === "pointer",
+    )
+    if (!found) throw new Error(`clickable card not found: ${text}`)
+    return found
 }
 
 function createHarness(handlers: Record<string, Handler> = {}) {
@@ -234,6 +322,68 @@ function hasButton(container: HTMLElement, text: string): boolean {
 }
 
 describe("gui shell", () => {
+    beforeEach(() => {
+        ipc.callServer.mockReset()
+        ipc.clearInbox.mockReset()
+    })
+
+    it("wires the Fleet GUI IPC bridge from the plugin entry point", async () => {
+        type BridgeMethod = (input: Record<string, unknown>) => Promise<unknown>
+        const provided: Array<{ token: unknown; value: Record<string, BridgeMethod> }> = []
+        const host = {
+            provide: (token: unknown, value: Record<string, BridgeMethod>) => {
+                provided.push({ token, value })
+            },
+        }
+        plugin.main!(host as never)
+
+        expect(provided).toHaveLength(1)
+        expect(provided[0].token).toBe(FleetGui)
+        const bridge = provided[0].value
+
+        ipc.callServer.mockResolvedValueOnce({ ok: true })
+        await bridge.ensure({ root: "/repo" })
+        expect(ipc.callServer).toHaveBeenLastCalledWith(host, "/repo", "ensure", {})
+
+        await bridge.call({ root: "/repo", method: "board_tasks", params: { limit: 2 } })
+        expect(ipc.callServer).toHaveBeenLastCalledWith(host, "/repo", "call", {
+            method: "board_tasks",
+            params: { limit: 2 },
+        })
+
+        await bridge.tick({ root: "/repo" })
+        expect(ipc.callServer).toHaveBeenLastCalledWith(host, "/repo", "tick", {
+            force: true,
+            parent: undefined,
+        })
+        await bridge.tick({ root: "/repo", force: false, parent: "ses_parent" })
+        expect(ipc.callServer).toHaveBeenLastCalledWith(host, "/repo", "tick", {
+            force: false,
+            parent: "ses_parent",
+        })
+
+        await bridge.resume({ root: "/repo" })
+        expect(ipc.callServer).toHaveBeenLastCalledWith(host, "/repo", "resume", {})
+        await bridge.loop({ root: "/repo" })
+        expect(ipc.callServer).toHaveBeenLastCalledWith(host, "/repo", "loop", {})
+
+        ipc.callServer.mockResolvedValueOnce({})
+        await bridge.pause({ root: "/repo" })
+        expect(ipc.clearInbox).not.toHaveBeenCalled()
+
+        ipc.callServer.mockResolvedValueOnce({ session: "ses_paused" })
+        ipc.clearInbox.mockResolvedValueOnce(1)
+        await bridge.pause({ root: "/repo" })
+        expect(ipc.clearInbox).toHaveBeenCalledWith(host, "ses_paused")
+
+        const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined)
+        ipc.callServer.mockResolvedValueOnce({ session: "ses_broken" })
+        ipc.clearInbox.mockRejectedValueOnce(new Error("inbox down"))
+        await bridge.pause({ root: "/repo" })
+        expect(consoleError).toHaveBeenCalledWith("[oc-fleet] cannot clear paused loop inbox: inbox down")
+        consoleError.mockRestore()
+    })
+
     it("registers the panel, commands, menu item, and titlebar item", () => {
         const harness = createHarness()
         plugin.setup!(harness.setup as never)
@@ -261,6 +411,8 @@ describe("gui shell", () => {
             expect(mounted.container.textContent).toContain("Fleet board")
             expect(mounted.container.textContent).toContain("1 ready")
             expect(mounted.container.textContent).toContain("T-0001")
+            button(mounted.container, "board.viewPopup").click()
+            expect(harness.handles).toHaveLength(1)
         } finally {
             mounted.dispose()
         }
@@ -459,8 +611,743 @@ describe("gui shell", () => {
             button(mounted.container, "board.refresh").click()
             await flush()
             expect(hasButton(mounted.container, "board.openLoop")).toBe(false)
-            openLoop.click()
-            openCoordinator.click()
+            invokeButton(openLoop)
+            invokeButton(openCoordinator)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("renders the missing-board notice and recovers from refresh errors", async () => {
+        let ensure: Record<string, unknown> = { ok: true, initialized: false }
+        let failBoard = false
+        const harness = createHarness({
+            ensure: () => ({ result: ensure }),
+            board_tasks: () => {
+                if (failBoard) throw new Error("board exploded")
+                return { result: [] }
+            },
+            status: () => ({ result: status() }),
+            loop: () => loopInfo(),
+        })
+
+        const missing = mount(() => <Board ctx={harness.shell} session={session()} />)
+        try {
+            await flush()
+            expect(missing.container.textContent).toContain("board.notInitialized")
+            expect(missing.container.textContent).toContain("board.notInitializedWorkspace: /repo")
+            expect(missing.container.textContent).toContain("board.notInitializedDetail")
+        } finally {
+            missing.dispose()
+        }
+
+        ensure = { ok: true, initialized: true }
+        failBoard = true
+        const broken = mount(() => <Board ctx={harness.shell} session={session()} />)
+        try {
+            await flush()
+            expect(broken.container.textContent).toContain("board exploded")
+            failBoard = false
+            button(broken.container, "board.retry").click()
+            await flush()
+            expect(broken.container.textContent).not.toContain("board exploded")
+            expect(broken.container.textContent).toContain("board.noTasks")
+        } finally {
+            broken.dispose()
+        }
+    })
+
+    it("animates the loading spinner and reports background poll failures", async () => {
+        vi.useFakeTimers()
+        try {
+            const pending = createHarness({ ensure: () => new Promise(() => undefined) })
+            const loading = mount(() => <Board ctx={pending.shell} session={session()} />)
+            try {
+                await flush()
+                expect(loading.container.textContent).toContain("⠋")
+                await vi.advanceTimersByTimeAsync(120)
+                expect(loading.container.textContent).toContain("⠙")
+            } finally {
+                loading.dispose()
+            }
+
+            let failBoard = false
+            const harness = createHarness({
+                ensure: () => ({ result: { ok: true, initialized: true } }),
+                board_tasks: () => {
+                    if (failBoard) throw new Error("background down")
+                    return { result: [boardTask()] }
+                },
+                status: () => ({ result: status() }),
+                loop: () => loopInfo(),
+            })
+            const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined)
+            const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+            try {
+                await flush()
+                failBoard = true
+                await vi.advanceTimersByTimeAsync(3000)
+                await flush()
+                expect(consoleError).toHaveBeenCalledWith("[oc-fleet] background refresh failed: background down")
+            } finally {
+                mounted.dispose()
+                consoleError.mockRestore()
+            }
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it("opens a board card into the task detail panel", async () => {
+        const detail = taskDetail({ acceptance: "Done when" })
+        const harness = createHarness({
+            ensure: () => ({ result: { ok: true, initialized: true } }),
+            board_tasks: () => ({ result: [boardTask({ id: "T-0001", title: "Alpha" })] }),
+            status: () => ({ result: status() }),
+            loop: () => loopInfo(),
+            show: () => ({ result: detail }),
+        })
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+        try {
+            await flush()
+            clickableCard(mounted.container, "Alpha").click()
+            await flush()
+            expect(harness.bridge.call).toHaveBeenCalledWith({
+                root: "/repo",
+                method: "show",
+                params: { id: "T-0001", reviews: true },
+            })
+            expect(mounted.container.textContent).toContain("Acceptance criteria")
+            expect(mounted.container.textContent).toContain("Done when")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("drives rules and task detail interactions through the board", async () => {
+        const alpha = taskDetail({
+            id: "T-0001",
+            title: "Alpha",
+            status: "blocked",
+            blocked_reason: "waiting",
+            acceptance: "Done when",
+            deps: ["T-0000"],
+            children: [{ id: "T-0002", title: "Child", status: "ready" }],
+        })
+        const dependency = taskDetail({ id: "T-0000", title: "Dependency", status: "done" })
+        const child = taskDetail({ id: "T-0002", title: "Child", status: "ready" })
+        const rule = projectRule({ source_task: "T-0001", prevention_task: "T-0000" })
+        const harness = createHarness({
+            ensure: () => ({ result: { ok: true, initialized: true } }),
+            board_tasks: () => ({
+                result: [boardTask({ id: "T-0001", title: "Alpha", status: "blocked" })],
+            }),
+            status: () => ({ result: status() }),
+            loop: () => loopInfo(),
+            rules: () => ({ result: { count: 1, rules: [rule], markdown: "" } }),
+            rule_archive: () => ({ result: {} }),
+            list: () => ({ result: [boardTask({ id: "T-0001", title: "Alpha", status: "blocked" })] }),
+            show: (input) => {
+                const params = (input as { params?: Record<string, unknown> }).params
+                return {
+                    result: params?.id === "T-0000" ? dependency : params?.id === "T-0002" ? child : alpha,
+                }
+            },
+        })
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+        try {
+            await flush()
+            button(mounted.container, "board.rules").click()
+            await flush()
+            expect(mounted.container.textContent).toContain("Project rules")
+            expect(mounted.container.textContent).toContain("R-0001")
+
+            button(mounted.container, "Refresh").click()
+            await flush()
+
+            harness.dialogs.prompt.mockResolvedValueOnce("Rule title").mockResolvedValueOnce("Rule text")
+            harness.dialogs.select.mockResolvedValueOnce("must")
+            button(mounted.container, "Add rule").click()
+            await flush()
+
+            harness.dialogs.confirm.mockResolvedValueOnce(true)
+            buttons(mounted.container)
+                .filter((item) => item.textContent === "Archive")[0]
+                .click()
+            await flush()
+            expect(harness.bridge.call).toHaveBeenCalledWith({
+                root: "/repo",
+                method: "rule_archive",
+                params: { id: "R-0001" },
+            })
+
+            divByText(mounted.container, "from T-0001").click()
+            await flush()
+            expect(mounted.container.textContent).toContain("Blocked: waiting")
+
+            clickableCard(mounted.container, "unknown").click()
+            await flush()
+            expect(hasButton(mounted.container, "← Back")).toBe(true)
+            divByText(mounted.container, "T-0001", (element) => element.style.textDecoration === "underline").click()
+            await flush()
+
+            clickableCard(mounted.container, "unknown").click()
+            await flush()
+            button(mounted.container, "← Back").click()
+            await flush()
+
+            button(mounted.container, "Refresh").click()
+            await flush()
+            clickableCard(mounted.container, "Child").click()
+            await flush()
+            expect(harness.bridge.call).toHaveBeenCalledWith({
+                root: "/repo",
+                method: "show",
+                params: { id: "T-0002", reviews: true },
+            })
+
+            button(mounted.container, "Close").click()
+            await flush()
+            expect(mounted.container.textContent).not.toContain("Acceptance criteria")
+
+            harness.dialogs.select.mockResolvedValueOnce("T-0001").mockResolvedValueOnce("show")
+            button(mounted.container, "Task actions").click()
+            await flush()
+            expect(mounted.container.textContent).toContain("Acceptance criteria")
+
+            harness.dialogs.select.mockResolvedValueOnce("T-0001").mockResolvedValueOnce("unblock")
+            harness.dialogs.confirm.mockResolvedValueOnce(true)
+            button(mounted.container, "Task actions").click()
+            await flush()
+            expect(harness.bridge.call).toHaveBeenCalledWith({
+                root: "/repo",
+                method: "unblock",
+                params: { id: "T-0001" },
+            })
+
+            harness.dialogs.select.mockResolvedValueOnce(undefined)
+            const detailActions = buttons(mounted.container)
+                .filter((item) => item.textContent === "Task actions")
+                .at(-1)!
+            detailActions.click()
+            await flush()
+            expect(mounted.container.textContent).not.toContain("Acceptance criteria")
+            invokeButton(detailActions)
+            await flush()
+
+            harness.dialogs.select.mockResolvedValueOnce("task")
+            button(mounted.container, "Fleet actions").click()
+            await flush()
+            expect(harness.dialogs.alert).toHaveBeenCalledWith({
+                title: "Fleet actions",
+                description: "Select a task first.",
+            })
+
+            harness.dialogs.select.mockResolvedValueOnce("T-0001").mockResolvedValueOnce("block")
+            harness.dialogs.prompt.mockResolvedValueOnce("stuck")
+            harness.dialogs.confirm.mockResolvedValueOnce(false)
+            button(mounted.container, "Task actions").click()
+            await flush()
+            expect(harness.dialogs.confirm).toHaveBeenCalled()
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("renders every rules panel state and rule field", async () => {
+        const harness = createHarness()
+        const calls = {
+            close: vi.fn(),
+            refresh: vi.fn(),
+            add: vi.fn(),
+            archive: vi.fn(),
+            openTask: vi.fn(),
+        }
+        const [rules, setRules] = createSignal<ProjectRule[]>([])
+        const [loading, setLoading] = createSignal(false)
+        const [error, setError] = createSignal<string | null>(null)
+        const mounted = mount(() => (
+            <RulesPanel
+                ctx={harness.shell}
+                rules={rules()}
+                loading={loading()}
+                error={error()}
+                onClose={calls.close}
+                onRefresh={calls.refresh}
+                onAdd={calls.add}
+                onArchive={calls.archive}
+                onOpenTask={calls.openTask}
+            />
+        ))
+        try {
+            expect(mounted.container.textContent).toContain("No project rules recorded")
+            setError("rules exploded")
+            setLoading(true)
+            await flush()
+            expect(mounted.container.textContent).toContain("rules exploded")
+            expect(mounted.container.textContent).toContain("Loading rules…")
+
+            const must = projectRule({
+                source_task: "T-0001",
+                prevention_task: "T-0002",
+                check: "npm test",
+            })
+            const should = projectRule({
+                id: "R-0002",
+                severity: "should",
+                kind: "policy",
+                enforcement: "review",
+                scope: [],
+                active: false,
+                check: undefined,
+                source_task: undefined,
+                prevention_task: undefined,
+            })
+            setRules([must, should])
+            setLoading(false)
+            setError(null)
+            await flush()
+            expect(mounted.container.textContent).toContain("2 active")
+            expect(mounted.container.textContent).toContain("must")
+            expect(mounted.container.textContent).toContain("should")
+            expect(mounted.container.textContent).toContain("archived")
+            expect(mounted.container.textContent).toContain("repo-wide")
+            expect(mounted.container.textContent).toContain("check: npm test")
+            expect(mounted.container.textContent).toContain("from T-0001")
+            expect(mounted.container.textContent).toContain("prevention T-0002")
+
+            button(mounted.container, "Refresh").click()
+            button(mounted.container, "Add rule").click()
+            button(mounted.container, "Close").click()
+            expect(calls.refresh).toHaveBeenCalled()
+            expect(calls.add).toHaveBeenCalled()
+            expect(calls.close).toHaveBeenCalledTimes(1)
+
+            buttons(mounted.container)
+                .filter((item) => item.textContent === "Archive")[0]
+                .click()
+            expect(calls.archive).toHaveBeenCalledWith(must)
+
+            divByText(mounted.container, "from T-0001").click()
+            divByText(mounted.container, "prevention T-0002").click()
+            expect(calls.openTask).toHaveBeenNthCalledWith(1, "T-0001")
+            expect(calls.openTask).toHaveBeenNthCalledWith(2, "T-0002")
+
+            const backdrop = mounted.container.firstElementChild as HTMLElement
+            const panel = backdrop.firstElementChild as HTMLElement
+            panel.click()
+            expect(calls.close).toHaveBeenCalledTimes(1)
+            backdrop.click()
+            expect(calls.close).toHaveBeenCalledTimes(2)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("renders task detail loading, error, and empty states", async () => {
+        const harness = createHarness()
+        const calls = {
+            close: vi.fn(),
+            refresh: vi.fn(),
+            back: vi.fn(),
+            trail: vi.fn(),
+            actions: vi.fn(),
+            openTask: vi.fn(),
+        }
+        const [task, setTask] = createSignal<TaskDetail | null>(null)
+        const [loading, setLoading] = createSignal(true)
+        const [error] = createSignal<string | null>("detail exploded")
+        const [canBack] = createSignal(false)
+        const [trail] = createSignal<TaskLink[]>([])
+        const mounted = mount(() => (
+            <TaskDetailPanel
+                ctx={harness.shell}
+                id="T-0001"
+                task={task()}
+                loading={loading()}
+                error={error()}
+                onClose={calls.close}
+                onRefresh={calls.refresh}
+                onBack={calls.back}
+                canBack={canBack()}
+                trail={trail()}
+                onTrail={calls.trail}
+                childTasks={[]}
+                dependencyTasks={[]}
+                onActions={calls.actions}
+                onOpenTask={calls.openTask}
+            />
+        ))
+        try {
+            expect(mounted.container.textContent).toContain("Loading task…")
+            expect(mounted.container.textContent).toContain("Loading task details…")
+            expect(mounted.container.textContent).toContain("detail exploded")
+            expect(button(mounted.container, "Task actions").disabled).toBe(true)
+            expect(hasButton(mounted.container, "← Back")).toBe(false)
+
+            button(mounted.container, "Close").click()
+            button(mounted.container, "Refresh").click()
+            expect(calls.close).toHaveBeenCalled()
+            expect(calls.refresh).toHaveBeenCalled()
+            invokeButton(button(mounted.container, "Task actions"))
+            expect(calls.actions).toHaveBeenCalled()
+
+            setLoading(false)
+            await flush()
+            expect(mounted.container.textContent).not.toContain("Loading task details…")
+
+            setTask(taskDetail({ title: "Loaded", acceptance: "done" }))
+            await flush()
+            expect(mounted.container.textContent).toContain("Loaded")
+            expect(mounted.container.textContent).toContain("done")
+            expect(button(mounted.container, "Task actions").disabled).toBe(false)
+
+            setTask(null)
+            await flush()
+            expect(mounted.container.textContent).toContain("Loading task…")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("renders every task detail section, state, and action", async () => {
+        const harness = createHarness()
+        const calls = {
+            close: vi.fn(),
+            refresh: vi.fn(),
+            back: vi.fn(),
+            trail: vi.fn(),
+            actions: vi.fn(),
+            openTask: vi.fn(),
+        }
+        const full = taskDetail({
+            status: "blocked",
+            blocked_reason: "waiting",
+            parent_id: "T-0000",
+            verify_required: true,
+            verified: false,
+            acceptance: "done when",
+            checkpoint: "next step",
+            body: "# One\n## Two\n### Three\n- bullet\n```\ncode line\n```\nplain paragraph",
+            deps: ["T-0000"],
+            children: [{ id: "T-0002", title: "Child", status: "ready" }],
+            reviews: [
+                {
+                    id: 1,
+                    at: "2026-01-01T00:00:00Z",
+                    model_family: "primary",
+                    verdict: "APPROVE",
+                    summary: "",
+                    findings: "",
+                },
+                {
+                    id: 2,
+                    at: "2026-01-01T00:00:00Z",
+                    model_family: "secondary",
+                    verdict: "BLOCK",
+                    summary: "needs work",
+                    findings: "file.ts:1",
+                },
+            ],
+            verifications: [
+                { id: 1, at: "2026-01-01T00:00:00Z", status: "PASS", evidence: "" },
+                { id: 2, at: "2026-01-01T00:00:00Z", status: "FAIL", evidence: "failure log" },
+            ],
+            events: [
+                { id: 1, at: "2026-01-01T00:00:00Z", kind: "created" },
+                { id: 2, at: "2026-01-01T00:00:00Z", kind: "updated", actor: "worker", data: {} },
+                {
+                    id: 3,
+                    at: "2026-01-01T00:00:00Z",
+                    kind: "moved",
+                    actor: "worker",
+                    data: { from: "ready" },
+                },
+            ],
+            sync_reference: "#42",
+            delivery: {
+                pull_request_number: 42,
+                url: "https://example.test/pr/42",
+                checks_total: 2,
+                checks_passing: 2,
+                checks_state: "green",
+                review_state: "approved",
+                mergeable: "clean",
+                merged: false,
+            },
+        })
+        const [task, setTask] = createSignal<TaskDetail | null>(full)
+        const [trail, setTrail] = createSignal<TaskLink[]>([
+            link({ id: "T-0000", title: "Dependency" }),
+            link({ id: "T-0001", title: "Alpha", status: "blocked" }),
+        ])
+        const [canBack, setCanBack] = createSignal(true)
+        const [dependencies, setDependencies] = createSignal<TaskLink[]>([link({ id: "T-0000", title: "Dependency" })])
+        const [children, setChildren] = createSignal<TaskLink[]>([link({ id: "T-0002", title: "Child" })])
+        const [loading, setLoading] = createSignal(false)
+        const mounted = mount(() => (
+            <TaskDetailPanel
+                ctx={harness.shell}
+                id="T-0001"
+                task={task()}
+                loading={loading()}
+                error={null}
+                onClose={calls.close}
+                onRefresh={calls.refresh}
+                onBack={calls.back}
+                canBack={canBack()}
+                trail={trail()}
+                onTrail={calls.trail}
+                childTasks={children()}
+                dependencyTasks={dependencies()}
+                onActions={calls.actions}
+                onOpenTask={calls.openTask}
+            />
+        ))
+        try {
+            expect(mounted.container.textContent).toContain("Blocked: waiting")
+            expect(mounted.container.textContent).toContain("verification required")
+            expect(mounted.container.textContent).toContain("1/2 approvals")
+            expect(mounted.container.textContent).toContain("Acceptance criteria")
+            expect(mounted.container.textContent).toContain("Checkpoint")
+            expect(mounted.container.textContent).toContain("One")
+            expect(mounted.container.textContent).toContain("Two")
+            expect(mounted.container.textContent).toContain("Three")
+            expect(mounted.container.textContent).toContain("• bullet")
+            expect(mounted.container.textContent).toContain("code line")
+            expect(mounted.container.textContent).toContain("plain paragraph")
+            expect(mounted.container.textContent).toContain("Dependencies (1)")
+            expect(mounted.container.textContent).toContain("Children (1)")
+            expect(mounted.container.textContent).toContain("needs work")
+            expect(mounted.container.textContent).toContain("file.ts:1")
+            expect(mounted.container.textContent).toContain("PASS")
+            expect(mounted.container.textContent).toContain("FAIL")
+            expect(mounted.container.textContent).toContain("failure log")
+            expect(mounted.container.textContent).toContain("Remote sync")
+            expect(mounted.container.textContent).toContain("#42")
+            expect(mounted.container.textContent).toContain("Delivery")
+            expect(mounted.container.textContent).toContain("Activity")
+            expect(mounted.container.textContent).toContain("system")
+            expect(mounted.container.textContent).toContain("worker")
+            expect(mounted.container.textContent).toContain("Raw task record")
+
+            button(mounted.container, "← Back").click()
+            button(mounted.container, "Refresh").click()
+            expect(calls.back).toHaveBeenCalled()
+            expect(calls.refresh).toHaveBeenCalled()
+
+            divByText(mounted.container, "T-0000", (element) => element.style.textDecoration === "underline").click()
+            expect(calls.trail).toHaveBeenCalledWith("T-0000", 0)
+
+            const openTaskCalls = calls.openTask.mock.calls.length
+            const parentLink = [...mounted.container.querySelectorAll<HTMLElement>("div")]
+                .filter((element) => element.textContent === "T-0000" && element.style.textDecoration === "underline")
+                .at(-1)!
+            parentLink.click()
+            expect(calls.openTask).toHaveBeenCalledWith("T-0000")
+            clickableCard(mounted.container, "Dependency").click()
+            clickableCard(mounted.container, "Child").click()
+            expect(calls.openTask).toHaveBeenCalledTimes(openTaskCalls + 3)
+
+            button(mounted.container, "Task actions").click()
+            button(mounted.container, "Close").click()
+            expect(calls.actions).toHaveBeenCalled()
+            expect(calls.close).toHaveBeenCalled()
+
+            setTask(
+                taskDetail({
+                    parent_id: "T-0001",
+                    status: "cancelled",
+                    blocked_reason: "obsolete",
+                    verify_required: true,
+                    verified: true,
+                    acceptance: " ",
+                    checkpoint: "",
+                }),
+            )
+            await flush()
+            expect(mounted.container.textContent).toContain("Cancelled: obsolete")
+            expect(mounted.container.textContent).toContain("verified")
+            const before = calls.openTask.mock.calls.length
+            const parentValue = [...mounted.container.querySelectorAll<HTMLElement>("div")].find(
+                (element) => element.textContent === "T-0001" && element.style.textDecoration === "",
+            )
+            parentValue?.click()
+            expect(calls.openTask).toHaveBeenCalledTimes(before)
+
+            setTask(
+                taskDetail({
+                    status: "cancelled",
+                    blocked_reason: "obsolete",
+                    verify_required: false,
+                    body: undefined,
+                    acceptance: undefined,
+                    checkpoint: undefined,
+                    deps: [],
+                    children: undefined,
+                    reviews: undefined,
+                    verifications: undefined,
+                    events: undefined,
+                    delivery: undefined,
+                    sync_reference: undefined,
+                }),
+            )
+            setDependencies([])
+            setChildren([])
+            await flush()
+            expect(mounted.container.textContent).toContain("No dependencies.")
+            expect(mounted.container.textContent).toContain("No children.")
+            expect(mounted.container.textContent).toContain("No reviews recorded.")
+            expect(mounted.container.textContent).toContain("No verification recorded.")
+            expect(mounted.container.textContent).toContain("No activity recorded.")
+            expect(mounted.container.textContent).toContain("—")
+
+            setTrail([link({ id: "T-0001" })])
+            setCanBack(false)
+            await flush()
+            expect(hasButton(mounted.container, "← Back")).toBe(false)
+
+            setLoading(true)
+            await flush()
+            expect(button(mounted.container, "Refresh").dataset.busy).toBe("true")
+
+            setTask(null)
+            setLoading(false)
+            await flush()
+            expect(mounted.container.textContent).toContain("Loading task…")
+            expect(mounted.container.textContent).not.toContain("Raw task record")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("reads nullable task collections when a render pass clears them", () => {
+        const harness = createHarness()
+        const calls = {
+            close: vi.fn(),
+            refresh: vi.fn(),
+            back: vi.fn(),
+            trail: vi.fn(),
+            actions: vi.fn(),
+            openTask: vi.fn(),
+        }
+        let bodyReads = 0
+        let reviewReads = 0
+        let verificationReads = 0
+        let eventReads = 0
+        const base = taskDetail({
+            status: "blocked",
+            blocked_reason: "waiting",
+            acceptance: "acceptance",
+            checkpoint: "checkpoint",
+            reviews: [
+                {
+                    id: 1,
+                    at: "2026-01-01T00:00:00Z",
+                    model_family: "primary",
+                    verdict: "APPROVE",
+                    summary: "summary",
+                    findings: "",
+                },
+            ],
+            verifications: [{ id: 1, at: "2026-01-01T00:00:00Z", status: "PASS", evidence: "" }],
+            events: [{ id: 1, at: "2026-01-01T00:00:00Z", kind: "created", actor: "worker" }],
+        })
+        const guarded: TaskDetail = {
+            ...base,
+            get body() {
+                bodyReads += 1
+                return bodyReads === 1 ? "# Body" : undefined
+            },
+            get reviews() {
+                reviewReads += 1
+                return reviewReads === 1 ? base.reviews : undefined
+            },
+            get verifications() {
+                verificationReads += 1
+                return verificationReads === 1 ? base.verifications : undefined
+            },
+            get events() {
+                eventReads += 1
+                return eventReads === 1 ? base.events : undefined
+            },
+        }
+        const mounted = mount(() => (
+            <TaskDetailPanel
+                ctx={harness.shell}
+                id="T-0001"
+                task={guarded}
+                loading={false}
+                error={null}
+                onClose={calls.close}
+                onRefresh={calls.refresh}
+                onBack={calls.back}
+                canBack={false}
+                trail={[]}
+                onTrail={calls.trail}
+                childTasks={[]}
+                dependencyTasks={[]}
+                onActions={calls.actions}
+                onOpenTask={calls.openTask}
+            />
+        ))
+        try {
+            expect(mounted.container.textContent).toContain("Blocked: waiting")
+            expect(mounted.container.textContent).toContain("Acceptance criteria")
+            expect(mounted.container.textContent).toContain("Checkpoint")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("guards detail metadata when the task clears during a render pass", () => {
+        const harness = createHarness()
+        const calls = {
+            close: vi.fn(),
+            refresh: vi.fn(),
+            back: vi.fn(),
+            trail: vi.fn(),
+            actions: vi.fn(),
+            openTask: vi.fn(),
+        }
+        let blockedReads = 0
+        let clearTask = false
+        const base = taskDetail({ status: "blocked", blocked_reason: "waiting" })
+        const guarded: TaskDetail = {
+            ...base,
+            get blocked_reason() {
+                blockedReads += 1
+                if (blockedReads === 2) clearTask = true
+                return "waiting"
+            },
+        }
+        const props = {
+            ctx: harness.shell,
+            id: "T-0001",
+            get task() {
+                if (clearTask) {
+                    clearTask = false
+                    return null
+                }
+                return guarded
+            },
+            loading: false,
+            error: null,
+            onClose: calls.close,
+            onRefresh: calls.refresh,
+            onBack: calls.back,
+            canBack: false,
+            trail: [],
+            onTrail: calls.trail,
+            childTasks: [],
+            dependencyTasks: [],
+            onActions: calls.actions,
+            onOpenTask: calls.openTask,
+        }
+        const mounted = mount(() => TaskDetailPanel(props))
+        try {
+            expect(mounted.container.textContent).toContain("Blocked: waiting")
+            expect(blockedReads).toBeGreaterThanOrEqual(2)
         } finally {
             mounted.dispose()
         }
