@@ -1064,6 +1064,58 @@ public sealed class DeliveryCoverageTests
     }
 
     [Fact]
+    public void RefreshDeliveryDiscoversTheConfiguredBaseBranch()
+    {
+        using var harness = new Harness();
+        harness.Config.BaseBranch = "dev";
+        harness.RemoveBaseBranchMeta();
+        var task = harness.NewTask(harness.Worktree);
+        Script(harness.Process, Ok(GithubFind(17)), Ok(GithubView()));
+
+        var record = harness.Board.RefreshDelivery(task);
+
+        Assert.Equal("dev", record.BaseBranch);
+        Assert.Equal("dev", new FleetDeliveries(harness.Root).Get(task)!.BaseBranch);
+    }
+
+    [Fact]
+    public void RefreshDeliveryResolvesAMissingBaseBranchToTheConfiguredBranch()
+    {
+        using var harness = new Harness();
+        harness.Config.BaseBranch = "dev";
+        harness.RemoveBaseBranchMeta();
+        var task = harness.NewTask(harness.Worktree);
+        var path = FleetRoot.DeliveriesPath(harness.Root);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, $$"""
+            {
+              "schema": 1,
+              "tasks": [
+                {
+                  "task_id": "{{task}}",
+                  "branch": "fleet/{{task}}",
+                  "provider": "github",
+                  "pull_request_number": 7,
+                  "url": "https://github.com/acme/repo/pull/7",
+                  "head_sha": "reviewed-head",
+                  "checks_state": "success",
+                  "review_state": "approved",
+                  "mergeable": "MERGEABLE"
+                }
+              ]
+            }
+            """);
+        Script(harness.Process, Ok(GithubView()));
+
+        var record = harness.Board.RefreshDelivery(task);
+
+        Assert.Equal("dev", record.BaseBranch);
+        Assert.Equal("dev", new FleetDeliveries(harness.Root).Get(task)!.BaseBranch);
+        Assert.Equal(7, record.PullRequestNumber);
+        Assert.Equal(Head, record.HeadSha);
+    }
+
+    [Fact]
     public void RefreshDeliveryDiscoverRequiresARemoteAndAnOpenRequest()
     {
         using var noRemote = new Harness(recordRemote: false);
