@@ -11,6 +11,14 @@ internal union MergeOutcome(MergedTask, MergeConflictOutcome, MergeSkipped);
 
 public sealed partial class FleetBoard
 {
+    private readonly IGit _git = GitRunnerAdapter.Instance;
+
+    internal FleetBoard(string root, FleetDbContextFactory contexts, FleetConfig config, IGit git)
+        : this(root, contexts, config)
+    {
+        _git = git;
+    }
+
     public IntegrationResult Integrate(
         IReadOnlyList<string>? taskIds = null,
         bool auto = false,
@@ -46,7 +54,7 @@ public sealed partial class FleetBoard
         }
 
         var (integrationPath, integrationBranch) = EnsureIntegrationWorktree();
-        var dirty = GitRunner.Run(integrationPath, "status", "--porcelain");
+        var dirty = _git.Run(integrationPath, "status", "--porcelain");
         if (!string.IsNullOrWhiteSpace(dirty.StdOut))
         {
             throw new FleetException(
@@ -123,7 +131,7 @@ public sealed partial class FleetBoard
                 continue;
             }
 
-            var status = GitRunner.Run(path, "status", "--porcelain");
+            var status = _git.Run(path, "status", "--porcelain");
             if (!string.IsNullOrWhiteSpace(status.StdOut) && !force)
             {
                 skipped.Add(new GcSkipped { Id = task.Id, Reason = "worktree is dirty" });
@@ -142,7 +150,7 @@ public sealed partial class FleetBoard
                 args.Add("--force");
             }
 
-            var result = GitRunner.Run(Root, [.. args]);
+            var result = _git.Run(Root, [.. args]);
             if (result.ExitCode != 0)
             {
                 skipped.Add(new GcSkipped { Id = task.Id, Reason = result.Detail });
@@ -150,12 +158,12 @@ public sealed partial class FleetBoard
             }
 
             var branch = task.Branch ?? BranchName(task.Id);
-            _ = GitRunner.Run(Root, "branch", "-d", branch);
+            _ = _git.Run(Root, "branch", "-d", branch);
             ClearWorktree(task.Id, actor, true);
             removed.Add(task.Id);
         }
 
-        _ = GitRunner.Run(Root, "worktree", "prune");
+        _ = _git.Run(Root, "worktree", "prune");
         return new GcResult { Removed = removed, Skipped = skipped, DryRun = dryRun };
     }
 
@@ -189,14 +197,14 @@ public sealed partial class FleetBoard
         string actor)
     {
         var taskBranch = task.Branch ?? BranchName(task.Id);
-        if (!GitRunner.RefExists(Root, taskBranch))
+        if (!_git.RefExists(Root, taskBranch))
         {
             var reason = $"integration branch {taskBranch} is missing";
             BlockTask(task.Id, reason, actor);
             return new MergeSkipped(task.Id, reason);
         }
 
-        var merge = GitRunner.Run(
+        var merge = _git.Run(
             integrationPath,
             "merge",
             "--no-ff",
@@ -206,7 +214,7 @@ public sealed partial class FleetBoard
         if (merge.ExitCode != 0)
         {
             var files = ConflictFiles(integrationPath);
-            _ = GitRunner.Run(integrationPath, "merge", "--abort");
+            _ = _git.Run(integrationPath, "merge", "--abort");
             BlockTask(
                 task.Id,
                 "merge conflict: " + (files.Length > 0 ? string.Join(", ", files) : "unknown files"),
@@ -249,19 +257,18 @@ public sealed partial class FleetBoard
             return new MergeConflictOutcome(task.Id, files, resolverId);
         }
 
-        var sha = GitRunner.Out(integrationPath, ["rev-parse", "HEAD"]) ?? string.Empty;
+        var sha = _git.Out(integrationPath, ["rev-parse", "HEAD"]) ?? string.Empty;
         var parent = task.ParentId is null ? null : GetTask(task.ParentId);
         var parentBranch = parent?.Branch ?? (parent is null ? null : BranchName(parent.Id));
         var parentBlocked = parent is not null
                             && parent.Status == TaskStatus.Blocked
                             && (parent.BlockedReason ?? string.Empty).StartsWith("merge conflict", StringComparison.Ordinal);
         var parentIsAncestor = parentBlocked
-                               && parentBranch is not null
-                               && GitRunner.Run(
+                               && _git.Run(
                                    integrationPath,
                                    "merge-base",
                                    "--is-ancestor",
-                                   parentBranch,
+                                   parentBranch!,
                                    "HEAD").ExitCode == 0;
 
         var stamp = FleetTime.UtcNow();
@@ -304,7 +311,7 @@ public sealed partial class FleetBoard
         var gitDirectory = Path.Combine(path, ".git");
         if (Directory.Exists(gitDirectory) || File.Exists(gitDirectory))
         {
-            if (!GitRunner.BranchExists(Root, branch))
+            if (!_git.BranchExists(Root, branch))
             {
                 throw new FleetException(
                     $"integration worktree exists but branch {branch} is missing",
@@ -323,20 +330,20 @@ public sealed partial class FleetBoard
 
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         GitResult result;
-        if (GitRunner.BranchExists(Root, branch))
+        if (_git.BranchExists(Root, branch))
         {
-            result = GitRunner.Run(Root, "worktree", "add", path, branch);
+            result = _git.Run(Root, "worktree", "add", path, branch);
         }
         else
         {
             using var database = _contexts.Create();
             var baseBranch = database.GetMeta("base_branch") ?? _config.BaseBranch ?? "main";
-            if (!GitRunner.RefExists(Root, baseBranch))
+            if (!_git.RefExists(Root, baseBranch))
             {
                 baseBranch = "HEAD";
             }
 
-            result = GitRunner.Run(Root, "worktree", "add", "-b", branch, path, baseBranch);
+            result = _git.Run(Root, "worktree", "add", "-b", branch, path, baseBranch);
         }
 
         if (result.ExitCode != 0)
@@ -349,8 +356,8 @@ public sealed partial class FleetBoard
         return (path, branch);
     }
 
-    private static string[] ConflictFiles(string path) =>
-        GitRunner.Run(path, "diff", "--name-only", "--diff-filter=U")
+    private string[] ConflictFiles(string path) =>
+        _git.Run(path, "diff", "--name-only", "--diff-filter=U")
             .StdOut.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
     private IntegrationTestResult? RunIntegrationTest(
@@ -413,8 +420,8 @@ public sealed partial class FleetBoard
             baseBranch = database.GetMeta("base_branch") ?? _config.BaseBranch ?? "main";
         }
 
-        var current = GitRunner.CurrentBranch(Root) ?? string.Empty;
-        var ancestor = GitRunner.Run(Root, "merge-base", "--is-ancestor", "HEAD", integrationBranch).ExitCode == 0;
+        var current = _git.CurrentBranch(Root) ?? string.Empty;
+        var ancestor = _git.Run(Root, "merge-base", "--is-ancestor", "HEAD", integrationBranch).ExitCode == 0;
         var reason = current != baseBranch
             ? $"main checkout is on {current}, not {baseBranch}"
             : !ancestor
@@ -428,8 +435,8 @@ public sealed partial class FleetBoard
         // Dirty paths do not block a fast-forward by themselves: Git permits the
         // update when local changes do not overlap the incoming paths, and aborts
         // safely before touching anything when they do overlap.
-        var merge = GitRunner.Run(Root, "merge", "--ff-only", integrationBranch);
-        var sha = GitRunner.Out(Root, ["rev-parse", "HEAD"]);
+        var merge = _git.Run(Root, "merge", "--ff-only", integrationBranch);
+        var sha = _git.Out(Root, ["rev-parse", "HEAD"]);
         var result = new PromotionResult
         {
             Ok = merge.ExitCode == 0,
