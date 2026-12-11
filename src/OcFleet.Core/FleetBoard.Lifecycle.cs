@@ -5,6 +5,12 @@ namespace OcFleet.Core;
 
 public sealed partial class FleetBoard
 {
+    // A failed automatic promotion restores the attempt it consumed, so the
+    // retry budget alone cannot stop a worktree failure that never clears.
+    // Bound repeated promotion failures instead: after this many the task is
+    // blocked with a visible reason instead of being retried forever.
+    private const int MaxPromotionFailures = 3;
+
     public FleetTask? ClaimNext(
         string owner = "fleet-worker",
         string? session = null,
@@ -1013,6 +1019,10 @@ public sealed partial class FleetBoard
                 var entity = database.Tasks.SingleOrDefault(item => item.Id == taskId);
                 if (entity is not null)
                 {
+                    var promotionFailures = promoteBacklog
+                        ? PriorPromotionFailures(database, taskId) + 1
+                        : 0;
+                    var promotionBlocked = promotionFailures >= MaxPromotionFailures;
                     if (internalRetry || promoteBacklog)
                     {
                         // A reverted promotion was never claimable work: the
@@ -1023,7 +1033,21 @@ public sealed partial class FleetBoard
                         entity.Attempts = Math.Max(0, entity.Attempts - 1);
                     }
 
-                    entity.Status = promoteBacklog ? TaskStatus.Backlog : TaskStatus.Ready;
+                    if (promotionBlocked)
+                    {
+                        // A persistent failure would otherwise livelock the
+                        // claim loop: every revert restores the attempt, so
+                        // surface the failure instead of retrying forever.
+                        entity.Status = TaskStatus.Blocked;
+                        entity.BlockedReason =
+                            $"automatic promotion failed {promotionFailures} times: worktree creation failed";
+                    }
+                    else
+                    {
+                        entity.Status = promoteBacklog ? TaskStatus.Backlog : TaskStatus.Ready;
+                        entity.BlockedReason = null;
+                    }
+
                     entity.Owner = null;
                     entity.OwnerSession = null;
                     entity.LeaseUntil = null;
@@ -1032,9 +1056,13 @@ public sealed partial class FleetBoard
                     entity.UpdatedAt = FleetTime.UtcNow();
                     database.LogEvent(
                         taskId,
-                        promoteBacklog ? "promotion_reverted" : "claim_reverted",
+                        promotionBlocked
+                            ? "promotion_blocked"
+                            : promoteBacklog
+                                ? "promotion_reverted"
+                                : "claim_reverted",
                         owner,
-                        new { reason = "worktree_failed" });
+                        new { reason = "worktree_failed", failures = promotionFailures });
                     database.SaveChanges();
                 }
 
@@ -1060,6 +1088,18 @@ public sealed partial class FleetBoard
             return true;
         });
         return GetTask(taskId);
+    }
+
+    private static int PriorPromotionFailures(FleetDbContext database, string taskId)
+    {
+        // A backlog task only leaves backlog through a successful promotion
+        // or this bound, so every promotion_reverted event in its history
+        // belongs to the current failure run. Counting them keeps a
+        // persistent worktree failure bounded without a schema change or
+        // in-memory state.
+        return database.Events
+            .AsNoTracking()
+            .Count(item => item.TaskId == taskId && item.Kind == "promotion_reverted");
     }
 
     internal static void RequireStatus(
