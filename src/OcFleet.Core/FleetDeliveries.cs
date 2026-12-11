@@ -7,7 +7,13 @@ public sealed record DeliveryRecord
     public required string TaskId { get; init; }
     public required string Branch { get; init; }
     public string Provider { get; init; } = "github";
-    public string BaseBranch { get; init; } = "main";
+
+    /// <summary>
+    /// Base branch recorded for the request. Older persisted records may not
+    /// have the field, so absence is represented as null and resolved by the
+    /// board from its configured base branch.
+    /// </summary>
+    public string? BaseBranch { get; init; }
     public int? PullRequestNumber { get; init; }
     public string? Url { get; init; }
     public string? HeadSha { get; init; }
