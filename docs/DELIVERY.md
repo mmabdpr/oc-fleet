@@ -39,7 +39,7 @@ the provider command runs. It redacts, and then fails closed with
 
 - provider/model identifiers, both the values configured locally (including
   model keys under `review_models` and `agent_models` that this build does not
-  map) and structural provider/team/model references with one to three
+  map) and structural provider/team/model references with one or more
   segments, with or without a `#tag` qualifier; digits are not required;
 - absolute home, temporary, workspace, application, library, system, Windows
   drive, and UNC paths;
