@@ -73,9 +73,9 @@ therefore preserves an intentional stop.
 
 ## Forced ticks
 
-An explicit forced tick (`/fleet run` or `runTick(root, { force: true })`) still
-executes while paused. It is an operator request, not automatic admission, and
-it does not clear the marker. Automatic ticks stay suppressed until resume.
+An explicit forced tick (`/fleet run` or `runTick(root, true)`) still executes
+while paused. It is an operator request, not automatic admission, and it does
+not clear the marker. Automatic ticks stay suppressed until resume.
 
 ## Test coverage
 
