@@ -1,6 +1,6 @@
 import { For, Show, createEffect, createSignal, onCleanup, onMount } from "solid-js"
 import { Schema } from "effect"
-import { Command, MenuItem, Panel, Plugin, TitlebarItem, usePlugin } from "@opencode/plugin/gui"
+import { Command, MenuItem, Panel, Plugin, TitlebarItem, type Context } from "@opencode/plugin/gui"
 import { FleetGui, callServer, clearInbox } from "./gui-ipc"
 import { versionLabel } from "./version-label"
 import { deliveryView } from "./ui-model"
@@ -40,6 +40,24 @@ import {
     type TaskDetail,
     type TaskLink,
 } from "./gui-controller"
+
+type GuiBridge = {
+    call(input: { root: string; method: string; params?: Record<string, unknown> }): Promise<unknown>
+    tick(input: { root: string; force?: boolean; parent?: string }): Promise<unknown>
+    pause(input: { root: string }): Promise<unknown>
+    resume(input: { root: string }): Promise<unknown>
+    loop(input: { root: string }): Promise<unknown>
+}
+
+/** The narrow host surface the JSX shell needs; the setup context and test doubles both provide it. */
+export type ShellContext = {
+    t(key: string): string
+    main(token: typeof FleetGui): GuiBridge
+    ui: Pick<Context["ui"], "Button" | "Dialog">
+    dialogs: Pick<Context["dialogs"], "alert" | "prompt" | "select" | "confirm">
+    toast: Pick<Context["toast"], "show">
+    tabs: Pick<Context["tabs"], "open">
+}
 
 const definition = Plugin.define({
     i18n: {
@@ -132,6 +150,7 @@ export default Plugin.define({
             ctx.layout.close(panelKey(), target)
             boardDialog = ctx.dialogs.open((dialog) => (
                 <BoardPopup
+                    ctx={ctx}
                     session={target}
                     onSwitchView={() => setup.switchView(target)}
                     onClose={() => {
@@ -185,7 +204,12 @@ export default Plugin.define({
                 width: 640,
                 list: (input) => (input.open.includes("board") ? [boardTab] : []),
                 render: (props) => (
-                    <Board session={props.session} view="side" onSwitchView={() => setup.switchView(props.session)} />
+                    <Board
+                        ctx={ctx}
+                        session={props.session}
+                        view="side"
+                        onSwitchView={() => setup.switchView(props.session)}
+                    />
                 ),
             }
         })
@@ -266,8 +290,13 @@ export default Plugin.define({
     },
 })
 
-function BoardPopup(props: { session: GuiSession; onClose: () => void; onSwitchView: () => void }) {
-    const ctx = usePlugin()
+export function BoardPopup(props: {
+    ctx: ShellContext
+    session: GuiSession
+    onClose: () => void
+    onSwitchView: () => void
+}) {
+    const ctx = props.ctx
     return (
         <ctx.ui.Dialog
             title="Fleet board"
@@ -287,14 +316,19 @@ function BoardPopup(props: { session: GuiSession; onClose: () => void; onSwitchV
                     "min-height": "0",
                 }}
             >
-                <Board session={props.session} view="popup" onSwitchView={props.onSwitchView} />
+                <Board ctx={props.ctx} session={props.session} view="popup" onSwitchView={props.onSwitchView} />
             </div>
         </ctx.ui.Dialog>
     )
 }
 
-function Board(props: { session: GuiSession; view?: "side" | "popup"; onSwitchView?: () => void }) {
-    const ctx = usePlugin()
+export function Board(props: {
+    ctx: ShellContext
+    session: GuiSession
+    view?: "side" | "popup"
+    onSwitchView?: () => void
+}) {
+    const ctx = props.ctx
     const bridge = ctx.main(FleetGui)
     const call = (method: string, params: Record<string, unknown> = {}, root = props.session.directory) =>
         bridge.call({ root, method, params }) as Promise<{ result: unknown }>
@@ -779,6 +813,7 @@ function Board(props: { session: GuiSession; view?: "side" | "popup"; onSwitchVi
 
             <Show when={rulesOpen()}>
                 <RulesPanel
+                    ctx={ctx}
                     rules={rules()}
                     loading={rulesLoading()}
                     error={rulesError()}
@@ -795,6 +830,7 @@ function Board(props: { session: GuiSession; view?: "side" | "popup"; onSwitchVi
 
             <Show when={detailId()}>
                 <TaskDetailPanel
+                    ctx={ctx}
                     id={detailId()!}
                     task={detail()}
                     loading={detailLoading()}
@@ -819,7 +855,8 @@ function Board(props: { session: GuiSession; view?: "side" | "popup"; onSwitchVi
     )
 }
 
-function RulesPanel(props: {
+export function RulesPanel(props: {
+    ctx: ShellContext
     rules: ProjectRule[]
     loading: boolean
     error: string | null
@@ -829,7 +866,7 @@ function RulesPanel(props: {
     onArchive: (rule: ProjectRule) => void
     onOpenTask: (id: string) => void
 }) {
-    const ctx = usePlugin()
+    const ctx = props.ctx
 
     const r = {
         backdrop: {
@@ -1011,7 +1048,8 @@ function RulesPanel(props: {
     )
 }
 
-function TaskDetailPanel(props: {
+export function TaskDetailPanel(props: {
+    ctx: ShellContext
     id: string
     task: TaskDetail | null
     loading: boolean
@@ -1027,7 +1065,7 @@ function TaskDetailPanel(props: {
     onActions: () => void
     onOpenTask: (id: string) => void
 }) {
-    const ctx = usePlugin()
+    const ctx = props.ctx
     const task = () => props.task
     const meta = () => {
         const value = task()
