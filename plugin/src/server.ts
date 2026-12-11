@@ -1011,7 +1011,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         editor.add({
             name: "fleet_context",
             description:
-                "Read-only situational snapshot: board, branch/HEAD, git status, last commit author, diff stat, recent commits, tracked files, and goal. Use this for status questions, foreign WIP, and empty boards.",
+                "Read-only situational snapshot: board, branch/HEAD, git status, last commit author, diff stat, recent commits, and tracked files. Use this for status questions, foreign WIP, and empty boards.",
             input: schema({}),
             execute: runTool("fleet_context"),
         })
