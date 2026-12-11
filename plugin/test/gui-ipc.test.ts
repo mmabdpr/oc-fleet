@@ -33,10 +33,21 @@ function fakeHttp(respond: (url: URL, init?: RequestInit) => Response | Promise<
     return { http, calls, sleeps }
 }
 
-test("the default bridge delay resolves after the requested wait", async () => {
-    const started = Date.now()
-    await bridgeHttp.sleep(1)
-    assert.ok(Date.now() - started >= 0)
+test("the default bridge delay resolves only after the requested wait", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    let resolved = false
+    const pending = bridgeHttp.sleep(5).then(() => {
+        resolved = true
+    })
+
+    await Promise.resolve()
+    assert.equal(resolved, false, "sleep must not resolve synchronously")
+    t.mock.timers.tick(4)
+    await Promise.resolve()
+    assert.equal(resolved, false, "sleep must wait for the full delay")
+    t.mock.timers.tick(1)
+    await pending
+    assert.equal(resolved, true)
 })
 
 test("callServer posts the input to the sidecar RPC and unwraps output", async () => {
