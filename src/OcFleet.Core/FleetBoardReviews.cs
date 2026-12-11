@@ -27,7 +27,7 @@ public sealed class FleetBoardReviews
     private readonly string _lockPath;
     private readonly IClock _clock;
 
-    public FleetBoardReviews(string root) : this(root, SystemClock.Instance)
+    public FleetBoardReviews(string root) : this(root, new SystemClock())
     {
     }
 

@@ -13,7 +13,7 @@ public static class FleetInitializer
         string? baseBranch = null,
         int? wipDoing = null,
         bool force = false) =>
-        Initialize(root, baseBranch, wipDoing, force, SystemGitProbe.Instance);
+        Initialize(root, baseBranch, wipDoing, force, new SystemGitProbe());
 
     internal static InitResult Initialize(
         string root,

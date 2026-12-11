@@ -30,7 +30,7 @@ public sealed class FleetConfig
     public string OpencodeBin { get; set; } = "opencode";
     public string AgentName { get; set; } = "fleet";
 
-    public static FleetConfig Load(string root) => Load(root, SystemConfigFile.Instance);
+    public static FleetConfig Load(string root) => Load(root, new SystemConfigFile());
 
     internal static FleetConfig Load(string root, IConfigFile file)
     {
@@ -94,8 +94,6 @@ internal interface IConfigFile
 
 internal sealed class SystemConfigFile : IConfigFile
 {
-    public static SystemConfigFile Instance { get; } = new();
-
     public bool Exists(string path) => File.Exists(path);
 
     public string ReadAllText(string path) => File.ReadAllText(path);

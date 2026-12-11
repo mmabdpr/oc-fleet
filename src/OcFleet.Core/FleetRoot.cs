@@ -32,7 +32,7 @@ public static class FleetRoot
             explicitRoot,
             Environment.GetEnvironmentVariable("FLEET_ROOT"),
             Environment.CurrentDirectory,
-            SystemGitProbe.Instance);
+            new SystemGitProbe());
 
     internal static string Find(
         string? explicitRoot,
@@ -94,7 +94,7 @@ public static class FleetRoot
             ? Path.GetFullPath(Environment.CurrentDirectory)
             : Path.GetFullPath(ExpandHome(root));
 
-    public static string CanonicalRoot(string start) => CanonicalRoot(start, SystemGitProbe.Instance);
+    public static string CanonicalRoot(string start) => CanonicalRoot(start, new SystemGitProbe());
 
     internal static string CanonicalRoot(string start, IGitProbe git)
     {
@@ -206,8 +206,6 @@ internal interface IGitProbe
 
 internal sealed class SystemGitProbe : IGitProbe
 {
-    public static SystemGitProbe Instance { get; } = new();
-
     public string? Out(string root, IReadOnlyList<string> arguments) => GitRunner.Out(root, arguments);
 
     public bool IsInsideWorkTree(string root) => GitRunner.IsInsideWorkTree(root);

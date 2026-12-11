@@ -6,6 +6,10 @@ using TaskStatus = OcFleet.Core.TaskStatus;
 
 namespace OcFleet.Tests;
 
+// State-based tests cover path/config value behavior; collaboration tests drive
+// the internal git, filesystem, and clock ports; real git and SQLite fixtures
+// exercise the external boundaries at their edges.
+
 public sealed class FleetRootCoverageTests
 {
     [Fact]
@@ -228,7 +232,7 @@ public sealed class FleetRootCoverageTests
     public void SystemGitProbeReadsRealRepositoryState()
     {
         using var repo = new TestRepository();
-        var probe = SystemGitProbe.Instance;
+        var probe = new SystemGitProbe();
 
         Assert.True(probe.IsInsideWorkTree(repo.Root));
         Assert.Equal("main", probe.CurrentBranch(repo.Root));

@@ -28,7 +28,7 @@ public sealed class FleetArchives
     private readonly string _lockPath;
     private readonly IClock _clock;
 
-    public FleetArchives(string root) : this(root, SystemClock.Instance)
+    public FleetArchives(string root) : this(root, new SystemClock())
     {
     }
 
@@ -152,7 +152,5 @@ internal interface IClock
 
 internal sealed class SystemClock : IClock
 {
-    public static SystemClock Instance { get; } = new();
-
     public DateTimeOffset UtcNow => DateTimeOffset.UtcNow;
 }
