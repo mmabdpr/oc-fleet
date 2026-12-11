@@ -51,14 +51,6 @@ public static class PublicDelivery
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
     /// <summary>
-    /// A leading board-task prefix on a title. It is stripped before redaction
-    /// so the prefix disappears instead of becoming a visible marker.
-    /// </summary>
-    private static readonly Regex TaskPrefix = new(
-        @"^\s*[A-Za-z]+-\d+\s*[:：\-–—]\s*",
-        RegexOptions.CultureInvariant);
-
-    /// <summary>
     /// Provider/model identifiers in tagged or untagged form, with one to three
     /// vendor/team segments. Digits are not required, so a tagged identifier
     /// with a non-numeric model name is still recognized.
@@ -108,7 +100,7 @@ public static class PublicDelivery
         string? configJson = null)
     {
         var sensitive = SensitiveValues(config, configJson);
-        var rawTitle = Redact(TaskPrefix.Replace(task.Title, string.Empty), sensitive);
+        var rawTitle = Redact(FleetValues.StripTaskPrefix(task.Title), sensitive);
         var title = RequireSafe(
             "pull request title",
             Redact(FleetValues.CommitMessage(rawTitle, task.SyncReference), sensitive),

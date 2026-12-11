@@ -367,14 +367,20 @@ public sealed partial class FleetBoard
         }
     }
 
-    private static string? ReadConfigFile(string path)
+    internal static string? ReadConfigFile(string path)
     {
-        if (!File.Exists(path))
+        try
+        {
+            return File.ReadAllText(path);
+        }
+        catch (FileNotFoundException)
         {
             return null;
         }
-
-        return File.ReadAllText(path);
+        catch (DirectoryNotFoundException)
+        {
+            return null;
+        }
     }
 
     private string BaseBranch()

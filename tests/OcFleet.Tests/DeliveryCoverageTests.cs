@@ -295,6 +295,35 @@ public sealed class DeliveryCoverageTests
     }
 
     [Fact]
+    public void DeliverFailsClosedWhenTheLocalConfigPathIsUnreadable()
+    {
+        using var harness = new Harness();
+        var configPath = Path.Combine(harness.Root, FleetRoot.FleetDir, FleetRoot.ConfigName);
+        File.Delete(configPath);
+        Directory.CreateDirectory(configPath);
+        var id = harness.NewTask(harness.Worktree);
+
+        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(id));
+
+        Assert.Equal("delivery_unsafe", error.Code);
+        Assert.Empty(harness.Process.ProviderCalls);
+        Assert.Empty(harness.Process.GitCalls);
+    }
+
+    [Fact]
+    public void ReadConfigFileTreatsAMissingDirectoryAsAbsent()
+    {
+        var path = Path.Combine(
+            Path.GetTempPath(),
+            "oc-fleet-config-" + Guid.NewGuid().ToString("N"),
+            FleetRoot.ConfigName);
+
+        var text = FleetBoard.ReadConfigFile(path);
+
+        Assert.Null(text);
+    }
+
+    [Fact]
     public void DeliverFailsClosedWhenTheLegacyConfigCannotBeParsed()
     {
         using var harness = new Harness();

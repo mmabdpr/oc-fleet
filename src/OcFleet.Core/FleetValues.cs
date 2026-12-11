@@ -261,12 +261,20 @@ public static class FleetValues
     }
 
     /// <summary>
+    /// Remove a leading board task prefix such as <c>T-0012:</c> from a title
+    /// before any other sanitization runs, so the prefix is stripped rather
+    /// than redacted into the public text.
+    /// </summary>
+    internal static string StripTaskPrefix(string? title) =>
+        TaskPrefix.Replace((title ?? string.Empty).Trim(), string.Empty);
+
+    /// <summary>
     /// Product commit subjects are Conventional Commits. Board identifiers and
     /// internal orchestration wording never belong in repository history.
     /// </summary>
     public static string CommitSubject(string title)
     {
-        var text = TaskPrefix.Replace((title ?? string.Empty).Trim(), string.Empty);
+        var text = StripTaskPrefix(title);
         text = TaskId.Replace(text, string.Empty);
         text = InternalWord.Replace(text, " ");
         text = Regex.Replace(text, @"\s+", " ", RegexOptions.CultureInvariant).Trim(' ', '-', ':');
