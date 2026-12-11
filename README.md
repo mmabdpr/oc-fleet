@@ -215,7 +215,7 @@ is the main defense against reintroducing waterfall-sized work.
 The board knows only work the fleet has recorded. An empty board does **not**
 mean the repository is clean or idle. `fleet_context` gives the orchestrator a
 read-only snapshot of branch, HEAD, `git status`, the last commit author, diff
-stat, recent commits, tracked files, the goal, and board state. It is available
+stat, recent commits, tracked files, and board state. It is available
 as a tool and requires no shell chaining.
 
 If the repository has uncommitted changes or recent commits that the board did
