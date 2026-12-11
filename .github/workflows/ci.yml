@@ -71,7 +71,7 @@ jobs:
 
       - name: Run tests with 100% coverage gate
         run: >-
-          dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-build
+          dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-restore
           -p:CollectCoverage=true
           -p:Threshold=100
           -p:ThresholdType=line%2Cbranch%2Cmethod

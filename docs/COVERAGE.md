@@ -11,7 +11,7 @@ The CI workflow runs both gates on every pull request and on every push to
 ```sh
 dotnet restore --locked-mode
 dotnet build OcFleet.slnx -c Release --no-restore
-dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-build \
+dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-restore \
   -p:CollectCoverage=true \
   -p:Threshold=100 \
   -p:ThresholdType=line%2Cbranch%2Cmethod
@@ -22,6 +22,15 @@ nonzero when any hand-written assembly, or the merged total, is below 100% on
 line, branch, or method. The test project defaults `ThresholdType` to
 `line,branch,method`; on the MSBuild command line the commas must be escaped as
 `%2C`, because MSBuild otherwise parses them as separate property assignments.
+
+CI lets `dotnet test` build the test project (`--no-restore`, never
+`--no-build`) so coverlet instruments `fleetctl`, `fleetd`, `oc-fleet-engine`,
+and `OcFleet.Core` through its build path. With `--no-build`, coverlet
+instruments project-reference assemblies through `InstrumentModulesNoBuild`
+immediately before VSTest instead of during the build; on some runners that path
+left `fleetd` and `oc-fleet-engine` at 0% even though every test passed. The
+separate Release solution build still runs first in CI to validate warnings and
+formatting.
 
 ### Results
 
@@ -55,14 +64,15 @@ To confirm the gate is not vacuously green, raise the threshold above the
 baseline and expect the command to fail:
 
 ```sh
-dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-build \
+dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-restore \
   -p:CollectCoverage=true \
   -p:Threshold=101 \
   -p:ThresholdType=line%2Cbranch%2Cmethod
 ```
 
-Coverlet reports that coverage is below the specified threshold and exits
-nonzero, so the 100% gate can fail on a real regression.
+The proof run uses the same build path as the gate, so it measures the same four
+assemblies. Coverlet reports that coverage is below the specified threshold and
+exits nonzero, so the 100% gate can fail on a real regression.
 
 ## Plugin coverage
 
