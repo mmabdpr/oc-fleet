@@ -133,8 +133,10 @@ export function deliverySummary(delivery?: Delivery): string {
 }
 
 export function deliveryBar(delivery?: Delivery, width = 8): string {
-    if (!delivery || (delivery.checks_total ?? 0) === 0) return `CI ${bar(0, 1, width)} —`
-    return `CI ${bar(delivery.checks_passing ?? 0, delivery.checks_total ?? 1, width)} ${delivery.checks_passing ?? 0}/${delivery.checks_total ?? 0}`
+    const total = delivery?.checks_total ?? 0
+    if (!delivery || total === 0) return `CI ${bar(0, 1, width)} —`
+    const passing = delivery.checks_passing ?? 0
+    return `CI ${bar(passing, total, width)} ${passing}/${total}`
 }
 
 export function statusTone(status: string): string {
