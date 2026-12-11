@@ -88,6 +88,11 @@ public sealed partial class FleetBoard
     public DeliveryRecord RefreshDelivery(string taskId, string actor = "fleet")
     {
         var record = new FleetDeliveries(Root).Get(taskId) ?? DiscoverDelivery(taskId);
+        if (string.IsNullOrWhiteSpace(record.BaseBranch))
+        {
+            record = record with { BaseBranch = BaseBranch() };
+        }
+
         if (record.PullRequestNumber is null)
         {
             throw new FleetException($"delivery for {taskId} has no PR/MR number", "delivery_incomplete");
@@ -264,7 +269,7 @@ public sealed partial class FleetBoard
             TaskId = task.Id,
             Provider = provider,
             Branch = branch,
-            BaseBranch = found.BaseBranch,
+            BaseBranch = BaseBranch(),
             HeadSha = string.IsNullOrWhiteSpace(found.HeadSha) ? task.HeadSha : found.HeadSha,
             PushedAt = found.PushedAt ?? FleetTime.UtcNow(),
             UpdatedAt = FleetTime.UtcNow(),
