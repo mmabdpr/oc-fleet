@@ -119,7 +119,8 @@ public sealed class DeliveryCoverageTests
             harness.Process,
             Ok("""
                 [{"number":42,"url":"https://github.com/acme/repo/pull/42","headRefOid":"reviewed-head","state":"OPEN"}]
-                """));
+                """),
+            Ok());
 
         var record = harness.Board.Deliver(id);
 
@@ -134,6 +135,7 @@ public sealed class DeliveryCoverageTests
         Assert.NotNull(record.UpdatedAt);
         Assert.Null(record.LastError);
         Assert.Contains("gh pr list", harness.Process.ProviderCalls[0], StringComparison.Ordinal);
+        Assert.Contains("gh pr edit 42", harness.Process.ProviderCalls[1], StringComparison.Ordinal);
         Assert.Contains("push -u origin fleet/" + id, harness.Process.GitCalls);
         Assert.Equal(42, new FleetDeliveries(harness.Root).Get(id)!.PullRequestNumber);
     }
@@ -157,6 +159,198 @@ public sealed class DeliveryCoverageTests
     }
 
     [Fact]
+    public void DeliverPublishesSanitizedStructuredBodyInsteadOfRawTaskBody()
+    {
+        using var harness = new Harness();
+        harness.Config.ReviewModels.Primary = "provider-alpha/artifact-42";
+        var id = harness.NewTask(
+            harness.Worktree,
+            title: "delivery coverage provider-alpha/artifact-42",
+            body: "internal body leaks provider-alpha/artifact-42",
+            touches: ["src/feature.cs"]);
+        Script(
+            harness.Process,
+            Ok("[]"),
+            Ok("https://github.com/acme/repo/pull/13\n"));
+
+        _ = harness.Board.Deliver(id);
+
+        var call = harness.Process.ProviderCalls[1];
+        Assert.DoesNotContain("provider-alpha", call, StringComparison.Ordinal);
+        Assert.DoesNotContain("artifact-42", call, StringComparison.Ordinal);
+        Assert.DoesNotContain("internal body", call, StringComparison.Ordinal);
+        Assert.Contains("## Summary", call, StringComparison.Ordinal);
+        Assert.Contains("## Changes", call, StringComparison.Ordinal);
+        Assert.Contains("## Verification", call, StringComparison.Ordinal);
+        Assert.Contains("## Risk", call, StringComparison.Ordinal);
+        Assert.Contains("src/feature.cs", call, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DeliverRedactsDigitlessTaggedProviderModelFromTheTitle()
+    {
+        using var harness = new Harness();
+        var id = harness.NewTask(
+            harness.Worktree,
+            title: "use provider-alpha/artifact#tag-a for delivery",
+            touches: ["src/feature.cs"]);
+        Script(
+            harness.Process,
+            Ok("[]"),
+            Ok("https://github.com/acme/repo/pull/15\n"));
+
+        _ = harness.Board.Deliver(id);
+
+        var call = harness.Process.ProviderCalls[1];
+        Assert.DoesNotContain("provider-alpha", call, StringComparison.Ordinal);
+        Assert.DoesNotContain("artifact#tag-a", call, StringComparison.Ordinal);
+        Assert.DoesNotContain("tag-a", call, StringComparison.Ordinal);
+        Assert.Contains(PublicDelivery.Redaction, call, StringComparison.Ordinal);
+        Assert.Contains("## Summary", call, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DeliverRewritesReusedRequestsWithLegacyConfigModelValues()
+    {
+        using var harness = new Harness();
+        WriteConfig(
+            harness.Root,
+            """
+            {
+              "schema": 1,
+              "review_models": {
+                "alpha": "vendor-beta/model-two#tag-b",
+                "gamma": "artifact-name"
+              },
+              "agent_models": {
+                "worker": "worker-model"
+              }
+            }
+            """);
+        var id = harness.NewTask(
+            harness.Worktree,
+            title: "raise model-two and artifact-name and worker-model",
+            body: "internal body leaks vendor-beta/model-two#tag-b",
+            touches: ["src/feature.cs"]);
+        Script(
+            harness.Process,
+            Ok("""
+                [{"number":41,"url":"https://github.com/acme/repo/pull/41","headRefOid":"reviewed-head","state":"OPEN"}]
+                """),
+            Ok());
+
+        _ = harness.Board.Deliver(id);
+
+        var call = harness.Process.ProviderCalls[1];
+        Assert.Contains("gh pr edit 41", call, StringComparison.Ordinal);
+        Assert.DoesNotContain("model-two", call, StringComparison.Ordinal);
+        Assert.DoesNotContain("artifact-name", call, StringComparison.Ordinal);
+        Assert.DoesNotContain("worker-model", call, StringComparison.Ordinal);
+        Assert.DoesNotContain("vendor-beta", call, StringComparison.Ordinal);
+        Assert.DoesNotContain("internal body", call, StringComparison.Ordinal);
+        Assert.Contains("## Summary", call, StringComparison.Ordinal);
+        Assert.Contains("## Changes", call, StringComparison.Ordinal);
+        Assert.Contains("## Verification", call, StringComparison.Ordinal);
+        Assert.Contains("## Risk", call, StringComparison.Ordinal);
+        Assert.Contains("src/feature.cs", call, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DeliverFailsClosedWhenAReusedRequestCannotBeRewritten()
+    {
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree);
+        Script(
+            harness.Process,
+            Ok("""
+                [{"number":43,"url":"https://github.com/acme/repo/pull/43","headRefOid":"reviewed-head","state":"OPEN"}]
+                """),
+            Fail("edit denied"));
+
+        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(id));
+
+        Assert.Equal("delivery_unsafe", error.Code);
+        Assert.Contains("edit denied", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DeliverWithoutALocalConfigStillPublishesStructuredText()
+    {
+        using var harness = new Harness();
+        File.Delete(Path.Combine(harness.Root, FleetRoot.FleetDir, FleetRoot.ConfigName));
+        var id = harness.NewTask(harness.Worktree, touches: ["src/feature.cs"]);
+        Script(
+            harness.Process,
+            Ok("[]"),
+            Ok("https://github.com/acme/repo/pull/16\n"));
+
+        _ = harness.Board.Deliver(id);
+
+        var call = harness.Process.ProviderCalls[1];
+        Assert.Contains("gh pr create", call, StringComparison.Ordinal);
+        Assert.Contains("## Summary", call, StringComparison.Ordinal);
+        Assert.Contains("src/feature.cs", call, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DeliverFailsClosedWhenTheLegacyConfigCannotBeParsed()
+    {
+        using var harness = new Harness();
+        WriteConfig(harness.Root, "{ not json");
+        var id = harness.NewTask(harness.Worktree);
+
+        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(id));
+
+        Assert.Equal("delivery_unsafe", error.Code);
+        Assert.Empty(harness.Process.ProviderCalls);
+        Assert.Empty(harness.Process.GitCalls);
+    }
+
+    [Fact]
+    public void DeliverFailsClosedWhenTheLegacyConfigCannotBeRead()
+    {
+        using var harness = new Harness(
+            readConfig: _ => throw new IOException("config denied"));
+        var id = harness.NewTask(harness.Worktree);
+
+        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(id));
+
+        Assert.Equal("delivery_unsafe", error.Code);
+        Assert.Contains("config denied", error.Message, StringComparison.Ordinal);
+        Assert.Empty(harness.Process.ProviderCalls);
+        Assert.Empty(harness.Process.GitCalls);
+    }
+
+    [Fact]
+    public void MergeDeliverySanitizesTheSquashSubjectWithLegacyConfigValues()
+    {
+        using var harness = new Harness();
+        WriteConfig(
+            harness.Root,
+            """{"schema":1,"review_models":{"alpha":"artifact-name"}}""");
+        var id = harness.NewTask(
+            harness.Worktree,
+            headSha: null,
+            title: "raise artifact-name and provider-alpha/artifact#tag-a in delivery");
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(id, review: "fleet_approved"));
+        Script(
+            harness.Process,
+            Ok(GithubView(
+                statusCheckRollup: new object[] { Check("SUCCESS") },
+                reviewDecision: "APPROVED")),
+            Ok(),
+            Ok(GithubView(state: "MERGED")));
+
+        _ = harness.Board.MergeDelivery(id);
+
+        var call = harness.Process.ProviderCalls[1];
+        Assert.DoesNotContain("artifact-name", call, StringComparison.Ordinal);
+        Assert.DoesNotContain("provider-alpha", call, StringComparison.Ordinal);
+        Assert.DoesNotContain("tag-a", call, StringComparison.Ordinal);
+        Assert.Contains("--subject", call, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void DeliverReusesExistingGitlabMergeRequest()
     {
         using var harness = new Harness(remoteUrl: GitlabRemote);
@@ -165,7 +359,8 @@ public sealed class DeliveryCoverageTests
             harness.Process,
             Ok("""
                 [{"iid":7,"web_url":"https://gitlab.com/acme/repo/-/merge_requests/7","sha":"reviewed-head"}]
-                """));
+                """),
+            Ok());
 
         var record = harness.Board.Deliver(id);
 
@@ -174,6 +369,7 @@ public sealed class DeliveryCoverageTests
         Assert.Equal(7, record.PullRequestNumber);
         Assert.Equal("https://gitlab.com/acme/repo/-/merge_requests/7", record.Url);
         Assert.Contains("glab mr list", harness.Process.ProviderCalls[0], StringComparison.Ordinal);
+        Assert.Contains("glab mr update 7", harness.Process.ProviderCalls[1], StringComparison.Ordinal);
     }
 
     [Fact]
@@ -192,6 +388,29 @@ public sealed class DeliveryCoverageTests
         Assert.Equal("https://gitlab.com/acme/repo/-/merge_requests/8", record.Url);
         Assert.Contains("glab mr create", harness.Process.ProviderCalls[1], StringComparison.Ordinal);
         Assert.Contains("--target-branch main", harness.Process.ProviderCalls[1], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DeliverPublishesSanitizedStructuredBodyToGitlab()
+    {
+        using var harness = new Harness(remoteUrl: GitlabRemote);
+        var id = harness.NewTask(
+            harness.Worktree,
+            title: "delivery coverage",
+            body: "internal body leaks fleet/T-0042 and ses_synthetic1234");
+        Script(
+            harness.Process,
+            Ok("[]"),
+            Ok("https://gitlab.com/acme/repo/-/merge_requests/14"));
+
+        _ = harness.Board.Deliver(id);
+
+        var call = harness.Process.ProviderCalls[1];
+        Assert.DoesNotContain("internal body", call, StringComparison.Ordinal);
+        Assert.DoesNotContain("ses_synthetic", call, StringComparison.Ordinal);
+        Assert.Contains("--description", call, StringComparison.Ordinal);
+        Assert.Contains("## Summary", call, StringComparison.Ordinal);
+        Assert.Contains("## Risk", call, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -223,7 +442,8 @@ public sealed class DeliveryCoverageTests
             harness.Process,
             Ok("""
                 [{"number":9,"url":"https://github.com/acme/repo/pull/9","headRefOid":"reviewed-head","state":"OPEN"}]
-                """));
+                """),
+            Ok());
         Assert.Equal(9, harness.Board.Deliver(unverified).PullRequestNumber);
     }
 
@@ -379,7 +599,8 @@ public sealed class DeliveryCoverageTests
             Fail("create exploded"),
             Ok("""
                 [{"number":77,"url":"https://github.com/acme/repo/pull/77","headRefOid":"reviewed-head","state":"OPEN"}]
-                """));
+                """),
+            Ok());
 
         var record = harness.Board.Deliver(id);
 
@@ -410,7 +631,8 @@ public sealed class DeliveryCoverageTests
             Ok("no url in output"),
             Ok("""
                 [{"number":78,"url":"https://github.com/acme/repo/pull/78","headRefOid":"reviewed-head","state":"OPEN"}]
-                """));
+                """),
+            Ok());
 
         Assert.Equal(78, harness.Board.Deliver(id).PullRequestNumber);
     }
@@ -426,7 +648,8 @@ public sealed class DeliveryCoverageTests
             Ok("https://github.com/acme/repo/compare/main"),
             Ok("""
                 [{"number":79,"url":"https://github.com/acme/repo/pull/79","headRefOid":"reviewed-head","state":"OPEN"}]
-                """));
+                """),
+            Ok());
         Assert.Equal(79, harness.Board.Deliver(unnumbered).PullRequestNumber);
 
         var overflowing = harness.NewTask(harness.Worktree, title: "overflowing");
@@ -436,7 +659,8 @@ public sealed class DeliveryCoverageTests
             Ok("https://github.com/acme/repo/pull/99999999999999"),
             Ok("""
                 [{"number":80,"url":"https://github.com/acme/repo/pull/80","headRefOid":"reviewed-head","state":"OPEN"}]
-                """));
+                """),
+            Ok());
         Assert.Equal(80, harness.Board.Deliver(overflowing).PullRequestNumber);
     }
 
@@ -464,7 +688,8 @@ public sealed class DeliveryCoverageTests
             Fail("create exploded"),
             Ok("""
                 [{"iid":17,"web_url":"https://gitlab.com/acme/repo/-/merge_requests/17","sha":"reviewed-head"}]
-                """));
+                """),
+            Ok());
 
         Assert.Equal(17, harness.Board.Deliver(id).PullRequestNumber);
     }
@@ -493,7 +718,8 @@ public sealed class DeliveryCoverageTests
             Ok("no url in output"),
             Ok("""
                 [{"iid":18,"web_url":"https://gitlab.com/acme/repo/-/merge_requests/18","sha":"reviewed-head"}]
-                """));
+                """),
+            Ok());
 
         Assert.Equal(18, harness.Board.Deliver(id).PullRequestNumber);
     }
@@ -522,7 +748,8 @@ public sealed class DeliveryCoverageTests
             harness.Process,
             Ok("""
                 [{"number":5,"url":"https://github.com/acme/repo/pull/5","headRefOid":"reviewed-head","state":"OPEN"}]
-                """));
+                """),
+            Ok());
 
         Assert.Equal("trunk", harness.Board.Deliver(id).BaseBranch);
     }
@@ -538,7 +765,8 @@ public sealed class DeliveryCoverageTests
             harness.Process,
             Ok("""
                 [{"number":6,"url":"https://github.com/acme/repo/pull/6","headRefOid":"reviewed-head","state":"OPEN"}]
-                """));
+                """),
+            Ok());
 
         Assert.Equal("main", harness.Board.Deliver(id).BaseBranch);
     }
@@ -582,26 +810,26 @@ public sealed class DeliveryCoverageTests
     }
 
     [Fact]
-    public void DeliverReadsOptionalGithubFieldsDefensively()
+    public void DeliverFailsClosedWhenAReusedRequestHasNoNumber()
     {
         using var harness = new Harness();
         var missingNumber = harness.NewTask(harness.Worktree);
         Script(harness.Process, Ok("[{}]"));
-        var record = harness.Board.Deliver(missingNumber);
-        Assert.Null(record.PullRequestNumber);
-        Assert.Null(record.Url);
+        var absent = Assert.Throws<FleetException>(() => harness.Board.Deliver(missingNumber));
+        Assert.Equal("delivery_unsafe", absent.Code);
+        Assert.Contains("without a number", absent.Message, StringComparison.Ordinal);
 
         var scalarItem = harness.NewTask(harness.Worktree);
         Script(harness.Process, Ok("[\"scalar\"]"));
-        var scalar = harness.Board.Deliver(scalarItem);
-        Assert.Null(scalar.PullRequestNumber);
-        Assert.Null(scalar.Url);
+        Assert.Equal(
+            "delivery_unsafe",
+            Assert.Throws<FleetException>(() => harness.Board.Deliver(scalarItem)).Code);
 
         var nonStringFields = harness.NewTask(harness.Worktree);
         Script(harness.Process, Ok("""[{"number":99999999999999,"url":7,"headRefOid":false}]"""));
-        var typed = harness.Board.Deliver(nonStringFields);
-        Assert.Null(typed.PullRequestNumber);
-        Assert.Null(typed.Url);
+        Assert.Equal(
+            "delivery_unsafe",
+            Assert.Throws<FleetException>(() => harness.Board.Deliver(nonStringFields)).Code);
     }
 
     // ------------------------------------------------------------- refresh
@@ -1379,6 +1607,32 @@ public sealed class DeliveryCoverageTests
     }
 
     [Fact]
+    public void MergeDeliverySanitizesTheSquashSubject()
+    {
+        using var harness = new Harness();
+        harness.Config.ReviewModels.Primary = "provider-alpha/artifact-42";
+        var id = harness.NewTask(
+            harness.Worktree,
+            headSha: null,
+            title: "provider-alpha/artifact-42 delivery coverage");
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(id, review: "fleet_approved"));
+        Script(
+            harness.Process,
+            Ok(GithubView(
+                statusCheckRollup: new object[] { Check("SUCCESS") },
+                reviewDecision: "APPROVED")),
+            Ok(),
+            Ok(GithubView(state: "MERGED")));
+
+        _ = harness.Board.MergeDelivery(id);
+
+        var call = harness.Process.ProviderCalls[1];
+        Assert.DoesNotContain("provider-alpha", call, StringComparison.Ordinal);
+        Assert.DoesNotContain("artifact-42", call, StringComparison.Ordinal);
+        Assert.Contains("--subject", call, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void MergeDeliveryAcceptsLowercaseMergeableAndApprovedReview()
     {
         using var harness = new Harness();
@@ -1656,7 +1910,8 @@ public sealed class DeliveryCoverageTests
 
         public Harness(
             string remoteUrl = GithubRemote,
-            bool recordRemote = true)
+            bool recordRemote = true,
+            Func<string, string?>? readConfig = null)
         {
             _repo = new RepoFixture();
             if (recordRemote)
@@ -1678,7 +1933,8 @@ public sealed class DeliveryCoverageTests
                 _repo.Root,
                 new FleetDbContextFactory(_repo.Root),
                 Config,
-                Process);
+                Process,
+                readConfig);
         }
 
         public string Root => _repo.Root;
@@ -1698,12 +1954,16 @@ public sealed class DeliveryCoverageTests
             int reviewCount = 0,
             bool verifyRequired = false,
             TaskStatus status = TaskStatus.Review,
-            string title = "delivery coverage")
+            string title = "delivery coverage",
+            string body = "",
+            IReadOnlyList<string>? touches = null)
         {
             var task = Board.AddTask(new AddTaskRequest
             {
                 Title = title,
+                Body = body,
                 Acceptance = "done",
+                Touches = touches,
                 ReviewCount = reviewCount,
                 VerifyRequired = verifyRequired,
                 Ready = true,
@@ -1784,6 +2044,13 @@ public sealed class DeliveryCoverageTests
                 ? queue.Dequeue()
                 : throw new InvalidOperationException(
                     $"unexpected {command} {string.Join(' ', arguments)}");
+    }
+
+    private static void WriteConfig(string root, string json)
+    {
+        var path = Path.Combine(root, FleetRoot.FleetDir, FleetRoot.ConfigName);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, json);
     }
 
     private static ProcessResult Ok(string stdout = "") => new(0, stdout, string.Empty);

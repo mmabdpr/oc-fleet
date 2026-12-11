@@ -1,0 +1,362 @@
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace OcFleet.Core;
+
+/// <summary>
+/// Public pull/merge request text. It is derived only from structured task
+/// metadata and never from the internal task body or acceptance text.
+/// </summary>
+public sealed record PublicDeliveryText(string Title, string Body);
+
+/// <summary>
+/// Builds and sanitizes the text that is published to a pull/merge request.
+/// Provider and model identifiers are recognized from the local fleet config,
+/// including config keys this build does not map, and from structural
+/// provider/model reference forms; no vendor or model names are hardcoded in
+/// this source file.
+/// </summary>
+public static class PublicDelivery
+{
+    public const string Redaction = "[redacted]";
+
+    /// <summary>
+    /// Absolute local paths, including home, temporary, workspace, application,
+    /// system, and Windows drive or UNC paths.
+    /// </summary>
+    private static readonly Regex LocalPath = new(
+        @"(?<![\w])/(?:Users|home|private|var|tmp|opt|mnt|Volumes|workspace|Applications|Library|root|usr|etc|srv)/\S*"
+        + @"|(?<![\w])[A-Za-z]:\\\S*"
+        + @"|\\\\[A-Za-z0-9._-]+\\\S*",
+        RegexOptions.CultureInvariant);
+
+    private static readonly Regex Session = new(
+        @"\b(?:ses|sess|session)[_-][A-Za-z0-9]{4,}\b|\bsession[_\s-]?id\s*[:=]\s*\S+",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    private static readonly Regex TaskMetadata = new(
+        @"\b(?:task|board|fleet|t)-\d+\b",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    private static readonly Regex BranchMetadata = new(
+        @"\bfleet/[\w./-]+",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    private static readonly Regex ProcessMetadata = new(
+        @"\.fleet(?:[/\\]\S*)?|\b(?:fleet|board|worktree|kanban|checkpoint|lease)\b",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    private static readonly Regex ModelLabel = new(
+        @"\b(?:provider|model)\s*[:=]\s*[^\s,;]+",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    /// <summary>
+    /// Provider/model identifiers in tagged or untagged form, with one to three
+    /// vendor/team segments. Digits are not required, so a tagged identifier
+    /// with a non-numeric model name is still recognized.
+    /// </summary>
+    private static readonly Regex ProviderModel = new(
+        @"(?<![\w./-])(?:[a-z][a-z0-9_-]{1,}/)+[a-z0-9][a-z0-9._-]*#[a-z0-9][a-z0-9._-]*(?![\w./-])"
+        + @"|(?<![\w./-])(?:[a-z][a-z0-9_-]{2,}/){1,2}[a-z][a-z0-9._-]{2,}(?![\w./-])",
+        RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// Repository paths share the <c>vendor/model</c> shape. Source and
+    /// documentation files are excluded by extension, and common repository
+    /// path roots are excluded so the Changes section keeps its entries.
+    /// </summary>
+    private static readonly Regex FileExtension = new(
+        @"\.(?:cs|csproj|props|targets|sln|slnx|ts|tsx|js|jsx|mjs|cjs|json|jsonc|md|mdx|yml|yaml|toml|xml|html|css|scss|sh|ps1|py|rb|go|rs|java|kt|swift|sql|db|lock|txt|log|png|jpg|jpeg|gif|svg|pdf)$",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    private static readonly Regex RepositoryPath = new(
+        @"^(?:src|tests|test|docs|doc|plugin|config|agents|artifacts|scripts|tools|lib|app|packages|node_modules|bin|obj|\.fleet)(?:/|$)",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    private static readonly Regex[] Patterns =
+    [
+        LocalPath,
+        Session,
+        BranchMetadata,
+        TaskMetadata,
+        ProcessMetadata,
+        ModelLabel,
+    ];
+
+    /// <summary>
+    /// Compose the public title and the required Summary/Changes/Verification/
+    /// Risk sections from structured task fields.
+    /// </summary>
+    /// <param name="task">The task whose public fields are published.</param>
+    /// <param name="config">The mapped local fleet configuration.</param>
+    /// <param name="configJson">
+    /// Raw local fleet configuration text. It supplies model values that the
+    /// mapped <paramref name="config"/> object does not expose, such as the
+    /// per-family keys used by older configurations.
+    /// </param>
+    public static PublicDeliveryText Compose(
+        FleetTask task,
+        FleetConfig? config = null,
+        string? configJson = null)
+    {
+        var sensitive = SensitiveValues(config, configJson);
+        var rawTitle = Redact(task.Title, sensitive);
+        var title = RequireSafe(
+            "pull request title",
+            Redact(FleetValues.CommitMessage(rawTitle, task.SyncReference), sensitive),
+            sensitive);
+        var changes = task.Touches.Count == 0
+            ? "- No changed files were reported."
+            : string.Join('\n', task.Touches.Select(touch => "- " + Redact(touch, sensitive)));
+        var verification = task.Verified
+            ? "Automated verification passed."
+            : task.VerifyRequired
+                ? "Verification is required."
+                : "Verification was not required.";
+        var risk = task.Risk == TaskRisk.Risky
+            ? "Elevated risk: extra review and verification were required."
+            : task.Risk == TaskRisk.Trivial
+                ? "Low risk: small, contained change."
+                : "Standard risk: reviewed before merge.";
+        var body = string.Join('\n', [
+            "## Summary",
+            string.Empty,
+            title,
+            string.Empty,
+            "## Changes",
+            string.Empty,
+            changes,
+            string.Empty,
+            "## Verification",
+            string.Empty,
+            verification,
+            string.Empty,
+            "## Risk",
+            string.Empty,
+            risk,
+        ]);
+        return new PublicDeliveryText(
+            title,
+            RequireSafe("pull request body", body, sensitive));
+    }
+
+    /// <summary>Replace every recognized internal value with a redaction marker.</summary>
+    public static string Redact(string? text, IEnumerable<string>? sensitive = null)
+    {
+        var value = text ?? string.Empty;
+        foreach (var pattern in Patterns)
+        {
+            value = pattern.Replace(value, Redaction);
+        }
+
+        value = ProviderModel.Replace(
+            value,
+            match => LooksLikePath(match.Value) ? match.Value : Redaction);
+
+        foreach (var token in Tokens(sensitive ?? []))
+        {
+            value = Regex.Replace(
+                value,
+                Regex.Escape(token),
+                Redaction,
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        }
+
+        return value;
+    }
+
+    /// <summary>Fail closed when any internal value survives sanitization.</summary>
+    public static string RequireSafe(
+        string field,
+        string? text,
+        IEnumerable<string>? sensitive = null)
+    {
+        var value = text ?? string.Empty;
+        if (Matches(value, sensitive).Count > 0)
+        {
+            throw new FleetException(
+                $"{field} contains internal delivery metadata",
+                "delivery_unsafe");
+        }
+
+        return value;
+    }
+
+    /// <summary>List internal values found in the supplied text.</summary>
+    public static IReadOnlyList<string> Matches(
+        string? text,
+        IEnumerable<string>? sensitive = null)
+    {
+        var value = text ?? string.Empty;
+        var matches = new List<string>();
+        foreach (var pattern in Patterns)
+        {
+            foreach (Match match in pattern.Matches(value))
+            {
+                matches.Add(match.Value);
+            }
+        }
+
+        foreach (Match match in ProviderModel.Matches(value))
+        {
+            if (!LooksLikePath(match.Value))
+            {
+                matches.Add(match.Value);
+            }
+        }
+
+        foreach (var token in Tokens(sensitive ?? []))
+        {
+            if (value.Contains(token, StringComparison.OrdinalIgnoreCase))
+            {
+                matches.Add(token);
+            }
+        }
+
+        return matches;
+    }
+
+    /// <summary>
+    /// Read every model value from the raw local config, including keys this
+    /// build does not map. Older configurations list one key per model family
+    /// under <c>review_models</c>, so only that section and <c>agent_models</c>
+    /// are read; unrelated config values are ignored.
+    /// </summary>
+    /// <exception cref="FleetException">
+    /// Thrown with <c>delivery_unsafe</c> when the config cannot be parsed, so
+    /// delivery fails closed instead of publishing an unread model value.
+    /// </exception>
+    public static IReadOnlyList<string> ConfigValues(string? configJson)
+    {
+        if (string.IsNullOrWhiteSpace(configJson))
+        {
+            return [];
+        }
+
+        JsonDocument document;
+        try
+        {
+            document = JsonDocument.Parse(configJson);
+        }
+        catch (JsonException)
+        {
+            throw new FleetException(
+                "cannot read the local fleet config for delivery sanitization",
+                "delivery_unsafe");
+        }
+
+        using (document)
+        {
+            var values = new List<string>();
+            if (document.RootElement.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var property in document.RootElement.EnumerateObject())
+                {
+                    if (IsModelSection(property.Name))
+                    {
+                        CollectStrings(property.Value, values);
+                    }
+                }
+            }
+
+            return values;
+        }
+    }
+
+    /// <summary>Collect the internal values that must never be published.</summary>
+    public static IReadOnlyList<string> SensitiveValues(
+        FleetConfig? config = null,
+        string? configJson = null)
+    {
+        var values = new List<string?>();
+        if (config is not null)
+        {
+            values.Add(config.ReviewModels.Primary);
+            values.Add(config.ReviewModels.Secondary);
+            values.Add(config.ReviewModels.Fallback);
+            values.Add(config.AgentModels.Fleet);
+            values.Add(config.AgentModels.FleetLoop);
+            values.Add(config.AgentModels.Worker);
+            values.Add(config.AgentModels.Reviewer);
+            values.Add(config.AgentModels.Verifier);
+            values.Add(config.AgentModels.Scout);
+        }
+
+        values.AddRange(ConfigValues(configJson));
+        return Tokens(values);
+    }
+
+    private static bool IsModelSection(string name) =>
+        string.Equals(name, "review_models", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(name, "agent_models", StringComparison.OrdinalIgnoreCase);
+
+    private static void CollectStrings(JsonElement element, List<string> values)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.String:
+                var text = element.GetString();
+                if (!string.IsNullOrWhiteSpace(text))
+                {
+                    values.Add(text);
+                }
+
+                break;
+            case JsonValueKind.Object:
+                foreach (var property in element.EnumerateObject())
+                {
+                    CollectStrings(property.Value, values);
+                }
+
+                break;
+            case JsonValueKind.Array:
+                foreach (var item in element.EnumerateArray())
+                {
+                    CollectStrings(item, values);
+                }
+
+                break;
+        }
+    }
+
+    private static bool LooksLikePath(string value) =>
+        FileExtension.IsMatch(value) || RepositoryPath.IsMatch(value);
+
+    private static List<string> Tokens(IEnumerable<string?> values)
+    {
+        var result = new List<string>();
+        foreach (var value in values)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                continue;
+            }
+
+            Add(value);
+            foreach (var part in value.Split(['/', ':'], StringSplitOptions.RemoveEmptyEntries))
+            {
+                Add(part);
+
+                // A trailing #tag is a config qualifier, not a model name. Add
+                // the bare model without ever adding the tag word itself.
+                var tag = part.IndexOf('#', StringComparison.Ordinal);
+                if (tag > 0)
+                {
+                    Add(part[..tag]);
+                }
+            }
+        }
+
+        return result;
+
+        void Add(string value)
+        {
+            var trimmed = value.Trim();
+            if (trimmed.Length >= 3
+                && !result.Contains(trimmed, StringComparer.OrdinalIgnoreCase))
+            {
+                result.Add(trimmed);
+            }
+        }
+    }
+}
