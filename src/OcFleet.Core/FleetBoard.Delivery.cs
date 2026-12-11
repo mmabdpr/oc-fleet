@@ -10,14 +10,21 @@ public sealed partial class FleetBoard
 {
     private IDeliveryProcess _deliveryProcess = SystemDeliveryProcess.Instance;
 
+    private Func<string, string?> _readConfig = ReadConfigFile;
+
     internal FleetBoard(
         string root,
         FleetDbContextFactory contexts,
         FleetConfig config,
-        IDeliveryProcess deliveryProcess)
+        IDeliveryProcess deliveryProcess,
+        Func<string, string?>? readConfig = null)
         : this(root, contexts, config)
     {
         _deliveryProcess = deliveryProcess;
+        if (readConfig is not null)
+        {
+            _readConfig = readConfig;
+        }
     }
 
     /// <summary>
@@ -30,6 +37,7 @@ public sealed partial class FleetBoard
         var task = GetTask(taskId, includeReviews: true);
         EnsureDeliverable(task);
 
+        var publicText = PublicDelivery.Compose(task, _config, DeliveryConfigText());
         var (provider, _) = RemoteProvider();
         var branch = string.IsNullOrWhiteSpace(task.Branch) ? BranchName(task.Id) : task.Branch;
         if (string.IsNullOrWhiteSpace(task.Worktree) || !Directory.Exists(task.Worktree))
@@ -63,10 +71,11 @@ public sealed partial class FleetBoard
         var existing = provider == "github"
             ? FindGithubPullRequest(branch)
             : FindGitlabMergeRequest(branch);
-        var record = existing
-                     ?? (provider == "github"
-                         ? CreateGithubPullRequest(task, branch, baseBranch)
-                         : CreateGitlabMergeRequest(task, branch, baseBranch));
+        var record = existing is not null
+            ? ReconcileExistingDelivery(provider, existing, publicText)
+            : (provider == "github"
+                ? CreateGithubPullRequest(task, branch, baseBranch, publicText)
+                : CreateGitlabMergeRequest(task, branch, baseBranch, publicText));
 
         record = record with
         {
@@ -216,7 +225,7 @@ public sealed partial class FleetBoard
         }
 
         var number = DeliveryNumber(record);
-        var subject = FleetValues.CommitMessage(task.Title, task.SyncReference);
+        var subject = PublicDelivery.Compose(task, _config, DeliveryConfigText()).Title;
         var merge = record.Provider == "gitlab"
             ? Provider("glab", Root, "mr", "merge", number.ToString(CultureInfo.InvariantCulture),
                 "--yes", "--squash", "--squash-message", subject, "--remove-source-branch")
@@ -307,6 +316,67 @@ public sealed partial class FleetBoard
         }
     }
 
+    /// <summary>
+    /// Reused requests are rewritten with freshly composed public text so a
+    /// title or body left by an earlier delivery can never keep publishing an
+    /// internal value. Missing numbers or failed updates fail closed.
+    /// </summary>
+    private DeliveryRecord ReconcileExistingDelivery(
+        string provider,
+        DeliveryRecord existing,
+        PublicDeliveryText publicText)
+    {
+        if (existing.PullRequestNumber is not { } number)
+        {
+            throw new FleetException(
+                "an existing pull/merge request cannot be sanitized without a number",
+                "delivery_unsafe");
+        }
+
+        var id = number.ToString(CultureInfo.InvariantCulture);
+        var edit = provider == "github"
+            ? Provider("gh", Root, "pr", "edit", id, "--title", publicText.Title, "--body", publicText.Body)
+            : Provider("glab", Root, "mr", "update", id, "--title", publicText.Title, "--description", publicText.Body);
+        if (edit.ExitCode != 0)
+        {
+            throw new FleetException(
+                $"cannot replace the existing pull/merge request text: {edit.Combined}",
+                "delivery_unsafe");
+        }
+
+        return existing;
+    }
+
+    /// <summary>
+    /// Raw local config text, so model values under keys this build does not
+    /// map are still included in delivery sanitization. Unreadable config
+    /// fails closed rather than publishing an unknown model value.
+    /// </summary>
+    private string? DeliveryConfigText()
+    {
+        var path = Path.Combine(Root, FleetRoot.FleetDir, FleetRoot.ConfigName);
+        try
+        {
+            return _readConfig(path);
+        }
+        catch (IOException exception)
+        {
+            throw new FleetException(
+                $"cannot read the local fleet config for delivery sanitization: {exception.Message}",
+                "delivery_unsafe");
+        }
+    }
+
+    private static string? ReadConfigFile(string path)
+    {
+        if (!File.Exists(path))
+        {
+            return null;
+        }
+
+        return File.ReadAllText(path);
+    }
+
     private string BaseBranch()
     {
         using var database = _contexts.Create();
@@ -374,7 +444,11 @@ public sealed partial class FleetBoard
         };
     }
 
-    private DeliveryRecord CreateGithubPullRequest(FleetTask task, string branch, string baseBranch)
+    private DeliveryRecord CreateGithubPullRequest(
+        FleetTask task,
+        string branch,
+        string baseBranch,
+        PublicDeliveryText publicText)
     {
         if (!_deliveryProcess.HasCommand("gh"))
         {
@@ -386,8 +460,8 @@ public sealed partial class FleetBoard
             "pr", "create",
             "--base", baseBranch,
             "--head", branch,
-            "--title", FleetValues.CommitMessage(task.Title, task.SyncReference),
-            "--body", PullRequestBody(task),
+            "--title", publicText.Title,
+            "--body", publicText.Body,
         };
         var result = Provider("gh", Root, [.. args]);
         if (result.ExitCode != 0)
@@ -395,7 +469,7 @@ public sealed partial class FleetBoard
             var existing = FindGithubPullRequest(branch);
             if (existing is not null)
             {
-                return existing;
+                return ReconcileExistingDelivery("github", existing, publicText);
             }
 
             throw new FleetException($"gh pr create failed: {result.Combined}", "delivery_create_failed");
@@ -408,7 +482,7 @@ public sealed partial class FleetBoard
             var existing = FindGithubPullRequest(branch);
             if (existing is not null)
             {
-                return existing;
+                return ReconcileExistingDelivery("github", existing, publicText);
             }
 
             throw new FleetException("gh pr create did not return a pull request URL", "delivery_create_failed");
@@ -590,7 +664,11 @@ public sealed partial class FleetBoard
         };
     }
 
-    private DeliveryRecord CreateGitlabMergeRequest(FleetTask task, string branch, string baseBranch)
+    private DeliveryRecord CreateGitlabMergeRequest(
+        FleetTask task,
+        string branch,
+        string baseBranch,
+        PublicDeliveryText publicText)
     {
         if (!_deliveryProcess.HasCommand("glab"))
         {
@@ -603,15 +681,15 @@ public sealed partial class FleetBoard
             "mr", "create",
             "--source-branch", branch,
             "--target-branch", baseBranch,
-            "--title", FleetValues.CommitMessage(task.Title, task.SyncReference),
-            "--description", PullRequestBody(task),
+            "--title", publicText.Title,
+            "--description", publicText.Body,
             "--yes");
         if (result.ExitCode != 0)
         {
             var existing = FindGitlabMergeRequest(branch);
             if (existing is not null)
             {
-                return existing;
+                return ReconcileExistingDelivery("gitlab", existing, publicText);
             }
 
             throw new FleetException($"glab mr create failed: {result.Combined}", "delivery_create_failed");
@@ -624,7 +702,7 @@ public sealed partial class FleetBoard
             var existing = FindGitlabMergeRequest(branch);
             if (existing is not null)
             {
-                return existing;
+                return ReconcileExistingDelivery("gitlab", existing, publicText);
             }
 
             throw new FleetException("glab mr create did not return a merge request URL", "delivery_create_failed");
@@ -739,20 +817,6 @@ public sealed partial class FleetBoard
         var approvals = latest.Values.Count(state => state == "APPROVED");
         var changes = latest.Values.Count(state => state == "CHANGES_REQUESTED");
         return (approvals, changes);
-    }
-
-    private static string PullRequestBody(FleetTask task)
-    {
-        var body = new List<string>
-        {
-            FleetValues.CommitMessage(task.Title, task.SyncReference),
-            string.Empty,
-            task.Body,
-            string.Empty,
-            "## Acceptance",
-            task.Acceptance,
-        };
-        return string.Join('\n', body).Trim();
     }
 
     private static string? ExtractUrl(string output)
