@@ -64,17 +64,34 @@ type BridgeContext = {
     }
 }
 
+/** Narrow HTTP/timer port at the OpenCode sidecar boundary. */
+export type BridgeHttp = {
+    fetch(url: URL, init?: RequestInit): Promise<Response>
+    sleep(ms: number): Promise<void>
+}
+
+function delay(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+/** Default adapter wired by the GUI entry point to the platform fetch and timers. */
+export const bridgeHttp: BridgeHttp = {
+    fetch: globalThis.fetch.bind(globalThis),
+    sleep: delay,
+}
+
 export async function callServer(
     ctx: BridgeContext,
     root: string,
     path: "ensure" | "call" | "tick" | "pause" | "resume" | "loop",
     input: Record<string, unknown>,
+    http: BridgeHttp = bridgeHttp,
 ): Promise<unknown> {
-    const endpoint = await waitForEndpoint(ctx)
+    const endpoint = await waitForEndpoint(ctx, http)
     const url = new URL(`/api/rpc/oc-fleet/${path}`, endpoint.url)
     url.searchParams.set("location[directory]", root)
 
-    const response = await fetch(url, {
+    const response = await http.fetch(url, {
         method: "POST",
         headers: {
             ...endpoint.headers,
@@ -101,10 +118,14 @@ export async function callServer(
     return payload.output
 }
 
-export async function clearInbox(ctx: BridgeContext, sessionID: string): Promise<number> {
-    const endpoint = await waitForEndpoint(ctx)
+export async function clearInbox(
+    ctx: BridgeContext,
+    sessionID: string,
+    http: BridgeHttp = bridgeHttp,
+): Promise<number> {
+    const endpoint = await waitForEndpoint(ctx, http)
     const listURL = new URL(`/api/session/${encodeURIComponent(sessionID)}/inbox`, endpoint.url)
-    const response = await fetch(listURL, { headers: endpoint.headers })
+    const response = await http.fetch(listURL, { headers: endpoint.headers })
     if (!response.ok) {
         throw new Error(`OpenCode inbox request failed (${response.status})`)
     }
@@ -118,7 +139,7 @@ export async function clearInbox(ctx: BridgeContext, sessionID: string): Promise
                     `/api/session/${encodeURIComponent(sessionID)}/inbox/${encodeURIComponent(item.id)}`,
                     endpoint.url,
                 )
-                const cancelled = await fetch(cancelURL, {
+                const cancelled = await http.fetch(cancelURL, {
                     method: "DELETE",
                     headers: endpoint.headers,
                 })
@@ -132,11 +153,12 @@ export async function clearInbox(ctx: BridgeContext, sessionID: string): Promise
 
 async function waitForEndpoint(
     ctx: BridgeContext,
+    http: BridgeHttp,
 ): Promise<{ url: string; headers: Readonly<Record<string, string>> }> {
     for (let attempt = 0; attempt < 20; attempt += 1) {
         const endpoint = ctx.serverEndpoints.get("sidecar")
         if (endpoint) return endpoint
-        await new Promise((resolve) => setTimeout(resolve, 100))
+        await http.sleep(100)
     }
 
     throw new Error("OpenCode's local server is not ready. Try again in a moment.")
