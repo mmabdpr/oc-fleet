@@ -37,12 +37,33 @@ reviewer, verifier, and scout instead of a provider or model identifier.
 the provider command runs. It redacts, and then fails closed with
 `delivery_unsafe` if any internal value survives:
 
-- provider/model identifiers, including the local values configured for review
-  and agent roles and structural provider/model references;
-- absolute home, temporary, workspace, and Windows drive paths;
+- provider/model identifiers, both the values configured locally (including
+  model keys under `review_models` and `agent_models` that this build does not
+  map) and structural provider/team/model references with one to three
+  segments, with or without a `#tag` qualifier; digits are not required;
+- absolute home, temporary, workspace, application, library, system, Windows
+  drive, and UNC paths;
 - session identifiers and session-id labels;
 - task, board, branch, worktree, kanban, checkpoint, and lease metadata;
 - `.fleet` paths.
+
+The sanitizer is not a general-purpose secret scanner. It recognizes the
+identifier and path shapes listed above, plus the model values in the local
+config. Repository-relative source and documentation paths are preserved so the
+Changes section stays useful, and prose that does not match a covered shape is
+published unchanged. Keep credentials and private details out of task titles and
+touched paths rather than relying on pattern matching.
+
+If the local config exists but cannot be read or parsed, delivery stops with
+`delivery_unsafe`; an unknown model value is never published.
+
+## Reused pull/merge requests
+
+When delivery finds an existing request for the task branch, it replaces that
+request's title and body with the freshly composed public text before recording
+the delivery. An existing request without a usable number, or a failed provider
+update, also fails closed with `delivery_unsafe`, so stale text is never
+silently accepted.
 
 Task authors should keep the public summary and touched paths product-focused.
 Put implementation detail, credentials, and local identifiers in the task body;

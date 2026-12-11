@@ -62,21 +62,131 @@ public sealed class PublicDeliveryTests
 
     [Theory]
     [InlineData("provider-alpha/artifact-42")]
-    [InlineData(@"/Users/researcher/project/file.cs")]
+    [InlineData("provider-alpha/artifact")]
+    [InlineData("provider-alpha/artifact#tag-a")]
+    [InlineData("provider-alpha/team-beta/artifact")]
+    [InlineData("provider-alpha/team-beta/artifact#tag-b")]
     [InlineData(@"C:\Users\researcher\project\file.cs")]
+    [InlineData(@"/Users/researcher/project/file.cs")]
+    [InlineData(@"/workspace/researcher/project/file.cs")]
+    [InlineData(@"/Applications/Example.app/Contents/Info.plist")]
+    [InlineData(@"/Library/Frameworks/Example.framework")]
+    [InlineData(@"/usr/local/share/example.conf")]
+    [InlineData(@"/etc/example.conf")]
+    [InlineData(@"\\server\share\file.cs")]
     [InlineData("ses_synthetic1234")]
     [InlineData("session id: synthetic-value")]
     [InlineData("T-0042")]
     [InlineData("fleet/T-0042")]
     [InlineData("see .fleet/worktrees/T-0042")]
     [InlineData("worktree lease checkpoint kanban board")]
-    [InlineData("model: provider-alpha/artifact-42")]
+    [InlineData("model: provider-alpha/artifact#tag-a")]
     public void RedactRemovesEveryCoveredInternalValue(string input)
     {
         var redacted = PublicDelivery.Redact(input);
 
         Assert.Contains(PublicDelivery.Redaction, redacted, StringComparison.Ordinal);
         Assert.Empty(PublicDelivery.Matches(redacted));
+    }
+
+    [Fact]
+    public void RedactAndComposePreserveRepositoryRelativePaths()
+    {
+        string[] paths =
+        [
+            "src/OcFleet.Core/PublicDelivery.cs",
+            "tests/OcFleet.Tests/PublicDeliveryTests.cs",
+            "docs/DELIVERY.md",
+            "plugin/src",
+            "config/example.json",
+        ];
+
+        var text = PublicDelivery.Compose(MakeTask(touches: paths));
+
+        foreach (var path in paths)
+        {
+            Assert.Contains("- " + path, text.Body, StringComparison.Ordinal);
+        }
+
+        Assert.Empty(PublicDelivery.Matches(string.Join('\n', paths)));
+    }
+
+    [Fact]
+    public void RedactUsesLegacyPerFamilyConfigValues()
+    {
+        const string legacy =
+            """
+            {
+              "schema": 1,
+              "review_models": {
+                "alpha": "vendor-beta/model-two#tag-b",
+                "gamma": "artifact-name"
+              },
+              "agent_models": {
+                "worker": "worker-model"
+              },
+              "base_branch": "dev"
+            }
+            """;
+
+        var text = PublicDelivery.Compose(
+            MakeTask(
+                title: "raise model-two and artifact-name and worker-model",
+                body: "internal body leaks vendor-beta/model-two#tag-b"),
+            new FleetConfig(),
+            legacy);
+
+        Assert.DoesNotContain("model-two", text.Title, StringComparison.Ordinal);
+        Assert.DoesNotContain("artifact-name", text.Title, StringComparison.Ordinal);
+        Assert.DoesNotContain("worker-model", text.Title, StringComparison.Ordinal);
+        Assert.DoesNotContain("tag-b", text.Title, StringComparison.Ordinal);
+        Assert.DoesNotContain("internal body", text.Body, StringComparison.Ordinal);
+        Assert.Contains(PublicDelivery.Redaction, text.Title, StringComparison.Ordinal);
+
+        var sensitive = PublicDelivery.SensitiveValues(new FleetConfig(), legacy);
+        Assert.Contains("model-two", sensitive);
+        Assert.Contains("artifact-name", sensitive);
+        Assert.DoesNotContain("tag-b", sensitive);
+    }
+
+    [Fact]
+    public void ComposeSanitizesTheRawTitleBeforeCommitMessageTruncates()
+    {
+        var title = new string('a', FleetValues.CommitSubjectWidth - 18) + " artifact-name";
+
+        var text = PublicDelivery.Compose(
+            MakeTask(title: title),
+            new FleetConfig(),
+            """{"review_models":{"alpha":"artifact-name"}}""");
+
+        Assert.DoesNotContain("artifact", text.Title, StringComparison.Ordinal);
+        Assert.Contains(PublicDelivery.Redaction, text.Title, StringComparison.Ordinal);
+        Assert.True(text.Title.Length <= FleetValues.CommitSubjectWidth);
+    }
+
+    [Fact]
+    public void ConfigValuesHandlesMissingUnrelatedAndMalformedPayloads()
+    {
+        Assert.Empty(PublicDelivery.ConfigValues(null));
+        Assert.Empty(PublicDelivery.ConfigValues("   "));
+        Assert.Empty(PublicDelivery.ConfigValues("[]"));
+        Assert.Empty(PublicDelivery.ConfigValues("""{"base_branch":"dev"}"""));
+
+        var values = PublicDelivery.ConfigValues(
+            """
+            {
+              "review_models": { "alpha": "one-model", "beta": ["two-model"] },
+              "agent_models": { "worker": "three-model" }
+            }
+            """);
+
+        Assert.Equal(3, values.Count);
+        Assert.Contains("one-model", values);
+        Assert.Contains("two-model", values);
+        Assert.Contains("three-model", values);
+
+        var error = Assert.Throws<FleetException>(() => PublicDelivery.ConfigValues("{ not json"));
+        Assert.Equal("delivery_unsafe", error.Code);
     }
 
     [Fact]
