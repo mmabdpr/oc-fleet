@@ -220,6 +220,60 @@ class CheckDotnetCoverageTests(unittest.TestCase):
         self.assertIn("Coverage is 100%", stdout)
         self.assertIn("100.00% (1/1)", stdout)
 
+    def test_report_without_packages_fails(self) -> None:
+        # Arrange
+        fixture = (
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<coverage line-rate="1" branch-rate="1" version="1.9" timestamp="0">'
+            "<packages /></coverage>"
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "coverage.cobertura.xml").write_text(fixture, encoding="utf-8")
+
+            # Act
+            code, _, stderr = run_checker(root)
+
+        # Assert
+        self.assertEqual(1, code)
+        self.assertIn("no packages or classes parsed from coverage reports", stderr)
+
+    def test_compiled_models_substring_does_not_hide_hand_written_code(self) -> None:
+        # Arrange
+        covered_line = line(10)
+        uncovered_line = line(11, hits=0)
+        hand_written = class_element(
+            "OcFleet.Core.HandWritten",
+            "src/MyCompiledModels/Foo.cs",
+            [covered_line, uncovered_line],
+            [method("Bar", [covered_line, uncovered_line], line_rate="0.5")],
+            line_rate="0.5",
+        )
+        generated_model = class_element(
+            "OcFleet.Core.CompiledModels.GeneratedModel",
+            "OcFleet.Core/CompiledModels/GeneratedModel.cs",
+            [line(99, hits=0)],
+            [method("Create", [line(99, hits=0)], line_rate="0")],
+            line_rate="0",
+            branch_rate="0",
+        )
+        fixture = report([hand_written, generated_model])
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "coverage.cobertura.xml").write_text(fixture, encoding="utf-8")
+
+            # Act
+            code, _, stderr = run_checker(root)
+
+        # Assert
+        self.assertEqual(1, code)
+        self.assertIn(
+            "class OcFleet.Core.HandWritten (src/MyCompiledModels/Foo.cs)", stderr
+        )
+        self.assertNotIn("GeneratedModel", stderr)
+
     def test_missing_report_fails(self) -> None:
         # Arrange
         with tempfile.TemporaryDirectory() as directory:

@@ -5,8 +5,8 @@ The .NET CI gate uses the runtime XPlat Code Coverage collector, which writes
 one Cobertura XML file per test run. This checker treats line and branch rates
 as hard requirements: every included package, class, and method must be at
 100%, and every line inside a method must have at least one hit. Only
-documented generated code is skipped: EF compiled models (`CompiledModels/`)
-and source-generator output (`/obj/` or a leading `obj/`).
+documented generated code is skipped: EF compiled models (a `CompiledModels`
+directory segment) and source-generator output (`/obj/` or a leading `obj/`).
 """
 
 from __future__ import annotations
@@ -57,9 +57,19 @@ def _format_metric(covered: int, total: int) -> str:
 
 
 def is_generated(filename: str | None) -> bool:
-    """Return True for the only two documented generated-code families."""
+    """Return True for the only two documented generated-code families.
+
+    EF compiled models live in a directory segment named ``CompiledModels``.
+    Match the segment, not a substring, so hand-written files such as
+    ``src/MyCompiledModels/Foo.cs`` are still counted.
+    """
     path = (filename or "").replace("\\", "/")
-    return "CompiledModels/" in path or "/obj/" in path or path.startswith("obj/")
+    parts = path.split("/")
+    return (
+        "CompiledModels" in parts[:-1]
+        or "/obj/" in path
+        or path.startswith("obj/")
+    )
 
 
 def _condition_counts(line: ET.Element) -> tuple[int, int]:
@@ -156,18 +166,20 @@ def _check_class(cls: ET.Element, failures: list[str]) -> Counts:
     return counts
 
 
-def _check_report(path: Path, failures: list[str]) -> dict[str, Counts]:
+def _check_report(path: Path, failures: list[str]) -> tuple[dict[str, Counts], int]:
     packages: dict[str, Counts] = {}
+    classes_seen = 0
     try:
         root = ET.parse(path).getroot()
     except (ET.ParseError, OSError) as error:
         failures.append(f"report {path}: cannot parse: {error}")
-        return packages
+        return (packages, classes_seen)
 
     for package in root.findall("./packages/package"):
         name = package.attrib.get("name", "<unnamed>")
         counts = packages.setdefault(name, Counts())
         classes = package.findall("./classes/class")
+        classes_seen += len(classes)
         # Package attributes include generated files, so aggregate only the
         # included classes instead of trusting the package-level rates.
         if not any(is_generated(cls.attrib.get("filename")) for cls in classes):
@@ -184,7 +196,7 @@ def _check_report(path: Path, failures: list[str]) -> dict[str, Counts]:
                 failures.append(f"package {name}: " + "; ".join(problems))
         for cls in classes:
             counts.add(_check_class(cls, failures))
-    return packages
+    return (packages, classes_seen)
 
 
 def check_coverage(directory: Path) -> tuple[dict[str, Counts], list[str], list[Path]]:
@@ -194,9 +206,15 @@ def check_coverage(directory: Path) -> tuple[dict[str, Counts], list[str], list[
         return ({}, [f"no *.cobertura.xml reports found under {directory}"], [])
 
     packages: dict[str, Counts] = {}
+    classes_seen = 0
     for report in reports:
-        for name, counts in _check_report(report, failures).items():
+        report_packages, report_classes = _check_report(report, failures)
+        classes_seen += report_classes
+        for name, counts in report_packages.items():
             packages.setdefault(name, Counts()).add(counts)
+
+    if not packages or classes_seen == 0:
+        failures.append("no packages or classes parsed from coverage reports")
 
     for name, counts in packages.items():
         problems: list[str] = []

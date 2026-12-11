@@ -27,11 +27,11 @@ test run under `artifacts/coverage/<run-id>/coverage.cobertura.xml`.
 
 On ubuntu CI, `scripts/check_dotnet_coverage.py` is the authoritative gate. It
 recursively reads every `*.cobertura.xml` under the results directory and fails
-when no report exists, or when any included package, class, or method is below
-100% line or branch coverage. A method with at least one `<line>` must also have
-a hit on every line, so rounding cannot hide an uncovered method. Failure output
-lists each failing package, class, or method with its uncovered lines or
-branches.
+when no report exists, when the reports parse to no packages or classes, or
+when any included package, class, or method is below 100% line or branch
+coverage. A method with at least one `<line>` must also have a hit on every
+line, so rounding cannot hide an uncovered method. Failure output lists each
+failing package, class, or method with its uncovered lines or branches.
 
 ### Results
 
@@ -50,7 +50,9 @@ in the four assemblies is at 100% line, branch, and method coverage.
 
 The checker ignores exactly two documented generated-code families:
 
-- files whose path contains `CompiledModels/` — EF Core compiled-model output;
+- files inside a directory segment named `CompiledModels` — EF Core
+  compiled-model output. This is a segment match, not a substring match, so a
+  hand-written file such as `src/MyCompiledModels/Foo.cs` is still counted;
 - files whose path contains `/obj/` or starts with `obj/` — source-generator
   output, including generated regex types.
 
@@ -70,7 +72,9 @@ python3 -m unittest scripts/test_check_dotnet_coverage.py
 ```
 
 They cover a below-100 line rate, a below-100 branch rate, a method with an
-unhit line, an ignored `CompiledModels/` class, and a missing report.
+unhit line, an empty report with no packages, an ignored generated
+`CompiledModels` class, a hand-written path containing `CompiledModels` in its
+directory name, and a missing report.
 
 ### Local debugging
 
