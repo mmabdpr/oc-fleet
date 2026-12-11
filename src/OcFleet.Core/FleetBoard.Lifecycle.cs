@@ -15,11 +15,14 @@ public sealed partial class FleetBoard
         for (var pass = 0; pass < 2; pass++)
         {
             FleetTask[] candidates;
+            FleetTask[] backlogCandidates;
             using (var database = _contexts.Create())
             {
-                candidates = ListTasks(database, TaskStatus.Ready, archived: ArchivedIds())
+                var archived = ArchivedIds();
+                candidates = ListTasks(database, TaskStatus.Ready, archived: archived)
                     .Where(static task => task.DepsDone)
                     .ToArray();
+                backlogCandidates = ActionableBacklogTasks(database, archived, capacity);
             }
 
             var retryWorktree = false;
@@ -31,21 +34,49 @@ public sealed partial class FleetBoard
                     continue;
                 }
 
-                try
+                var attempt = AttemptClaim(
+                    candidate.Id,
+                    owner,
+                    session,
+                    lease,
+                    capacity,
+                    internalRetry: pass > 0,
+                    promoteBacklog: false);
+                if (attempt.Claimed is not null)
                 {
-                    return DoClaim(candidate.Id, owner, session, lease, capacity, internalRetry: pass > 0);
+                    return attempt.Claimed;
                 }
-                catch (FleetException exception) when (exception.Code == "worktree_error")
+
+                retryWorktree |= attempt.RetryWorktree;
+            }
+
+            if (retryWorktree)
+            {
+                continue;
+            }
+
+            // No ready task was claimable. Pull the highest-priority
+            // actionable backlog task instead of idling until a human
+            // promotes it. DoClaim re-checks every guard in the same
+            // transaction that records the status change and the claim.
+            foreach (var candidate in backlogCandidates)
+            {
+                var attempt = AttemptClaim(
+                    candidate.Id,
+                    owner,
+                    session,
+                    lease,
+                    capacity,
+                    internalRetry: pass > 0,
+                    promoteBacklog: true);
+                if (attempt.Claimed is not null)
                 {
-                    // The claim was reverted to ready. Rescan once so a
-                    // transient worktree failure does not leave the task
-                    // unclaimed when the other candidates are taken.
-                    retryWorktree = true;
+                    return attempt.Claimed;
                 }
-                catch (FleetException)
-                {
-                    // Another worker won the race or this candidate became stale.
-                }
+
+                // A failed worktree reverts the promotion to backlog, so the
+                // next pass can retry without consuming the retry budget.
+                retryWorktree |= attempt.RetryWorktree;
             }
 
             if (!retryWorktree)
@@ -55,6 +86,59 @@ public sealed partial class FleetBoard
         }
 
         return null;
+    }
+
+    private ClaimAttempt AttemptClaim(
+        string taskId,
+        string owner,
+        string? session,
+        int lease,
+        CapacitySnapshot capacity,
+        bool internalRetry,
+        bool promoteBacklog)
+    {
+        try
+        {
+            return new ClaimAttempt(
+                DoClaim(
+                    taskId,
+                    owner,
+                    session,
+                    lease,
+                    capacity,
+                    internalRetry,
+                    promoteBacklog),
+                RetryWorktree: false);
+        }
+        catch (FleetException exception) when (exception.Code == "worktree_error")
+        {
+            // The claim was reverted to its original status. Rescan once so a
+            // transient worktree failure does not leave the task unclaimed
+            // when the other candidates are taken.
+            return new ClaimAttempt(null, RetryWorktree: true);
+        }
+        catch (FleetException)
+        {
+            // Another worker won the race or this candidate became stale.
+            return new ClaimAttempt(null, RetryWorktree: false);
+        }
+    }
+
+    private sealed record ClaimAttempt(FleetTask? Claimed, bool RetryWorktree);
+
+    private FleetTask[] ActionableBacklogTasks(
+        FleetDbContext database,
+        IReadOnlySet<string> archived,
+        CapacitySnapshot capacitySnapshot)
+    {
+        var active = ActiveWorkItems(database);
+        var capacity = FleetCapacity.Plan(
+            _config,
+            capacitySnapshot,
+            active.Select(static work => work.Size));
+        return ListTasks(database, TaskStatus.Backlog, archived: archived)
+            .Where(task => BacklogPromotionReason(task, active, capacity) is null)
+            .ToArray();
     }
 
     public FleetTask ClaimTask(
@@ -68,6 +152,63 @@ public sealed partial class FleetBoard
             session,
             leaseMinutes ?? _config.LeaseMinutes,
             DetectCapacity());
+
+    internal string? BacklogPromotionReason(
+        FleetTask task,
+        IReadOnlyList<ActiveWork> active,
+        CapacityPlan capacity) =>
+        BacklogPromotionReason(
+            task.Id,
+            task.Acceptance,
+            task.Attempts,
+            task.Size,
+            task.Owner,
+            task.DepsDone,
+            task.Touches,
+            active,
+            capacity,
+            _config.MaxAttempts);
+
+    internal static string? BacklogPromotionReason(
+        string taskId,
+        string acceptance,
+        int attempts,
+        TaskSize size,
+        string? owner,
+        bool depsDone,
+        IReadOnlyList<string> touches,
+        IReadOnlyList<ActiveWork> active,
+        CapacityPlan capacity,
+        int maxAttempts)
+    {
+        if (string.IsNullOrWhiteSpace(acceptance))
+        {
+            return "acceptance criteria are missing";
+        }
+
+        if (size == TaskSize.L)
+        {
+            return "task is too large to start";
+        }
+
+        if (!string.IsNullOrWhiteSpace(owner))
+        {
+            return "task is held by a user";
+        }
+
+        // Reuse the ready-task guards for dependency, retry, capacity, and
+        // touch overlap checks so both claim paths stay consistent.
+        return ClaimReason(
+            taskId,
+            TaskStatus.Ready,
+            depsDone,
+            attempts,
+            size,
+            touches,
+            active,
+            capacity,
+            maxAttempts);
+    }
 
     public string ResolveBaseRef()
     {
@@ -785,7 +926,8 @@ public sealed partial class FleetBoard
         string? session,
         int leaseMinutes,
         CapacitySnapshot capacitySnapshot,
-        bool internalRetry = false)
+        bool internalRetry = false,
+        bool promoteBacklog = false)
     {
         var lease = FleetTime.MinutesFromNow(leaseMinutes);
         var worktree = WorktreePath(taskId);
@@ -800,7 +942,9 @@ public sealed partial class FleetBoard
                 _config,
                 capacitySnapshot,
                 active.Select(static work => work.Size));
-            var reason = ClaimReason(task, active, capacity);
+            var reason = promoteBacklog
+                ? BacklogPromotionReason(task, active, capacity)
+                : ClaimReason(task, active, capacity);
             if (reason is not null)
             {
                 throw new FleetException($"cannot claim {taskId}: {reason}", "not_claimable");
@@ -809,9 +953,23 @@ public sealed partial class FleetBoard
             var entity = RequireTask(database, taskId);
             RequireStatus(
                 entity,
-                TaskStatus.Ready,
-                $"cannot claim {taskId}: task is no longer ready",
+                promoteBacklog ? TaskStatus.Backlog : TaskStatus.Ready,
+                promoteBacklog
+                    ? $"cannot claim {taskId}: task is no longer in backlog"
+                    : $"cannot claim {taskId}: task is no longer ready",
                 "not_claimable");
+
+            if (promoteBacklog)
+            {
+                // Promotion changes board state only; task content is never
+                // rewritten. The log makes the automatic status change
+                // visible to the operator.
+                database.LogEvent(
+                    taskId,
+                    "promoted",
+                    owner,
+                    new { from = "backlog", priority = task.Priority });
+            }
 
             entity.Status = TaskStatus.Doing;
             entity.Owner = owner;
@@ -862,14 +1020,18 @@ public sealed partial class FleetBoard
                         entity.Attempts = Math.Max(0, entity.Attempts - 1);
                     }
 
-                    entity.Status = TaskStatus.Ready;
+                    entity.Status = promoteBacklog ? TaskStatus.Backlog : TaskStatus.Ready;
                     entity.Owner = null;
                     entity.OwnerSession = null;
                     entity.LeaseUntil = null;
                     entity.Worktree = null;
                     entity.Branch = null;
                     entity.UpdatedAt = FleetTime.UtcNow();
-                    database.LogEvent(taskId, "claim_reverted", owner, new { reason = "worktree_failed" });
+                    database.LogEvent(
+                        taskId,
+                        promoteBacklog ? "promotion_reverted" : "claim_reverted",
+                        owner,
+                        new { reason = "worktree_failed" });
                     database.SaveChanges();
                 }
 

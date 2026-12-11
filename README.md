@@ -144,10 +144,21 @@ breadcrumbs, so related work can be explored without closing the pop-up. The
 panel also links to the Fleet loop
 session. The GUI plugin adds the same panel, commands, and task actions to
 OpenCode Desktop. The engine wakes the `fleet` orchestrator only when the board has work: ready
-tasks, reviews pending, finished tasks waiting for integration, expired leases,
-or backlog tasks missing acceptance criteria. A parked backlog item with
-acceptance criteria does not trigger ticks. It does not burn tokens just because
-a task is in progress or the board is intentionally idle.
+tasks, actionable backlog tasks, reviews pending, finished tasks waiting for
+integration, expired leases, or backlog tasks missing acceptance criteria. A
+parked backlog item without acceptance criteria, or one deliberately held by a
+user, does not trigger ticks. It does not burn tokens just because a task is in
+progress or the board is intentionally idle.
+
+`claim_next` tries the ready queue first. When no ready task is claimable and
+capacity is free, it promotes the highest-priority actionable backlog task and
+claims it in the same atomic operation. Actionable means the task has acceptance
+criteria, is not user-held or blocked, is not too large to start, has all
+dependencies done, and its declared touches do not overlap active work.
+Promotion changes only the board status: title, body, acceptance, touches, size,
+risk, priority, and dependencies are never rewritten. `fleet_status` exposes the
+actionable-backlog count and a stalled flag with the reason no ready task is
+claimable, so an idle fleet is explicit rather than silent.
 
 Before every tick the engine also checks the loop session: a busy session is not
 sent another tick, a session waiting on a user form is left alone, and a tick
@@ -164,9 +175,10 @@ policy, and the board remains the durable record if it is retired.
 ## The loop
 
 1. **Refine** a small task: acceptance command, touches, size, risk.
-2. **Claim** it. `fleet_claim_next` atomically checks dependencies, the
-   automatic capacity budget, retry limits, and file-touch overlap, then creates
-   a worktree.
+2. **Claim** it. `fleet_claim_next` tries the ready queue, promotes an
+   actionable backlog task when no ready task is claimable, atomically checks
+   dependencies, the automatic capacity budget, retry limits, and file-touch
+   overlap, then creates a worktree.
 3. **Implement** the thin slice in that worktree. Commit early and often.
 4. **Checkpoint** durable progress if context grows:
    `fleet_checkpoint` with the current state and next step.
@@ -188,7 +200,7 @@ small or the repo is large, the budget naturally lowers concurrency.
 
 | State | Meaning |
 | --- | --- |
-| `backlog` | Rough task; needs acceptance/size before it can be claimed |
+| `backlog` | Rough task; auto-promoted once specified, when no ready task is claimable |
 | `ready` | Refined and eligible; dependencies and capacity still gate claiming |
 | `doing` | One worker owns a lease and a worktree |
 | `review` | Submitted; waiting for approvals and/or verification |
