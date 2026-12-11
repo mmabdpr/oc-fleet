@@ -225,19 +225,33 @@ public sealed class FleetDbContext(DbContextOptions<FleetDbContext> options) : D
             .HasColumnName("status")
             .HasConversion(value => value.ToDb(), value => FleetValues.ParseStatus(value))
             .HasDefaultValue(TaskStatus.Backlog)
+            .ValueGeneratedNever()
             .IsRequired();
-        entity.Property(task => task.Priority).HasColumnName("priority").HasDefaultValue(50);
+        // Priority 0, Trivial risk, Xs size, a 0 review count and Backlog status
+        // are legitimate values that coincide with the CLR defaults. The store
+        // defaults remain for raw inserts and existing databases, but
+        // ValueGeneratedNever makes EF write the real values instead of silently
+        // replacing them with 50, Standard, S or 1 (and keeps status explicit).
+        entity.Property(task => task.Priority)
+            .HasColumnName("priority")
+            .HasDefaultValue(50)
+            .ValueGeneratedNever();
         entity.Property(task => task.Size)
             .HasColumnName("size")
             .HasConversion(value => value.ToDb(), value => FleetValues.ParseSize(value))
             .HasDefaultValue(TaskSize.S)
+            .ValueGeneratedNever()
             .IsRequired();
         entity.Property(task => task.Risk)
             .HasColumnName("risk")
             .HasConversion(value => value.ToDb(), value => FleetValues.ParseRisk(value))
             .HasDefaultValue(TaskRisk.Standard)
+            .ValueGeneratedNever()
             .IsRequired();
-        entity.Property(task => task.ReviewCount).HasColumnName("review_count").HasDefaultValue(1);
+        entity.Property(task => task.ReviewCount)
+            .HasColumnName("review_count")
+            .HasDefaultValue(1)
+            .ValueGeneratedNever();
         entity.Property(task => task.VerifyRequired).HasColumnName("verify_required");
         entity.Property(task => task.Iteration).HasColumnName("iteration");
         entity.Property(task => task.Acceptance).HasColumnName("acceptance").HasDefaultValue(string.Empty);

@@ -166,7 +166,6 @@ public partial class TaskEntityEntityType
             typeof(int),
             propertyInfo: typeof(TaskEntity).GetProperty("Priority", BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly),
             fieldInfo: typeof(TaskEntity).GetField("<Priority>k__BackingField", BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly),
-            valueGenerated: ValueGenerated.OnAdd,
             sentinel: 0);
         priority.AddAnnotation("Relational:ColumnName", "priority");
         priority.AddAnnotation("Relational:DefaultValue", 50);
@@ -176,7 +175,6 @@ public partial class TaskEntityEntityType
             typeof(int),
             propertyInfo: typeof(TaskEntity).GetProperty("ReviewCount", BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly),
             fieldInfo: typeof(TaskEntity).GetField("<ReviewCount>k__BackingField", BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly),
-            valueGenerated: ValueGenerated.OnAdd,
             sentinel: 0);
         reviewCount.AddAnnotation("Relational:ColumnName", "review_count");
         reviewCount.AddAnnotation("Relational:DefaultValue", 1);
@@ -185,8 +183,7 @@ public partial class TaskEntityEntityType
             "Risk",
             typeof(TaskRisk),
             propertyInfo: typeof(TaskEntity).GetProperty("Risk", BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly),
-            fieldInfo: typeof(TaskEntity).GetField("<Risk>k__BackingField", BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly),
-            valueGenerated: ValueGenerated.OnAdd);
+            fieldInfo: typeof(TaskEntity).GetField("<Risk>k__BackingField", BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly));
         risk.SetValueConverter(new ValueConverter<TaskRisk, string>(string (TaskRisk value) => value.ToDb(), TaskRisk (string value) => FleetValues.ParseRisk(value)));
         risk.SetSentinelFromProviderValue("trivial");
         risk.AddAnnotation("Relational:ColumnName", "risk");
@@ -196,8 +193,7 @@ public partial class TaskEntityEntityType
             "Size",
             typeof(TaskSize),
             propertyInfo: typeof(TaskEntity).GetProperty("Size", BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly),
-            fieldInfo: typeof(TaskEntity).GetField("<Size>k__BackingField", BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly),
-            valueGenerated: ValueGenerated.OnAdd);
+            fieldInfo: typeof(TaskEntity).GetField("<Size>k__BackingField", BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly));
         size.SetValueConverter(new ValueConverter<TaskSize, string>(string (TaskSize value) => value.ToDb(), TaskSize (string value) => FleetValues.ParseSize(value)));
         size.SetSentinelFromProviderValue("XS");
         size.AddAnnotation("Relational:ColumnName", "size");
@@ -207,8 +203,7 @@ public partial class TaskEntityEntityType
             "Status",
             typeof(TaskStatus),
             propertyInfo: typeof(TaskEntity).GetProperty("Status", BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly),
-            fieldInfo: typeof(TaskEntity).GetField("<Status>k__BackingField", BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly),
-            valueGenerated: ValueGenerated.OnAdd);
+            fieldInfo: typeof(TaskEntity).GetField("<Status>k__BackingField", BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly));
         status.SetValueConverter(new ValueConverter<TaskStatus, string>(string (TaskStatus value) => value.ToDb(), TaskStatus (string value) => FleetValues.ParseStatus(value)));
         status.SetSentinelFromProviderValue("backlog");
         status.AddAnnotation("Relational:ColumnName", "status");
