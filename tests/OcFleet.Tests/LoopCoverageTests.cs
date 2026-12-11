@@ -20,18 +20,82 @@ public sealed class LoopCoverageTests
     }
 
     [Fact]
-    public void PauseWritesTimestampAndResumeRemovesIt()
+    public void PauseWritesReasonAndResumeRemovesTheMarker()
     {
+        // Arrange
         using var repo = new LoopRepo();
         var loop = new FleetLoop(repo.Root, new FakeClock(Start));
 
+        // Act
         Assert.False(loop.Paused());
-        Assert.True(loop.Pause());
-        Assert.True(loop.Paused());
-        Assert.Equal("2026-01-02T03:04:05Z\n", File.ReadAllText(FleetRoot.PausePath(repo.Root)));
+        Assert.True(loop.Pause("deploy window"));
+        var state = loop.PauseState();
 
+        // Assert
+        Assert.True(loop.Paused());
+        Assert.True(state.Paused);
+        Assert.Equal("deploy window", state.Reason);
+        Assert.Equal("2026-01-02T03:04:05Z", state.PausedAt);
+        using var document = JsonDocument.Parse(File.ReadAllText(FleetRoot.PausePath(repo.Root)));
+        Assert.True(document.RootElement.GetProperty("paused").GetBoolean());
+        Assert.Equal("deploy window", document.RootElement.GetProperty("reason").GetString());
         Assert.True(loop.Resume());
         Assert.False(loop.Paused());
+        Assert.False(File.Exists(FleetRoot.PausePath(repo.Root)));
+    }
+
+    [Fact]
+    public void LegacyPauseMarkerStillMeansPausedWithoutAReason()
+    {
+        // Arrange
+        using var repo = new LoopRepo();
+        Directory.CreateDirectory(FleetRoot.LoopDir(repo.Root));
+        var loop = new FleetLoop(repo.Root, new FakeClock(Start));
+        File.WriteAllText(FleetRoot.PausePath(repo.Root), "2026-01-02T03:04:05Z\n");
+
+        // Act
+        var state = loop.PauseState();
+
+        // Assert
+        Assert.True(state.Paused);
+        Assert.Null(state.Reason);
+        Assert.Single(loop.Status().Reasons);
+    }
+
+    [Fact]
+    public void CorruptPauseMarkerStillMeansPausedWithoutAReason()
+    {
+        // Arrange
+        using var repo = new LoopRepo();
+        Directory.CreateDirectory(FleetRoot.LoopDir(repo.Root));
+        var loop = new FleetLoop(repo.Root, new FakeClock(Start));
+        File.WriteAllText(FleetRoot.PausePath(repo.Root), "{ not json");
+
+        // Act
+        var state = loop.PauseState();
+
+        // Assert
+        Assert.True(state.Paused);
+        Assert.Null(state.Reason);
+        Assert.True(loop.StatusInfo().Paused);
+        Assert.Null(loop.StatusInfo().PausedReason);
+    }
+
+    [Fact]
+    public void NullPausePayloadStillMeansPaused()
+    {
+        // Arrange
+        using var repo = new LoopRepo();
+        Directory.CreateDirectory(FleetRoot.LoopDir(repo.Root));
+        var loop = new FleetLoop(repo.Root, new FakeClock(Start));
+        File.WriteAllText(FleetRoot.PausePath(repo.Root), "null");
+
+        // Act
+        var state = loop.PauseState();
+
+        // Assert
+        Assert.True(state.Paused);
+        Assert.Null(state.Reason);
     }
 
     [Fact]
@@ -60,21 +124,38 @@ public sealed class LoopCoverageTests
     }
 
     [Fact]
-    public void PausedStatusHidesDueReviewsUnlessForced()
+    public void PausedStatusHidesDueReviews()
     {
+        // Arrange
         using var repo = new LoopRepo();
         _ = new FleetRules(repo.Root).Add("Rule", "text");
         _ = repo.AddReadyTask("work");
         var loop = new FleetLoop(repo.Root, new FakeClock(Start));
-        _ = loop.Pause();
+        _ = loop.Pause("maintenance");
 
+        // Act
         var paused = loop.Status();
+
+        // Assert
         Assert.True(paused.Paused);
         Assert.False(paused.NeedsTick);
-        Assert.Single(paused.Reasons);
-        Assert.Equal("paused", paused.Reasons[0]);
+        Assert.Equal(["paused", "pause reason: maintenance"], paused.Reasons);
+    }
 
+    [Fact]
+    public void ForcedStatusShowsDueReviewsWhilePaused()
+    {
+        // Arrange
+        using var repo = new LoopRepo();
+        _ = new FleetRules(repo.Root).Add("Rule", "text");
+        _ = repo.AddReadyTask("work");
+        var loop = new FleetLoop(repo.Root, new FakeClock(Start));
+        _ = loop.Pause("maintenance");
+
+        // Act
         var forced = loop.Status(force: true);
+
+        // Assert
         Assert.True(forced.Paused);
         Assert.True(forced.NeedsTick);
         Assert.Contains("board review due", forced.Reasons);
@@ -97,15 +178,57 @@ public sealed class LoopCoverageTests
     [Fact]
     public void DecideWaitsWhilePaused()
     {
+        // Arrange
         using var repo = new LoopRepo();
         var loop = new FleetLoop(repo.Root, new FakeClock(Start));
-        _ = loop.Pause();
+        _ = loop.Pause("maintenance");
 
+        // Act
         var decision = loop.Decide(new LoopObservation());
 
+        // Assert
         Assert.Equal("wait", decision.Action);
         Assert.True(decision.Paused);
-        Assert.Equal("fleet auto-ticks are paused", decision.Reason);
+        Assert.Equal("fleet auto-ticks are paused: maintenance", decision.Reason);
+        Assert.Equal("maintenance", loop.StatusInfo().PausedReason);
+    }
+
+    [Fact]
+    public void ResumeAdmitsANormalTick()
+    {
+        // Arrange
+        using var repo = new LoopRepo();
+        _ = repo.AddReadyTask("work");
+        var loop = new FleetLoop(repo.Root, new FakeClock(Start));
+        _ = loop.Pause("maintenance");
+
+        // Act
+        _ = loop.Resume();
+        var resumed = loop.Decide(new LoopObservation());
+
+        // Assert
+        Assert.Equal("tick", resumed.Action);
+        Assert.False(resumed.Paused);
+    }
+
+    [Fact]
+    public void NextDecisionAfterAResumedTickWaitsForProgress()
+    {
+        // Arrange
+        using var repo = new LoopRepo();
+        _ = repo.AddReadyTask("work");
+        var loop = new FleetLoop(repo.Root, new FakeClock(Start));
+        _ = loop.Pause("maintenance");
+        _ = loop.Resume();
+        Assert.Equal("tick", loop.Decide(new LoopObservation()).Action);
+        _ = loop.RecordTick(true, false, false, null);
+
+        // Act
+        var next = loop.Decide(new LoopObservation());
+
+        // Assert
+        Assert.Equal("wait", next.Action);
+        Assert.Equal("no board progress since the last tick", next.Reason);
     }
 
     [Fact]
