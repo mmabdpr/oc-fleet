@@ -301,13 +301,102 @@ public sealed class LifecycleCoverageTests
 
         // Assert
         Assert.Null(claimed);
-        var reverted = board.GetTask(task.Id);
+        var reverted = board.GetTask(task.Id, includeReviews: true);
         Assert.Equal(TaskStatus.Backlog, reverted.Status);
         Assert.Equal(0, reverted.Attempts);
         Assert.Null(reverted.BlockedReason);
+        Assert.Contains(reverted.Events!, item => item.Kind == "promotion_reverted");
+        Assert.DoesNotContain(reverted.Events!, item => item.Kind == "promotion_blocked");
         var status = board.StatusSummary();
         Assert.Equal(1, status.ActionableBacklog);
         Assert.True(status.Stalled);
+    }
+
+    [Fact]
+    public void ClaimNextBlocksAfterRepeatedBacklogPromotionFailures()
+    {
+        // Arrange
+        using var repo = new Repo();
+        var board = FleetBoard.Open(repo.Root);
+        var task = AddTask(board, "persistent promotion failure", touches: ["src/persistent.cs"]);
+        _ = CreateConflictingWorktree(repo.Root, task);
+        // The internal rescan burns the two promotion failures below the
+        // bound, so the task is still actionable in backlog afterwards.
+        _ = board.ClaimNext("worker");
+
+        // Act
+        var claimed = board.ClaimNext("worker");
+
+        // Assert
+        Assert.Null(claimed);
+        var blocked = board.GetTask(task.Id, includeReviews: true);
+        Assert.Equal(TaskStatus.Blocked, blocked.Status);
+        Assert.Equal(0, blocked.Attempts);
+        Assert.Null(blocked.Owner);
+        Assert.Null(blocked.Worktree);
+        Assert.Equal(
+            "automatic promotion failed 3 times: worktree creation failed",
+            blocked.BlockedReason);
+        Assert.Single(blocked.Events!, item => item.Kind == "promotion_blocked");
+        Assert.Equal(2, blocked.Events!.Count(item => item.Kind == "promotion_reverted"));
+
+        var status = board.StatusSummary();
+        Assert.Equal(0, status.ActionableBacklog);
+        var blockedStatus = Assert.Single(status.Blocked);
+        Assert.Equal(task.Id, blockedStatus.Id);
+        Assert.Equal(
+            "automatic promotion failed 3 times: worktree creation failed",
+            blockedStatus.Reason);
+    }
+
+    [Fact]
+    public void ClaimNextDoesNotRetryAPromotionBlockedTask()
+    {
+        // Arrange
+        using var repo = new Repo();
+        var board = FleetBoard.Open(repo.Root);
+        var task = AddTask(board, "blocked promotion", touches: ["src/blocked-promotion.cs"]);
+        _ = CreateConflictingWorktree(repo.Root, task);
+        _ = board.ClaimNext("worker");
+        _ = board.ClaimNext("worker");
+        var eventsBefore = board.GetTask(task.Id, includeReviews: true).Events!.Count;
+
+        // Act
+        var claimed = board.ClaimNext("worker");
+
+        // Assert
+        Assert.Null(claimed);
+        var stored = board.GetTask(task.Id, includeReviews: true);
+        Assert.Equal(TaskStatus.Blocked, stored.Status);
+        Assert.Equal(eventsBefore, stored.Events!.Count);
+        Assert.Equal(
+            "automatic promotion failed 3 times: worktree creation failed",
+            stored.BlockedReason);
+    }
+
+    [Fact]
+    public void ClaimNextRecoversAfterAPromotionBlockClears()
+    {
+        // Arrange
+        using var repo = new Repo();
+        var board = FleetBoard.Open(repo.Root);
+        var task = AddTask(board, "recover promotion", touches: ["src/recover-promotion.cs"]);
+        var conflict = CreateConflictingWorktree(repo.Root, task);
+        _ = board.ClaimNext("worker");
+        _ = board.ClaimNext("worker");
+        GitRunner.Ensure(repo.Root, "worktree", "remove", "--force", conflict);
+        _ = board.Unblock(task.Id);
+
+        // Act
+        var claimed = board.ClaimNext("worker");
+
+        // Assert
+        Assert.NotNull(claimed);
+        Assert.Equal(task.Id, claimed.Id);
+        Assert.Equal(TaskStatus.Doing, claimed.Status);
+        Assert.Equal(1, claimed.Attempts);
+        Assert.Null(claimed.BlockedReason);
+        Assert.NotNull(claimed.Worktree);
     }
 
     [Fact]
