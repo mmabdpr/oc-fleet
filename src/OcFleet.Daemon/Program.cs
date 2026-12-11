@@ -454,7 +454,7 @@ internal sealed class DaemonTickRunner(
             }
 
             var config = configs.Load(root);
-            var timeout = TimeSpan.FromMinutes(options.TimeoutMinutes ?? config.MaxTickMinutes);
+            var timeout = TimeSpan.FromMinutes(options.ResolveTimeoutMinutes() ?? config.MaxTickMinutes);
             var started = clock.StartTimer();
             var stdoutPath = Path.Combine(loopDirectory, "last_tick.stdout");
             var stderrPath = Path.Combine(loopDirectory, "last_tick.stderr");
@@ -780,15 +780,23 @@ internal sealed record TickOptions
     public bool Force { get; init; }
     public bool DryRun { get; init; }
     public int? TimeoutMinutes { get; init; }
+    public string? TimeoutMinutesValue { get; init; }
     public string? Opencode { get; init; }
     public string? Agent { get; init; }
     public string? Prompt { get; init; }
+
+    /// <summary>
+    /// Parses the raw timeout option on demand so an invalid value only fails
+    /// where the tick actually uses it, not on idle or dry-run boards.
+    /// </summary>
+    public int? ResolveTimeoutMinutes() =>
+        TimeoutMinutes ?? Parsed.ParseInt("timeout-minutes", TimeoutMinutesValue);
 
     public static TickOptions From(Parsed parsed) => new()
     {
         Force = parsed.GetFlag("force"),
         DryRun = parsed.GetFlag("dry-run"),
-        TimeoutMinutes = parsed.GetInt("timeout-minutes"),
+        TimeoutMinutesValue = parsed.Get("timeout-minutes"),
         Opencode = parsed.Get("opencode"),
         Agent = parsed.Get("agent"),
         Prompt = parsed.Get("prompt"),
@@ -802,9 +810,10 @@ internal sealed class Parsed(string? command, Dictionary<string, List<string?>> 
     public string? Get(string name) =>
         options.TryGetValue(name, out var values) ? values[^1] : null;
 
-    public int? GetInt(string name)
+    public int? GetInt(string name) => ParseInt(name, Get(name));
+
+    internal static int? ParseInt(string name, string? value)
     {
-        var value = Get(name);
         if (string.IsNullOrWhiteSpace(value))
         {
             return null;

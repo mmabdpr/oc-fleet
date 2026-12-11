@@ -301,10 +301,56 @@ public sealed class DaemonTests
         Assert.Equal("/root", call.Root);
         Assert.True(call.Options.Force);
         Assert.True(call.Options.DryRun);
-        Assert.Equal(7, call.Options.TimeoutMinutes);
+        Assert.Equal("7", call.Options.TimeoutMinutesValue);
+        Assert.Equal(7, call.Options.ResolveTimeoutMinutes());
         Assert.Equal("bin", call.Options.Opencode);
         Assert.Equal("helper", call.Options.Agent);
         Assert.Equal("go", call.Options.Prompt);
+    }
+
+    [Fact]
+    public void Run_Once_InvalidTimeoutOnIdleBoardStillExitsZero()
+    {
+        var harness = new Harness();
+        harness.Boards.StatusValue = MakeBoardStatus(needsTick: false);
+
+        Assert.Equal(
+            0,
+            harness.HostWithRealRunner.Run(["once", "--timeout-minutes", "nope"]));
+
+        Assert.Contains("\"ran\": false", harness.Console.Lines.Single());
+        Assert.Empty(harness.Console.Errors);
+        Assert.Empty(harness.Processes.Requests);
+    }
+
+    [Fact]
+    public void Run_Once_InvalidTimeoutOnDryRunStillExitsZero()
+    {
+        var harness = new Harness();
+        harness.Boards.StatusValue = MakeBoardStatus(needsTick: true);
+
+        Assert.Equal(
+            0,
+            harness.HostWithRealRunner.Run(
+                ["once", "--timeout-minutes", "nope", "--dry-run"]));
+
+        Assert.Contains("\"dry_run\": true", harness.Console.Lines.Single());
+        Assert.Empty(harness.Console.Errors);
+        Assert.Empty(harness.Processes.Requests);
+    }
+
+    [Fact]
+    public void Run_Once_InvalidTimeoutWhenTheTickUsesItReportsUsageError()
+    {
+        var harness = new Harness();
+        harness.Boards.StatusValue = MakeBoardStatus(needsTick: true);
+
+        Assert.Equal(
+            1,
+            harness.HostWithRealRunner.Run(["once", "--timeout-minutes", "nope"]));
+
+        Assert.Equal("fleetd: --timeout-minutes must be an integer", harness.Console.Errors.Single());
+        Assert.Empty(harness.Processes.Requests);
     }
 
     // ------------------------------------------------------------------
@@ -581,6 +627,31 @@ public sealed class DaemonTests
     }
 
     [Fact]
+    public void Run_Loop_InvalidTimeoutOnIdleBoardDoesNotReportATickCrash()
+    {
+        var harness = new Harness();
+        harness.Boards.StatusValue = MakeBoardStatus(needsTick: false);
+        var sleeps = 0;
+        harness.Clock.OnSleep = () =>
+        {
+            if (++sleeps == 2)
+            {
+                harness.Stop.Request();
+            }
+        };
+
+        Assert.Equal(
+            0,
+            harness.HostWithRealRunner.Run(["loop", "--timeout-minutes", "nope"]));
+
+        Assert.Single(harness.Boards.Calls);
+        Assert.DoesNotContain(
+            "tick crashed",
+            harness.FileSystem.Files[DaemonPaths.LogPath("/root")]);
+        Assert.Empty(harness.Console.Errors);
+    }
+
+    [Fact]
     public void Run_Loop_StopRequestedBeforeTheFirstTickSkipsTheLoop()
     {
         var harness = new Harness();
@@ -691,6 +762,66 @@ public sealed class DaemonTests
         Assert.Equal(
             new[] { "oc", "run", "--agent", "fleet", "--auto", "--format", "json", "--title", "Fleet loop", "fleet tick" },
             result.Command);
+    }
+
+    [Fact]
+    public void Tick_InvalidTimeoutIsIgnoredWhenNoTickIsNeeded()
+    {
+        var harness = new Harness();
+        harness.Boards.StatusValue = MakeBoardStatus(needsTick: false);
+
+        var result = harness.Runner.Run(
+            "/root",
+            new TickOptions { TimeoutMinutesValue = "nope" });
+
+        Assert.False(result.Ran);
+        Assert.Equal("board does not need a tick", result.Reason);
+    }
+
+    [Fact]
+    public void Tick_InvalidTimeoutIsIgnoredOnDryRun()
+    {
+        var harness = new Harness();
+        harness.Boards.StatusValue = MakeBoardStatus(needsTick: true);
+
+        var result = harness.Runner.Run(
+            "/root",
+            new TickOptions { DryRun = true, TimeoutMinutesValue = "nope" });
+
+        Assert.True(result.DryRun);
+        Assert.Empty(harness.Processes.Requests);
+    }
+
+    [Fact]
+    public void Tick_InvalidTimeoutWhenUsedThrowsUsageError()
+    {
+        var harness = new Harness();
+        harness.Boards.StatusValue = MakeBoardStatus(needsTick: true);
+
+        var exception = Assert.Throws<FleetException>(
+            () => harness.Runner.Run(
+                "/root",
+                new TickOptions { TimeoutMinutesValue = "nope" }));
+
+        Assert.Equal("--timeout-minutes must be an integer", exception.Message);
+        Assert.Equal("usage", exception.Code);
+        Assert.Empty(harness.Processes.Requests);
+        Assert.True(harness.FileSystem.LastLock!.Disposed);
+    }
+
+    [Fact]
+    public void Tick_ExplicitTimeoutTakesPrecedenceOverTheRawOption()
+    {
+        var harness = new Harness();
+        harness.Boards.StatusValue = MakeBoardStatus(needsTick: true);
+        harness.Processes.StartHandler = _ => ExitedProcess(0);
+
+        var result = harness.Runner.Run(
+            "/root",
+            new TickOptions { TimeoutMinutes = 5, TimeoutMinutesValue = "nope" });
+
+        Assert.True(result.Ran);
+        Assert.Equal(0, result.ExitCode);
     }
 
     [Fact]
@@ -1612,6 +1743,14 @@ public sealed class DaemonTests
         public Harness()
         {
             Store = new DaemonStore(FileSystem, Clock);
+            Runner = new DaemonTickRunner(
+                FileSystem,
+                Processes,
+                Clock,
+                Stop,
+                Boards,
+                Configs,
+                Store);
             Host = new DaemonHost(
                 Console,
                 Environment,
@@ -1625,13 +1764,18 @@ public sealed class DaemonTests
                 Boards,
                 Ticks,
                 Store);
-            Runner = new DaemonTickRunner(
+            HostWithRealRunner = new DaemonHost(
+                Console,
+                Environment,
+                Roots,
                 FileSystem,
                 Processes,
                 Clock,
                 Stop,
-                Boards,
+                Signals,
                 Configs,
+                Boards,
+                Runner,
                 Store);
         }
 
@@ -1660,6 +1804,8 @@ public sealed class DaemonTests
         public DaemonStore Store { get; }
 
         public DaemonHost Host { get; }
+
+        public DaemonHost HostWithRealRunner { get; }
 
         public DaemonTickRunner Runner { get; }
 
