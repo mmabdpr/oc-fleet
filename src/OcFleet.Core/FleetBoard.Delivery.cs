@@ -534,6 +534,13 @@ public sealed partial class FleetBoard
         var result = Provider("gh", Root, [.. args]);
         if (result.ExitCode != 0)
         {
+            if (requireOpen)
+            {
+                throw new FleetException(
+                    $"cannot confirm the pull request is open: {result.Combined}",
+                    "delivery_unsafe");
+            }
+
             return record with
             {
                 LastError = result.Combined,
@@ -601,6 +608,13 @@ public sealed partial class FleetBoard
             "--output", "json");
         if (result.ExitCode != 0)
         {
+            if (requireOpen)
+            {
+                throw new FleetException(
+                    $"cannot confirm the merge request is open: {result.Combined}",
+                    "delivery_unsafe");
+            }
+
             return record with
             {
                 LastError = result.Combined,
@@ -680,8 +694,16 @@ public sealed partial class FleetBoard
             return null;
         }
 
-        var item = document.RootElement[0];
-        RequireOpenRequest(Text(item, "state"));
+        var item = document.RootElement
+            .EnumerateArray()
+            .FirstOrDefault(candidate => IsOpenState(Text(candidate, "state")));
+        if (item.ValueKind == JsonValueKind.Undefined)
+        {
+            // Everything for this source branch is closed or merged; fail
+            // closed rather than reusing a terminal request.
+            RequireOpenRequest(Text(document.RootElement[0], "state"));
+        }
+
         return new DeliveryRecord
         {
             TaskId = string.Empty,
@@ -903,8 +925,7 @@ public sealed partial class FleetBoard
     /// </summary>
     private static void RequireOpenRequest(string? state)
     {
-        if (string.Equals(state, "OPEN", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(state, "OPENED", StringComparison.OrdinalIgnoreCase))
+        if (IsOpenState(state))
         {
             return;
         }
@@ -914,6 +935,10 @@ public sealed partial class FleetBoard
             "delivery_unsafe");
     }
 
+    private static bool IsOpenState(string? state) =>
+        string.Equals(state, "OPEN", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(state, "OPENED", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>
     /// A requested merge only proceeds when the refreshed request is still
     /// open. A merged request stays allowed so an idempotent repeat merge can
@@ -922,8 +947,7 @@ public sealed partial class FleetBoard
     /// </summary>
     private static void RequireOpenOrMerged(string? state)
     {
-        if (string.Equals(state, "OPEN", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(state, "OPENED", StringComparison.OrdinalIgnoreCase)
+        if (IsOpenState(state)
             || string.Equals(state, "MERGED", StringComparison.OrdinalIgnoreCase))
         {
             return;
