@@ -1,0 +1,326 @@
+// RPC handler collaboration/contract tests: each handler is exercised through
+// the narrow FleetServerRpcHandlers contract with a fake host and injected
+// engine/logging ports.
+import assert from "node:assert/strict"
+import test from "node:test"
+import { ENGINE_PROTOCOL, ENGINE_VERSION } from "../src/engine.ts"
+import { LOOP_PARENT_KEY, LOOP_TITLE, loopParentKey, loopSessionKey } from "../src/loop-session.ts"
+import { PLUGIN_VERSION } from "../src/version.ts"
+import { ROOT, engineMethods, harness, sessionInfo } from "./support/server-boundary.ts"
+
+// ---------------------------------------------------------------------------
+// RPC handlers
+// ---------------------------------------------------------------------------
+
+test("ping returns engine metadata and logs start and end", async () => {
+    const h = await harness()
+    try {
+        h.setEngine("ping", () => ({
+            ok: true,
+            root: "",
+            initialized: true,
+            version: "9.9.9",
+            protocol: 12,
+        }))
+        const result = (await h.handlers().ping({ root: " /repo " })) as Record<string, unknown>
+        assert.equal(result.root, ROOT)
+        assert.equal(result.engine, "running")
+        assert.equal(result.plugin_version, PLUGIN_VERSION)
+        assert.equal(result.loading_log, `${ROOT}/.fleet/logs/loading.jsonl`)
+        assert.deepEqual(
+            h.loading.filter((entry) => entry.event.startsWith("rpc_ping")).map((entry) => entry.event),
+            ["rpc_ping_start", "rpc_ping_end"],
+        )
+        assert.equal(h.loading.find((entry) => entry.event === "rpc_ping_end")?.data?.ok, true)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("ping reports engine failures and rejects requests without a root", async () => {
+    const h = await harness()
+    try {
+        h.setEngine("ping", () => {
+            throw "engine offline"
+        })
+        const result = (await h.handlers().ping({ root: ROOT })) as Record<string, unknown>
+        assert.equal(result.ok, false)
+        assert.equal(result.engine, "engine offline")
+        assert.equal(result.initialized, false)
+        assert.equal(result.plugin_version, PLUGIN_VERSION)
+        const end = h.loading.find((entry) => entry.event === "rpc_ping_end")
+        assert.equal(end?.data?.ok, false)
+
+        await assert.rejects(h.handlers().ping({}), /missing its project root/)
+        await assert.rejects(h.handlers().ping({ root: "   " }), /missing its project root/)
+        await assert.rejects(h.handlers().ping({ root: 42 }), /missing its project root/)
+        await assert.rejects(h.handlers().ping(null), /missing its project root/)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("ensure returns the engine payload with the plugin version and rethrows failures", async () => {
+    const h = await harness()
+    try {
+        h.setEngine("ensure", () => ({
+            ok: true,
+            root: ROOT,
+            initialized: true,
+            version: ENGINE_VERSION,
+            protocol: ENGINE_PROTOCOL,
+            restarted: true,
+        }))
+        const result = (await h.handlers().ensure({ root: ROOT })) as Record<string, unknown>
+        assert.equal(result.plugin_version, PLUGIN_VERSION)
+        assert.equal(result.restarted, true)
+        assert.equal(result.loading_log, `${ROOT}/.fleet/logs/loading.jsonl`)
+
+        h.setEngine("ensure", () => {
+            throw "no engine"
+        })
+        await assert.rejects(h.handlers().ensure({ root: ROOT }), (error: unknown) => error === "no engine")
+        const end = h.loading.findLast((entry) => entry.event === "ensure_end")
+        assert.equal(end?.data?.ok, false)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("call handles logging, ensure, status, dimension summaries, and failures", async () => {
+    const h = await harness()
+    try {
+        const logged = await h.handlers().call({
+            root: ROOT,
+            method: "log",
+            params: { event: "custom", method: "ping", value: 1 },
+        })
+        assert.deepEqual(logged, { result: { ok: true } })
+        assert.ok(h.loading.some((entry) => entry.event === "custom" && entry.data?.method === "ping"))
+
+        await h.handlers().call({ root: ROOT, method: "log" })
+        assert.ok(h.loading.some((entry) => entry.event === "plugin_event" && entry.data?.method === "log"))
+
+        h.setEngine("ensure", () => ({
+            ok: true,
+            root: ROOT,
+            initialized: true,
+            version: ENGINE_VERSION,
+            protocol: ENGINE_PROTOCOL,
+            restarted: false,
+        }))
+        const ensured = (await h.handlers().call({ root: ROOT, method: "ensure" })) as {
+            result: Record<string, unknown>
+        }
+        assert.equal(ensured.result.plugin_version, PLUGIN_VERSION)
+
+        h.setEngine("board", () => ["a", "b"])
+        const rows = (await h.handlers().call({ root: ROOT, method: "board" })) as { result: unknown }
+        assert.deepEqual(rows.result, ["a", "b"])
+        assert.equal(h.loading.findLast((entry) => entry.event === "rpc_call_end")?.data?.rows, 2)
+
+        h.setEngine("list", () => ({ tasks: [1, 2, 3], counts: { doing: 1 } }))
+        const listed = (await h.handlers().call({ root: ROOT, method: "list", params: { ready: true } })) as {
+            result: unknown
+        }
+        assert.deepEqual(listed.result, { tasks: [1, 2, 3], counts: { doing: 1 } })
+        const listEnd = h.loading.findLast((entry) => entry.event === "rpc_call_end")
+        assert.equal(listEnd?.data?.rows, 3)
+        assert.deepEqual(listEnd?.data?.counts, { doing: 1 })
+
+        h.setEngine("counts", () => ({ tasks: "not-an-array", counts: 5 }))
+        await h.handlers().call({ root: ROOT, method: "counts" })
+        const countEnd = h.loading.findLast((entry) => entry.event === "rpc_call_end")
+        assert.equal(countEnd?.data?.rows, undefined)
+        assert.equal(countEnd?.data?.counts, undefined)
+
+        h.setEngine("scalar", () => 5)
+        await h.handlers().call({ root: ROOT, method: "scalar" })
+        h.setEngine("empty", () => null)
+        await h.handlers().call({ root: ROOT, method: "empty" })
+
+        h.setEngine("status", () => ({ initialized: true }))
+        const status = (await h.handlers().call({ root: ROOT, method: "status" })) as {
+            result: Record<string, unknown>
+        }
+        assert.equal(status.result.plugin_version, PLUGIN_VERSION)
+        assert.equal(status.result.loading_log, `${ROOT}/.fleet/logs/loading.jsonl`)
+
+        await h.handlers().call({ root: ROOT, method: "status" })
+        await h.handlers().call({ root: ROOT, method: "status", params: { ready: true } })
+        const start = h.loading.findLast((entry) => entry.event === "rpc_call_start")
+        assert.equal(start?.data?.session, undefined)
+        await h.handlers().call({ root: ROOT, method: "status", params: { session: "ses_rpc" } })
+        assert.equal(h.loading.findLast((entry) => entry.event === "rpc_call_start")?.data?.session, "ses_rpc")
+
+        h.setEngine("status", () => null)
+        const nullStatus = (await h.handlers().call({ root: ROOT, method: "status" })) as { result: unknown }
+        assert.equal(nullStatus.result, null)
+
+        h.setEngine("explode", () => {
+            throw { message: "board unavailable" }
+        })
+        await assert.rejects(h.handlers().call({ root: ROOT, method: "explode" }), (error: unknown) => {
+            return (error as { message?: string }).message === "board unavailable"
+        })
+        assert.equal(h.loading.findLast((entry) => entry.event === "rpc_call_end")?.data?.ok, false)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("pause and resume drive the loop engine and interrupt an owned session", async () => {
+    const h = await harness()
+    try {
+        h.storage.values.set(loopSessionKey(ROOT), "ses_live")
+        h.behavior.get = async (sessionID) => sessionInfo(sessionID, { title: "Loop" })
+        const paused = (await h.handlers().pause({ root: ROOT })) as Record<string, unknown>
+        assert.deepEqual(paused, { paused: true, session: "ses_live" })
+        assert.deepEqual(h.sessionCalls.interrupt, ["ses_live"])
+        assert.ok(engineMethods(h).includes("loop_pause"))
+
+        h.behavior.get = async (sessionID) => sessionInfo(sessionID, { title: "Loop" })
+        h.behavior.interrupt = async () => {
+            throw new Error("interrupt denied")
+        }
+        const stillPaused = (await h.handlers().pause({ root: ROOT })) as Record<string, unknown>
+        assert.deepEqual(stillPaused, { paused: true, session: "ses_live" })
+        assert.match(h.logs.error.find((line) => line.includes("pause interrupt failed")) ?? "", /interrupt denied/)
+
+        h.storage.values.clear()
+        h.sessionCalls.interrupt.length = 0
+        h.behavior.get = async (sessionID) => {
+            if (sessionID === "ses_live") throw new Error("session gone")
+            return sessionInfo(sessionID)
+        }
+        const noSession = (await h.handlers().pause({ root: ROOT })) as Record<string, unknown>
+        assert.deepEqual(noSession, { paused: true })
+        assert.deepEqual(h.sessionCalls.interrupt, [])
+
+        const resumed = await h.handlers().resume({ root: ROOT })
+        assert.deepEqual(resumed, { paused: false })
+        assert.ok(engineMethods(h).includes("loop_resume"))
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("loop reports a live session with status detail and parent resolution", async () => {
+    const h = await harness()
+    try {
+        h.storage.values.set(loopSessionKey(ROOT), "ses_live")
+        h.storage.values.set(loopParentKey(ROOT), "ses_remembered")
+        h.behavior.get = async (sessionID) => {
+            if (sessionID === "ses_live") {
+                return sessionInfo("ses_live", { title: null, parentID: "ses_parent" })
+            }
+            if (sessionID === "ses_remembered") {
+                return sessionInfo("ses_remembered")
+            }
+            return sessionInfo(sessionID)
+        }
+        h.setEngine("loop_status", () => ({
+            paused: true,
+            phase: "working",
+            ticks: 5,
+            waiting_for: "user",
+            next_tick_at: "next",
+            last_tick_at: "last",
+        }))
+        const result = (await h.handlers().loop({ root: ROOT })) as Record<string, unknown>
+        assert.equal(result.session, "ses_live")
+        assert.equal(result.title, LOOP_TITLE)
+        assert.equal(result.running, true)
+        assert.equal(result.phase, "working")
+        assert.equal(result.ticks, 5)
+        assert.equal(result.waiting_for, "user")
+        assert.equal(result.next_tick_at, "next")
+        assert.equal(result.last_tick_at, "last")
+        assert.equal(result.parent, "ses_parent")
+        assert.deepEqual(h.sessionCalls.context, [])
+
+        // A status failure falls back to idle defaults.
+        h.setEngine("loop_status", () => {
+            throw new Error("status offline")
+        })
+        const degraded = (await h.handlers().loop({ root: ROOT })) as Record<string, unknown>
+        assert.equal(degraded.phase, "idle")
+        assert.equal(degraded.running, false)
+        assert.equal(degraded.paused, false)
+
+        // A parent lookup that rejects for every candidate also degrades cleanly.
+        h.behavior.storageGet = async (key) => {
+            if (key === loopParentKey(ROOT) || key === LOOP_PARENT_KEY) throw new Error("storage offline")
+            return h.storage.values.get(key)
+        }
+        h.behavior.get = async (sessionID) => sessionInfo(sessionID)
+        const noParent = (await h.handlers().loop({ root: ROOT })) as Record<string, unknown>
+        assert.equal(noParent.parent, undefined)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("loop returns status defaults without a live session and degrades on inspection errors", async () => {
+    const h = await harness()
+    try {
+        h.setEngine("loop_status", () => ({ paused: true, ticks: 3 }))
+        const idle = (await h.handlers().loop({ root: ROOT })) as Record<string, unknown>
+        assert.deepEqual(idle, { paused: true, running: false, ticks: 3 })
+
+        h.setEngine("loop_status", () => {
+            throw new Error("status offline")
+        })
+        const empty = (await h.handlers().loop({ root: ROOT })) as Record<string, unknown>
+        assert.deepEqual(empty, { paused: false, running: false, ticks: 0 })
+
+        // A tracked session that disappears between the two session reads hits
+        // the inspection catch and returns the safe defaults.
+        h.storage.values.set(loopSessionKey(ROOT), "ses_vanishing")
+        let reads = 0
+        h.behavior.get = async (sessionID) => {
+            reads += 1
+            if (reads > 1) throw new Error("session vanished")
+            return sessionInfo(sessionID)
+        }
+        const vanished = (await h.handlers().loop({ root: ROOT })) as Record<string, unknown>
+        assert.equal(vanished.session, undefined)
+        assert.equal(vanished.ticks, 0)
+
+        // A session owned by another project is ignored and forgotten.
+        h.storage.values.set(loopSessionKey(ROOT), "ses_other")
+        h.behavior.get = async (sessionID) => sessionInfo(sessionID, { location: { directory: "/other" } })
+        const other = (await h.handlers().loop({ root: ROOT })) as Record<string, unknown>
+        assert.equal(other.session, undefined)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("loop ignores a session that names itself as its parent", async () => {
+    const h = await harness()
+    try {
+        h.storage.values.set(loopSessionKey(ROOT), "ses_self")
+        h.behavior.get = async (sessionID) => sessionInfo(sessionID, { id: sessionID, parentID: sessionID })
+        const result = (await h.handlers().loop({ root: ROOT })) as Record<string, unknown>
+        assert.equal(result.session, "ses_self")
+        assert.equal(result.parent, undefined)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("loop rejects through the RPC failure path when inspection itself throws", async () => {
+    const h = await harness()
+    try {
+        h.host.storage.get = () => {
+            throw new Error("storage unavailable")
+        }
+        await assert.rejects(h.handlers().loop({ root: ROOT }), /storage unavailable/)
+        const end = h.loading.findLast((entry) => entry.event === "loop_end")
+        assert.equal(end?.data?.ok, false)
+        assert.match(String(end?.data?.error), /storage unavailable/)
+    } finally {
+        h.runCleanup()
+    }
+})
