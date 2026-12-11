@@ -8,34 +8,35 @@ The CI workflow runs both gates on every pull request and on every push to
 
 ### Command
 
+CI builds the solution first, then runs the test project without building and
+collects coverage through the runtime `XPlat Code Coverage` data collector:
+
 ```sh
 dotnet restore --locked-mode
 dotnet build OcFleet.slnx -c Release --no-restore
-dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-restore \
-  -p:CollectCoverage=true \
-  -p:Threshold=100 \
-  -p:ThresholdType=line%2Cbranch%2Cmethod
+dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-build \
+  --collect:"XPlat Code Coverage" \
+  --results-directory artifacts/coverage
+python3 scripts/check_dotnet_coverage.py artifacts/coverage
 ```
 
-Coverlet writes `artifacts/coverage/dotnet/coverage.cobertura.xml` and exits
-nonzero when any hand-written assembly, or the merged total, is below 100% on
-line, branch, or method. The test project defaults `ThresholdType` to
-`line,branch,method`; on the MSBuild command line the commas must be escaped as
-`%2C`, because MSBuild otherwise parses them as separate property assignments.
+The separate Release solution build validates warnings, formatting, and
+compilation; the test run uses `--no-build`, so tests cannot silently rebuild
+different assemblies. `coverlet.collector` writes one Cobertura XML file per
+test run under `artifacts/coverage/<run-id>/coverage.cobertura.xml`.
 
-CI lets `dotnet test` build the test project (`--no-restore`, never
-`--no-build`) so coverlet instruments `fleetctl`, `fleetd`, `oc-fleet-engine`,
-and `OcFleet.Core` through its build path. With `--no-build`, coverlet
-instruments project-reference assemblies through `InstrumentModulesNoBuild`
-immediately before VSTest instead of during the build; on some runners that path
-left `fleetd` and `oc-fleet-engine` at 0% even though every test passed. The
-separate Release solution build still runs first in CI to validate warnings and
-formatting.
+On ubuntu CI, `scripts/check_dotnet_coverage.py` is the authoritative gate. It
+recursively reads every `*.cobertura.xml` under the results directory and fails
+when no report exists, or when any included package, class, or method is below
+100% line or branch coverage. A method with at least one `<line>` must also have
+a hit on every line, so rounding cannot hide an uncovered method. Failure output
+lists each failing package, class, or method with its uncovered lines or
+branches.
 
 ### Results
 
-Verified on 2026-12-11 with the threshold-enabled command. Every hand-written
-file in the four assemblies is at 100% line, branch, and method coverage.
+Verified with the collector and checker command above. Every hand-written file
+in the four assemblies is at 100% line, branch, and method coverage.
 
 | Assembly | Line | Branch | Method |
 | --- | --- | --- | --- |
@@ -47,32 +48,45 @@ file in the four assemblies is at 100% line, branch, and method coverage.
 
 ### Generated-code exclusions
 
-Within the .NET report, the only coverage exclusions are generated code,
-configured in `Directory.Build.props`:
+The checker ignores exactly two documented generated-code families:
 
-- `src/OcFleet.Core/CompiledModels/*.cs` is EF Core compiled-model output.
-- `**/*RegexGenerator.g.cs` is `System.Text.RegularExpressions` source-generator
-  output. The repository does not use `GeneratedRegex` today; the pattern keeps
-  future generated regex emission out of the denominator.
+- files whose path contains `CompiledModels/` — EF Core compiled-model output;
+- files whose path contains `/obj/` or starts with `obj/` — source-generator
+  output, including generated regex types.
 
-Hand-written C# code has no coverage exclusions, `[ExcludeFromCodeCoverage]`
-attributes, or ignore pragmas.
+Ignored generated files are removed from the per-package and total
+denominators. No hand-written assembly, namespace, class, or method is
+excluded. There are no `[ExcludeFromCodeCoverage]` attributes, ignore pragmas,
+per-file thresholds, or lower per-assembly thresholds. A threshold or exclusion
+cannot hide hand-written code: every remaining line and branch is measured and
+must reach 100%.
 
 ### Negative proof
 
-To confirm the gate is not vacuously green, raise the threshold above the
-baseline and expect the command to fail:
+The checker's Arrange-Act-Assert fixtures prove the gate fails closed:
 
 ```sh
-dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-restore \
-  -p:CollectCoverage=true \
-  -p:Threshold=101 \
-  -p:ThresholdType=line%2Cbranch%2Cmethod
+python3 -m unittest scripts/test_check_dotnet_coverage.py
 ```
 
-The proof run uses the same build path as the gate, so it measures the same four
-assemblies. Coverlet reports that coverage is below the specified threshold and
-exits nonzero, so the 100% gate can fail on a real regression.
+They cover a below-100 line rate, a below-100 branch rate, a method with an
+unhit line, an ignored `CompiledModels/` class, and a missing report.
+
+### Local debugging
+
+The `coverlet.msbuild` path remains available for local debugging only:
+
+```sh
+dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -p:CollectCoverage=true
+```
+
+It writes `artifacts/coverage/dotnet/coverage.cobertura.xml` and uses the
+default `Threshold=0`; it is not the CI gate. The checker can also read that
+output directly:
+
+```sh
+python3 scripts/check_dotnet_coverage.py artifacts/coverage/dotnet
+```
 
 ## Plugin coverage
 

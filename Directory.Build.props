@@ -24,30 +24,22 @@
   </ItemGroup>
 
   <!--
-    Coverage is opt-in for local runs and enforced at 100% in CI. Run:
+    Coverage is opt-in for local debugging. CI is gated by
+    scripts/check_dotnet_coverage.py against the runtime collector report. Run:
 
       dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -p:CollectCoverage=true
-        -p:Threshold=100 -p:ThresholdType=line%2Cbranch%2Cmethod
 
     That emits the coverlet line/branch/method table and Cobertura XML at
-    artifacts/coverage/dotnet/coverage.cobertura.xml and exits nonzero if any
-    hand-written assembly or the merged total is below 100%. The test project
-    defaults ThresholdType to line,branch,method; on the MSBuild command line
-    the commas must be escaped as %2C or MSBuild parses them as separate
-    property assignments.
+    artifacts/coverage/dotnet/coverage.cobertura.xml, and passes at the default
+    Threshold=0. It is not the CI gate.
 
-    Only generated code is excluded from the denominator:
-
-    - src/OcFleet.Core/CompiledModels/*.cs is EF Core compiled-model output.
-    - **/*RegexGenerator.g.cs is System.Text.RegularExpressions source-generator
-      output. The repository does not use GeneratedRegex today; the pattern
-      keeps future generated regex emission out of the report.
-
-    Hand-written code has no coverage exclusions or ignore pragmas.
+    src/OcFleet.Core/CompiledModels/*.cs is EF Core generated code and is
+    excluded from the local msbuild denominator; hand-written code has no
+    exclusions.
   -->
   <PropertyGroup Label="Coverage">
     <CoverletOutputFormat>cobertura</CoverletOutputFormat>
     <CoverletOutput>$(MSBuildThisFileDirectory)artifacts/coverage/dotnet/</CoverletOutput>
-    <ExcludeByFile>**/CompiledModels/*.cs,**/*RegexGenerator.g.cs</ExcludeByFile>
+    <ExcludeByFile>**/CompiledModels/*.cs</ExcludeByFile>
   </PropertyGroup>
 </Project>
