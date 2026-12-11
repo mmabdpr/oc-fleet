@@ -453,7 +453,7 @@ public sealed class FleetSyncService
                 {
                     Title = task.Title,
                     Body = task.Body,
-                    Status = column.Length > 0 ? column : SyncMapping.DefaultColumn(config),
+                    Status = column,
                 };
                 actions.Add(new SyncAction
                 {
@@ -871,7 +871,6 @@ public sealed class FleetSyncService
     private IEnumerable<FleetTask> ExportCandidates(HashSet<string> linkedTaskIds) =>
         Board().ListTasks()
             .Where(task => !linkedTaskIds.Contains(task.Id)
-                           && task.ArchivedAt is null
                            && task.Status is not (TaskStatus.Done or TaskStatus.Cancelled))
             .OrderBy(static task => task.Priority)
             .ThenBy(static task => task.CreatedAt)
