@@ -493,10 +493,10 @@ Public request text is generated from structured task fields, never copied from
 the task body or acceptance criteria. The sanitizer redacts the model values in
 the local config (including unmapped review/agent entries), structural
 provider/model references, absolute paths, session ids, and
-task/board/worktree metadata; it fails closed when a value it cannot inspect
-would be published. Reused requests are rewritten from the same structured
-text. The published contract is documented in
-[`docs/DELIVERY.md`](docs/DELIVERY.md).
+task/board/worktree metadata; it fails closed when the local config cannot be
+read or parsed, rather than publishing an unknown model value. Reused requests
+are rewritten from the same structured text. The published contract is
+documented in [`docs/DELIVERY.md`](docs/DELIVERY.md).
 
 For a local-only repository with no `origin` remote, `fleet_integrate` with
 `{ "auto": true }` merges finished task branches into the local

@@ -165,6 +165,32 @@ public sealed class PublicDeliveryTests
     }
 
     [Fact]
+    public void ComposeStripsALeadingTaskPrefixBeforeRedactingAndSanitizing()
+    {
+        var text = PublicDelivery.Compose(
+            MakeTask(title: "T-0042: raise artifact-name for delivery"),
+            new FleetConfig(),
+            """{"review_models":{"alpha":"artifact-name"}}""");
+
+        Assert.Equal("chore: raise [redacted] for delivery", text.Title);
+        Assert.Contains(PublicDelivery.Redaction, text.Title, StringComparison.Ordinal);
+        Assert.DoesNotContain("artifact-name", text.Title, StringComparison.Ordinal);
+        Assert.DoesNotContain("T-0042", text.Title, StringComparison.Ordinal);
+        Assert.DoesNotContain("T-0042", text.Body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ComposeKeepsAConventionalSubjectAfterStrippingTheTaskPrefix()
+    {
+        var text = PublicDelivery.Compose(
+            MakeTask(title: "T-0042: fix(delivery): sanitize reused request text"));
+
+        Assert.Equal("fix(delivery): sanitize reused request text", text.Title);
+        Assert.DoesNotContain("T-0042", text.Title, StringComparison.Ordinal);
+        Assert.DoesNotContain("T-0042", text.Body, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ConfigValuesHandlesMissingUnrelatedAndMalformedPayloads()
     {
         Assert.Empty(PublicDelivery.ConfigValues(null));

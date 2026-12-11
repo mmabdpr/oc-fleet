@@ -359,7 +359,7 @@ public sealed partial class FleetBoard
         {
             return _readConfig(path);
         }
-        catch (IOException exception)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             throw new FleetException(
                 $"cannot read the local fleet config for delivery sanitization: {exception.Message}",

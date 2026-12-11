@@ -243,6 +243,8 @@ public sealed class DeliveryCoverageTests
 
         var call = harness.Process.ProviderCalls[1];
         Assert.Contains("gh pr edit 41", call, StringComparison.Ordinal);
+        Assert.Contains("--title", call, StringComparison.Ordinal);
+        Assert.Contains("--body", call, StringComparison.Ordinal);
         Assert.DoesNotContain("model-two", call, StringComparison.Ordinal);
         Assert.DoesNotContain("artifact-name", call, StringComparison.Ordinal);
         Assert.DoesNotContain("worker-model", call, StringComparison.Ordinal);
@@ -322,6 +324,35 @@ public sealed class DeliveryCoverageTests
     }
 
     [Fact]
+    public void DeliverFailsClosedWhenTheLegacyConfigReadIsUnauthorized()
+    {
+        using var harness = new Harness(
+            readConfig: _ => throw new UnauthorizedAccessException("config denied"));
+        var id = harness.NewTask(harness.Worktree);
+
+        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(id));
+
+        Assert.Equal("delivery_unsafe", error.Code);
+        Assert.Contains("config denied", error.Message, StringComparison.Ordinal);
+        Assert.Empty(harness.Process.ProviderCalls);
+        Assert.Empty(harness.Process.GitCalls);
+    }
+
+    [Fact]
+    public void DeliverPropagatesUnexpectedConfigReadFailures()
+    {
+        using var harness = new Harness(
+            readConfig: _ => throw new InvalidOperationException("unexpected config failure"));
+        var id = harness.NewTask(harness.Worktree);
+
+        var error = Assert.Throws<InvalidOperationException>(() => harness.Board.Deliver(id));
+
+        Assert.Equal("unexpected config failure", error.Message);
+        Assert.Empty(harness.Process.ProviderCalls);
+        Assert.Empty(harness.Process.GitCalls);
+    }
+
+    [Fact]
     public void MergeDeliverySanitizesTheSquashSubjectWithLegacyConfigValues()
     {
         using var harness = new Harness();
@@ -370,6 +401,33 @@ public sealed class DeliveryCoverageTests
         Assert.Equal("https://gitlab.com/acme/repo/-/merge_requests/7", record.Url);
         Assert.Contains("glab mr list", harness.Process.ProviderCalls[0], StringComparison.Ordinal);
         Assert.Contains("glab mr update 7", harness.Process.ProviderCalls[1], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DeliverRewritesReusedGitlabRequestsWithSanitizedTitleAndBody()
+    {
+        using var harness = new Harness(remoteUrl: GitlabRemote);
+        var id = harness.NewTask(
+            harness.Worktree,
+            title: "T-0042: raise provider-alpha/artifact-42",
+            body: "internal body leaks fleet/T-0042 and ses_synthetic1234",
+            touches: ["src/feature.cs"]);
+        Script(harness.Process, Ok(GitlabFind(51)), Ok());
+
+        _ = harness.Board.Deliver(id);
+
+        var call = harness.Process.ProviderCalls[1];
+        Assert.Contains("glab mr update 51", call, StringComparison.Ordinal);
+        Assert.Contains("--title", call, StringComparison.Ordinal);
+        Assert.Contains("--description", call, StringComparison.Ordinal);
+        Assert.Contains("## Summary", call, StringComparison.Ordinal);
+        Assert.Contains("## Changes", call, StringComparison.Ordinal);
+        Assert.Contains("src/feature.cs", call, StringComparison.Ordinal);
+        Assert.DoesNotContain("T-0042", call, StringComparison.Ordinal);
+        Assert.DoesNotContain("provider-alpha", call, StringComparison.Ordinal);
+        Assert.DoesNotContain("artifact-42", call, StringComparison.Ordinal);
+        Assert.DoesNotContain("internal body", call, StringComparison.Ordinal);
+        Assert.DoesNotContain("ses_synthetic", call, StringComparison.Ordinal);
     }
 
     [Fact]
