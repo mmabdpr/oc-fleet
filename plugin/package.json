@@ -22,7 +22,7 @@
     "format:check": "prettier --check \"src/**/*.{ts,tsx}\" \"test/**/*.{ts,tsx}\" vitest.config.ts vite.config.ts",
     "test": "node --experimental-strip-types --test test/*.test.ts",
     "pretest:coverage": "node -e \"require('node:fs').mkdirSync('coverage',{recursive:true})\"",
-    "test:coverage": "c8 --all --src src --include \"src/**/*.ts\" --include \"src/**/*.tsx\" --reporter=text --reporter=text-summary --reporter=lcov --reporter=json-summary --temp-directory coverage/tmp node --experimental-strip-types --test test/*.test.ts",
+    "test:coverage": "c8 --all --src src --include \"src/**/*.ts\" --include \"src/**/*.tsx\" --reporter=text --reporter=text-summary --reporter=lcov --reporter=json-summary --temp-directory coverage/tmp sh -c './node_modules/.bin/vitest run --pool=threads && node --experimental-strip-types --test test/*.test.ts'",
     "coverage:check": "node -e \"const s=require('./coverage/coverage-summary.json').total;const min=Number(process.env.COVERAGE_MIN||0);const metrics=['lines','statements','branches','functions'];const low=metrics.filter(function(k){return s[k].pct<min});console.log(metrics.map(function(k){return k+' '+s[k].pct+'% ('+s[k].covered+'/'+s[k].total+')'}).join(' | '));if(low.length){console.error('FAIL coverage below '+min+'%: '+low.join(', '));process.exit(1)}console.log('PASS coverage >= '+min+'%');\"",
     "test:jsx": "vitest run",
     "build:gui": "vite build"
