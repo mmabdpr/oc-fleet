@@ -14,25 +14,27 @@ public static class FleetBoardRenderer
         (TaskStatus.Done, "DONE"),
     ];
 
-    public static string Render(FleetBoard board, string format = "text")
-    {
-        var status = board.StatusSummary();
-        var tasks = board.BoardTasks();
-        return format switch
+    public static string Render(FleetBoard board, string format = "text") =>
+        Render(board.StatusSummary(), board.Root, board.BoardTasks(), format);
+
+    internal static string Render(
+        BoardStatus status,
+        string root,
+        IReadOnlyList<BoardTask> tasks,
+        string format = "text") => format switch
         {
-            "md" => RenderMarkdown(board, status, tasks),
-            "html" => RenderHtml(board, status, tasks),
-            _ => RenderText(board, status, tasks),
+            "md" => RenderMarkdown(status, root, tasks),
+            "html" => RenderHtml(status, root, tasks),
+            _ => RenderText(status, root, tasks),
         };
-    }
 
     private static string RenderMarkdown(
-        FleetBoard board,
         BoardStatus status,
+        string root,
         IReadOnlyList<BoardTask> tasks)
     {
         var builder = new StringBuilder();
-        builder.Append("# Fleet board — `").Append(Subject(board)).AppendLine("`");
+        builder.Append("# Fleet board — `").Append(Subject(root)).AppendLine("`");
         builder.AppendLine();
         builder.Append("> ")
             .Append("Doing ").Append(status.Wip.Doing).Append('/').Append(status.Wip.Max)
@@ -68,13 +70,9 @@ public static class FleetBoardRenderer
                     .Append(" · P").Append(task.Priority)
                     .Append(" · reviews ").Append(task.Approvals).Append('/')
                     .Append(task.ReviewCount).AppendLine(marker);
-                if ((column == TaskStatus.Blocked || column == TaskStatus.Cancelled)
-                    && !string.IsNullOrWhiteSpace(task.BlockedReason))
+                if (column == TaskStatus.Blocked && !string.IsNullOrWhiteSpace(task.BlockedReason))
                 {
-                    builder.Append("  - ")
-                        .Append(column == TaskStatus.Cancelled ? "cancelled" : "blocked")
-                        .Append(": ")
-                        .AppendLine(task.BlockedReason);
+                    builder.Append("  - blocked: ").AppendLine(task.BlockedReason);
                 }
 
                 if (task.Deps.Count > 0)
@@ -90,12 +88,12 @@ public static class FleetBoardRenderer
     }
 
     private static string RenderText(
-        FleetBoard board,
         BoardStatus status,
+        string root,
         IReadOnlyList<BoardTask> tasks)
     {
         var builder = new StringBuilder();
-        builder.Append("Fleet — ").AppendLine(board.Root);
+        builder.Append("Fleet — ").AppendLine(root);
         builder.Append("Doing ").Append(status.Wip.Doing).Append('/').Append(status.Wip.Max)
             .Append(" · load ").Append(status.Wip.Load).Append('/').Append(status.Wip.MaxLoad)
             .Append(" (").Append(status.Wip.Mode).Append(')')
@@ -155,8 +153,8 @@ public static class FleetBoardRenderer
     }
 
     private static string RenderHtml(
-        FleetBoard board,
         BoardStatus status,
+        string root,
         IReadOnlyList<BoardTask> tasks)
     {
         var cards = new Dictionary<TaskStatus, List<string>>(
@@ -186,8 +184,8 @@ public static class FleetBoardRenderer
             var deps = task.Deps.Count > 0
                 ? $"<div class='meta'>deps: {Encode(string.Join(", ", task.Deps))}</div>"
                 : string.Empty;
-            var blocked = task.Status is TaskStatus.Blocked or TaskStatus.Cancelled
-                ? $"<div class='blocked'>{Encode(task.Status == TaskStatus.Cancelled ? "cancelled" : "blocked")}: {Encode(task.BlockedReason ?? string.Empty)}</div>"
+            var blocked = task.Status == TaskStatus.Blocked
+                ? $"<div class='blocked'>blocked: {Encode(task.BlockedReason ?? string.Empty)}</div>"
                 : string.Empty;
             list.Add(
                 "<article class='card'>"
@@ -203,7 +201,7 @@ public static class FleetBoardRenderer
         var columnHtml = new StringBuilder();
         foreach (var (column, label) in Columns)
         {
-            var items = cards.GetValueOrDefault(column) ?? [];
+            var items = cards[column];
             columnHtml.Append("<section class='column'><header><span>")
                 .Append(label)
                 .Append("</span><b>")
@@ -213,7 +211,7 @@ public static class FleetBoardRenderer
                 .Append("</section>");
         }
 
-        var title = Encode(Subject(board));
+        var title = Encode(Subject(root));
         var generated = Encode(status.GeneratedAt);
         return $$"""
             <!doctype html>
@@ -255,10 +253,10 @@ public static class FleetBoardRenderer
             """;
     }
 
-    private static string Subject(FleetBoard board)
+    private static string Subject(string root)
     {
-        var name = Path.GetFileName(board.Root.TrimEnd(Path.DirectorySeparatorChar));
-        return string.IsNullOrWhiteSpace(name) ? board.Root : name;
+        var name = Path.GetFileName(root.TrimEnd(Path.DirectorySeparatorChar));
+        return string.IsNullOrWhiteSpace(name) ? root : name;
     }
 
     private static string Encode(string value) => System.Net.WebUtility.HtmlEncode(value);
