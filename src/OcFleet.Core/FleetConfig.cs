@@ -30,17 +30,19 @@ public sealed class FleetConfig
     public string OpencodeBin { get; set; } = "opencode";
     public string AgentName { get; set; } = "fleet";
 
-    public static FleetConfig Load(string root)
+    public static FleetConfig Load(string root) => Load(root, new SystemConfigFile());
+
+    internal static FleetConfig Load(string root, IConfigFile file)
     {
         var path = Path.Combine(root, FleetRoot.FleetDir, FleetRoot.ConfigName);
-        if (!File.Exists(path))
+        if (!file.Exists(path))
         {
             return new FleetConfig();
         }
 
         try
         {
-            var config = JsonSerializer.Deserialize<FleetConfig>(File.ReadAllText(path), FleetJson.ConfigOptions)
+            var config = JsonSerializer.Deserialize<FleetConfig>(file.ReadAllText(path), FleetJson.ConfigOptions)
                          ?? new FleetConfig();
             config.Wip ??= new WipConfig();
             config.QuotaStatusKeys ??= new QuotaStatusKeys();
@@ -62,29 +64,39 @@ public sealed class FleetConfig
         File.WriteAllText(path, JsonSerializer.Serialize(this, FleetJson.ConfigOptions) + Environment.NewLine);
     }
 
-    private static List<string> DefaultQuotaProbe()
+    private static List<string> DefaultQuotaProbe() =>
+        DefaultQuotaProbe(
+            Environment.GetEnvironmentVariable("FLEET_PYTHON"),
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            File.Exists);
+
+    internal static List<string> DefaultQuotaProbe(string? python, string home, Func<string, bool> fileExists)
     {
-        var python = Environment.GetEnvironmentVariable("FLEET_PYTHON");
         if (string.IsNullOrWhiteSpace(python))
         {
-            var known = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-                ".miniforge3",
-                "bin",
-                "python3");
-            python = File.Exists(known) ? known : "python3";
+            var known = Path.Combine(home, ".miniforge3", "bin", "python3");
+            python = fileExists(known) ? known : "python3";
         }
 
-        var script = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            ".config",
-            "opencode",
-            "scripts",
-            "quota-check.py");
+        var script = Path.Combine(home, ".config", "opencode", "scripts", "quota-check.py");
 
         List<string> probe = [with(capacity: 8), python, script, "--gate", "intermediate", "--diagnostic", "--json"];
         return probe;
     }
+}
+
+internal interface IConfigFile
+{
+    bool Exists(string path);
+
+    string ReadAllText(string path);
+}
+
+internal sealed class SystemConfigFile : IConfigFile
+{
+    public bool Exists(string path) => File.Exists(path);
+
+    public string ReadAllText(string path) => File.ReadAllText(path);
 }
 
 public sealed class WipConfig
