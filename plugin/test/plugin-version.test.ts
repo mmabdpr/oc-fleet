@@ -27,13 +27,14 @@ test("pluginVersion rejects missing, non-string, and blank versions", () => {
 })
 
 test("withPluginVersion preserves engine status and adds plugin metadata", () => {
+    const root = "/workspace/sample-project"
     const status = withPluginVersion({
-        root: "/Users/mm/p/leetcode",
+        root,
         engine_version: "0.8.0",
         engine_protocol: 12,
     })
 
-    assert.equal(status.root, "/Users/mm/p/leetcode")
+    assert.equal(status.root, root)
     assert.equal(status.engine_version, "0.8.0")
     assert.equal(status.engine_protocol, 12)
     assert.equal(status.plugin_version, PLUGIN_VERSION)
