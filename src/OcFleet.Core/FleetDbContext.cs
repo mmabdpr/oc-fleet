@@ -94,6 +94,19 @@ public sealed class AssumptionEntity
     public string Status { get; set; } = "active";
 }
 
+public sealed class AttachmentEntity
+{
+    public string Id { get; set; } = string.Empty;
+    public string TaskId { get; set; } = string.Empty;
+    public string OriginalFileName { get; set; } = string.Empty;
+    public string DisplayName { get; set; } = string.Empty;
+    public string MediaType { get; set; } = string.Empty;
+    public long ByteSize { get; set; }
+    public string Sha256 { get; set; } = string.Empty;
+    public string CreatedAt { get; set; } = string.Empty;
+    public string StoragePath { get; set; } = string.Empty;
+}
+
 public sealed class FleetDbContext(DbContextOptions<FleetDbContext> options) : DbContext(options)
 {
     // The compiled model in CompiledModels/ is auto-discovered. Regenerate it after
@@ -107,6 +120,7 @@ public sealed class FleetDbContext(DbContextOptions<FleetDbContext> options) : D
     public DbSet<ReviewEntity> Reviews => Set<ReviewEntity>();
     public DbSet<VerificationEntity> Verifications => Set<VerificationEntity>();
     public DbSet<AssumptionEntity> Assumptions => Set<AssumptionEntity>();
+    public DbSet<AttachmentEntity> Attachments => Set<AttachmentEntity>();
 
     public string? GetMeta(string key, string? fallback = null) =>
         Meta.AsNoTracking().FirstOrDefault(entry => entry.Key == key)?.Value ?? fallback;
@@ -211,6 +225,21 @@ public sealed class FleetDbContext(DbContextOptions<FleetDbContext> options) : D
             entity.Property(item => item.Rationale).HasColumnName("rationale").HasDefaultValue(string.Empty);
             entity.Property(item => item.Reversible).HasColumnName("reversible");
             entity.Property(item => item.Status).HasColumnName("status").HasDefaultValue("active");
+        });
+        modelBuilder.Entity<AttachmentEntity>(entity =>
+        {
+            entity.ToTable("attachments");
+            entity.HasKey(item => item.Id);
+            entity.Property(item => item.Id).HasColumnName("id").IsRequired();
+            entity.Property(item => item.TaskId).HasColumnName("task_id").IsRequired();
+            entity.Property(item => item.OriginalFileName).HasColumnName("original_file_name").IsRequired();
+            entity.Property(item => item.DisplayName).HasColumnName("display_name").IsRequired();
+            entity.Property(item => item.MediaType).HasColumnName("media_type").IsRequired();
+            entity.Property(item => item.ByteSize).HasColumnName("byte_size");
+            entity.Property(item => item.Sha256).HasColumnName("sha256").IsRequired();
+            entity.Property(item => item.CreatedAt).HasColumnName("created_at").IsRequired();
+            entity.Property(item => item.StoragePath).HasColumnName("storage_path").IsRequired();
+            entity.HasIndex(item => item.TaskId).HasDatabaseName("idx_attachments_task");
         });
     }
 

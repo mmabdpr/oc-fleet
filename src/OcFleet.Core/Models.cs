@@ -103,6 +103,40 @@ public sealed record TaskEventRecord
     public JsonElement Data { get; init; }
 }
 
+public sealed record FleetAttachment
+{
+    public required string Id { get; init; }
+    public required string TaskId { get; init; }
+    public required string OriginalFileName { get; init; }
+    public required string DisplayName { get; init; }
+    public required string MediaType { get; init; }
+    public required long ByteSize { get; init; }
+    public required string Sha256 { get; init; }
+    public required string CreatedAt { get; init; }
+
+    /// <summary>Path relative to the board root, for example .fleet/attachments/T-0001/A-...</summary>
+    public required string StoragePath { get; init; }
+}
+
+public sealed record AddAttachmentRequest
+{
+    public required string TaskId { get; init; }
+    public required string FileName { get; init; }
+    public required string MediaType { get; init; }
+    public required byte[] Content { get; init; }
+    public string Actor { get; init; } = "fleet";
+}
+
+public sealed record AttachmentCleanupResult
+{
+    public int RemovedFiles { get; init; }
+    public int RemovedRecords { get; init; }
+    public int RemovedDirectories { get; init; }
+
+    /// <summary>Records whose bytes are gone; metadata is kept so they stay visible.</summary>
+    public IReadOnlyList<string> MissingFiles { get; init; } = [];
+}
+
 public sealed record StatusCounts
 {
     public int Backlog { get; init; }
