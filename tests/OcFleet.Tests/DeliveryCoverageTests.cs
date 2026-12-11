@@ -516,6 +516,29 @@ public sealed class DeliveryCoverageTests
     }
 
     [Fact]
+    public void DeliverUsesTheFirstOpenGitlabMergeRequestWhenEarlierResultsAreTerminal()
+    {
+        using var harness = new Harness(remoteUrl: GitlabRemote);
+        var id = harness.NewTask(harness.Worktree, branch: "fleet/custom");
+        Script(
+            harness.Process,
+            Ok("""
+                [{"iid":41,"web_url":"https://gitlab.com/acme/repo/-/merge_requests/41","sha":"old-head","state":"closed"},
+                 {"iid":42,"web_url":"https://gitlab.com/acme/repo/-/merge_requests/42","sha":"reviewed-head","state":"opened"}]
+                """),
+            Ok());
+
+        var record = harness.Board.Deliver(id);
+
+        Assert.Equal(42, record.PullRequestNumber);
+        Assert.Equal("https://gitlab.com/acme/repo/-/merge_requests/42", record.Url);
+        Assert.Contains("glab mr update 42", harness.Process.ProviderCalls[1], StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            harness.Process.ProviderCalls,
+            call => call.Contains("mr update 41", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void DeliverCreatesGitlabMergeRequestWhenNoneExists()
     {
         using var harness = new Harness(remoteUrl: GitlabRemote);
@@ -1895,6 +1918,31 @@ public sealed class DeliveryCoverageTests
             harness.Process.ProviderCalls,
             call => call.Contains("mr update", StringComparison.Ordinal)
                     || call.Contains("mr merge", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(GithubRemote)]
+    [InlineData(GitlabRemote)]
+    public void MergeDeliveryFailsClosedWhenTheRefreshCommandFails(string remote)
+    {
+        using var harness = new Harness(remoteUrl: remote);
+        var id = harness.NewTask(harness.Worktree, headSha: null);
+        var provider = remote == GitlabRemote ? "gitlab" : "github";
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(id, provider: provider));
+        Script(harness.Process, Fail("provider is offline"));
+
+        var error = Assert.Throws<FleetException>(() => harness.Board.MergeDelivery(id));
+
+        Assert.Equal("delivery_unsafe", error.Code);
+        Assert.Contains("provider is offline", error.Message, StringComparison.Ordinal);
+        Assert.Single(harness.Process.ProviderCalls);
+        Assert.Contains("view", harness.Process.ProviderCalls[0], StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            harness.Process.ProviderCalls,
+            call => call.Contains(" edit ", StringComparison.Ordinal)
+                    || call.Contains(" update ", StringComparison.Ordinal)
+                    || call.Contains(" merge ", StringComparison.Ordinal));
+        Assert.Null(new FleetDeliveries(harness.Root).Get(id)!.LastError);
     }
 
     [Fact]
