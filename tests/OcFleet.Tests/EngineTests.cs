@@ -1,0 +1,6640 @@
+using System.ComponentModel;
+using System.Text;
+using System.Text.Json;
+using OcFleet.Core;
+using OcFleet.Engine;
+using TaskStatus = OcFleet.Core.TaskStatus;
+
+#pragma warning disable CA1707 // Test names use underscores as readable separators
+
+namespace OcFleet.Tests;
+
+/// <summary>
+/// Engine tests are split by kind:
+/// - state-based unit/microtests exercise the stdin/stdout request loop and
+///   command dispatch against in-memory fakes of the narrow ports;
+/// - collaboration tests assert the arguments each command hands to its ports;
+/// - contract tests cover the thin real adapters at the process boundary
+///   (console, environment, git/filesystem, SQLite-backed board, sync, loop).
+/// </summary>
+public sealed class EngineTests
+{
+    private static readonly object ConsoleGate = new();
+
+    // ------------------------------------------------------------------
+    // Engine host: argument parsing and the request/response loop
+    // ------------------------------------------------------------------
+
+    [Fact]
+    public async Task Host_NoInput_UsesCurrentDirectoryAndReturnsZero()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        harness.Environment.CurrentDirectory = "/cwd";
+
+        // Act
+        var code = await harness.Run();
+
+        // Assert
+        Assert.Equal(0, code);
+        Assert.Equal(["/cwd"], harness.Paths.Resolved);
+        Assert.Equal(1, harness.Console.OpenCount);
+        Assert.Empty(harness.Factory.Created);
+        Assert.Empty(harness.Console.OutputText);
+    }
+
+    [Fact]
+    public async Task Host_ParsesRootSeparateArgument()
+    {
+        // Arrange
+        var harness = new HostHarness();
+
+        // Act
+        var code = await harness.Run("--root", "/a", "ignored");
+
+        // Assert
+        Assert.Equal(0, code);
+        Assert.Equal(["/a"], harness.Paths.Resolved);
+    }
+
+    [Fact]
+    public async Task Host_ParsesRootEqualsArgument()
+    {
+        // Arrange
+        var harness = new HostHarness();
+
+        // Act
+        var code = await harness.Run("--root=/b");
+
+        // Assert
+        Assert.Equal(0, code);
+        Assert.Equal(["/b"], harness.Paths.Resolved);
+    }
+
+    [Fact]
+    public async Task Host_RootFlagWithoutValueFallsBackToCurrentDirectory()
+    {
+        // Arrange
+        var harness = new HostHarness();
+
+        // Act
+        var code = await harness.Run("--root");
+
+        // Assert
+        Assert.Equal(0, code);
+        Assert.Equal(["/cwd"], harness.Paths.Resolved);
+    }
+
+    [Theory]
+    [InlineData("--help")]
+    [InlineData("-h")]
+    public async Task Host_HelpFlags_WriteUsageToError(string flag)
+    {
+        // Arrange
+        var harness = new HostHarness();
+
+        // Act
+        var code = await harness.Run(flag);
+
+        // Assert
+        Assert.Equal(0, code);
+        Assert.Equal("oc-fleet-engine [--root PATH]", harness.Console.Errors.Single());
+        Assert.Empty(harness.Paths.Resolved);
+        Assert.Equal(0, harness.Console.OpenCount);
+    }
+
+    [Fact]
+    public async Task Host_RoutesEachRequestToItsRootEngineAndCachesPerRoot()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        harness.Console.Enqueue("{\"id\":\"a\",\"method\":\"ping\"}");
+        harness.Console.Enqueue("   ");
+        harness.Console.Enqueue("{\"id\":\"b\",\"method\":\"ping\",\"params\":{\"root\":\"/one\"}}");
+        harness.Console.Enqueue("{\"id\":\"c\",\"method\":\"ping\",\"root\":\"/two\"}");
+        harness.Console.Enqueue("{\"id\":\"d\",\"method\":\"ping\",\"params\":{\"root\":\"/one\"}}");
+
+        // Act
+        var code = await harness.Run();
+
+        // Assert
+        Assert.Equal(0, code);
+        Assert.Equal(["/cwd", "/one", "/two"], harness.Factory.Created);
+        var responses = harness.Console.Responses();
+        Assert.Equal(4, responses.Length);
+        Assert.Equal(["a", "b", "c", "d"], responses.Select(item => item.GetProperty("id").GetString()));
+        Assert.All(responses, item => Assert.True(item.GetProperty("result").GetProperty("ok").GetBoolean()));
+        Assert.Equal(["/cwd", "/one", "/two"], harness.Factory.Engines.Select(item => item.Root));
+    }
+
+    [Fact]
+    public async Task Host_ParamsRootWinsAndWhitespaceOrNonStringRootsFallBack()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        harness.Console.Enqueue("{\"method\":\"ping\",\"root\":\"/top\",\"params\":{\"root\":\"/params\"}}");
+        harness.Console.Enqueue("{\"method\":\"ping\",\"params\":{\"root\":\"  \"}}");
+        harness.Console.Enqueue("{\"method\":\"ping\",\"root\":\" /top \",\"params\":{\"root\":7}}");
+        harness.Console.Enqueue("{\"method\":\"ping\",\"params\":5}");
+        harness.Console.Enqueue("{\"method\":\"ping\",\"root\":\"  \"}");
+        harness.Console.Enqueue("{\"method\":\"ping\",\"params\":5,\"root\":\"/request\"}");
+
+        // Act
+        var code = await harness.Run("--root", "/default");
+
+        // Assert
+        Assert.Equal(0, code);
+        Assert.Equal(["/params", "/default", "/top", "/request"], harness.Factory.Created);
+    }
+
+    [Fact]
+    public async Task Host_ReadsStringIdsOnly()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        harness.Console.Enqueue("{\"id\":\"named\",\"method\":\"ping\"}");
+        harness.Console.Enqueue("{\"id\":7,\"method\":\"ping\"}");
+        harness.Console.Enqueue("{\"method\":\"ping\"}");
+
+        // Act
+        var code = await harness.Run();
+
+        // Assert
+        Assert.Equal(0, code);
+        var responses = harness.Console.Responses();
+        Assert.Equal("named", responses[0].GetProperty("id").GetString());
+        Assert.Equal(JsonValueKind.Null, responses[1].GetProperty("id").ValueKind);
+        Assert.Equal(JsonValueKind.Null, responses[2].GetProperty("id").ValueKind);
+    }
+
+    [Fact]
+    public async Task Host_InvalidJson_ThrowsInvalidRequest()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        harness.Console.Enqueue("not json");
+
+        // Act
+        var exception = await Assert.ThrowsAsync<FleetException>(() => harness.Run());
+
+        // Assert
+        Assert.Equal("request must be a JSON object", exception.Message);
+        Assert.Equal("invalid_request", exception.Code);
+        Assert.Empty(harness.Console.Responses());
+    }
+
+    [Theory]
+    [InlineData("{\"id\":\"x\"}")]
+    [InlineData("{\"id\":\"x\",\"method\":7}")]
+    public async Task Host_MissingOrNonStringMethod_ReturnsInvalidRequest(string line)
+    {
+        // Arrange
+        var harness = new HostHarness();
+        harness.Console.Enqueue(line);
+
+        // Act
+        var code = await harness.Run();
+
+        // Assert
+        Assert.Equal(0, code);
+        var error = harness.Console.Responses().Single().GetProperty("error");
+        Assert.Equal("missing method", error.GetProperty("message").GetString());
+        Assert.Equal("invalid_request", error.GetProperty("code").GetString());
+    }
+
+    [Fact]
+    public async Task Host_FleetException_ReturnsStructuredError()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        harness.Console.Enqueue("{\"id\":\"x\",\"method\":\"ping\"}");
+        harness.Factory.EngineFor("/cwd").Handler = (_, _) =>
+            throw new FleetException("broken", "broken_code");
+
+        // Act
+        var code = await harness.Run();
+
+        // Assert
+        Assert.Equal(0, code);
+        var error = harness.Console.Responses().Single().GetProperty("error");
+        Assert.Equal("broken", error.GetProperty("message").GetString());
+        Assert.Equal("broken_code", error.GetProperty("code").GetString());
+    }
+
+    [Fact]
+    public async Task Host_JsonException_ReturnsInvalidRequest()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        harness.Console.Enqueue("{\"id\":\"x\",\"method\":\"ping\"}");
+        harness.Factory.EngineFor("/cwd").Handler = (_, _) => throw new JsonException("bad payload");
+
+        // Act
+        var code = await harness.Run();
+
+        // Assert
+        Assert.Equal(0, code);
+        var error = harness.Console.Responses().Single().GetProperty("error");
+        Assert.Equal("invalid request: bad payload", error.GetProperty("message").GetString());
+        Assert.Equal("invalid_request", error.GetProperty("code").GetString());
+    }
+
+    [Fact]
+    public async Task Host_UnexpectedException_ReturnsEngineError()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        harness.Console.Enqueue("{\"id\":\"x\",\"method\":\"ping\"}");
+        harness.Factory.EngineFor("/cwd").Handler = (_, _) => throw new InvalidOperationException("kaput");
+
+        // Act
+        var code = await harness.Run();
+
+        // Assert
+        Assert.Equal(0, code);
+        var error = harness.Console.Responses().Single().GetProperty("error");
+        Assert.Equal("kaput", error.GetProperty("message").GetString());
+        Assert.Equal("engine_error", error.GetProperty("code").GetString());
+    }
+
+    [Fact]
+    public async Task Host_NonWindowsDictionary_IsCaseSensitive()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        harness.Environment.IsWindows = false;
+        harness.Console.Enqueue("{\"method\":\"ping\",\"params\":{\"root\":\"/A\"}}");
+        harness.Console.Enqueue("{\"method\":\"ping\",\"params\":{\"root\":\"/a\"}}");
+
+        // Act
+        var code = await harness.Run();
+
+        // Assert
+        Assert.Equal(0, code);
+        Assert.Equal(["/A", "/a"], harness.Factory.Created);
+    }
+
+    [Fact]
+    public async Task Host_WindowsDictionary_IsCaseInsensitive()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        harness.Environment.IsWindows = true;
+        harness.Console.Enqueue("{\"method\":\"ping\",\"params\":{\"root\":\"/A\"}}");
+        harness.Console.Enqueue("{\"method\":\"ping\",\"params\":{\"root\":\"/a\"}}");
+
+        // Act
+        var code = await harness.Run();
+
+        // Assert
+        Assert.Equal(0, code);
+        Assert.Single(harness.Factory.Created);
+    }
+
+    [Fact]
+    public async Task Host_WritesCompactSingleLineResponses()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        harness.Console.Enqueue("{\"id\":\"x\",\"method\":\"ping\"}");
+
+        // Act
+        var code = await harness.Run();
+
+        // Assert
+        Assert.Equal(0, code);
+        var text = harness.Console.OutputText;
+        Assert.EndsWith("\n", text, StringComparison.Ordinal);
+        Assert.Single(harness.Console.Responses());
+        Assert.DoesNotContain("\n  ", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Host_DispatchesToEngineWithMethodAndParams()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        harness.Console.Enqueue("{\"id\":\"x\",\"method\":\"tool\",\"params\":{\"name\":\"fleet_ping\"}}");
+
+        // Act
+        var code = await harness.Run();
+
+        // Assert
+        Assert.Equal(0, code);
+        var engine = Assert.Single(harness.Factory.Engines);
+        var call = Assert.Single(engine.Calls);
+        Assert.Equal("tool", call.Method);
+        Assert.Equal("fleet_ping", call.Parameters.GetProperty("name").GetString());
+    }
+
+    [Fact]
+    public async Task Host_MissingParams_UsesUndefinedElement()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        harness.Console.Enqueue("{\"id\":\"x\",\"method\":\"ping\"}");
+
+        // Act
+        var code = await harness.Run();
+
+        // Assert
+        Assert.Equal(0, code);
+        var call = Assert.Single(Assert.Single(harness.Factory.Engines).Calls);
+        Assert.Equal(JsonValueKind.Undefined, call.Parameters.ValueKind);
+    }
+
+    // ------------------------------------------------------------------
+    // Program composition root
+    // ------------------------------------------------------------------
+
+    [Fact]
+    public void ProgramMain_Help_WritesUsageToStandardError()
+    {
+        // Arrange
+        var args = new[] { "--help" };
+
+        // Act
+        var (code, error) = RunMain(args);
+
+        // Assert
+        Assert.Equal(0, code);
+        Assert.Equal("oc-fleet-engine [--root PATH]" + Environment.NewLine, error);
+    }
+
+    [Fact]
+    public void ProgramMain_NoInput_ReturnsZero()
+    {
+        // Arrange
+        var args = Array.Empty<string>();
+
+        // Act
+        var (code, _) = RunMain(args);
+
+        // Assert
+        Assert.Equal(0, code);
+    }
+
+    [Fact]
+    public void ProgramMain_ExplicitRootWithoutInput_ReturnsZero()
+    {
+        // Arrange
+        var args = new[] { "--root=" + Path.GetTempPath() };
+
+        // Act
+        var (code, _) = RunMain(args);
+
+        // Assert
+        Assert.Equal(0, code);
+    }
+
+
+    // ------------------------------------------------------------------
+    // Real adapters at the process boundary
+    // ------------------------------------------------------------------
+
+    [Fact]
+    public void ConsoleAdapter_ReadLine_ReturnsNextLine()
+    {
+        // Arrange
+        lock (ConsoleGate)
+        {
+            var originalInput = Console.In;
+            using var input = new StringReader("first\n");
+            try
+            {
+                Console.SetIn(input);
+                var console = new SystemEngineConsole();
+
+                // Act
+                var line = console.ReadLine();
+
+                // Assert
+                Assert.Equal("first", line);
+            }
+            finally
+            {
+                Console.SetIn(originalInput);
+            }
+        }
+    }
+
+    [Fact]
+    public void ConsoleAdapter_ReadLine_ReturnsNullAtEndOfInput()
+    {
+        // Arrange
+        lock (ConsoleGate)
+        {
+            var originalInput = Console.In;
+            using var input = new StringReader(string.Empty);
+            try
+            {
+                Console.SetIn(input);
+                var console = new SystemEngineConsole();
+
+                // Act
+                var line = console.ReadLine();
+
+                // Assert
+                Assert.Null(line);
+            }
+            finally
+            {
+                Console.SetIn(originalInput);
+            }
+        }
+    }
+
+    [Fact]
+    public void ConsoleAdapter_WriteErrorLine_WritesLineToStandardError()
+    {
+        // Arrange
+        lock (ConsoleGate)
+        {
+            var originalError = Console.Error;
+            using var error = new StringWriter();
+            try
+            {
+                Console.SetError(error);
+                var console = new SystemEngineConsole();
+
+                // Act
+                console.WriteErrorLine("warning");
+
+                // Assert
+                Assert.Equal("warning" + Environment.NewLine, error.ToString());
+            }
+            finally
+            {
+                Console.SetError(originalError);
+            }
+        }
+    }
+
+    [Fact]
+    public void ConsoleAdapter_OpenOutput_ReturnsStandardOutput()
+    {
+        // Arrange
+        var console = new SystemEngineConsole();
+
+        // Act
+        var output = console.OpenOutput();
+
+        // Assert
+        Assert.NotNull(output);
+    }
+
+    [Fact]
+    public void EnvironmentAdapter_CurrentDirectory_MatchesProcess()
+    {
+        // Arrange
+        var environment = new SystemEngineEnvironment();
+
+        // Act
+        var currentDirectory = environment.CurrentDirectory;
+
+        // Assert
+        Assert.Equal(Environment.CurrentDirectory, currentDirectory);
+    }
+
+    [Fact]
+    public void EnvironmentAdapter_ProcessId_MatchesProcess()
+    {
+        // Arrange
+        var environment = new SystemEngineEnvironment();
+
+        // Act
+        var processId = environment.ProcessId;
+
+        // Assert
+        Assert.Equal(Environment.ProcessId, processId);
+    }
+
+    [Fact]
+    public void EnvironmentAdapter_IsWindows_MatchesOperatingSystem()
+    {
+        // Arrange
+        var environment = new SystemEngineEnvironment();
+
+        // Act
+        var isWindows = environment.IsWindows;
+
+        // Assert
+        Assert.Equal(OperatingSystem.IsWindows(), isWindows);
+    }
+
+    [Fact]
+    public void PathsAdapter_Resolve_TrimsTrailingSeparatorAndMakesAbsolute()
+    {
+        // Arrange
+        using var repo = new TempRepo(initialize: false);
+        var paths = new FleetRootPaths();
+
+        // Act
+        var resolved = paths.Resolve(repo.Root + Path.DirectorySeparatorChar);
+
+        // Assert
+        Assert.Equal(repo.Root, resolved);
+    }
+
+    [Fact]
+    public void PathsAdapter_HasBoard_IsFalseBeforeInitialization()
+    {
+        // Arrange
+        using var repo = new TempRepo(initialize: false);
+        var paths = new FleetRootPaths();
+
+        // Act
+        var hasBoard = paths.HasBoard(repo.Root);
+
+        // Assert
+        Assert.False(hasBoard);
+    }
+
+    [Fact]
+    public void PathsAdapter_HasBoard_IsTrueAfterInitialization()
+    {
+        // Arrange
+        using var repo = new TempRepo(initialize: false);
+        var paths = new FleetRootPaths();
+        _ = FleetInitializer.Initialize(repo.Root);
+
+        // Act
+        var hasBoard = paths.HasBoard(repo.Root);
+
+        // Assert
+        Assert.True(hasBoard);
+    }
+
+    [Fact]
+    public void PathsAdapter_BoardPath_PointsAtBoardDatabase()
+    {
+        // Arrange
+        using var repo = new TempRepo(initialize: false);
+        var paths = new FleetRootPaths();
+
+        // Act
+        var boardPath = paths.BoardPath(repo.Root);
+
+        // Assert
+        Assert.EndsWith("board.sqlite3", boardPath, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PathsAdapter_PausePath_PointsAtPausedMarker()
+    {
+        // Arrange
+        using var repo = new TempRepo(initialize: false);
+        var paths = new FleetRootPaths();
+
+        // Act
+        var pausePath = paths.PausePath(repo.Root);
+
+        // Assert
+        Assert.EndsWith("paused", pausePath, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PathsAdapter_FileExists_ReportsWrittenFile()
+    {
+        // Arrange
+        using var repo = new TempRepo(initialize: false);
+        var paths = new FleetRootPaths();
+        var goalDirectory = Path.Combine(repo.Root, FleetRoot.FleetDir);
+        Directory.CreateDirectory(goalDirectory);
+        var goalPath = Path.Combine(goalDirectory, "GOAL.md");
+        File.WriteAllText(goalPath, "ship it");
+
+        // Act
+        var exists = paths.FileExists(goalPath);
+
+        // Assert
+        Assert.True(exists);
+    }
+
+    [Fact]
+    public void PathsAdapter_ReadGoal_ReturnsNullWithoutGoalFile()
+    {
+        // Arrange
+        using var repo = new TempRepo(initialize: false);
+        var paths = new FleetRootPaths();
+
+        // Act
+        var goal = paths.ReadGoal(repo.Root);
+
+        // Assert
+        Assert.Null(goal);
+    }
+
+    [Fact]
+    public void PathsAdapter_ReadGoal_ReturnsFileContents()
+    {
+        // Arrange
+        using var repo = new TempRepo(initialize: false);
+        var paths = new FleetRootPaths();
+        var goalDirectory = Path.Combine(repo.Root, FleetRoot.FleetDir);
+        Directory.CreateDirectory(goalDirectory);
+        File.WriteAllText(Path.Combine(goalDirectory, "GOAL.md"), "ship it");
+
+        // Act
+        var goal = paths.ReadGoal(repo.Root);
+
+        // Assert
+        Assert.Equal("ship it", goal);
+    }
+
+    [Fact]
+    public void GitAdapter_Out_ReturnsCurrentBranchInsideWorkTree()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var git = new FleetGitRunner();
+
+        // Act
+        var branch = git.Out(repo.Root, ["branch", "--show-current"]);
+
+        // Assert
+        Assert.Equal("main", branch);
+    }
+
+    [Fact]
+    public void GitAdapter_Out_ReturnsEmptyOutsideWorkTree()
+    {
+        // Arrange
+        var plain = NewTempDirectory();
+        try
+        {
+            var git = new FleetGitRunner();
+
+            // Act
+            var branch = git.Out(plain, ["branch", "--show-current"]);
+
+            // Assert
+            Assert.Equal(string.Empty, branch);
+        }
+        finally
+        {
+            Directory.Delete(plain, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void GitAdapter_ListPaths_ReturnsTrackedSample()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var git = new FleetGitRunner();
+
+        // Act
+        var listing = git.ListPaths(repo.Root, 10);
+
+        // Assert
+        Assert.True(listing.Count >= 1);
+        Assert.Contains(listing.Sample, item => item.EndsWith("README.md", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void GitAdapter_IsInsideWorkTree_IsTrueForRepository()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var git = new FleetGitRunner();
+
+        // Act
+        var inside = git.IsInsideWorkTree(repo.Root);
+
+        // Assert
+        Assert.True(inside);
+    }
+
+    [Fact]
+    public void GitAdapter_IsInsideWorkTree_IsFalseForPlainDirectory()
+    {
+        // Arrange
+        var plain = NewTempDirectory();
+        try
+        {
+            var git = new FleetGitRunner();
+
+            // Act
+            var inside = git.IsInsideWorkTree(plain);
+
+            // Assert
+            Assert.False(inside);
+        }
+        finally
+        {
+            Directory.Delete(plain, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void BoardSource_Open_ReturnsNullWithoutBoard()
+    {
+        // Arrange
+        using var plain = new TempRepo(initialize: false);
+        var source = new FleetBoardSource(new FleetRootPaths());
+
+        // Act
+        var board = source.Open(plain.Root);
+
+        // Assert
+        Assert.Null(board);
+    }
+
+    [Fact]
+    public void BoardSource_Open_ReturnsBoardAfterInitialization()
+    {
+        // Arrange
+        using var repo = new TempRepo(initialize: false);
+        var source = new FleetBoardSource(new FleetRootPaths());
+        _ = FleetInitializer.Initialize(repo.Root);
+
+        // Act
+        var board = source.Open(repo.Root);
+
+        // Assert
+        Assert.NotNull(board);
+        Assert.Equal("T-0001", board.AddTask(new AddTaskRequest { Title = "first" }).Id);
+    }
+
+    [Fact]
+    public void BoardAdapter_AddTask_ReturnsCreatedTask()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+
+        // Act
+        var task = board.AddTask(new AddTaskRequest { Title = "First" });
+
+        // Assert
+        Assert.Equal("First", task.Title);
+    }
+
+    [Fact]
+    public void BoardAdapter_Refine_ReturnsRefinedTask()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+        _ = board.AddTask(new AddTaskRequest { Title = "First" });
+
+        // Act
+        var task = board.Refine(
+            "T-0001",
+            ready: false,
+            actor: "tester",
+            new UpdateTaskRequest { Body = "changed" });
+
+        // Assert
+        Assert.Equal("T-0001", task.Id);
+    }
+
+    [Fact]
+    public void BoardAdapter_Refine_UnknownTaskThrows()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+
+        // Act
+        var exception = Assert.Throws<FleetException>(
+            () => board.Refine("T-9999", ready: false, actor: "tester", new UpdateTaskRequest()));
+
+        // Assert
+        Assert.Equal("unknown_task", exception.Code);
+    }
+
+    [Fact]
+    public void BoardAdapter_AddDependency_ReturnsTask()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+        _ = board.AddTask(new AddTaskRequest { Title = "First" });
+        _ = board.AddTask(new AddTaskRequest { Title = "Second" });
+
+        // Act
+        var task = board.AddDependency("T-0001", "T-0002");
+
+        // Assert
+        Assert.Equal("T-0001", task.Id);
+    }
+
+    [Fact]
+    public void BoardAdapter_AddDependency_UnknownTaskThrows()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+
+        // Act
+        var exception = Assert.Throws<FleetException>(() => board.AddDependency("T-9999", "T-0001"));
+
+        // Assert
+        Assert.Equal("unknown_task", exception.Code);
+    }
+
+    [Fact]
+    public void BoardAdapter_ListTasks_ReturnsAllTasks()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+        _ = board.AddTask(new AddTaskRequest { Title = "First" });
+        _ = board.AddTask(new AddTaskRequest { Title = "Second" });
+
+        // Act
+        var tasks = board.ListTasks(
+            status: null,
+            ready: false,
+            limit: null,
+            includeArchived: false,
+            offset: null);
+
+        // Assert
+        Assert.Equal(2, tasks.Count);
+    }
+
+    [Fact]
+    public void BoardAdapter_ListTasks_AppliesFilters()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+        _ = board.AddTask(new AddTaskRequest { Title = "First" });
+        _ = board.AddTask(new AddTaskRequest { Title = "Second" });
+
+        // Act
+        var tasks = board.ListTasks(
+            status: null,
+            ready: false,
+            limit: 1,
+            includeArchived: true,
+            offset: 1);
+
+        // Assert
+        Assert.Single(tasks);
+    }
+
+    [Fact]
+    public void BoardAdapter_GetTask_ReturnsTask()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+        _ = board.AddTask(new AddTaskRequest { Title = "First" });
+
+        // Act
+        var task = board.GetTask("T-0001", includeReviews: true);
+
+        // Assert
+        Assert.Equal("T-0001", task.Id);
+    }
+
+    [Fact]
+    public void BoardAdapter_GetTask_UnknownTaskThrows()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+
+        // Act
+        var exception = Assert.Throws<FleetException>(() => board.GetTask("T-9999", includeReviews: false));
+
+        // Assert
+        Assert.Equal("unknown_task", exception.Code);
+    }
+
+    [Fact]
+    public void BoardAdapter_StatusSummary_ReturnsStatus()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+
+        // Act
+        var status = board.StatusSummary();
+
+        // Assert
+        Assert.NotNull(status);
+    }
+
+    [Fact]
+    public void BoardAdapter_BoardTasks_ReturnsTasks()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+        _ = board.AddTask(new AddTaskRequest { Title = "First" });
+
+        // Act
+        var tasks = board.BoardTasks();
+
+        // Assert
+        Assert.NotEmpty(tasks);
+    }
+
+    [Fact]
+    public void BoardAdapter_ClaimNext_ReturnsNullWhenNoTaskIsReady()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+
+        // Act
+        var task = board.ClaimNext("worker", session: null, leaseMinutes: null);
+
+        // Assert
+        Assert.Null(task);
+    }
+
+    [Fact]
+    public void BoardAdapter_ClaimTask_UnknownTaskThrows()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+
+        // Act
+        var exception = Assert.Throws<FleetException>(
+            () => board.ClaimTask("T-9999", "worker", session: null, leaseMinutes: null));
+
+        // Assert
+        Assert.Equal("unknown_task", exception.Code);
+    }
+
+    [Fact]
+    public void BoardAdapter_AttachSession_UnknownTaskThrows()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+
+        // Act
+        var exception = Assert.Throws<FleetException>(() => board.AttachSession("T-9999", "session"));
+
+        // Assert
+        Assert.Equal("unknown_task", exception.Code);
+    }
+
+    [Fact]
+    public void BoardAdapter_Heartbeat_UnknownTaskThrows()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+
+        // Act
+        var exception = Assert.Throws<FleetException>(() => board.Heartbeat("T-9999", minutes: null));
+
+        // Assert
+        Assert.Equal("unknown_task", exception.Code);
+    }
+
+    [Fact]
+    public void BoardAdapter_Checkpoint_UnknownTaskThrows()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+
+        // Act
+        var exception = Assert.Throws<FleetException>(
+            () => board.Checkpoint("T-9999", "note", string.Empty, "worker", extendLease: true));
+
+        // Assert
+        Assert.Equal("unknown_task", exception.Code);
+    }
+
+    [Fact]
+    public void BoardAdapter_Handoff_UnknownTaskThrows()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+
+        // Act
+        var exception = Assert.Throws<FleetException>(() => board.Handoff("T-9999", "note", "next"));
+
+        // Assert
+        Assert.Equal("unknown_task", exception.Code);
+    }
+
+    [Fact]
+    public void BoardAdapter_Submit_UnknownTaskThrows()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+
+        // Act
+        var exception = Assert.Throws<FleetException>(
+            () => board.Submit("T-9999", string.Empty, head: null, string.Empty, []));
+
+        // Assert
+        Assert.Equal("unknown_task", exception.Code);
+    }
+
+    [Fact]
+    public void BoardAdapter_RecordReview_UnknownTaskThrows()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+
+        // Act
+        var exception = Assert.Throws<FleetException>(
+            () => board.RecordReview(
+                "T-9999",
+                "primary",
+                ReviewVerdict.Approve,
+                model: null,
+                summary: string.Empty,
+                findings: string.Empty,
+                session: null));
+
+        // Assert
+        Assert.Equal("unknown_task", exception.Code);
+    }
+
+    [Fact]
+    public void BoardAdapter_RecordVerification_UnknownTaskThrows()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+
+        // Act
+        var exception = Assert.Throws<FleetException>(
+            () => board.RecordVerification("T-9999", VerificationStatus.Pass, string.Empty, session: null));
+
+        // Assert
+        Assert.Equal("unknown_task", exception.Code);
+    }
+
+    [Fact]
+    public void BoardAdapter_Finish_UnknownTaskThrows()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+
+        // Act
+        var exception = Assert.Throws<FleetException>(
+            () => board.Finish("T-9999", string.Empty, degradedReview: null, force: false));
+
+        // Assert
+        Assert.Equal("unknown_task", exception.Code);
+    }
+
+    [Fact]
+    public void BoardAdapter_Deliver_UnknownTaskThrows()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+
+        // Act
+        var exception = Assert.Throws<FleetException>(() => board.Deliver("T-9999", "tester"));
+
+        // Assert
+        Assert.Equal("unknown_task", exception.Code);
+    }
+
+    [Fact]
+    public void BoardAdapter_RefreshDelivery_UnknownTaskThrows()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+
+        // Act
+        var exception = Assert.Throws<FleetException>(() => board.RefreshDelivery("T-9999", "tester"));
+
+        // Assert
+        Assert.Equal("unknown_task", exception.Code);
+    }
+
+    [Fact]
+    public void BoardAdapter_RecordDeliveryReview_UnknownTaskThrows()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+
+        // Act
+        var exception = Assert.Throws<FleetException>(
+            () => board.RecordDeliveryReview(
+                "T-9999",
+                ReviewVerdict.Approve,
+                "reviewer",
+                string.Empty,
+                "tester"));
+
+        // Assert
+        Assert.Equal("unknown_task", exception.Code);
+    }
+
+    [Fact]
+    public void BoardAdapter_MergeDelivery_UnknownTaskThrows()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+
+        // Act
+        var exception = Assert.Throws<FleetException>(() => board.MergeDelivery("T-9999", "tester"));
+
+        // Assert
+        Assert.Equal("unknown_task", exception.Code);
+    }
+
+    [Fact]
+    public void BoardAdapter_Integrate_ReportsNothingToIntegrate()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+
+        // Act
+        var result = board.Integrate(
+            tasks: null,
+            auto: false,
+            test: null,
+            promote: null,
+            createConflictTasks: true,
+            actor: "tester");
+
+        // Assert
+        Assert.Equal("nothing to integrate", result.Message);
+    }
+
+    [Fact]
+    public void BoardAdapter_GarbageCollect_ReturnsResult()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+
+        // Act
+        var result = board.GarbageCollect(force: false, dryRun: true, actor: "tester");
+
+        // Assert
+        Assert.NotNull(result);
+    }
+
+    [Fact]
+    public void BoardAdapter_BlockTask_UnknownTaskThrows()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+
+        // Act
+        var exception = Assert.Throws<FleetException>(() => board.BlockTask("T-9999", "reason", "tester"));
+
+        // Assert
+        Assert.Equal("unknown_task", exception.Code);
+    }
+
+    [Fact]
+    public void BoardAdapter_CancelTask_UnknownTaskThrows()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+
+        // Act
+        var exception = Assert.Throws<FleetException>(() => board.CancelTask("T-9999", "reason", "tester"));
+
+        // Assert
+        Assert.Equal("unknown_task", exception.Code);
+    }
+
+    [Fact]
+    public void BoardAdapter_Unblock_UnknownTaskThrows()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+
+        // Act
+        var exception = Assert.Throws<FleetException>(() => board.Unblock("T-9999", "tester"));
+
+        // Assert
+        Assert.Equal("unknown_task", exception.Code);
+    }
+
+    [Fact]
+    public void BoardAdapter_Retry_UnknownTaskThrows()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+
+        // Act
+        var exception = Assert.Throws<FleetException>(() => board.Retry("T-9999", "tester"));
+
+        // Assert
+        Assert.Equal("unknown_task", exception.Code);
+    }
+
+    [Fact]
+    public void BoardAdapter_Recover_ReturnsEmpty()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+
+        // Act
+        var recovered = board.Recover("tester");
+
+        // Assert
+        Assert.Empty(recovered);
+    }
+
+    [Fact]
+    public void BoardAdapter_ListAssumptions_ReturnsEmpty()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+
+        // Act
+        var assumptions = board.ListAssumptions();
+
+        // Assert
+        Assert.Empty(assumptions);
+    }
+
+    [Fact]
+    public void BoardAdapter_AddAssumption_ReturnsRecord()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+
+        // Act
+        var assumption = board.AddAssumption("text", string.Empty, taskId: null, reversible: true, actor: "tester");
+
+        // Assert
+        Assert.Equal("text", assumption.Text);
+    }
+
+    [Fact]
+    public void BoardAdapter_ArchiveTask_UnknownTaskThrows()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+
+        // Act
+        var exception = Assert.Throws<FleetException>(() => board.ArchiveTask("T-9999", "reason", "tester"));
+
+        // Assert
+        Assert.Equal("unknown_task", exception.Code);
+    }
+
+    [Fact]
+    public void BoardAdapter_RestoreTask_UnknownTaskThrows()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+
+        // Act
+        var exception = Assert.Throws<FleetException>(() => board.RestoreTask("T-9999", "tester"));
+
+        // Assert
+        Assert.Equal("unknown_task", exception.Code);
+    }
+
+    [Fact]
+    public void BoardAdapter_Stats_ReturnsStats()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+
+        // Act
+        var stats = board.Stats();
+
+        // Assert
+        Assert.NotNull(stats);
+    }
+
+    [Fact]
+    public void BoardAdapter_Render_TextIsNotEmpty()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+
+        // Act
+        var text = board.Render("text");
+
+        // Assert
+        Assert.False(string.IsNullOrWhiteSpace(text));
+    }
+
+    [Fact]
+    public void BoardAdapter_Render_MarkdownIsNotEmpty()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+
+        // Act
+        var text = board.Render("markdown");
+
+        // Assert
+        Assert.False(string.IsNullOrWhiteSpace(text));
+    }
+
+    [Fact]
+    public void RulesAdapter_List_ReturnsEmptyForNewBoard()
+    {
+        // Arrange
+        using var repo = new TempRepo(initialize: false);
+        var rules = new FleetRulesPort(repo.Root);
+
+        // Act
+        var list = rules.List(includeInactive: false, touches: null);
+
+        // Assert
+        Assert.Empty(list);
+    }
+
+    [Fact]
+    public void RulesAdapter_RenderMarkdown_RendersHeader()
+    {
+        // Arrange
+        using var repo = new TempRepo(initialize: false);
+        var rules = new FleetRulesPort(repo.Root);
+
+        // Act
+        var markdown = rules.RenderMarkdown([]);
+
+        // Assert
+        Assert.Contains("# Fleet project rules", markdown, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RulesAdapter_Add_ReturnsRule()
+    {
+        // Arrange
+        using var repo = new TempRepo(initialize: false);
+        var rules = new FleetRulesPort(repo.Root);
+
+        // Act
+        var added = rules.Add(
+            "Rule",
+            "Text",
+            "requirement",
+            "must",
+            "review",
+            check: "dotnet test",
+            scope: ["src"],
+            source: "user",
+            sourceTask: "T-0001",
+            preventionTask: "T-0002");
+
+        // Assert
+        Assert.Equal("R-0001", added.Id);
+    }
+
+    [Fact]
+    public void RulesAdapter_Get_ReturnsRule()
+    {
+        // Arrange
+        using var repo = new TempRepo(initialize: false);
+        var rules = new FleetRulesPort(repo.Root);
+        _ = rules.Add(
+            "Rule",
+            "Text",
+            "requirement",
+            "must",
+            "review",
+            check: null,
+            scope: [],
+            source: "user",
+            sourceTask: null,
+            preventionTask: null);
+
+        // Act
+        var rule = rules.Get("R-0001");
+
+        // Assert
+        Assert.Equal("R-0001", rule.Id);
+    }
+
+    [Fact]
+    public void RulesAdapter_List_AppliesTouchScope()
+    {
+        // Arrange
+        using var repo = new TempRepo(initialize: false);
+        var rules = new FleetRulesPort(repo.Root);
+        _ = rules.Add(
+            "Rule",
+            "Text",
+            "requirement",
+            "must",
+            "review",
+            check: null,
+            scope: ["src"],
+            source: "user",
+            sourceTask: null,
+            preventionTask: null);
+
+        // Act
+        var list = rules.List(includeInactive: false, touches: ["src"]);
+
+        // Assert
+        Assert.Single(list);
+    }
+
+    [Fact]
+    public void RulesAdapter_Update_ReturnsUpdatedRule()
+    {
+        // Arrange
+        using var repo = new TempRepo(initialize: false);
+        var rules = new FleetRulesPort(repo.Root);
+        _ = rules.Add(
+            "Rule",
+            "Text",
+            "requirement",
+            "must",
+            "review",
+            check: null,
+            scope: [],
+            source: "user",
+            sourceTask: null,
+            preventionTask: null);
+
+        // Act
+        var updated = rules.Update("R-0001", new RuleUpdate { Title = "updated" });
+
+        // Assert
+        Assert.Equal("updated", updated.Title);
+    }
+
+    [Fact]
+    public void RulesAdapter_Archive_DeactivatesRule()
+    {
+        // Arrange
+        using var repo = new TempRepo(initialize: false);
+        var rules = new FleetRulesPort(repo.Root);
+        _ = rules.Add(
+            "Rule",
+            "Text",
+            "requirement",
+            "must",
+            "review",
+            check: null,
+            scope: [],
+            source: "user",
+            sourceTask: null,
+            preventionTask: null);
+
+        // Act
+        var archived = rules.Archive("R-0001");
+
+        // Assert
+        Assert.False(archived.Active);
+    }
+
+    [Fact]
+    public void PostmortemsAdapter_List_ReturnsEmptyForNewBoard()
+    {
+        // Arrange
+        using var repo = new TempRepo(initialize: false);
+        var postmortems = new FleetPostmortemsPort(repo.Root);
+
+        // Act
+        var list = postmortems.List(includeClosed: false);
+
+        // Assert
+        Assert.Empty(list);
+    }
+
+    [Fact]
+    public void PostmortemsAdapter_Add_ReturnsPostmortem()
+    {
+        // Arrange
+        using var repo = new TempRepo(initialize: false);
+        var postmortems = new FleetPostmortemsPort(repo.Root);
+
+        // Act
+        var added = postmortems.Add(new PostmortemInput
+        {
+            Title = "Outage",
+            RootCause = "cause",
+            Resolution = "fixed",
+        });
+
+        // Assert
+        Assert.Equal("PM-0001", added.Id);
+    }
+
+    [Fact]
+    public void PostmortemsAdapter_Get_ReturnsPostmortem()
+    {
+        // Arrange
+        using var repo = new TempRepo(initialize: false);
+        var postmortems = new FleetPostmortemsPort(repo.Root);
+        _ = postmortems.Add(new PostmortemInput
+        {
+            Title = "Outage",
+            RootCause = "cause",
+            Resolution = "fixed",
+        });
+
+        // Act
+        var postmortem = postmortems.Get("PM-0001");
+
+        // Assert
+        Assert.Equal("PM-0001", postmortem.Id);
+    }
+
+    [Fact]
+    public void PostmortemsAdapter_List_IncludesClosedWhenRequested()
+    {
+        // Arrange
+        using var repo = new TempRepo(initialize: false);
+        var postmortems = new FleetPostmortemsPort(repo.Root);
+        _ = postmortems.Add(new PostmortemInput
+        {
+            Title = "Outage",
+            RootCause = "cause",
+            Resolution = "fixed",
+        });
+
+        // Act
+        var list = postmortems.List(includeClosed: true);
+
+        // Assert
+        Assert.Single(list);
+    }
+
+    [Fact]
+    public void PostmortemsAdapter_RenderMarkdown_IncludesTitle()
+    {
+        // Arrange
+        using var repo = new TempRepo(initialize: false);
+        var postmortems = new FleetPostmortemsPort(repo.Root);
+        var added = postmortems.Add(new PostmortemInput
+        {
+            Title = "Outage",
+            RootCause = "cause",
+            Resolution = "fixed",
+        });
+
+        // Act
+        var markdown = postmortems.RenderMarkdown([added]);
+
+        // Assert
+        Assert.Contains("Outage", markdown, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PostmortemsAdapter_Update_ReturnsUpdatedPostmortem()
+    {
+        // Arrange
+        using var repo = new TempRepo(initialize: false);
+        var postmortems = new FleetPostmortemsPort(repo.Root);
+        _ = postmortems.Add(new PostmortemInput
+        {
+            Title = "Outage",
+            RootCause = "cause",
+            Resolution = "fixed",
+        });
+
+        // Act
+        var updated = postmortems.Update("PM-0001", new PostmortemUpdate { Status = "closed" });
+
+        // Assert
+        Assert.Equal("closed", updated.Status);
+    }
+
+    [Fact]
+    public void RuleReviewsAdapter_Status_ReportsNotDue()
+    {
+        // Arrange
+        using var repo = new TempRepo(initialize: false);
+        var reviews = new FleetRuleReviewsPort(repo.Root);
+
+        // Act
+        var status = reviews.Status();
+
+        // Assert
+        Assert.False(status.Due);
+    }
+
+    [Fact]
+    public void RuleReviewsAdapter_SetTask_ReturnsLinkedTask()
+    {
+        // Arrange
+        using var repo = new TempRepo(initialize: false);
+        var reviews = new FleetRuleReviewsPort(repo.Root);
+
+        // Act
+        var status = reviews.SetTask("T-0001");
+
+        // Assert
+        Assert.Equal("T-0001", status.TaskId);
+    }
+
+    [Fact]
+    public void RuleReviewsAdapter_MarkReviewed_ReturnsStatus()
+    {
+        // Arrange
+        using var repo = new TempRepo(initialize: false);
+        var reviews = new FleetRuleReviewsPort(repo.Root);
+        _ = reviews.SetTask("T-0001");
+
+        // Act
+        var status = reviews.MarkReviewed(3);
+
+        // Assert
+        Assert.NotNull(status);
+    }
+
+    [Fact]
+    public void BoardReviewsAdapter_Status_ReportsNotDue()
+    {
+        // Arrange
+        using var repo = new TempRepo(initialize: false);
+        var reviews = new FleetBoardReviewsPort(repo.Root);
+
+        // Act
+        var status = reviews.Status();
+
+        // Assert
+        Assert.False(status.Due);
+    }
+
+    [Fact]
+    public void BoardReviewsAdapter_SetTask_ReturnsLinkedTask()
+    {
+        // Arrange
+        using var repo = new TempRepo(initialize: false);
+        var reviews = new FleetBoardReviewsPort(repo.Root);
+
+        // Act
+        var status = reviews.SetTask("T-0002");
+
+        // Assert
+        Assert.Equal("T-0002", status.TaskId);
+    }
+
+    [Fact]
+    public void BoardReviewsAdapter_MarkReviewed_ReturnsStatus()
+    {
+        // Arrange
+        using var repo = new TempRepo(initialize: false);
+        var reviews = new FleetBoardReviewsPort(repo.Root);
+        _ = reviews.SetTask("T-0002");
+
+        // Act
+        var status = reviews.MarkReviewed(4);
+
+        // Assert
+        Assert.NotNull(status);
+    }
+
+    [Fact]
+    public void LoopAdapter_Paused_IsFalseInitially()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var loop = new FleetLoopPort(repo.Root);
+
+        // Act
+        var paused = loop.Paused();
+
+        // Assert
+        Assert.False(paused);
+    }
+
+    [Fact]
+    public void LoopAdapter_Pause_ReturnsTrue()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var loop = new FleetLoopPort(repo.Root);
+
+        // Act
+        var paused = loop.Pause();
+
+        // Assert
+        Assert.True(paused);
+    }
+
+    [Fact]
+    public void LoopAdapter_Status_ReturnsStatus()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var loop = new FleetLoopPort(repo.Root);
+
+        // Act
+        var status = loop.Status(force: false);
+
+        // Assert
+        Assert.NotNull(status);
+    }
+
+    [Fact]
+    public void LoopAdapter_Decide_ReturnsDecision()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var loop = new FleetLoopPort(repo.Root);
+
+        // Act
+        var decision = loop.Decide(new LoopObservation());
+
+        // Assert
+        Assert.NotNull(decision);
+    }
+
+    [Fact]
+    public void LoopAdapter_RecordTick_ReturnsStatusInfo()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var loop = new FleetLoopPort(repo.Root);
+
+        // Act
+        var info = loop.RecordTick(success: true, waitingForUser: false, contextError: false, error: null);
+
+        // Assert
+        Assert.NotNull(info);
+    }
+
+    [Fact]
+    public void LoopAdapter_StatusInfo_ReturnsStatusInfo()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var loop = new FleetLoopPort(repo.Root);
+
+        // Act
+        var info = loop.StatusInfo(new LoopObservation());
+
+        // Assert
+        Assert.NotNull(info);
+    }
+
+    [Fact]
+    public void LoopAdapter_Reset_ReturnsStatusInfo()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var loop = new FleetLoopPort(repo.Root);
+
+        // Act
+        var info = loop.Reset();
+
+        // Assert
+        Assert.NotNull(info);
+    }
+
+    [Fact]
+    public void LoopAdapter_Resume_ReturnsTrue()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var loop = new FleetLoopPort(repo.Root);
+        _ = loop.Pause();
+
+        // Act
+        var resumed = loop.Resume();
+
+        // Assert
+        Assert.True(resumed);
+    }
+
+    [Fact]
+    public void TickerAdapter_Claim_ReturnsTrue()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var ticker = new FleetTickerPort(repo.Root);
+
+        // Act
+        var claimed = ticker.Claim("worker", 123);
+
+        // Assert
+        Assert.True(claimed);
+    }
+
+    [Fact]
+    public void TickerAdapter_Release_ReturnsTrue()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var ticker = new FleetTickerPort(repo.Root);
+        _ = ticker.Claim("worker", 123);
+
+        // Act
+        var released = ticker.Release("worker");
+
+        // Assert
+        Assert.True(released);
+    }
+
+    [Fact]
+    public void SyncAdapter_Plan_ReturnsDisabledPlan()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var sync = new FleetSyncPort(repo.Root);
+
+        // Act
+        var plan = sync.Plan(null);
+
+        // Assert
+        Assert.False(plan.Enabled);
+    }
+
+    [Fact]
+    public void SyncAdapter_Status_ReturnsDisabledConfig()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var sync = new FleetSyncPort(repo.Root);
+
+        // Act
+        var status = sync.Status();
+
+        // Assert
+        Assert.False(status.Config.Enabled);
+    }
+
+    [Fact]
+    public void SyncAdapter_Enable_ReturnsEnabledConfig()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var sync = new FleetSyncPort(repo.Root);
+
+        // Act
+        var status = sync.Enable(new FleetSyncConfig { Provider = "github", Mode = "plan" }, confirmed: true);
+
+        // Assert
+        Assert.True(status.Config.Enabled);
+    }
+
+    [Fact]
+    public void SyncAdapter_Disable_ReturnsDisabledConfig()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var sync = new FleetSyncPort(repo.Root);
+        _ = sync.Enable(new FleetSyncConfig { Provider = "github", Mode = "plan" }, confirmed: true);
+
+        // Act
+        var status = sync.Disable();
+
+        // Assert
+        Assert.False(status.Config.Enabled);
+    }
+
+    [Fact]
+    public void SyncAdapter_Now_ThrowsWhenDisabled()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var sync = new FleetSyncPort(repo.Root);
+
+        // Act
+        var exception = Assert.Throws<FleetException>(() => sync.Now(dryRun: true));
+
+        // Assert
+        Assert.Equal("sync_disabled", exception.Code);
+    }
+
+    [Fact]
+    public void InitializerAdapter_Initialize_CreatesBoard()
+    {
+        // Arrange
+        using var repo = new TempRepo(initialize: false);
+        var initializer = new FleetInitializerPort();
+
+        // Act
+        var result = initializer.Initialize(repo.Root, "main", 1, force: false);
+
+        // Assert
+        Assert.True(File.Exists(result.Board));
+    }
+
+    [Fact]
+    public void CapacityAdapter_Plan_ReturnsPlan()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var capacity = new FleetCapacityProbe();
+
+        // Act
+        var plan = capacity.Plan(repo.Root, new FleetConfig());
+
+        // Assert
+        Assert.NotNull(plan);
+    }
+
+    [Fact]
+    public void ConfigAdapter_Load_ReturnsConfig()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var configs = new FleetConfigLoader();
+
+        // Act
+        var config = configs.Load(repo.Root);
+
+        // Assert
+        Assert.NotNull(config);
+    }
+
+    [Fact]
+    public void ClockAdapter_UtcNow_ReturnsIsoTimestamp()
+    {
+        // Arrange
+        var clock = new SystemEngineClock();
+
+        // Act
+        var now = clock.UtcNow();
+
+        // Assert
+        Assert.Matches("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$", now);
+    }
+
+    [Fact]
+    public void QuotaAdapter_Probe_ReportsUnavailableWithoutCli()
+    {
+        // Arrange
+        var plain = NewTempDirectory();
+        try
+        {
+            var quota = new FleetQuotaPort();
+
+            // Act
+            var plan = quota.Probe(plain, refresh: false, maxAgeSeconds: null);
+
+            // Assert
+            Assert.False(plan.ProbeOk);
+        }
+        finally
+        {
+            Directory.Delete(plain, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void QuotaAdapter_Cached_ReportsUnavailableWithoutCli()
+    {
+        // Arrange
+        var plain = NewTempDirectory();
+        try
+        {
+            var quota = new FleetQuotaPort();
+
+            // Act
+            var plan = quota.Cached(plain);
+
+            // Assert
+            Assert.False(plan.ProbeOk);
+        }
+        finally
+        {
+            Directory.Delete(plain, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void QuotaAdapter_PickReviewers_ReturnsChoices()
+    {
+        // Arrange
+        var plain = NewTempDirectory();
+        try
+        {
+            var quota = new FleetQuotaPort();
+            var plan = quota.Probe(plain, refresh: false, maxAgeSeconds: null);
+
+            // Act
+            var choices = quota.PickReviewers(plan, 1);
+
+            // Assert
+            Assert.NotNull(choices);
+        }
+        finally
+        {
+            Directory.Delete(plain, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ProcessAdapter_Run_ExecutesProcess()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var processes = new SystemEngineProcesses();
+
+        // Act
+        var result = processes.Run("git", ["--version"], repo.Root, 30_000);
+
+        // Assert
+        Assert.Equal(0, result.ExitCode);
+        Assert.Contains("git version", result.StdOut, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Factory_CreatesEngineThatDispatches()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var factory = new FleetEngineFactory(
+            new FleetRootPaths(),
+            new FleetGitRunner(),
+            new SystemEngineProcesses(),
+            new SystemEngineEnvironment(),
+            new FleetCapacityProbe(),
+            new FleetConfigLoader(),
+            new SystemEngineClock());
+        var engine = factory.Create(repo.Root);
+
+        // Act
+        var result = Json(engine.Dispatch("ping", default));
+
+        // Assert
+        Assert.True(result.GetProperty("ok").GetBoolean());
+        Assert.Equal(repo.Root, result.GetProperty("root").GetString());
+        Assert.True(result.GetProperty("initialized").GetBoolean());
+    }
+
+
+    // ----- Engine command tests -----
+
+    // -- ping / init / status / board_tasks --
+
+    [Fact]
+    public void Dispatch_Ping_ReportsUninitializedRootAndProtocol()
+    {
+        // Arrange
+        var harness = new EngineHarness { Root = "/repo" };
+        harness.Paths.BoardExists = false;
+
+        // Act
+        var result = Json(harness.Dispatch("ping"));
+
+        // Assert
+        Assert.True(result.GetProperty("ok").GetBoolean());
+        Assert.Equal("/repo", result.GetProperty("root").GetString());
+        Assert.False(result.GetProperty("initialized").GetBoolean());
+        Assert.Equal("0.8.1", result.GetProperty("version").GetString());
+        Assert.Equal(12, result.GetProperty("protocol").GetInt32());
+    }
+
+    [Fact]
+    public void Dispatch_Ping_ReportsInitializedBoard()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Paths.BoardExists = true;
+
+        // Act
+        var result = Json(harness.Dispatch("ping"));
+
+        // Assert
+        Assert.True(result.GetProperty("initialized").GetBoolean());
+    }
+
+    [Fact]
+    public void Dispatch_Init_ForwardsArguments()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var result = Json(harness.Dispatch("init", Parse("{\"base_branch\":\"main\",\"wip\":3,\"force\":true}")));
+
+        // Assert
+        Assert.Equal("main", harness.Initializer.LastBaseBranch);
+        Assert.Equal(3, harness.Initializer.LastWip);
+        Assert.True(harness.Initializer.LastForce);
+        Assert.Equal(harness.Root, harness.Initializer.LastRoot);
+        Assert.Equal("/root", result.GetProperty("root").GetString());
+    }
+
+    [Fact]
+    public void Dispatch_Init_UsesDefaults()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("init");
+
+        // Assert
+        Assert.Null(harness.Initializer.LastBaseBranch);
+        Assert.Null(harness.Initializer.LastWip);
+        Assert.False(harness.Initializer.LastForce);
+    }
+
+    [Fact]
+    public void Dispatch_Status_AddsQuotaAndEngineFields()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Board.Status = MakeStatus(reasons: ["ready task waiting"]);
+        var selected = new ReviewerChoice
+        {
+            Family = "primary",
+            Model = "review-model",
+            Status = "healthy",
+            Rank = 1,
+        };
+        harness.Quota.CachedResult = MakeQuota([selected]);
+
+        // Act
+        var result = Json(harness.Dispatch("status"));
+
+        // Assert
+        Assert.Equal("0.8.1", result.GetProperty("engine_version").GetString());
+        Assert.Equal(12, result.GetProperty("engine_protocol").GetInt32());
+        Assert.False(result.GetProperty("paused").GetBoolean());
+        Assert.Equal("primary", result.GetProperty("quota").GetProperty("selected")[0].GetProperty("family").GetString());
+        Assert.Equal("ready task waiting", result.GetProperty("reasons")[0].GetString());
+    }
+
+    [Fact]
+    public void Dispatch_Status_PausedOverridesTickState()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Board.Status = MakeStatus(needsTick: true, reasons: ["ready"]);
+        harness.Paths.ExistingFiles.Add(Path.Combine(harness.Root, "pause"));
+
+        // Act
+        var result = Json(harness.Dispatch("status"));
+
+        // Assert
+        Assert.True(result.GetProperty("paused").GetBoolean());
+        Assert.False(result.GetProperty("needs_tick").GetBoolean());
+        Assert.Equal("paused", result.GetProperty("reasons")[0].GetString());
+    }
+
+    [Fact]
+    public void Dispatch_Status_QuotaFailureDegradesWithoutFailing()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Quota.CachedError = new InvalidOperationException("probe down");
+        harness.Clock.Value = "2026-02-03T04:05:06Z";
+
+        // Act
+        var quota = Json(harness.Dispatch("status")).GetProperty("quota");
+
+        // Assert
+        Assert.True(quota.GetProperty("degraded").GetBoolean());
+        Assert.False(quota.GetProperty("probe_ok").GetBoolean());
+        Assert.Equal("quota probe failed", quota.GetProperty("reason").GetString());
+        Assert.Equal("probe down", quota.GetProperty("probe_error").GetString());
+        Assert.False(quota.GetProperty("cached").GetBoolean());
+        Assert.Equal("2026-02-03T04:05:06Z", quota.GetProperty("generated_at").GetString());
+    }
+
+    [Fact]
+    public void Dispatch_Status_QuotaOutOfMemoryPropagates()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Quota.CachedError = new InsufficientMemoryException("out of memory");
+
+        // Act
+        var exception = Assert.ThrowsAny<OutOfMemoryException>(() => harness.Dispatch("status"));
+
+        // Assert
+        Assert.IsType<InsufficientMemoryException>(exception);
+    }
+
+    [Fact]
+    public void Dispatch_Status_RequiresInitializedBoard()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Boards.Board = null;
+
+        // Act
+        var exception = Assert.Throws<FleetException>(() => harness.Dispatch("status"));
+
+        // Assert
+        Assert.Equal("not_initialized", exception.Code);
+        Assert.Contains("fleet is not initialized at /root", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Dispatch_BoardTasks_ReturnsBoardTasks()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Board.BoardTaskList =
+        [
+            new BoardTask(
+                "T-0001",
+                "First task",
+                TaskStatus.Doing,
+                TaskSize.S,
+                TaskRisk.Standard,
+                100,
+                1,
+                1,
+                [],
+                null,
+                false,
+                null,
+                "worker",
+                "2026-01-01T00:00:00Z"),
+        ];
+
+        // Act
+        var result = Json(harness.Dispatch("board_tasks"));
+
+        // Assert
+        Assert.Equal("T-0001", result[0].GetProperty("id").GetString());
+        Assert.Equal("First task", result[0].GetProperty("title").GetString());
+        Assert.Equal("doing", result[0].GetProperty("status").GetString());
+    }
+
+    // -- context --
+
+    [Fact]
+    public void Dispatch_Context_UninitializedReportsUnknownFacts()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Paths.Goal = "  ";
+
+        // Act
+        var result = Json(harness.Dispatch("context"));
+
+        // Assert
+        Assert.False(result.GetProperty("initialized").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, result.GetProperty("board").ValueKind);
+        Assert.Equal(0, result.GetProperty("rule_count").GetInt32());
+        Assert.Equal(0, result.GetProperty("postmortem_count").GetInt32());
+        Assert.Equal(JsonValueKind.Null, result.GetProperty("rule_review").ValueKind);
+        Assert.Equal(JsonValueKind.Null, result.GetProperty("board_review").ValueKind);
+        Assert.Equal(JsonValueKind.Null, result.GetProperty("git").GetProperty("branch").ValueKind);
+        Assert.Empty(result.GetProperty("git").GetProperty("recent_commits").EnumerateArray());
+        Assert.Equal(0, result.GetProperty("repo").GetProperty("tracked_files").GetInt32());
+        var text = result.GetProperty("text").GetString()!;
+        Assert.Contains("Board: not initialized (no fleet record)", text, StringComparison.Ordinal);
+        Assert.Contains("Branch: unknown @ unknown", text, StringComparison.Ordinal);
+        Assert.Contains("Last commit: none", text, StringComparison.Ordinal);
+        Assert.Contains("Working tree:\nclean", text, StringComparison.Ordinal);
+        Assert.Contains("Diff stat:\nnone", text, StringComparison.Ordinal);
+        Assert.Contains("Recent commits:\nnone", text, StringComparison.Ordinal);
+        Assert.Contains("Tracked files: 0", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("Goal:", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Dispatch_Context_InitializedCollectsFactsAndTruncates()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Paths.BoardExists = true;
+        harness.Board.Status = MakeStatus(
+            new StatusCounts { Backlog = 2, Ready = 1 },
+            capacityReason: "tight");
+        harness.Rules.Rules = [MakeRule()];
+        harness.Postmortems.Items = [MakePostmortem()];
+        harness.RuleReviews.StatusResult = MakeRuleReviewStatus(due: false);
+        harness.BoardReviews.StatusResult = MakeBoardReviewStatus(due: false);
+        harness.Git.OutQueue.Enqueue(_ => "main");
+        harness.Git.OutQueue.Enqueue(_ => "abc123");
+        harness.Git.OutQueue.Enqueue(_ => " M file.cs");
+        harness.Git.OutQueue.Enqueue(_ => "one\ntwo");
+        harness.Git.OutQueue.Enqueue(_ => "abc123\tauthor\tnow\tmessage");
+        harness.Git.OutQueue.Enqueue(_ => new string('d', 5_000));
+        harness.Git.ListPathsHandler = (_, _) => new PathListing(3, ["a.cs", "b.cs"]);
+        var goal = new string('g', 8_100);
+        harness.Paths.Goal = goal;
+
+        // Act
+        var result = Json(harness.Dispatch("context"));
+
+        // Assert
+        Assert.True(result.GetProperty("initialized").GetBoolean());
+        Assert.Equal(2, result.GetProperty("board").GetProperty("counts").GetProperty("backlog").GetInt32());
+        Assert.Equal("main", result.GetProperty("git").GetProperty("branch").GetString());
+        Assert.Equal("abc123", result.GetProperty("git").GetProperty("head").GetString());
+        Assert.Equal(2, result.GetProperty("git").GetProperty("recent_commits").GetArrayLength());
+        Assert.Equal(3, result.GetProperty("repo").GetProperty("tracked_files").GetInt32());
+        Assert.Equal(1, result.GetProperty("rule_count").GetInt32());
+        Assert.Equal("Rule", result.GetProperty("rules")[0].GetProperty("title").GetString());
+        Assert.Equal(1, result.GetProperty("postmortem_count").GetInt32());
+        Assert.Equal("Outage", result.GetProperty("postmortems")[0].GetProperty("title").GetString());
+        Assert.False(result.GetProperty("rule_review").GetProperty("due").GetBoolean());
+        Assert.Equal(
+            goal[..8_000] + "\n…",
+            result.GetProperty("goal").GetString(),
+            StringComparer.Ordinal);
+
+        var text = result.GetProperty("text").GetString()!;
+        Assert.Contains("Board: backlog 2 · ready 1", text, StringComparison.Ordinal);
+        Assert.Contains("Capacity: tight", text, StringComparison.Ordinal);
+        Assert.Contains("Tracked files: 3", text, StringComparison.Ordinal);
+        Assert.Contains("Goal:\n" + goal[..8_000], text, StringComparison.Ordinal);
+        Assert.Contains(new string('d', 4_000) + "\n…", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Dispatch_Context_InitializedEmptyBoardUsesEmptyLine()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Paths.BoardExists = true;
+        harness.Board.Status = MakeStatus(capacityReason: string.Empty);
+
+        // Act
+        var text = Json(harness.Dispatch("context")).GetProperty("text").GetString()!;
+
+        // Assert
+        Assert.Contains("Board: empty board", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("Capacity:", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Dispatch_Context_StatusWithoutCapacityOmitsCapacityLine()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Paths.BoardExists = true;
+        harness.Board.Status = MakeStatus();
+
+        // Act
+        var text = Json(harness.Dispatch("context")).GetProperty("text").GetString()!;
+
+        // Assert
+        Assert.DoesNotContain("Capacity:", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Dispatch_Context_SwapsGitAndPathFailuresForEmptyFacts()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Git.OutQueue.Enqueue(_ => throw new FleetException("git failed", "git"));
+        harness.Git.OutQueue.Enqueue(_ => throw new InvalidOperationException("git crashed"));
+        harness.Git.OutQueue.Enqueue(_ => " M file.cs");
+        harness.Git.OutQueue.Enqueue(_ => "one");
+        harness.Git.OutQueue.Enqueue(_ => "last");
+        harness.Git.OutQueue.Enqueue(_ => "diff");
+        harness.Git.ListPathsHandler = (_, _) => throw new InvalidOperationException("listing failed");
+
+        // Act
+        var result = Json(harness.Dispatch("context"));
+
+        // Assert
+        Assert.Equal(JsonValueKind.Null, result.GetProperty("git").GetProperty("branch").ValueKind);
+        Assert.Equal(JsonValueKind.Null, result.GetProperty("git").GetProperty("head").ValueKind);
+        Assert.Equal("M file.cs", result.GetProperty("git").GetProperty("status").GetString());
+        Assert.Equal("one", result.GetProperty("git").GetProperty("recent_commits")[0].GetString());
+        Assert.Equal(0, result.GetProperty("repo").GetProperty("tracked_files").GetInt32());
+        Assert.Contains("Working tree:\nM file.cs", result.GetProperty("text").GetString()!, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Dispatch_Context_DoesNotSwallowUnexpectedGitFailures()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Git.OutQueue.Enqueue(_ => throw new ArgumentException("unexpected"));
+
+        // Act
+        var exception = Assert.Throws<ArgumentException>(() => harness.Dispatch("context"));
+
+        // Assert
+        Assert.Equal("unexpected", exception.Message);
+    }
+
+    // -- needs_tick / loop --
+
+    [Fact]
+    public void Dispatch_NeedsTick_ForwardsForceAndReportsPaused()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Loop.StatusResult = MakeStatus(needsTick: true, reasons: ["ready"]);
+        harness.Loop.PausedResult = true;
+        harness.Paths.ExistingFiles.Add(Path.Combine(harness.Root, "pause"));
+
+        // Act
+        var result = Json(harness.Dispatch("needs_tick", Parse("{\"force\":true}")));
+
+        // Assert
+        Assert.True(harness.Loop.LastForce);
+        Assert.True(result.GetProperty("needs_tick").GetBoolean());
+        Assert.True(result.GetProperty("paused").GetBoolean());
+        Assert.Equal("ready", result.GetProperty("reasons")[0].GetString());
+    }
+
+    [Fact]
+    public void Dispatch_NeedsTick_DefaultsForceToFalse()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("needs_tick");
+
+        // Assert
+        Assert.False(harness.Loop.LastForce);
+    }
+
+    [Fact]
+    public void Dispatch_LoopDecision_ParsesFullObservation()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var result = Json(harness.Dispatch(
+            "loop_decision",
+            Parse("""
+            {
+              "force": true,
+              "context_tokens": 123,
+              "compaction_failed": true,
+              "session": {
+                "exists": false,
+                "busy": 9007199254740991,
+                "idle": 5,
+                "pending_forms": 2,
+                "form_title": "Pick one",
+                "last_message_type": "assistant",
+                "last_message_text": "done"
+              }
+            }
+            """)));
+
+        // Assert
+        Assert.Equal("tick", result.GetProperty("action").GetString());
+        var observation = harness.Loop.LastObservation!;
+        Assert.True(observation.Force);
+        Assert.Equal(123, observation.ContextTokens);
+        Assert.True(observation.CompactionFailed);
+        Assert.False(observation.SessionExists);
+        Assert.Equal(9_007_199_254_740_991, observation.SessionBusyAt);
+        Assert.Equal(5, observation.SessionIdleAt);
+        Assert.Equal(2, observation.PendingForms);
+        Assert.Equal("Pick one", observation.FormTitle);
+        Assert.Equal("assistant", observation.LastMessageType);
+        Assert.Equal("done", observation.LastMessageText);
+    }
+
+    [Fact]
+    public void Dispatch_LoopDecision_DefaultsObservation()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("loop_decision");
+
+        // Assert
+        var observation = harness.Loop.LastObservation!;
+        Assert.False(observation.Force);
+        Assert.Null(observation.ContextTokens);
+        Assert.False(observation.CompactionFailed);
+        Assert.True(observation.SessionExists);
+        Assert.Null(observation.SessionBusyAt);
+        Assert.Null(observation.SessionIdleAt);
+        Assert.Equal(0, observation.PendingForms);
+        Assert.Null(observation.FormTitle);
+        Assert.Null(observation.LastMessageType);
+        Assert.Null(observation.LastMessageText);
+    }
+
+    [Fact]
+    public void Dispatch_LoopDecision_NonObjectSessionUsesDefaults()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("loop_decision", Parse("{\"session\":5}"));
+
+        // Assert
+        var observation = harness.Loop.LastObservation!;
+        Assert.True(observation.SessionExists);
+        Assert.Equal(0, observation.PendingForms);
+    }
+
+    [Fact]
+    public void Dispatch_LoopDecision_InvalidBusyTimestampIsRejected()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var exception = Assert.Throws<FleetException>(
+            () => harness.Dispatch("loop_decision", Parse("{\"session\":{\"busy\":\"soon\"}}")));
+
+        // Assert
+        Assert.Equal("busy must be an integer", exception.Message);
+        Assert.Equal("invalid_params", exception.Code);
+    }
+
+    [Fact]
+    public void Dispatch_LoopTick_DefaultsFromObservation()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("loop_tick", Parse("{\"session\":{\"pending_forms\":1}}"));
+
+        // Assert
+        Assert.False(harness.Loop.LastSuccess);
+        Assert.True(harness.Loop.LastWaiting);
+        Assert.False(harness.Loop.LastContextError);
+        Assert.Null(harness.Loop.LastError);
+    }
+
+    [Fact]
+    public void Dispatch_LoopTick_ExplicitFlagsWinAndParseContextError()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch(
+            "loop_tick",
+            Parse("{\"success\":true,\"waiting_for_user\":false,\"context_error\":false,\"error\":\"boom\"}"));
+
+        // Assert
+        Assert.True(harness.Loop.LastSuccess);
+        Assert.False(harness.Loop.LastWaiting);
+        Assert.False(harness.Loop.LastContextError);
+        Assert.Equal("boom", harness.Loop.LastError);
+    }
+
+    [Theory]
+    [InlineData("context overflow")]
+    [InlineData("TOKEN limit")]
+    [InlineData("too long")]
+    [InlineData("maximum")]
+    [InlineData("compact")]
+    [InlineData("overflow")]
+    [InlineData("length")]
+    public void Dispatch_LoopTick_DetectsContextErrors(string error)
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("loop_tick", Parse($"{{\"error\":\"{error}\"}}"));
+
+        // Assert
+        Assert.True(harness.Loop.LastContextError);
+    }
+
+    [Fact]
+    public void Dispatch_LoopTick_TreatsBenignErrorAsNotContextRelated()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("loop_tick", Parse("{\"error\":\"network down\"}"));
+
+        // Assert
+        Assert.False(harness.Loop.LastContextError);
+    }
+
+    [Fact]
+    public void Dispatch_LoopTick_TreatsBlankErrorAsNotContextRelated()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("loop_tick", Parse("{\"error\":\"   \"}"));
+
+        // Assert
+        Assert.False(harness.Loop.LastContextError);
+    }
+
+    [Fact]
+    public void Dispatch_LoopStatus_ForwardsObservation()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var result = Json(harness.Dispatch("loop_status", Parse("{\"context_tokens\":10}")));
+
+        // Assert
+        Assert.Equal(10, harness.Loop.LastObservation!.ContextTokens);
+        Assert.Equal(1, result.GetProperty("ticks").GetInt32());
+    }
+
+    [Fact]
+    public void Dispatch_LoopReset_ReturnsStatusInfo()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var result = Json(harness.Dispatch("loop_reset"));
+
+        // Assert
+        Assert.Equal(1, result.GetProperty("ticks").GetInt32());
+    }
+
+    [Fact]
+    public void Dispatch_LoopPreflight_ReportsInitializationAndPause()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Paths.BoardExists = true;
+        harness.Loop.PausedResult = true;
+
+        // Act
+        var preflight = Json(harness.Dispatch("loop_preflight"));
+
+        // Assert
+        Assert.True(preflight.GetProperty("initialized").GetBoolean());
+        Assert.True(preflight.GetProperty("paused").GetBoolean());
+    }
+
+    [Fact]
+    public void Dispatch_LoopPause_ReportsPaused()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var result = Json(harness.Dispatch("loop_pause"));
+
+        // Assert
+        Assert.True(result.GetProperty("paused").GetBoolean());
+    }
+
+    [Fact]
+    public void Dispatch_LoopResume_ReportsActive()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var result = Json(harness.Dispatch("loop_resume"));
+
+        // Assert
+        Assert.False(result.GetProperty("paused").GetBoolean());
+    }
+
+    [Fact]
+    public void Dispatch_LoopTicker_ClaimWithoutBoardReturnsFalse()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var claimed = (bool)harness.Dispatch("loop_ticker", Parse("{\"action\":\"claim\"}"));
+
+        // Assert
+        Assert.False(claimed);
+        Assert.Null(harness.Ticker.LastOwner);
+    }
+
+    [Fact]
+    public void Dispatch_LoopTicker_ClaimWithoutOwnerThrows()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Paths.BoardExists = true;
+
+        // Act
+        var exception = Assert.Throws<FleetException>(
+            () => harness.Dispatch("loop_ticker", Parse("{\"action\":\"claim\"}")));
+
+        // Assert
+        Assert.Equal("missing owner", exception.Message);
+    }
+
+    [Fact]
+    public void Dispatch_LoopTicker_ClaimUsesExplicitPid()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Paths.BoardExists = true;
+        harness.Ticker.ClaimResult = true;
+
+        // Act
+        var claimed = (bool)harness.Dispatch(
+            "loop_ticker",
+            Parse("{\"action\":\"claim\",\"owner\":\"worker\",\"pid\":99}"));
+
+        // Assert
+        Assert.True(claimed);
+        Assert.Equal("worker", harness.Ticker.LastOwner);
+        Assert.Equal(99, harness.Ticker.LastPid);
+    }
+
+    [Fact]
+    public void Dispatch_LoopTicker_ClaimUsesEnvironmentPid()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Paths.BoardExists = true;
+        harness.Ticker.ClaimResult = true;
+
+        // Act
+        _ = harness.Dispatch("loop_ticker", Parse("{\"action\":\"claim\",\"owner\":\"worker\"}"));
+
+        // Assert
+        Assert.Equal(harness.Environment.ProcessId, harness.Ticker.LastPid);
+    }
+
+    [Fact]
+    public void Dispatch_LoopTicker_ReleaseForwardsOwner()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Paths.BoardExists = true;
+        harness.Ticker.ReleaseResult = true;
+
+        // Act
+        var released = (bool)harness.Dispatch(
+            "loop_ticker",
+            Parse("{\"action\":\"release\",\"owner\":\"worker\"}"));
+
+        // Assert
+        Assert.True(released);
+        Assert.Equal("worker", harness.Ticker.LastOwner);
+    }
+
+    [Fact]
+    public void Dispatch_LoopTicker_RejectsInvalidAction()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Paths.BoardExists = true;
+
+        // Act
+        var exception = Assert.Throws<FleetException>(
+            () => harness.Dispatch("loop_ticker", Parse("{\"action\":\"steal\",\"owner\":\"worker\"}")));
+
+        // Assert
+        Assert.Equal("invalid_params", exception.Code);
+        Assert.Equal("ticker action must be claim or release", exception.Message);
+    }
+
+    // -- sync --
+
+    [Fact]
+    public void Dispatch_SyncPlan_DefaultDoesNotBuildConfig()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var result = Json(harness.Dispatch("sync_plan"));
+
+        // Assert
+        Assert.True(harness.Sync.PlanCalled);
+        Assert.Null(harness.Sync.LastPlanConfig);
+        Assert.Equal("github", result.GetProperty("provider").GetString());
+    }
+
+    [Fact]
+    public void Dispatch_SyncPlan_ExplicitFlatConfigIsNormalized()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch(
+            "sync_plan",
+            Parse("""
+            {
+              "provider": " GitHub ",
+              "mode": " pull ",
+              "board": {"owner": "o", "repo": "r", "number": 7, "name": "n", "url": "u"},
+              "mapping": {" Ready ": "To Do", "": "skip", "Review": null},
+              "import_new": false,
+              "export_new": true,
+              "close_remote_on_done": true,
+              "conflict_policy": "block",
+              "enabled": true
+            }
+            """));
+
+        // Assert
+        var config = harness.Sync.LastPlanConfig!;
+        Assert.Equal("github", config.Provider);
+        Assert.Equal("import", config.Mode);
+        Assert.Equal("o", config.Board.Owner);
+        Assert.Equal("r", config.Board.Repo);
+        Assert.Equal(7, config.Board.Number);
+        Assert.Equal("n", config.Board.Name);
+        Assert.Equal("u", config.Board.Url);
+        Assert.Equal("To Do", config.Mapping["ready"]);
+        Assert.Null(config.Mapping["review"]);
+        Assert.False(config.Mapping.ContainsKey(""));
+        Assert.False(config.ImportNew);
+        Assert.True(config.ExportNew);
+        Assert.True(config.CloseRemoteOnDone);
+        Assert.Equal("block", config.ConflictPolicy);
+        Assert.True(config.Enabled);
+    }
+
+    [Fact]
+    public void Dispatch_SyncPlan_NestedMappingNormalizesKeysAndValues()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch(
+            "sync_plan",
+            Parse("{\"config\":{\"mapping\":{\" Ready \":\"To Do\",\" \":\"skip\",\"Review\":null}}}"));
+
+        // Assert
+        var config = harness.Sync.LastPlanConfig!;
+        Assert.Equal("To Do", config.Mapping["ready"]);
+        Assert.False(config.Mapping.ContainsKey(""));
+        Assert.Equal(string.Empty, config.Mapping["review"]);
+    }
+
+    [Fact]
+    public void Dispatch_SyncPlan_FlatFieldsOverrideNestedConfig()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch(
+            "sync_plan",
+            Parse("""
+            {
+              "config": {
+                "provider": "github",
+                "mode": "plan",
+                "board": {"owner": "nested", "repo": "repo"},
+                "mapping": {"ready": "Nested"}
+              },
+              "provider": "gitlab",
+              "mode": "push",
+              "board": {"owner": "flat"},
+              "mapping": {"doing": "Working"}
+            }
+            """));
+
+        // Assert
+        var config = harness.Sync.LastPlanConfig!;
+        Assert.Equal("gitlab", config.Provider);
+        Assert.Equal("export", config.Mode);
+        Assert.Equal("flat", config.Board.Owner);
+        Assert.Equal("repo", config.Board.Repo);
+        Assert.Equal("Nested", config.Mapping["ready"]);
+        Assert.Equal("Working", config.Mapping["doing"]);
+    }
+
+    [Fact]
+    public void Dispatch_SyncPlan_NestedConfigWithNullBoardAndMapping()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch(
+            "sync_plan",
+            Parse("{\"config\":{\"board\":null,\"mapping\":null},\"board\":{\"repo\":\"only\"}}"));
+
+        // Assert
+        var config = harness.Sync.LastPlanConfig!;
+        Assert.Equal("only", config.Board.Repo);
+        Assert.Null(config.Board.Owner);
+        Assert.Empty(config.Mapping);
+    }
+
+    [Theory]
+    [InlineData("{\"provider\":\"\"}", "github")]
+    [InlineData("{\"provider\":\"gitlab\"}", "gitlab")]
+    public void Dispatch_SyncPlan_NormalizesProviders(string parameters, string expected)
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("sync_plan", Parse(parameters));
+
+        // Assert
+        Assert.Equal(expected, harness.Sync.LastPlanConfig!.Provider);
+    }
+
+    [Fact]
+    public void Dispatch_SyncPlan_RejectsUnsupportedProvider()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var exception = Assert.Throws<FleetException>(
+            () => harness.Dispatch("sync_plan", Parse("{\"provider\":\"jira\"}")));
+
+        // Assert
+        Assert.Equal("sync_unsupported", exception.Code);
+        Assert.Contains("unsupported kanban provider 'jira'", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("", "bidirectional")]
+    [InlineData("plan", "bidirectional")]
+    [InlineData("bidirectional", "bidirectional")]
+    [InlineData("pull", "import")]
+    [InlineData("import", "import")]
+    [InlineData("push", "export")]
+    [InlineData("export", "export")]
+    public void Dispatch_SyncPlan_NormalizesModes(string mode, string expected)
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("sync_plan", Parse($"{{\"mode\":\"{mode}\"}}"));
+
+        // Assert
+        Assert.Equal(expected, harness.Sync.LastPlanConfig!.Mode);
+    }
+
+    [Fact]
+    public void Dispatch_SyncPlan_RejectsInvalidMode()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var exception = Assert.Throws<FleetException>(
+            () => harness.Dispatch("sync_plan", Parse("{\"mode\":\"sideways\"}")));
+
+        // Assert
+        Assert.Equal("invalid_params", exception.Code);
+        Assert.Equal("sync mode must be plan, pull, push, or bidirectional", exception.Message);
+    }
+
+    [Theory]
+    [InlineData("{\"config\":{\"mapping\":5}}")]
+    [InlineData("{\"enabled\":{\"nested\":true}}")]
+    public void Dispatch_SyncPlan_InvalidConfigurationIsRejected(string parameters)
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var exception = Assert.Throws<FleetException>(
+            () => harness.Dispatch("sync_plan", Parse(parameters)));
+
+        // Assert
+        Assert.Equal("invalid_params", exception.Code);
+        Assert.Equal("invalid sync configuration", exception.Message);
+    }
+
+    [Fact]
+    public void Dispatch_SyncEnable_DefaultsConfirmationToFalse()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("sync_enable", Parse("{\"provider\":\"github\"}"));
+
+        // Assert
+        Assert.False(harness.Sync.LastConfirmed);
+        Assert.Equal("github", harness.Sync.LastEnableConfig!.Provider);
+    }
+
+    [Fact]
+    public void Dispatch_SyncEnable_ForwardsConfigurationAndConfirmation()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch(
+            "sync_enable",
+            Parse("{\"confirmed\":true,\"provider\":\"gitlab\",\"mode\":\"pull\"}"));
+
+        // Assert
+        Assert.True(harness.Sync.LastConfirmed);
+        Assert.Equal("gitlab", harness.Sync.LastEnableConfig!.Provider);
+        Assert.Equal("import", harness.Sync.LastEnableConfig!.Mode);
+    }
+
+    [Fact]
+    public void Dispatch_SyncStatus_ReturnsStatus()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var result = Json(harness.Dispatch("sync_status"));
+
+        // Assert
+        Assert.Equal("github", result.GetProperty("config").GetProperty("provider").GetString());
+    }
+
+    [Fact]
+    public void Dispatch_SyncNow_DefaultsDryRunToFalse()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("sync_now");
+
+        // Assert
+        Assert.False(harness.Sync.LastDryRun);
+    }
+
+    [Fact]
+    public void Dispatch_SyncNow_ForwardsDryRun()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("sync_now", Parse("{\"dry_run\":true}"));
+
+        // Assert
+        Assert.True(harness.Sync.LastDryRun);
+    }
+
+    [Fact]
+    public void Dispatch_SyncDisable_ReturnsStatus()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var result = Json(harness.Dispatch("sync_disable"));
+
+        // Assert
+        Assert.Equal("github", result.GetProperty("config").GetProperty("provider").GetString());
+    }
+
+    // -- tool / board / list / show / add / refine / dep --
+
+    [Fact]
+    public void Dispatch_Tool_BoardReturnsRenderedContentDirectly()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var result = Json(harness.Dispatch("tool", Parse("{\"name\":\"fleet_board\"}")));
+
+        // Assert
+        Assert.Equal("board text", result.GetProperty("content").GetString());
+        Assert.Equal("markdown", harness.Board.LastFormat);
+    }
+
+    [Fact]
+    public void Dispatch_Tool_ForwardsInputAndReturnsSerializedContent()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Board.Tasks = [MakeTask()];
+
+        // Act
+        var result = Json(harness.Dispatch(
+            "tool",
+            Parse("{\"name\":\"fleet_list\",\"input\":{\"limit\":1}}")));
+
+        // Assert
+        var content = result.GetProperty("content").GetString()!;
+        var tasks = JsonElement.Parse(content);
+        Assert.Equal(1, tasks.GetArrayLength());
+        Assert.Equal(1, harness.Board.LastLimit);
+    }
+
+    [Fact]
+    public void Dispatch_Tool_MergesSessionWhenInputHasNone()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch(
+            "tool",
+            Parse("{\"name\":\"fleet_claim\",\"session\":\"session-1\",\"input\":{\"id\":\"T-0001\"}}"));
+
+        // Assert
+        Assert.Equal("session-1", harness.Board.LastSession);
+    }
+
+    [Fact]
+    public void Dispatch_Tool_KeepsInputSessionWhenProvided()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch(
+            "tool",
+            Parse("{\"name\":\"fleet_claim\",\"session\":\"session-1\",\"input\":{\"id\":\"T-0001\",\"session\":\"session-2\"}}"));
+
+        // Assert
+        Assert.Equal("session-2", harness.Board.LastSession);
+    }
+
+    [Fact]
+    public void Dispatch_Tool_NonObjectInputUsesEmptyInput()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var result = Json(harness.Dispatch(
+            "tool",
+            Parse("{\"name\":\"fleet_ping\",\"input\":5,\"session\":\"session-1\"}")));
+
+        // Assert
+        Assert.Contains("\"ok\": true", result.GetProperty("content").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Dispatch_Tool_RejectsMissingName()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var exception = Assert.Throws<FleetException>(() => harness.Dispatch("tool"));
+
+        // Assert
+        Assert.Equal("missing name", exception.Message);
+    }
+
+    [Fact]
+    public void Dispatch_Tool_RejectsWrongPrefix()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var exception = Assert.Throws<FleetException>(
+            () => harness.Dispatch("tool", Parse("{\"name\":\"board\"}")));
+
+        // Assert
+        Assert.Equal("invalid_params", exception.Code);
+        Assert.Equal("tool name must start with fleet_", exception.Message);
+    }
+
+    [Fact]
+    public void Dispatch_Tool_UnknownToolSurfacesUnknownMethod()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var exception = Assert.Throws<FleetException>(
+            () => harness.Dispatch("tool", Parse("{\"name\":\"fleet_nope\"}")));
+
+        // Assert
+        Assert.Equal("unknown_method", exception.Code);
+    }
+
+    [Fact]
+    public void Dispatch_Board_DefaultsToMarkdown()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var result = Json(harness.Dispatch("board"));
+
+        // Assert
+        Assert.Equal("markdown", result.GetProperty("format").GetString());
+        Assert.Equal("board text", result.GetProperty("text").GetString());
+        Assert.Equal("markdown", harness.Board.LastFormat);
+    }
+
+    [Fact]
+    public void Dispatch_Board_AcceptsTextFormat()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var result = Json(harness.Dispatch("board", Parse("{\"format\":\"text\"}")));
+
+        // Assert
+        Assert.Equal("text", result.GetProperty("format").GetString());
+        Assert.Equal("text", harness.Board.LastFormat);
+    }
+
+    [Fact]
+    public void Dispatch_List_ForwardsDefaults()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Board.Tasks = [MakeTask()];
+
+        // Act
+        var result = Json(harness.Dispatch("list"));
+
+        // Assert
+        Assert.Null(harness.Board.LastStatusFilter);
+        Assert.False(harness.Board.LastReadyFilter);
+        Assert.Null(harness.Board.LastLimit);
+        Assert.False(harness.Board.LastIncludeArchived);
+        Assert.Null(harness.Board.LastOffset);
+        Assert.Equal("T-0001", result[0].GetProperty("id").GetString());
+    }
+
+    [Fact]
+    public void Dispatch_List_ForwardsFilters()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Board.Tasks = [MakeTask()];
+
+        // Act
+        _ = harness.Dispatch(
+            "list",
+            Parse("{\"status\":\"doing\",\"ready\":true,\"limit\":5,\"include_archived\":true,\"offset\":2}"));
+
+        // Assert
+        Assert.Equal(TaskStatus.Doing, harness.Board.LastStatusFilter);
+        Assert.True(harness.Board.LastReadyFilter);
+        Assert.Equal(5, harness.Board.LastLimit);
+        Assert.True(harness.Board.LastIncludeArchived);
+        Assert.Equal(2, harness.Board.LastOffset);
+    }
+
+    [Fact]
+    public void Dispatch_List_RejectsUnknownStatus()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var exception = Assert.Throws<FleetException>(
+            () => harness.Dispatch("list", Parse("{\"status\":\"nope\"}")));
+
+        // Assert
+        Assert.Equal("invalid_task", exception.Code);
+    }
+
+    [Fact]
+    public void Dispatch_List_RejectsNonNumericLimit()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var exception = Assert.Throws<FleetException>(
+            () => harness.Dispatch("list", Parse("{\"limit\":\"many\"}")));
+
+        // Assert
+        Assert.Equal("limit must be an integer", exception.Message);
+    }
+
+    [Fact]
+    public void Dispatch_Show_ForwardsIdAndDefaultsReviewsToFalse()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var result = Json(harness.Dispatch("show", Parse("{\"id\":\"T-0001\"}")));
+
+        // Assert
+        Assert.Equal("T-0001", result.GetProperty("id").GetString());
+        Assert.False(harness.Board.LastIncludeReviews);
+    }
+
+    [Fact]
+    public void Dispatch_Show_ForwardsReviewsFlag()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("show", Parse("{\"id\":\"T-0002\",\"reviews\":true}"));
+
+        // Assert
+        Assert.Equal("T-0002", harness.Board.LastId);
+        Assert.True(harness.Board.LastIncludeReviews);
+    }
+
+    [Fact]
+    public void Dispatch_Show_RejectsMissingId()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var exception = Assert.Throws<FleetException>(() => harness.Dispatch("show"));
+
+        // Assert
+        Assert.Equal("missing id", exception.Message);
+    }
+
+    [Fact]
+    public void Dispatch_Add_DefaultsRequestFields()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("add", Parse("{\"title\":\"New task\"}"));
+
+        // Assert
+        var request = harness.Board.LastAdd!;
+        Assert.Equal("New task", request.Title);
+        Assert.Equal(string.Empty, request.Body);
+        Assert.Equal(string.Empty, request.Acceptance);
+        Assert.Null(request.Touches);
+        Assert.Equal(TaskSize.S, request.Size);
+        Assert.Equal(TaskRisk.Standard, request.Risk);
+        Assert.Equal(50, request.Priority);
+        Assert.Null(request.Iteration);
+        Assert.Null(request.ParentId);
+        Assert.Null(request.DependsOn);
+        Assert.Null(request.ReviewCount);
+        Assert.Null(request.VerifyRequired);
+        Assert.False(request.Ready);
+        Assert.Equal("opencode", request.Actor);
+    }
+
+    [Fact]
+    public void Dispatch_Add_ForwardsEveryField()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch(
+            "add",
+            Parse("""
+            {
+              "title": "New task",
+              "body": 5,
+              "acceptance": true,
+              "touches": "src/a, src/b",
+              "size": "m",
+              "risk": "risky",
+              "priority": 100,
+              "iteration": 2,
+              "parent_id": "T-0000",
+              "depends_on": ["T-0001", "", "T-0002"],
+              "review_count": 3,
+              "verify_required": true,
+              "ready": true,
+              "actor": "worker"
+            }
+            """));
+
+        // Assert
+        var request = harness.Board.LastAdd!;
+        Assert.Equal("5", request.Body);
+        Assert.Equal("true", request.Acceptance);
+        Assert.Equal(["src/a", "src/b"], request.Touches!);
+        Assert.Equal(TaskSize.M, request.Size);
+        Assert.Equal(TaskRisk.Risky, request.Risk);
+        Assert.Equal(100, request.Priority);
+        Assert.Equal(2, request.Iteration);
+        Assert.Equal("T-0000", request.ParentId);
+        Assert.Equal(["T-0001", "T-0002"], request.DependsOn!);
+        Assert.Equal(3, request.ReviewCount);
+        Assert.True(request.VerifyRequired);
+        Assert.True(request.Ready);
+        Assert.Equal("worker", request.Actor);
+    }
+
+    [Fact]
+    public void Dispatch_Add_ArrayTouchesAndRawJsonBody()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch(
+            "add",
+            Parse("{\"title\":\"T\",\"touches\":[\" a \",\"\",\"b\"],\"body\":{\"a\":1}}"));
+
+        // Assert
+        Assert.Equal(["a", "b"], harness.Board.LastAdd!.Touches!);
+        Assert.Equal("{\"a\":1}", harness.Board.LastAdd!.Body);
+    }
+
+    [Theory]
+    [InlineData("{\"title\":\"T\",\"size\":\"huge\"}")]
+    [InlineData("{\"title\":\"T\",\"risk\":\"wild\"}")]
+    [InlineData("{\"title\":\"T\",\"priority\":\"high\"}")]
+    public void Dispatch_Add_RejectsInvalidFields(string parameters)
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var exception = Assert.Throws<FleetException>(
+            () => harness.Dispatch("add", Parse(parameters)));
+
+        // Assert
+        Assert.NotNull(exception.Code);
+    }
+
+    [Fact]
+    public void Dispatch_Refine_ForwardsDefaults()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("refine", Parse("{\"id\":\"T-0001\"}"));
+
+        // Assert
+        Assert.True(harness.Board.LastReady);
+        Assert.Equal("opencode", harness.Board.LastActor);
+        Assert.Null(harness.Board.LastUpdate!.Title);
+        Assert.Null(harness.Board.LastUpdate!.Touches);
+    }
+
+    [Fact]
+    public void Dispatch_Refine_ForwardsChanges()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch(
+            "refine",
+            Parse("""
+            {
+              "id": "T-0001",
+              "ready": false,
+              "title": "Better title",
+              "acceptance": "accept",
+              "touches": "src/a,src/b",
+              "size": "l",
+              "risk": "trivial",
+              "priority": 5,
+              "iteration": 4,
+              "review_count": 2,
+              "verify_required": false,
+              "body": "body",
+              "actor": "worker"
+            }
+            """));
+
+        // Assert
+        var changes = harness.Board.LastUpdate!;
+        Assert.False(harness.Board.LastReady);
+        Assert.Equal("worker", harness.Board.LastActor);
+        Assert.Equal("Better title", changes.Title);
+        Assert.Equal("accept", changes.Acceptance);
+        Assert.Equal(["src/a", "src/b"], changes.Touches!);
+        Assert.Equal(TaskSize.L, changes.Size);
+        Assert.Equal(TaskRisk.Trivial, changes.Risk);
+        Assert.Equal(5, changes.Priority);
+        Assert.Equal(4, changes.Iteration);
+        Assert.Equal(2, changes.ReviewCount);
+        Assert.False(changes.VerifyRequired);
+        Assert.Equal("body", changes.Body);
+        Assert.Equal("worker", changes.Actor);
+    }
+
+    [Fact]
+    public void Dispatch_Refine_RejectsMissingId()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var exception = Assert.Throws<FleetException>(() => harness.Dispatch("refine"));
+
+        // Assert
+        Assert.Equal("missing id", exception.Message);
+    }
+
+    [Fact]
+    public void Dispatch_Refine_RejectsInvalidSize()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var exception = Assert.Throws<FleetException>(
+            () => harness.Dispatch("refine", Parse("{\"id\":\"T-1\",\"size\":\"huge\"}")));
+
+        // Assert
+        Assert.NotNull(exception.Code);
+    }
+
+    [Fact]
+    public void Dispatch_Dependency_ForwardsIds()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("dep", Parse("{\"id\":\"T-0001\",\"depends_on\":\"T-0002\"}"));
+
+        // Assert
+        Assert.Equal("T-0001", harness.Board.LastId);
+        Assert.Equal("T-0002", harness.Board.LastDependsOn);
+    }
+
+    [Fact]
+    public void Dispatch_Dependency_RejectsMissingTarget()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var exception = Assert.Throws<FleetException>(
+            () => harness.Dispatch("dep", Parse("{\"id\":\"T-0001\"}")));
+
+        // Assert
+        Assert.Equal("missing depends_on", exception.Message);
+    }
+
+
+    // -- claim / task lifecycle --
+
+    [Fact]
+    public void Dispatch_ClaimNext_ReportsNoEligibleTask()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var result = Json(harness.Dispatch("claim_next"));
+
+        // Assert
+        Assert.Equal(JsonValueKind.Null, result.GetProperty("task").ValueKind);
+        Assert.Equal("no eligible ready task", result.GetProperty("reason").GetString());
+        Assert.Equal("fleet-worker", harness.Board.LastOwner);
+        Assert.Null(harness.Board.LastSession);
+        Assert.Null(harness.Board.LastLease);
+    }
+
+    [Fact]
+    public void Dispatch_ClaimNext_ForwardsOptionsAndReturnsTask()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Board.ClaimNextResult = MakeTask();
+
+        // Act
+        var result = Json(harness.Dispatch(
+            "claim_next",
+            Parse("{\"owner\":\"worker\",\"session\":\"session-1\",\"lease_minutes\":30}")));
+
+        // Assert
+        Assert.Equal("T-0001", result.GetProperty("task").GetProperty("id").GetString());
+        Assert.Equal(JsonValueKind.Null, result.GetProperty("reason").ValueKind);
+        Assert.Equal("worker", harness.Board.LastOwner);
+        Assert.Equal("session-1", harness.Board.LastSession);
+        Assert.Equal(30, harness.Board.LastLease);
+    }
+
+    [Fact]
+    public void Dispatch_Claim_ForwardsDefaults()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("claim", Parse("{\"id\":\"T-0001\"}"));
+
+        // Assert
+        Assert.Equal("fleet-worker", harness.Board.LastOwner);
+        Assert.Null(harness.Board.LastSession);
+        Assert.Null(harness.Board.LastLease);
+    }
+
+    [Fact]
+    public void Dispatch_Claim_ForwardsExplicitValues()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch(
+            "claim",
+            Parse("{\"id\":\"T-0002\",\"owner\":\"worker\",\"session\":\"s\",\"lease_minutes\":5}"));
+
+        // Assert
+        Assert.Equal("T-0002", harness.Board.LastId);
+        Assert.Equal("worker", harness.Board.LastOwner);
+        Assert.Equal("s", harness.Board.LastSession);
+        Assert.Equal(5, harness.Board.LastLease);
+    }
+
+    [Fact]
+    public void Dispatch_Attach_ForwardsSession()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("attach", Parse("{\"id\":\"T-0001\",\"session\":\"session-1\"}"));
+
+        // Assert
+        Assert.Equal("session-1", harness.Board.LastSession);
+    }
+
+    [Fact]
+    public void Dispatch_Attach_RejectsMissingSession()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var exception = Assert.Throws<FleetException>(
+            () => harness.Dispatch("attach", Parse("{\"id\":\"T-1\"}")));
+
+        // Assert
+        Assert.Equal("missing session", exception.Message);
+    }
+
+    [Fact]
+    public void Dispatch_Heartbeat_DefaultsMinutesToNull()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("heartbeat", Parse("{\"id\":\"T-0001\"}"));
+
+        // Assert
+        Assert.Null(harness.Board.LastMinutes);
+    }
+
+    [Fact]
+    public void Dispatch_Heartbeat_ForwardsMinutes()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("heartbeat", Parse("{\"id\":\"T-0001\",\"minutes\":10}"));
+
+        // Assert
+        Assert.Equal(10, harness.Board.LastMinutes);
+    }
+
+    [Fact]
+    public void Dispatch_Checkpoint_ForwardsDefaults()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("checkpoint", Parse("{\"id\":\"T-0001\",\"note\":\"note\"}"));
+
+        // Assert
+        Assert.Equal(string.Empty, harness.Board.LastNext);
+        Assert.Equal("worker", harness.Board.LastActor);
+        Assert.True(harness.Board.LastExtendLease);
+    }
+
+    [Fact]
+    public void Dispatch_Checkpoint_ForwardsOptions()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch(
+            "checkpoint",
+            Parse("{\"id\":\"T-0001\",\"note\":\"note\",\"next\":\"next\",\"actor\":\"a\",\"extend_lease\":false}"));
+
+        // Assert
+        Assert.Equal("next", harness.Board.LastNext);
+        Assert.Equal("a", harness.Board.LastActor);
+        Assert.False(harness.Board.LastExtendLease);
+    }
+
+    [Fact]
+    public void Dispatch_Checkpoint_RejectsMissingNote()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var exception = Assert.Throws<FleetException>(
+            () => harness.Dispatch("checkpoint", Parse("{\"id\":\"T-1\"}")));
+
+        // Assert
+        Assert.Equal("missing note", exception.Message);
+    }
+
+    [Fact]
+    public void Dispatch_Handoff_ForwardsNoteAndNext()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch(
+            "handoff",
+            Parse("{\"id\":\"T-0001\",\"note\":\"state\",\"next\":\"step\"}"));
+
+        // Assert
+        Assert.Equal("state", harness.Board.LastNote);
+        Assert.Equal("step", harness.Board.LastNext);
+    }
+
+    [Fact]
+    public void Dispatch_Handoff_RejectsMissingNext()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var exception = Assert.Throws<FleetException>(
+            () => harness.Dispatch("handoff", Parse("{\"id\":\"T-1\",\"note\":\"n\"}")));
+
+        // Assert
+        Assert.Equal("missing next", exception.Message);
+    }
+
+    [Fact]
+    public void Dispatch_Submit_ForwardsDefaults()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("submit", Parse("{\"id\":\"T-0001\"}"));
+
+        // Assert
+        Assert.Equal(string.Empty, harness.Board.LastSummary);
+        Assert.Null(harness.Board.LastHead);
+        Assert.Equal(string.Empty, harness.Board.LastEvidence);
+        Assert.Empty(harness.Board.LastTests!);
+    }
+
+    [Fact]
+    public void Dispatch_Submit_ForwardsEvidence()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch(
+            "submit",
+            Parse("""
+            {
+              "id": "T-0001",
+              "summary": "done",
+              "head": "abc123",
+              "evidence": "proof",
+              "tests": ["dotnet test", "", "format"]
+            }
+            """));
+
+        // Assert
+        Assert.Equal("done", harness.Board.LastSummary);
+        Assert.Equal("abc123", harness.Board.LastHead);
+        Assert.Equal("proof", harness.Board.LastEvidence);
+        Assert.Equal(["dotnet test", "format"], harness.Board.LastTests!);
+    }
+
+    [Fact]
+    public void Dispatch_Review_ForwardsDefaults()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("review", Parse("{\"id\":\"T-0001\",\"family\":\"primary\",\"verdict\":\"approve\"}"));
+
+        // Assert
+        Assert.Equal("primary", harness.Board.LastFamily);
+        Assert.Equal(ReviewVerdict.Approve, harness.Board.LastVerdict);
+        Assert.Null(harness.Board.LastModel);
+        Assert.Equal(string.Empty, harness.Board.LastSummary);
+        Assert.Equal(string.Empty, harness.Board.LastFindings);
+        Assert.Null(harness.Board.LastSession);
+    }
+
+    [Fact]
+    public void Dispatch_Review_ForwardsEveryField()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch(
+            "review",
+            Parse("""
+            {
+              "id": "T-0001",
+              "family": "secondary",
+              "verdict": "block",
+              "model": "review-model",
+              "summary": "summary",
+              "findings": "findings",
+              "session": "session-1"
+            }
+            """));
+
+        // Assert
+        Assert.Equal("secondary", harness.Board.LastFamily);
+        Assert.Equal(ReviewVerdict.Block, harness.Board.LastVerdict);
+        Assert.Equal("review-model", harness.Board.LastModel);
+        Assert.Equal("summary", harness.Board.LastSummary);
+        Assert.Equal("findings", harness.Board.LastFindings);
+        Assert.Equal("session-1", harness.Board.LastSession);
+    }
+
+    [Fact]
+    public void Dispatch_Verify_ForwardsDefaults()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("verify", Parse("{\"id\":\"T-0001\",\"status\":\"pass\"}"));
+
+        // Assert
+        Assert.Equal(VerificationStatus.Pass, harness.Board.LastVerification);
+        Assert.Equal(string.Empty, harness.Board.LastEvidence);
+        Assert.Null(harness.Board.LastSession);
+    }
+
+    [Fact]
+    public void Dispatch_Verify_ForwardsEvidence()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch(
+            "verify",
+            Parse("{\"id\":\"T-0001\",\"status\":\"fail\",\"evidence\":\"broken\",\"session\":\"s\"}"));
+
+        // Assert
+        Assert.Equal(VerificationStatus.Fail, harness.Board.LastVerification);
+        Assert.Equal("broken", harness.Board.LastEvidence);
+        Assert.Equal("s", harness.Board.LastSession);
+    }
+
+    [Fact]
+    public void Dispatch_Finish_ForwardsDefaults()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("finish", Parse("{\"id\":\"T-0001\"}"));
+
+        // Assert
+        Assert.Equal(string.Empty, harness.Board.LastSummary);
+        Assert.Null(harness.Board.LastDegradedReview);
+        Assert.False(harness.Board.LastFinishForce);
+    }
+
+    [Fact]
+    public void Dispatch_Finish_ForwardsOptions()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch(
+            "finish",
+            Parse("{\"id\":\"T-0001\",\"summary\":\"done\",\"degraded_review\":\"no reviewer\",\"force\":true}"));
+
+        // Assert
+        Assert.Equal("done", harness.Board.LastSummary);
+        Assert.Equal("no reviewer", harness.Board.LastDegradedReview);
+        Assert.True(harness.Board.LastFinishForce);
+    }
+
+    [Fact]
+    public void Dispatch_Deliver_DefaultsActor()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("deliver", Parse("{\"id\":\"T-0001\"}"));
+
+        // Assert
+        Assert.Equal("opencode", harness.Board.LastActor);
+    }
+
+    [Fact]
+    public void Dispatch_Delivery_DefaultsActor()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("delivery", Parse("{\"id\":\"T-0001\"}"));
+
+        // Assert
+        Assert.Equal("opencode", harness.Board.LastActor);
+    }
+
+    [Fact]
+    public void Dispatch_Delivery_ForwardsActor()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("delivery", Parse("{\"id\":\"T-0001\",\"actor\":\"worker\"}"));
+
+        // Assert
+        Assert.Equal("worker", harness.Board.LastActor);
+    }
+
+    [Fact]
+    public void Dispatch_DeliveryReview_ForwardsFields()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch(
+            "delivery_review",
+            Parse("{\"id\":\"T-0001\",\"verdict\":\"approve_with_notes\",\"reviewer\":\"reviewer\"}"));
+
+        // Assert
+        Assert.Equal(ReviewVerdict.ApproveWithNotes, harness.Board.LastVerdict);
+        Assert.Equal("reviewer", harness.Board.LastReviewer);
+        Assert.Equal(string.Empty, harness.Board.LastSummary);
+        Assert.Equal("opencode", harness.Board.LastActor);
+    }
+
+    [Fact]
+    public void Dispatch_DeliveryReview_ForwardsActor()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch(
+            "delivery_review",
+            Parse("{\"id\":\"T-0001\",\"verdict\":\"approve\",\"reviewer\":\"r\",\"actor\":\"worker\"}"));
+
+        // Assert
+        Assert.Equal("worker", harness.Board.LastActor);
+    }
+
+    [Fact]
+    public void Dispatch_MergePr_DefaultsActor()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("merge_pr", Parse("{\"id\":\"T-0001\"}"));
+
+        // Assert
+        Assert.Equal("opencode", harness.Board.LastActor);
+    }
+
+    [Fact]
+    public void Dispatch_MergePr_ForwardsActor()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("merge_pr", Parse("{\"id\":\"T-0001\",\"actor\":\"worker\"}"));
+
+        // Assert
+        Assert.Equal("worker", harness.Board.LastActor);
+    }
+
+    [Fact]
+    public void Dispatch_Integrate_ForwardsDefaults()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("integrate");
+
+        // Assert
+        Assert.Null(harness.Board.LastIntegrateTasks);
+        Assert.False(harness.Board.LastAuto);
+        Assert.Null(harness.Board.LastTest);
+        Assert.Null(harness.Board.LastPromote);
+        Assert.True(harness.Board.LastConflictTasks);
+        Assert.Equal("opencode", harness.Board.LastActor);
+    }
+
+    [Fact]
+    public void Dispatch_Integrate_ForwardsOptions()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch(
+            "integrate",
+            Parse("""
+            {
+              "tasks": ["T-0001", ""],
+              "auto": true,
+              "test": "dotnet test",
+              "promote": false,
+              "create_conflict_tasks": false,
+              "actor": "worker"
+            }
+            """));
+
+        // Assert
+        Assert.Equal(["T-0001"], harness.Board.LastIntegrateTasks!);
+        Assert.True(harness.Board.LastAuto);
+        Assert.Equal("dotnet test", harness.Board.LastTest);
+        Assert.False(harness.Board.LastPromote);
+        Assert.False(harness.Board.LastConflictTasks);
+        Assert.Equal("worker", harness.Board.LastActor);
+    }
+
+    [Fact]
+    public void Dispatch_Gc_ForwardsDefaults()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("gc");
+
+        // Assert
+        Assert.False(harness.Board.LastGcForce);
+        Assert.False(harness.Board.LastDryRun);
+        Assert.Equal("opencode", harness.Board.LastActor);
+    }
+
+    [Fact]
+    public void Dispatch_Gc_ForwardsOptions()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("gc", Parse("{\"force\":true,\"dry_run\":true,\"actor\":\"worker\"}"));
+
+        // Assert
+        Assert.True(harness.Board.LastGcForce);
+        Assert.True(harness.Board.LastDryRun);
+        Assert.Equal("worker", harness.Board.LastActor);
+    }
+
+    [Fact]
+    public void Dispatch_Block_ForwardsReason()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("block", Parse("{\"id\":\"T-0001\",\"reason\":\"reason\"}"));
+
+        // Assert
+        Assert.Equal("reason", harness.Board.LastReason);
+        Assert.Equal("opencode", harness.Board.LastActor);
+    }
+
+    [Fact]
+    public void Dispatch_Block_ForwardsActor()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("block", Parse("{\"id\":\"T-0001\",\"reason\":\"r\",\"actor\":\"worker\"}"));
+
+        // Assert
+        Assert.Equal("worker", harness.Board.LastActor);
+    }
+
+    [Fact]
+    public void Dispatch_Cancel_DefaultsActor()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("cancel", Parse("{\"id\":\"T-0001\",\"reason\":\"obsolete\"}"));
+
+        // Assert
+        Assert.Equal("obsolete", harness.Board.LastReason);
+        Assert.Equal("opencode", harness.Board.LastActor);
+    }
+
+    [Fact]
+    public void Dispatch_Cancel_ForwardsActor()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("cancel", Parse("{\"id\":\"T-0001\",\"reason\":\"obsolete\",\"actor\":\"worker\"}"));
+
+        // Assert
+        Assert.Equal("worker", harness.Board.LastActor);
+    }
+
+    [Fact]
+    public void Dispatch_Unblock_DefaultsActor()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("unblock", Parse("{\"id\":\"T-0001\"}"));
+
+        // Assert
+        Assert.Equal("opencode", harness.Board.LastActor);
+    }
+
+    [Fact]
+    public void Dispatch_Retry_DefaultsActor()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("retry", Parse("{\"id\":\"T-0001\"}"));
+
+        // Assert
+        Assert.Equal("opencode", harness.Board.LastActor);
+    }
+
+    [Fact]
+    public void Dispatch_Recover_DefaultsActor()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("recover");
+
+        // Assert
+        Assert.Equal("opencode", harness.Board.LastActor);
+    }
+
+    [Fact]
+    public void Dispatch_Archive_ForwardsReasonAndActor()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("archive", Parse("{\"id\":\"T-0001\",\"reason\":\"done\"}"));
+
+        // Assert
+        Assert.Equal("done", harness.Board.LastReason);
+        Assert.Equal("fleet", harness.Board.LastActor);
+    }
+
+    [Fact]
+    public void Dispatch_Restore_DefaultsActor()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("restore", Parse("{\"id\":\"T-0001\"}"));
+
+        // Assert
+        Assert.Equal("fleet", harness.Board.LastActor);
+    }
+
+    [Fact]
+    public void Dispatch_Assume_ListsAssumptions()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Board.Assumptions = [new AssumptionRecord { Id = 1, At = "2026-01-01T00:00:00Z", Text = "assumption" }];
+
+        // Act
+        var result = Json(harness.Dispatch("assume", Parse("{\"list\":true}")));
+
+        // Assert
+        Assert.Equal("assumption", result[0].GetProperty("text").GetString());
+    }
+
+    [Fact]
+    public void Dispatch_Assume_AddsWithDefaults()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("assume", Parse("{\"text\":\"claim\"}"));
+
+        // Assert
+        Assert.Equal("claim", harness.Board.LastText);
+        Assert.Equal(string.Empty, harness.Board.LastWhy);
+        Assert.Null(harness.Board.LastTaskId);
+        Assert.True(harness.Board.LastReversible);
+        Assert.Equal("opencode", harness.Board.LastActor);
+    }
+
+    [Fact]
+    public void Dispatch_Assume_ForwardsOptions()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch(
+            "assume",
+            Parse("{\"text\":\"claim\",\"why\":\"reason\",\"task_id\":\"T-0001\",\"reversible\":false,\"actor\":\"worker\"}"));
+
+        // Assert
+        Assert.Equal("reason", harness.Board.LastWhy);
+        Assert.Equal("T-0001", harness.Board.LastTaskId);
+        Assert.False(harness.Board.LastReversible);
+        Assert.Equal("worker", harness.Board.LastActor);
+    }
+
+    [Fact]
+    public void Dispatch_Assume_RejectsMissingText()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var exception = Assert.Throws<FleetException>(() => harness.Dispatch("assume"));
+
+        // Assert
+        Assert.Equal("missing text", exception.Message);
+    }
+
+    [Fact]
+    public void Dispatch_Stats_ReturnsBoardStats()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Board.StatsValue = new StatsResult
+        {
+            Counts = new StatusCounts { Doing = 2 },
+            Total = 5,
+        };
+
+        // Act
+        var result = Json(harness.Dispatch("stats"));
+
+        // Assert
+        Assert.Equal(5, result.GetProperty("total").GetInt32());
+        Assert.Equal(2, result.GetProperty("counts").GetProperty("doing").GetInt32());
+    }
+
+    [Theory]
+    [InlineData("true", "true")]
+    [InlineData("false", "false")]
+    [InlineData("42", "42")]
+    [InlineData("{\"a\":1}", "{\"a\":1}")]
+    public void Dispatch_ParamKinds_MapToText(string body, string expected)
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("add", Parse($"{{\"title\":\"T\",\"body\":{body}}}"));
+
+        // Assert
+        Assert.Equal(expected, harness.Board.LastAdd!.Body);
+    }
+
+    [Fact]
+    public void Dispatch_ParamKinds_MapNullToEmptyText()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("add", Parse("{\"title\":\"T\",\"body\":null}"));
+
+        // Assert
+        Assert.Equal(string.Empty, harness.Board.LastAdd!.Body);
+    }
+
+    [Fact]
+    public void Dispatch_ParamKinds_MapWhitespacePriorityToDefault()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("add", Parse("{\"title\":\"T\",\"priority\":\"  \"}"));
+
+        // Assert
+        Assert.Equal(50, harness.Board.LastAdd!.Priority);
+    }
+
+    [Theory]
+    [InlineData("1")]
+    [InlineData("\"true\"")]
+    [InlineData("\"yes\"")]
+    [InlineData("true")]
+    public void Dispatch_ParamBool_AcceptsTrue(string value)
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("add", Parse($"{{\"title\":\"T\",\"ready\":{value}}}"));
+
+        // Assert
+        Assert.True(harness.Board.LastAdd!.Ready);
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("\"false\"")]
+    [InlineData("\"no\"")]
+    [InlineData("false")]
+    public void Dispatch_ParamBool_AcceptsFalse(string value)
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("add", Parse($"{{\"title\":\"T\",\"ready\":{value}}}"));
+
+        // Assert
+        Assert.False(harness.Board.LastAdd!.Ready);
+    }
+
+    [Fact]
+    public void Dispatch_ParamBool_RejectsUnknownValue()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var invalid = Assert.Throws<FleetException>(
+            () => harness.Dispatch("add", Parse("{\"title\":\"T\",\"ready\":\"maybe\"}")));
+
+        // Assert
+        Assert.Equal("ready must be a boolean", invalid.Message);
+    }
+
+    // -- rules --
+
+    [Fact]
+    public void Dispatch_Rules_ListsAndRendersDefaults()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Rules.Rules = [MakeRule()];
+
+        // Act
+        var result = Json(harness.Dispatch("rules"));
+
+        // Assert
+        Assert.Equal(1, result.GetProperty("count").GetInt32());
+        Assert.Equal("R-0001", result.GetProperty("rules")[0].GetProperty("id").GetString());
+        Assert.Equal("rules-markdown", result.GetProperty("markdown").GetString());
+        Assert.False(harness.Rules.LastIncludeInactive);
+        Assert.Null(harness.Rules.LastTouches);
+        Assert.Single(harness.Rules.LastRendered!);
+    }
+
+    [Fact]
+    public void Dispatch_Rules_ForwardsFilters()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch(
+            "rules",
+            Parse("{\"include_inactive\":true,\"touches\":\"src/a, src/b\"}"));
+
+        // Assert
+        Assert.True(harness.Rules.LastIncludeInactive);
+        Assert.Equal(["src/a", "src/b"], harness.Rules.LastTouches!);
+    }
+
+    [Fact]
+    public void Dispatch_RuleShow_ForwardsId()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("rule_show", Parse("{\"id\":\"R-0001\"}"));
+
+        // Assert
+        Assert.Equal("R-0001", harness.Rules.LastId);
+    }
+
+    [Fact]
+    public void Dispatch_RuleShow_RejectsMissingId()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var exception = Assert.Throws<FleetException>(() => harness.Dispatch("rule_show"));
+
+        // Assert
+        Assert.Equal("missing id", exception.Message);
+    }
+
+    [Fact]
+    public void Dispatch_RuleAdd_ForwardsDefaults()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("rule_add", Parse("{\"title\":\"T\",\"text\":\"X\"}"));
+
+        // Assert
+        Assert.Equal("requirement", harness.Rules.LastKind);
+        Assert.Equal("must", harness.Rules.LastSeverity);
+        Assert.Equal("review", harness.Rules.LastEnforcement);
+        Assert.Null(harness.Rules.LastCheck);
+        Assert.Empty(harness.Rules.LastScope!);
+        Assert.Equal("user", harness.Rules.LastSource);
+        Assert.Null(harness.Rules.LastSourceTask);
+        Assert.Null(harness.Rules.LastPreventionTask);
+    }
+
+    [Fact]
+    public void Dispatch_RuleAdd_ForwardsEveryField()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch(
+            "rule_add",
+            Parse("""
+            {
+              "title": "T",
+              "text": "X",
+              "kind": "convention",
+              "severity": "should",
+              "enforcement": "command",
+              "check": "dotnet test",
+              "scope": ["src", "", 5],
+              "source": "agent",
+              "source_task": "T-0001",
+              "prevention_task": "T-0002"
+            }
+            """));
+
+        // Assert
+        Assert.Equal("convention", harness.Rules.LastKind);
+        Assert.Equal("should", harness.Rules.LastSeverity);
+        Assert.Equal("command", harness.Rules.LastEnforcement);
+        Assert.Equal("dotnet test", harness.Rules.LastCheck);
+        Assert.Equal(["src"], harness.Rules.LastScope!);
+        Assert.Equal("agent", harness.Rules.LastSource);
+        Assert.Equal("T-0001", harness.Rules.LastSourceTask);
+        Assert.Equal("T-0002", harness.Rules.LastPreventionTask);
+    }
+
+    [Fact]
+    public void Dispatch_RuleUpdate_ForwardsDefaults()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("rule_update", Parse("{\"id\":\"R-0001\"}"));
+
+        // Assert
+        Assert.Equal("R-0001", harness.Rules.LastId);
+        Assert.Null(harness.Rules.LastUpdate!.Title);
+        Assert.Null(harness.Rules.LastUpdate!.Check);
+        Assert.Null(harness.Rules.LastUpdate!.Scope);
+        Assert.Null(harness.Rules.LastUpdate!.PreventionTask);
+        Assert.Null(harness.Rules.LastUpdate!.Active);
+    }
+
+    [Fact]
+    public void Dispatch_RuleUpdate_ForwardsEveryField()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch(
+            "rule_update",
+            Parse("""
+            {
+              "id": "R-0001",
+              "title": "T",
+              "text": "X",
+              "kind": "policy",
+              "severity": "must",
+              "enforcement": "review",
+              "check": null,
+              "scope": null,
+              "prevention_task": null,
+              "active": false
+            }
+            """));
+
+        // Assert
+        var update = harness.Rules.LastUpdate!;
+        Assert.Equal("T", update.Title);
+        Assert.Equal("X", update.Text);
+        Assert.Equal("policy", update.Kind);
+        Assert.Equal("must", update.Severity);
+        Assert.Equal("review", update.Enforcement);
+        Assert.Equal(string.Empty, update.Check);
+        Assert.Empty(update.Scope!);
+        Assert.Equal(string.Empty, update.PreventionTask);
+        Assert.False(update.Active);
+    }
+
+    [Fact]
+    public void Dispatch_RuleUpdate_RejectsMissingId()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var exception = Assert.Throws<FleetException>(() => harness.Dispatch("rule_update"));
+
+        // Assert
+        Assert.Equal("missing id", exception.Message);
+    }
+
+    [Fact]
+    public void Dispatch_RuleArchive_ForwardsId()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("rule_archive", Parse("{\"id\":\"R-0001\"}"));
+
+        // Assert
+        Assert.Equal("R-0001", harness.Rules.LastId);
+    }
+
+    // -- postmortems --
+
+    [Fact]
+    public void Dispatch_Postmortems_ListsIncludingClosedByDefault()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Postmortems.Items = [MakePostmortem()];
+
+        // Act
+        var result = Json(harness.Dispatch("postmortems"));
+
+        // Assert
+        Assert.Equal(1, result.GetProperty("count").GetInt32());
+        Assert.Equal("postmortems-markdown", result.GetProperty("markdown").GetString());
+        Assert.True(harness.Postmortems.LastIncludeClosed);
+    }
+
+    [Fact]
+    public void Dispatch_Postmortems_HonorsIncludeClosedFalse()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("postmortems", Parse("{\"include_closed\":false}"));
+
+        // Assert
+        Assert.False(harness.Postmortems.LastIncludeClosed);
+    }
+
+    [Fact]
+    public void Dispatch_PostmortemShow_ForwardsId()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("postmortem_show", Parse("{\"id\":\"PM-0001\"}"));
+
+        // Assert
+        Assert.Equal("PM-0001", harness.Postmortems.LastId);
+    }
+
+    [Fact]
+    public void Dispatch_PostmortemShow_RejectsMissingId()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var exception = Assert.Throws<FleetException>(() => harness.Dispatch("postmortem_show"));
+
+        // Assert
+        Assert.Equal("missing id", exception.Message);
+    }
+
+    [Fact]
+    public void Dispatch_PostmortemAdd_ForwardsDefaults()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch(
+            "postmortem_add",
+            Parse("{\"title\":\"Outage\",\"root_cause\":\"cause\",\"resolution\":\"fixed\"}"));
+
+        // Assert
+        var input = harness.Postmortems.LastInput!;
+        Assert.Equal(string.Empty, input.Summary);
+        Assert.Equal(string.Empty, input.Impact);
+        Assert.Equal(string.Empty, input.Detection);
+        Assert.Equal(string.Empty, input.Prevention);
+        Assert.Equal("major", input.Severity);
+        Assert.Equal("open", input.Status);
+        Assert.Null(input.SourceTask);
+        Assert.Empty(input.RuleIds);
+        Assert.Empty(input.GateTaskIds);
+    }
+
+    [Fact]
+    public void Dispatch_PostmortemAdd_ForwardsEveryField()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch(
+            "postmortem_add",
+            Parse("""
+            {
+              "title": "Outage",
+              "summary": "summary",
+              "impact": "impact",
+              "root_cause": "cause",
+              "detection": "detection",
+              "resolution": "fixed",
+              "prevention": "prevention",
+              "severity": "critical",
+              "status": "closed",
+              "source_task": "T-0001",
+              "rule_ids": ["R-0001", "", 5],
+              "gate_task_ids": ["T-0002"]
+            }
+            """));
+
+        // Assert
+        var input = harness.Postmortems.LastInput!;
+        Assert.Equal("summary", input.Summary);
+        Assert.Equal("impact", input.Impact);
+        Assert.Equal("detection", input.Detection);
+        Assert.Equal("prevention", input.Prevention);
+        Assert.Equal("critical", input.Severity);
+        Assert.Equal("closed", input.Status);
+        Assert.Equal("T-0001", input.SourceTask);
+        Assert.Equal(["R-0001"], input.RuleIds);
+        Assert.Equal(["T-0002"], input.GateTaskIds);
+    }
+
+    [Fact]
+    public void Dispatch_PostmortemUpdate_ForwardsDefaults()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("postmortem_update", Parse("{\"id\":\"PM-0001\"}"));
+
+        // Assert
+        Assert.Null(harness.Postmortems.LastUpdate!.Title);
+        Assert.Null(harness.Postmortems.LastUpdate!.RuleIds);
+    }
+
+    [Fact]
+    public void Dispatch_PostmortemUpdate_ForwardsEveryField()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch(
+            "postmortem_update",
+            Parse("""
+            {
+              "id": "PM-0001",
+              "title": "T",
+              "summary": "s",
+              "impact": "i",
+              "root_cause": "rc",
+              "detection": "d",
+              "resolution": "r",
+              "prevention": "p",
+              "severity": "critical",
+              "status": "closed",
+              "source_task": "T-0001",
+              "rule_ids": ["R-0001"],
+              "gate_task_ids": ["T-0002"]
+            }
+            """));
+
+        // Assert
+        var update = harness.Postmortems.LastUpdate!;
+        Assert.Equal("T", update.Title);
+        Assert.Equal("s", update.Summary);
+        Assert.Equal("i", update.Impact);
+        Assert.Equal("rc", update.RootCause);
+        Assert.Equal("d", update.Detection);
+        Assert.Equal("r", update.Resolution);
+        Assert.Equal("p", update.Prevention);
+        Assert.Equal("critical", update.Severity);
+        Assert.Equal("closed", update.Status);
+        Assert.Equal("T-0001", update.SourceTask);
+        Assert.Equal(["R-0001"], update.RuleIds!);
+        Assert.Equal(["T-0002"], update.GateTaskIds!);
+    }
+
+    [Fact]
+    public void Dispatch_PostmortemClose_ForwardsClosedStatus()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("postmortem_close", Parse("{\"id\":\"PM-0001\"}"));
+
+        // Assert
+        Assert.Equal("closed", harness.Postmortems.LastUpdate!.Status);
+    }
+
+    // -- rule and board reviews --
+
+    [Fact]
+    public void Dispatch_RuleReview_NotDueReportsStatus()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.RuleReviews.StatusResult = MakeRuleReviewStatus(due: false, taskId: "T-0001");
+
+        // Act
+        var result = Json(harness.Dispatch("rules_review"));
+
+        // Assert
+        Assert.False(result.GetProperty("due").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, result.GetProperty("task_id").ValueKind);
+        Assert.False(result.GetProperty("created").GetBoolean());
+    }
+
+    [Fact]
+    public void Dispatch_RuleReview_DueCreatesTaskAndLinksIt()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.RuleReviews.Statuses.Enqueue(MakeRuleReviewStatus(due: true));
+        harness.RuleReviews.Statuses.Enqueue(MakeRuleReviewStatus(due: true, taskId: "T-0001"));
+
+        // Act
+        var result = Json(harness.Dispatch("rules_review"));
+
+        // Assert
+        Assert.True(result.GetProperty("created").GetBoolean());
+        Assert.Equal("T-0001", result.GetProperty("task_id").GetString());
+        Assert.Equal("Review project rules and post-mortems", harness.Board.LastAdd!.Title);
+        Assert.Equal("T-0001", harness.RuleReviews.LastTaskId);
+    }
+
+    [Theory]
+    [InlineData(TaskStatus.Ready)]
+    [InlineData(TaskStatus.Doing)]
+    public void Dispatch_RuleReview_ReusesActiveLinkedTask(TaskStatus status)
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.RuleReviews.StatusResult = MakeRuleReviewStatus(due: true, taskId: "T-0001");
+        harness.Board.Task = MakeTask(status: status);
+
+        // Act
+        var result = Json(harness.Dispatch("rules_review"));
+
+        // Assert
+        Assert.False(result.GetProperty("created").GetBoolean());
+        Assert.Equal("T-0001", result.GetProperty("task_id").GetString());
+    }
+
+    [Theory]
+    [InlineData(TaskStatus.Done)]
+    [InlineData(TaskStatus.Cancelled)]
+    public void Dispatch_RuleReview_ReplacesClosedLinkedTask(TaskStatus status)
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.RuleReviews.StatusResult = MakeRuleReviewStatus(due: true, taskId: "T-0001");
+        harness.Board.Task = MakeTask(status: status);
+
+        // Act
+        var result = Json(harness.Dispatch("rules_review"));
+
+        // Assert
+        Assert.True(result.GetProperty("created").GetBoolean());
+    }
+
+    [Fact]
+    public void Dispatch_RuleReview_MissingLinkedTaskIsRecreated()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.RuleReviews.StatusResult = MakeRuleReviewStatus(due: true, taskId: "T-9999");
+        harness.Board.GetTaskError = new FleetException("gone", "unknown_task");
+
+        // Act
+        var result = Json(harness.Dispatch("rules_review"));
+
+        // Assert
+        Assert.True(result.GetProperty("created").GetBoolean());
+        Assert.Equal("T-0001", result.GetProperty("task_id").GetString());
+    }
+
+    [Fact]
+    public void Dispatch_RuleReviewStatus_ReturnsStatus()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var result = Json(harness.Dispatch("rules_review_status"));
+
+        // Assert
+        Assert.Equal("2026-02-01T00:00:00Z", result.GetProperty("next_review_at").GetString());
+    }
+
+    [Fact]
+    public void Dispatch_RuleReviewComplete_DefaultsIntervalToNull()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("rules_review_complete");
+
+        // Assert
+        Assert.Null(harness.RuleReviews.LastIntervalDays);
+    }
+
+    [Fact]
+    public void Dispatch_RuleReviewComplete_ForwardsInterval()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("rules_review_complete", Parse("{\"interval_days\":14}"));
+
+        // Assert
+        Assert.Equal(14, harness.RuleReviews.LastIntervalDays);
+    }
+
+    [Fact]
+    public void Dispatch_BoardReview_NotDueReportsStatus()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.BoardReviews.StatusResult = MakeBoardReviewStatus(due: false, taskId: "T-0001");
+
+        // Act
+        var result = Json(harness.Dispatch("board_review"));
+
+        // Assert
+        Assert.False(result.GetProperty("due").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, result.GetProperty("task_id").ValueKind);
+        Assert.False(result.GetProperty("created").GetBoolean());
+    }
+
+    [Fact]
+    public void Dispatch_BoardReview_DueCreatesTaskAndLinksIt()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.BoardReviews.Statuses.Enqueue(MakeBoardReviewStatus(due: true));
+        harness.BoardReviews.Statuses.Enqueue(MakeBoardReviewStatus(due: true, taskId: "T-0002"));
+
+        // Act
+        var result = Json(harness.Dispatch("board_review"));
+
+        // Assert
+        Assert.True(result.GetProperty("created").GetBoolean());
+        Assert.Equal("T-0001", result.GetProperty("task_id").GetString());
+        Assert.Equal("Review and prune the fleet board", harness.Board.LastAdd!.Title);
+        Assert.Equal("T-0001", harness.BoardReviews.LastTaskId);
+    }
+
+    [Fact]
+    public void Dispatch_BoardReview_ReusesActiveLinkedTask()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.BoardReviews.StatusResult = MakeBoardReviewStatus(due: true, taskId: "T-0002");
+        harness.Board.Task = MakeTask(status: TaskStatus.Ready);
+
+        // Act
+        var result = Json(harness.Dispatch("board_review"));
+
+        // Assert
+        Assert.False(result.GetProperty("created").GetBoolean());
+    }
+
+    [Fact]
+    public void Dispatch_BoardReview_ReplacesClosedLinkedTask()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.BoardReviews.StatusResult = MakeBoardReviewStatus(due: true, taskId: "T-0002");
+        harness.Board.Task = MakeTask(status: TaskStatus.Done);
+
+        // Act
+        var result = Json(harness.Dispatch("board_review"));
+
+        // Assert
+        Assert.True(result.GetProperty("created").GetBoolean());
+    }
+
+    [Fact]
+    public void Dispatch_BoardReview_MissingLinkedTaskIsRecreated()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.BoardReviews.StatusResult = MakeBoardReviewStatus(due: true, taskId: "T-9999");
+        harness.Board.GetTaskError = new FleetException("gone", "unknown_task");
+
+        // Act
+        var result = Json(harness.Dispatch("board_review"));
+
+        // Assert
+        Assert.True(result.GetProperty("created").GetBoolean());
+    }
+
+    [Fact]
+    public void Dispatch_BoardReviewStatus_ReturnsStatus()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var result = Json(harness.Dispatch("board_review_status"));
+
+        // Assert
+        Assert.Equal("2026-02-01T00:00:00Z", result.GetProperty("next_review_at").GetString());
+    }
+
+    [Fact]
+    public void Dispatch_BoardReviewComplete_DefaultsIntervalToNull()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("board_review_complete");
+
+        // Assert
+        Assert.Null(harness.BoardReviews.LastIntervalDays);
+    }
+
+    [Fact]
+    public void Dispatch_BoardReviewComplete_ForwardsInterval()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("board_review_complete", Parse("{\"interval_days\":14}"));
+
+        // Assert
+        Assert.Equal(14, harness.BoardReviews.LastIntervalDays);
+    }
+
+    // -- quota --
+
+    [Fact]
+    public void Dispatch_Quota_ProbesWithDefaults()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Quota.ProbeResult = MakeQuota();
+
+        // Act
+        var result = Json(harness.Dispatch("quota"));
+
+        // Assert
+        Assert.False(harness.Quota.LastRefresh);
+        Assert.Null(harness.Quota.LastMaxAge);
+        Assert.Null(harness.Quota.LastCount);
+        Assert.False(result.TryGetProperty("selected", out _));
+    }
+
+    [Fact]
+    public void Dispatch_Quota_ForwardsRefreshAgeAndReviewerSelection()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Quota.ProbeResult = MakeQuota();
+        harness.Quota.Picked =
+        [
+            new ReviewerChoice { Family = "primary", Model = "review-model", Status = "healthy" },
+        ];
+
+        // Act
+        var result = Json(harness.Dispatch(
+            "quota",
+            Parse("{\"refresh\":true,\"max_age\":60,\"for_review\":2}")));
+
+        // Assert
+        Assert.True(harness.Quota.LastRefresh);
+        Assert.Equal(60, harness.Quota.LastMaxAge);
+        Assert.Equal(2, harness.Quota.LastCount);
+        Assert.Equal("primary", result.GetProperty("selected")[0].GetProperty("family").GetString());
+    }
+
+    [Fact]
+    public void Dispatch_Quota_RejectsInvalidForReview()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var exception = Assert.Throws<FleetException>(
+            () => harness.Dispatch("quota", Parse("{\"for_review\":\"many\"}")));
+
+        // Assert
+        Assert.Equal("for_review must be an integer", exception.Message);
+    }
+
+    // -- doctor --
+
+    [Fact]
+    public void Dispatch_Doctor_HealthyBoardIncludesCapacityAndServices()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Paths.BoardExists = true;
+        harness.Git.InsideWorkTree = true;
+        harness.Capacity.Result = MakeCapacity();
+
+        // Act
+        var result = Json(harness.Dispatch("doctor"));
+
+        // Assert
+        Assert.True(result.GetProperty("ok").GetBoolean());
+        var checks = result.GetProperty("checks");
+        Assert.Equal(5, checks.GetArrayLength());
+        Assert.Equal("capacity", checks[3].GetProperty("check").GetString());
+        Assert.True(checks[3].GetProperty("ok").GetBoolean());
+        Assert.Equal(
+            "no opencode serve --service process detected",
+            checks[4].GetProperty("detail").GetString());
+        Assert.Equal(["/bin/ps"], harness.Processes.Calls.Select(call => call.FileName));
+    }
+
+    [Fact]
+    public void Dispatch_Doctor_UninitializedBoardSkipsCapacity()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Git.InsideWorkTree = false;
+
+        // Act
+        var result = Json(harness.Dispatch("doctor"));
+
+        // Assert
+        Assert.False(result.GetProperty("ok").GetBoolean());
+        var checks = result.GetProperty("checks");
+        Assert.Equal(4, checks.GetArrayLength());
+        Assert.False(checks[0].GetProperty("ok").GetBoolean());
+        Assert.False(checks[1].GetProperty("ok").GetBoolean());
+        Assert.DoesNotContain(
+            checks.EnumerateArray(),
+            check => check.GetProperty("check").GetString() == "capacity");
+    }
+
+    [Fact]
+    public void Dispatch_Doctor_HardBlockedCapacityFailsOverall()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Paths.BoardExists = true;
+        harness.Git.InsideWorkTree = true;
+        harness.Capacity.Result = MakeCapacity(hardBlock: true, reason: "no memory");
+
+        // Act
+        var result = Json(harness.Dispatch("doctor"));
+
+        // Assert
+        Assert.False(result.GetProperty("ok").GetBoolean());
+        var capacity = result.GetProperty("checks")[3];
+        Assert.False(capacity.GetProperty("ok").GetBoolean());
+        Assert.Equal("no memory", capacity.GetProperty("detail").GetString());
+    }
+
+    [Fact]
+    public void Dispatch_Doctor_CountsAndTruncatesServiceLines()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Git.InsideWorkTree = true;
+        harness.Processes.Result = new ProcessResult(
+            0,
+            "  1 opencode serve --service a\n2 unrelated\n3 opencode serve --service b\n",
+            string.Empty);
+
+        // Act
+        var result = Json(harness.Dispatch("doctor"));
+
+        // Assert
+        Assert.False(result.GetProperty("ok").GetBoolean());
+        Assert.Contains(
+            "2 service process(es):",
+            result.GetProperty("checks")[3].GetProperty("detail").GetString(),
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Dispatch_Doctor_TruncatesLongServiceLines()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Git.InsideWorkTree = true;
+        harness.Processes.Result = new ProcessResult(
+            0,
+            "1 " + new string('x', 400) + " opencode serve --service\n",
+            string.Empty);
+
+        // Act
+        var result = Json(harness.Dispatch("doctor"));
+
+        // Assert
+        var detail = result.GetProperty("checks")[3].GetProperty("detail").GetString()!;
+        Assert.EndsWith("…", detail, StringComparison.Ordinal);
+        Assert.Equal("1 service process(es): ".Length + 301, detail.Length);
+    }
+
+    [Fact]
+    public void Dispatch_Doctor_IgnoresNonZeroProcessExit()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Git.InsideWorkTree = true;
+        harness.Processes.Result = new ProcessResult(2, "opencode serve --service", string.Empty);
+
+        // Act
+        var result = Json(harness.Dispatch("doctor"));
+
+        // Assert
+        Assert.Equal(
+            "no opencode serve --service process detected",
+            result.GetProperty("checks")[3].GetProperty("detail").GetString());
+    }
+
+    [Theory]
+    [InlineData(typeof(InvalidOperationException))]
+    [InlineData(typeof(Win32Exception))]
+    public void Dispatch_Doctor_SwallowsProcessStartFailures(Type exceptionType)
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Paths.BoardExists = true;
+        harness.Git.InsideWorkTree = true;
+        harness.Processes.Error = (Exception)Activator.CreateInstance(exceptionType)!;
+
+        // Act
+        var result = Json(harness.Dispatch("doctor"));
+
+        // Assert
+        Assert.True(result.GetProperty("ok").GetBoolean());
+        Assert.Equal(
+            "no opencode serve --service process detected",
+            result.GetProperty("checks")[4].GetProperty("detail").GetString());
+    }
+
+    [Fact]
+    public void Dispatch_Doctor_DoesNotSwallowUnexpectedProcessFailures()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Processes.Error = new ArgumentException("bad argv");
+
+        // Act
+        var exception = Assert.Throws<ArgumentException>(() => harness.Dispatch("doctor"));
+
+        // Assert
+        Assert.Equal("bad argv", exception.Message);
+    }
+
+    [Fact]
+    public void Dispatch_Doctor_SkipsProcessProbeOnWindows()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Paths.BoardExists = true;
+        harness.Git.InsideWorkTree = true;
+        harness.Environment.IsWindows = true;
+
+        // Act
+        var result = Json(harness.Dispatch("doctor"));
+
+        // Assert
+        Assert.Empty(harness.Processes.Calls);
+        Assert.True(result.GetProperty("ok").GetBoolean());
+    }
+
+
+    // ------------------------------------------------------------------
+    // Helpers
+    // ------------------------------------------------------------------
+
+    private static JsonElement Parse(string json) => JsonElement.Parse(json);
+
+    private static (int Code, string Error) RunMain(params string[] args)
+    {
+        lock (ConsoleGate)
+        {
+            var originalInput = Console.In;
+            var originalError = Console.Error;
+            var originalOutput = Console.Out;
+            using var input = new StringReader(string.Empty);
+            using var error = new StringWriter();
+            using var output = new StringWriter();
+            try
+            {
+                Console.SetIn(input);
+                Console.SetError(error);
+                Console.SetOut(output);
+                var code = Program.Main(args);
+                return (code, error.ToString());
+            }
+            finally
+            {
+                Console.SetIn(originalInput);
+                Console.SetError(originalError);
+                Console.SetOut(originalOutput);
+            }
+        }
+    }
+
+    private static JsonElement Json(object value) =>
+        JsonElement.Parse(JsonSerializer.Serialize(value, FleetJson.Options));
+
+    private static string NewTempDirectory()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "oc-fleet-engine-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(path);
+        return path;
+    }
+
+    private static FleetTask MakeTask(
+        string id = "T-0001",
+        string title = "Test task",
+        TaskStatus status = TaskStatus.Ready) => new()
+        {
+            Id = id,
+            Title = title,
+            Status = status,
+            Priority = 50,
+            Size = TaskSize.S,
+            Risk = TaskRisk.Standard,
+            ReviewCount = 1,
+            VerifyRequired = false,
+            Iteration = 1,
+            Acceptance = "acceptance",
+            Touches = [],
+            CreatedAt = "2026-01-01T00:00:00Z",
+            UpdatedAt = "2026-01-01T00:00:00Z",
+        };
+
+    private static BoardStatus MakeStatus(
+        StatusCounts? counts = null,
+        string? capacityReason = null,
+        bool needsTick = false,
+        IReadOnlyList<string>? reasons = null) => new()
+        {
+            Root = "/root",
+            Counts = counts ?? new StatusCounts(),
+            Wip = new WipStatus(),
+            Capacity = capacityReason is null
+                ? null
+                : new CapacityStatus { Mode = "auto", Reason = capacityReason },
+            NeedsTick = needsTick,
+            Reasons = reasons ?? [],
+            GeneratedAt = "2026-01-01T00:00:00Z",
+        };
+
+    private static DeliveryRecord MakeDelivery() => new()
+    {
+        TaskId = "T-0001",
+        Branch = "fleet/T-0001",
+        Provider = "github",
+    };
+
+    private static ProjectRule MakeRule(string id = "R-0001") => new()
+    {
+        Id = id,
+        Title = "Rule",
+        Text = "Text",
+        Kind = "requirement",
+        Severity = "must",
+        Enforcement = "review",
+        Check = "check",
+        Scope = ["src"],
+        Source = "user",
+        SourceTask = "T-0001",
+        PreventionTask = "T-0002",
+        CreatedAt = "2026-01-01T00:00:00Z",
+        UpdatedAt = "2026-01-01T00:00:00Z",
+    };
+
+    private static Postmortem MakePostmortem(string id = "PM-0001") => new()
+    {
+        Id = id,
+        Title = "Outage",
+        Severity = "major",
+        Status = "open",
+        RootCause = "cause",
+        Prevention = "prevent",
+        SourceTask = "T-0001",
+        RuleIds = ["R-0001"],
+        GateTaskIds = ["T-0002"],
+        CreatedAt = "2026-01-01T00:00:00Z",
+        UpdatedAt = "2026-01-01T00:00:00Z",
+    };
+
+    private static RuleReviewStatus MakeRuleReviewStatus(bool due, string? taskId = null) => new()
+    {
+        Due = due,
+        IntervalDays = 30,
+        TaskId = taskId,
+        LastReviewedAt = "2026-01-01T00:00:00Z",
+        NextReviewAt = "2026-02-01T00:00:00Z",
+    };
+
+    private static BoardReviewStatus MakeBoardReviewStatus(bool due, string? taskId = null) => new()
+    {
+        Due = due,
+        IntervalDays = 7,
+        TaskId = taskId,
+        LastReviewedAt = "2026-01-01T00:00:00Z",
+        NextReviewAt = "2026-02-01T00:00:00Z",
+    };
+
+    private static SyncPlan MakeSyncPlan() => new()
+    {
+        Provider = "github",
+        Board = new RemoteBoard { Provider = "github", Exists = true },
+        Mode = "plan",
+    };
+
+    private static SyncStatus MakeSyncStatus() => new()
+    {
+        Config = new FleetSyncConfig(),
+        State = new SyncState(),
+    };
+
+    private static SyncRunResult MakeSyncRun() => new()
+    {
+        Provider = "github",
+        Imported = 1,
+    };
+
+    private static InitResult MakeInit() => new()
+    {
+        Root = "/root",
+        Board = "/root/.fleet/board.sqlite3",
+        BaseBranch = "main",
+        WipDoing = 1,
+    };
+
+    private static QuotaPlan MakeQuota(IReadOnlyList<ReviewerChoice>? selected = null) => new()
+    {
+        GeneratedAt = "2026-01-01T00:00:00Z",
+        Selected = selected,
+    };
+
+    private static CapacityPlan MakeCapacity(bool hardBlock = false, string reason = "ok") => new()
+    {
+        Mode = "auto",
+        MaxTasks = 2,
+        MaxLoad = 4,
+        Load = 0,
+        HardBlock = hardBlock,
+        Reason = reason,
+        Snapshot = new CapacitySnapshot
+        {
+            ProcessorCount = 4,
+            MemoryBytes = 1,
+            FreeDiskBytes = 1,
+            TrackedFiles = 0,
+        },
+    };
+
+    private static LoopDecision MakeLoopDecision() => new()
+    {
+        Action = "tick",
+        Reason = "ready",
+        Paused = false,
+        NeedsTick = true,
+        ContextLimit = 350_000,
+        Phase = "idle",
+    };
+
+    private static LoopStatusInfo MakeLoopStatusInfo() => new()
+    {
+        Ticks = 1,
+        ContextLimit = 350_000,
+        NoProgressBackoffSeconds = 60,
+        Paused = false,
+    };
+
+    private sealed class HostHarness
+    {
+        public FakeConsole Console { get; } = new();
+
+        public FakeEnvironment Environment { get; } = new();
+
+        public FakePaths Paths { get; } = new();
+
+        public FakeEngineFactory Factory { get; } = new();
+
+        public EngineHost Host => new(Console, Environment, Paths, Factory);
+
+        public Task<int> Run(params string[] args) => Host.RunAsync(args);
+    }
+
+    private sealed class FakeConsole : IEngineConsole
+    {
+        private readonly Queue<string> _lines = new();
+
+        public MemoryStream Output { get; } = new();
+
+        public List<string> Errors { get; } = [];
+
+        public int OpenCount { get; private set; }
+
+        public string OutputText => Encoding.UTF8.GetString(Output.ToArray());
+
+        public void Enqueue(string line) => _lines.Enqueue(line);
+
+        public string? ReadLine() => _lines.Count == 0 ? null : _lines.Dequeue();
+
+        public Stream OpenOutput()
+        {
+            OpenCount++;
+            return Output;
+        }
+
+        public void WriteErrorLine(string text) => Errors.Add(text);
+
+        public JsonElement[] Responses() =>
+            OutputText.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+                .Select(line => JsonElement.Parse(line))
+                .ToArray();
+    }
+
+    private sealed class FakeEnvironment : IEngineEnvironment
+    {
+        public string CurrentDirectory { get; set; } = "/cwd";
+
+        public int ProcessId { get; set; } = 4242;
+
+        public bool IsWindows { get; set; }
+    }
+
+    private sealed class FakePaths : IEnginePaths
+    {
+        public bool BoardExists { get; set; }
+
+        public string? Goal { get; set; }
+
+        public HashSet<string> ExistingFiles { get; } = new(StringComparer.Ordinal);
+
+        public List<string> Resolved { get; } = [];
+
+        public Func<string, string>? Resolver { get; set; }
+
+        public string Resolve(string root)
+        {
+            Resolved.Add(root);
+            return Resolver?.Invoke(root) ?? root;
+        }
+
+        public bool HasBoard(string root) => BoardExists;
+
+        public bool FileExists(string path) => ExistingFiles.Contains(path);
+
+        public string PausePath(string root) => Path.Combine(root, "pause");
+
+        public string BoardPath(string root) => Path.Combine(root, "board.sqlite3");
+
+        public string? ReadGoal(string root) => Goal;
+    }
+
+    private sealed class FakeEngineFactory : IEngineFactory
+    {
+        private readonly Dictionary<string, FakeEngine> _engines = new(StringComparer.Ordinal);
+
+        public List<string> Created { get; } = [];
+
+        public List<FakeEngine> Engines { get; } = [];
+
+        public FakeEngine EngineFor(string root)
+        {
+            if (!_engines.TryGetValue(root, out var engine))
+            {
+                engine = new FakeEngine(root);
+                _engines[root] = engine;
+            }
+
+            return engine;
+        }
+
+        public IEngine Create(string root)
+        {
+            Created.Add(root);
+            var engine = EngineFor(root);
+            Engines.Add(engine);
+            return engine;
+        }
+    }
+
+    private sealed class FakeEngine(string root) : IEngine
+    {
+        public string Root { get; } = root;
+
+        public Func<string, JsonElement, object>? Handler { get; set; }
+
+        public List<(string Method, JsonElement Parameters)> Calls { get; } = [];
+
+        public object Dispatch(string method, JsonElement parameters)
+        {
+            Calls.Add((method, parameters.ValueKind == JsonValueKind.Undefined ? default : parameters.Clone()));
+            return Handler?.Invoke(method, parameters) ?? new { ok = true, root = Root };
+        }
+    }
+
+    private sealed class FakeBoardSource : IEngineBoardSource
+    {
+        public IEngineBoard? Board { get; set; } = new FakeBoard();
+
+        public List<string> Opened { get; } = [];
+
+        public IEngineBoard? Open(string root)
+        {
+            Opened.Add(root);
+            return Board;
+        }
+    }
+
+    private sealed class FakeBoard : IEngineBoard
+    {
+        public List<string> Calls { get; } = [];
+
+        public FleetTask Task { get; set; } = MakeTask();
+
+        public Exception? GetTaskError { get; set; }
+
+        public FleetTask? ClaimNextResult { get; set; }
+
+        public IReadOnlyList<FleetTask> Tasks { get; set; } = [];
+
+        public BoardStatus Status { get; set; } = MakeStatus();
+
+        public IReadOnlyList<BoardTask> BoardTaskList { get; set; } = [];
+
+        public IntegrationResult Integration { get; set; } = new();
+
+        public GcResult Gc { get; set; } = new();
+
+        public IReadOnlyList<RecoveredTask> Recovered { get; set; } = [];
+
+        public IReadOnlyList<AssumptionRecord> Assumptions { get; set; } = [];
+
+        public AssumptionRecord Assumption { get; set; } = new()
+        {
+            Id = 1,
+            At = "2026-01-01T00:00:00Z",
+            Text = "assumption",
+        };
+
+        public StatsResult StatsValue { get; set; } = new() { Counts = new StatusCounts() };
+
+        public string Rendered { get; set; } = "board text";
+
+        public AddTaskRequest? LastAdd { get; private set; }
+
+        public string? LastId { get; private set; }
+
+        public bool? LastReady { get; private set; }
+
+        public string? LastActor { get; private set; }
+
+        public UpdateTaskRequest? LastUpdate { get; private set; }
+
+        public string? LastDependsOn { get; private set; }
+
+        public TaskStatus? LastStatusFilter { get; private set; }
+
+        public bool? LastReadyFilter { get; private set; }
+
+        public int? LastLimit { get; private set; }
+
+        public bool? LastIncludeArchived { get; private set; }
+
+        public int? LastOffset { get; private set; }
+
+        public bool? LastIncludeReviews { get; private set; }
+
+        public string? LastOwner { get; private set; }
+
+        public string? LastSession { get; private set; }
+
+        public int? LastLease { get; private set; }
+
+        public int? LastMinutes { get; private set; }
+
+        public string? LastNote { get; private set; }
+
+        public string? LastNext { get; private set; }
+
+        public bool? LastExtendLease { get; private set; }
+
+        public string? LastSummary { get; private set; }
+
+        public string? LastHead { get; private set; }
+
+        public string? LastEvidence { get; private set; }
+
+        public IReadOnlyList<string>? LastTests { get; private set; }
+
+        public string? LastFamily { get; private set; }
+
+        public ReviewVerdict? LastVerdict { get; private set; }
+
+        public string? LastModel { get; private set; }
+
+        public string? LastFindings { get; private set; }
+
+        public VerificationStatus? LastVerification { get; private set; }
+
+        public string? LastDegradedReview { get; private set; }
+
+        public bool? LastFinishForce { get; private set; }
+
+        public IReadOnlyList<string>? LastIntegrateTasks { get; private set; }
+
+        public bool? LastAuto { get; private set; }
+
+        public string? LastTest { get; private set; }
+
+        public bool? LastPromote { get; private set; }
+
+        public bool? LastConflictTasks { get; private set; }
+
+        public bool? LastGcForce { get; private set; }
+
+        public bool? LastDryRun { get; private set; }
+
+        public string? LastReason { get; private set; }
+
+        public string? LastText { get; private set; }
+
+        public string? LastWhy { get; private set; }
+
+        public string? LastTaskId { get; private set; }
+
+        public bool? LastReversible { get; private set; }
+
+        public string? LastFormat { get; private set; }
+
+        public string? LastReviewer { get; private set; }
+
+        public FleetTask AddTask(AddTaskRequest request)
+        {
+            Calls.Add("add");
+            LastAdd = request;
+            return Task;
+        }
+
+        public FleetTask Refine(string id, bool ready, string actor, UpdateTaskRequest changes)
+        {
+            Calls.Add("refine");
+            LastId = id;
+            LastReady = ready;
+            LastActor = actor;
+            LastUpdate = changes;
+            return Task;
+        }
+
+        public FleetTask AddDependency(string id, string dependsOn)
+        {
+            Calls.Add("dep");
+            LastId = id;
+            LastDependsOn = dependsOn;
+            return Task;
+        }
+
+        public IReadOnlyList<FleetTask> ListTasks(
+            TaskStatus? status,
+            bool ready,
+            int? limit,
+            bool includeArchived,
+            int? offset)
+        {
+            Calls.Add("list");
+            LastStatusFilter = status;
+            LastReadyFilter = ready;
+            LastLimit = limit;
+            LastIncludeArchived = includeArchived;
+            LastOffset = offset;
+            return Tasks;
+        }
+
+        public FleetTask GetTask(string id, bool includeReviews)
+        {
+            Calls.Add("show");
+            LastId = id;
+            LastIncludeReviews = includeReviews;
+            if (GetTaskError is not null)
+            {
+                throw GetTaskError;
+            }
+
+            return Task;
+        }
+
+        public BoardStatus StatusSummary()
+        {
+            Calls.Add("status");
+            return Status;
+        }
+
+        public IReadOnlyList<BoardTask> BoardTasks()
+        {
+            Calls.Add("board_tasks");
+            return BoardTaskList;
+        }
+
+        public FleetTask? ClaimNext(string owner, string? session, int? leaseMinutes)
+        {
+            Calls.Add("claim_next");
+            LastOwner = owner;
+            LastSession = session;
+            LastLease = leaseMinutes;
+            return ClaimNextResult;
+        }
+
+        public FleetTask ClaimTask(string id, string owner, string? session, int? leaseMinutes)
+        {
+            Calls.Add("claim");
+            LastId = id;
+            LastOwner = owner;
+            LastSession = session;
+            LastLease = leaseMinutes;
+            return Task;
+        }
+
+        public FleetTask AttachSession(string id, string session)
+        {
+            Calls.Add("attach");
+            LastId = id;
+            LastSession = session;
+            return Task;
+        }
+
+        public FleetTask Heartbeat(string id, int? minutes)
+        {
+            Calls.Add("heartbeat");
+            LastId = id;
+            LastMinutes = minutes;
+            return Task;
+        }
+
+        public FleetTask Checkpoint(string id, string note, string next, string actor, bool extendLease)
+        {
+            Calls.Add("checkpoint");
+            LastId = id;
+            LastNote = note;
+            LastNext = next;
+            LastActor = actor;
+            LastExtendLease = extendLease;
+            return Task;
+        }
+
+        public FleetTask Handoff(string id, string note, string next)
+        {
+            Calls.Add("handoff");
+            LastId = id;
+            LastNote = note;
+            LastNext = next;
+            return Task;
+        }
+
+        public FleetTask Submit(
+            string id,
+            string summary,
+            string? head,
+            string evidence,
+            IReadOnlyList<string> tests)
+        {
+            Calls.Add("submit");
+            LastId = id;
+            LastSummary = summary;
+            LastHead = head;
+            LastEvidence = evidence;
+            LastTests = tests;
+            return Task;
+        }
+
+        public FleetTask RecordReview(
+            string id,
+            string family,
+            ReviewVerdict verdict,
+            string? model,
+            string summary,
+            string findings,
+            string? session)
+        {
+            Calls.Add("review");
+            LastId = id;
+            LastFamily = family;
+            LastVerdict = verdict;
+            LastModel = model;
+            LastSummary = summary;
+            LastFindings = findings;
+            LastSession = session;
+            return Task;
+        }
+
+        public FleetTask RecordVerification(
+            string id,
+            VerificationStatus status,
+            string evidence,
+            string? session)
+        {
+            Calls.Add("verify");
+            LastId = id;
+            LastVerification = status;
+            LastEvidence = evidence;
+            LastSession = session;
+            return Task;
+        }
+
+        public FleetTask Finish(string id, string summary, string? degradedReview, bool force)
+        {
+            Calls.Add("finish");
+            LastId = id;
+            LastSummary = summary;
+            LastDegradedReview = degradedReview;
+            LastFinishForce = force;
+            return Task;
+        }
+
+        public DeliveryRecord Deliver(string id, string actor)
+        {
+            Calls.Add("deliver");
+            LastId = id;
+            LastActor = actor;
+            return MakeDelivery();
+        }
+
+        public DeliveryRecord RefreshDelivery(string id, string actor)
+        {
+            Calls.Add("delivery");
+            LastId = id;
+            LastActor = actor;
+            return MakeDelivery();
+        }
+
+        public DeliveryRecord RecordDeliveryReview(
+            string id,
+            ReviewVerdict verdict,
+            string reviewer,
+            string summary,
+            string actor)
+        {
+            Calls.Add("delivery_review");
+            LastId = id;
+            LastVerdict = verdict;
+            LastReviewer = reviewer;
+            LastSummary = summary;
+            LastActor = actor;
+            return MakeDelivery();
+        }
+
+        public FleetTask MergeDelivery(string id, string actor)
+        {
+            Calls.Add("merge_pr");
+            LastId = id;
+            LastActor = actor;
+            return Task;
+        }
+
+        public IntegrationResult Integrate(
+            IReadOnlyList<string>? tasks,
+            bool auto,
+            string? test,
+            bool? promote,
+            bool createConflictTasks,
+            string actor)
+        {
+            Calls.Add("integrate");
+            LastIntegrateTasks = tasks;
+            LastAuto = auto;
+            LastTest = test;
+            LastPromote = promote;
+            LastConflictTasks = createConflictTasks;
+            LastActor = actor;
+            return Integration;
+        }
+
+        public GcResult GarbageCollect(bool force, bool dryRun, string actor)
+        {
+            Calls.Add("gc");
+            LastGcForce = force;
+            LastDryRun = dryRun;
+            LastActor = actor;
+            return Gc;
+        }
+
+        public FleetTask BlockTask(string id, string reason, string actor)
+        {
+            Calls.Add("block");
+            LastId = id;
+            LastReason = reason;
+            LastActor = actor;
+            return Task;
+        }
+
+        public FleetTask CancelTask(string id, string reason, string actor)
+        {
+            Calls.Add("cancel");
+            LastId = id;
+            LastReason = reason;
+            LastActor = actor;
+            return Task;
+        }
+
+        public FleetTask Unblock(string id, string actor)
+        {
+            Calls.Add("unblock");
+            LastId = id;
+            LastActor = actor;
+            return Task;
+        }
+
+        public FleetTask Retry(string id, string actor)
+        {
+            Calls.Add("retry");
+            LastId = id;
+            LastActor = actor;
+            return Task;
+        }
+
+        public IReadOnlyList<RecoveredTask> Recover(string actor)
+        {
+            Calls.Add("recover");
+            LastActor = actor;
+            return Recovered;
+        }
+
+        public IReadOnlyList<AssumptionRecord> ListAssumptions()
+        {
+            Calls.Add("assume-list");
+            return Assumptions;
+        }
+
+        public AssumptionRecord AddAssumption(
+            string text,
+            string why,
+            string? taskId,
+            bool reversible,
+            string actor)
+        {
+            Calls.Add("assume-add");
+            LastText = text;
+            LastWhy = why;
+            LastTaskId = taskId;
+            LastReversible = reversible;
+            LastActor = actor;
+            return Assumption;
+        }
+
+        public FleetTask ArchiveTask(string id, string reason, string actor)
+        {
+            Calls.Add("archive");
+            LastId = id;
+            LastReason = reason;
+            LastActor = actor;
+            return Task;
+        }
+
+        public FleetTask RestoreTask(string id, string actor)
+        {
+            Calls.Add("restore");
+            LastId = id;
+            LastActor = actor;
+            return Task;
+        }
+
+        public StatsResult Stats()
+        {
+            Calls.Add("stats");
+            return StatsValue;
+        }
+
+        public string Render(string format)
+        {
+            Calls.Add("render");
+            LastFormat = format;
+            return Rendered;
+        }
+    }
+
+    private sealed class FakeRules : IEngineRulesPort
+    {
+        public List<ProjectRule> Rules { get; set; } = [];
+
+        public ProjectRule Rule { get; set; } = MakeRule();
+
+        public bool? LastIncludeInactive { get; private set; }
+
+        public IReadOnlyList<string>? LastTouches { get; private set; }
+
+        public List<ProjectRule>? LastRendered { get; private set; }
+
+        public string? LastId { get; private set; }
+
+        public string? LastTitle { get; private set; }
+
+        public string? LastText { get; private set; }
+
+        public string? LastKind { get; private set; }
+
+        public string? LastSeverity { get; private set; }
+
+        public string? LastEnforcement { get; private set; }
+
+        public string? LastCheck { get; private set; }
+
+        public IReadOnlyList<string>? LastScope { get; private set; }
+
+        public string? LastSource { get; private set; }
+
+        public string? LastSourceTask { get; private set; }
+
+        public string? LastPreventionTask { get; private set; }
+
+        public RuleUpdate? LastUpdate { get; private set; }
+
+        public IReadOnlyList<ProjectRule> List(bool includeInactive, IReadOnlyList<string>? touches)
+        {
+            LastIncludeInactive = includeInactive;
+            LastTouches = touches;
+            return Rules;
+        }
+
+        public string RenderMarkdown(IReadOnlyList<ProjectRule> rules)
+        {
+            LastRendered = [.. rules];
+            return "rules-markdown";
+        }
+
+        public ProjectRule Get(string id)
+        {
+            LastId = id;
+            return Rule;
+        }
+
+        public ProjectRule Add(
+            string title,
+            string text,
+            string kind,
+            string severity,
+            string enforcement,
+            string? check,
+            IReadOnlyList<string> scope,
+            string source,
+            string? sourceTask,
+            string? preventionTask)
+        {
+            LastTitle = title;
+            LastText = text;
+            LastKind = kind;
+            LastSeverity = severity;
+            LastEnforcement = enforcement;
+            LastCheck = check;
+            LastScope = scope;
+            LastSource = source;
+            LastSourceTask = sourceTask;
+            LastPreventionTask = preventionTask;
+            return Rule;
+        }
+
+        public ProjectRule Update(string id, RuleUpdate update)
+        {
+            LastId = id;
+            LastUpdate = update;
+            return Rule;
+        }
+
+        public ProjectRule Archive(string id)
+        {
+            LastId = id;
+            return Rule;
+        }
+    }
+
+    private sealed class FakePostmortems : IEnginePostmortemsPort
+    {
+        public List<Postmortem> Items { get; set; } = [];
+
+        public Postmortem Item { get; set; } = MakePostmortem();
+
+        public bool? LastIncludeClosed { get; private set; }
+
+        public List<Postmortem>? LastRendered { get; private set; }
+
+        public string? LastId { get; private set; }
+
+        public PostmortemInput? LastInput { get; private set; }
+
+        public PostmortemUpdate? LastUpdate { get; private set; }
+
+        public IReadOnlyList<Postmortem> List(bool includeClosed)
+        {
+            LastIncludeClosed = includeClosed;
+            return Items;
+        }
+
+        public string RenderMarkdown(IReadOnlyList<Postmortem> items)
+        {
+            LastRendered = [.. items];
+            return "postmortems-markdown";
+        }
+
+        public Postmortem Get(string id)
+        {
+            LastId = id;
+            return Item;
+        }
+
+        public Postmortem Add(PostmortemInput input)
+        {
+            LastInput = input;
+            return Item;
+        }
+
+        public Postmortem Update(string id, PostmortemUpdate update)
+        {
+            LastId = id;
+            LastUpdate = update;
+            return Item;
+        }
+    }
+
+    private sealed class FakeRuleReviews : IEngineRuleReviewsPort
+    {
+        public Queue<RuleReviewStatus> Statuses { get; } = new();
+
+        public RuleReviewStatus StatusResult { get; set; } = MakeRuleReviewStatus(due: false);
+
+        public string? LastTaskId { get; private set; }
+
+        public int? LastIntervalDays { get; private set; }
+
+        public RuleReviewStatus Status() =>
+            Statuses.Count > 0 ? Statuses.Dequeue() : StatusResult;
+
+        public RuleReviewStatus SetTask(string taskId)
+        {
+            LastTaskId = taskId;
+            return StatusResult;
+        }
+
+        public RuleReviewStatus MarkReviewed(int? intervalDays)
+        {
+            LastIntervalDays = intervalDays;
+            return StatusResult;
+        }
+    }
+
+    private sealed class FakeBoardReviews : IEngineBoardReviewsPort
+    {
+        public Queue<BoardReviewStatus> Statuses { get; } = new();
+
+        public BoardReviewStatus StatusResult { get; set; } = MakeBoardReviewStatus(due: false);
+
+        public string? LastTaskId { get; private set; }
+
+        public int? LastIntervalDays { get; private set; }
+
+        public BoardReviewStatus Status() =>
+            Statuses.Count > 0 ? Statuses.Dequeue() : StatusResult;
+
+        public BoardReviewStatus SetTask(string taskId)
+        {
+            LastTaskId = taskId;
+            return StatusResult;
+        }
+
+        public BoardReviewStatus MarkReviewed(int? intervalDays)
+        {
+            LastIntervalDays = intervalDays;
+            return StatusResult;
+        }
+    }
+
+    private sealed class FakeLoop : IEngineLoopPort
+    {
+        public bool PausedResult { get; set; }
+
+        public BoardStatus StatusResult { get; set; } = MakeStatus();
+
+        public LoopDecision Decision { get; set; } = MakeLoopDecision();
+
+        public LoopStatusInfo StatusInfoResult { get; set; } = MakeLoopStatusInfo();
+
+        public LoopObservation? LastObservation { get; private set; }
+
+        public bool? LastForce { get; private set; }
+
+        public bool? LastSuccess { get; private set; }
+
+        public bool? LastWaiting { get; private set; }
+
+        public bool? LastContextError { get; private set; }
+
+        public string? LastError { get; private set; }
+
+        public bool PauseResult { get; set; } = true;
+
+        public bool ResumeResult { get; set; } = true;
+
+        public bool Paused() => PausedResult;
+
+        public BoardStatus Status(bool force)
+        {
+            LastForce = force;
+            return StatusResult;
+        }
+
+        public LoopDecision Decide(LoopObservation observation)
+        {
+            LastObservation = observation;
+            return Decision;
+        }
+
+        public LoopStatusInfo RecordTick(bool success, bool waitingForUser, bool contextError, string? error)
+        {
+            LastSuccess = success;
+            LastWaiting = waitingForUser;
+            LastContextError = contextError;
+            LastError = error;
+            return StatusInfoResult;
+        }
+
+        public LoopStatusInfo StatusInfo(LoopObservation observation)
+        {
+            LastObservation = observation;
+            return StatusInfoResult;
+        }
+
+        public LoopStatusInfo Reset() => StatusInfoResult;
+
+        public bool Pause() => PauseResult;
+
+        public bool Resume() => ResumeResult;
+    }
+
+    private sealed class FakeTicker : IEngineTickerPort
+    {
+        public bool ClaimResult { get; set; }
+
+        public bool ReleaseResult { get; set; }
+
+        public string? LastOwner { get; private set; }
+
+        public int? LastPid { get; private set; }
+
+        public bool Claim(string owner, int pid)
+        {
+            LastOwner = owner;
+            LastPid = pid;
+            return ClaimResult;
+        }
+
+        public bool Release(string owner)
+        {
+            LastOwner = owner;
+            return ReleaseResult;
+        }
+    }
+
+    private sealed class FakeSync : IEngineSyncPort
+    {
+        public SyncPlan PlanResult { get; set; } = MakeSyncPlan();
+
+        public SyncStatus StatusResult { get; set; } = MakeSyncStatus();
+
+        public SyncRunResult RunResult { get; set; } = MakeSyncRun();
+
+        public FleetSyncConfig? LastPlanConfig { get; private set; }
+
+        public bool PlanCalled { get; private set; }
+
+        public FleetSyncConfig? LastEnableConfig { get; private set; }
+
+        public bool? LastConfirmed { get; private set; }
+
+        public bool? LastDryRun { get; private set; }
+
+        public SyncPlan Plan(FleetSyncConfig? config)
+        {
+            PlanCalled = true;
+            LastPlanConfig = config;
+            return PlanResult;
+        }
+
+        public SyncStatus Enable(FleetSyncConfig config, bool confirmed)
+        {
+            LastEnableConfig = config;
+            LastConfirmed = confirmed;
+            return StatusResult;
+        }
+
+        public SyncStatus Status() => StatusResult;
+
+        public SyncRunResult Now(bool dryRun)
+        {
+            LastDryRun = dryRun;
+            return RunResult;
+        }
+
+        public SyncStatus Disable() => StatusResult;
+    }
+
+    private sealed class FakeInitializer : IEngineInitializerPort
+    {
+        public InitResult Result { get; set; } = MakeInit();
+
+        public string? LastRoot { get; private set; }
+
+        public string? LastBaseBranch { get; private set; }
+
+        public int? LastWip { get; private set; }
+
+        public bool? LastForce { get; private set; }
+
+        public InitResult Initialize(string root, string? baseBranch, int? wipDoing, bool force)
+        {
+            LastRoot = root;
+            LastBaseBranch = baseBranch;
+            LastWip = wipDoing;
+            LastForce = force;
+            return Result;
+        }
+    }
+
+    private sealed class FakeQuota : IEngineQuotaPort
+    {
+        public QuotaPlan CachedResult { get; set; } = MakeQuota();
+
+        public QuotaPlan ProbeResult { get; set; } = MakeQuota();
+
+        public IReadOnlyList<ReviewerChoice> Picked { get; set; } = [];
+
+        public Exception? CachedError { get; set; }
+
+        public bool? LastRefresh { get; private set; }
+
+        public int? LastMaxAge { get; private set; }
+
+        public int? LastCount { get; private set; }
+
+        public QuotaPlan Cached(string root)
+        {
+            if (CachedError is not null)
+            {
+                throw CachedError;
+            }
+
+            return CachedResult;
+        }
+
+        public QuotaPlan Probe(string root, bool refresh, int? maxAgeSeconds)
+        {
+            LastRefresh = refresh;
+            LastMaxAge = maxAgeSeconds;
+            return ProbeResult;
+        }
+
+        public IReadOnlyList<ReviewerChoice> PickReviewers(QuotaPlan plan, int count)
+        {
+            LastCount = count;
+            return Picked;
+        }
+    }
+
+    private sealed class FakeGit : IEngineGitPort
+    {
+        public Queue<Func<string[], string>> OutQueue { get; } = new();
+
+        public Func<string, int, PathListing>? ListPathsHandler { get; set; }
+
+        public bool InsideWorkTree { get; set; }
+
+        public List<string[]> Calls { get; } = [];
+
+        public string Out(string root, string[] arguments)
+        {
+            Calls.Add(arguments);
+            return OutQueue.Count > 0 ? OutQueue.Dequeue()(arguments) : string.Empty;
+        }
+
+        public PathListing ListPaths(string root, int sampleLimit) =>
+            ListPathsHandler?.Invoke(root, sampleLimit) ?? new PathListing(0, []);
+
+        public bool IsInsideWorkTree(string root) => InsideWorkTree;
+    }
+
+    private sealed class FakeProcesses : IEngineProcessPort
+    {
+        public ProcessResult Result { get; set; } = new(0, string.Empty, string.Empty);
+
+        public Exception? Error { get; set; }
+
+        public List<(string FileName, string[] Arguments, string WorkingDirectory, int Timeout)> Calls { get; } = [];
+
+        public ProcessResult Run(
+            string fileName,
+            string[] arguments,
+            string workingDirectory,
+            int timeoutMilliseconds)
+        {
+            Calls.Add((fileName, arguments, workingDirectory, timeoutMilliseconds));
+            if (Error is not null)
+            {
+                throw Error;
+            }
+
+            return Result;
+        }
+    }
+
+    private sealed class FakeCapacity : IEngineCapacityPort
+    {
+        public CapacityPlan Result { get; set; } = MakeCapacity();
+
+        public string? LastRoot { get; private set; }
+
+        public FleetConfig? LastConfig { get; private set; }
+
+        public CapacityPlan Plan(string root, FleetConfig config)
+        {
+            LastRoot = root;
+            LastConfig = config;
+            return Result;
+        }
+    }
+
+    private sealed class FakeConfigs : IEngineConfigPort
+    {
+        public FleetConfig Config { get; set; } = new();
+
+        public string? LastRoot { get; private set; }
+
+        public FleetConfig Load(string root)
+        {
+            LastRoot = root;
+            return Config;
+        }
+    }
+
+    private sealed class FakeClock : IEngineClockPort
+    {
+        public string Value { get; set; } = "2026-01-01T00:00:00Z";
+
+        public string UtcNow() => Value;
+    }
+
+    private sealed class EngineHarness
+    {
+        public string Root { get; set; } = "/root";
+
+        public FakeBoardSource Boards { get; } = new();
+
+        public FakePaths Paths { get; } = new();
+
+        public FakeEnvironment Environment { get; } = new();
+
+        public FakeGit Git { get; } = new();
+
+        public FakeProcesses Processes { get; } = new();
+
+        public FakeCapacity Capacity { get; } = new();
+
+        public FakeConfigs Configs { get; } = new();
+
+        public FakeClock Clock { get; } = new();
+
+        public FakeLoop Loop { get; } = new();
+
+        public FakeTicker Ticker { get; } = new();
+
+        public FakeSync Sync { get; } = new();
+
+        public FakeRules Rules { get; } = new();
+
+        public FakePostmortems Postmortems { get; } = new();
+
+        public FakeRuleReviews RuleReviews { get; } = new();
+
+        public FakeBoardReviews BoardReviews { get; } = new();
+
+        public FakeInitializer Initializer { get; } = new();
+
+        public FakeQuota Quota { get; } = new();
+
+        public FakeBoard Board => (FakeBoard)Boards.Board!;
+
+        public FleetEngine CreateEngine() => new(
+            Root,
+            new EnginePorts(
+                Boards,
+                Paths,
+                Environment,
+                Git,
+                Processes,
+                Capacity,
+                Configs,
+                Clock,
+                Loop,
+                Ticker,
+                Sync,
+                Rules,
+                Postmortems,
+                RuleReviews,
+                BoardReviews,
+                Initializer,
+                Quota));
+
+        public object Dispatch(string method, JsonElement? parameters = null) =>
+            CreateEngine().Dispatch(method, parameters ?? default);
+    }
+
+    private sealed class TempRepo : IDisposable
+    {
+        public TempRepo(bool initialize = true)
+        {
+            Root = Path.Combine(Path.GetTempPath(), "oc-fleet-engine-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(Root);
+            GitRunner.Ensure(Root, "init", "-q", "--initial-branch=main");
+            GitRunner.Ensure(Root, "config", "user.email", "fleet@example.test");
+            GitRunner.Ensure(Root, "config", "user.name", "Fleet Test");
+            GitRunner.Ensure(Root, "config", "commit.gpgsign", "false");
+            File.WriteAllText(Path.Combine(Root, "README.md"), "test\n");
+            GitRunner.Ensure(Root, "add", "README.md");
+            GitRunner.Ensure(Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
+            if (initialize)
+            {
+                _ = FleetInitializer.Initialize(Root);
+            }
+        }
+
+        public string Root { get; }
+
+        public void Dispose()
+        {
+            try
+            {
+                Directory.Delete(Root, recursive: true);
+            }
+            catch (IOException)
+            {
+                // A leftover temporary repository is harmless.
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // A leftover temporary repository is harmless.
+            }
+        }
+    }
+}
