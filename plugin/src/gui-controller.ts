@@ -196,7 +196,15 @@ export type GuiSession = {
 
 export type ToastVariant = "default" | "success" | "error"
 
-/** The GUI palette preserves its original default tone for every non-listed lane. */
+/**
+ * GUI lane palette.
+ *
+ * This deliberately differs from `statusTone` in ./tui-format.ts in two lanes:
+ * `ready` keeps the GUI default tone and `cancelled` uses the compact `#777`
+ * literal. The TUI uses `#e5c07b` and `#777777` respectively. Both palettes
+ * are pinned by tests in gui-controller.test.ts and tui-format.test.ts; do not
+ * consolidate these helpers without keeping those assertions green.
+ */
 export function statusTone(status: string): string {
     switch (status) {
         case "doing":
@@ -214,10 +222,19 @@ export function statusTone(status: string): string {
     }
 }
 
+/**
+ * GUI timestamp formatting. This matches `formatWhen` in ./tui-format.ts for
+ * every present timestamp but intentionally stays value-only: the GUI always
+ * has a date to render, while the TUI substitutes a dash for missing values.
+ */
 export function when(value: string): string {
     return value.replace("T", " ").replace("Z", "")
 }
 
+/**
+ * GUI-only text helpers. `compact` bounds structured values for the event log
+ * and `message` extracts text from thrown values; the TUI has no equivalent.
+ */
 export function compact(value: unknown): string {
     const text = typeof value === "string" ? value : (JSON.stringify(value) ?? String(value))
     return text.length > 220 ? `${text.slice(0, 220)}…` : text
