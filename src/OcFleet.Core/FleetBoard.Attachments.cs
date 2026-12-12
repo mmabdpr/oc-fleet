@@ -136,10 +136,15 @@ public sealed partial class FleetBoard
     {
         var task = AttachmentRules.ValidateSegment(taskId, "task id");
         var id = AttachmentRules.ValidateSegment(attachmentId, "attachment id");
+        bool storedPathIsExpected;
         using (var database = Contexts.Create())
         {
             _ = RequireTask(database, task);
-            EnsureStoredPath(RequireAttachment(database, task, id));
+            var attachment = RequireAttachment(database, task, id);
+            storedPathIsExpected = string.Equals(
+                attachment.StoragePath,
+                AttachmentRules.StoragePath(task, id),
+                StringComparison.Ordinal);
         }
 
         // Delete the record first. A failed bytes delete then leaves only an
@@ -156,6 +161,13 @@ public sealed partial class FleetBoard
             transaction.Commit();
             return true;
         });
+
+        if (!storedPathIsExpected)
+        {
+            // A tampered storage path is not trusted. The record is gone and
+            // any bytes left at the expected path are collected by cleanup.
+            return;
+        }
 
         try
         {

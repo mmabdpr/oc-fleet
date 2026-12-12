@@ -71,6 +71,27 @@ public sealed class AttachmentTests : IDisposable
         Assert.Equal(name, validated);
     }
 
+    [Fact]
+    public void ValidateFileNameAcceptsTheMaximumLength()
+    {
+        var name = new string('a', AttachmentRules.MaxFileNameLength);
+
+        var validated = AttachmentRules.ValidateFileName(name);
+
+        Assert.Equal(name, validated);
+        Assert.Equal(255, AttachmentRules.MaxFileNameLength);
+    }
+
+    [Fact]
+    public void ValidateFileNameRejectsNamesOverTheMaximumLength()
+    {
+        var name = new string('a', AttachmentRules.MaxFileNameLength + 1);
+
+        var error = Assert.Throws<FleetException>(() => AttachmentRules.ValidateFileName(name));
+
+        Assert.Equal("invalid_attachment_name", error.Code);
+    }
+
     [Theory]
     [InlineData("report\tfinal:2026?.txt", "report_final_2026_.txt")]
     [InlineData("a/b.txt", "a_b.txt")]
@@ -137,6 +158,18 @@ public sealed class AttachmentTests : IDisposable
     {
         Assert.Contains("image/png", AttachmentRules.AllowedMediaTypeNames);
         Assert.Contains("text/plain", AttachmentRules.AllowedMediaTypeNames);
+        Assert.DoesNotContain("application/x-msdownload", AttachmentRules.AllowedMediaTypeNames);
+    }
+
+    [Fact]
+    public void AllowedMediaTypeNamesReturnsAReadOnlyCopy()
+    {
+        ICollection<string> names = (ICollection<string>)AttachmentRules.AllowedMediaTypeNames;
+
+        var error = Assert.Throws<NotSupportedException>(
+            () => names.Add("application/x-msdownload"));
+
+        Assert.NotEmpty(error.Message);
         Assert.DoesNotContain("application/x-msdownload", AttachmentRules.AllowedMediaTypeNames);
     }
 
@@ -360,6 +393,33 @@ public sealed class AttachmentTests : IDisposable
     }
 
     [Fact]
+    public void AddAttachmentAcceptsTheMaximumFileNameAndDisplayNameLength()
+    {
+        var store = new RecordingAttachmentStore();
+        var board = FleetBoard.Open(_root, store);
+        var fileName = new string('a', AttachmentRules.MaxFileNameLength);
+
+        var attachment = board.AddAttachment(Request("data"u8.ToArray(), fileName: fileName));
+
+        Assert.Equal(fileName, attachment.OriginalFileName);
+        Assert.Equal(AttachmentRules.MaxFileNameLength, attachment.DisplayName.Length);
+    }
+
+    [Fact]
+    public void AddAttachmentRejectsOverlongFileNameBeforeWriting()
+    {
+        var store = new RecordingAttachmentStore();
+        var board = FleetBoard.Open(_root, store);
+        var fileName = new string('a', AttachmentRules.MaxFileNameLength + 1);
+
+        var error = Assert.Throws<FleetException>(
+            () => board.AddAttachment(Request("data"u8.ToArray(), fileName: fileName)));
+
+        Assert.Equal("invalid_attachment_name", error.Code);
+        Assert.Empty(store.Files);
+    }
+
+    [Fact]
     public void AddAttachmentRequiresContent()
     {
         var store = new RecordingAttachmentStore();
@@ -532,6 +592,26 @@ public sealed class AttachmentTests : IDisposable
         Assert.Equal("attachment_io", error.Code);
         Assert.Empty(board.ListAttachments(_task.Id));
         Assert.True(store.Files.ContainsKey((_task.Id, attachment.Id)));
+    }
+
+    [Fact]
+    public void RemoveAttachmentDeletesARecordWithATamperedStoragePath()
+    {
+        var store = new RecordingAttachmentStore();
+        var board = FleetBoard.Open(_root, store);
+        var attachment = board.AddAttachment(Request("tampered"u8.ToArray()));
+        using (var database = new FleetDbContextFactory(_root).Create())
+        {
+            var record = database.Attachments.Single(item => item.Id == attachment.Id);
+            record.StoragePath = $".fleet/attachments/T-9999/{attachment.Id}";
+            database.SaveChanges();
+        }
+
+        board.RemoveAttachment(_task.Id, attachment.Id);
+
+        Assert.Empty(board.ListAttachments(_task.Id));
+        Assert.True(store.Files.ContainsKey((_task.Id, attachment.Id)));
+        Assert.Empty(store.Removed);
     }
 
     [Fact]
@@ -722,27 +802,81 @@ public sealed class AttachmentTests : IDisposable
     }
 
     [Fact]
-    public void OpeningALegacyBoardUpgradesTheSchemaIdempotently()
+    public void AddingToALegacyBoardUpgradesTheSchemaAndListsTheAttachment()
     {
-        using (var database = new FleetDbContextFactory(_root).Create())
-        {
-            database.Database.ExecuteSqlRaw("DROP TABLE attachments");
-        }
-
+        DropAttachmentSchema();
         var upgraded = FleetBoard.Open(_root);
 
         var attachment = upgraded.AddAttachment(Request("legacy"u8.ToArray(), fileName: "legacy.txt"));
+
         var listed = Assert.Single(upgraded.ListAttachments(_task.Id));
         Assert.Equal(attachment.Id, listed.Id);
-        Assert.Equal("legacy"u8.ToArray(), upgraded.OpenAttachment(_task.Id, attachment.Id));
-        upgraded.RemoveAttachment(_task.Id, attachment.Id);
-        Assert.Empty(upgraded.ListAttachments(_task.Id));
+        Assert.Equal("legacy.txt", listed.OriginalFileName);
+    }
 
-        var reopenedAgain = FleetBoard.Open(_root);
-        using var check = new FleetDbContextFactory(_root).Create();
-        Assert.Empty(check.Attachments);
-        Assert.True(check.Database.CanConnect());
-        Assert.Empty(reopenedAgain.ListAttachments(_task.Id));
+    [Fact]
+    public void OpeningBytesFromALegacyBoardRoundTripsTheContent()
+    {
+        DropAttachmentSchema();
+        var upgraded = FleetBoard.Open(_root);
+        var attachment = upgraded.AddAttachment(Request("legacy bytes"u8.ToArray(), fileName: "legacy.txt"));
+
+        var content = upgraded.OpenAttachment(_task.Id, attachment.Id);
+
+        Assert.Equal("legacy bytes"u8.ToArray(), content);
+    }
+
+    [Fact]
+    public void RemovingFromALegacyBoardDeletesTheRecord()
+    {
+        DropAttachmentSchema();
+        var upgraded = FleetBoard.Open(_root);
+        var attachment = upgraded.AddAttachment(Request("legacy remove"u8.ToArray(), fileName: "legacy.txt"));
+
+        upgraded.RemoveAttachment(_task.Id, attachment.Id);
+
+        Assert.Empty(upgraded.ListAttachments(_task.Id));
+    }
+
+    [Fact]
+    public void OpeningALegacyBoardTwiceIsIdempotent()
+    {
+        DropAttachmentSchema();
+        _ = FleetBoard.Open(_root);
+
+        _ = FleetBoard.Open(_root);
+
+        using var database = new FleetDbContextFactory(_root).Create();
+        Assert.True(database.Database.CanConnect());
+        Assert.Empty(database.Attachments);
+        Assert.Equal(
+            [
+                "id",
+                "task_id",
+                "original_file_name",
+                "display_name",
+                "media_type",
+                "byte_size",
+                "sha256",
+                "created_at",
+                "storage_path",
+            ],
+            database.Database
+                .SqlQueryRaw<string>("SELECT name AS \"Value\" FROM pragma_table_info('attachments') ORDER BY cid")
+                .ToArray());
+        Assert.Equal(
+            ["idx_attachments_task"],
+            database.Database
+                .SqlQueryRaw<string>(
+                    "SELECT name AS \"Value\" FROM pragma_index_list('attachments') WHERE name = 'idx_attachments_task'")
+                .ToArray());
+    }
+
+    private void DropAttachmentSchema()
+    {
+        using var database = new FleetDbContextFactory(_root).Create();
+        database.Database.ExecuteSqlRaw("DROP INDEX IF EXISTS idx_attachments_task");
+        database.Database.ExecuteSqlRaw("DROP TABLE attachments");
     }
 
     private AddAttachmentRequest Request(

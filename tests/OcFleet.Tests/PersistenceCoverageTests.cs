@@ -36,6 +36,13 @@ public sealed class PersistenceCoverageTests : IDisposable
         return factory;
     }
 
+    private static void DropAttachmentSchema(FleetDbContextFactory factory)
+    {
+        using var context = factory.Create();
+        context.Database.ExecuteSqlRaw("DROP INDEX IF EXISTS idx_attachments_task");
+        context.Database.ExecuteSqlRaw("DROP TABLE attachments");
+    }
+
     [Fact]
     public void FactoryRequiresExistingBoardUnlessCreateIsRequested()
     {
@@ -439,7 +446,57 @@ public sealed class PersistenceCoverageTests : IDisposable
     }
 
     [Fact]
-    public void ExistingEmptyBoardFileIsNotUpgradedBeforeEnsureCreated()
+    public void ConstructingTheFactoryDoesNotCreateTheAttachmentsTable()
+    {
+        var factory = CreateFactory();
+        DropAttachmentSchema(factory);
+
+        _ = new FleetDbContextFactory(_root);
+
+        using var context = factory.Create();
+        Assert.Empty(
+            context.Database
+                .SqlQueryRaw<string>(
+                    "SELECT name AS \"Value\" FROM sqlite_master WHERE type = 'table' AND name = 'attachments'")
+                .ToArray());
+    }
+
+    [Fact]
+    public void ConstructingTheFactoryDoesNotUpgradeAnEmptyBoardFile()
+    {
+        var boardPath = FleetRoot.BoardPath(_root);
+        Directory.CreateDirectory(Path.GetDirectoryName(boardPath)!);
+        File.WriteAllBytes(boardPath, []);
+
+        _ = new FleetDbContextFactory(_root, create: true);
+
+        Assert.Equal(0, new FileInfo(boardPath).Length);
+    }
+
+    [Fact]
+    public void EnsureSchemaUpgradedCreatesTheAttachmentsTable()
+    {
+        var factory = CreateFactory();
+        DropAttachmentSchema(factory);
+
+        factory.EnsureSchemaUpgraded();
+
+        using var context = factory.Create();
+        Assert.Equal(
+            ["attachments"],
+            context.Database
+                .SqlQueryRaw<string>(
+                    "SELECT name AS \"Value\" FROM sqlite_master WHERE type = 'table' AND name = 'attachments'")
+                .ToArray());
+        Assert.Equal(
+            ["task_id"],
+            context.Database
+                .SqlQueryRaw<string>("SELECT name AS \"Value\" FROM pragma_index_info('idx_attachments_task') ORDER BY seqno")
+                .ToArray());
+    }
+
+    [Fact]
+    public void EnsureCreatedBuildsTheFullSchemaOnAnEmptyBoardFile()
     {
         var boardPath = FleetRoot.BoardPath(_root);
         Directory.CreateDirectory(Path.GetDirectoryName(boardPath)!);
@@ -450,7 +507,37 @@ public sealed class PersistenceCoverageTests : IDisposable
 
         using var context = factory.Create();
         Assert.True(context.Database.CanConnect());
+        Assert.Empty(context.Tasks);
         Assert.Empty(context.Attachments);
+        Assert.Equal(
+            ["attachments"],
+            context.Database
+                .SqlQueryRaw<string>(
+                    "SELECT name AS \"Value\" FROM sqlite_master WHERE type = 'table' AND name = 'attachments'")
+                .ToArray());
+    }
+
+    [Fact]
+    public void EnsureSchemaUpgradedSkipsAMissingBoardFile()
+    {
+        var factory = new FleetDbContextFactory(_root, create: true);
+
+        factory.EnsureSchemaUpgraded();
+
+        Assert.False(File.Exists(FleetRoot.BoardPath(_root)));
+    }
+
+    [Fact]
+    public void EnsureSchemaUpgradedSkipsAnEmptyBoardFile()
+    {
+        var boardPath = FleetRoot.BoardPath(_root);
+        Directory.CreateDirectory(Path.GetDirectoryName(boardPath)!);
+        File.WriteAllBytes(boardPath, []);
+        var factory = new FleetDbContextFactory(_root, create: true);
+
+        factory.EnsureSchemaUpgraded();
+
+        Assert.Equal(0, new FileInfo(boardPath).Length);
     }
 
     [Fact]

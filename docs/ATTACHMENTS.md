@@ -54,18 +54,20 @@ inject a narrow `IAttachmentFileStore`.
 
 The attachments table was added after the first board schema shipped.
 `EnsureCreated()` is a no-op on an existing populated database, so opening a
-board with `FleetBoard.Open` (or constructing `FleetDbContextFactory` for an
-existing board) runs an idempotent upgrade:
+board with `FleetBoard.Open` runs an idempotent upgrade before any attachment
+operation:
 
 - it creates the `attachments` table with `CREATE TABLE IF NOT EXISTS` and the
   exact column shape used by the EF model;
 - it creates `idx_attachments_task` with `CREATE INDEX IF NOT EXISTS`.
 
 The upgrade is safe to repeat and runs again after `EnsureCreated()` so a fresh
-board and a legacy board converge on the same shape. The `meta.schema` value is
-left unchanged: the upgrade is keyed on object existence, not on a version
-number. An empty database file (0 bytes) is not treated as a board and is not
-touched before `EnsureCreated()` builds the full schema.
+board and a legacy board converge on the same shape. Constructing
+`FleetDbContextFactory` alone performs no database I/O; board open and board
+initialization own the upgrade. The `meta.schema` value is left unchanged: the
+upgrade is keyed on object existence, not on a version number. An empty database
+file (0 bytes) is not treated as a board and is not touched before
+`EnsureCreated()` builds the full schema.
 
 ## Validation and limits
 
@@ -81,9 +83,9 @@ touched before `EnsureCreated()` builds the full schema.
 - The declared media type is trusted metadata. The board does not sniff file
   content or run magic-byte checks, so callers must not treat the media type as
   a security boundary.
-- Filenames must be plain file names: absolute paths, `.`, `..`, path
-  separators (`/`, `\`), and embedded NUL characters are rejected. The original
-  name is preserved as metadata.
+- Filenames must be plain file names no longer than **255 characters**:
+  absolute paths, `.`, `..`, path separators (`/`, `\`), and embedded NUL
+  characters are rejected. The original name is preserved as metadata.
 - Display names replace control characters, invalid filename characters, and
   Windows-reserved characters with `_`. An empty or reserved result becomes
   `attachment`.
@@ -102,7 +104,9 @@ touched before `EnsureCreated()` builds the full schema.
 - **Integrity:** `OpenAttachment` verifies both the recorded size and SHA-256.
   A missing or tampered file raises a clear `attachment_integrity` error; the
   metadata record is kept so the attachment remains visible, never silently
-  dropped.
+  dropped. `Exists` is a best-effort probe used by cleanup: a missing,
+  unreadable, or vanished file reports `false`. Use `OpenAttachment` when an IO
+  or integrity failure must be surfaced.
 - **Add ordering:** the metadata record is committed before bytes are written.
   If the write fails the record is deleted again. If even that cleanup fails,
   the record stays visible and reports an integrity error instead of losing
@@ -113,8 +117,12 @@ touched before `EnsureCreated()` builds the full schema.
   the bytes second. A byte-delete failure therefore leaves only an orphan file
   for cleanup to collect; it never leaves a record that later removals reject.
   Missing bytes are treated as already removed, and the empty directory is
-  pruned by cleanup.
+  pruned by cleanup. A record whose `storage_path` no longer matches the
+  expected path can still be removed: the metadata is deleted and the untrusted
+  path is not used for filesystem access.
 - Temporary files use a `.` prefix and are not treated as attachments.
+- Directory listing tolerates task directories that vanish between enumeration
+  steps, so a concurrent cleanup cannot make listing fail.
 
 ## Cleanup and orphan GC
 
@@ -124,7 +132,8 @@ touched before `EnsureCreated()` builds the full schema.
    database.
 2. Removes attachment files that have no matching record. For every candidate
    it re-checks the database first, closing the race with an in-flight add.
-3. Tolerates a file that vanished between listing and removal.
+3. Tolerates files or task directories that vanished between listing and
+   removal.
 4. Removes abandoned `.*.tmp` files older than one hour. Active writes use
    fresh temporary files, so this does not disturb them.
 5. Removes empty per-task directories.

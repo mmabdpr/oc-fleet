@@ -348,26 +348,40 @@ public sealed class FleetDbContextFactory
         _options = new DbContextOptionsBuilder<FleetDbContext>()
             .UseSqlite(connectionString)
             .Options;
-
-        // Boards created before attachments existed already have a populated
-        // database file, so EnsureCreated is a no-op for them. Upgrade eagerly
-        // when a board is opened; the DDL is idempotent.
-        if (File.Exists(DatabasePath) && new FileInfo(DatabasePath).Length > 0)
-        {
-            using var context = Create();
-            UpgradeSchema(context);
-        }
     }
 
     public string DatabasePath { get; }
 
     public FleetDbContext Create() => new(_options);
 
+    /// <summary>
+    /// Applies the idempotent attachment schema upgrade to a populated board.
+    /// Board open and board initialization own this step; constructing the
+    /// factory performs no database I/O, so a read-only board can be inspected
+    /// without running DDL.
+    /// </summary>
+    internal void EnsureSchemaUpgraded()
+    {
+        // Boards created before attachments existed already have a populated
+        // database file, so EnsureCreated is a no-op for them. The DDL is
+        // idempotent, so every open can repeat it safely.
+        if (!File.Exists(DatabasePath) || new FileInfo(DatabasePath).Length == 0)
+        {
+            return;
+        }
+
+        using var context = Create();
+        UpgradeSchema(context);
+    }
+
     public void EnsureCreated()
     {
-        using var context = Create();
-        context.Database.EnsureCreated();
-        UpgradeSchema(context);
+        using (var context = Create())
+        {
+            context.Database.EnsureCreated();
+        }
+
+        EnsureSchemaUpgraded();
     }
 
     private static void UpgradeSchema(FleetDbContext context)

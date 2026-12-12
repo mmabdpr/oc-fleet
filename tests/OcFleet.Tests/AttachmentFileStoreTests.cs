@@ -452,6 +452,26 @@ public sealed class AttachmentFileStoreTests : IDisposable
     }
 
     [Fact]
+    public void EnumeratingDirectoriesToleratesAVanishedRoot()
+    {
+        var missing = Path.Combine(_store.Root, "vanished");
+
+        var directories = FileSystemAttachmentStore.EnumerateDirectoriesOrEmpty(missing);
+
+        Assert.Empty(directories);
+    }
+
+    [Fact]
+    public void EnumeratingFilesToleratesAVanishedTaskDirectory()
+    {
+        var missing = Path.Combine(_store.Root, "T-0001");
+
+        var files = FileSystemAttachmentStore.EnumerateFilesOrEmpty(missing);
+
+        Assert.Empty(files);
+    }
+
+    [Fact]
     public void PruneEmptyTaskDirectoryReturnsFalseWhenMissing()
     {
         Assert.False(_store.PruneEmptyTaskDirectory("T-0001"));

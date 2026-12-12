@@ -63,11 +63,12 @@ public sealed partial class FleetBoard
 
     public static FleetBoard Open(string root) => Open(root, new FileSystemAttachmentStore(root));
 
-    internal static FleetBoard Open(string root, IAttachmentFileStore attachments) => new(
-        root,
-        new FleetDbContextFactory(root),
-        FleetConfig.Load(root),
-        attachments);
+    internal static FleetBoard Open(string root, IAttachmentFileStore attachments)
+    {
+        var contexts = new FleetDbContextFactory(root);
+        contexts.EnsureSchemaUpgraded();
+        return new FleetBoard(root, contexts, FleetConfig.Load(root), attachments);
+    }
 
     public FleetTask AddTask(AddTaskRequest request)
     {

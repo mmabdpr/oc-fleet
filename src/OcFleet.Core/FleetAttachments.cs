@@ -10,6 +10,7 @@ namespace OcFleet.Core;
 public static class AttachmentRules
 {
     public const int MaxByteSize = 10 * 1024 * 1024;
+    public const int MaxFileNameLength = 255;
     public const string DirectoryName = "attachments";
 
     private static readonly char[] WindowsReservedCharacters = [':', '*', '?', '"', '<', '>', '|'];
@@ -27,13 +28,21 @@ public static class AttachmentRules
         "text/csv",
     };
 
-    public static IReadOnlyCollection<string> AllowedMediaTypeNames => AllowedMediaTypes;
+    public static IReadOnlyCollection<string> AllowedMediaTypeNames =>
+        Array.AsReadOnly(AllowedMediaTypes.ToArray());
 
     public static string ValidateFileName(string? fileName)
     {
         if (string.IsNullOrWhiteSpace(fileName))
         {
             throw new FleetException("attachment filename is required", "invalid_attachment_name");
+        }
+
+        if (fileName.Length > MaxFileNameLength)
+        {
+            throw new FleetException(
+                $"attachment filename is longer than {MaxFileNameLength} characters",
+                "invalid_attachment_name");
         }
 
         if (fileName is "." or "..")
@@ -334,7 +343,7 @@ public sealed class FileSystemAttachmentStore : IAttachmentFileStore
 
         EnsureRootSafe();
         var entries = new List<AttachmentFileEntry>();
-        foreach (var directoryPath in Directory.EnumerateDirectories(_root))
+        foreach (var directoryPath in EnumerateDirectoriesOrEmpty(_root))
         {
             var directory = new DirectoryInfo(directoryPath);
             if (directory.LinkTarget is not null || !AttachmentRules.IsSafeSegment(directory.Name))
@@ -342,7 +351,7 @@ public sealed class FileSystemAttachmentStore : IAttachmentFileStore
                 continue;
             }
 
-            foreach (var filePath in Directory.EnumerateFiles(directoryPath))
+            foreach (var filePath in EnumerateFilesOrEmpty(directoryPath))
             {
                 var file = new FileInfo(filePath);
                 if (file.LinkTarget is not null || !AttachmentRules.IsAttachmentId(file.Name))
@@ -368,7 +377,7 @@ public sealed class FileSystemAttachmentStore : IAttachmentFileStore
         }
 
         EnsureRootSafe();
-        return Directory.EnumerateDirectories(_root)
+        return EnumerateDirectoriesOrEmpty(_root)
             .Select(static path => new DirectoryInfo(path))
             .Where(static directory => directory.LinkTarget is null && AttachmentRules.IsSafeSegment(directory.Name))
             .Select(static directory => directory.Name)
@@ -402,7 +411,7 @@ public sealed class FileSystemAttachmentStore : IAttachmentFileStore
 
         EnsureRootSafe();
         var removed = 0;
-        foreach (var directoryPath in Directory.EnumerateDirectories(_root))
+        foreach (var directoryPath in EnumerateDirectoriesOrEmpty(_root))
         {
             var directory = new DirectoryInfo(directoryPath);
             if (directory.LinkTarget is not null || !AttachmentRules.IsSafeSegment(directory.Name))
@@ -410,7 +419,7 @@ public sealed class FileSystemAttachmentStore : IAttachmentFileStore
                 continue;
             }
 
-            foreach (var filePath in Directory.EnumerateFiles(directoryPath))
+            foreach (var filePath in EnumerateFilesOrEmpty(directoryPath))
             {
                 var name = Path.GetFileName(filePath);
                 if (name.StartsWith('.', StringComparison.Ordinal)
@@ -424,6 +433,35 @@ public sealed class FileSystemAttachmentStore : IAttachmentFileStore
         }
 
         return removed;
+    }
+
+    /// <summary>
+    /// Enumerates task directories without failing when the root or a directory
+    /// disappears between the existence check and the enumeration. A concurrent
+    /// cleanup may prune a directory at any point.
+    /// </summary>
+    internal static IReadOnlyList<string> EnumerateDirectoriesOrEmpty(string directory)
+    {
+        try
+        {
+            return Directory.GetDirectories(directory);
+        }
+        catch (Exception exception) when (exception is DirectoryNotFoundException or FileNotFoundException)
+        {
+            return [];
+        }
+    }
+
+    internal static IReadOnlyList<string> EnumerateFilesOrEmpty(string directory)
+    {
+        try
+        {
+            return Directory.GetFiles(directory);
+        }
+        catch (Exception exception) when (exception is DirectoryNotFoundException or FileNotFoundException)
+        {
+            return [];
+        }
     }
 
     private void EnsureRootSafe()
