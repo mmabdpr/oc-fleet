@@ -7,6 +7,7 @@ import { PluginContextProvider } from "@opencode/plugin/tui"
 import plugin from "../src/tui.tsx"
 import type { BoardStatus, BoardTask, LoopInfo, LoopState, QuotaPlan, Stats, SyncStatus } from "../src/tui-types.ts"
 import { createFleetActions, type DialogPort, type FleetActionPorts } from "../src/tui-controller.ts"
+import type { SortKey } from "../src/ui-model.ts"
 
 const directEngine = vi.hoisted(() => {
     const calls: Array<{ method: string; params?: Record<string, unknown>; root: string }> = []
@@ -1583,6 +1584,65 @@ describe("TUI board column sorting (state-based render tests)", () => {
         makeTask({ id: "T-1002", title: "Beta", status: "ready", priority: 10, updated_at: "2026-01-03T00:00:00Z" }),
     ]
 
+    // Every key yields a distinct ascending order, so each column sort is proven
+    // against the real list timestamps rather than the id tie-break.
+    const keyedTasks = [
+        makeTask({
+            id: "T-2001",
+            title: "Alpha",
+            status: "ready",
+            priority: 20,
+            size: "M",
+            created_at: "2026-01-04T00:00:00Z",
+            updated_at: "2026-01-02T00:00:00Z",
+            completed_at: "2026-01-03T00:00:00Z",
+            started_at: "2026-01-01T00:00:00Z",
+        }),
+        makeTask({
+            id: "T-2002",
+            title: "Bravo",
+            status: "ready",
+            priority: 10,
+            size: "L",
+            created_at: "2026-01-01T00:00:00Z",
+            updated_at: "2026-01-04T00:00:00Z",
+            completed_at: "2026-01-02T00:00:00Z",
+            started_at: "2026-01-03T00:00:00Z",
+        }),
+        makeTask({
+            id: "T-2003",
+            title: "Charlie",
+            status: "ready",
+            priority: 30,
+            size: "XS",
+            created_at: "2026-01-03T00:00:00Z",
+            updated_at: "2026-01-01T00:00:00Z",
+            completed_at: "2026-01-04T00:00:00Z",
+            started_at: "2026-01-02T00:00:00Z",
+        }),
+        makeTask({
+            id: "T-2004",
+            title: "Delta",
+            status: "ready",
+            priority: 40,
+            size: "S",
+            created_at: "2026-01-02T00:00:00Z",
+            updated_at: "2026-01-03T00:00:00Z",
+            completed_at: "2026-01-01T00:00:00Z",
+            started_at: "2026-01-04T00:00:00Z",
+        }),
+    ]
+
+    const keyOrders: Array<{ key: SortKey; expected: string[] }> = [
+        { key: "priority", expected: ["T-2002", "T-2001", "T-2003", "T-2004"] },
+        { key: "created", expected: ["T-2002", "T-2004", "T-2003", "T-2001"] },
+        { key: "updated", expected: ["T-2003", "T-2001", "T-2004", "T-2002"] },
+        { key: "completed", expected: ["T-2004", "T-2002", "T-2001", "T-2003"] },
+        { key: "started", expected: ["T-2001", "T-2003", "T-2002", "T-2004"] },
+        { key: "title", expected: ["T-2001", "T-2002", "T-2003", "T-2004"] },
+        { key: "size", expected: ["T-2003", "T-2004", "T-2001", "T-2002"] },
+    ]
+
     function expectOrder(container: ParentNode, ids: string[]) {
         const body = text(container)
         const positions = ids.map((id) => body.indexOf(`${id}  `))
@@ -1644,6 +1704,22 @@ describe("TUI board column sorting (state-based render tests)", () => {
         // Assert
         try {
             expectOrder(mounted.container, ["T-1002", "T-1003", "T-1001"])
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it.each(keyOrders)("sorts the ready column by the $key key", async ({ key, expected }) => {
+        // Arrange
+        const harness = createHarness({ sort: { ready: { key, direction: "asc" } } })
+        wireFullBoard(harness, { tasks: keyedTasks })
+
+        // Act
+        const mounted = await mount(harness)
+
+        // Assert
+        try {
+            expectOrder(mounted.container, expected)
         } finally {
             mounted.dispose()
         }

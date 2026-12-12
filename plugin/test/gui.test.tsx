@@ -7,7 +7,7 @@ import plugin, { Board, RulesPanel, TaskDetailPanel, type ShellContext } from ".
 import { FleetGui } from "../src/gui-ipc"
 import type * as GuiIpc from "../src/gui-ipc"
 import type { BoardTask, GuiSession, LoopInfo, ProjectRule, Status, TaskDetail, TaskLink } from "../src/gui-controller"
-import type { ColumnSorts } from "../src/ui-model"
+import type { ColumnSorts, SortKey } from "../src/ui-model"
 
 const ipc = vi.hoisted(() => ({ callServer: vi.fn(), clearInbox: vi.fn() }))
 
@@ -107,6 +107,7 @@ function boardTask(overrides: Partial<BoardTask> = {}): BoardTask {
         review_count: 0,
         deps: [],
         lease_expired: false,
+        created_at: "2026-01-01T00:00:00Z",
         updated_at: "2026-01-02T00:00:00Z",
         ...overrides,
     }
@@ -267,6 +268,10 @@ function createHarness(handlers: Record<string, Handler> = {}) {
                     ? {
                           get value() {
                               return sortStore.value
+                          },
+                          ready: () => true,
+                          set: (next: Record<string, { key: string; direction: string }>) => {
+                              sortStore.value = next
                           },
                           update: (update: (draft: Record<string, { key: string; direction: string }>) => void) => {
                               const draft = { ...(sortStore.value ?? {}) }
@@ -1501,6 +1506,65 @@ describe("gui board column sorting", () => {
         boardTask({ id: "T-1002", title: "Beta", status: "ready", priority: 10, updated_at: "2026-01-03T00:00:00Z" }),
     ]
 
+    // Every key yields a distinct ascending order, so each column sort is proven
+    // against the real board_tasks timestamps rather than the id tie-break.
+    const keyedTasks = [
+        boardTask({
+            id: "T-2001",
+            title: "Alpha",
+            status: "ready",
+            priority: 20,
+            size: "M",
+            created_at: "2026-01-04T00:00:00Z",
+            updated_at: "2026-01-02T00:00:00Z",
+            completed_at: "2026-01-03T00:00:00Z",
+            started_at: "2026-01-01T00:00:00Z",
+        }),
+        boardTask({
+            id: "T-2002",
+            title: "Bravo",
+            status: "ready",
+            priority: 10,
+            size: "L",
+            created_at: "2026-01-01T00:00:00Z",
+            updated_at: "2026-01-04T00:00:00Z",
+            completed_at: "2026-01-02T00:00:00Z",
+            started_at: "2026-01-03T00:00:00Z",
+        }),
+        boardTask({
+            id: "T-2003",
+            title: "Charlie",
+            status: "ready",
+            priority: 30,
+            size: "XS",
+            created_at: "2026-01-03T00:00:00Z",
+            updated_at: "2026-01-01T00:00:00Z",
+            completed_at: "2026-01-04T00:00:00Z",
+            started_at: "2026-01-02T00:00:00Z",
+        }),
+        boardTask({
+            id: "T-2004",
+            title: "Delta",
+            status: "ready",
+            priority: 40,
+            size: "S",
+            created_at: "2026-01-02T00:00:00Z",
+            updated_at: "2026-01-03T00:00:00Z",
+            completed_at: "2026-01-01T00:00:00Z",
+            started_at: "2026-01-04T00:00:00Z",
+        }),
+    ]
+
+    const keyOrders: Array<{ key: SortKey; expected: string[] }> = [
+        { key: "priority", expected: ["T-2002", "T-2001", "T-2003", "T-2004"] },
+        { key: "created", expected: ["T-2002", "T-2004", "T-2003", "T-2001"] },
+        { key: "updated", expected: ["T-2003", "T-2001", "T-2004", "T-2002"] },
+        { key: "completed", expected: ["T-2004", "T-2002", "T-2001", "T-2003"] },
+        { key: "started", expected: ["T-2001", "T-2003", "T-2002", "T-2004"] },
+        { key: "title", expected: ["T-2001", "T-2002", "T-2003", "T-2004"] },
+        { key: "size", expected: ["T-2003", "T-2004", "T-2001", "T-2002"] },
+    ]
+
     function wireBoard(tasks: BoardTask[] = sortableTasks) {
         return createHarness({
             ensure: () => ({ result: { ok: true, initialized: true } }),
@@ -1520,6 +1584,7 @@ describe("gui board column sorting", () => {
             get value() {
                 return value
             },
+            ready: () => true,
             set,
         }
     }
@@ -1585,6 +1650,52 @@ describe("gui board column sorting", () => {
             // Assert
             expectCardOrder(mounted.container, ["T-1002", "T-1003", "T-1001"])
             expect(hasButton(mounted.container, "P")).toBe(true)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it.each(keyOrders)("sorts the ready column by the $key key", async ({ key, expected }) => {
+        // Arrange
+        const harness = wireBoard(keyedTasks)
+        const store = sortStore({ ready: { key, direction: "asc" } })
+
+        // Act
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} sortStore={store} />)
+
+        // Assert
+        try {
+            await flush()
+            expectCardOrder(mounted.container, expected)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("applies a persisted sort once the window store finishes loading", async () => {
+        // Arrange
+        const harness = wireBoard(keyedTasks)
+        const [value, setValue] = createSignal<ColumnSorts | undefined>(undefined)
+        const [ready, setReady] = createSignal(false)
+        const store = {
+            get value() {
+                return value()
+            },
+            ready: () => ready(),
+            set: vi.fn(),
+        }
+
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} sortStore={store} />)
+        try {
+            await flush()
+
+            // Act
+            setValue({ ready: { key: "priority", direction: "asc" } })
+            setReady(true)
+            await flush()
+
+            // Assert
+            expectCardOrder(mounted.container, ["T-2002", "T-2001", "T-2003", "T-2004"])
         } finally {
             mounted.dispose()
         }

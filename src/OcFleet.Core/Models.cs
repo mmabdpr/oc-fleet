@@ -233,7 +233,10 @@ public sealed record BoardTask(
     DateTimeOffset? IntegratedAt,
     string? Owner,
     string UpdatedAt,
-    DeliveryRecord? Delivery = null);
+    DeliveryRecord? Delivery = null,
+    string? CreatedAt = null,
+    string? CompletedAt = null,
+    string? StartedAt = null);
 
 public sealed record DeliveryPendingTask
 {

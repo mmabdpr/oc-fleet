@@ -810,7 +810,9 @@ public sealed partial class FleetBoard
                 task.IntegratedAt,
                 task.HeadSha,
                 task.Owner,
+                task.CreatedAt,
                 task.UpdatedAt,
+                task.CompletedAt,
             })
             .ToList();
         var archived = ArchivedIds();
@@ -825,6 +827,17 @@ public sealed partial class FleetBoard
         }
 
         var ids = rows.Select(static row => row.Id).ToArray();
+        var startedRows = database.Events
+            .AsNoTracking()
+            .Where(item => item.TaskId != null && ids.Contains(item.TaskId) && item.Kind == "claimed")
+            .Select(item => new { item.TaskId, item.At })
+            .ToArray();
+        var startedByTask = startedRows
+            .GroupBy(static row => row.TaskId!, StringComparer.Ordinal)
+            .ToDictionary(
+                static group => group.Key,
+                static group => group.Select(static row => row.At).Min(StringComparer.Ordinal)!,
+                StringComparer.Ordinal);
         var dependencies = database.Dependencies
             .AsNoTracking()
             .Where(dependency => ids.Contains(dependency.TaskId))
@@ -868,7 +881,10 @@ public sealed partial class FleetBoard
                 FleetTime.Parse(row.IntegratedAt),
                 row.Owner,
                 row.UpdatedAt,
-                deliveries.Get(row.Id));
+                deliveries.Get(row.Id),
+                row.CreatedAt,
+                row.CompletedAt,
+                startedByTask.GetValueOrDefault(row.Id));
         }
 
         return tasks;

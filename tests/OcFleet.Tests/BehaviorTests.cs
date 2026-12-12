@@ -387,8 +387,10 @@ public sealed class BehaviorTests
         var task = AddReady(board, "waiting", "src/wait.cs");
 
         var listed = board.ListTasks().Single(item => item.Id == task.Id);
+        var detail = board.GetTask(task.Id);
 
         Assert.Null(listed.StartedAt);
+        Assert.Null(detail.StartedAt);
     }
 
     private static FleetTask AddReady(FleetBoard board, string title, string touch, int priority = 50) =>

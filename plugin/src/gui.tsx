@@ -422,7 +422,21 @@ export function Board(props: {
     const [error, setError] = createSignal<string | null>(null)
     const [detailState, setDetailState] = createSignal<DetailState>(EMPTY_DETAIL_STATE)
     const [rulesState, setRulesState] = createSignal<RulesState>(EMPTY_RULES_STATE)
-    const [sorts, setSorts] = createSignal<ColumnSorts>(props.sortStore?.value ?? {})
+    const storedSorts = () => {
+        const store = props.sortStore
+        return store?.ready() ? store.value : undefined
+    }
+    const [sorts, setSorts] = createSignal<ColumnSorts>(storedSorts() ?? {})
+    // The window store loads over IPC and is undefined on first mount; apply the
+    // persisted choice once it is ready. Local edits stay in the signal afterwards.
+    let sortStoreApplied = storedSorts() !== undefined
+    createEffect(() => {
+        if (sortStoreApplied) return
+        const persisted = storedSorts()
+        if (!persisted) return
+        sortStoreApplied = true
+        setSorts(persisted)
+    })
     const writeSorts = (next: ColumnSorts) => {
         setSorts(next)
         props.sortStore?.set(next)

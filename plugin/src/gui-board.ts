@@ -4,6 +4,7 @@ import type { ColumnSorts } from "./ui-model.ts"
 /** The narrow persisting store the board uses for its per-column sort choices. */
 export type BoardSortStore = {
     readonly value: ColumnSorts | undefined
+    ready(): boolean
     set(next: ColumnSorts): void
 }
 
