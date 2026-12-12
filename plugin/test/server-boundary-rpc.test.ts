@@ -221,6 +221,7 @@ test("loop reports a live session with status detail and parent resolution", asy
         }
         h.setEngine("loop_status", () => ({
             paused: true,
+            paused_reason: "maintenance",
             phase: "working",
             ticks: 5,
             waiting_for: "user",
@@ -232,6 +233,7 @@ test("loop reports a live session with status detail and parent resolution", asy
         assert.equal(result.title, LOOP_TITLE)
         assert.equal(result.running, true)
         assert.equal(result.phase, "working")
+        assert.equal(result.paused_reason, "maintenance")
         assert.equal(result.ticks, 5)
         assert.equal(result.waiting_for, "user")
         assert.equal(result.next_tick_at, "next")
@@ -264,9 +266,9 @@ test("loop reports a live session with status detail and parent resolution", asy
 test("loop returns status defaults without a live session and degrades on inspection errors", async () => {
     const h = await harness()
     try {
-        h.setEngine("loop_status", () => ({ paused: true, ticks: 3 }))
+        h.setEngine("loop_status", () => ({ paused: true, paused_reason: "maintenance", ticks: 3 }))
         const idle = (await h.handlers().loop({ root: ROOT })) as Record<string, unknown>
-        assert.deepEqual(idle, { paused: true, running: false, ticks: 3 })
+        assert.deepEqual(idle, { paused: true, paused_reason: "maintenance", running: false, ticks: 3 })
 
         h.setEngine("loop_status", () => {
             throw new Error("status offline")

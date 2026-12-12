@@ -736,6 +736,7 @@ test("tick refuses admission while paused and reports the pause reason", async (
         // Assert
         assert.deepEqual(result, { started: false, reason: "fleet auto-ticks are paused: maintenance" })
         assert.deepEqual(h.sessionCalls.prompt, [])
+        assert.deepEqual(h.sessionCalls.create, [])
         assert.equal(
             h.engineCalls.some((call) => call.method === "loop_decision"),
             false,
@@ -757,6 +758,7 @@ test("tick refuses admission while paused without a reason", async () => {
         // Assert
         assert.deepEqual(result, { started: false, reason: "fleet auto-ticks are paused" })
         assert.deepEqual(h.sessionCalls.prompt, [])
+        assert.deepEqual(h.sessionCalls.create, [])
     } finally {
         h.runCleanup()
     }
@@ -800,6 +802,7 @@ test("background timer does not prompt while the engine is paused", async () => 
 
         // Assert
         assert.deepEqual(h.sessionCalls.prompt, [])
+        assert.deepEqual(h.sessionCalls.create, [])
         assert.equal(
             h.engineCalls.some((call) => call.method === "loop_decision"),
             false,

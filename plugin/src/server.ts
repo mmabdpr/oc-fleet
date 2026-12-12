@@ -88,6 +88,15 @@ type SessionForm = {
     title?: string | null
 }
 
+type SessionInboxItem = {
+    id: string
+}
+
+type SessionInboxPort = {
+    list(input: { sessionID: string }): Promise<SessionInboxItem[]>
+    cancel(input: { sessionID: string; inboxID: string }): Promise<unknown>
+}
+
 /** Narrow session/storage/RPC/tool ports the server depends on at the OpenCode boundary. */
 export type FleetServerHost = {
     location: {
@@ -112,6 +121,7 @@ export type FleetServerHost = {
         create(input: { title: string; agent: string; parentID: string }): Promise<SessionInfo>
         interrupt(input: { sessionID: string }): Promise<void>
         prompt(input: { sessionID: string; text: string; delivery: "queue" }): Promise<unknown>
+        inbox?: SessionInboxPort
     }
     rpc: {
         register(definition: unknown, handlers: FleetServerRpcHandlers): Promise<unknown>
@@ -168,6 +178,7 @@ export type FleetServerDeps = {
     pid: number
     setInterval(callback: () => void, ms: number): FleetInterval
     clearInterval(handle: FleetInterval): void
+    defer(callback: () => void): void
     console: Pick<Console, "info" | "warn" | "error">
 }
 
@@ -651,11 +662,15 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 .engine(projectRoot)
                 .call("loop_status", {}, projectRoot)
                 .catch(() => undefined)) as LoopStatus | undefined
-            return {
+            const result: Record<string, unknown> = {
                 paused: status?.paused ?? false,
                 running: tickRunningByRoot.get(projectRoot) === true,
                 ticks: status?.ticks ?? 0,
             }
+            if (typeof status?.paused_reason === "string") {
+                result.paused_reason = status.paused_reason
+            }
+            return result
         }
 
         try {
@@ -683,6 +698,9 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             if (status?.waiting_for) {
                 result.waiting_for = status.waiting_for
             }
+            if (typeof status?.paused_reason === "string") {
+                result.paused_reason = status.paused_reason
+            }
             if (status?.next_tick_at) {
                 result.next_tick_at = status.next_tick_at
             }
@@ -703,6 +721,27 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         }
     }
 
+    const clearQueuedPrompts = async (sessionID: string): Promise<boolean> => {
+        const inbox = ctx.session.inbox
+        if (!inbox) {
+            return false
+        }
+        try {
+            const queued = await inbox.list({ sessionID })
+            await Promise.all(queued.map((item) => inbox.cancel({ sessionID, inboxID: item.id })))
+            return true
+        } catch (error) {
+            deps.console.error(`[oc-fleet] pause queue clear failed: ${message(error)}`)
+            return false
+        }
+    }
+
+    const interruptLoop = async (sessionID: string) => {
+        await ctx.session.interrupt({ sessionID }).catch((error: unknown) => {
+            deps.console.error(`[oc-fleet] pause interrupt failed: ${message(error)}`)
+        })
+    }
+
     const pauseFleet = async (
         projectRoot: string,
         reason?: string,
@@ -717,10 +756,17 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         const pausedReason = typeof paused?.paused_reason === "string" ? paused.paused_reason : undefined
         const info = await loopInfo(projectRoot)
         const session = typeof info.session === "string" ? info.session : undefined
-        if (session && session !== requesterSession) {
-            await ctx.session.interrupt({ sessionID: session }).catch((error: unknown) => {
-                deps.console.error(`[oc-fleet] pause interrupt failed: ${message(error)}`)
-            })
+        if (session) {
+            const cleared = await clearQueuedPrompts(session)
+            if (session === requesterSession) {
+                if (!cleared) {
+                    deps.defer(() => {
+                        void interruptLoop(session)
+                    })
+                }
+            } else {
+                await interruptLoop(session)
+            }
         }
         loading(projectRoot, "pause_end", {
             method: "pause",
@@ -1705,6 +1751,7 @@ const serverDeps: FleetServerDeps = {
     pid: process.pid,
     setInterval,
     clearInterval,
+    defer: setTimeout,
     console,
 }
 

@@ -130,18 +130,70 @@ test("fleet_pause records the reason and interrupts the loop session", async () 
     }
 })
 
-test("fleet_pause from the loop session does not interrupt itself", async () => {
+test("fleet_pause from the loop session clears its queued tick without interrupting itself", async () => {
     // Arrange
     const h = await harness()
+    try {
+        h.storage.values.set(LOOP_SESSION_KEY, "ses_loop")
+        h.setEngine("loop_pause", () => ({ paused: true, paused_reason: "user requested" }))
+        h.behavior.inboxList = async () => [{ id: "inbox_tick" }]
+
+        // Act
+        await h.tool("fleet_pause").execute({}, { sessionID: "ses_loop" })
+
+        // Assert
+        assert.deepEqual(h.sessionCalls.inbox, [
+            { op: "list", sessionID: "ses_loop" },
+            { op: "cancel", sessionID: "ses_loop", inboxID: "inbox_tick" },
+        ])
+        assert.deepEqual(h.sessionCalls.interrupt, [])
+        assert.deepEqual(h.sessionCalls.create, [])
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("fleet_pause from the loop session defers an interrupt when the host cannot clear its inbox", async () => {
+    // Arrange
+    const h = await harness({ inbox: false })
     try {
         h.storage.values.set(LOOP_SESSION_KEY, "ses_loop")
         h.setEngine("loop_pause", () => ({ paused: true, paused_reason: "user requested" }))
 
         // Act
         await h.tool("fleet_pause").execute({}, { sessionID: "ses_loop" })
+        h.runDeferred()
+        await flush()
 
         // Assert
-        assert.deepEqual(h.sessionCalls.interrupt, [])
+        assert.deepEqual(h.sessionCalls.interrupt, ["ses_loop"])
+        assert.deepEqual(h.sessionCalls.create, [])
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("fleet_pause from the loop session defers an interrupt when queue clearing fails", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.storage.values.set(LOOP_SESSION_KEY, "ses_loop")
+        h.setEngine("loop_pause", () => ({ paused: true, paused_reason: "user requested" }))
+        h.behavior.inboxList = async () => {
+            throw new Error("inbox offline")
+        }
+
+        // Act
+        await h.tool("fleet_pause").execute({}, { sessionID: "ses_loop" })
+        h.runDeferred()
+        await flush()
+
+        // Assert
+        assert.ok(h.logs.error.includes("[oc-fleet] pause queue clear failed: inbox offline"))
+        assert.deepEqual(h.sessionCalls.interrupt, ["ses_loop"])
+        assert.deepEqual(h.sessionCalls.create, [])
     } finally {
         h.runCleanup()
         await flush()
