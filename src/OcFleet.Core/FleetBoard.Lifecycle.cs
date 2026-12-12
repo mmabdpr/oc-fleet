@@ -652,7 +652,9 @@ public sealed partial class FleetBoard
         }
 
         var delivery = task.Delivery;
-        if (HasRemote && delivery?.Merged != true)
+        var remoteDeliveryMissing = HasRemote && delivery?.Merged != true;
+        var noDiff = remoteDeliveryMissing ? NoDiffBase(task, delivery) : null;
+        if (remoteDeliveryMissing && noDiff is null)
         {
             throw new FleetException(
                 $"{taskId} has no merged remote delivery; push the branch, open a PR/MR, "
@@ -712,9 +714,23 @@ public sealed partial class FleetBoard
                 entity.IntegratedAt = delivery.MergedAt;
                 entity.IntegrationSha = delivery.MergeSha;
             }
+            else if (noDiff is not null)
+            {
+                entity.IntegratedAt = stamp;
+                entity.IntegrationSha = noDiff.HeadSha;
+            }
             entity.Owner = null;
             entity.OwnerSession = null;
             entity.LeaseUntil = null;
+            if (noDiff is not null)
+            {
+                database.LogEvent(
+                    taskId,
+                    "finish_no_diff",
+                    actor,
+                    new { base_ref = noDiff.BaseRef, ahead = 0 });
+            }
+
             database.LogEvent(
                 taskId,
                 "finished",
@@ -727,6 +743,7 @@ public sealed partial class FleetBoard
                     required = task.ReviewCount,
                     delivery_url = delivery?.Url,
                     merge_sha = delivery?.MergeSha,
+                    no_diff_base = noDiff?.BaseRef,
                 });
             database.SaveChanges();
             transaction.Commit();
@@ -734,6 +751,49 @@ public sealed partial class FleetBoard
         });
         return GetTask(taskId, includeReviews: true);
     }
+
+    /// <summary>
+    /// A report-only task changes no tracked files, so its branch is identical
+    /// to the delivery base and no pull/merge request can exist. Prove that
+    /// locally from git history: the task branch has zero commits ahead of the
+    /// remote delivery base. Returns the resolved base ref and head as the
+    /// integration evidence, or null when the branch has its own commits, the
+    /// worktree is missing, or <c>origin/&lt;base&gt;</c> cannot be resolved; in
+    /// that case the normal remote-delivery gate applies.
+    /// </summary>
+    private NoDiffFinish? NoDiffBase(FleetTask task, DeliveryRecord? delivery)
+    {
+        if (string.IsNullOrWhiteSpace(task.Worktree) || !Directory.Exists(task.Worktree))
+        {
+            return null;
+        }
+
+        var baseBranch = delivery?.BaseBranchOverride;
+        if (string.IsNullOrWhiteSpace(baseBranch))
+        {
+            baseBranch = BaseBranch();
+        }
+
+        // A remote-backed board must prove equality against the pushed base.
+        // Comparing with the local base would let a branch whose commits were
+        // merged only locally finish as no-diff with no remote delivery.
+        var baseRef = $"origin/{baseBranch}";
+        if (!GitRunner.RefExists(task.Worktree, baseRef))
+        {
+            return null;
+        }
+
+        var ahead = GitRunner.Out(task.Worktree, ["rev-list", "--count", $"{baseRef}..HEAD"]);
+        if (ahead != "0")
+        {
+            return null;
+        }
+
+        var headSha = GitRunner.Out(task.Worktree, ["rev-parse", baseRef])!;
+        return new NoDiffFinish(baseRef, headSha);
+    }
+
+    private sealed record NoDiffFinish(string BaseRef, string HeadSha);
 
     public FleetTask BlockTask(string taskId, string reason, string actor = "fleet")
     {
