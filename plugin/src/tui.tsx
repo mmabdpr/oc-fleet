@@ -32,17 +32,26 @@ import {
 } from "./ui-actions"
 import {
     attachmentCount,
+    columnSort,
+    defaultDirection,
     deliveryStack,
     deliveryView,
     detailMeta,
     detailSectionIds,
+    directionGlyph,
     loopView,
     quotaView,
+    sortChoiceOptions,
+    sortDirectionOptions,
+    sortKeyShort,
+    sortTasks,
     statsView,
     syncView,
+    toggledColumnSorts,
+    withColumnSort,
     TASK_DETAIL_SECTIONS,
 } from "./ui-model"
-import type { AttachmentMetadata, AttachmentTask } from "./ui-model"
+import type { AttachmentMetadata, AttachmentTask, ColumnSort, ColumnSorts, SortChoice, SortDirection } from "./ui-model"
 import {
     BOARD_LANES,
     PANEL,
@@ -295,6 +304,44 @@ function BoardPanel(props: {
     const [board, setBoard] = createSignal(controller.state())
     const unsubscribe = controller.subscribe((next) => setBoard(next))
     onCleanup(unsubscribe)
+
+    const [sortStore, setSortStore] = ctx.storage.store<ColumnSorts>("oc-fleet-tui-sort", { initial: {} })
+    const [sorts, setSorts] = createSignal<ColumnSorts>({ ...sortStore })
+    const persistSort = (column: string, sort?: ColumnSort) => {
+        setSorts(withColumnSort(sorts(), column, sort))
+        void setSortStore((draft) => {
+            if (sort) draft[column] = sort
+            else delete draft[column]
+        })
+    }
+    const chooseSort = async (column: string) => {
+        const current = columnSort(sorts(), column)
+        const choice = await dialog.select<SortChoice>({
+            title: `Sort ${column}`,
+            options: sortChoiceOptions().map((item) => ({ title: item.label, value: item.id })),
+            current: current?.key ?? "default",
+        })
+        if (!choice) return
+        if (choice === "default") {
+            persistSort(column)
+            return
+        }
+        const direction = await dialog.select<SortDirection>({
+            title: "Sort direction",
+            options: sortDirectionOptions().map((item) => ({ title: item.label, value: item.id })),
+            current: current?.direction ?? defaultDirection(choice),
+        })
+        if (!direction) return
+        persistSort(column, { key: choice, direction })
+    }
+    const toggleSortDirection = (column: string) => {
+        const next = toggledColumnSorts(sorts(), column)
+        const sort = next[column]!
+        setSorts(next)
+        void setSortStore((draft) => {
+            draft[column] = sort
+        })
+    }
 
     const attachmentApi = api()
     const pickAttachment = createLocalAttachmentPicker({
@@ -576,7 +623,10 @@ function BoardPanel(props: {
                         query={board().query}
                         selectedId={board().selectedId}
                         focusLane={board().lane}
+                        sorts={sorts()}
                         onFocusLane={(id) => controller.setLane(id)}
+                        onSort={(id) => void chooseSort(id)}
+                        onToggleDirection={toggleSortDirection}
                         onOpen={(task) => {
                             void controller.openFromColumn(task)
                         }}
@@ -609,7 +659,10 @@ function BoardColumns(props: {
     query: string
     selectedId: string | null
     focusLane: LaneId
+    sorts: ColumnSorts
     onFocusLane: (lane: LaneId) => void
+    onSort: (lane: LaneId) => void
+    onToggleDirection: (lane: LaneId) => void
     onOpen: (task: BoardTask) => void
 }) {
     const ctx = usePlugin()
@@ -639,7 +692,9 @@ function BoardColumns(props: {
             <box flexDirection="row" gap={1} alignItems="stretch">
                 <For each={BOARD_LANES}>
                     {(lane) => {
-                        const items = () => filterTasks(props.tasks, lane.id, props.query, lane.id === "archived")
+                        const sort = () => columnSort(props.sorts, lane.id)
+                        const items = () =>
+                            sortTasks(filterTasks(props.tasks, lane.id, props.query, lane.id === "archived"), sort())
                         const color = () => (lane.id === "archived" ? muted : statusTone(lane.id))
                         return (
                             <box
@@ -654,10 +709,23 @@ function BoardColumns(props: {
                                     justifyContent="space-between"
                                     paddingLeft={1}
                                     paddingRight={1}
-                                    onMouseDown={() => props.onFocusLane(lane.id)}
                                 >
-                                    <text fg={color()}>{lane.title}</text>
-                                    <text fg={muted}>{items().length}</text>
+                                    <text fg={color()} onMouseDown={() => props.onFocusLane(lane.id)}>
+                                        {lane.title}
+                                    </text>
+                                    <box flexDirection="row" gap={1}>
+                                        <Show when={sort()}>
+                                            {(current) => (
+                                                <text fg={accent} onMouseDown={() => props.onToggleDirection(lane.id)}>
+                                                    {directionGlyph(current().direction)}
+                                                </text>
+                                            )}
+                                        </Show>
+                                        <text fg={muted} onMouseDown={() => props.onSort(lane.id)}>
+                                            {sort() ? sortKeyShort(sort()!.key) : "Sort"}
+                                        </text>
+                                        <text fg={muted}>{items().length}</text>
+                                    </box>
                                 </box>
                                 <Show when={items().length === 0}>
                                     <text fg={muted}> —</text>

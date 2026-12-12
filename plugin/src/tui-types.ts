@@ -79,6 +79,7 @@ export type BoardTask = {
     created_at: string
     updated_at: string
     completed_at?: string
+    started_at?: string
     integrated_at?: string
     archived_at?: string
     deps: string[]

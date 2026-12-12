@@ -3,17 +3,32 @@ import test from "node:test"
 import type { BoardStatus, Delivery, LoopInfo, LoopState, QuotaPlan, Stats, SyncStatus } from "../src/tui-types.ts"
 import {
     TASK_DETAIL_SECTIONS,
+    columnSort,
+    defaultDirection,
     deliveryStack,
     deliveryView,
     detailMeta,
     detailSectionIds,
+    directionGlyph,
     loopView,
+    otherDirection,
     quotaView,
     renderTaskDetail,
+    sortChoiceOptions,
+    sortDirectionOptions,
+    sortKeyLabel,
+    sortKeyShort,
+    sortTasks,
     statsView,
     statusView,
     syncView,
+    toggledColumnSorts,
+    withColumnSort,
+    type ColumnSort,
+    type ColumnSorts,
     type DetailMetaTask,
+    type SortKey,
+    type SortableTask,
     type TaskDetailModel,
 } from "../src/ui-model.ts"
 
@@ -592,4 +607,296 @@ test("loop view prefers the observed pause reason", () => {
 
     // Assert
     assert.equal(view.pausedReason, "deploy")
+})
+
+function sortableTask(overrides: Partial<SortableTask> = {}): SortableTask {
+    return {
+        id: "T-0001",
+        title: "Alpha",
+        priority: 50,
+        size: "S",
+        ...overrides,
+    }
+}
+
+const SORT_FIXTURE: SortableTask[] = [
+    sortableTask({
+        id: "T-a",
+        title: "beta",
+        priority: 20,
+        size: "M",
+        created_at: "2026-01-02T00:00:00Z",
+        updated_at: "2026-01-05T00:00:00Z",
+        completed_at: "2026-01-09T00:00:00Z",
+        started_at: "2026-01-03T00:00:00Z",
+    }),
+    sortableTask({
+        id: "T-b",
+        title: "Alpha",
+        priority: 10,
+        size: "S",
+        created_at: "2026-01-03T00:00:00Z",
+        updated_at: "2026-01-04T00:00:00Z",
+    }),
+    sortableTask({
+        id: "T-c",
+        title: "gamma",
+        priority: 30,
+        size: "L",
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-06T00:00:00Z",
+        completed_at: "2026-01-07T00:00:00Z",
+        started_at: "2026-01-02T00:00:00Z",
+    }),
+    sortableTask({
+        id: "T-d",
+        title: "delta",
+        priority: 20,
+        size: "XS",
+        created_at: "2026-01-04T00:00:00Z",
+        updated_at: "2026-01-05T00:00:00Z",
+    }),
+]
+
+const SORT_EXPECTATIONS: Record<SortKey, { asc: string[]; desc: string[] }> = {
+    priority: { asc: ["T-b", "T-a", "T-d", "T-c"], desc: ["T-c", "T-a", "T-d", "T-b"] },
+    created: { asc: ["T-c", "T-a", "T-b", "T-d"], desc: ["T-d", "T-b", "T-a", "T-c"] },
+    updated: { asc: ["T-b", "T-a", "T-d", "T-c"], desc: ["T-c", "T-a", "T-d", "T-b"] },
+    completed: { asc: ["T-c", "T-a", "T-b", "T-d"], desc: ["T-a", "T-c", "T-b", "T-d"] },
+    started: { asc: ["T-c", "T-a", "T-b", "T-d"], desc: ["T-a", "T-c", "T-b", "T-d"] },
+    title: { asc: ["T-b", "T-a", "T-d", "T-c"], desc: ["T-c", "T-d", "T-a", "T-b"] },
+    size: { asc: ["T-d", "T-b", "T-a", "T-c"], desc: ["T-c", "T-a", "T-b", "T-d"] },
+}
+
+for (const key of Object.keys(SORT_EXPECTATIONS) as SortKey[]) {
+    test(`sortTasks orders a column by ${key} ascending`, () => {
+        // Arrange
+        const sort: ColumnSort = { key, direction: "asc" }
+
+        // Act
+        const sorted = sortTasks(SORT_FIXTURE, sort)
+
+        // Assert
+        assert.deepEqual(
+            sorted.map((task) => task.id),
+            SORT_EXPECTATIONS[key].asc,
+        )
+    })
+
+    test(`sortTasks orders a column by ${key} descending`, () => {
+        // Arrange
+        const sort: ColumnSort = { key, direction: "desc" }
+
+        // Act
+        const sorted = sortTasks(SORT_FIXTURE, sort)
+
+        // Assert
+        assert.deepEqual(
+            sorted.map((task) => task.id),
+            SORT_EXPECTATIONS[key].desc,
+        )
+    })
+}
+
+test("sortTasks keeps the engine order until a column is sorted", () => {
+    // Arrange
+    const tasks = SORT_FIXTURE
+
+    // Act
+    const sorted = sortTasks(tasks)
+
+    // Assert
+    assert.deepEqual(
+        sorted.map((task) => task.id),
+        tasks.map((task) => task.id),
+    )
+    assert.notEqual(sorted, tasks)
+})
+
+test("sortTasks does not mutate the input order", () => {
+    // Arrange
+    const tasks = [...SORT_FIXTURE]
+    const ids = tasks.map((task) => task.id)
+
+    // Act
+    sortTasks(tasks, { key: "priority", direction: "desc" })
+
+    // Assert
+    assert.deepEqual(
+        tasks.map((task) => task.id),
+        ids,
+    )
+})
+
+test("withColumnSort adds a column sort", () => {
+    // Arrange
+    const sorts: ColumnSorts = {}
+
+    // Act
+    const next = withColumnSort(sorts, "ready", { key: "priority", direction: "asc" })
+
+    // Assert
+    assert.deepEqual(next.ready, { key: "priority", direction: "asc" })
+    assert.deepEqual(sorts, {})
+})
+
+test("withColumnSort clears a column back to the default order", () => {
+    // Arrange
+    const sorts: ColumnSorts = { ready: { key: "priority", direction: "asc" } }
+
+    // Act
+    const next = withColumnSort(sorts, "ready")
+
+    // Assert
+    assert.equal(next.ready, undefined)
+    assert.equal("ready" in next, false)
+})
+
+test("toggledColumnSorts flips a column direction", () => {
+    // Arrange
+    const sorts: ColumnSorts = { done: { key: "completed", direction: "desc" } }
+
+    // Act
+    const next = toggledColumnSorts(sorts, "done")
+
+    // Assert
+    assert.deepEqual(next.done, { key: "completed", direction: "asc" })
+    assert.deepEqual(sorts.done, { key: "completed", direction: "desc" })
+})
+
+test("toggledColumnSorts leaves a default column unchanged", () => {
+    // Arrange
+    const sorts: ColumnSorts = {}
+
+    // Act
+    const next = toggledColumnSorts(sorts, "done")
+
+    // Assert
+    assert.equal(next, sorts)
+})
+
+test("defaultDirection sorts time keys newest first and the rest ascending", () => {
+    // Arrange
+    const timeKeys: SortKey[] = ["created", "updated", "completed", "started"]
+    const otherKeys: SortKey[] = ["priority", "title", "size"]
+
+    // Act
+    const timeDirections = timeKeys.map(defaultDirection)
+    const otherDirections = otherKeys.map(defaultDirection)
+
+    // Assert
+    assert.deepEqual(timeDirections, ["desc", "desc", "desc", "desc"])
+    assert.deepEqual(otherDirections, ["asc", "asc", "asc"])
+})
+
+test("sort control labels and options are shared", () => {
+    // Arrange
+    const sort: ColumnSort = { key: "completed", direction: "asc" }
+
+    // Act
+    const labels = {
+        defaultLabel: sortKeyLabel("default"),
+        completedLabel: sortKeyLabel("completed"),
+        completedShort: sortKeyShort("completed"),
+        flipped: otherDirection(sort.direction),
+        glyph: directionGlyph(sort.direction),
+        descendingGlyph: directionGlyph("desc"),
+        column: columnSort({ done: sort }, "done"),
+        missingColumn: columnSort(undefined, "done"),
+        choices: sortChoiceOptions(),
+        directions: sortDirectionOptions(),
+    }
+
+    // Assert
+    assert.equal(labels.defaultLabel, "Default order")
+    assert.equal(labels.completedLabel, "Completed time")
+    assert.equal(labels.completedShort, "Done")
+    assert.equal(labels.flipped, "desc")
+    assert.equal(labels.glyph, "↑")
+    assert.equal(labels.descendingGlyph, "↓")
+    assert.deepEqual(labels.column, sort)
+    assert.equal(labels.missingColumn, undefined)
+    assert.deepEqual(
+        labels.choices.map((choice) => choice.id),
+        ["default", "priority", "created", "updated", "completed", "started", "title", "size"],
+    )
+    assert.deepEqual(
+        labels.directions.map((direction) => direction.id),
+        ["asc", "desc"],
+    )
+})
+
+test("sortTasks places non-finite priorities last", () => {
+    // Arrange
+    const tasks = [sortableTask({ id: "T-1", priority: 5 }), sortableTask({ id: "T-2", priority: Number.NaN })]
+
+    // Act
+    const sorted = sortTasks(tasks, { key: "priority", direction: "asc" })
+
+    // Assert
+    assert.deepEqual(
+        sorted.map((task) => task.id),
+        ["T-1", "T-2"],
+    )
+})
+
+test("sortTasks treats an empty created time as missing", () => {
+    // Arrange
+    const tasks = [
+        sortableTask({ id: "T-1", created_at: "" }),
+        sortableTask({ id: "T-2", created_at: "2026-01-01T00:00:00Z" }),
+    ]
+
+    // Act
+    const sorted = sortTasks(tasks, { key: "created", direction: "asc" })
+
+    // Assert
+    assert.deepEqual(
+        sorted.map((task) => task.id),
+        ["T-2", "T-1"],
+    )
+})
+
+test("sortTasks treats an empty updated time as missing", () => {
+    // Arrange
+    const tasks = [
+        sortableTask({ id: "T-1", updated_at: "" }),
+        sortableTask({ id: "T-2", updated_at: "2026-01-01T00:00:00Z" }),
+    ]
+
+    // Act
+    const sorted = sortTasks(tasks, { key: "updated", direction: "asc" })
+
+    // Assert
+    assert.deepEqual(
+        sorted.map((task) => task.id),
+        ["T-2", "T-1"],
+    )
+})
+
+test("sortTasks breaks equal keys by ascending id", () => {
+    // Arrange
+    const tasks = [sortableTask({ id: "T-b", priority: 1 }), sortableTask({ id: "T-a", priority: 1 })]
+
+    // Act
+    const sorted = sortTasks(tasks, { key: "priority", direction: "asc" })
+
+    // Assert
+    assert.deepEqual(
+        sorted.map((task) => task.id),
+        ["T-a", "T-b"],
+    )
+})
+
+test("sortTasks keeps duplicate ids in a stable order", () => {
+    // Arrange
+    const tasks = [sortableTask({ id: "T-a", priority: 1 }), sortableTask({ id: "T-a", priority: 1 })]
+
+    // Act
+    const sorted = sortTasks(tasks, { key: "priority", direction: "asc" })
+
+    // Assert
+    assert.equal(sorted.length, 2)
+    assert.equal(sorted[0]?.id, "T-a")
+    assert.equal(sorted[1]?.id, "T-a")
 })
