@@ -145,6 +145,19 @@ function fakeEnvironment(options: FakeEnvironmentOptions = {}): EngineEnvironmen
     }
 }
 
+/** Full engine-port fixture for collaboration tests. */
+function testPorts(overrides: Partial<EnginePorts> = {}): EnginePorts {
+    return {
+        spawn: () => {
+            throw new Error("unexpected engine spawn")
+        },
+        clock: { now: () => 1_000 },
+        environment: fakeEnvironment(),
+        filesystem: nodeFilesystem,
+        ...overrides,
+    }
+}
+
 type MakeClientOptions = {
     root?: string
     children?: FakeChild[]
@@ -161,14 +174,8 @@ function makeClient(options: MakeClientOptions = {}) {
     const root = options.root ?? "/tmp/oc-fleet-engine-test"
     const children = options.children ?? [new FakeChild()]
     const spawner = fakeSpawn(children)
-    const environment = options.ports?.environment ?? fakeEnvironment()
-    const ports: EnginePorts = {
-        spawn: spawner.spawn,
-        clock: { now: () => 1_000 },
-        environment,
-        filesystem: nodeFilesystem,
-        ...options.ports,
-    }
+    const ports = testPorts({ spawn: spawner.spawn, ...options.ports })
+    const environment = ports.environment
     const client = new EngineClient(root, {
         dotnet: options.dotnet,
         logging: options.logging ?? false,
@@ -228,7 +235,7 @@ function stubPingClient(responses: Array<EnginePing | Error | string>) {
         logging: false,
         engineCommand: () => FAKE_ENGINE,
         statMtime: () => null,
-        ports: { clock: { now: () => 0 }, environment: fakeEnvironment() },
+        ports: testPorts({ clock: { now: () => 0 }, environment: fakeEnvironment() }),
     })
     let stops = 0
     let pings = 0
@@ -253,7 +260,7 @@ test("engineFor stops legacy registries and reuses only a matching engine", () =
         __ocFleetEngine?: EngineClient
         __ocFleetEngines?: Map<string, EngineClient>
     }
-    const legacy = new EngineClient("/legacy", { logging: false })
+    const legacy = new EngineClient("/legacy", { logging: false, ports: testPorts() })
     const legacyStops: Array<string | undefined> = []
     legacy.stop = (reason) => {
         legacyStops.push(reason)
@@ -262,16 +269,16 @@ test("engineFor stops legacy registries and reuses only a matching engine", () =
     delete registry.__ocFleetEngine
 
     try {
-        const created = engineFor("/first")
+        const created = engineFor("/first", { ports: testPorts() })
         assert.equal(registry.__ocFleetEngines, undefined)
         assert.deepEqual(legacyStops, [undefined])
         assert.equal(registry.__ocFleetEngine, created)
         assert.equal(created.clientProtocol, ENGINE_PROTOCOL)
         assert.equal(created.clientVersion, ENGINE_VERSION)
 
-        assert.equal(engineFor("/second"), created)
+        assert.equal(engineFor("/second", { ports: testPorts() }), created)
 
-        const incompatible = new EngineClient("/incompatible", { logging: false })
+        const incompatible = new EngineClient("/incompatible", { logging: false, ports: testPorts() })
         Object.defineProperty(incompatible, "clientProtocol", { value: ENGINE_PROTOCOL - 1 })
         const incompatibleStops: Array<string | undefined> = []
         incompatible.stop = (reason) => {
@@ -279,7 +286,7 @@ test("engineFor stops legacy registries and reuses only a matching engine", () =
         }
         registry.__ocFleetEngine = incompatible
 
-        const replacement = engineFor("/third")
+        const replacement = engineFor("/third", { ports: testPorts() })
         assert.notEqual(replacement, incompatible)
         assert.deepEqual(incompatibleStops, ["replaced"])
         assert.equal(registry.__ocFleetEngine, replacement)
@@ -289,75 +296,106 @@ test("engineFor stops legacy registries and reuses only a matching engine", () =
     }
 })
 
-test("resolveEngine prefers OC_FLEET_ENGINE and builds dll and executable commands", () => {
+test("resolveEngine turns the OC_FLEET_ENGINE dll into a dotnet command", () => {
+    // Arrange
     const dll = "/opt/oc-fleet/oc-fleet-engine.dll"
     const environment = fakeEnvironment({
         variables: { OC_FLEET_ENGINE: dll },
         exists: (path) => path === dll,
     })
 
-    assert.deepEqual(resolveEngine({ environment }), {
+    // Act
+    const command = resolveEngine({ environment })
+
+    // Assert
+    assert.deepEqual(command, {
         command: "dotnet",
         args: [dll],
         label: dll,
     })
+})
 
-    const dotnetEnvironment = fakeEnvironment({
+test("resolveEngine uses OC_FLEET_DOTNET for a dll target", () => {
+    // Arrange
+    const dll = "/opt/oc-fleet/oc-fleet-engine.dll"
+    const environment = fakeEnvironment({
         variables: { OC_FLEET_ENGINE: dll, OC_FLEET_DOTNET: "/opt/dotnet" },
         exists: () => true,
     })
-    assert.deepEqual(resolveEngine({ environment: dotnetEnvironment }), {
+
+    // Act
+    const command = resolveEngine({ environment })
+
+    // Assert
+    assert.deepEqual(command, {
         command: "/opt/dotnet",
         args: [dll],
         label: dll,
     })
+})
 
+test("resolveEngine returns an executable target unchanged", () => {
+    // Arrange
     const executable = "/opt/oc-fleet/oc-fleet-engine"
-    const executableEnvironment = fakeEnvironment({
+    const environment = fakeEnvironment({
         variables: { OC_FLEET_ENGINE: executable },
         exists: () => true,
     })
-    assert.deepEqual(resolveEngine({ environment: executableEnvironment }), {
+
+    // Act
+    const command = resolveEngine({ environment })
+
+    // Assert
+    assert.deepEqual(command, {
         command: executable,
         args: [],
         label: executable,
     })
 })
 
-test("resolveEngine falls back through repo and home candidates or returns null", () => {
+test("resolveEngine returns null after checking the repo and home candidates", () => {
+    // Arrange
     const home = "/home/tester"
     const checked: string[] = []
-    const missing = resolveEngine({
-        environment: fakeEnvironment({
-            variables: {},
-            home,
-            exists: (path) => {
-                checked.push(path)
-                return false
-            },
-        }),
+    const environment = fakeEnvironment({
+        variables: {},
+        home,
+        exists: (path) => {
+            checked.push(path)
+            return false
+        },
     })
 
-    assert.equal(missing, null)
+    // Act
+    const command = resolveEngine({ environment })
+
+    // Assert
+    assert.equal(command, null)
     assert.equal(checked.length, 3)
     assert.ok(checked[0].endsWith(join("src", "OcFleet.Engine", "bin", "Release", "net11.0", "oc-fleet-engine.dll")))
     assert.ok(checked[1].endsWith(join("artifacts", "engine", "oc-fleet-engine.dll")))
     assert.ok(checked[2].endsWith(join(".local", "share", "oc-fleet", "engine", "oc-fleet-engine.dll")))
+})
 
-    const homeDll = checked[2]
-    const homeEnvironment = fakeEnvironment({
+test("resolveEngine falls back to the home candidate", () => {
+    // Arrange
+    const home = "/home/tester"
+    const homeDll = join(home, ".local", "share", "oc-fleet", "engine", "oc-fleet-engine.dll")
+    const environment = fakeEnvironment({
         variables: {},
         home,
         exists: (path) => path === homeDll,
     })
-    assert.deepEqual(resolveEngine({ environment: homeEnvironment }), {
+
+    // Act
+    const command = resolveEngine({ environment })
+
+    // Assert
+    assert.deepEqual(command, {
         command: "dotnet",
         args: [homeDll],
         label: homeDll,
     })
-
-    const discovered = resolveEngine()
-    assert.ok(discovered === null || typeof discovered.command === "string")
 })
 
 test("call writes JSON-RPC requests, resolves replies, and reuses the child", async () => {
@@ -721,7 +759,7 @@ test("ensure measures elapsed time through the injected clock", async () => {
         logging: false,
         engineCommand: () => FAKE_ENGINE,
         statMtime: () => null,
-        ports: {
+        ports: testPorts({
             clock: {
                 now: () => {
                     clockReads.push(now)
@@ -729,7 +767,7 @@ test("ensure measures elapsed time through the injected clock", async () => {
                 },
             },
             environment: fakeEnvironment(),
-        },
+        }),
     })
     client.ping = async () => pingInfo()
 
@@ -791,7 +829,7 @@ test("engineBuildId reports no-engine without a command", () => {
     const command = null
 
     // Act
-    const buildId = engineBuildId(command)
+    const buildId = engineBuildId(command, () => null)
 
     // Assert
     assert.equal(buildId, "no-engine")
@@ -839,6 +877,7 @@ test("engineFor replaces a matching engine whose resolved build changed", () => 
         logging: false,
         engineCommand: () => FAKE_ENGINE,
         statMtime: () => ({ mtimeMs: 1 }),
+        ports: testPorts(),
     })
     const stops: Array<string | undefined> = []
     existing.stop = (reason) => {
@@ -851,6 +890,7 @@ test("engineFor replaces a matching engine whose resolved build changed", () => 
         const replacement = engineFor("/fresh", {
             engineCommand: () => FAKE_ENGINE,
             statMtime: () => ({ mtimeMs: 2 }),
+            ports: testPorts(),
         })
 
         // Assert

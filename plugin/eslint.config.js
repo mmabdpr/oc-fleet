@@ -178,9 +178,9 @@ export default tseslint.config(
     // DIP boundary guard: these so-called pure core modules make decisions and
     // shape view models. They must not import Node, host, UI, or framework
     // packages and must not touch effectful globals. I/O belongs in the
-    // adapters listed in boundary-manifest.json (engine.ts, server.ts,
-    // loading-log.ts, rpc.ts, gui-ipc.ts, version.ts, gui.tsx, and tui.tsx);
-    // core code receives a port instead.
+    // adapters listed in boundary-manifest.json (engine.ts, gui-attachments.ts,
+    // gui-ipc.ts, gui-shell.ts, gui.tsx, loading-log.ts, ports.ts, rpc.ts,
+    // server.ts, tui.tsx, and version.ts); core code receives a port instead.
     //
     // The classification lives in boundary-manifest.json so the ESLint config
     // and test/boundary-guard.test.ts share one source of truth. The manifest
