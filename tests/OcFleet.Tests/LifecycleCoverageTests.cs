@@ -843,10 +843,24 @@ public sealed class LifecycleCoverageTests
 
         // Act
         var shown = board.GetTask(claimed.Id);
-        var listed = Assert.Single(board.ListTasks(status: TaskStatus.Review));
 
         // Assert
         Assert.True(shown.CanFinish);
+    }
+
+    [Fact]
+    public void ListProjectionReportsCanFinishForANoDiffRemoteTask()
+    {
+        // Arrange
+        using var repo = new Repo();
+        _ = AddBareOrigin(repo);
+        var board = FleetBoard.Open(repo.Root);
+        _ = ReviewNoCommitTask(board, "report only");
+
+        // Act
+        var listed = Assert.Single(board.ListTasks(status: TaskStatus.Review));
+
+        // Assert
         Assert.True(listed.CanFinish);
     }
 
@@ -861,10 +875,24 @@ public sealed class LifecycleCoverageTests
 
         // Act
         var shown = board.GetTask(reviewed.Id);
-        var listed = Assert.Single(board.ListTasks(status: TaskStatus.Review));
 
         // Assert
         Assert.False(shown.CanFinish);
+    }
+
+    [Fact]
+    public void ListProjectionReportsCannotFinishForCommitsWithoutAMergedDelivery()
+    {
+        // Arrange
+        using var repo = new Repo();
+        _ = AddBareOrigin(repo);
+        var board = FleetBoard.Open(repo.Root);
+        _ = ReviewCommittedTask(board, "delivered change");
+
+        // Act
+        var listed = Assert.Single(board.ListTasks(status: TaskStatus.Review));
+
+        // Assert
         Assert.False(listed.CanFinish);
     }
 
@@ -928,7 +956,7 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        GitRunner.Ensure(repo.Root, "remote", "add", "origin", "https://example.test/repo.git");
+        _ = AddBareOrigin(repo);
         var board = FleetBoard.Open(repo.Root);
         var reviewed = ReviewCommittedTask(board, "delivered change");
 
@@ -937,6 +965,33 @@ public sealed class LifecycleCoverageTests
 
         // Assert
         Assert.Equal("delivery_incomplete", rejected.Code);
+        Assert.Contains(
+            $"refs/heads/{reviewed.Branch} is 1 commit(s) ahead of origin/main",
+            rejected.Message,
+            StringComparison.Ordinal);
+        Assert.Equal(TaskStatus.Review, board.GetTask(reviewed.Id).Status);
+    }
+
+    [Fact]
+    public void FinishRefusesNoDiffWhenTheWorktreeHeadIsDetachedFromTheTaskBranch()
+    {
+        // Arrange
+        using var repo = new Repo();
+        _ = AddBareOrigin(repo);
+        var board = FleetBoard.Open(repo.Root);
+        var reviewed = ReviewNoCommitTask(board, "report only");
+        _ = Commit(reviewed.Worktree!, "change");
+        GitRunner.Ensure(reviewed.Worktree!, "checkout", "-q", "--detach", "origin/main");
+
+        // Act
+        var rejected = Assert.Throws<FleetException>(() => board.Finish(reviewed.Id));
+
+        // Assert
+        Assert.Equal("delivery_incomplete", rejected.Code);
+        Assert.Contains(
+            $"refs/heads/{reviewed.Branch} is 1 commit(s) ahead of origin/main",
+            rejected.Message,
+            StringComparison.Ordinal);
         Assert.Equal(TaskStatus.Review, board.GetTask(reviewed.Id).Status);
     }
 
@@ -996,6 +1051,33 @@ public sealed class LifecycleCoverageTests
         // Assert
         Assert.Equal("delivery_incomplete", rejected.Code);
         Assert.Equal(TaskStatus.Review, board.GetTask(task.Id).Status);
+    }
+
+    [Fact]
+    public void ListTasksToleratesDuplicateDeliveryRecordsForOneTask()
+    {
+        // Arrange
+        using var repo = new Repo();
+        _ = AddBareOrigin(repo);
+        var board = FleetBoard.Open(repo.Root);
+        var task = AddTask(board, "duplicate delivery");
+        var path = FleetRoot.DeliveriesPath(repo.Root);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, $$"""
+            {
+              "schema": 1,
+              "tasks": [
+                { "task_id": "{{task.Id}}", "branch": "fleet/T-0001", "provider": "github" },
+                { "task_id": "{{task.Id}}", "branch": "fleet/T-0001", "provider": "github", "merged": true }
+              ]
+            }
+            """);
+
+        // Act
+        var listed = board.ListTasks();
+
+        // Assert
+        Assert.Equal(task.Id, Assert.Single(listed).Id);
     }
 
     // -------------------------------------------------- cancel and reschedule
