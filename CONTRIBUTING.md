@@ -96,9 +96,13 @@ Rejected titles:
 
 ## Tests and coverage
 
-Add or update tests for behavior changes. Coverage is enforced at 100% line and
-branch for every hand-written .NET assembly and at 100% statements, branches,
-functions, and lines for the plugin. CI runs the runtime `XPlat Code Coverage`
+Add or update tests for behavior changes. Classify every new or changed test by
+purpose — state-based unit/microtest, collaboration, contract, or true
+external-boundary integration — and give the boundary rationale in the pull
+request. The doctrine is in [`docs/TESTING.md`](docs/TESTING.md).
+
+Coverage is enforced at 100% line and branch for every hand-written .NET
+assembly and at 100% statements, branches, functions, and lines for the plugin. CI runs the runtime `XPlat Code Coverage`
 collector, then `scripts/check_dotnet_coverage.py` on Ubuntu; the plugin merge
 step fails closed when any included file or total is below the floor. Only the
 documented generated-code families are excluded; hand-written code has no

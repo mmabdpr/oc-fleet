@@ -16,6 +16,18 @@ Do not include task identifiers, board references, worktree paths, or secrets.
 
 <!-- Exact commands and results. Include CI workflow names when relevant. -->
 
+### Test classification
+
+<!-- Tick every kind that applies. See docs/TESTING.md for the four kinds. -->
+
+- [ ] State-based unit/microtest
+- [ ] Collaboration (client behavior against test doubles)
+- [ ] Contract (semantic supplier behavior clients rely on)
+- [ ] True external-boundary integration (thin, at a third-party or system boundary)
+- [ ] No new or changed tests
+
+Boundary rationale: <!-- Which boundaries are real, which collaborators are stubbed, and which contract tests back each stub or expectation? -->
+
 - [ ] `dotnet format OcFleet.slnx --verify-no-changes`
 - [ ] `dotnet build OcFleet.slnx -c Release --no-restore`
 - [ ] `dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-build --collect:"XPlat Code Coverage" --results-directory artifacts/coverage && python3 scripts/check_dotnet_coverage.py artifacts/coverage`
