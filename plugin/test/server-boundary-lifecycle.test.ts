@@ -3,7 +3,7 @@
 // production composition root; the fake implements the narrow FleetServerHost
 // contract instead of mocking unowned host types.
 import assert from "node:assert/strict"
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
@@ -79,6 +79,13 @@ test("registers the full plugin surface, ticks for the root, and cleans up", asy
 
 test("default plugin definition wires the real composition root", async () => {
     const root = mkdtempSync(join(tmpdir(), "oc-fleet-server-"))
+    // A dedicated engine target fixes the resolved build identity: the stub and
+    // the composition root's engineFor both stat this file, which never changes.
+    const engineDir = mkdtempSync(join(tmpdir(), "oc-fleet-engine-"))
+    const engineTarget = join(engineDir, "oc-fleet-engine.dll")
+    writeFileSync(engineTarget, "")
+    const previousEngine = process.env.OC_FLEET_ENGINE
+    process.env.OC_FLEET_ENGINE = engineTarget
     const registry = globalThis as { __ocFleetEngine?: unknown }
     const calls: string[] = []
     registry.__ocFleetEngine = {
@@ -119,9 +126,15 @@ test("default plugin definition wires the real composition root", async () => {
         assert.deepEqual(calls, [`ensure:${root}`])
         if (typeof cleanup === "function") cleanup()
     } finally {
+        if (previousEngine === undefined) {
+            delete process.env.OC_FLEET_ENGINE
+        } else {
+            process.env.OC_FLEET_ENGINE = previousEngine
+        }
         delete registry.__ocFleetEngine
         h.runCleanup()
         rmSync(root, { recursive: true, force: true })
+        rmSync(engineDir, { recursive: true, force: true })
     }
 })
 

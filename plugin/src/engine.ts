@@ -322,6 +322,9 @@ export class EngineClient {
     private buildIsStale(): boolean {
         const spawnedBuildId = this.spawnedBuildId
         if (spawnedBuildId === null) {
+            // No child of ours is tracked. A tracked child always carries the id
+            // of the build it was spawned from, so this only covers an engine
+            // this client never spawned: never kill an engine we do not own.
             return false
         }
         // Only the child this client spawned can be replaced; a build id change
@@ -341,6 +344,10 @@ export class EngineClient {
             )
         }
 
+        // Capture the build the child is about to run before spawning: a rebuild
+        // that lands meanwhile must leave this older id recorded so the next
+        // ensure() still replaces the child.
+        const buildId = engineBuildId(command, this.statMtime)
         this.log("engine_spawn_start", { command: command.label, trigger_root: root }, root)
         const child = this.spawnProcess(command.command, command.args, {
             // The root travels with every request; the process cwd is only a neutral fallback.
@@ -354,7 +361,7 @@ export class EngineClient {
             stdio: ["pipe", "pipe", "pipe"],
         })
         this.child = child
-        this.spawnedBuildId = engineBuildId(command, this.statMtime)
+        this.spawnedBuildId = buildId
         this.stdout = ""
         this.stderr = ""
         this.lastError = null
@@ -373,6 +380,12 @@ export class EngineClient {
             this.failAll(new Error(this.lastError))
         })
         child.on("exit", (code, signal) => {
+            // A superseded child can exit after its replacement spawned (stop()
+            // sends SIGTERM and the exit event arrives asynchronously). Only the
+            // current child may clear tracking or reject the replacement's calls.
+            if (this.child !== child) {
+                return
+            }
             const pid = child.pid
             this.child = null
             this.spawnedBuildId = null

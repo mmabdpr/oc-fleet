@@ -178,6 +178,23 @@ function pingInfo(overrides: Partial<EnginePing> = {}): EnginePing {
     }
 }
 
+type MutableMtime = { mtimeMs: number }
+
+/** Arrange a client holding a pinged child whose engine target can be rebuilt in place. */
+async function arrangeRestartableClient(mtime: MutableMtime) {
+    const first = new FakeChild()
+    const second = new FakeChild()
+    const { client, spawner } = makeClient({
+        children: [first, second],
+        statMtime: () => ({ mtimeMs: mtime.mtimeMs }),
+    })
+    const initial = client.ping()
+    await waitFor(() => first.writes.length === 1, "initial ping write")
+    respond(first, { id: "req-1", result: pingInfo() })
+    await initial
+    return { client, spawner, first, second }
+}
+
 function stubPingClient(responses: Array<EnginePing | Error | string>) {
     const client = new EngineClient("/tmp/project", { logging: false })
     let stops = 0
@@ -689,22 +706,48 @@ test("ensure wraps restart failures with the engine error message", async () => 
     await assert.rejects(nonError.client.ensure(), /not available after restart for \/tmp\/project: still down/)
 })
 
-test("engineBuildId distinguishes builds by target and modification time", () => {
+test("engineBuildId reports no-engine without a command", () => {
+    // Arrange
+    const command = null
+
+    // Act
+    const buildId = engineBuildId(command)
+
+    // Assert
+    assert.equal(buildId, "no-engine")
+})
+
+test("engineBuildId falls back to the target when its mtime is unreadable", () => {
     // Arrange
     const command: EngineCommand = { command: "dotnet", args: ["/tmp/engine.dll"], label: "/tmp/engine.dll" }
+
+    // Act
+    const buildId = engineBuildId(command, () => null)
+
+    // Assert
+    assert.equal(buildId, "/tmp/engine.dll")
+})
+
+test("engineBuildId includes a dll target's modification time", () => {
+    // Arrange
+    const command: EngineCommand = { command: "dotnet", args: ["/tmp/engine.dll"], label: "/tmp/engine.dll" }
+
+    // Act
+    const buildId = engineBuildId(command, () => ({ mtimeMs: 1234 }))
+
+    // Assert
+    assert.equal(buildId, "/tmp/engine.dll@1234")
+})
+
+test("engineBuildId includes an executable target's modification time", () => {
+    // Arrange
     const executable: EngineCommand = { command: "/tmp/engine", args: [], label: "/tmp/engine" }
 
     // Act
-    const missingTarget = engineBuildId(null)
-    const unreadableStat = engineBuildId(command, () => null)
-    const built = engineBuildId(command, () => ({ mtimeMs: 1234 }))
-    const executableBuilt = engineBuildId(executable, () => ({ mtimeMs: 5 }))
+    const buildId = engineBuildId(executable, () => ({ mtimeMs: 5 }))
 
     // Assert
-    assert.equal(missingTarget, "no-engine")
-    assert.equal(unreadableStat, "/tmp/engine.dll")
-    assert.equal(built, "/tmp/engine.dll@1234")
-    assert.equal(executableBuilt, "/tmp/engine@5")
+    assert.equal(buildId, "/tmp/engine@5")
 })
 
 test("engineFor replaces a matching engine whose resolved build changed", () => {
@@ -764,26 +807,20 @@ test("ensure keeps a running engine whose build predates its spawn", async () =>
     client.stop()
 })
 
-test("ensure replaces a running engine that was rebuilt after it started", async () => {
+test("ensure survives the superseded child exiting after the replacement spawns", async () => {
     // Arrange
-    const first = new FakeChild()
-    const second = new FakeChild()
-    let mtimeMs = 1_000
-    const { client, spawner } = makeClient({
-        children: [first, second],
-        statMtime: () => ({ mtimeMs }),
-    })
-    const initial = client.ping()
-    await waitFor(() => first.writes.length === 1, "initial ping write")
-    respond(first, { id: "req-1", result: pingInfo() })
-    await initial
-    mtimeMs = 9_000
+    const mtime: MutableMtime = { mtimeMs: 1_000 }
+    const { client, spawner, first, second } = await arrangeRestartableClient(mtime)
+    mtime.mtimeMs = 9_000
 
     // Act
     const ensured = client.ensure()
     await waitFor(() => first.writes.length === 2, "ensure ping write")
     respond(first, { id: "req-2", result: pingInfo() })
     await waitFor(() => second.writes.length === 1, "restart ping write")
+    // The superseded child's SIGTERM exit arrives only after the replacement
+    // spawned; it must not clear the replacement or reject its in-flight ping.
+    first.emit("exit", "SIGTERM", null)
     respond(second, { id: "req-3", result: pingInfo() })
     const result = await ensured
 
@@ -792,5 +829,30 @@ test("ensure replaces a running engine that was rebuilt after it started", async
     assert.deepEqual(first.killSignals, ["SIGTERM"])
     assert.equal(spawner.calls.length, 2)
     assert.equal(second.writes.length, 1)
+    client.stop()
+})
+
+test("ensure keeps the replacement tracked after the superseded child exits", async () => {
+    // Arrange
+    const mtime: MutableMtime = { mtimeMs: 1_000 }
+    const { client, spawner, first, second } = await arrangeRestartableClient(mtime)
+    mtime.mtimeMs = 9_000
+    const ensured = client.ensure()
+    await waitFor(() => first.writes.length === 2, "ensure ping write")
+    respond(first, { id: "req-2", result: pingInfo() })
+    await waitFor(() => second.writes.length === 1, "restart ping write")
+    first.emit("exit", "SIGTERM", null)
+    respond(second, { id: "req-3", result: pingInfo() })
+    await ensured
+
+    // Act
+    const pinged = client.ping()
+    await waitFor(() => second.writes.length === 2, "replacement reuse write")
+    respond(second, { id: "req-4", result: pingInfo() })
+    const ping = await pinged
+
+    // Assert
+    assert.equal(ping.ok, true)
+    assert.equal(spawner.calls.length, 2)
     client.stop()
 })
