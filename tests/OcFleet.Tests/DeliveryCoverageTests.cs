@@ -1,5 +1,6 @@
 using System.Security;
 using System.Text.Json;
+using Microsoft.Data.Sqlite;
 using OcFleet.Core;
 using TaskStatus = OcFleet.Core.TaskStatus;
 
@@ -1148,6 +1149,43 @@ public sealed class DeliveryCoverageTests
             data.RootElement.GetProperty("error").GetString());
         Assert.Equal("github", data.RootElement.GetProperty("provider").GetString());
         Assert.False(data.RootElement.GetProperty("merged").GetBoolean());
+    }
+
+    [Fact]
+    public void MergeDeliveryKeepsTheParentMergedWhenTheUnsurfacedFailureCannotBeLogged()
+    {
+        using var harness = new Harness();
+        var parent = harness.NewTask(harness.Worktree, headSha: null, title: "parent");
+        var child = harness.NewTask(harness.Worktree, headSha: null, title: "child", parentId: parent);
+        _ = new FleetDeliveries(harness.Root).Save(
+            Delivery(parent, head: "parent-head", review: "fleet_approved"));
+        _ = new FleetDeliveries(harness.Root).Save(StackedDelivery(child, parent));
+        var deliveriesPath = FleetRoot.DeliveriesPath(harness.Root);
+        var boardPath = FleetRoot.BoardPath(harness.Root);
+        harness.Process.GitHandler = (_, arguments) =>
+        {
+            if (arguments[0] == "status")
+            {
+                File.WriteAllText(deliveriesPath, "{ not valid json");
+                SqliteConnection.ClearAllPools();
+                File.Delete(boardPath);
+                throw new InvalidOperationException("child delivery exploded");
+            }
+
+            return new GitResult(0, string.Empty, string.Empty);
+        };
+        Script(
+            harness.Process,
+            Ok(GithubView(
+                statusCheckRollup: new object[] { Check("SUCCESS") },
+                reviewDecision: "APPROVED")),
+            Ok(),
+            Ok(),
+            Ok(GithubView(state: "MERGED")));
+
+        var finished = harness.Board.MergeDelivery(parent);
+
+        Assert.Equal(TaskStatus.Done, finished.Status);
     }
 
     [Theory]

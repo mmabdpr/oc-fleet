@@ -786,19 +786,42 @@ public sealed partial class FleetBoard
                 {
                     // The child record could not be updated. Surface the lost
                     // failure on the board event log instead of dropping it.
-                    LogDelivery(
-                        childId,
-                        "delivery_child_failure_unsurfaced",
-                        actor,
-                        new DeliveryRecord
-                        {
-                            TaskId = childId,
-                            Branch = string.Empty,
-                            Provider = provider,
-                            LastError = exception.Message,
-                        });
+                    _ = TryLogChildFailure(childId, provider, exception, actor);
                 }
             }
+        }
+    }
+
+    /// <summary>
+    /// Last-resort channel for a child failure that could not be recorded on
+    /// its own delivery. The event log is not guaranteed, and a failed write
+    /// must not turn an already-merged parent into a failed merge, so the
+    /// failure is reported only while the parent keeps its result.
+    /// </summary>
+    private bool TryLogChildFailure(
+        string childId,
+        string provider,
+        Exception exception,
+        string actor)
+    {
+        try
+        {
+            LogDelivery(
+                childId,
+                "delivery_child_failure_unsurfaced",
+                actor,
+                new DeliveryRecord
+                {
+                    TaskId = childId,
+                    Branch = string.Empty,
+                    Provider = provider,
+                    LastError = exception.Message,
+                });
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
         }
     }
 
