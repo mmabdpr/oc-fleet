@@ -987,6 +987,17 @@ public sealed partial class FleetBoard
                 static group => group.Key,
                 static group => group.Select(static verification => verification.HeadSha).ToArray(),
                 StringComparer.Ordinal);
+        var startedRows = database.Events
+            .AsNoTracking()
+            .Where(item => item.TaskId != null && ids.Contains(item.TaskId) && item.Kind == "claimed")
+            .Select(item => new { item.TaskId, item.At })
+            .ToArray();
+        var startedByTask = startedRows
+            .GroupBy(static row => row.TaskId!, StringComparer.Ordinal)
+            .ToDictionary(
+                static group => group.Key,
+                static group => group.Select(static row => row.At).Min(StringComparer.Ordinal)!,
+                StringComparer.Ordinal);
 
         var now = DateTimeOffset.UtcNow;
         var hydrated = new FleetTask[entities.Count];
@@ -1009,6 +1020,7 @@ public sealed partial class FleetBoard
                 BlockCount = stats.BlockCount,
                 ReviewTotal = stats.Total,
                 Verified = verified,
+                StartedAt = startedByTask.GetValueOrDefault(task.Id),
                 LeaseExpired = FleetTime.Parse(task.LeaseUntil) is { } lease && lease < now,
                 CanFinish = task.Status == TaskStatus.Review
                             && stats.Approvals >= task.ReviewCount
@@ -1049,6 +1061,12 @@ public sealed partial class FleetBoard
                        || DependenciesSatisfied(depIds, ReadDependencyStatuses(database, depIds));
         var stats = ReadReviewStats(database, task.Id, task.HeadSha);
         var verified = ReadVerified(database, task.Id, task.HeadSha);
+        var startedAt = database.Events
+            .AsNoTracking()
+            .Where(item => item.TaskId == task.Id && item.Kind == "claimed")
+            .OrderBy(item => item.At)
+            .Select(item => item.At)
+            .FirstOrDefault();
         var leaseExpired = FleetTime.Parse(task.LeaseUntil) is { } lease
                            && lease < DateTimeOffset.UtcNow;
         var hydrated = task with
@@ -1062,6 +1080,7 @@ public sealed partial class FleetBoard
             BlockCount = stats.BlockCount,
             ReviewTotal = stats.Total,
             Verified = verified,
+            StartedAt = startedAt,
             LeaseExpired = leaseExpired,
             CanFinish = task.Status == TaskStatus.Review
                         && stats.Approvals >= task.ReviewCount
