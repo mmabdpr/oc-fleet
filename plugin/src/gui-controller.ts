@@ -626,6 +626,66 @@ export function createRefreshController(state: RefreshState, ports: RefreshPorts
     return { refresh }
 }
 
+/** The side panel tab id the Fleet board uses. */
+export const BOARD_TAB_ID = "board"
+
+/**
+ * Whether a workspace has an initialized Fleet board. "unknown" means the
+ * plugin could not tell, for example because the engine bridge failed; callers
+ * keep the board available instead of treating the workspace as empty.
+ */
+export type BoardPresence = "present" | "absent" | "unknown"
+
+/** Query and write ports for the Fleet board's side tab. */
+export type BoardTabPorts<S> = {
+    boardPresence(directory: string): Promise<BoardPresence>
+    /** This plugin's tab ids stored in the session's side strip. */
+    storedTabs(session: S): readonly string[]
+    closeTab(session: S): void
+}
+
+export type BoardTabRef<S> = {
+    session: S
+    directory: string
+}
+
+/** Map an engine ensure result to a board presence read model. */
+export function boardPresenceOf(result: unknown): BoardPresence {
+    if (typeof result !== "object" || result === null) return "unknown"
+    const initialized = (result as { initialized?: unknown }).initialized
+    if (initialized === true) return "present"
+    if (initialized === false) return "absent"
+    return "unknown"
+}
+
+async function readBoardPresence<S>(directory: string, ports: BoardTabPorts<S>): Promise<BoardPresence> {
+    try {
+        return await ports.boardPresence(directory)
+    } catch {
+        return "unknown"
+    }
+}
+
+/**
+ * Remove this plugin's stored board tab from a session.
+ *
+ * A stored board tab makes the side region show the Fleet board where the
+ * native review pane belongs. Only remove it once the workspace is known to
+ * have no board.
+ */
+export function removeStaleBoardTab<S>(session: S, ports: BoardTabPorts<S>): void {
+    if (!ports.storedTabs(session).includes(BOARD_TAB_ID)) return
+    ports.closeTab(session)
+}
+
+/** Clear stale board tabs from sessions whose workspaces have no board. */
+export async function clearStaleBoardTabs<S>(refs: readonly BoardTabRef<S>[], ports: BoardTabPorts<S>): Promise<void> {
+    for (const ref of refs) {
+        const presence = await readBoardPresence(ref.directory, ports)
+        if (presence === "absent") removeStaleBoardTab(ref.session, ports)
+    }
+}
+
 export type SetupDialogs = {
     alert(options: { title: string; description: string }): Promise<void>
     prompt(options: {
@@ -644,7 +704,7 @@ export type SetupBridge = {
     loop(input: { root: string }): Promise<unknown>
 }
 
-export type SetupPorts = {
+export type SetupPorts = BoardTabPorts<GuiSession> & {
     session(): GuiSession | undefined
     t(key: string): string
     toast(description: string, variant: ToastVariant): void
@@ -672,23 +732,47 @@ export function createSetupController(ports: SetupPorts): SetupController {
     const alertNoSession = () =>
         void ports.dialogs.alert({ title: ports.t("title"), description: ports.t("board.noSession") })
 
+    /**
+     * Open the board unless the workspace is known to have none. Some shell
+     * layouts route a session without a window tab, and a stored board tab
+     * there makes the side region show the Fleet board instead of the native
+     * review pane. A known-empty workspace gets a notice and no side tab.
+     */
+    const show = async (current: GuiSession, mode: "side" | "popup") => {
+        const presence = await readBoardPresence(current.directory, ports)
+        if (presence === "absent") {
+            removeStaleBoardTab(current, ports)
+            ports.toast(ports.t("board.notInitializedDetail"), "default")
+            return
+        }
+        if (mode === "popup") ports.openPopup(current)
+        else ports.openSide(current)
+    }
+
     return {
         open() {
             const current = ports.session()
             if (!current) return alertNoSession()
-            if (ports.viewMode() === "popup") ports.openPopup(current)
-            else ports.openSide(current)
+            void show(current, ports.viewMode())
         },
         switchView(current = ports.session()) {
             if (!current) return alertNoSession()
             const next = ports.viewMode() === "side" ? "popup" : "side"
-            ports.setViewMode(next)
-            if (next === "popup") ports.openPopup(current)
-            else ports.openSide(current)
-            ports.toast(
-                next === "popup" ? "Fleet board opens as a popup." : "Fleet board opens in the side panel.",
-                "default",
-            )
+            void (async () => {
+                const presence = await readBoardPresence(current.directory, ports)
+                if (presence === "absent") {
+                    removeStaleBoardTab(current, ports)
+                    ports.toast(ports.t("board.notInitializedDetail"), "default")
+                    return
+                }
+                ports.setViewMode(next)
+                if (next === "popup") ports.openPopup(current)
+                else ports.openSide(current)
+                ports.toast(
+                    next === "popup" ? "Fleet board opens as a popup." : "Fleet board opens in the side panel.",
+                    "default",
+                )
+            })()
         },
         async run() {
             const current = ports.session()

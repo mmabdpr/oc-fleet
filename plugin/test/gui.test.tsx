@@ -223,6 +223,7 @@ function createHarness(handlers: Record<string, Handler> = {}) {
     const layout = {
         close: vi.fn(),
         open: vi.fn(),
+        stored: vi.fn<(target: unknown) => readonly string[]>(() => []),
         side: { opened: vi.fn(() => false), toggle: vi.fn() },
     }
     const view: { value: { mode: "side" | "popup" } | undefined } = { value: undefined }
@@ -254,7 +255,10 @@ function createHarness(handlers: Record<string, Handler> = {}) {
     const setup = {
         ...shell,
         id: "oc-fleet",
-        sessions: { current: vi.fn(() => undefined as GuiSession | undefined) },
+        sessions: {
+            current: vi.fn(() => undefined as GuiSession | undefined),
+            list: vi.fn<() => Array<{ id: string; location?: { directory: string } }>>(() => []),
+        },
         storage: {
             store: () => ({
                 get value() {
@@ -396,6 +400,77 @@ describe("gui shell", () => {
         expect(registration(harness, TitlebarItem).title).toBe("command.open")
     })
 
+    it("keeps the native side panel usable for a session whose workspace has no board", async () => {
+        const harness = createHarness({ ensure: () => ({ result: { ok: true, initialized: false } }) })
+        harness.setup.sessions.current.mockReturnValue(session())
+        plugin.setup!(harness.setup as never)
+        const commands = harness.registrations
+            .filter((item) => item.token === Command)
+            .map((item) => item.factory() as { id: string; run: () => unknown })
+        const open = commands.find((item) => item.id === "open")!
+
+        open.run()
+        await flush()
+
+        expect(harness.layout.open).not.toHaveBeenCalled()
+        expect(harness.layout.side.toggle).not.toHaveBeenCalled()
+        expect(harness.layout.close).not.toHaveBeenCalled()
+        expect(harness.toasts.at(-1)?.description).toBe("board.notInitializedDetail")
+    })
+
+    it("clears a stored board tab when the board is opened in a workspace without one", async () => {
+        const harness = createHarness({ ensure: () => ({ result: { ok: true, initialized: false } }) })
+        harness.setup.sessions.current.mockReturnValue(session())
+        harness.layout.stored.mockReturnValue(["board"])
+        plugin.setup!(harness.setup as never)
+        const commands = harness.registrations
+            .filter((item) => item.token === Command)
+            .map((item) => item.factory() as { id: string; run: () => unknown })
+        const open = commands.find((item) => item.id === "open")!
+
+        open.run()
+        await flush()
+
+        expect(harness.layout.close).toHaveBeenCalledWith("oc-fleet:board", session())
+        expect(harness.layout.open).not.toHaveBeenCalled()
+    })
+
+    it("clears a stored board tab from a session whose workspace has no board", async () => {
+        const harness = createHarness({ ensure: () => ({ result: { ok: true, initialized: false } }) })
+        const open = { id: "S-open", location: { directory: "/repo" } }
+        harness.setup.sessions.list.mockReturnValue([open])
+        harness.layout.stored.mockReturnValue(["board"])
+        plugin.setup!(harness.setup as never)
+
+        await flush()
+
+        expect(harness.layout.close).toHaveBeenCalledWith("oc-fleet:board", open)
+    })
+
+    it("keeps a stored board tab when the workspace has a board", async () => {
+        const harness = createHarness({ ensure: () => ({ result: { ok: true, initialized: true } }) })
+        harness.setup.sessions.list.mockReturnValue([{ id: "S-open", location: { directory: "/repo" } }])
+        harness.layout.stored.mockReturnValue(["board"])
+        plugin.setup!(harness.setup as never)
+
+        await flush()
+
+        expect(harness.layout.close).not.toHaveBeenCalled()
+    })
+
+    it("does not ask for board presence when no board tab is stored", async () => {
+        const harness = createHarness({ ensure: () => ({ result: { ok: true, initialized: false } }) })
+        harness.setup.sessions.list.mockReturnValue([
+            { id: "S-unrouted" },
+            { id: "S-open", location: { directory: "/repo" } },
+        ])
+        plugin.setup!(harness.setup as never)
+
+        await flush()
+
+        expect(harness.bridge.call).not.toHaveBeenCalledWith(expect.objectContaining({ method: "ensure" }))
+    })
+
     it("renders the side panel board from the registered panel", async () => {
         const harness = createHarness({
             ensure: () => ({ result: { ok: true, initialized: true, version: "1", protocol: 1 } }),
@@ -412,6 +487,7 @@ describe("gui shell", () => {
             expect(mounted.container.textContent).toContain("1 ready")
             expect(mounted.container.textContent).toContain("T-0001")
             button(mounted.container, "board.viewPopup").click()
+            await flush()
             expect(harness.handles).toHaveLength(1)
         } finally {
             mounted.dispose()
@@ -438,13 +514,16 @@ describe("gui shell", () => {
         const command = (id: string) => commands.find((item) => item.id === id)!
 
         command("open").run()
+        await flush()
         expect(harness.layout.side.toggle).toHaveBeenCalledTimes(1)
         expect(harness.layout.open).toHaveBeenCalledWith("oc-fleet:board", session())
 
         command("view").run()
+        await flush()
         expect(harness.handles).toHaveLength(1)
         expect(harness.toasts.at(-1)?.description).toBe("Fleet board opens as a popup.")
         command("view").run()
+        await flush()
         expect(harness.layout.side.toggle).toHaveBeenCalledTimes(1)
         expect(harness.toasts.at(-1)?.description).toBe("Fleet board opens in the side panel.")
 
@@ -475,6 +554,7 @@ describe("gui shell", () => {
             await flush()
             expect(mounted.container.textContent).toContain("Fleet board")
             button(mounted.container, "board.viewSide").click()
+            await flush()
             expect(harness.toasts.at(-1)?.description).toBe("Fleet board opens as a popup.")
             button(mounted.container, "Close").click()
             expect(opened.handle.close).toHaveBeenCalled()
