@@ -70,9 +70,18 @@ jobs:
         run: dotnet build OcFleet.slnx -c Release --no-restore
 
       - name: Run architecture guardrails
-        run: >-
-          dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-build
-          --filter "FullyQualifiedName~OcFleet.Tests.ArchitectureTests"
+        shell: bash
+        run: |
+          dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-build \
+            --filter "FullyQualifiedName~OcFleet.Tests.ArchitectureTests" \
+            --logger "trx;LogFileName=architecture.trx" \
+            --results-directory artifacts/architecture
+          count=$(python3 -c 'import glob, xml.etree.ElementTree as ET; ns={"t":"http://microsoft.com/schemas/VisualStudio/TeamTest/2010"}; print(sum(int(ET.parse(p).getroot().find(".//t:Counters", ns).get("total", "0")) for p in glob.glob("artifacts/architecture/**/*.trx", recursive=True)))')
+          echo "Architecture guardrails executed $count test(s)."
+          if [ "$count" -eq 0 ]; then
+            echo "::error::The architecture guardrail filter matched zero tests; the guard is not running."
+            exit 1
+          fi
 
       - name: Run tests with coverage
         run: >-
@@ -127,6 +136,25 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Assert boundary guard file lists
+        run: |
+          node --input-type=module -e '
+          import { readFileSync, readdirSync } from "node:fs"
+          const manifest = JSON.parse(readFileSync("boundary-manifest.json", "utf8"))
+          for (const [kind, files] of Object.entries(manifest)) {
+            if (!Array.isArray(files) || files.length === 0) {
+              console.error(`Boundary manifest ${kind} list is empty`)
+              process.exit(1)
+            }
+          }
+          const sources = readdirSync("src").filter((name) => name.endsWith(".ts") || name.endsWith(".tsx"))
+          if (sources.length === 0) {
+            console.error("No plugin sources matched the pure-core boundary guard")
+            process.exit(1)
+          }
+          console.log(`Boundary guard covers ${sources.length} source modules`)
+          '
+
       - name: Enforce pure-core boundary guards
         run: npm run lint:boundaries
 
@@ -140,7 +168,23 @@ jobs:
         run: npm run typecheck
 
       - name: Run tests
-        run: npm test
+        env:
+          TEST_OUTPUT: ${{ runner.temp }}/plugin-tests.log
+        run: |
+          set -o pipefail
+          npm test | tee "$TEST_OUTPUT"
+          total=$(node --input-type=module -e '
+          import { readFileSync } from "node:fs"
+          const output = readFileSync(process.env.TEST_OUTPUT, "utf8").replace(/\x1b\[[0-9;]*m/g, "")
+          const summaries = [...output.matchAll(/^(?:# |ℹ )tests (\d+)$/gm)].map((match) => Number(match[1]))
+          const total = summaries.length === 0 ? 0 : Math.max(...summaries)
+          if (total === 0) {
+            console.error("No plugin tests executed; the test runner matched zero tests")
+            process.exit(1)
+          }
+          console.log(total)
+          ')
+          echo "Plugin tests executed: $total"
 
       - name: Run JSX harness tests
         run: npm run test:jsx
