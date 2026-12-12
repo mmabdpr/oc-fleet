@@ -399,6 +399,8 @@ describe("GUI attachment ports", () => {
 })
 
 describe("GUI browser picker", () => {
+    const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
+
     it("creates a browser file input", () => {
         // Arrange
         const create = createBrowserFileInput
@@ -620,6 +622,48 @@ describe("GUI browser picker", () => {
         expect(stop).toHaveBeenCalledOnce()
     })
 
+    it("does not click the input after a synchronous fallback settles", async () => {
+        // Arrange
+        const input = document.createElement("input")
+        const click = vi.spyOn(input, "click")
+        const pending = createBrowserAttachmentPicker(
+            () => input,
+            (cancel) => {
+                cancel()
+                return () => {}
+            },
+        )()
+
+        // Act
+        const result = await pending
+
+        // Assert
+        expect(result).toBeUndefined()
+        expect(click).not.toHaveBeenCalled()
+    })
+
+    it("ignores a fallback cancel after settling", async () => {
+        // Arrange
+        const input = document.createElement("input")
+        const remove = vi.spyOn(input, "remove")
+        let cancel: (() => void) | undefined
+        const pending = createBrowserAttachmentPicker(
+            () => input,
+            (notify) => {
+                cancel = notify
+                return () => {}
+            },
+        )()
+        input.dispatchEvent(new Event("cancel"))
+        await pending
+
+        // Act
+        cancel?.()
+
+        // Assert
+        expect(remove).toHaveBeenCalledOnce()
+    })
+
     it("settles on window focus through the default fallback", async () => {
         // Arrange
         const pending = createBrowserAttachmentPicker(() => document.createElement("input"), undefined)()
@@ -632,7 +676,26 @@ describe("GUI browser picker", () => {
         expect(result).toBeUndefined()
     })
 
-    it("cancels when the window regains focus", () => {
+    it("keeps a selected file when focus fires before the files are installed", async () => {
+        // Arrange
+        const input = document.createElement("input")
+        const pending = createBrowserAttachmentPicker(() => input)()
+        window.dispatchEvent(new Event("focus"))
+        Object.defineProperty(input, "files", {
+            value: [{ name: "diagram.png", type: "image/png", arrayBuffer: async () => new Uint8Array([1]).buffer }],
+            configurable: true,
+        })
+        await tick()
+
+        // Act
+        input.dispatchEvent(new Event("change"))
+        const result = await pending
+
+        // Assert
+        expect(result?.file_name).toBe("diagram.png")
+    })
+
+    it("cancels when the window regains focus", async () => {
         // Arrange
         const cancel = vi.fn()
         const stop = cancelOnWindowFocus(cancel)
@@ -640,6 +703,7 @@ describe("GUI browser picker", () => {
         try {
             // Act
             window.dispatchEvent(new Event("focus"))
+            await tick()
 
             // Assert
             expect(cancel).toHaveBeenCalledOnce()
@@ -648,7 +712,7 @@ describe("GUI browser picker", () => {
         }
     })
 
-    it("stops listening after cleanup", () => {
+    it("stops listening after cleanup", async () => {
         // Arrange
         const cancel = vi.fn()
         const stop = cancelOnWindowFocus(cancel)
@@ -656,6 +720,21 @@ describe("GUI browser picker", () => {
         // Act
         stop()
         window.dispatchEvent(new Event("focus"))
+        await tick()
+
+        // Assert
+        expect(cancel).not.toHaveBeenCalled()
+    })
+
+    it("does not cancel a focus observed before cleanup", async () => {
+        // Arrange
+        const cancel = vi.fn()
+        const stop = cancelOnWindowFocus(cancel)
+        window.dispatchEvent(new Event("focus"))
+
+        // Act
+        stop()
+        await tick()
 
         // Assert
         expect(cancel).not.toHaveBeenCalled()
@@ -1110,6 +1189,10 @@ describe("TUI attachment boundary", () => {
         expect([...bytes]).toEqual([7])
     })
 
+    // The board's canonical limit is AttachmentRules.MaxByteSize in
+    // src/OcFleet.Core/FleetAttachments.cs. The plugin mirrors it in
+    // MAX_ATTACHMENT_BYTES so it can precheck before reading; the two are kept
+    // in sync by review and the pin test below fails if they drift.
     it("uses the board limit by default", async () => {
         // Arrange
         const read = vi.fn(async (_path: string) => new Uint8Array([1]))
