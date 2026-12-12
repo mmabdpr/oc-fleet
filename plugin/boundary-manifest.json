@@ -1,0 +1,31 @@
+{
+  "pureCore": [
+    "src/fleet-guard.ts",
+    "src/fleet-state.ts",
+    "src/gui-board.ts",
+    "src/gui-controller.ts",
+    "src/loop-session.ts",
+    "src/tui-actions.ts",
+    "src/tui-controller.ts",
+    "src/tui-format.ts",
+    "src/tui-keys.ts",
+    "src/tui-panel.ts",
+    "src/tui-types.ts",
+    "src/tui-view.ts",
+    "src/ui-actions.ts",
+    "src/ui-model.ts",
+    "src/version-label.ts"
+  ],
+  "adapters": [
+    "src/engine.ts",
+    "src/gui-attachments.ts",
+    "src/gui-ipc.ts",
+    "src/gui-shell.ts",
+    "src/gui.tsx",
+    "src/loading-log.ts",
+    "src/rpc.ts",
+    "src/server.ts",
+    "src/tui.tsx",
+    "src/version.ts"
+  ]
+}

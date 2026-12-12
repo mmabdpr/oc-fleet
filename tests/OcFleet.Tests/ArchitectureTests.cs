@@ -36,10 +36,23 @@ namespace OcFleet.Tests;
 ///   hand-written code has no exclusion. Coverage instrumentation types injected
 ///   by coverlet at test time are excluded for the same reason: they are a
 ///   measurement shim, not production code the team writes or reviews.
+/// - <c>KanbanProviders.Create</c> constructs <c>GithubKanbanProvider</c> and
+///   <c>GitlabKanbanProvider</c> in Core. That static factory is Core's current
+///   composition point for sync providers, and moving it to an entry point
+///   requires a production refactor outside this guardrail task. The
+///   direct-construction scan pins the two known occurrences instead of
+///   ignoring the types, so the deferral is visible and any additional
+///   construction fails.
 /// - Inheritance-based reuse cannot be inferred from metadata alone, so the
 ///   guard enforces the observable half: no unsealed hand-written class. An
 ///   inheritance relationship that still needs to be extracted can be probed in
 ///   an abstract class without tripping this guard.
+/// - The service-locator and direct-construction checks are textual line
+///   scans. They skip bin/obj and pin the file set with a non-empty assertion,
+///   but they cannot distinguish code from a comment or string literal, follow
+///   aliases or target-typed <c>new()</c>, see factories or reflection, or read
+///   generated source. They are fast tripwires, not a compiler; review still
+///   owns those cases.
 /// - Mutation through a <c>static readonly</c> reference (arrays, dictionaries,
 ///   and serializer options) is not distinguishable from an immutable value by
 ///   reflection. The guard blocks non-readonly static fields and settable static
@@ -63,24 +76,28 @@ public sealed class ArchitectureTests
         "OcFleet.Core.CompiledModels",
     ];
 
+    // KanbanProviders.Create is Core's documented composition point for sync
+    // providers. The two providers hold effectful gh/glab ports, but moving
+    // their construction to an entry point is a production refactor outside
+    // this guardrail task. Pinning the exact file:adapter counts keeps the
+    // deferral explicit: any additional direct construction fails the test.
+    private static readonly string[] DeferredAdapterConstructions =
+    [
+        "src/OcFleet.Core/FleetSyncProviders.cs:GithubKanbanProvider=1",
+        "src/OcFleet.Core/FleetSyncProviders.cs:GitlabKanbanProvider=1",
+    ];
+
     [Fact]
-    public void CoreProjectDoesNotReferenceEntryPointProjects()
+    public void CoreProjectReferencesNoOtherProject()
     {
         // Arrange
         var projectPath = ProjectPath("OcFleet.Core");
-        var forbidden = new[]
-        {
-            "OcFleet.Cli.csproj",
-            "OcFleet.Daemon.csproj",
-            "OcFleet.Engine.csproj",
-            "OcFleet.Tests.csproj",
-        };
 
         // Act
         var references = ProjectReferences(projectPath);
 
         // Assert
-        Assert.Empty(references.Intersect(forbidden, StringComparer.Ordinal));
+        Assert.Empty(references);
     }
 
     [Fact]
@@ -224,9 +241,10 @@ public sealed class ArchitectureTests
     {
         // Arrange
         var tokens = new[] { ".GetService(", ".GetRequiredService(", "BuildServiceProvider(", "ServiceLocator" };
+        var sourceFiles = ProductionSourceFiles().ToArray();
 
         // Act
-        var violations = ProductionSourceFiles()
+        var violations = sourceFiles
             .SelectMany(path => File.ReadLines(path)
                 .Select((line, index) => (Line: line, Number: index + 1))
                 .Where(entry => tokens.Any(token => entry.Line.Contains(token, StringComparison.Ordinal)))
@@ -234,6 +252,7 @@ public sealed class ArchitectureTests
             .ToArray();
 
         // Assert
+        Assert.NotEmpty(sourceFiles);
         Assert.Empty(violations);
     }
 
@@ -244,23 +263,31 @@ public sealed class ArchitectureTests
         var adapters = new[]
         {
             "GitRunnerAdapter",
+            "GithubKanbanProvider",
+            "GitlabKanbanProvider",
+            "SyncCli",
             "SystemDeliveryFileSystem",
             "SystemDeliveryProcess",
             "SystemSyncClock",
             "SystemSyncProcess",
         };
+        var sourceFiles = ProductionSourceFiles("OcFleet.Core").ToArray();
 
         // Act
-        var violations = ProductionSourceFiles("OcFleet.Core")
+        var actual = sourceFiles
             .SelectMany(path => File.ReadLines(path)
-                .Select((line, index) => (Line: line, Number: index + 1))
-                .Where(entry => adapters.Any(adapter =>
-                    entry.Line.Contains($"new {adapter}(", StringComparison.Ordinal)))
-                .Select(entry => $"{RelativePath(path)}:{entry.Number}"))
+                .SelectMany(line => adapters
+                    .Where(adapter => line.Contains($"new {adapter}(", StringComparison.Ordinal))
+                    .Select(adapter =>
+                        $"{RelativePath(path).Replace(Path.DirectorySeparatorChar, '/')}:{adapter}")))
+            .GroupBy(construction => construction, StringComparer.Ordinal)
+            .Select(group => $"{group.Key}={group.Count()}")
+            .Order(StringComparer.Ordinal)
             .ToArray();
 
         // Assert
-        Assert.Empty(violations);
+        Assert.NotEmpty(sourceFiles);
+        Assert.Equal(DeferredAdapterConstructions.Order(StringComparer.Ordinal), actual);
     }
 
     private static string ProjectPath(string project)
