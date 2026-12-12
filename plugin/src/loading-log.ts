@@ -1,5 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, renameSync as rename, rmSync, statSync } from "node:fs"
-import { dirname, resolve } from "node:path"
+import type { PluginFilesystem } from "./ports.ts"
 
 export const LOADING_LOG_MAX_BYTES = 5 * 1024 * 1024
 export const LOADING_LOG_RELATIVE = ".fleet/logs/loading.jsonl"
@@ -16,43 +15,42 @@ export type LoadingLogOptions = {
     now?: Date
 }
 
-/** Absolute path to the per-project loading diagnostics JSONL file. */
-export function loadingLogPath(root: string): string {
-    return resolve(root, LOADING_LOG_RELATIVE)
+/** Narrow loading diagnostics writer and path resolver. */
+export type LoadingLog = {
+    path(root: string): string
+    append(root: string, event: string, data?: LoadingLogData, options?: LoadingLogOptions): string
 }
 
-/**
- * Append one structured loading event. Logging is best-effort and must never
- * break an RPC or an engine lifecycle operation.
- */
-export function appendLoadingLog(
-    root: string,
-    event: string,
-    data: LoadingLogData = {},
-    options: LoadingLogOptions = {},
-): string {
-    const path = loadingLogPath(root)
-    try {
-        mkdirSync(dirname(path), { recursive: true })
-        const entry: LoadingLogData = {
-            ...sanitizeRecord(data),
-            ts: (options.now ?? new Date()).toISOString(),
-            event: sanitizeString(event, 120),
-            root: resolve(root),
-        }
-        const line = `${JSON.stringify(entry)}\n`
-        const maxBytes = options.maxBytes ?? LOADING_LOG_MAX_BYTES
-        if (existsSync(path) && statSync(path).size + Buffer.byteLength(line) > maxBytes) {
-            const rotated = `${path}.1`
-            rmSync(rotated, { force: true })
-            // Rename is atomic; the next append creates a fresh active file.
-            rename(path, rotated)
-        }
-        appendFileSync(path, line, { encoding: "utf8", flag: "a" })
-    } catch {
-        // Diagnostics must never affect the board, engine, or UI.
+/** Build the loading diagnostics adapter over an injected filesystem port. */
+export function createLoadingLog(filesystem: PluginFilesystem): LoadingLog {
+    const path = (root: string): string => filesystem.resolve(root, LOADING_LOG_RELATIVE)
+    return {
+        path,
+        append: (root, event, data = {}, options = {}) => {
+            const target = path(root)
+            try {
+                filesystem.mkdir(filesystem.dirname(target))
+                const entry: LoadingLogData = {
+                    ...sanitizeRecord(data),
+                    ts: (options.now ?? new Date()).toISOString(),
+                    event: sanitizeString(event, 120),
+                    root: filesystem.resolve(root),
+                }
+                const line = `${JSON.stringify(entry)}\n`
+                const maxBytes = options.maxBytes ?? LOADING_LOG_MAX_BYTES
+                if (filesystem.exists(target) && filesystem.stat(target).size + Buffer.byteLength(line) > maxBytes) {
+                    const rotated = `${target}.1`
+                    filesystem.remove(rotated)
+                    // Rename is atomic; the next append creates a fresh active file.
+                    filesystem.rename(target, rotated)
+                }
+                filesystem.append(target, line)
+            } catch {
+                // Diagnostics must never affect the board, engine, or UI.
+            }
+            return target
+        },
     }
-    return path
 }
 
 function sanitizeRecord(value: LoadingLogData): LoadingLogData {

@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs"
+import type { PluginFilesystem } from "./ports.ts"
 
 type PackageMetadata = {
     version?: unknown
@@ -14,12 +14,13 @@ export function pluginVersion(metadata: PackageMetadata, source: URL): string {
     return metadata.version
 }
 
-const metadata = JSON.parse(readFileSync(packageUrl, "utf8")) as PackageMetadata
-
-/** The version displayed by the plugin, sourced from the package manifest. */
-export const PLUGIN_VERSION = pluginVersion(metadata, packageUrl)
+/** Read and validate the plugin package manifest through the filesystem port. */
+export function loadPluginVersion(filesystem: PluginFilesystem, source: URL = packageUrl): string {
+    const metadata = JSON.parse(filesystem.read(source)) as PackageMetadata
+    return pluginVersion(metadata, source)
+}
 
 /** Attach the plugin version to a structured RPC/status payload. */
-export function withPluginVersion<T extends object>(value: T): T & { plugin_version: string } {
-    return { ...value, plugin_version: PLUGIN_VERSION }
+export function withPluginVersion<T extends object>(value: T, version: string): T & { plugin_version: string } {
+    return { ...value, plugin_version: version }
 }

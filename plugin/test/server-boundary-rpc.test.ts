@@ -5,8 +5,11 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { ENGINE_PROTOCOL, ENGINE_VERSION } from "../src/engine.ts"
 import { LOOP_PARENT_KEY, LOOP_TITLE, loopParentKey, loopSessionKey } from "../src/loop-session.ts"
-import { PLUGIN_VERSION } from "../src/version.ts"
+import { nodeFilesystem } from "../src/ports.ts"
+import { loadPluginVersion } from "../src/version.ts"
 import { ROOT, engineMethods, harness, sessionInfo } from "./support/server-boundary.ts"
+
+const PLUGIN_VERSION = loadPluginVersion(nodeFilesystem)
 
 // ---------------------------------------------------------------------------
 // RPC handlers
