@@ -1,5 +1,4 @@
 import assert from "node:assert/strict"
-import type { ChildProcessWithoutNullStreams } from "node:child_process"
 import { EventEmitter } from "node:events"
 import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -13,11 +12,12 @@ import {
     engineFor,
     isUnknownMethod,
     resolveEngine,
-    type EngineClientOptions,
     type EngineCommand,
     type EnginePing,
     type EngineStat,
 } from "../src/engine.ts"
+import type { EngineEnvironment, EnginePorts, EngineProcess, EngineSpawnOptions } from "../src/ports.ts"
+import { defineEnginePortContracts } from "./contracts/engine-ports.ts"
 
 const FAKE_ENGINE: EngineCommand = { command: "fake-engine", args: ["--fake"], label: "fake-engine" }
 
@@ -39,7 +39,7 @@ type FakeChildOptions = {
     throwValue?: unknown
 }
 
-class FakeChild extends EventEmitter {
+class FakeChild extends EventEmitter implements EngineProcess {
     pid = 4242
     killed = false
     readonly writes: string[] = []
@@ -75,10 +75,6 @@ class FakeChild extends EventEmitter {
         return true
     }
 
-    asChild(): ChildProcessWithoutNullStreams {
-        return this as unknown as ChildProcessWithoutNullStreams
-    }
-
     private onWrite(data: string, callback?: (error?: Error | null) => void): boolean {
         this.writes.push(data)
         if (this.writeMode === "throw") {
@@ -109,21 +105,43 @@ type SpawnCall = {
     }
 }
 
-type SpawnFunction = (command: string, args: readonly string[], options: unknown) => ChildProcessWithoutNullStreams
+type SpawnFunction = (command: string, args: readonly string[], options: EngineSpawnOptions) => EngineProcess
 
 function fakeSpawn(children: FakeChild[]) {
     const calls: SpawnCall[] = []
     let next = 0
     const spawnProcess: SpawnFunction = (command, args, options) => {
-        calls.push({ command, args, options: options as SpawnCall["options"] })
+        calls.push({ command, args, options })
         const child = children[next]
         next += 1
         if (!child) {
             throw new Error("fake spawn received no child")
         }
-        return child.asChild()
+        return child
     }
     return { spawn: spawnProcess, calls }
+}
+
+type FakeEnvironmentOptions = {
+    variables?: Record<string, string | undefined>
+    home?: string
+    moduleDirectory?: string
+    exists?: (path: string) => boolean
+    statMtime?: EngineStat
+}
+
+/** In-memory environment port for collaboration tests. */
+function fakeEnvironment(options: FakeEnvironmentOptions = {}): EngineEnvironment {
+    const variables = options.variables ?? {}
+    return {
+        variable: (name) => variables[name],
+        variables: (overrides) => ({ ...variables, ...overrides }),
+        home: () => options.home ?? "/home/tester",
+        join: (...segments) => join(...segments),
+        moduleDirectory: () => options.moduleDirectory ?? "/repo/plugin/src",
+        exists: options.exists ?? (() => false),
+        statMtime: options.statMtime ?? (() => null),
+    }
 }
 
 type MakeClientOptions = {
@@ -135,22 +153,30 @@ type MakeClientOptions = {
     statMtime?: EngineStat
     requestTimeoutMs?: number
     idleStopMs?: number
+    ports?: Partial<EnginePorts>
 }
 
 function makeClient(options: MakeClientOptions = {}) {
     const root = options.root ?? "/tmp/oc-fleet-engine-test"
     const children = options.children ?? [new FakeChild()]
     const spawner = fakeSpawn(children)
+    const environment = options.ports?.environment ?? fakeEnvironment()
+    const ports: EnginePorts = {
+        spawn: spawner.spawn,
+        clock: { now: () => 1_000 },
+        environment,
+        ...options.ports,
+    }
     const client = new EngineClient(root, {
         dotnet: options.dotnet,
         logging: options.logging ?? false,
-        spawn: spawner.spawn as unknown as NonNullable<EngineClientOptions["spawn"]>,
+        ports,
         engineCommand: () => (options.engine === undefined ? FAKE_ENGINE : options.engine),
         statMtime: options.statMtime,
         requestTimeoutMs: options.requestTimeoutMs ?? 600_000,
         idleStopMs: options.idleStopMs ?? 600_000,
     })
-    return { client, children, spawner, root }
+    return { client, children, spawner, root, environment, ports }
 }
 
 async function waitFor(predicate: () => boolean, label = "condition"): Promise<void> {
@@ -196,7 +222,12 @@ async function arrangeRestartableClient(mtime: MutableMtime) {
 }
 
 function stubPingClient(responses: Array<EnginePing | Error | string>) {
-    const client = new EngineClient("/tmp/project", { logging: false })
+    const client = new EngineClient("/tmp/project", {
+        logging: false,
+        engineCommand: () => FAKE_ENGINE,
+        statMtime: () => null,
+        ports: { clock: { now: () => 0 }, environment: fakeEnvironment() },
+    })
     let stops = 0
     let pings = 0
 
@@ -258,21 +289,33 @@ test("engineFor stops legacy registries and reuses only a matching engine", () =
 
 test("resolveEngine prefers OC_FLEET_ENGINE and builds dll and executable commands", () => {
     const dll = "/opt/oc-fleet/oc-fleet-engine.dll"
-    const home = "/home/tester"
+    const environment = fakeEnvironment({
+        variables: { OC_FLEET_ENGINE: dll },
+        exists: (path) => path === dll,
+    })
 
-    assert.deepEqual(resolveEngine({ env: { OC_FLEET_ENGINE: dll }, exists: (path) => path === dll, home }), {
+    assert.deepEqual(resolveEngine({ environment }), {
         command: "dotnet",
         args: [dll],
         label: dll,
     })
 
-    assert.deepEqual(
-        resolveEngine({ env: { OC_FLEET_ENGINE: dll, OC_FLEET_DOTNET: "/opt/dotnet" }, exists: () => true, home }),
-        { command: "/opt/dotnet", args: [dll], label: dll },
-    )
+    const dotnetEnvironment = fakeEnvironment({
+        variables: { OC_FLEET_ENGINE: dll, OC_FLEET_DOTNET: "/opt/dotnet" },
+        exists: () => true,
+    })
+    assert.deepEqual(resolveEngine({ environment: dotnetEnvironment }), {
+        command: "/opt/dotnet",
+        args: [dll],
+        label: dll,
+    })
 
     const executable = "/opt/oc-fleet/oc-fleet-engine"
-    assert.deepEqual(resolveEngine({ env: { OC_FLEET_ENGINE: executable }, exists: () => true, home }), {
+    const executableEnvironment = fakeEnvironment({
+        variables: { OC_FLEET_ENGINE: executable },
+        exists: () => true,
+    })
+    assert.deepEqual(resolveEngine({ environment: executableEnvironment }), {
         command: executable,
         args: [],
         label: executable,
@@ -283,12 +326,14 @@ test("resolveEngine falls back through repo and home candidates or returns null"
     const home = "/home/tester"
     const checked: string[] = []
     const missing = resolveEngine({
-        env: {},
-        exists: (path) => {
-            checked.push(path)
-            return false
-        },
-        home,
+        environment: fakeEnvironment({
+            variables: {},
+            home,
+            exists: (path) => {
+                checked.push(path)
+                return false
+            },
+        }),
     })
 
     assert.equal(missing, null)
@@ -298,7 +343,12 @@ test("resolveEngine falls back through repo and home candidates or returns null"
     assert.ok(checked[2].endsWith(join(".local", "share", "oc-fleet", "engine", "oc-fleet-engine.dll")))
 
     const homeDll = checked[2]
-    assert.deepEqual(resolveEngine({ env: {}, exists: (path) => path === homeDll, home }), {
+    const homeEnvironment = fakeEnvironment({
+        variables: {},
+        home,
+        exists: (path) => path === homeDll,
+    })
+    assert.deepEqual(resolveEngine({ environment: homeEnvironment }), {
         command: "dotnet",
         args: [homeDll],
         label: homeDll,
@@ -325,6 +375,7 @@ test("call writes JSON-RPC requests, resolves replies, and reuses the child", as
     assert.equal(spawner.calls.length, 1)
     assert.equal(spawner.calls[0].command, FAKE_ENGINE.command)
     assert.deepEqual(spawner.calls[0].args, FAKE_ENGINE.args)
+    assert.equal(spawner.calls[0].options.cwd, "/home/tester")
     assert.equal(spawner.calls[0].options.env?.DOTNET_NOLOGO, "1")
     assert.equal(spawner.calls[0].options.env?.DOTNET_CLI_TELEMETRY_OPTOUT, "1")
 
@@ -660,6 +711,33 @@ test("logging writes lifecycle diagnostics to the project loading log", async (t
     assert.match(log, /"event":"engine_stop"/)
 })
 
+test("ensure measures elapsed time through the injected clock", async () => {
+    // Arrange
+    let now = 1_000
+    const clockReads: number[] = []
+    const client = new EngineClient("/tmp/project", {
+        logging: false,
+        engineCommand: () => FAKE_ENGINE,
+        statMtime: () => null,
+        ports: {
+            clock: {
+                now: () => {
+                    clockReads.push(now)
+                    return now++
+                },
+            },
+            environment: fakeEnvironment(),
+        },
+    })
+    client.ping = async () => pingInfo()
+
+    // Act
+    await client.ensure()
+
+    // Assert
+    assert.deepEqual(clockReads, [1_000, 1_001])
+})
+
 test("ensure restarts a reported-not-ok engine and surfaces persistent mismatch", async () => {
     const reported = stubPingClient([pingInfo({ ok: false }), pingInfo({ ok: false })])
     await assert.rejects(reported.client.ensure(), /oc-fleet engine reported not ok; rebuild/)
@@ -856,3 +934,5 @@ test("ensure keeps the replacement tracked after the superseded child exits", as
     assert.equal(spawner.calls.length, 2)
     client.stop()
 })
+
+defineEnginePortContracts()

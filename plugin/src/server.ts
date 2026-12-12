@@ -5,6 +5,7 @@ import { Plugin } from "@opencode/plugin"
 import { assertFleetToolAllowed } from "./fleet-guard.ts"
 import { engineFor } from "./engine.ts"
 import { appendLoadingLog, loadingLogPath } from "./loading-log.ts"
+import { nodeEnginePorts } from "./ports.ts"
 import {
     LOOP_AGENT,
     LOOP_PARENT_KEY,
@@ -1978,7 +1979,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
 }
 
 const serverDeps: FleetServerDeps = {
-    engine: engineFor,
+    engine: (projectRoot) => engineFor(projectRoot, { ports: nodeEnginePorts }),
     loading: appendLoadingLog,
     loadingLogPath,
     maintenanceLease: createFileMaintenanceLease(Date.now, (line) => console.warn(line)),
