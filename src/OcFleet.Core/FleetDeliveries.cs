@@ -14,6 +14,25 @@ public sealed record DeliveryRecord
     /// board from its configured base branch.
     /// </summary>
     public string? BaseBranch { get; init; }
+
+    /// <summary>
+    /// Explicit base-branch override for this task or branch. When set it wins
+    /// over both the derived stack base and the configured base.
+    /// </summary>
+    public string? BaseBranchOverride { get; init; }
+
+    /// <summary>
+    /// Task whose unmerged branch this delivery is stacked on. Null for
+    /// single-root delivery.
+    /// </summary>
+    public string? StackParentId { get; init; }
+
+    /// <summary>
+    /// One-based position of this task in its delivery stack. Null when the
+    /// task is a single-root task.
+    /// </summary>
+    public int? StackOrder { get; init; }
+
     public int? PullRequestNumber { get; init; }
     public string? Url { get; init; }
     public string? HeadSha { get; init; }
@@ -43,6 +62,90 @@ public sealed class DeliveryBook
 {
     public int Schema { get; init; } = 1;
     public List<DeliveryRecord> Tasks { get; init; } = [];
+}
+
+/// <summary>
+/// Resolved delivery target for one task. The base branch is the branch the
+/// request targets; stack metadata is populated only when the task is built on
+/// a parent or dependency that has not merged yet.
+/// </summary>
+public sealed record DeliveryStackPlan(
+    string BaseBranch,
+    string? StackParentId,
+    int? StackOrder,
+    string? BaseBranchOverride);
+
+/// <summary>
+/// Derives a task's delivery base and stack position from its parent and
+/// dependency metadata. An in-flight parent or dependency with a branch is a
+/// stack parent; a completed dependency already merged into the configured
+/// base is not. An explicit override always wins over the derived base.
+/// </summary>
+public static class DeliveryStackPlanner
+{
+    public static DeliveryStackPlan Resolve(
+        FleetTask task,
+        IReadOnlyDictionary<string, FleetTask> tasks,
+        string configuredBase,
+        string? baseBranchOverride = null)
+    {
+        var overrideBranch = string.IsNullOrWhiteSpace(baseBranchOverride)
+            ? null
+            : baseBranchOverride.Trim();
+        var parent = FindStackParent(task, tasks);
+        var baseBranch = overrideBranch ?? parent?.Branch ?? configuredBase;
+        return new DeliveryStackPlan(
+            baseBranch,
+            parent?.Id,
+            parent is null ? null : StackOrder(task, tasks),
+            overrideBranch);
+    }
+
+    /// <summary>
+    /// A parent is a stack parent only when its branch exists and it is still
+    /// in flight. Plain dependencies are considered after the parent, and only
+    /// the same in-flight rule qualifies them.
+    /// </summary>
+    private static FleetTask? FindStackParent(
+        FleetTask task,
+        IReadOnlyDictionary<string, FleetTask> tasks)
+    {
+        if (task.ParentId is { } parentId
+            && tasks.TryGetValue(parentId, out var parent)
+            && IsStackParent(parent))
+        {
+            return parent;
+        }
+
+        return task.Deps
+            .Where(tasks.ContainsKey)
+            .Select(dependency => tasks[dependency])
+            .Where(IsStackParent)
+            .OrderBy(candidate => candidate.Id, StringComparer.Ordinal)
+            .FirstOrDefault();
+    }
+
+    private static bool IsStackParent(FleetTask task) =>
+        !string.IsNullOrWhiteSpace(task.Branch)
+        && task.Status is TaskStatus.Doing or TaskStatus.Review;
+
+    /// <summary>
+    /// Counts the task and each stack ancestor. The seen set stops a malformed
+    /// parent cycle instead of looping forever.
+    /// </summary>
+    private static int StackOrder(FleetTask task, IReadOnlyDictionary<string, FleetTask> tasks)
+    {
+        var order = 1;
+        var current = task;
+        var seen = new HashSet<string>(StringComparer.Ordinal) { task.Id };
+        while (FindStackParent(current, tasks) is { } parent && seen.Add(parent.Id))
+        {
+            order++;
+            current = parent;
+        }
+
+        return order;
+    }
 }
 
 /// <summary>
