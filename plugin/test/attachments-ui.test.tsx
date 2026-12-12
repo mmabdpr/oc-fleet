@@ -2,9 +2,10 @@ import type { JSX } from "solid-js"
 import { createComponent } from "solid-js"
 import { render } from "solid-js/web"
 import { PluginContextProvider } from "@opencode/plugin/tui"
-import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { fileURLToPath, URL as NodeURL } from "node:url"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { type AttachmentMetadata } from "../src/ui-model.ts"
 import type { AttachmentPick } from "../src/ui-actions.ts"
@@ -32,9 +33,10 @@ import type { TaskDetail } from "../src/gui-controller.ts"
 
 // Test kinds: the ports, picker, model, and command tests are state-based unit
 // tests over injected narrow ports. The TaskDetailPanel and DetailView renders
-// are collaboration tests between the JSX surface and those ports. The local
-// file read adapter is a thin external-boundary test; the child-process runner
-// is a state-based unit test over its injected spawn port.
+// are collaboration tests between the JSX surface and those ports. The size pin
+// is a cross-language contract test against the C# board rule. The local file
+// read adapter is a thin external-boundary test; the child-process runner is a
+// state-based unit test over its injected spawn port.
 
 const attachment: AttachmentMetadata = {
     id: "A-0001",
@@ -514,6 +516,69 @@ describe("GUI browser picker", () => {
         expect(result?.file_name).toBe("diagram.png")
     })
 
+    it("keeps a selected file when the fallback fires before the change event", async () => {
+        // Arrange
+        const input = document.createElement("input")
+        Object.defineProperty(input, "files", {
+            value: [{ name: "diagram.png", type: "image/png", arrayBuffer: async () => new Uint8Array([1]).buffer }],
+            configurable: true,
+        })
+        let cancel: (() => void) | undefined
+        const pending = createBrowserAttachmentPicker(
+            () => input,
+            (notify) => {
+                cancel = notify
+                return () => {}
+            },
+        )()
+
+        // Act
+        cancel?.()
+        input.dispatchEvent(new Event("change"))
+        const result = await pending
+
+        // Assert
+        expect(result?.file_name).toBe("diagram.png")
+    })
+
+    it("settles through the fallback when the input exposes oncancel", async () => {
+        // Arrange
+        const input = document.createElement("input")
+        Object.defineProperty(input, "oncancel", { value: null, configurable: true })
+        let cancel: (() => void) | undefined
+        const pending = createBrowserAttachmentPicker(
+            () => input,
+            (notify) => {
+                cancel = notify
+                return () => {}
+            },
+        )()
+
+        // Act
+        cancel?.()
+        const result = await pending
+
+        // Assert
+        expect(result).toBeUndefined()
+    })
+
+    it("stops the fallback when the input cancel event settles", async () => {
+        // Arrange
+        const input = document.createElement("input")
+        const stop = vi.fn()
+        const pending = createBrowserAttachmentPicker(
+            () => input,
+            () => stop,
+        )()
+
+        // Act
+        input.dispatchEvent(new Event("cancel"))
+        await pending
+
+        // Assert
+        expect(stop).toHaveBeenCalledOnce()
+    })
+
     it("stops the fallback after a selection", async () => {
         // Arrange
         const input = document.createElement("input")
@@ -557,7 +622,7 @@ describe("GUI browser picker", () => {
 
     it("settles on window focus through the default fallback", async () => {
         // Arrange
-        const pending = createBrowserAttachmentPicker(() => document.createElement("input"))()
+        const pending = createBrowserAttachmentPicker(() => document.createElement("input"), undefined)()
 
         // Act
         window.dispatchEvent(new Event("focus"))
@@ -649,6 +714,54 @@ describe("GUI browser picker", () => {
 
         // Assert
         await expect(pending).rejects.toThrow("missing_file")
+    })
+
+    it("rejects when clicking the input throws", async () => {
+        // Arrange
+        const input = document.createElement("input")
+        input.click = () => {
+            throw new Error("click_blocked")
+        }
+
+        // Act
+        const pending = createBrowserAttachmentPicker(() => input)()
+
+        // Assert
+        await expect(pending).rejects.toThrow("click_blocked")
+    })
+
+    it("removes the input when clicking the input throws", async () => {
+        // Arrange
+        const input = document.createElement("input")
+        input.click = () => {
+            throw new Error("click_blocked")
+        }
+
+        // Act
+        const pending = createBrowserAttachmentPicker(() => input)()
+        await pending.catch(() => {})
+
+        // Assert
+        expect(document.body.contains(input)).toBe(false)
+    })
+
+    it("stops the fallback when clicking the input throws", async () => {
+        // Arrange
+        const input = document.createElement("input")
+        input.click = () => {
+            throw new Error("click_blocked")
+        }
+        const stop = vi.fn()
+        const pending = createBrowserAttachmentPicker(
+            () => input,
+            () => stop,
+        )()
+
+        // Act
+        await pending.catch(() => {})
+
+        // Assert
+        expect(stop).toHaveBeenCalledOnce()
     })
 
     it("adds a picked file", async () => {
@@ -1007,6 +1120,23 @@ describe("TUI attachment boundary", () => {
 
         // Assert
         expect([...bytes]).toEqual([1])
+    })
+
+    it("pins the attachment size limit to the board rule", async () => {
+        // Arrange
+        const source = await readFile(
+            fileURLToPath(new NodeURL("../../src/OcFleet.Core/FleetAttachments.cs", import.meta.url)),
+            "utf8",
+        )
+        const match = /public const int MaxByteSize = (\d+) \* (\d+) \* (\d+);/.exec(source)
+        if (!match) throw new Error("AttachmentRules.MaxByteSize was not found in FleetAttachments.cs")
+        const boardLimit = Number(match[1]) * Number(match[2]) * Number(match[3])
+
+        // Act
+        const limit = MAX_ATTACHMENT_BYTES
+
+        // Assert
+        expect(limit).toBe(boardLimit)
     })
 })
 
