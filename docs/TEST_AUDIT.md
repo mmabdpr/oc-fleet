@@ -7,10 +7,10 @@ that are integrated in the sense used there: a test whose result depends on more
 than one non-trivial behavior of our own code.
 
 - Baseline: `dev` at `02eac3a` (the boundary-testing doctrine merge).
-- Scope: 45 .NET test files and 32 plugin test files, plus the plugin test
-  setup/support files.
-- Verification: the suites are green at the baseline. `dotnet test` passes
-  1,548 cases; the plugin node suite passes 643 cases and the JSX suite passes
+- Scope: 45 .NET test files and 33 plugin test files, plus the plugin shared
+  contract and setup/support files.
+- Verification: the suites are green on this revision. `dotnet test` passes
+  1,548 cases; the plugin node suite passes 714 cases and the JSX suite passes
   117 cases.
 - This audit changes no production or test code. It is a documentation change
   only.
@@ -45,7 +45,7 @@ are named in the group column.
 | Area | Files | Cases | Dominant kinds | Integrated clusters |
 | --- | --- | --- | --- | --- |
 | .NET tests | 45 | 1,548 | unit, collaboration, thin boundary | 15 |
-| Plugin tests | 32 | 760 (643 node + 117 JSX) | unit, collaboration, contract, thin boundary | 6 |
+| Plugin tests | 33 | 831 (714 node + 117 JSX) | unit, collaboration, contract, thin boundary | 6 |
 
 The .NET suite is mostly healthy microtests and collaboration tests. The large
 concentration of integrated coverage is in board lifecycle and delivery:
@@ -488,6 +488,9 @@ verification, archive)
 
 | File | Group / describe | Count | Kind(s) | Note |
 | --- | --- | --- | --- | --- |
+| `contracts/engine-ports.ts` | clock, environment, and process port contracts (run via `engine.test.ts`) | 13 | Contract / Boundary | Real clock and environment; thin real-process cwd, env, stdin, and exit checks. |
+| `contracts/filesystem.ts` | filesystem adapter contracts (run via `loading-log.test.ts`) | 21 | Contract / Boundary | Real temporary filesystem; the in-memory fake is support, not a contract subject. |
+| `contracts/session-client.ts` | session-client and id adapter contracts (run via `server-boundary-lifecycle.test.ts`) | 14 | Contract | Fake session host; host failures reach the caller. |
 | `attachments.test.ts` | attachment tool contract | 6 | Contract | Narrow inputs and typed RPC through a fake engine. |
 | `attachments-ui-actions.test.ts` | attachment model | — | Unit | Model derivation. |
 | `attachments-ui-actions.test.ts` | attachment commands | — | Collaboration | Fake ports. |
@@ -496,7 +499,7 @@ verification, archive)
 | `attachments-ui.test.tsx` | GUI task detail, TUI attachment boundary and detail | — | Unit / Boundary | Render assertions are unit; the local reader group uses a real temporary file. |
 | `coverage-merge.test.ts` | coverage merge and gate | 8 | Unit | Merge precedence, missing file, threshold. |
 | `engine-ensure.test.ts` | engine ensure/restart | 5 | Collaboration | Version/protocol mismatch, restart, incompatibility. |
-| `engine.test.ts` | process port and JSON-RPC | 37 | Collaboration / Contract | Fake child, stream, spawner; real filesystem for candidate resolution. |
+| `engine.test.ts` | process port and JSON-RPC client | 41 | Collaboration / Contract | Fake child, stream, spawner; real filesystem for candidate resolution; imports the engine-port contracts. |
 | `fleet-guard.test.ts` | command guard | 9 | Unit | Direct, absolute, wrapped commands; depth; identity. |
 | `fleet-state.test.ts` | board error classification | 5 | Unit | Missing board and error states. |
 | `gui-board.test.ts` | lanes, spinner, navigation, reset | 9 | Unit | Pure helpers. |
@@ -633,9 +636,11 @@ metadata.
 
 ## Maintenance
 
-- Re-run the inventory when a test file is added, removed, or split.
-- Every new test group must be classified here in the same pull request that
-  adds it.
+- Re-run the inventory when a test file or shared contract group is added,
+  removed, or split.
+- Every new test group, including a shared contract group under
+  `plugin/test/contracts/`, must be classified here in the same pull request
+  that adds it, listed against the suite that invokes it.
 - An integrated test that gains a replacement moves from the register to a
   short retained-boundary note; do not leave a stale entry.
 - Retained boundary tests stay thin: adapter semantics only, never business
