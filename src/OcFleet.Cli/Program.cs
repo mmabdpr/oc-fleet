@@ -891,7 +891,8 @@ internal sealed class FleetBoardSource(IRootLocator roots, OcFleet.Core.IBoardSo
     {
         var board = boards.Open(roots.Find(explicitRoot));
         var queries = new BoardQueryHandler(new FleetBoardReadAdapter(board));
-        return new FleetBoardAdapter(board, queries);
+        var commands = new BoardCommandHandler(new FleetBoardWriteAdapter(board));
+        return new FleetBoardAdapter(board, queries, commands);
     }
 }
 
@@ -1027,14 +1028,17 @@ internal interface IBoard
     string Render(string format);
 }
 
-internal sealed class FleetBoardAdapter(FleetBoard board, BoardQueryHandler queries) : IBoard
+internal sealed class FleetBoardAdapter(
+    FleetBoard board,
+    BoardQueryHandler queries,
+    BoardCommandHandler commands) : IBoard
 {
     public string Root => board.Root;
 
-    public FleetTask AddTask(AddTaskRequest request) => board.AddTask(request);
+    public FleetTask AddTask(AddTaskRequest request) => commands.Add(request);
 
     public FleetTask Refine(string id, bool ready, UpdateTaskRequest changes) =>
-        board.Refine(id, ready, changes: changes);
+        commands.Refine(id, ready, changes);
 
     public FleetTask AddDependency(string id, string dependsOn) => board.AddDependency(id, dependsOn);
 
@@ -1047,10 +1051,10 @@ internal sealed class FleetBoardAdapter(FleetBoard board, BoardQueryHandler quer
     public BoardStatus StatusSummary() => queries.Status().Status;
 
     public FleetTask? ClaimNext(string owner, string? session, int? leaseMinutes) =>
-        board.ClaimNext(owner, session, leaseMinutes);
+        commands.ClaimNext(owner, session, leaseMinutes);
 
     public FleetTask ClaimTask(string id, string owner, string? session, int? leaseMinutes) =>
-        board.ClaimTask(id, owner, session, leaseMinutes);
+        commands.Claim(id, owner, session, leaseMinutes);
 
     public FleetTask AttachSession(string id, string session) => board.AttachSession(id, session);
 
@@ -1062,7 +1066,7 @@ internal sealed class FleetBoardAdapter(FleetBoard board, BoardQueryHandler quer
     public FleetTask Handoff(string id, string note, string next) => board.Handoff(id, note, next);
 
     public FleetTask Submit(string id, string summary, string? head, string evidence, string[] tests) =>
-        board.Submit(id, summary, head, evidence, tests);
+        commands.Submit(id, summary, head, evidence, tests);
 
     public FleetTask RecordReview(
         string id,
@@ -1078,7 +1082,7 @@ internal sealed class FleetBoardAdapter(FleetBoard board, BoardQueryHandler quer
         board.RecordVerification(id, status, evidence, session);
 
     public FleetTask Finish(string id, string summary, string? degradedReview, bool force) =>
-        board.Finish(id, summary, degradedReview, force);
+        commands.Finish(id, summary, degradedReview, force);
 
     public IntegrationResult Integrate(
         IReadOnlyList<string>? tasks,
@@ -1090,7 +1094,7 @@ internal sealed class FleetBoardAdapter(FleetBoard board, BoardQueryHandler quer
 
     public GcResult GarbageCollect(bool force, bool dryRun) => board.GarbageCollect(force, dryRun);
 
-    public FleetTask BlockTask(string id, string reason) => board.BlockTask(id, reason);
+    public FleetTask BlockTask(string id, string reason) => commands.Block(id, reason);
 
     public FleetTask Unblock(string id) => board.Unblock(id);
 

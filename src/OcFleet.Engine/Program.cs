@@ -1839,7 +1839,8 @@ internal sealed class FleetBoardSource : IEngineBoardSource
 
         var board = _boards.Open(root);
         var queries = new BoardQueryHandler(new FleetBoardReadAdapter(board));
-        return new FleetBoardAdapter(board, queries);
+        var commands = new BoardCommandHandler(new FleetBoardWriteAdapter(board));
+        return new FleetBoardAdapter(board, queries, commands);
     }
 }
 
@@ -1947,12 +1948,15 @@ internal interface IEngineBoard
     string Render(string format);
 }
 
-internal sealed class FleetBoardAdapter(FleetBoard board, BoardQueryHandler queries) : IEngineBoard
+internal sealed class FleetBoardAdapter(
+    FleetBoard board,
+    BoardQueryHandler queries,
+    BoardCommandHandler commands) : IEngineBoard
 {
-    public FleetTask AddTask(AddTaskRequest request) => board.AddTask(request);
+    public FleetTask AddTask(AddTaskRequest request) => commands.Add(request);
 
     public FleetTask Refine(string id, bool ready, string actor, UpdateTaskRequest changes) =>
-        board.Refine(id, ready, actor, changes);
+        commands.Refine(id, ready, changes, actor);
 
     public FleetTask AddDependency(string id, string dependsOn) => board.AddDependency(id, dependsOn);
 
@@ -1972,10 +1976,10 @@ internal sealed class FleetBoardAdapter(FleetBoard board, BoardQueryHandler quer
     public IReadOnlyList<BoardTask> BoardTasks() => queries.BoardCards().Tasks;
 
     public FleetTask? ClaimNext(string owner, string? session, int? leaseMinutes) =>
-        board.ClaimNext(owner, session, leaseMinutes);
+        commands.ClaimNext(owner, session, leaseMinutes);
 
     public FleetTask ClaimTask(string id, string owner, string? session, int? leaseMinutes) =>
-        board.ClaimTask(id, owner, session, leaseMinutes);
+        commands.Claim(id, owner, session, leaseMinutes);
 
     public FleetTask AttachSession(string id, string session) => board.AttachSession(id, session);
 
@@ -1998,7 +2002,7 @@ internal sealed class FleetBoardAdapter(FleetBoard board, BoardQueryHandler quer
     public FleetTask Handoff(string id, string note, string next) => board.Handoff(id, note, next);
 
     public FleetTask Submit(string id, string summary, string? head, string evidence, IReadOnlyList<string> tests) =>
-        board.Submit(id, summary, head, evidence, tests);
+        commands.Submit(id, summary, head, evidence, tests);
 
     public FleetTask RecordReview(
         string id,
@@ -2018,7 +2022,7 @@ internal sealed class FleetBoardAdapter(FleetBoard board, BoardQueryHandler quer
         board.RecordVerification(id, status, evidence, session);
 
     public FleetTask Finish(string id, string summary, string? degradedReview, bool force) =>
-        board.Finish(id, summary, degradedReview, force);
+        commands.Finish(id, summary, degradedReview, force);
 
     public DeliveryRecord Deliver(string id, string actor) => board.Deliver(id, actor);
 
@@ -2047,7 +2051,7 @@ internal sealed class FleetBoardAdapter(FleetBoard board, BoardQueryHandler quer
         board.GarbageCollect(force, dryRun, actor);
 
     public FleetTask BlockTask(string id, string reason, string actor) =>
-        board.BlockTask(id, reason, actor);
+        commands.Block(id, reason, actor);
 
     public FleetTask CancelTask(string id, string reason, string actor) =>
         board.CancelTask(id, reason, actor);
@@ -2069,7 +2073,7 @@ internal sealed class FleetBoardAdapter(FleetBoard board, BoardQueryHandler quer
         board.AddAssumption(text, why, taskId, reversible, actor);
 
     public FleetTask ArchiveTask(string id, string reason, string actor) =>
-        board.ArchiveTask(id, reason, actor);
+        commands.Archive(id, reason, actor);
 
     public FleetTask RestoreTask(string id, string actor) => board.RestoreTask(id, actor);
 
