@@ -2,8 +2,13 @@
 // with a fake host, storage, engine, and session ports; decisions are scripted
 // through the narrow engine port.
 import assert from "node:assert/strict"
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { dirname, join } from "node:path"
 import test from "node:test"
 import { LOOP_SESSION_KEY, LOOP_TITLE, loopSessionKey } from "../src/loop-session.ts"
+import { createFileMaintenanceLease } from "../src/server.ts"
+import type { MaintenanceLease } from "../src/server.ts"
 import {
     PARENT,
     ROOT,
@@ -1313,6 +1318,374 @@ test("paused maintenance logs unexpected failures instead of rejecting the poll"
         // Assert
         assert.match(h.logs.error.find((line) => line.includes("paused context maintenance")) ?? "", /storage offline/)
         assert.deepEqual(h.sessionCalls.compact, [])
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+// ---------------------------------------------------------------------------
+// Maintenance serialization (collaboration): the timer, a manual paused tick,
+// and separate plugin instances must not compact the same root concurrently.
+// The file lease tests below are true external-boundary integration: they use
+// the real filesystem in a temporary directory.
+// ---------------------------------------------------------------------------
+
+test("concurrent paused maintenance triggers compact once per root", async () => {
+    // Arrange
+    const h = await harness()
+    const status = deferred<{ paused: boolean; context_limit: number }>()
+    try {
+        h.setEngine("loop_ticker", () => false)
+        h.setEngine("loop_preflight", () => ({ initialized: true, paused: true, paused_reason: "maintenance" }))
+        h.setEngine("loop_status", () => status.promise)
+        h.setEngine("loop_decision", () => ({ action: "compact", reason: "context is full" }))
+        h.storage.values.set(loopSessionKey(ROOT), "ses_loop")
+        h.behavior.get = async (sessionID) => loopInfo(sessionID)
+        h.behavior.context = async () => [{ type: "assistant", text: "", tokens: { input: 350_000 } }]
+
+        // Act
+        h.interval()
+        await flush()
+        const tick = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+        status.resolve({ paused: true, context_limit: 350_000 })
+        await flush()
+
+        // Assert
+        assert.deepEqual(tick, { started: false, reason: "fleet auto-ticks are paused: maintenance" })
+        assert.deepEqual(h.sessionCalls.compact, ["ses_loop"])
+        assert.equal(h.engineCalls.filter((call) => call.method === "loop_decision").length, 1)
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("two plugin instances compact once while the maintenance lease is held", async () => {
+    // Arrange
+    const root = mkdtempSync(join(tmpdir(), "oc-fleet-maintenance-"))
+    const held = new Set<string>()
+    const lease: MaintenanceLease = {
+        tryAcquire: (projectRoot) => {
+            if (held.has(projectRoot)) {
+                return false
+            }
+            held.add(projectRoot)
+            return true
+        },
+        release: (projectRoot) => {
+            held.delete(projectRoot)
+        },
+    }
+    const gate = deferred<void>()
+    let compacts = 0
+    const first = await harness({ root, canonical: root, lease })
+    const second = await harness({ root, canonical: root, lease })
+    try {
+        for (const h of [first, second]) {
+            h.setEngine("loop_ticker", () => false)
+            h.setEngine("loop_status", () => ({ paused: true, context_limit: 350_000 }))
+            h.setEngine("loop_decision", () => ({ action: "compact", reason: "context is full" }))
+            h.storage.values.set(loopSessionKey(root), "ses_shared")
+            h.behavior.get = async (sessionID) => loopInfo(sessionID, { location: { directory: root } })
+            h.behavior.context = async () => [{ type: "assistant", text: "", tokens: { input: 350_000 } }]
+            h.behavior.compact = async () => {
+                compacts += 1
+                await gate.promise
+            }
+        }
+
+        // Act
+        first.interval()
+        second.interval()
+        await flush()
+
+        // Assert
+        assert.equal(compacts, 1)
+        assert.equal(held.has(root), true)
+        assert.equal(
+            first.engineCalls.filter((call) => call.method === "loop_decision").length +
+                second.engineCalls.filter((call) => call.method === "loop_decision").length,
+            1,
+        )
+        gate.resolve()
+        await flush()
+        assert.equal(held.has(root), false)
+    } finally {
+        first.runCleanup()
+        second.runCleanup()
+        rmSync(root, { recursive: true, force: true })
+    }
+})
+
+test("file maintenance lease admits only one holder at a time", () => {
+    // Arrange
+    const root = mkdtempSync(join(tmpdir(), "oc-fleet-lease-"))
+    const warnings: string[] = []
+    const lease = createFileMaintenanceLease(
+        () => 1_000,
+        (line) => warnings.push(line),
+    )
+    try {
+        // Act
+        const first = lease.tryAcquire(root)
+        const second = lease.tryAcquire(root)
+
+        // Assert
+        assert.equal(first, true)
+        assert.equal(second, false)
+        assert.deepEqual(warnings, [])
+    } finally {
+        rmSync(root, { recursive: true, force: true })
+    }
+})
+
+test("file maintenance lease reopens after release", () => {
+    // Arrange
+    const root = mkdtempSync(join(tmpdir(), "oc-fleet-lease-"))
+    const lease = createFileMaintenanceLease(
+        () => 1_000,
+        () => undefined,
+    )
+    try {
+        lease.tryAcquire(root)
+
+        // Act
+        lease.release(root)
+        const acquired = lease.tryAcquire(root)
+
+        // Assert
+        assert.equal(acquired, true)
+    } finally {
+        rmSync(root, { recursive: true, force: true })
+    }
+})
+
+test("file maintenance lease clears a stale lease", () => {
+    // Arrange
+    const root = mkdtempSync(join(tmpdir(), "oc-fleet-lease-"))
+    const lock = join(root, ".fleet", "loop", "maintenance.lock")
+    mkdirSync(dirname(lock), { recursive: true })
+    writeFileSync(lock, "0")
+    const lease = createFileMaintenanceLease(
+        () => 600_001,
+        () => undefined,
+    )
+    try {
+        // Act
+        const acquired = lease.tryAcquire(root)
+
+        // Assert
+        assert.equal(acquired, false)
+        assert.equal(existsSync(lock), false)
+    } finally {
+        rmSync(root, { recursive: true, force: true })
+    }
+})
+
+test("file maintenance lease treats a corrupt lease as stale", () => {
+    // Arrange
+    const root = mkdtempSync(join(tmpdir(), "oc-fleet-lease-"))
+    const lock = join(root, ".fleet", "loop", "maintenance.lock")
+    mkdirSync(dirname(lock), { recursive: true })
+    writeFileSync(lock, "not-a-timestamp")
+    const lease = createFileMaintenanceLease(
+        () => 1_000,
+        () => undefined,
+    )
+    try {
+        // Act
+        const acquired = lease.tryAcquire(root)
+
+        // Assert
+        assert.equal(acquired, false)
+        assert.equal(existsSync(lock), false)
+    } finally {
+        rmSync(root, { recursive: true, force: true })
+    }
+})
+
+test("file maintenance lease warns once and proceeds when the root cannot hold it", () => {
+    // Arrange
+    const root = mkdtempSync(join(tmpdir(), "oc-fleet-lease-"))
+    writeFileSync(join(root, ".fleet"), "not a directory")
+    const warnings: string[] = []
+    const lease = createFileMaintenanceLease(
+        () => 1_000,
+        (line) => warnings.push(line),
+    )
+    try {
+        // Act
+        const first = lease.tryAcquire(root)
+        const second = lease.tryAcquire(root)
+
+        // Assert
+        assert.equal(first, true)
+        assert.equal(second, true)
+        assert.equal(warnings.length, 1)
+        assert.match(warnings[0] ?? "", /cannot use the loop maintenance lease/)
+    } finally {
+        rmSync(root, { recursive: true, force: true })
+    }
+})
+
+test("file maintenance lease warns and proceeds when the lease path is unreadable", () => {
+    // Arrange
+    const root = mkdtempSync(join(tmpdir(), "oc-fleet-lease-"))
+    const lock = join(root, ".fleet", "loop", "maintenance.lock")
+    mkdirSync(lock, { recursive: true })
+    const warnings: string[] = []
+    const lease = createFileMaintenanceLease(
+        () => 1_000,
+        (line) => warnings.push(line),
+    )
+    try {
+        // Act
+        const acquired = lease.tryAcquire(root)
+
+        // Assert
+        assert.equal(acquired, true)
+        assert.equal(warnings.length, 1)
+        assert.match(warnings[0] ?? "", /cannot use the loop maintenance lease/)
+    } finally {
+        rmSync(root, { recursive: true, force: true })
+    }
+})
+
+test("file maintenance lease reports a release failure", () => {
+    // Arrange
+    const root = mkdtempSync(join(tmpdir(), "oc-fleet-lease-"))
+    const lock = join(root, ".fleet", "loop", "maintenance.lock")
+    mkdirSync(lock, { recursive: true })
+    const warnings: string[] = []
+    const lease = createFileMaintenanceLease(
+        () => 1_000,
+        (line) => warnings.push(line),
+    )
+    try {
+        // Act
+        lease.release(root)
+
+        // Assert
+        assert.equal(warnings.length, 1)
+        assert.match(warnings[0] ?? "", /cannot release the loop maintenance lease/)
+    } finally {
+        rmSync(root, { recursive: true, force: true })
+    }
+})
+
+// ---------------------------------------------------------------------------
+// Failed paused compactions (collaboration): repeated failures back off and
+// log only when the failure message changes.
+// ---------------------------------------------------------------------------
+
+test("paused maintenance backs off repeated failed compactions", async () => {
+    // Arrange
+    const h = await harness()
+    let clock = 1_000_000
+    h.deps.now = () => clock
+    try {
+        h.setEngine("loop_ticker", () => false)
+        h.setEngine("loop_status", () => ({ paused: true, context_limit: 350_000 }))
+        h.setEngine("loop_decision", () => ({ action: "compact", reason: "context is full" }))
+        h.storage.values.set(loopSessionKey(ROOT), "ses_loop")
+        h.behavior.get = async (sessionID) => loopInfo(sessionID)
+        h.behavior.context = async () => [{ type: "assistant", text: "", tokens: { input: 350_000 } }]
+        h.behavior.compact = async () => {
+            throw new Error("compact denied")
+        }
+
+        // Act
+        h.interval()
+        await flush()
+        clock += 1
+        h.interval()
+        await flush()
+        clock = 1_015_000
+        h.interval()
+        await flush()
+
+        // Assert
+        assert.deepEqual(h.sessionCalls.compact, ["ses_loop", "ses_loop"])
+        assert.equal(h.engineCalls.filter((call) => call.method === "loop_status").length, 2)
+        assert.equal(h.logs.error.filter((line) => line.includes("loop compaction failed")).length, 1)
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("paused maintenance logs a changed compaction failure", async () => {
+    // Arrange
+    const h = await harness()
+    let clock = 1_000_000
+    h.deps.now = () => clock
+    try {
+        h.setEngine("loop_ticker", () => false)
+        h.setEngine("loop_status", () => ({ paused: true, context_limit: 350_000 }))
+        h.setEngine("loop_decision", () => ({ action: "compact", reason: "context is full" }))
+        h.storage.values.set(loopSessionKey(ROOT), "ses_loop")
+        h.behavior.get = async (sessionID) => loopInfo(sessionID)
+        h.behavior.context = async () => [{ type: "assistant", text: "", tokens: { input: 350_000 } }]
+        h.behavior.compact = async () => {
+            throw new Error("compact denied")
+        }
+        h.interval()
+        await flush()
+        clock = 1_015_000
+        h.behavior.compact = async () => {
+            throw new Error("compact offline")
+        }
+
+        // Act
+        h.interval()
+        await flush()
+
+        // Assert
+        const failures = h.logs.error.filter((line) => line.includes("loop compaction failed"))
+        assert.equal(failures.length, 2)
+        assert.match(failures[0] ?? "", /compact denied/)
+        assert.match(failures[1] ?? "", /compact offline/)
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("paused maintenance clears the failure backoff after a successful compaction", async () => {
+    // Arrange
+    const h = await harness()
+    let clock = 1_000_000
+    h.deps.now = () => clock
+    try {
+        h.setEngine("loop_ticker", () => false)
+        h.setEngine("loop_status", () => ({ paused: true, context_limit: 350_000 }))
+        h.setEngine("loop_decision", () => ({ action: "compact", reason: "context is full" }))
+        h.storage.values.set(loopSessionKey(ROOT), "ses_loop")
+        h.behavior.get = async (sessionID) => loopInfo(sessionID)
+        h.behavior.context = async () => [{ type: "assistant", text: "", tokens: { input: 350_000 } }]
+        h.behavior.compact = async () => {
+            throw new Error("compact denied")
+        }
+        h.interval()
+        await flush()
+        clock = 1_015_000
+        h.behavior.compact = async () => undefined
+        h.interval()
+        await flush()
+        h.behavior.compact = async () => {
+            throw new Error("compact denied again")
+        }
+
+        // Act
+        h.interval()
+        await flush()
+
+        // Assert
+        assert.deepEqual(h.sessionCalls.compact, ["ses_loop", "ses_loop", "ses_loop"])
+        const failures = h.logs.error.filter((line) => line.includes("loop compaction failed"))
+        assert.equal(failures.length, 2)
+        assert.match(failures[1] ?? "", /compact denied again/)
     } finally {
         h.runCleanup()
         await flush()
