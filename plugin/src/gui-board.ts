@@ -1,4 +1,11 @@
 import { coordinatorId, coordinatorLabel, type LoopInfo } from "./gui-controller.ts"
+import type { ColumnSorts } from "./ui-model.ts"
+
+/** The narrow persisting store the board uses for its per-column sort choices. */
+export type BoardSortStore = {
+    readonly value: ColumnSorts | undefined
+    set(next: ColumnSorts): void
+}
 
 /** The board lanes rendered by the GUI, in display order. */
 export const BOARD_COLUMNS = [

@@ -3,11 +3,26 @@ import { Schema } from "effect"
 import { Command, MenuItem, Panel, Plugin, TitlebarItem, type Context } from "@opencode/plugin/gui"
 import { FleetGui, callServer, clearInbox } from "./gui-ipc"
 import { versionLabel } from "./version-label"
-import { deliveryStack, deliveryView, attachmentCount, attachmentSize } from "./ui-model"
-import type { AttachmentMetadata, AttachmentTask } from "./ui-model"
+import {
+    deliveryStack,
+    deliveryView,
+    attachmentCount,
+    attachmentSize,
+    columnSort,
+    defaultDirection,
+    directionGlyph,
+    sortChoiceOptions,
+    sortDirectionOptions,
+    sortKeyShort,
+    sortTasks,
+    toggledColumnSorts,
+    withColumnSort,
+} from "./ui-model"
+import type { AttachmentMetadata, AttachmentTask, ColumnSorts, SortChoice, SortDirection } from "./ui-model"
 import type { SelectOption } from "./ui-actions"
 import { createAttachmentActions } from "./ui-actions"
 import { BOARD_COLUMNS, createBoardNavigation, nextSpinnerIndex, resetBoardSession, spinnerFrame } from "./gui-board"
+import type { BoardSortStore } from "./gui-board"
 import {
     createBrowserAddAttachment,
     createBrowserAttachmentPicker,
@@ -67,6 +82,14 @@ export {
     guiAttachmentReveal,
 } from "./gui-attachments"
 export type { PickerFallback } from "./gui-attachments"
+
+const BoardSortSchema = Schema.Record(
+    Schema.String,
+    Schema.Struct({
+        key: Schema.Literals(["priority", "created", "updated", "completed", "started", "title", "size"]),
+        direction: Schema.Literals(["asc", "desc"]),
+    }),
+)
 
 const definition = Plugin.define({
     i18n: {
@@ -146,6 +169,7 @@ export default Plugin.define({
             schema: Schema.Struct({ mode: Schema.Literals(["side", "popup"]) }),
             initial: { mode: "side" as const },
         })
+        const sortStore = ctx.storage.store("board-sort", { schema: BoardSortSchema, initial: {} })
         const viewMode = () => view.value?.mode ?? "side"
         let boardDialog: { close: () => void } | undefined
         const panelKey = () => `${ctx.id}:board`
@@ -161,6 +185,7 @@ export default Plugin.define({
                 <BoardPopup
                     ctx={ctx}
                     session={target}
+                    sortStore={sortStore}
                     onSwitchView={() => setup.switchView(target)}
                     onClose={() => {
                         boardDialog = undefined
@@ -247,6 +272,7 @@ export default Plugin.define({
                         ctx={ctx}
                         session={props.session}
                         view="side"
+                        sortStore={sortStore}
                         onSwitchView={() => setup.switchView(props.session)}
                     />
                 ),
@@ -332,6 +358,7 @@ export default Plugin.define({
 export function BoardPopup(props: {
     ctx: ShellContext
     session: GuiSession
+    sortStore?: BoardSortStore
     onClose: () => void
     onSwitchView: () => void
 }) {
@@ -355,7 +382,13 @@ export function BoardPopup(props: {
                     "min-height": "0",
                 }}
             >
-                <Board ctx={props.ctx} session={props.session} view="popup" onSwitchView={props.onSwitchView} />
+                <Board
+                    ctx={props.ctx}
+                    session={props.session}
+                    view="popup"
+                    sortStore={props.sortStore}
+                    onSwitchView={props.onSwitchView}
+                />
             </div>
         </ctx.ui.Dialog>
     )
@@ -365,6 +398,7 @@ export function Board(props: {
     ctx: ShellContext
     session: GuiSession
     view?: "side" | "popup"
+    sortStore?: BoardSortStore
     onSwitchView?: () => void
 }) {
     const ctx = props.ctx
@@ -388,6 +422,34 @@ export function Board(props: {
     const [error, setError] = createSignal<string | null>(null)
     const [detailState, setDetailState] = createSignal<DetailState>(EMPTY_DETAIL_STATE)
     const [rulesState, setRulesState] = createSignal<RulesState>(EMPTY_RULES_STATE)
+    const [sorts, setSorts] = createSignal<ColumnSorts>(props.sortStore?.value ?? {})
+    const writeSorts = (next: ColumnSorts) => {
+        setSorts(next)
+        props.sortStore?.set(next)
+    }
+    const chooseSort = async (column: string) => {
+        const current = columnSort(sorts(), column)
+        const choice = await ctx.dialogs.select<SortChoice>({
+            title: `Sort ${column}`,
+            options: sortChoiceOptions().map((item) => ({ title: item.label, value: item.id })),
+            current: current?.key ?? "default",
+        })
+        if (!choice) return
+        if (choice === "default") {
+            writeSorts(withColumnSort(sorts(), column))
+            return
+        }
+        const direction = await ctx.dialogs.select<SortDirection>({
+            title: "Sort direction",
+            options: sortDirectionOptions().map((item) => ({ title: item.label, value: item.id })),
+            current: current?.direction ?? defaultDirection(choice),
+        })
+        if (!direction) return
+        writeSorts(withColumnSort(sorts(), column, { key: choice, direction }))
+    }
+    const toggleSortDirection = (column: string) => {
+        writeSorts(toggledColumnSorts(sorts(), column))
+    }
 
     const refreshController = createRefreshController(
         {
@@ -542,7 +604,8 @@ export function Board(props: {
         onCleanup(() => clearInterval(timer))
     })
 
-    const visible = (columnStatus: string) => visibleTasks(tasks(), columnStatus, filter())
+    const visible = (columnStatus: string) =>
+        sortTasks(visibleTasks(tasks(), columnStatus, filter()), columnSort(sorts(), columnStatus))
 
     const s = {
         root: {
@@ -777,7 +840,27 @@ export function Board(props: {
                                 <div style={s.column}>
                                     <div style={s.columnHeader}>
                                         <span>{column.title}</span>
-                                        <span style={s.muted}>{loaded() ? items().length : "…"}</span>
+                                        <div style={{ display: "flex", gap: "4px", "align-items": "center" }}>
+                                            <Show when={sorts()[column.id]}>
+                                                {(current) => (
+                                                    <ctx.ui.Button
+                                                        size="small"
+                                                        variant="ghost"
+                                                        onClick={() => toggleSortDirection(column.id)}
+                                                    >
+                                                        {directionGlyph(current().direction)}
+                                                    </ctx.ui.Button>
+                                                )}
+                                            </Show>
+                                            <ctx.ui.Button
+                                                size="small"
+                                                variant="ghost"
+                                                onClick={() => void chooseSort(column.id)}
+                                            >
+                                                {sorts()[column.id] ? sortKeyShort(sorts()[column.id]!.key) : "Sort"}
+                                            </ctx.ui.Button>
+                                            <span style={s.muted}>{loaded() ? items().length : "…"}</span>
+                                        </div>
                                     </div>
                                     <div style={s.cards}>
                                         <Show when={!loaded()}>

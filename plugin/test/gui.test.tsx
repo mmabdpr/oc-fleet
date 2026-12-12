@@ -7,6 +7,7 @@ import plugin, { Board, RulesPanel, TaskDetailPanel, type ShellContext } from ".
 import { FleetGui } from "../src/gui-ipc"
 import type * as GuiIpc from "../src/gui-ipc"
 import type { BoardTask, GuiSession, LoopInfo, ProjectRule, Status, TaskDetail, TaskLink } from "../src/gui-controller"
+import type { ColumnSorts } from "../src/ui-model"
 
 const ipc = vi.hoisted(() => ({ callServer: vi.fn(), clearInbox: vi.fn() }))
 
@@ -227,6 +228,7 @@ function createHarness(handlers: Record<string, Handler> = {}) {
         side: { opened: vi.fn(() => false), toggle: vi.fn() },
     }
     const view: { value: { mode: "side" | "popup" } | undefined } = { value: undefined }
+    const sortStore: { value: Record<string, { key: string; direction: string }> | undefined } = { value: undefined }
     const registrations: Registration[] = []
 
     const shell: ShellContext = {
@@ -260,16 +262,28 @@ function createHarness(handlers: Record<string, Handler> = {}) {
             list: vi.fn<() => Array<{ id: string; location?: { directory: string } }>>(() => []),
         },
         storage: {
-            store: () => ({
-                get value() {
-                    return view.value
-                },
-                update: (update: (draft: { mode: "side" | "popup" }) => void) => {
-                    const draft = { ...(view.value ?? { mode: "side" as const }) }
-                    update(draft)
-                    view.value = draft
-                },
-            }),
+            store: (key: string) =>
+                key === "board-sort"
+                    ? {
+                          get value() {
+                              return sortStore.value
+                          },
+                          update: (update: (draft: Record<string, { key: string; direction: string }>) => void) => {
+                              const draft = { ...(sortStore.value ?? {}) }
+                              update(draft)
+                              sortStore.value = draft
+                          },
+                      }
+                    : {
+                          get value() {
+                              return view.value
+                          },
+                          update: (update: (draft: { mode: "side" | "popup" }) => void) => {
+                              const draft = { ...(view.value ?? { mode: "side" as const }) }
+                              update(draft)
+                              view.value = draft
+                          },
+                      },
         },
         layout,
         dialogs: {
@@ -323,6 +337,10 @@ function button(container: HTMLElement, text: string): HTMLButtonElement {
 
 function hasButton(container: HTMLElement, text: string): boolean {
     return buttons(container).some((item) => item.textContent === text)
+}
+
+function sortButtons(container: HTMLElement): HTMLButtonElement[] {
+    return buttons(container).filter((item) => item.textContent === "Sort")
 }
 
 describe("gui shell", () => {
@@ -1470,6 +1488,207 @@ describe("gui shell", () => {
         try {
             expect(mounted.container.textContent).toContain("Blocked: waiting")
             expect(blockedReads).toBeGreaterThanOrEqual(2)
+        } finally {
+            mounted.dispose()
+        }
+    })
+})
+
+describe("gui board column sorting", () => {
+    const sortableTasks = [
+        boardTask({ id: "T-1003", title: "Gamma", status: "ready", priority: 20, updated_at: "2026-01-01T00:00:00Z" }),
+        boardTask({ id: "T-1001", title: "Alpha", status: "ready", priority: 30, updated_at: "2026-01-02T00:00:00Z" }),
+        boardTask({ id: "T-1002", title: "Beta", status: "ready", priority: 10, updated_at: "2026-01-03T00:00:00Z" }),
+    ]
+
+    function wireBoard(tasks: BoardTask[] = sortableTasks) {
+        return createHarness({
+            ensure: () => ({ result: { ok: true, initialized: true } }),
+            board_tasks: () => ({ result: tasks }),
+            list: () => ({ result: tasks }),
+            status: () => ({ result: status() }),
+            loop: () => null,
+        })
+    }
+
+    function sortStore(initial?: ColumnSorts) {
+        let value = initial
+        const set = vi.fn((next: ColumnSorts) => {
+            value = next
+        })
+        return {
+            get value() {
+                return value
+            },
+            set,
+        }
+    }
+
+    function expectCardOrder(container: HTMLElement, ids: string[]) {
+        const body = container.textContent ?? ""
+        const positions = ids.map((id) => body.indexOf(id))
+        expect(positions.every((position) => position >= 0)).toBe(true)
+        expect([...positions].sort((left, right) => left - right)).toEqual(positions)
+    }
+
+    it("renders a sort control on every column and keeps the engine order by default", async () => {
+        // Arrange
+        const harness = wireBoard()
+
+        // Act
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+        try {
+            await flush()
+
+            // Assert
+            expect(sortButtons(mounted.container)).toHaveLength(7)
+            expectCardOrder(mounted.container, ["T-1003", "T-1001", "T-1002"])
+            expect(hasButton(mounted.container, "↑")).toBe(false)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("sorts a column by a chosen key and direction", async () => {
+        // Arrange
+        const harness = wireBoard()
+        harness.dialogs.select.mockResolvedValueOnce("priority").mockResolvedValueOnce("asc")
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+        try {
+            await flush()
+
+            // Act
+            sortButtons(mounted.container)[1].click()
+            await flush()
+
+            // Assert
+            expectCardOrder(mounted.container, ["T-1002", "T-1003", "T-1001"])
+            expect(hasButton(mounted.container, "P")).toBe(true)
+            expect(hasButton(mounted.container, "↑")).toBe(true)
+            expect(harness.dialogs.select.mock.calls[0]?.[0]).toMatchObject({ title: "Sort ready" })
+            expect(harness.dialogs.select.mock.calls[1]?.[0]).toMatchObject({ title: "Sort direction" })
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("loads a persisted sort", async () => {
+        // Arrange
+        const harness = wireBoard()
+        const store = sortStore({ ready: { key: "priority", direction: "asc" } })
+
+        // Act
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} sortStore={store} />)
+        try {
+            await flush()
+
+            // Assert
+            expectCardOrder(mounted.container, ["T-1002", "T-1003", "T-1001"])
+            expect(hasButton(mounted.container, "P")).toBe(true)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("writes the chosen sort to the provided store", async () => {
+        // Arrange
+        const harness = wireBoard()
+        const store = sortStore()
+        harness.dialogs.select.mockResolvedValueOnce("priority").mockResolvedValueOnce("asc")
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} sortStore={store} />)
+        try {
+            await flush()
+
+            // Act
+            sortButtons(mounted.container)[1].click()
+            await flush()
+
+            // Assert
+            expect(store.set).toHaveBeenLastCalledWith({ ready: { key: "priority", direction: "asc" } })
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("toggles a direction and persists it", async () => {
+        // Arrange
+        const harness = wireBoard()
+        const store = sortStore({ ready: { key: "priority", direction: "asc" } })
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} sortStore={store} />)
+        try {
+            await flush()
+
+            // Act
+            button(mounted.container, "↑").click()
+            await flush()
+
+            // Assert
+            expectCardOrder(mounted.container, ["T-1001", "T-1003", "T-1002"])
+            expect(store.set).toHaveBeenLastCalledWith({ ready: { key: "priority", direction: "desc" } })
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("clears a sort back to the default order", async () => {
+        // Arrange
+        const harness = wireBoard()
+        const store = sortStore({ ready: { key: "priority", direction: "asc" } })
+        harness.dialogs.select.mockResolvedValueOnce("default")
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} sortStore={store} />)
+        try {
+            await flush()
+
+            // Act
+            button(mounted.container, "P").click()
+            await flush()
+
+            // Assert
+            expectCardOrder(mounted.container, ["T-1003", "T-1001", "T-1002"])
+            expect(store.set).toHaveBeenLastCalledWith({})
+            expect(sortButtons(mounted.container)).toHaveLength(7)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("leaves the column unsorted when the key dialog is dismissed", async () => {
+        // Arrange
+        const harness = wireBoard()
+        const store = sortStore()
+        harness.dialogs.select.mockResolvedValueOnce(undefined)
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} sortStore={store} />)
+        try {
+            await flush()
+
+            // Act
+            sortButtons(mounted.container)[1].click()
+            await flush()
+
+            // Assert
+            expectCardOrder(mounted.container, ["T-1003", "T-1001", "T-1002"])
+            expect(store.set).not.toHaveBeenCalled()
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("leaves the column unsorted when the direction dialog is dismissed", async () => {
+        // Arrange
+        const harness = wireBoard()
+        const store = sortStore()
+        harness.dialogs.select.mockResolvedValueOnce("priority").mockResolvedValueOnce(undefined)
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} sortStore={store} />)
+        try {
+            await flush()
+
+            // Act
+            sortButtons(mounted.container)[1].click()
+            await flush()
+
+            // Assert
+            expectCardOrder(mounted.container, ["T-1003", "T-1001", "T-1002"])
+            expect(store.set).not.toHaveBeenCalled()
         } finally {
             mounted.dispose()
         }

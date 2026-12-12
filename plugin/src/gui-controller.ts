@@ -87,7 +87,10 @@ export type BoardTask = {
     lease_expired: boolean
     integrated_at?: string
     owner?: string
+    created_at?: string
     updated_at: string
+    completed_at?: string
+    started_at?: string
     delivery?: Delivery
 }
 

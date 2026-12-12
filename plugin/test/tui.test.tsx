@@ -186,6 +186,7 @@ type HarnessOptions = {
     panelOpen?: boolean
     width?: number
     height?: number
+    sort?: Record<string, unknown>
 }
 
 function createHarness(options: HarnessOptions = {}) {
@@ -200,6 +201,7 @@ function createHarness(options: HarnessOptions = {}) {
     let closes = 0
     let route: FakeRoute = options.route ?? { type: "session", sessionID: "s-current" }
     const view = createMutable({ mode: options.viewMode ?? "panel" })
+    const sort = createMutable<Record<string, unknown>>({ ...options.sort })
     let panelOpen = options.panelOpen ?? true
     let focusResult = options.focusResult ?? true
     let inboxCancel: () => Promise<unknown> = async () => ({})
@@ -235,8 +237,8 @@ function createHarness(options: HarnessOptions = {}) {
             },
         },
         storage: {
-            store: <Value extends object>(_key: string, _storeOptions: { initial: Value }) => {
-                const store = view as Value
+            store: <Value extends object>(key: string, _storeOptions: { initial: Value }) => {
+                const store = (key === "oc-fleet-tui-sort" ? sort : view) as Value
                 return [
                     store,
                     async (mutation: (draft: Value) => void) => {
@@ -312,6 +314,7 @@ function createHarness(options: HarnessOptions = {}) {
             inboxCancel = next
         },
         view,
+        sort,
     }
 }
 
@@ -372,6 +375,13 @@ function press(container: ParentNode, label: string) {
 function pressExact(container: ParentNode, label: string) {
     const element = [...container.querySelectorAll("text")].find((node) => node.textContent === label)
     if (!element) throw new Error(`missing exact text: ${label}\n${text(container)}`)
+    element.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))
+}
+
+function pressNthExact(container: ParentNode, label: string, index: number) {
+    const matches = [...container.querySelectorAll("text")].filter((node) => node.textContent === label)
+    const element = matches[index]
+    if (!element) throw new Error(`missing exact text: ${label} (#${index})\n${text(container)}`)
     element.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))
 }
 
@@ -1563,5 +1573,161 @@ describe("TUI host wiring (collaboration tests)", () => {
         await command(harness, "oc-fleet.task").run()
         expect(harness.toasts.map((toast) => toast.message)).toContain("resume failed")
         expect(harness.toasts.map((toast) => toast.message)).toContain("The board has no tasks.")
+    })
+})
+
+describe("TUI board column sorting (state-based render tests)", () => {
+    const sortableTasks = [
+        makeTask({ id: "T-1003", title: "Gamma", status: "ready", priority: 20, updated_at: "2026-01-01T00:00:00Z" }),
+        makeTask({ id: "T-1001", title: "Alpha", status: "ready", priority: 30, updated_at: "2026-01-02T00:00:00Z" }),
+        makeTask({ id: "T-1002", title: "Beta", status: "ready", priority: 10, updated_at: "2026-01-03T00:00:00Z" }),
+    ]
+
+    function expectOrder(container: ParentNode, ids: string[]) {
+        const body = text(container)
+        const positions = ids.map((id) => body.indexOf(`${id}  `))
+        expect(positions.every((position) => position >= 0)).toBe(true)
+        expect([...positions].sort((left, right) => left - right)).toEqual(positions)
+    }
+
+    it("renders a sort control on every column and keeps the engine order by default", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness, { tasks: sortableTasks })
+
+        // Act
+        const mounted = await mount(harness)
+        try {
+            // Assert
+            const sortLabels = [...mounted.container.querySelectorAll("text")].filter(
+                (node) => node.textContent === "Sort",
+            )
+            expect(sortLabels).toHaveLength(8)
+            expectOrder(mounted.container, ["T-1003", "T-1001", "T-1002"])
+            expect(mounted.harness.sort.ready).toBeUndefined()
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("sorts a column by a chosen key and direction", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness, { tasks: sortableTasks })
+        harness.dialogs.queue.selects.push("priority", "asc")
+        const mounted = await mount(harness)
+        try {
+            // Act
+            pressNthExact(mounted.container, "Sort", 1)
+            await settle()
+
+            // Assert
+            expect(text(mounted.container)).toContain("↑")
+            expect(text(mounted.container)).toContain("P")
+            expectOrder(mounted.container, ["T-1002", "T-1003", "T-1001"])
+            expect(mounted.harness.sort.ready).toEqual({ key: "priority", direction: "asc" })
+            expect(mounted.harness.dialogs.calls.map((call) => call.options.title)).toContain("Sort ready")
+            expect(mounted.harness.dialogs.calls.map((call) => call.options.title)).toContain("Sort direction")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("loads a persisted sort for a column", async () => {
+        // Arrange
+        const harness = createHarness({ sort: { ready: { key: "priority", direction: "asc" } } })
+        wireFullBoard(harness, { tasks: sortableTasks })
+
+        // Act
+        const mounted = await mount(harness)
+
+        // Assert
+        try {
+            expectOrder(mounted.container, ["T-1002", "T-1003", "T-1001"])
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("toggles a column sort direction", async () => {
+        // Arrange
+        const harness = createHarness({ sort: { ready: { key: "priority", direction: "asc" } } })
+        wireFullBoard(harness, { tasks: sortableTasks })
+        const mounted = await mount(harness)
+        try {
+            // Act
+            pressExact(mounted.container, "↑")
+            await settle()
+
+            // Assert
+            expect(text(mounted.container)).toContain("↓")
+            expectOrder(mounted.container, ["T-1001", "T-1003", "T-1002"])
+            expect(mounted.harness.sort.ready).toEqual({ key: "priority", direction: "desc" })
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("clears a column sort back to the default order", async () => {
+        // Arrange
+        const harness = createHarness({ sort: { ready: { key: "priority", direction: "asc" } } })
+        wireFullBoard(harness, { tasks: sortableTasks })
+        harness.dialogs.queue.selects.push("default")
+        const mounted = await mount(harness)
+        try {
+            // Act
+            pressExact(mounted.container, "P")
+            await settle()
+
+            // Assert
+            expectOrder(mounted.container, ["T-1003", "T-1001", "T-1002"])
+            expect(mounted.harness.sort.ready).toBeUndefined()
+            expect(
+                [...mounted.container.querySelectorAll("text")].filter((node) => node.textContent === "↑"),
+            ).toHaveLength(0)
+            expect(
+                [...mounted.container.querySelectorAll("text")].filter((node) => node.textContent === "Sort"),
+            ).toHaveLength(8)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("leaves the column unsorted when the key dialog is dismissed", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness, { tasks: sortableTasks })
+        harness.dialogs.queue.selects.push(undefined)
+        const mounted = await mount(harness)
+        try {
+            // Act
+            pressNthExact(mounted.container, "Sort", 1)
+            await settle()
+
+            // Assert
+            expectOrder(mounted.container, ["T-1003", "T-1001", "T-1002"])
+            expect(mounted.harness.sort.ready).toBeUndefined()
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("leaves the column unsorted when the direction dialog is dismissed", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness, { tasks: sortableTasks })
+        harness.dialogs.queue.selects.push("priority", undefined)
+        const mounted = await mount(harness)
+        try {
+            // Act
+            pressNthExact(mounted.container, "Sort", 1)
+            await settle()
+
+            // Assert
+            expectOrder(mounted.container, ["T-1003", "T-1001", "T-1002"])
+            expect(mounted.harness.sort.ready).toBeUndefined()
+        } finally {
+            mounted.dispose()
+        }
     })
 })
