@@ -3,10 +3,20 @@ import { Schema } from "effect"
 import { Command, MenuItem, Panel, Plugin, TitlebarItem, type Context } from "@opencode/plugin/gui"
 import { FleetGui, callServer, clearInbox } from "./gui-ipc"
 import { versionLabel } from "./version-label"
-import { deliveryStack, deliveryView, attachmentCount, attachmentPath, attachmentSize } from "./ui-model"
+import { deliveryStack, deliveryView, attachmentCount, attachmentSize } from "./ui-model"
 import type { AttachmentMetadata, AttachmentTask } from "./ui-model"
 import type { SelectOption } from "./ui-actions"
-import { attachmentFailure, createAttachmentActions, readPickedFileFromInput, type AttachmentPick } from "./ui-actions"
+import { createAttachmentActions } from "./ui-actions"
+import { BOARD_COLUMNS, createBoardNavigation, nextSpinnerIndex, resetBoardSession, spinnerFrame } from "./gui-board"
+import {
+    createBrowserAddAttachment,
+    createBrowserAttachmentPicker,
+    createBrowserFileInput,
+    guiAttachmentFailure,
+    guiAttachmentPorts,
+    guiAttachmentReveal,
+} from "./gui-attachments"
+import type { ShellContext } from "./gui-shell"
 import {
     BOARD_TAB_ID,
     EMPTY_DETAIL_STATE,
@@ -14,8 +24,6 @@ import {
     boardPresenceOf,
     clearStaleBoardTabs,
     compact,
-    coordinatorId,
-    coordinatorLabel,
     countsLine,
     createActionApi,
     createBoardActionsController,
@@ -45,186 +53,20 @@ import {
     type Status,
     type TaskDetail,
     type TaskLink,
-    type ActionPorts,
     type BoardPresence,
 } from "./gui-controller"
 
-type GuiBridge = {
-    call(input: { root: string; method: string; params?: Record<string, unknown> }): Promise<unknown>
-    tick(input: { root: string; force?: boolean; parent?: string }): Promise<unknown>
-    pause(input: { root: string }): Promise<unknown>
-    resume(input: { root: string }): Promise<unknown>
-    loop(input: { root: string }): Promise<unknown>
-}
-
-/** The narrow host surface the JSX shell needs; the setup context and test doubles both provide it. */
-export type ShellContext = {
-    t(key: string): string
-    main(token: typeof FleetGui): GuiBridge
-    ui: Pick<Context["ui"], "Button" | "Dialog">
-    dialogs: Pick<Context["dialogs"], "alert" | "prompt" | "select" | "confirm">
-    toast: Pick<Context["toast"], "show">
-    tabs: Pick<Context["tabs"], "open">
-    desktop?: Pick<NonNullable<Context["desktop"]>, "reveal">
-}
-
-/** Adapt the shell's dialogs and toast to the attachment command ports. */
-export function guiAttachmentPorts(
-    host: Pick<ShellContext, "t" | "dialogs" | "toast">,
-    root: string,
-    call: (method: string, params?: Record<string, unknown>) => Promise<{ result: unknown }>,
-): ActionPorts {
-    return {
-        root,
-        call,
-        alert: async (title, message) => await host.dialogs.alert({ title, description: message }),
-        confirm: async (title, message) => await host.dialogs.confirm({ title, description: message }),
-        prompt: async (title, options) =>
-            await host.dialogs.prompt({
-                title,
-                description: options?.description,
-                placeholder: options?.placeholder,
-                value: options?.value,
-            }),
-        select: async <T,>(title: string, options: readonly SelectOption<T>[], current?: T) =>
-            await host.dialogs.select({ title, options, current }),
-        toast: (text, variant) =>
-            host.toast.show({
-                title: host.t("title"),
-                description: text,
-                variant,
-            }),
-    }
-}
-
-/** Reveal a stored attachment in the shell's file manager, or show its path when unavailable. */
-export function guiAttachmentReveal(
-    host: Pick<ShellContext, "desktop" | "toast">,
-    root: string,
-): (attachment: AttachmentMetadata) => Promise<void> {
-    return async (attachment) => {
-        const path = attachmentPath(root, attachment.storage_path)
-        if (host.desktop) {
-            await host.desktop.reveal(path)
-            return
-        }
-        host.toast.show({
-            title: attachment.display_name,
-            description: path,
-        })
-    }
-}
-
-/** The browser file input boundary used by the GUI picker. */
-export function createBrowserFileInput(): HTMLInputElement {
-    return document.createElement("input")
-}
-
-/**
- * Register a cancellation signal for hosts without the file input cancel event.
- * There is deliberately no `hostSupportsCancel` capability export: a global
- * `oncancel` probe does not prove the file input fires `cancel`, so the fallback
- * is registered on every host and a real `cancel` event settles first.
- */
-export type PickerFallback = (cancel: () => void) => () => void
-
-/**
- * Default fallback: treat a window focus after the dialog as a cancelled pick.
- * The cancel signal is deferred one task because some hosts fire `focus` before
- * the `change` event installs the selected `FileList`; the picker re-checks its
- * state and the input before accepting the cancel.
- */
-export function cancelOnWindowFocus(cancel: () => void): () => void {
-    let stopped = false
-    const listener = () => {
-        setTimeout(() => {
-            if (stopped) return
-            cancel()
-        }, 0)
-    }
-    window.addEventListener("focus", listener)
-    return () => {
-        stopped = true
-        window.removeEventListener("focus", listener)
-    }
-}
-
-/** Build a GUI picker over the browser file input boundary. */
-export function createBrowserAttachmentPicker(
-    createInput: () => HTMLInputElement,
-    fallback: PickerFallback = cancelOnWindowFocus,
-): () => Promise<AttachmentPick | undefined> {
-    return () =>
-        new Promise((resolve, reject) => {
-            const input = createInput()
-            input.type = "file"
-            input.style.display = "none"
-            let settled = false
-            let reading = false
-            let stopFallback: (() => void) | undefined
-            const settle = (done: () => void) => {
-                if (settled) return
-                settled = true
-                stopFallback?.()
-                input.remove()
-                done()
-            }
-            input.addEventListener("change", () => {
-                reading = true
-                readPickedFileFromInput(input).then(
-                    (pick) => settle(() => resolve(pick)),
-                    (error: unknown) => settle(() => reject(error)),
-                )
-            })
-            input.addEventListener("cancel", () => settle(() => resolve(undefined)))
-            document.body.append(input)
-            // Some hosts expose an oncancel handler without firing input cancel, so register the
-            // focus fallback everywhere; settle stays idempotent and selection/reading wins.
-            stopFallback = fallback(() => {
-                // A deferred focus can race the change event; a selection, an in-flight read,
-                // or a late cancel after settle must never drop a picked file.
-                if (settled || reading || input.files?.length) return
-                settle(() => resolve(undefined))
-            })
-            if (settled) {
-                stopFallback()
-                stopFallback = undefined
-            } else {
-                try {
-                    input.click()
-                } catch (error) {
-                    settle(() => reject(error))
-                }
-            }
-        })
-}
-
-/** Compose a picker with the add command for a one-click GUI action. */
-export function createBrowserAddAttachment(
-    pick: () => Promise<AttachmentPick | undefined>,
-    add: (pick: AttachmentPick) => Promise<void>,
-    fail?: (error: unknown) => void,
-): () => Promise<void> {
-    return async () => {
-        try {
-            const picked = await pick()
-            if (picked) await add(picked)
-        } catch (error) {
-            fail?.(error)
-        }
-    }
-}
-
-/** Report a GUI attachment failure through the shell toast. */
-export function guiAttachmentFailure(host: Pick<ShellContext, "t" | "toast">): (error: unknown) => void {
-    return (error) => {
-        host.toast.show({
-            title: host.t("title"),
-            description: attachmentFailure("add", error),
-            variant: "error",
-        })
-    }
-}
+export type { GuiBridge, ShellContext } from "./gui-shell"
+export {
+    cancelOnWindowFocus,
+    createBrowserAddAttachment,
+    createBrowserAttachmentPicker,
+    createBrowserFileInput,
+    guiAttachmentFailure,
+    guiAttachmentPorts,
+    guiAttachmentReveal,
+} from "./gui-attachments"
+export type { PickerFallback } from "./gui-attachments"
 
 const definition = Plugin.define({
     i18n: {
@@ -660,44 +502,38 @@ export function Board(props: {
 
     createEffect(() => {
         if (loaded() && !refreshing()) return
-        const frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
         let index = 0
         const timer = setInterval(() => {
-            index = (index + 1) % frames.length
-            setSpinner(frames[index])
+            index = nextSpinnerIndex(index)
+            setSpinner(spinnerFrame(index))
         }, 120)
         onCleanup(() => clearInterval(timer))
     })
 
     createEffect(() => {
-        const root = props.session.directory
-        setStatus(null)
-        setTasks([])
-        setLoop(null)
-        setError(null)
-        setFleetMissing(false)
-        setLoaded(false)
-        closeDetail()
-        closeRules()
-        void refresh(root, true)
+        resetBoardSession(
+            {
+                clearStatus: () => setStatus(null),
+                clearTasks: () => setTasks([]),
+                clearLoop: () => setLoop(null),
+                clearError: () => setError(null),
+                clearFleetMissing: () => setFleetMissing(false),
+                clearLoaded: () => setLoaded(false),
+                closeDetail,
+                closeRules,
+                refresh: (root) => void refresh(root, true),
+            },
+            props.session.directory,
+        )
     })
 
-    const openLoop = () => {
-        const sessionId = loop()?.session
-        if (!sessionId) return
-        ctx.tabs.open({ server: props.session.server.id, id: sessionId }, { focus: true })
-    }
-
-    const coordinator = () => coordinatorId(loop(), props.session.id)
-
-    const openCoordinator = () => {
-        const parent = coordinator()
-        if (!parent) return
-        ctx.tabs.open({ server: props.session.server.id, id: parent }, { focus: true })
-    }
-
-    const coordinatorButtonLabel = () =>
-        coordinatorLabel(loop(), props.session.id, ctx.t("board.openCoordinator"), ctx.t("board.returnCoordinator"))
+    const navigation = createBoardNavigation({
+        sessionId: () => props.session.id,
+        serverId: () => props.session.server.id,
+        loop,
+        openTab: (server, id) => ctx.tabs.open({ server, id }, { focus: true }),
+        t: (key) => ctx.t(key),
+    })
 
     onMount(() => {
         const timer = setInterval(() => {
@@ -705,16 +541,6 @@ export function Board(props: {
         }, 3000)
         onCleanup(() => clearInterval(timer))
     })
-
-    const columns = [
-        { id: "backlog", title: "Backlog" },
-        { id: "ready", title: "Ready" },
-        { id: "doing", title: "Doing" },
-        { id: "review", title: "Review" },
-        { id: "blocked", title: "Blocked" },
-        { id: "done", title: "Done" },
-        { id: "cancelled", title: "Cancelled" },
-    ] as const
 
     const visible = (columnStatus: string) => visibleTasks(tasks(), columnStatus, filter())
 
@@ -894,13 +720,13 @@ export function Board(props: {
                             </ctx.ui.Button>
                         </Show>
                         <Show when={loop()?.session}>
-                            <ctx.ui.Button size="small" variant="ghost" onClick={openLoop}>
+                            <ctx.ui.Button size="small" variant="ghost" onClick={() => navigation.openLoop()}>
                                 {ctx.t("board.openLoop")}
                             </ctx.ui.Button>
                         </Show>
-                        <Show when={coordinator()}>
-                            <ctx.ui.Button size="small" variant="ghost" onClick={openCoordinator}>
-                                {coordinatorButtonLabel()}
+                        <Show when={navigation.coordinator()}>
+                            <ctx.ui.Button size="small" variant="ghost" onClick={() => navigation.openCoordinator()}>
+                                {navigation.coordinatorButtonLabel()}
                             </ctx.ui.Button>
                         </Show>
                     </Show>
@@ -944,7 +770,7 @@ export function Board(props: {
 
             <Show when={!fleetMissing()}>
                 <div style={s.columns}>
-                    <For each={columns}>
+                    <For each={BOARD_COLUMNS}>
                         {(column) => {
                             const items = () => visible(column.id)
                             return (

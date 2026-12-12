@@ -494,6 +494,40 @@ describe("gui shell", () => {
         }
     })
 
+    it("resets the board read models when the mounted session directory changes", async () => {
+        const harness = createHarness({
+            ensure: () => ({ result: { ok: true, initialized: true } }),
+            board_tasks: (input) => {
+                const root = (input as { root?: string }).root
+                return {
+                    result: [
+                        boardTask({
+                            id: root === "/repo-2" ? "T-0002" : "T-0001",
+                            title: root === "/repo-2" ? "Beta" : "Alpha",
+                        }),
+                    ],
+                }
+            },
+            status: () => ({ result: status() }),
+            loop: () => loopInfo(),
+        })
+        const [target, setTarget] = createSignal(session())
+        const mounted = mount(() => <Board ctx={harness.shell} session={target()} />)
+        try {
+            await flush()
+            expect(mounted.container.textContent).toContain("T-0001")
+
+            setTarget(session({ directory: "/repo-2", id: "ses_other" }))
+            await flush()
+
+            expect(mounted.container.textContent).toContain("T-0002")
+            expect(mounted.container.textContent).not.toContain("T-0001")
+            expect(harness.bridge.call).toHaveBeenCalledWith({ root: "/repo-2", method: "ensure", params: {} })
+        } finally {
+            mounted.dispose()
+        }
+    })
+
     it("runs every setup action and renders the popup board", async () => {
         const harness = createHarness({
             ensure: () => ({ result: { ok: true, initialized: true } }),
