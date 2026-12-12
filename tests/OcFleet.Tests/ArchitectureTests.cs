@@ -26,8 +26,8 @@ namespace OcFleet.Tests;
 ///   (<c>SystemSyncProcess</c>, <c>SystemSyncClock</c>, <c>SyncCli</c>,
 ///   <c>GitRunnerAdapter</c>, <c>SystemDeliveryFileSystem</c>, and
 ///   <c>SystemDeliveryProcess</c>) remain. Removing them requires constructor
-///   injection at every <c>FleetBoard.Open</c>/adapter entry point, which is a
-///   production refactor outside this guardrail task. The singleton allowlist
+///   injection at every entry-point adapter, which is a production refactor
+///   outside this guardrail task. The singleton allowlist
 ///   below makes each remaining exception explicit and rejects new ones, so the
 ///   debt can only shrink.
 /// - Generated <c>OcFleet.Core.CompiledModels</c> types are excluded from the

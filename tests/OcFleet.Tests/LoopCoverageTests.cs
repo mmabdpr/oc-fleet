@@ -899,7 +899,7 @@ public sealed class LoopCoverageTests
 
         public string AddReadyTask(string title)
         {
-            var task = FleetBoard.Open(Root).AddTask(new AddTaskRequest
+            var task = TestBoards.Open(Root).AddTask(new AddTaskRequest
             {
                 Title = title,
                 Acceptance = "done",

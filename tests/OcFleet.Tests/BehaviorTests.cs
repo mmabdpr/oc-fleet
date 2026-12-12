@@ -9,7 +9,7 @@ public sealed class BehaviorTests
     public void BlockedReviewCanBeReworkedAndFinished()
     {
         using var repo = new TestRepo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var task = AddReady(board, "review loop", "src/a.cs");
         var claimed = board.ClaimNext()!;
         _ = Commit(repo.Root, claimed.Worktree!, "first");
@@ -34,7 +34,7 @@ public sealed class BehaviorTests
     public void RefineCanRenameTaskWithoutPromotingIt()
     {
         using var repo = new TestRepo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var task = AddReady(board, "old title", "docs/old.md");
 
         var renamed = board.Refine(
@@ -55,7 +55,7 @@ public sealed class BehaviorTests
     public void ObsoleteWorkIsCancelledNotBlocked()
     {
         using var repo = new TestRepo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var task = AddReady(board, "obsolete docs", "docs/old.md");
         _ = board.BlockTask(task.Id, "obsolete per user");
 
@@ -75,7 +75,7 @@ public sealed class BehaviorTests
     public void RiskyTasksRequireVerificationOnTheCurrentHead()
     {
         using var repo = new TestRepo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         _ = board.AddTask(new AddTaskRequest
         {
             Title = "risky",
@@ -110,7 +110,7 @@ public sealed class BehaviorTests
     public async Task ParallelClaimsDoNotDuplicateWork()
     {
         using var repo = new TestRepo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         _ = AddReady(board, "one", "src/one.cs");
         _ = AddReady(board, "two", "src/two.cs");
 
@@ -126,7 +126,7 @@ public sealed class BehaviorTests
     public void ClaimNextDiscardsAPartialWorktreeAndReclaimsTheTask()
     {
         using var repo = new TestRepo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var task = AddReady(board, "partial worktree", "src/partial.cs");
         var partial = board.WorktreePath(task.Id);
         Directory.CreateDirectory(partial);
@@ -145,7 +145,7 @@ public sealed class BehaviorTests
     public void ClaimNextDiscardsAFileAtTheWorktreePathAndReclaimsTheTask()
     {
         using var repo = new TestRepo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var task = AddReady(board, "file at worktree path", "src/file.cs");
         var stale = board.WorktreePath(task.Id);
         Directory.CreateDirectory(Path.GetDirectoryName(stale)!);
@@ -171,7 +171,7 @@ public sealed class BehaviorTests
         }
 
         using var repo = new TestRepo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var task = AddReady(board, "undeletable stale path", "src/stale.cs");
         var stale = board.WorktreePath(task.Id);
         var parent = Path.GetDirectoryName(stale)!;
@@ -210,7 +210,7 @@ public sealed class BehaviorTests
     public void ClaimNextRescansWhenWorktreeCreationFails()
     {
         using var repo = new TestRepo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var task = AddReady(board, "retry me", "src/retry.cs");
         var conflict = CreateConflictingWorktree(repo.Root, task);
 
@@ -240,7 +240,7 @@ public sealed class BehaviorTests
         var config = FleetConfig.Load(repo.Root);
         config.Wip.Doing = 2;
         config.Save(repo.Root);
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var blocked = AddReady(board, "conflicting branch", "src/conflict.cs", priority: 10);
         var other = AddReady(board, "claimable", "src/claimable.cs", priority: 20);
         var conflict = CreateConflictingWorktree(repo.Root, blocked);
@@ -263,7 +263,7 @@ public sealed class BehaviorTests
     public void EnsureWorktreeRejectsPathsOutsideTheWorktreeRoot()
     {
         using var repo = new TestRepo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var outside = Path.Combine(repo.Root, ".fleet", "outside");
         Directory.CreateDirectory(outside);
         var marker = Path.Combine(outside, "keep.txt");
@@ -355,7 +355,7 @@ public sealed class BehaviorTests
     public void RenderedBoardIsSelfContained()
     {
         using var repo = new TestRepo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         _ = AddReady(board, "render me", "src/render.cs");
         var html = FleetBoardRenderer.Render(board, "html");
         Assert.Contains("render me", html, StringComparison.Ordinal);

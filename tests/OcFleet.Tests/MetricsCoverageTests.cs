@@ -19,7 +19,7 @@ public sealed class MetricsCoverageTests : IDisposable
     [Fact]
     public void EmptyBoardReportsZeroedAggregates()
     {
-        var stats = FleetBoard.Open(_root).Stats();
+        var stats = TestBoards.Open(_root).Stats();
 
         Assert.Equal(0, stats.Total);
         Assert.Equal(0, stats.Counts.Backlog);
@@ -122,7 +122,7 @@ public sealed class MetricsCoverageTests : IDisposable
 
         new FleetArchives(_root).Archive("T-0011", TaskStatus.Done, "cleanup", "tester");
 
-        var board = FleetBoard.Open(_root);
+        var board = TestBoards.Open(_root);
         _ = board.AddAssumption("linked assumption", taskId: "T-0001");
         _ = board.AddAssumption("free assumption");
 
@@ -155,7 +155,7 @@ public sealed class MetricsCoverageTests : IDisposable
         Save(database => database.Tasks.Add(
             TaskRow("T-0001", TaskStatus.Ready, TaskRisk.Standard)));
 
-        var board = FleetBoard.Open(_root);
+        var board = TestBoards.Open(_root);
         var linked = board.AddAssumption("  prefer sqlite  ", rationale: "  local first  ", taskId: "T-0001");
         _ = board.AddAssumption("no task link");
         var missingText = Assert.Throws<FleetException>(() => board.AddAssumption("   "));
@@ -183,7 +183,7 @@ public sealed class MetricsCoverageTests : IDisposable
             DoneTask("T-0002", now.AddMinutes(-10), TimeSpan.FromMinutes(20)),
             DoneTask("T-0003", now.AddMinutes(-15), TimeSpan.FromMinutes(30))));
 
-        var stats = FleetBoard.Open(_root).Stats();
+        var stats = TestBoards.Open(_root).Stats();
 
         Assert.Equal(3, stats.Total);
         Assert.Equal(3, stats.Throughput7d);

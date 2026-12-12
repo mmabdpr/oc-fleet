@@ -92,7 +92,7 @@ public sealed class SyncCoverageTests
         _ = service.Enable(Config(), confirmed: true);
         _ = service.Now();
 
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var store = new FleetSyncStore(repo.Root);
         var links = store.LoadLinks();
         var taskIds = links.Links.ToDictionary(link => link.RemoteId, link => link.TaskId, StringComparer.Ordinal);
@@ -172,7 +172,7 @@ public sealed class SyncCoverageTests
         _ = service.Enable(Config() with { Mode = "import" }, confirmed: true);
         _ = service.Now();
 
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var task = Assert.Single(board.ListTasks());
         _ = board.UpdateTask(task.Id, new UpdateTaskRequest { Title = "local change", Actor = "test" });
         provider.Items.Add(Issue("202", "unlinked issue"));
@@ -198,7 +198,7 @@ public sealed class SyncCoverageTests
     {
         using var repo = new TestRepo();
         var provider = new FakeProvider();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var eligible = board.AddTask(new AddTaskRequest { Title = "eligible", Acceptance = "done" });
         var cancelled = board.AddTask(new AddTaskRequest { Title = "cancelled", Acceptance = "done" });
         _ = board.CancelTask(cancelled.Id, "obsolete");
@@ -261,7 +261,7 @@ public sealed class SyncCoverageTests
         var service = new FleetSyncService(repo.Root, provider);
         _ = service.Enable(Config(), confirmed: true);
         _ = service.Now();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var task = Assert.Single(board.ListTasks());
         _ = board.UpdateTask(task.Id, new UpdateTaskRequest { Title = "local change", Actor = "test" });
         Replace(provider, "410", item => item with { Title = "remote change" });
@@ -457,7 +457,7 @@ public sealed class SyncCoverageTests
         using var repo = new TestRepo();
         var provider = new FakeProvider();
         provider.Items.Add(Issue("401", "remote dry run"));
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         _ = board.AddTask(new AddTaskRequest { Title = "local dry run", Acceptance = "done" });
         var service = new FleetSyncService(repo.Root, provider);
         _ = service.Enable(Config() with { ExportNew = true }, confirmed: true);
@@ -504,7 +504,7 @@ public sealed class SyncCoverageTests
 
         _ = service.Now();
         Assert.Single(events, line => line.Contains("\"kind\":\"remote_missing\"", StringComparison.Ordinal));
-        Assert.Single(FleetBoard.Open(repo.Root).ListTasks());
+        Assert.Single(TestBoards.Open(repo.Root).ListTasks());
     }
 
     [Fact]
@@ -563,7 +563,7 @@ public sealed class SyncCoverageTests
         using var repo = new TestRepo();
         var provider = new FakeProvider();
         provider.Items.Add(Issue("405", "baseline issue"));
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var task = board.AddTask(new AddTaskRequest { Title = "baseline issue", Acceptance = "done" });
         var store = new FleetSyncStore(repo.Root);
         store.SaveLinks(new SyncLinkBook
@@ -614,7 +614,7 @@ public sealed class SyncCoverageTests
         var service = new FleetSyncService(repo.Root, provider);
         _ = service.Enable(Config(), confirmed: true);
         _ = service.Now();
-        var task = Assert.Single(FleetBoard.Open(repo.Root).ListTasks());
+        var task = Assert.Single(TestBoards.Open(repo.Root).ListTasks());
         SaveMergedDelivery(repo.Root, task.Id);
         Replace(provider, "406", item => item with { Status = "Done" });
         var store = new FleetSyncStore(repo.Root);
@@ -644,7 +644,7 @@ public sealed class SyncCoverageTests
         var service = new FleetSyncService(repo.Root, provider);
         _ = service.Enable(Config(), confirmed: true);
         _ = service.Now();
-        var task = Assert.Single(FleetBoard.Open(repo.Root).ListTasks());
+        var task = Assert.Single(TestBoards.Open(repo.Root).ListTasks());
         SetStatus(repo.Root, task.Id, TaskStatus.Done);
 
         var pushed = service.Now();
@@ -677,7 +677,7 @@ public sealed class SyncCoverageTests
         var service = new FleetSyncService(repo.Root, provider);
         _ = service.Enable(Config() with { Mode = "import", ExportNew = true }, confirmed: true);
         _ = service.Now();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var task = Assert.Single(board.ListTasks());
         _ = board.UpdateTask(task.Id, new UpdateTaskRequest { Title = "local change", Actor = "test" });
 
@@ -699,7 +699,7 @@ public sealed class SyncCoverageTests
         using var repo = new TestRepo();
         var provider = new FakeProvider();
         provider.Items.Add(Issue("409", "linked issue"));
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var eligible = board.AddTask(new AddTaskRequest { Title = "eligible", Acceptance = "done" });
         var cancelled = board.AddTask(new AddTaskRequest { Title = "cancelled", Acceptance = "done" });
         _ = board.CancelTask(cancelled.Id, "obsolete");
@@ -749,8 +749,8 @@ public sealed class SyncCoverageTests
         var service = new FleetSyncService(repo.Root, provider);
         _ = service.Enable(Config(), confirmed: true);
         _ = service.Now();
-        var task = Assert.Single(FleetBoard.Open(repo.Root).ListTasks());
-        _ = FleetBoard.Open(repo.Root).CancelTask(task.Id, "obsolete");
+        var task = Assert.Single(TestBoards.Open(repo.Root).ListTasks());
+        _ = TestBoards.Open(repo.Root).CancelTask(task.Id, "obsolete");
 
         var result = service.Now();
 

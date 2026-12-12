@@ -15,11 +15,11 @@ public sealed partial class FleetBoard
 
     internal FleetBoard(
         string root,
-        FleetDbContextFactory contexts,
+        IBoardStore store,
         FleetConfig config,
         IDeliveryProcess deliveryProcess,
         Func<string, string?>? readConfig = null)
-        : this(root, contexts, config)
+        : this(root, store, config)
     {
         _deliveryProcess = deliveryProcess;
         if (readConfig is not null)
@@ -742,7 +742,7 @@ public sealed partial class FleetBoard
     private void RecordRetargetedHead(string taskId, string head, string actor) =>
         WriteWithRetry(() =>
         {
-            using var database = _contexts.Create();
+            using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
             var entity = database.Tasks.Single(task => task.Id == taskId);
             entity.HeadSha = head;
@@ -939,7 +939,7 @@ public sealed partial class FleetBoard
 
     private string BaseBranch()
     {
-        using var database = _contexts.Create();
+        using var database = _store.Create();
         return database.GetMeta("base_branch")
                ?? _config.BaseBranch
                ?? "main";
@@ -1537,7 +1537,7 @@ public sealed partial class FleetBoard
     private void LogDelivery(string taskId, string kind, string actor, DeliveryRecord record) =>
         WriteWithRetry(() =>
         {
-            using var database = _contexts.Create();
+            using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
             database.LogEvent(taskId, kind, actor, new
             {

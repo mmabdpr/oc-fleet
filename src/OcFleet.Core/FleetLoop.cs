@@ -91,11 +91,18 @@ public sealed class FleetLoop
     private readonly string _root;
     private readonly IFleetClock _clock;
     private readonly Func<string, string> _readAllText;
+    private readonly IBoardSource _boards;
+    private readonly IBoardProbe _probe;
     private readonly string _path;
     private readonly string _lockPath;
 
     public FleetLoop(string root)
         : this(root, new SystemFleetClock())
+    {
+    }
+
+    public FleetLoop(string root, IBoardSource boards, IBoardProbe probe)
+        : this(root, new SystemFleetClock(), File.ReadAllText, boards, probe)
     {
     }
 
@@ -105,10 +112,22 @@ public sealed class FleetLoop
     }
 
     internal FleetLoop(string root, IFleetClock clock, Func<string, string> readAllText)
+        : this(root, clock, readAllText, new SqliteBoardSource(), new SqliteBoardProbe())
+    {
+    }
+
+    internal FleetLoop(
+        string root,
+        IFleetClock clock,
+        Func<string, string> readAllText,
+        IBoardSource boards,
+        IBoardProbe probe)
     {
         _root = root;
         _clock = clock;
         _readAllText = readAllText;
+        _boards = boards;
+        _probe = probe;
         _path = FleetRoot.LoopStatePath(root);
         _lockPath = Path.Combine(FleetRoot.LoopDir(root), "state.lock");
     }
@@ -174,7 +193,7 @@ public sealed class FleetLoop
     {
         var pause = PauseState();
         var paused = pause.Paused;
-        var status = FleetBoard.Open(_root).StatusSummary();
+        var status = _boards.Open(_root).StatusSummary();
         if (paused)
         {
             status = status with
@@ -196,7 +215,7 @@ public sealed class FleetLoop
             };
         }
 
-        if (allowed && new FleetBoardReviews(_root).Status().Due)
+        if (allowed && new FleetBoardReviews(_root, _boards, _probe).Status().Due)
         {
             status = status with
             {

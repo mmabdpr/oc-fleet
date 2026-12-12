@@ -18,7 +18,7 @@ public sealed class BoardSyncTests
         Assert.Empty(plan.Actions);
         Assert.True(plan.RequiresConfirmation);
         Assert.Equal(0, provider.SnapshotCalls);
-        Assert.Empty(FleetBoard.Open(repo.Root).ListTasks());
+        Assert.Empty(TestBoards.Open(repo.Root).ListTasks());
         Assert.False(File.Exists(FleetRoot.SyncConfigPath(repo.Root)));
         Assert.False(File.Exists(FleetRoot.SyncEventsPath(repo.Root)));
     }
@@ -39,7 +39,7 @@ public sealed class BoardSyncTests
         Assert.Equal(1, provider.SnapshotCalls);
         Assert.Empty(provider.Updates);
         Assert.Empty(provider.Creates);
-        Assert.Empty(FleetBoard.Open(repo.Root).ListTasks());
+        Assert.Empty(TestBoards.Open(repo.Root).ListTasks());
         Assert.False(File.Exists(FleetRoot.SyncConfigPath(repo.Root)));
         Assert.Contains(
             "\"kind\":\"plan\"",
@@ -79,11 +79,11 @@ public sealed class BoardSyncTests
 
         Assert.Equal(1, result.Imported);
         Assert.Equal(0, result.Conflicts);
-        var task = Assert.Single(FleetBoard.Open(repo.Root).ListTasks());
+        var task = Assert.Single(TestBoards.Open(repo.Root).ListTasks());
         Assert.Equal(TaskStatus.Backlog, task.Status);
         Assert.Equal("remote issue", task.Title);
         Assert.Equal("remote body", task.Body);
-        Assert.DoesNotContain(task.Id, FleetBoard.Open(repo.Root).ListTasks(TaskStatus.Ready).Select(item => item.Id));
+        Assert.DoesNotContain(task.Id, TestBoards.Open(repo.Root).ListTasks(TaskStatus.Ready).Select(item => item.Id));
 
         var links = new FleetSyncStore(repo.Root).LoadLinks();
         var link = Assert.Single(links.Links);
@@ -99,7 +99,7 @@ public sealed class BoardSyncTests
 
         var second = service.Now();
         Assert.Equal(0, second.Imported);
-        Assert.Single(FleetBoard.Open(repo.Root).ListTasks());
+        Assert.Single(TestBoards.Open(repo.Root).ListTasks());
     }
 
     [Fact]
@@ -114,7 +114,7 @@ public sealed class BoardSyncTests
         var result = service.Now();
 
         Assert.Equal(0, result.Imported);
-        Assert.Empty(FleetBoard.Open(repo.Root).ListTasks());
+        Assert.Empty(TestBoards.Open(repo.Root).ListTasks());
         Assert.Single(provider.Items);
         Assert.Empty(new FleetSyncStore(repo.Root).LoadLinks().Links);
         Assert.Contains(result.Warnings, warning => warning.Contains("import_new is disabled", StringComparison.Ordinal));
@@ -125,7 +125,7 @@ public sealed class BoardSyncTests
     {
         using var repo = new TestRepo();
         var provider = new FakeProvider();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var task = board.AddTask(new AddTaskRequest
         {
             Title = "local issue to export",
@@ -171,7 +171,7 @@ public sealed class BoardSyncTests
         var service = new FleetSyncService(repo.Root, provider);
         _ = service.Enable(Config() with { ConflictPolicy = "block" }, confirmed: true);
         _ = service.Now();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var task = Assert.Single(board.ListTasks());
         _ = board.UpdateTask(task.Id, new UpdateTaskRequest { Title = "local title", Actor = "test" });
         provider.Items[0] = provider.Items[0] with { Title = "remote title" };
@@ -195,7 +195,7 @@ public sealed class BoardSyncTests
     public void ListTasksOffsetPagesWithoutOverlap()
     {
         using var repo = new TestRepo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var first = board.AddTask(new AddTaskRequest { Title = "first", Priority = 10 });
         var second = board.AddTask(new AddTaskRequest { Title = "second", Priority = 20 });
         var third = board.AddTask(new AddTaskRequest { Title = "third", Priority = 30 });
@@ -216,7 +216,7 @@ public sealed class BoardSyncTests
         var service = new FleetSyncService(repo.Root, provider);
         _ = service.Enable(Config(), confirmed: true);
         _ = service.Now();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var task = Assert.Single(board.ListTasks());
         _ = board.UpdateTask(task.Id, new UpdateTaskRequest { Title = "local title", Actor = "test" });
 
@@ -239,7 +239,7 @@ public sealed class BoardSyncTests
         var service = new FleetSyncService(repo.Root, provider);
         _ = service.Enable(Config(), confirmed: true);
         _ = service.Now();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var task = Assert.Single(board.ListTasks());
         _ = board.UpdateTask(task.Id, new UpdateTaskRequest { Title = "local title", Actor = "test" });
         provider.Items[0] = provider.Items[0] with { Title = "remote title" };
@@ -248,7 +248,7 @@ public sealed class BoardSyncTests
 
         Assert.Equal(1, result.Conflicts);
         Assert.Empty(provider.Updates);
-        Assert.Equal("local title", FleetBoard.Open(repo.Root).GetTask(task.Id).Title);
+        Assert.Equal("local title", TestBoards.Open(repo.Root).GetTask(task.Id).Title);
         Assert.Equal("remote title", provider.Items[0].Title);
         var link = Assert.Single(new FleetSyncStore(repo.Root).LoadLinks().Links);
         Assert.Equal("conflict", link.Status);
@@ -263,7 +263,7 @@ public sealed class BoardSyncTests
         var service = new FleetSyncService(repo.Root, provider);
         _ = service.Enable(Config(), confirmed: true);
         _ = service.Now();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var task = Assert.Single(board.ListTasks());
         provider.Items[0] = provider.Items[0] with { Status = "Done" };
 
@@ -271,8 +271,8 @@ public sealed class BoardSyncTests
 
         Assert.Equal(1, result.Conflicts);
         Assert.Empty(provider.Updates);
-        Assert.Equal(TaskStatus.Backlog, FleetBoard.Open(repo.Root).GetTask(task.Id).Status);
-        Assert.NotEqual(TaskStatus.Done, FleetBoard.Open(repo.Root).GetTask(task.Id).Status);
+        Assert.Equal(TaskStatus.Backlog, TestBoards.Open(repo.Root).GetTask(task.Id).Status);
+        Assert.NotEqual(TaskStatus.Done, TestBoards.Open(repo.Root).GetTask(task.Id).Status);
     }
 
     [Fact]
@@ -290,7 +290,7 @@ public sealed class BoardSyncTests
         Assert.Equal(0, result.Pushed);
         Assert.Empty(provider.Creates);
         Assert.Empty(provider.Updates);
-        Assert.Empty(FleetBoard.Open(repo.Root).ListTasks());
+        Assert.Empty(TestBoards.Open(repo.Root).ListTasks());
         Assert.Contains(result.Warnings, warning => warning.Contains("pull request", StringComparison.OrdinalIgnoreCase));
     }
 
@@ -303,7 +303,7 @@ public sealed class BoardSyncTests
         var service = new FleetSyncService(repo.Root, provider);
         _ = service.Enable(Config(), confirmed: true);
         _ = service.Now();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var task = Assert.Single(board.ListTasks());
 
         provider.Items[0] = provider.Items[0] with { IsClosed = true };
@@ -330,7 +330,7 @@ public sealed class BoardSyncTests
     public void GetTaskHydratesActiveSyncReference()
     {
         using var repo = new TestRepo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var task = board.AddTask(new AddTaskRequest
         {
             Title = "linked task",
@@ -358,7 +358,7 @@ public sealed class BoardSyncTests
     public void CorruptLinksDoNotBreakCoreBoardReads()
     {
         using var repo = new TestRepo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var task = board.AddTask(new AddTaskRequest
         {
             Title = "core board remains usable",

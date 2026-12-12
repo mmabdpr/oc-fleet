@@ -304,7 +304,7 @@ public sealed class FleetDbContext(DbContextOptions<FleetDbContext> options) : D
     }
 }
 
-public sealed class FleetDbContextFactory
+public sealed class FleetDbContextFactory : IBoardStore
 {
     private const string CreateAttachmentsTableSql =
         """

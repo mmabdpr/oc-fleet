@@ -127,7 +127,7 @@ public sealed class FleetLoopTests
         Assert.Equal("wait", backedOff.Action);
         Assert.Contains("progress", backedOff.Reason, StringComparison.OrdinalIgnoreCase);
 
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         _ = board.AddTask(new AddTaskRequest
         {
             Title = "new work",
@@ -203,7 +203,7 @@ public sealed class FleetLoopTests
             GitRunner.Ensure(Root, "add", "README.md");
             GitRunner.Ensure(Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
             _ = FleetInitializer.Initialize(Root);
-            var board = FleetBoard.Open(Root);
+            var board = TestBoards.Open(Root);
             _ = board.AddTask(new AddTaskRequest
             {
                 Title = "seed",

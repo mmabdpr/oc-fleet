@@ -7,7 +7,7 @@ namespace OcFleet.Core;
 
 public sealed partial class FleetBoard
 {
-    private readonly FleetDbContextFactory _contexts;
+    private readonly IBoardStore _store;
     private readonly FleetConfig _config;
     private readonly IAttachmentFileReader _attachmentReader;
     private readonly IAttachmentFileWriter _attachmentWriter;
@@ -15,29 +15,29 @@ public sealed partial class FleetBoard
     private DateTimeOffset _capacitySnapshotAt;
     private bool? _hasRemote;
 
-    private FleetBoard(string root, FleetDbContextFactory contexts, FleetConfig config)
-        : this(root, contexts, config, new FileSystemAttachmentStore(root))
+    private FleetBoard(string root, IBoardStore store, FleetConfig config)
+        : this(root, store, config, new FileSystemAttachmentStore(root))
     {
     }
 
-    private FleetBoard(
+    internal FleetBoard(
         string root,
-        FleetDbContextFactory contexts,
+        IBoardStore store,
         FleetConfig config,
         IAttachmentFileStore attachments)
-        : this(root, contexts, config, attachments, attachments)
+        : this(root, store, config, attachments, attachments)
     {
     }
 
     private FleetBoard(
         string root,
-        FleetDbContextFactory contexts,
+        IBoardStore store,
         FleetConfig config,
         IAttachmentFileReader attachmentReader,
         IAttachmentFileWriter attachmentWriter)
     {
         Root = root;
-        _contexts = contexts;
+        _store = store;
         _config = config;
         _attachmentReader = attachmentReader;
         _attachmentWriter = attachmentWriter;
@@ -45,7 +45,7 @@ public sealed partial class FleetBoard
 
     public string Root { get; }
     public FleetConfig Config => _config;
-    public string DatabasePath => _contexts.DatabasePath;
+    public string DatabasePath => _store.DatabasePath;
     public bool HasRemote => _hasRemote ??=
         !string.IsNullOrWhiteSpace(GitRunner.Out(Root, ["remote", "get-url", "origin"]));
 
@@ -61,15 +61,6 @@ public sealed partial class FleetBoard
         return _capacitySnapshot;
     }
 
-    public static FleetBoard Open(string root) => Open(root, new FileSystemAttachmentStore(root));
-
-    internal static FleetBoard Open(string root, IAttachmentFileStore attachments)
-    {
-        var contexts = new FleetDbContextFactory(root);
-        contexts.EnsureSchemaUpgraded();
-        return new FleetBoard(root, contexts, FleetConfig.Load(root), attachments);
-    }
-
     public FleetTask AddTask(AddTaskRequest request)
     {
         var title = request.Title.Trim();
@@ -78,7 +69,7 @@ public sealed partial class FleetBoard
             throw new FleetException("task title is required", "invalid_task");
         }
 
-        using var check = _contexts.Create();
+        using var check = _store.Create();
         if (request.ParentId is not null)
         {
             _ = GetTask(check, request.ParentId);
@@ -106,7 +97,7 @@ public sealed partial class FleetBoard
         var now = FleetTime.UtcNow();
         var taskId = WriteWithRetry(() =>
         {
-            using var database = _contexts.Create();
+            using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
             var next = int.Parse(
                 database.GetMeta("next_task", "1")!,
@@ -160,7 +151,7 @@ public sealed partial class FleetBoard
     {
         WriteWithRetry(() =>
         {
-            using var database = _contexts.Create();
+            using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
             var task = RequireTask(database, taskId);
 
@@ -282,7 +273,7 @@ public sealed partial class FleetBoard
         ValidateReady(task.Acceptance, task.Size);
         WriteWithRetry(() =>
         {
-            using var database = _contexts.Create();
+            using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
             var entity = RequireTask(database, taskId);
             if (entity.Status == TaskStatus.Backlog)
@@ -303,7 +294,7 @@ public sealed partial class FleetBoard
     {
         WriteWithRetry(() =>
         {
-            using var database = _contexts.Create();
+            using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
             ValidateDependency(database, taskId, dependsOn);
             var exists = database.Dependencies.Any(
@@ -323,7 +314,7 @@ public sealed partial class FleetBoard
 
     public FleetTask GetTask(string taskId, bool includeReviews = false, bool includeAttachments = false)
     {
-        using var database = _contexts.Create();
+        using var database = _store.Create();
         var task = GetTask(database, taskId, includeReviews);
         var archived = new FleetArchives(Root).Find(taskId);
         var delivery = new FleetDeliveries(Root).Get(taskId);
@@ -381,7 +372,7 @@ public sealed partial class FleetBoard
         bool includeArchived = false,
         int? offset = null)
     {
-        using var database = _contexts.Create();
+        using var database = _store.Create();
         var tasks = HydrateFinishReadiness(ListTasks(
             database,
             status,
@@ -426,7 +417,7 @@ public sealed partial class FleetBoard
 
     public BoardStatus StatusSummary()
     {
-        using var database = _contexts.Create();
+        using var database = _store.Create();
         var rows = database.Tasks
             .AsNoTracking()
             .Select(task => new StatusRow
@@ -800,7 +791,7 @@ public sealed partial class FleetBoard
 
     public IReadOnlyList<BoardTask> BoardTasks()
     {
-        using var database = _contexts.Create();
+        using var database = _store.Create();
         var rows = database.Tasks
             .AsNoTracking()
             .OrderBy(task => task.Priority)
@@ -884,8 +875,8 @@ public sealed partial class FleetBoard
     }
 
     internal FleetConfig Configuration => _config;
-    internal FleetDbContextFactory Contexts => _contexts;
-    internal FleetDbContext NewContext() => _contexts.Create();
+    internal IBoardStore Contexts => _store;
+    internal FleetDbContext NewContext() => _store.Create();
 
     internal static FleetTask GetTask(FleetDbContext database, string taskId, bool includeReviews = false)
     {
@@ -1225,7 +1216,7 @@ public sealed partial class FleetBoard
         FleetDbContext? database = null)
     {
         var owned = database is null;
-        database ??= _contexts.Create();
+        database ??= _store.Create();
         try
         {
             return database.Tasks
