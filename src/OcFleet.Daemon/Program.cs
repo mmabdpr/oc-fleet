@@ -420,6 +420,16 @@ internal sealed class DaemonTickRunner(
     public TickResult Run(string root, TickOptions options)
     {
         var status = boards.Status(root);
+        if (status.Paused && !options.Force)
+        {
+            return new TickResult
+            {
+                Ran = false,
+                Reason = PausedReason(status.PausedReason),
+                Status = status,
+            };
+        }
+
         if (!status.NeedsTick && !options.Force)
         {
             return new TickResult
@@ -568,6 +578,11 @@ internal sealed class DaemonTickRunner(
             tickLock?.Dispose();
         }
     }
+
+    private static string PausedReason(string? reason) =>
+        string.IsNullOrWhiteSpace(reason)
+            ? "fleet auto-ticks are paused"
+            : $"fleet auto-ticks are paused: {reason}";
 
     private IProcessHandle StartTickProcess(string root, List<string> command)
     {
@@ -956,7 +971,25 @@ internal interface IBoardStatusSource
 
 internal sealed class FleetBoardStatusSource : IBoardStatusSource
 {
-    public BoardStatus Status(string root) => FleetBoard.Open(root).StatusSummary();
+    public BoardStatus Status(string root)
+    {
+        var status = FleetBoard.Open(root).StatusSummary();
+        var pause = new FleetLoop(root).PauseState();
+        if (!pause.Paused)
+        {
+            return status;
+        }
+
+        return status with
+        {
+            Paused = true,
+            PausedReason = pause.Reason,
+            NeedsTick = false,
+            Reasons = string.IsNullOrWhiteSpace(pause.Reason)
+                ? ["paused"]
+                : ["paused", $"pause reason: {pause.Reason}"],
+        };
+    }
 }
 
 internal interface IDaemonClock
