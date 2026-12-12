@@ -1,0 +1,383 @@
+# Testing doctrine
+
+This document records the testing and dependency-inversion doctrine the project
+uses. It is normative for new and changed tests and for production code that
+those tests exercise. It follows J.B. Rainsberger's boundary-test series and
+Dependency Inversion Principle (DIP) series; the primary sources are listed at
+the end.
+
+The short version:
+
+- Write programmer tests for programmer confidence and design feedback; write
+  customer tests for customer confidence. Do not ask one suite to do both jobs.
+- Prefer microtests, collaboration tests, and contract tests. Keep true
+  external-boundary integration tests thin.
+- Do not use integrated tests to check the basic correctness of our own code.
+- Do not mock types we do not own; wrap them in narrow ports and test the
+  adapter at the real boundary.
+- Inject collaborators at the composition root. Do not use service locators,
+  singletons, static mutable state, or inheritance-based reuse.
+- One hundred percent metric coverage is a floor, not a substitute for behavior
+  coverage.
+
+## Programmer tests and customer tests
+
+Tests are classified by purpose, not by scope or tooling.
+
+**Programmer tests** give the programmers confidence that the code does what
+they think they asked it to do. They are where design feedback comes from:
+awkward setup, hidden dependencies, and hard-to-name assertions are signals
+about the production design. Microtests, collaboration tests, and contract
+tests are programmer tests.
+
+**Customer tests** give the customer confidence that the features they asked
+for are present. They are allowed to run end to end, because their purpose is
+acceptance and shared understanding, not design feedback. A failing customer
+test should usually mean a difference in understanding about the business
+problem, not an undetected defect in our own basic correctness.
+
+Do not use the same suite for both purposes. A suite optimized for customer
+confidence is too coarse and too slow to drive the design; a suite optimized
+for programmer feedback does not prove that the feature is the one the customer
+wanted.
+
+## Integrated tests versus integration tests
+
+The words are not interchangeable.
+
+- An **integration test** exercises the integration between parts or layers of
+  the system. It is a legitimate test at a real boundary.
+- An **integrated test** is a test whose success or failure depends on more
+  than one non-trivial behavior. Using integrated tests to check the basic
+  correctness of our own components is the integrated tests scam: it hides
+  design problems, duplicates setup, makes failures hard to localize, and
+  produces slow, brittle suites that still miss behavior.
+
+Programmer confidence comes from microtests, collaboration tests, and contract
+tests. Customer tests may be end to end, but they are not evidence that our
+components are basically correct. A small number of true external-boundary
+integration tests is expected and healthy; an ever-growing integrated suite used
+as a safety net for our own code is not.
+
+## The four boundary test kinds
+
+Every new or changed test must be classified as one of these kinds. A test file
+or suite may contain several kinds, but each test has one purpose.
+
+### 1. State-based unit test (microtest)
+
+Exercises one behavior of one subject through its public interface. Inputs go
+in, observable outcomes come out. Collaborators are either absent or replaced
+with simple, deterministic doubles whose behavior is irrelevant to the
+assertion. The test asserts on returned values or observable state, not on
+which internal methods were called.
+
+Use microtests for calculations, decisions, parsing, validation, state
+transitions, and error mapping that can be exercised without crossing a
+boundary. This is the default kind.
+
+### 2. Collaboration test
+
+Exercises how a client talks to its collaborators. The subject under test is
+the client; its neighbors are replaced with stubs, expectations, spies, or
+lightweight implementations. The test documents the client's side of the
+conversation: which messages it sends, with which inputs, and how it reacts to
+the results it receives.
+
+A collaboration test does not prove that the supplier behaves as assumed. That
+is the contract test's job. A stub or expectation in a collaboration test is a
+claim about a contract, and the claim must be backed by a corresponding contract
+test.
+
+### 3. Contract test
+
+Documents the semantic behavior that clients rely on from a supplier. The
+contract includes both syntax (names, parameter and return types, declared
+errors) and semantics (how inputs map to outputs, which side effects are
+expected or permitted, and when errors are raised). Syntax is often checked by
+the compiler; contract tests must check the semantics, not merely that a method
+exists.
+
+Run contract tests against every implementation that clients can receive,
+including production adapters and the test doubles used in collaboration tests.
+A contract test should be written so that the same expectations apply to all
+implementations of the port. A test that only passes for one implementation is
+an implementation test, not a contract test.
+
+### 4. True external-boundary integration test
+
+Exercises a real third-party or system boundary: a database driver, an HTTP
+client, a filesystem API, a process boundary, a message broker, or a platform
+SDK. These tests are thin. They exist to prove that our adapter and our
+understanding of the external system are correct, not to prove our business
+logic.
+
+Wrap the third-party API in a narrow port owned by the project, implement the
+port in an adapter, and keep the integration test at the adapter. The rest of
+the system depends on the port and is tested with microtests, collaboration
+tests, and contract tests. Integration tests are not a substitute for those,
+and they are never added merely to raise coverage.
+
+An **integrated test** is not a fifth kind to reach for when the four kinds feel
+inconvenient. If a test's result depends on several non-trivial behaviors of our
+own code, split it until each behavior has its own focused test.
+
+## The collaboration/contract correspondence rule
+
+Collaboration tests and contract tests check each other. Maintain the
+correspondence by hand; no tool can infer the semantics for us.
+
+- A **stub** in a collaboration test corresponds to the **expected result of an
+  assertion** in a contract test. When a collaboration test stubs a supplier to
+  return a value, a contract test should assert that the supplier returns that
+  value for the same class of input.
+- An **expectation** in a collaboration test corresponds to the **action** of a
+  contract test. When a collaboration test expects a supplier to receive a
+  message, a contract test should describe what happens when the supplier
+  receives that message with those inputs.
+- The correspondence works in both directions. A contract test's asserted
+  result is safe to stub; a contract test's action is safe to expect.
+
+Parameters do not have to match byte for byte, but they must come from the same
+equivalence class. When unsure, start by matching the contract test's values
+exactly.
+
+If you cannot state the contract test that corresponds to a stub or an
+expectation, you have found an unverified assumption. Write the contract test,
+or record the risk explicitly. Do not let test doubles drift away from the real
+supplier's behavior.
+
+## Types we do not own, and crash-test dummies
+
+**Do not mock types we do not own.** Third-party interfaces are often wide,
+internally inconsistent, or free to change. Mocking them couples our tests to
+their implementation details and produces brittle tests that fail for reasons
+unrelated to our behavior. Instead:
+
+1. Define a narrow port that expresses only the behavior our code needs.
+2. Implement it in an adapter that calls the third-party API.
+3. Test the adapter with a thin integration test at the real boundary.
+4. Test the rest of the system against the port with collaboration and contract
+   tests.
+
+For failure paths, use a **crash-test dummy**: a test double whose methods
+intentionally raise the errors the real supplier can raise. An in-memory
+supplier cannot fail the way a database or network supplier can, so do not
+distort it to simulate failure. Use a separate dummy for the failure path.
+
+No single double must implement the entire contract. The doubles used across a
+suite must collectively cover the parts of the contract that clients rely on.
+Happy-path and failure-path doubles should be disjoint and must not contradict
+each other. Prefer a purpose-built dummy over subclassing a working double and
+overriding one method to throw.
+
+## Contracts are negotiated understandings
+
+A software contract is a record of an understanding about what each part of the
+system can expect from the others. It is not a legal weapon and it is not
+permanent. It documents the most recent decision and gives the next change a
+starting point.
+
+A good contract makes the stable parts of the design visible, exposes
+unhealthy dependencies, and shows the cost of changing a boundary. When the
+understanding changes, update the contract test and the collaboration tests
+together. Treating a contract as an unchangeable commitment turns a design aid
+into a source of unplanned work.
+
+## Coverage is a floor, not behavior coverage
+
+Coverage is enforced at 100% for every metric on hand-written product code:
+line, statement, branch, function, and method as applicable to the language.
+The exact commands, the documented generated-code exclusions, and the negative
+proof live in [COVERAGE.md](COVERAGE.md).
+
+Metric coverage is a separate floor. It proves that a line or branch executed,
+not that the behavior is correct, meaningful, or protected against regression.
+A suite can reach 100% while asserting almost nothing. Conversely, behavior
+coverage can be strong while a metric gap points at dead or untested code.
+
+Therefore:
+
+- Write tests for behavior first; use coverage to find gaps, not to define the
+  test list.
+- Never add an integrated test solely to raise a coverage number.
+- Prefer refactoring production code to make behavior testable over adding
+  coverage exclusions. Exclusions are limited to documented generated code and
+  unavoidable platform shims, never hand-written code.
+- Every test follows Arrange-Act-Assert: arrange the fixture and inputs, perform
+  exactly the behavior under test in one Act, and assert the observable outcome.
+  Split a test when it needs more than one Act or asserts unrelated behaviors.
+
+## Dependency inversion principles
+
+The project follows the Dependency Inversion Principle: high-level policy does
+not depend on low-level detail; both depend on abstractions. Details are pushed
+up toward the client and generic patterns down toward the supplier.
+
+### Composition roots and injection
+
+Entry points are **composition roots**. They wire the object graph, choose
+implementations, and contain no business logic. Everything below the entry point
+receives its collaborators through its interface; it does not construct
+services, look them up, or reach for global state.
+
+Push `new` up the call stack until implementation choices collect at the entry
+point. This makes duplication visible, keeps dependencies explicit, and leaves
+a loosely coupled network of narrow abstractions with well-understood contracts.
+
+Do not use:
+
+- **service locators** — they hide dependencies and make behavior depend on
+  ambient state;
+- **singletons or static mutable state** — they hide lifetime and coupling, and
+  make tests order-dependent;
+- **inheritance-based reuse** — subclassing to share code couples the subclass
+  to the superclass's implementation and creates fragile hierarchies. Compose
+  instead.
+
+### Narrow ports and adapters
+
+Depend on the narrowest abstraction that expresses what the code needs, not on
+a wide third-party interface. Put the adapter at the boundary, test it at the
+real boundary, and keep the port small enough that contract tests can describe
+its semantics completely.
+
+### The granularity ladder
+
+When deciding where a dependency should enter, use this ladder in order:
+
+1. **Inject at the method when in doubt.** Pass the dependency directly to the
+   method that needs it. This is the smallest commitment and the easiest to
+   change.
+2. **Promote to the constructor when shared.** Move the parameter to the
+   constructor only when multiple methods of the same class use the same
+   dependency.
+3. **Split the class rather than bundle a context object.** If the constructor
+   parameter list becomes uncomfortable, or the same dependency arrives through
+   two object-graph routes, or the class uses groups of dependencies at
+   different times, split the class so that each new class receives only its
+   own cohesive group. Do not create a grab-bag context object to avoid the
+   split.
+
+**Setter injection is a transient refactoring step**, not a destination. It can
+help while moving a dependency from a hidden construction site to a method or
+constructor parameter, but leaving it in place hides the dependency and permits
+invalid object states.
+
+### The container is optional
+
+A dependency injection container is an optional, emergent artifact of
+deduplicating the entry point: first push `new` to the composition root, then
+remove duplication there by instantiating common objects once, extracting
+implementation choices into a lookup table, and externalizing that table if
+useful. The container may never be called from production code; it is a
+composition-root detail, not a service locator. A project can compose its graph
+by hand and remain entirely healthy.
+
+### Inheritance extraction is a design probe
+
+Extracting a superclass can be a useful temporary probe: it reveals what the
+subclasses have in common, which parameters differ, which hooks are empty, and
+where the abstraction wants to go. It is not a reuse mechanism. Once the probe
+has shown the real abstraction, replace the hierarchy with composition,
+delegation, or an event/listener mechanism. Do not keep an inheritance
+relationship whose only purpose is sharing code.
+
+### No test-only singleton setters as a final design
+
+Making a singleton's instance writable only for tests, or adding a test-only
+setter to swap a global dependency, is not a design. It complicates the
+production type to work around hidden coupling. At most it is an intermediate
+refactoring step; the destination is an injected collaborator at the
+composition root.
+
+### Assertion independence and the missing-abstraction heuristic
+
+Multiple assertions in one test are acceptable only when they check one tightly
+related outcome. When assertions check loosely related things, they act as
+integrated tests for multiple behaviors.
+
+Use this heuristic:
+
+1. Look for a test with multiple assertions.
+2. Move the assertions to the bottom of the test. If they cannot all go at the
+   bottom, the test has more than one Act; split it.
+3. Extract the assertions into one method and count the objects it uses.
+4. If it uses more than one object, the assertions are probably unrelated;
+   split them and split the test.
+5. If it uses one object, try to name the value or concept the assertions
+   collectively check. A good name means you have found a missing abstraction in
+   the production design. No good name means the assertions are too loosely
+   related; split them.
+
+The heuristic is a design tool, not a style rule. Its purpose is to surface
+missing abstractions and to keep each test focused on one behavior.
+
+## Applying the doctrine in this repository
+
+- C# tests live under `tests/`; plugin tests live under `plugin/test`.
+- Every new or changed test is classified as state-based unit/microtest,
+  collaboration, contract, or true external-boundary integration.
+- Contract tests describe semantics that clients rely on. Signature-only tests
+  are not contract tests.
+- Tests that use a test double state which contract test backs the stub or
+  expectation.
+- Integration tests are thin and live at real boundaries. They do not verify our
+  own components' basic correctness.
+- Every test follows Arrange-Act-Assert with one Act.
+- Production code that is hard to test is refactored toward injected
+  collaborators and narrow ports; it is not hidden behind coverage exclusions.
+
+The pull request template asks for the test kind and the boundary rationale.
+Reviewers reject a test that cannot be classified, a collaboration test whose
+stub has no corresponding contract test, a mock of an unowned type, and an
+integrated test used for our own basic correctness.
+
+## Primary sources
+
+Both series are by J.B. Rainsberger and are hosted on
+[The Code Whisperer](https://blog.thecodewhisperer.com/).
+
+### Boundary-test series
+
+- [Beware the Integrated Tests Scam (was Integrated Tests Are a Scam)](https://blog.thecodewhisperer.com/series#beware-the-integrated-tests-scam-was-integrated-tests-are-a-scam)
+  — series index.
+- [Beware the Integrated Tests Scam](https://blog.thecodewhisperer.com/permalink/integrated-tests-are-a-scam)
+- [Clearing Up the Integrated Tests Scam](https://blog.thecodewhisperer.com/permalink/clearing-up-the-integrated-tests-scam)
+  — integrated versus integration, programmer versus customer tests, and the
+  limits of mocking unowned types.
+- [Interlude: Basic Correctness](https://blog.thecodewhisperer.com/permalink/interlude-basic-correctness)
+- [Which Kinds of Tests Should I Write? Revisited](https://blog.thecodewhisperer.com/permalink/which-kinds-of-tests-should-i-write-revisited)
+  — programmer tests versus customer tests.
+- [Who Tests the Contract Tests?](https://blog.thecodewhisperer.com/permalink/who-tests-the-contract-tests)
+  — syntax and semantics, and the correspondence between collaboration stubs
+  and expectations and contract results.
+- [A Contract Is Just An Understanding](https://blog.thecodewhisperer.com/permalink/a-contract-is-just-an-understanding)
+  — contracts as records of negotiated understanding.
+- [Simulating Failure in Collaboration Tests](https://blog.thecodewhisperer.com/permalink/limiting-beliefs-and-unstated-assumptions)
+  — crash-test dummies for failure paths.
+- [Getting Started with Contract Tests](https://blog.thecodewhisperer.com/permalink/getting-started-with-contract-tests)
+- [Contract Tests: An Example](https://blog.thecodewhisperer.com/permalink/contract-tests-an-example)
+
+### Dependency Inversion Principle series
+
+- [Dependency Inversion Principle (DIP)](https://blog.thecodewhisperer.com/series#dependency-inversion-principle-dip)
+  — series index.
+- [Demystifying the Dependency Inversion Principle](https://blog.thecodewhisperer.com/permalink/consequences-of-dependency-inversion-principle)
+  — push implementation choices up the call stack; never call the container
+  from production code.
+- [Injecting dependencies doesn't have to hurt](https://blog.thecodewhisperer.com/permalink/injecting-dependencies-doesnt-have-to-hurt)
+  — the granularity ladder, no service locator, split the class instead of
+  bundling a context object, and setter injection as a transient step.
+- [Refactor Your Way to a Dependency Injection Container](https://blog.thecodewhisperer.com/permalink/refactor-your-way-to-a-dependency-injection-container)
+  — the container as an emergent artifact of deduplicating the entry point.
+- [Keep Dependency Injection Simple](https://blog.thecodewhisperer.com/permalink/keep-dependency-injection-simple)
+  — dependency injection without a required container or factory layer.
+- [Designing the Entry Point](https://blog.thecodewhisperer.com/permalink/designing-the-entry-point)
+  — composition at the entry point.
+- [Code Rejects Inheritance-Based Reuse: An Example](https://blog.thecodewhisperer.com/permalink/code-rejects-inheritance-based-reuse-an-example)
+  — inheritance extraction as a temporary design probe, not a reuse mechanism.
+- [Use Your Singletons Wisely: Ten Years Later](https://blog.thecodewhisperer.com/permalink/use-your-singletons-wisely-ten-years-later)
+  — rejection of test-only singleton setters as a final design.
+- [From dependent tests to independent tests to independent assertions](https://blog.thecodewhisperer.com/permalink/from-dependent-tests-to-independent-tests-to-independent-assertions)
+  — assertion independence and the missing-abstraction heuristic.
