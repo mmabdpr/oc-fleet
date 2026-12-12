@@ -785,16 +785,10 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        var remote = Path.Combine(repo.Root, "origin.git");
-        GitRunner.Ensure(repo.Root, "init", "-q", "--bare", "--initial-branch=main", remote);
-        GitRunner.Ensure(repo.Root, "remote", "add", "origin", remote);
-        GitRunner.Ensure(repo.Root, "push", "-q", "origin", "main");
-        GitRunner.Ensure(repo.Root, "fetch", "-q", "origin");
+        _ = AddBareOrigin(repo);
         var board = FleetBoard.Open(repo.Root);
-        var task = AddReady(board, "report only");
-        var claimed = board.ClaimTask(task.Id, "worker");
-        _ = board.Submit(claimed.Id, "no tracked change");
-        _ = board.RecordReview(claimed.Id, "primary", ReviewVerdict.Approve, summary: "ok");
+        var claimed = ReviewNoCommitTask(board, "report only");
+        var baseSha = GitRunner.Out(repo.Root, ["rev-parse", "origin/main"])!;
         _ = new FleetDeliveries(repo.Root).Save(new DeliveryRecord
         {
             TaskId = claimed.Id,
@@ -809,11 +803,124 @@ public sealed class LifecycleCoverageTests
 
         // Assert
         Assert.Equal(TaskStatus.Done, finished.Status);
+        Assert.NotNull(finished.IntegratedAt);
+        Assert.Equal(baseSha, finished.IntegrationSha);
         var evidence = Assert.Single(
             board.GetTask(claimed.Id, includeReviews: true).Events!,
             item => item.Kind == "finish_no_diff");
         Assert.Equal("origin/main", evidence.Data.GetProperty("base_ref").GetString());
         Assert.Equal(0, evidence.Data.GetProperty("ahead").GetInt32());
+    }
+
+    [Fact]
+    public void FinishAllowsNoDiffTaskOnTheConfiguredBaseWithoutAnOverride()
+    {
+        // Arrange
+        using var repo = new Repo();
+        _ = AddBareOrigin(repo);
+        var board = FleetBoard.Open(repo.Root);
+        var claimed = ReviewNoCommitTask(board, "report only");
+
+        // Act
+        var finished = board.Finish(claimed.Id);
+
+        // Assert
+        Assert.Equal(TaskStatus.Done, finished.Status);
+        var evidence = Assert.Single(
+            board.GetTask(claimed.Id, includeReviews: true).Events!,
+            item => item.Kind == "finish_no_diff");
+        Assert.Equal("origin/main", evidence.Data.GetProperty("base_ref").GetString());
+    }
+
+    [Fact]
+    public void FinishProjectionReportsCanFinishForANoDiffRemoteTask()
+    {
+        // Arrange
+        using var repo = new Repo();
+        _ = AddBareOrigin(repo);
+        var board = FleetBoard.Open(repo.Root);
+        var claimed = ReviewNoCommitTask(board, "report only");
+
+        // Act
+        var shown = board.GetTask(claimed.Id);
+        var listed = Assert.Single(board.ListTasks(status: TaskStatus.Review));
+
+        // Assert
+        Assert.True(shown.CanFinish);
+        Assert.True(listed.CanFinish);
+    }
+
+    [Fact]
+    public void FinishProjectionReportsCannotFinishForCommitsWithoutAMergedDelivery()
+    {
+        // Arrange
+        using var repo = new Repo();
+        _ = AddBareOrigin(repo);
+        var board = FleetBoard.Open(repo.Root);
+        var reviewed = ReviewCommittedTask(board, "delivered change");
+
+        // Act
+        var shown = board.GetTask(reviewed.Id);
+        var listed = Assert.Single(board.ListTasks(status: TaskStatus.Review));
+
+        // Assert
+        Assert.False(shown.CanFinish);
+        Assert.False(listed.CanFinish);
+    }
+
+    [Fact]
+    public void FinishNoDiffMarksTheTaskIntegrated()
+    {
+        // Arrange
+        using var repo = new Repo();
+        _ = AddBareOrigin(repo);
+        var board = FleetBoard.Open(repo.Root);
+        var claimed = ReviewNoCommitTask(board, "report only");
+        var baseSha = GitRunner.Out(repo.Root, ["rev-parse", "origin/main"])!;
+
+        // Act
+        var finished = board.Finish(claimed.Id);
+
+        // Assert
+        Assert.Equal(baseSha, finished.IntegrationSha);
+        Assert.NotNull(finished.IntegratedAt);
+    }
+
+    [Fact]
+    public void FinishNoDiffLeavesNoAwaitingIntegrationInStatus()
+    {
+        // Arrange
+        using var repo = new Repo();
+        _ = AddBareOrigin(repo);
+        var board = FleetBoard.Open(repo.Root);
+        var claimed = ReviewNoCommitTask(board, "report only");
+        _ = board.Finish(claimed.Id);
+
+        // Act
+        var status = board.StatusSummary();
+
+        // Assert
+        Assert.Empty(status.DoneUnintegrated);
+        Assert.DoesNotContain(
+            status.Reasons,
+            reason => reason.Contains("awaiting integration", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ArchiveSucceedsAfterANoDiffFinish()
+    {
+        // Arrange
+        using var repo = new Repo();
+        _ = AddBareOrigin(repo);
+        var board = FleetBoard.Open(repo.Root);
+        var claimed = ReviewNoCommitTask(board, "report only");
+        _ = board.Finish(claimed.Id);
+
+        // Act
+        var archived = board.ArchiveTask(claimed.Id, "cleanup");
+
+        // Assert
+        Assert.NotNull(archived.ArchivedAt);
     }
 
     [Fact]
@@ -823,18 +930,54 @@ public sealed class LifecycleCoverageTests
         using var repo = new Repo();
         GitRunner.Ensure(repo.Root, "remote", "add", "origin", "https://example.test/repo.git");
         var board = FleetBoard.Open(repo.Root);
-        var task = AddReady(board, "delivered change");
-        var claimed = board.ClaimTask(task.Id, "worker");
-        var head = Commit(claimed.Worktree!, "change");
-        _ = board.Submit(claimed.Id, "ready", head);
-        _ = board.RecordReview(claimed.Id, "primary", ReviewVerdict.Approve, summary: "ok");
+        var reviewed = ReviewCommittedTask(board, "delivered change");
 
         // Act
-        var rejected = Assert.Throws<FleetException>(() => board.Finish(claimed.Id));
+        var rejected = Assert.Throws<FleetException>(() => board.Finish(reviewed.Id));
 
         // Assert
         Assert.Equal("delivery_incomplete", rejected.Code);
-        Assert.Equal(TaskStatus.Review, board.GetTask(claimed.Id).Status);
+        Assert.Equal(TaskStatus.Review, board.GetTask(reviewed.Id).Status);
+    }
+
+    [Fact]
+    public void FinishRefusesANoDiffTaskWithAMissingWorktreeOnARemoteBackedBoard()
+    {
+        // Arrange
+        using var repo = new Repo();
+        GitRunner.Ensure(repo.Root, "remote", "add", "origin", "https://example.test/repo.git");
+        var board = FleetBoard.Open(repo.Root);
+        var task = AddTask(board, "missing worktree", reviewCount: 0);
+        SetState(repo.Root, task.Id, entity =>
+        {
+            entity.Status = TaskStatus.Review;
+            entity.Worktree = Path.Combine(repo.Root, ".fleet", "worktrees", "missing");
+        });
+
+        // Act
+        var rejected = Assert.Throws<FleetException>(() => board.Finish(task.Id));
+
+        // Assert
+        Assert.Equal("delivery_incomplete", rejected.Code);
+        Assert.Equal(TaskStatus.Review, board.GetTask(task.Id).Status);
+    }
+
+    [Fact]
+    public void FinishRefusesWhenTheRemoteBaseIsMissingEvenIfTheLocalBaseMatches()
+    {
+        // Arrange
+        using var repo = new Repo();
+        GitRunner.Ensure(repo.Root, "remote", "add", "origin", "https://example.test/repo.git");
+        var board = FleetBoard.Open(repo.Root);
+        var reviewed = ReviewCommittedTask(board, "locally merged");
+        GitRunner.Ensure(repo.Root, "merge", "--ff-only", reviewed.Branch!);
+
+        // Act
+        var rejected = Assert.Throws<FleetException>(() => board.Finish(reviewed.Id));
+
+        // Assert
+        Assert.Equal("delivery_incomplete", rejected.Code);
+        Assert.Equal(TaskStatus.Review, board.GetTask(reviewed.Id).Status);
     }
 
     [Fact]
@@ -1113,6 +1256,35 @@ public sealed class LifecycleCoverageTests
 
     private static FleetTask AddReady(FleetBoard board, string title) =>
         AddTask(board, title, ready: true);
+
+    private static string AddBareOrigin(Repo repo)
+    {
+        var remote = Path.Combine(repo.Root, "origin.git");
+        GitRunner.Ensure(repo.Root, "init", "-q", "--bare", "--initial-branch=main", remote);
+        GitRunner.Ensure(repo.Root, "remote", "add", "origin", remote);
+        GitRunner.Ensure(repo.Root, "push", "-q", "origin", "main");
+        GitRunner.Ensure(repo.Root, "fetch", "-q", "origin");
+        return remote;
+    }
+
+    private static FleetTask ReviewNoCommitTask(FleetBoard board, string title)
+    {
+        var task = AddReady(board, title);
+        var claimed = board.ClaimTask(task.Id, "worker");
+        _ = board.Submit(claimed.Id, "no tracked change");
+        _ = board.RecordReview(claimed.Id, "primary", ReviewVerdict.Approve, summary: "ok");
+        return board.GetTask(claimed.Id);
+    }
+
+    private static FleetTask ReviewCommittedTask(FleetBoard board, string title)
+    {
+        var task = AddReady(board, title);
+        var claimed = board.ClaimTask(task.Id, "worker");
+        var head = Commit(claimed.Worktree!, "change");
+        _ = board.Submit(claimed.Id, "ready", head);
+        _ = board.RecordReview(claimed.Id, "primary", ReviewVerdict.Approve, summary: "ok");
+        return board.GetTask(claimed.Id);
+    }
 
     private static void Configure(string root, Action<FleetConfig> change)
     {
