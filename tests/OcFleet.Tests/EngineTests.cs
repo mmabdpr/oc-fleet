@@ -2446,9 +2446,11 @@ public sealed class EngineTests
     {
         // Arrange
         var harness = new EngineHarness();
-        harness.Loop.StatusResult = MakeStatus(needsTick: true, reasons: ["ready"]);
-        harness.Loop.PausedResult = true;
-        harness.Paths.ExistingFiles.Add(Path.Combine(harness.Root, "pause"));
+        harness.Loop.StatusResult = MakeStatus(
+            needsTick: true,
+            reasons: ["ready"],
+            paused: true,
+            pausedReason: "maintenance");
 
         // Act
         var result = Json(harness.Dispatch("needs_tick", Parse("{\"force\":true}")));
@@ -2457,6 +2459,7 @@ public sealed class EngineTests
         Assert.True(harness.Loop.LastForce);
         Assert.True(result.GetProperty("needs_tick").GetBoolean());
         Assert.True(result.GetProperty("paused").GetBoolean());
+        Assert.Equal("maintenance", result.GetProperty("paused_reason").GetString());
         Assert.Equal("ready", result.GetProperty("reasons")[0].GetString());
     }
 
@@ -5369,7 +5372,9 @@ public sealed class EngineTests
         StatusCounts? counts = null,
         string? capacityReason = null,
         bool needsTick = false,
-        IReadOnlyList<string>? reasons = null) => new()
+        IReadOnlyList<string>? reasons = null,
+        bool paused = false,
+        string? pausedReason = null) => new()
         {
             Root = "/root",
             Counts = counts ?? new StatusCounts(),
@@ -5379,6 +5384,8 @@ public sealed class EngineTests
                 : new CapacityStatus { Mode = "auto", Reason = capacityReason },
             NeedsTick = needsTick,
             Reasons = reasons ?? [],
+            Paused = paused,
+            PausedReason = pausedReason,
             GeneratedAt = "2026-01-01T00:00:00Z",
         };
 

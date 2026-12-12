@@ -37,8 +37,8 @@ The fleet is an OpenCode plugin. Its tools are the only board interface:
 `fleet_rules_review_complete`, `fleet_board_review`,
 `fleet_board_review_status`, `fleet_board_review_complete`, `fleet_stats`,
 `fleet_quota`, `fleet_show`,
-`fleet_list`, `fleet_init`, `fleet_doctor`, `fleet_context`, `fleet_pause`,
-`fleet_resume`.
+`fleet_list`, `fleet_init`, `fleet_doctor`, `fleet_context`, `fleet_tick`,
+`fleet_pause`, `fleet_resume`.
 
 Never run an external `fleetctl` or `fleetd` command. The C# engine owns the
 loop decisions; the plugin is the OpenCode adapter. The user sees the board in
@@ -322,11 +322,12 @@ fleet_pause({ "reason": "user asked to stop" })
 
 `/fleet pause` performs the same operation. While paused, `fleet_status` returns
 `paused: true`, a `paused_reason`, and `needs_tick: false`; the TUI/GUI show
-`PAUSED`. The pause interrupts the current loop turn and stops new tick
-admission, so do not dispatch new work.
+`PAUSED`. Pause stops new tick admission at once; the TUI/GUI pause also clears
+queued `fleet tick` prompts, and any tick already queued on the server side
+resolves once through `fleet_tick`. Do not dispatch new work while paused.
 
-A `fleet tick` prompt is always work. Never answer one with a conversational
-"stopped" or "say resume" message; that leaves the engine queuing ticks while
+Never answer a `fleet tick` with a conversational "stopped" or "say resume"
+message or refuse ticks one by one; that leaves the engine queuing ticks while
 the board still has work. To resume, call `fleet_resume`. It deletes the marker
 and the next eligible tick performs normal work exactly once. Session restart or
 rotation preserves the marker, so an intentional stop is not lost.

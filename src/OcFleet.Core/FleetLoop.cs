@@ -90,6 +90,7 @@ public sealed class FleetLoop
     private static readonly long BackoffMs = NoProgressBackoffSeconds * 1_000L;
     private readonly string _root;
     private readonly IFleetClock _clock;
+    private readonly Func<string, string> _readAllText;
     private readonly string _path;
     private readonly string _lockPath;
 
@@ -99,9 +100,15 @@ public sealed class FleetLoop
     }
 
     internal FleetLoop(string root, IFleetClock clock)
+        : this(root, clock, File.ReadAllText)
+    {
+    }
+
+    internal FleetLoop(string root, IFleetClock clock, Func<string, string> readAllText)
     {
         _root = root;
         _clock = clock;
+        _readAllText = readAllText;
         _path = FleetRoot.LoopStatePath(root);
         _lockPath = Path.Combine(FleetRoot.LoopDir(root), "state.lock");
     }
@@ -114,19 +121,26 @@ public sealed class FleetLoop
     public LoopPauseState PauseState()
     {
         var path = FleetRoot.PausePath(_root);
-        if (!File.Exists(path))
-        {
-            return new LoopPauseState();
-        }
 
         try
         {
             var state = JsonSerializer.Deserialize<LoopPauseState>(
-                File.ReadAllText(path),
+                _readAllText(path),
                 FleetJson.Options);
             return state is null
                 ? new LoopPauseState { Paused = true }
                 : state with { Paused = true };
+        }
+        catch (FileNotFoundException)
+        {
+            // The marker may be deleted by a concurrent resume between the
+            // caller's look and this read: treat it as absent.
+            return new LoopPauseState();
+        }
+        catch (DirectoryNotFoundException)
+        {
+            // No loop directory yet means no marker has ever been written.
+            return new LoopPauseState();
         }
         catch (JsonException)
         {
@@ -166,6 +180,7 @@ public sealed class FleetLoop
             status = status with
             {
                 Paused = true,
+                PausedReason = pause.Reason,
                 NeedsTick = force && status.NeedsTick,
                 Reasons = force ? status.Reasons : PauseReasons(pause),
             };

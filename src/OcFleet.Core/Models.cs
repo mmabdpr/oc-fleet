@@ -276,6 +276,10 @@ public sealed record BoardStatus
     public int? EngineProtocol { get; init; }
 
     public bool Paused { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PausedReason { get; init; }
+
     public bool NeedsTick { get; init; }
     public int ActionableBacklog { get; init; }
     public bool Stalled { get; init; }
