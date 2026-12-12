@@ -79,9 +79,9 @@ attachments. The block is part of the existing detail view; no global
 keybinding or command changes.
 
 - **Add:** the GUI opens a local file picker, reads the selected bytes, and
-  sends them through the board API. The TUI prompts for an absolute local path,
-  reads the file, and sends the same base64 content. Cancelling either picker
-  does nothing.
+  sends them through the board API. The TUI prompts for a local path, absolute
+  or relative, reads the file, and sends the same base64 content. Cancelling
+  either picker does nothing.
 - **Open or reveal:** the GUI reveals the stored file in the system file manager
   when the desktop host is available and shows the absolute path otherwise. The
   TUI opens the stored file with the platform's default application. Neither

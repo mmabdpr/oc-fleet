@@ -1,7 +1,7 @@
 /** @jsxImportSource @opentui/solid */
 import { For, Show, createEffect, createSignal, onCleanup, onMount } from "solid-js"
 import { spawn } from "node:child_process"
-import { readFile } from "node:fs/promises"
+import { readFile, stat } from "node:fs/promises"
 import { basename } from "node:path"
 import type { ScrollBoxRenderable } from "@opentui/core"
 import { Plugin, usePlugin } from "@opencode/plugin/tui"
@@ -84,9 +84,36 @@ export function detachedRunner(spawnProcess: SpawnProcess): (command: string, ar
     }
 }
 
+/** The board's per-attachment size limit, mirrored so the client can precheck. */
+export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
+
+export type LocalFilePorts = {
+    size(path: string): Promise<number>
+    read(path: string): Promise<Uint8Array>
+}
+
+/** Reject an oversize local file before reading it, matching the board message. */
+export function localAttachmentReader(
+    ports: LocalFilePorts,
+    limit: number = MAX_ATTACHMENT_BYTES,
+): (path: string) => Promise<Uint8Array> {
+    return async (path) => {
+        const size = await ports.size(path)
+        if (size > limit) {
+            throw new Error(`attachment is ${size} bytes; the limit is ${limit} bytes`)
+        }
+        return await ports.read(path)
+    }
+}
+
+const localFilePorts: LocalFilePorts = {
+    size: async (path) => (await stat(path)).size,
+    read: async (path) => new Uint8Array(await readFile(path)),
+}
+
 /** Read a local attachment path at the filesystem boundary. */
 export async function readLocalAttachment(path: string): Promise<Uint8Array> {
-    return new Uint8Array(await readFile(path))
+    return await localAttachmentReader(localFilePorts)(path)
 }
 
 export default Plugin.define({
