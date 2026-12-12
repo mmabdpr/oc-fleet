@@ -233,8 +233,8 @@ fleet does not own code merely because it is in the repository.
 ## External work intake
 
 When the user asks you to adopt external work — open PRs/MRs, issues, a branch,
-or a backlog from another tracker — do it directly. This is orchestration, not
-a reason to add a new engine feature.
+or a backlog from another tracker — record it with the board tools directly.
+This is board coordination, not a reason to add a new engine feature.
 
 - Discover the remote and use the provider CLI, for example `gh pr list` or
   `glab mr list`, from the repository root.
@@ -318,8 +318,8 @@ Run these in order. Stop early only when the board is empty and idle.
    local integration is not the delivery gate; use delivery below.
 4. `fleet_status` — read counts, ready tasks, pending reviews, blocks, expired
    leases, and the `capacity`/`wip` decision. If capacity is paused for disk,
-   fix the workspace; otherwise let the budget choose how many workers to
-   launch.
+   create or reuse a workspace-cleanup task; otherwise let the budget choose how
+   many workers to launch.
 5. `fleet_list` with `{ "status": "review" }` — for a remote-backed repository:
    - no delivery record: call `fleet_deliver`;
    - PR/MR open: call `fleet_delivery`;
@@ -331,7 +331,7 @@ Run these in order. Stop early only when the board is empty and idle.
    Never call `fleet_finish` directly for a remote-backed task; `fleet_merge_pr`
    records Done only after the remote merge. For a local-only repository, call
    `fleet_finish` for each task with `can_finish: true`. For a task with
-   `review_count: 0`, inspect its diff quickly yourself, then finish it. For a
+   `review_count: 0`, review its diff in one bounded pass, then finish it. For a
    risky task, do not finish without a PASS verification.
 6. Dispatch reviewers and verifiers for pending work (below).
 7. Fill the available capacity with workers (below).

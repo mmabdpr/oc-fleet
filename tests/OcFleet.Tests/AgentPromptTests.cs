@@ -6,6 +6,8 @@ namespace OcFleet.Tests;
 /// Contract tests for the root-agent prompts. They assert the semantic boundary
 /// the fleet relies on: the root agent coordinates and delegates, and never
 /// regains open-ended latitude to investigate, debug, or edit product code.
+/// The install-script test is a thin external-boundary integration test: it runs
+/// the real install.sh against a temporary home to verify the rollout path.
 /// </summary>
 public sealed class AgentPromptTests
 {
@@ -94,6 +96,11 @@ public sealed class AgentPromptTests
                 "You have full tool permission",
                 "direct action is the exception for urgent, tiny, or coordination-critical work",
                 "fix a small issue yourself",
+                "shell is fully available",
+                "Run real commands, pipelines, scripts, builds, tests, `git`, `gh`, `glab`, and package managers",
+                "do it directly",
+                "inspect its diff quickly yourself",
+                "fix the workspace",
             };
 
         // Act
@@ -143,6 +150,7 @@ public sealed class AgentPromptTests
             ["HOME"] = home,
             ["XDG_CONFIG_HOME"] = string.Empty,
             ["OPENCODE_CONFIG_DIR"] = string.Empty,
+            ["FLEET_BIN_DIR"] = Path.Combine(home, "bin"),
             ["PATH"] = stubBin + Path.PathSeparator + (Environment.GetEnvironmentVariable("PATH") ?? string.Empty),
         };
 
