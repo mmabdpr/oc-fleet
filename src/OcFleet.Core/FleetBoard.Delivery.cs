@@ -83,9 +83,13 @@ public sealed partial class FleetBoard
 
         if (retarget)
         {
-            RecordRetargetedHead(task.Id, head, actor);
+            // Persist the retargeted state before the provider base edit so a
+            // failed reconcile cannot leave the child stacked on the old base
+            // and force a second rebase or retarget event on retry.
+            PersistRetargetedState(task.Id, plan, head, actor);
         }
 
+        var stackBaseSha = ResolveStackBaseSha(plan, previous, deliveries);
         var existing = provider == "github"
             ? FindGithubPullRequest(branch)
             : FindGitlabMergeRequest(branch);
@@ -116,6 +120,7 @@ public sealed partial class FleetBoard
             BaseBranchOverride = plan.BaseBranchOverride,
             StackParentId = plan.StackParentId,
             StackOrder = plan.StackOrder,
+            StackBaseSha = stackBaseSha,
             Branch = branch,
             HeadSha = head,
             PushedAt = record.PushedAt ?? FleetTime.UtcNow(),
@@ -391,19 +396,43 @@ public sealed partial class FleetBoard
     }
 
     /// <summary>
-    /// A recorded stack becomes a retarget only when the derived base moved
-    /// off that parent. Rerunning with the same resolved base never retargets
-    /// again, which keeps delivery idempotent.
+    /// A recorded stack becomes a retarget as soon as the derived plan no
+    /// longer has a stack parent, even when an explicit override kept the base
+    /// name unchanged. The retarget clears the persisted stack parent, so a
+    /// rerun never retargets again.
     /// </summary>
     private static bool ShouldRetarget(DeliveryRecord? previous, DeliveryStackPlan plan) =>
         previous is { StackParentId: not null }
-        && plan.StackParentId is null
-        && !string.Equals(previous.BaseBranch, plan.BaseBranch, StringComparison.Ordinal);
+        && plan.StackParentId is null;
 
     /// <summary>
-    /// Rebase a stacked child so only its own commits remain. The parent's
-    /// recorded branch head is the cut point, and the parent must have merged;
-    /// a cancelled parent or a deleted parent branch fails before any write.
+    /// Capture the commit the child was built on when its stack is created and
+    /// reuse it on reruns. The parent's delivery head is mutable because the
+    /// parent may itself be retargeted, so it is only a fallback for legacy
+    /// records and a first capture.
+    /// </summary>
+    private static string? ResolveStackBaseSha(
+        DeliveryStackPlan plan,
+        DeliveryRecord? previous,
+        FleetDeliveries deliveries)
+    {
+        if (plan.StackParentId is null)
+        {
+            return null;
+        }
+
+        var sameParent = previous is not null
+            && string.Equals(previous.StackParentId, plan.StackParentId, StringComparison.Ordinal);
+        return sameParent && previous!.StackBaseSha is { } recorded
+            ? recorded
+            : deliveries.Get(plan.StackParentId)?.HeadSha;
+    }
+
+    /// <summary>
+    /// Rebase a stacked child so only its own commits remain. The child's
+    /// recorded stack base is the cut point, falling back to the parent's
+    /// delivery head for legacy records; the parent must have merged. A
+    /// cancelled parent or a deleted parent branch fails before any write.
     /// </summary>
     private string RetargetStackedBranch(
         FleetTask task,
@@ -424,20 +453,27 @@ public sealed partial class FleetBoard
                 "delivery_parent_closed");
         }
 
-        if (string.IsNullOrWhiteSpace(parent.HeadSha))
+        var baseSha = previous.StackBaseSha;
+        if (string.IsNullOrWhiteSpace(baseSha))
+        {
+            baseSha = parent.HeadSha;
+        }
+
+        if (string.IsNullOrWhiteSpace(baseSha))
         {
             throw new FleetException(
-                $"stack parent {parentId} of {task.Id} has no recorded head to rebase from",
+                $"stack parent {parentId} of {task.Id} has no recorded base to rebase from",
                 "delivery_parent_unknown");
         }
 
-        return RebaseOntoBase(worktree, plan.BaseBranch, parent.HeadSha);
+        return RebaseOntoBase(worktree, plan.BaseBranch, baseSha);
     }
 
     /// <summary>
     /// Fetch the new base and replay the child commits that sit above the old
-    /// parent head. The ancestry probe makes a repeated retarget a no-op, so a
-    /// rerun never rewrites the branch or duplicates commits.
+    /// parent head. A recorded cut point that is already gone only counts as an
+    /// already-retargeted branch when HEAD already sits on the new base; any
+    /// other mismatch fails closed instead of silently skipping the rebase.
     /// </summary>
     private string RebaseOntoBase(string worktree, string baseBranch, string parentHead)
     {
@@ -454,7 +490,18 @@ public sealed partial class FleetBoard
             ["merge-base", "--is-ancestor", parentHead, "HEAD"]);
         if (ancestor.ExitCode == 1)
         {
-            return Head(worktree);
+            var baseAncestor = _deliveryProcess.Git(
+                worktree,
+                ["merge-base", "--is-ancestor", "origin/" + baseBranch, "HEAD"]);
+            if (baseAncestor.ExitCode == 0)
+            {
+                return Head(worktree);
+            }
+
+            throw new FleetException(
+                $"cannot rebase onto {baseBranch}: {parentHead} is not in HEAD history "
+                + "and HEAD is not already based on the new base",
+                "delivery_rebase_failed");
         }
 
         if (ancestor.ExitCode != 0)
@@ -481,6 +528,34 @@ public sealed partial class FleetBoard
     private string Head(string worktree) =>
         _deliveryProcess.GitOutput(worktree, ["rev-parse", "HEAD"])
         ?? throw new FleetException("cannot read task HEAD", "git_failed");
+
+    /// <summary>
+    /// Persist the retargeted base and head before the provider edit runs. The
+    /// delivery file is the idempotency marker: if the remote edit fails, a
+    /// retry sees that the child is no longer stacked and neither rebases it
+    /// again nor logs a second retarget event.
+    /// </summary>
+    private void PersistRetargetedState(
+        string taskId,
+        DeliveryStackPlan plan,
+        string head,
+        string actor)
+    {
+        var stamp = FleetTime.UtcNow();
+        _ = new FleetDeliveries(Root).Update(taskId, record => record with
+        {
+            BaseBranch = plan.BaseBranch,
+            BaseBranchOverride = plan.BaseBranchOverride,
+            StackParentId = plan.StackParentId,
+            StackOrder = plan.StackOrder,
+            StackBaseSha = null,
+            HeadSha = head,
+            PushedAt = stamp,
+            UpdatedAt = stamp,
+            LastError = null,
+        });
+        RecordRetargetedHead(taskId, head, actor);
+    }
 
     /// <summary>
     /// A retarget rewrites the child branch, so the board records the new head

@@ -33,6 +33,13 @@ public sealed record DeliveryRecord
     /// </summary>
     public int? StackOrder { get; init; }
 
+    /// <summary>
+    /// Commit on the stack parent branch that the child commits were built on.
+    /// Captured when the stack is created so a later retarget of the parent,
+    /// which overwrites its delivery head, cannot move the child cut point.
+    /// </summary>
+    public string? StackBaseSha { get; init; }
+
     public int? PullRequestNumber { get; init; }
     public string? Url { get; init; }
     public string? HeadSha { get; init; }
