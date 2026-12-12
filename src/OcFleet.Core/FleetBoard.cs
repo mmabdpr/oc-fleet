@@ -357,7 +357,7 @@ public sealed partial class FleetBoard
     /// </summary>
     private bool CanFinishTask(FleetTask task, DeliveryRecord? delivery) =>
         task.CanFinish
-        && (!HasRemote || delivery?.Merged == true || NoDiffBase(task, delivery) is not null);
+        && (!HasRemote || delivery?.Merged == true || NoDiffBase(task, delivery, out _) is not null);
 
     private string? LoadSyncReference(string taskId)
     {
@@ -414,7 +414,8 @@ public sealed partial class FleetBoard
         }
 
         var deliveries = new FleetDeliveries(Root).All()
-            .ToDictionary(static delivery => delivery.TaskId, StringComparer.Ordinal);
+            .GroupBy(static delivery => delivery.TaskId, StringComparer.Ordinal)
+            .ToDictionary(static group => group.Key, static group => group.First(), StringComparer.Ordinal);
         return tasks
             .Select(task => task with
             {
