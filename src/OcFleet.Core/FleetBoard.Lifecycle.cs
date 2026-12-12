@@ -22,7 +22,7 @@ public sealed partial class FleetBoard
         {
             FleetTask[] candidates;
             FleetTask[] backlogCandidates;
-            using (var database = _contexts.Create())
+            using (var database = _store.Create())
             {
                 var archived = ArchivedIds();
                 candidates = ListTasks(database, TaskStatus.Ready, archived: archived)
@@ -229,7 +229,7 @@ public sealed partial class FleetBoard
             }
         }
 
-        using var database = _contexts.Create();
+        using var database = _store.Create();
         var candidates = new[]
         {
             database.GetMeta("base_ref"),
@@ -337,7 +337,7 @@ public sealed partial class FleetBoard
     {
         WriteWithRetry(() =>
         {
-            using var database = _contexts.Create();
+            using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
             _ = GetTask(database, taskId);
             var entity = database.Tasks.Single(task => task.Id == taskId);
@@ -356,7 +356,7 @@ public sealed partial class FleetBoard
         var lease = FleetTime.MinutesFromNow(minutes ?? _config.LeaseMinutes);
         WriteWithRetry(() =>
         {
-            using var database = _contexts.Create();
+            using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
             var entity = database.Tasks.SingleOrDefault(task => task.Id == taskId)
                          ?? throw new FleetException($"unknown task {taskId}", "unknown_task");
@@ -384,7 +384,7 @@ public sealed partial class FleetBoard
     {
         WriteWithRetry(() =>
         {
-            using var database = _contexts.Create();
+            using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
             var entity = database.Tasks.SingleOrDefault(task => task.Id == taskId)
                          ?? throw new FleetException($"unknown task {taskId}", "unknown_task");
@@ -422,7 +422,7 @@ public sealed partial class FleetBoard
         _ = Checkpoint(taskId, note, nextStep, actor);
         WriteWithRetry(() =>
         {
-            using var database = _contexts.Create();
+            using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
             var entity = RequireTask(database, taskId);
             entity.Status = TaskStatus.Ready;
@@ -493,7 +493,7 @@ public sealed partial class FleetBoard
         var effectiveHead = head;
         WriteWithRetry(() =>
         {
-            using var database = _contexts.Create();
+            using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
             var entity = RequireTask(database, taskId);
             entity.Status = TaskStatus.Review;
@@ -536,7 +536,7 @@ public sealed partial class FleetBoard
         var effectiveHead = string.IsNullOrWhiteSpace(headSha) ? task.HeadSha : headSha;
         WriteWithRetry(() =>
         {
-            using var database = _contexts.Create();
+            using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
             var entity = RequireTask(database, taskId);
             RequireStatus(
@@ -600,7 +600,7 @@ public sealed partial class FleetBoard
         var effectiveHead = string.IsNullOrWhiteSpace(headSha) ? task.HeadSha : headSha;
         WriteWithRetry(() =>
         {
-            using var database = _contexts.Create();
+            using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
             var entity = RequireTask(database, taskId);
             RequireStatus(
@@ -705,7 +705,7 @@ public sealed partial class FleetBoard
         var stamp = FleetTime.UtcNow();
         WriteWithRetry(() =>
         {
-            using var database = _contexts.Create();
+            using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
             var entity = RequireTask(database, taskId);
             entity.Status = TaskStatus.Done;
@@ -820,7 +820,7 @@ public sealed partial class FleetBoard
     {
         WriteWithRetry(() =>
         {
-            using var database = _contexts.Create();
+            using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
             var entity = database.Tasks.SingleOrDefault(item => item.Id == taskId)
                          ?? throw new FleetException($"unknown task {taskId}", "unknown_task");
@@ -852,7 +852,7 @@ public sealed partial class FleetBoard
     {
         WriteWithRetry(() =>
         {
-            using var database = _contexts.Create();
+            using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
             var entity = database.Tasks.SingleOrDefault(item => item.Id == taskId)
                          ?? throw new FleetException($"unknown task {taskId}", "unknown_task");
@@ -888,7 +888,7 @@ public sealed partial class FleetBoard
     {
         WriteWithRetry(() =>
         {
-            using var database = _contexts.Create();
+            using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
             var entity = database.Tasks.SingleOrDefault(item => item.Id == taskId)
                          ?? throw new FleetException($"unknown task {taskId}", "unknown_task");
@@ -916,7 +916,7 @@ public sealed partial class FleetBoard
     {
         WriteWithRetry(() =>
         {
-            using var database = _contexts.Create();
+            using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
             var entity = database.Tasks.SingleOrDefault(item => item.Id == taskId)
                          ?? throw new FleetException($"unknown task {taskId}", "unknown_task");
@@ -945,7 +945,7 @@ public sealed partial class FleetBoard
     public IReadOnlyList<RecoveredTask> Recover(string actor = "fleetd")
     {
         List<(string Id, int Attempts)> expired;
-        using (var database = _contexts.Create())
+        using (var database = _store.Create())
         {
             expired = database.Tasks
                 .AsNoTracking()
@@ -981,7 +981,7 @@ public sealed partial class FleetBoard
         string actor) =>
         WriteWithRetry(() =>
         {
-            using var database = _contexts.Create();
+            using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
             var entity = RequireTask(database, id);
             if (entity.Status != TaskStatus.Doing)
@@ -1021,7 +1021,7 @@ public sealed partial class FleetBoard
         var branch = BranchName(taskId);
         WriteWithRetry(() =>
         {
-            using var database = _contexts.Create();
+            using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
             var task = GetTask(database, taskId);
             var active = ActiveWorkItems(database);
@@ -1095,7 +1095,7 @@ public sealed partial class FleetBoard
         {
             WriteWithRetry(() =>
             {
-                using var database = _contexts.Create();
+                using var database = _store.Create();
                 using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
                 var entity = database.Tasks.SingleOrDefault(item => item.Id == taskId);
                 if (entity is not null)
@@ -1155,7 +1155,7 @@ public sealed partial class FleetBoard
 
         WriteWithRetry(() =>
         {
-            using var database = _contexts.Create();
+            using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
             var entity = RequireTask(database, taskId);
             entity.Worktree = worktree;

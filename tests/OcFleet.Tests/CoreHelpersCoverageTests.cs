@@ -657,7 +657,7 @@ public sealed class FleetBoardArchiveCoverageTests
     {
         using var temp = new TempDirectory();
         CoreTestHelpers.CreateBoard(temp.Root);
-        var board = FleetBoard.Open(temp.Root);
+        var board = TestBoards.Open(temp.Root);
         var task = CoreTestHelpers.AddReadyTask(temp.Root, "cancelled");
         _ = board.CancelTask(task.Id, "obsolete");
 
@@ -686,7 +686,7 @@ public sealed class FleetBoardArchiveCoverageTests
     {
         using var temp = new TempDirectory();
         CoreTestHelpers.CreateBoard(temp.Root);
-        var board = FleetBoard.Open(temp.Root);
+        var board = TestBoards.Open(temp.Root);
         var task = CoreTestHelpers.AddReadyTask(temp.Root, "done");
         CoreTestHelpers.SetTaskState(temp.Root, task.Id, TaskStatus.Done, integratedAt: null);
 
@@ -700,7 +700,7 @@ public sealed class FleetBoardArchiveCoverageTests
     {
         using var temp = new TempDirectory();
         CoreTestHelpers.CreateBoard(temp.Root);
-        var board = FleetBoard.Open(temp.Root);
+        var board = TestBoards.Open(temp.Root);
         var task = CoreTestHelpers.AddReadyTask(temp.Root, "done");
         CoreTestHelpers.SetTaskState(
             temp.Root,
@@ -721,7 +721,7 @@ public sealed class FleetBoardArchiveCoverageTests
     {
         using var temp = new TempDirectory();
         CoreTestHelpers.CreateBoard(temp.Root);
-        var board = FleetBoard.Open(temp.Root);
+        var board = TestBoards.Open(temp.Root);
         var task = CoreTestHelpers.AddReadyTask(temp.Root, "active");
 
         var error = Assert.Throws<FleetException>(() => board.ArchiveTask(task.Id, "cleanup"));
@@ -1181,7 +1181,7 @@ file static class CoreTestHelpers
         new FleetDbContextFactory(root, create: true).EnsureCreated();
 
     public static FleetTask AddReadyTask(string root, string title) =>
-        FleetBoard.Open(root).AddTask(new AddTaskRequest
+        TestBoards.Open(root).AddTask(new AddTaskRequest
         {
             Title = title,
             Acceptance = "done",

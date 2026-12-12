@@ -18,7 +18,7 @@ public sealed class LifecycleCoverageTests
     {
         using var repo = new Repo();
         Configure(repo.Root, config => config.MaxAttempts = 1);
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var task = AddReady(board, "retry limit");
 
         var claimed = board.ClaimNext("worker", "session-1", leaseMinutes: 5);
@@ -49,7 +49,7 @@ public sealed class LifecycleCoverageTests
     public void ClaimTaskUsesTheRequestedLease()
     {
         using var repo = new Repo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var task = AddReady(board, "claim directly");
 
         var claimed = board.ClaimTask(task.Id, "worker", "session-2", leaseMinutes: 15);
@@ -70,7 +70,7 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var task = AddTask(board, "promote me", touches: ["src/promote.cs"]);
 
         // Act
@@ -93,7 +93,7 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         _ = AddTask(board, "promote me", touches: ["src/promote.cs"]);
 
         // Act
@@ -112,7 +112,7 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var backlog = AddTask(board, "higher priority backlog", priority: 10);
         var ready = AddTask(board, "lower priority ready", ready: true, priority: 20);
 
@@ -133,7 +133,7 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         _ = AddTask(board, "higher priority backlog", priority: 10);
         _ = AddTask(board, "lower priority ready", ready: true, priority: 20);
 
@@ -151,7 +151,7 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var task = AddTask(board, "held by user");
         SetState(repo.Root, task.Id, entity => entity.Owner = "human");
 
@@ -170,7 +170,7 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var task = AddTask(board, "held by user");
         SetState(repo.Root, task.Id, entity => entity.Owner = "human");
 
@@ -191,7 +191,7 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var task = AddTask(board, "blocked backlog");
         _ = board.BlockTask(task.Id, "user decision");
 
@@ -208,7 +208,7 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var blocker = AddTask(board, "unrefined blocker", acceptance: string.Empty);
         var dependent = AddTask(board, "dependent backlog", dependsOn: [blocker.Id]);
 
@@ -227,7 +227,7 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var cancelled = AddTask(board, "superseded prerequisite", acceptance: string.Empty);
         SetState(repo.Root, cancelled.Id, entity => entity.Status = TaskStatus.Cancelled);
         var dependent = AddTask(board, "dependent ready", ready: true, dependsOn: [cancelled.Id]);
@@ -245,7 +245,7 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var blocker = AddTask(board, "active prerequisite", acceptance: string.Empty);
         var dependent = AddTask(board, "dependent ready", ready: true, dependsOn: [blocker.Id]);
 
@@ -264,7 +264,7 @@ public sealed class LifecycleCoverageTests
         // Arrange
         using var repo = new Repo();
         Configure(repo.Root, config => config.Wip.Doing = 4);
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var active = AddTask(board, "active work", touches: ["src/shared.cs"]);
         SetState(
             repo.Root,
@@ -289,7 +289,7 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var task = AddTask(board, "large backlog", size: TaskSize.L);
 
         // Act
@@ -305,7 +305,7 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var task = AddTask(board, "conflicting backlog", touches: ["src/conflict.cs"]);
         _ = CreateConflictingWorktree(repo.Root, task);
 
@@ -328,7 +328,7 @@ public sealed class LifecycleCoverageTests
         // Arrange
         using var repo = new Repo();
         Configure(repo.Root, config => config.MaxAttempts = 1);
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var task = AddTask(board, "retry budget backlog", touches: ["src/retry-budget.cs"]);
         _ = CreateConflictingWorktree(repo.Root, task);
 
@@ -353,7 +353,7 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var task = AddTask(board, "persistent promotion failure", touches: ["src/persistent.cs"]);
         _ = CreateConflictingWorktree(repo.Root, task);
         // The internal rescan burns the two promotion failures below the
@@ -390,7 +390,7 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var task = AddTask(board, "blocked promotion", touches: ["src/blocked-promotion.cs"]);
         _ = CreateConflictingWorktree(repo.Root, task);
         _ = board.ClaimNext("worker");
@@ -415,7 +415,7 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var task = AddTask(board, "recover promotion", touches: ["src/recover-promotion.cs"]);
         var conflict = CreateConflictingWorktree(repo.Root, task);
         _ = board.ClaimNext("worker");
@@ -440,7 +440,7 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var blocker = AddTask(board, "unrefined blocker", acceptance: string.Empty);
         _ = AddTask(board, "ready but blocked", ready: true, dependsOn: [blocker.Id]);
 
@@ -458,7 +458,7 @@ public sealed class LifecycleCoverageTests
     public void ResolveBaseRefPrefersTheRemoteRefThenFallsBackToConfiguredRefs()
     {
         using var repo = new Repo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         GitRunner.Ensure(repo.Root, "remote", "add", "origin", repo.Root);
 
         // The remote exists but has no fetched base yet, so the configured
@@ -473,7 +473,7 @@ public sealed class LifecycleCoverageTests
     public void ResolveBaseRefFallsBackToHeadWhenNoCandidateExists()
     {
         using var repo = new Repo(commit: false);
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
 
         Assert.Equal("HEAD", board.ResolveBaseRef());
     }
@@ -484,7 +484,7 @@ public sealed class LifecycleCoverageTests
     public void AttachSessionStoresTheSessionAndLogsIt()
     {
         using var repo = new Repo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var task = AddReady(board, "attach session");
 
         var attached = board.AttachSession(task.Id, "session-3", "worker");
@@ -499,7 +499,7 @@ public sealed class LifecycleCoverageTests
     public void HeartbeatExtendsTheLeaseAndRejectsInactiveTasks()
     {
         using var repo = new Repo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         _ = AddReady(board, "heartbeat");
         var claimed = board.ClaimNext("worker", "session-4")!;
         var idle = AddReady(board, "idle heartbeat");
@@ -531,7 +531,7 @@ public sealed class LifecycleCoverageTests
     public void CheckpointAppendsNotesAndHonorsTheLeaseOption()
     {
         using var repo = new Repo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         _ = AddReady(board, "checkpoint");
         var claimed = board.ClaimNext("worker")!;
         var extended = board.Heartbeat(claimed.Id, 30).LeaseUntil;
@@ -573,7 +573,7 @@ public sealed class LifecycleCoverageTests
     public void HandoffReturnsTheTaskToReadyWithACheckpoint()
     {
         using var repo = new Repo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         _ = AddReady(board, "handoff");
         var claimed = board.ClaimNext("worker", "session-5")!;
 
@@ -596,7 +596,7 @@ public sealed class LifecycleCoverageTests
     public void SubmitRejectsTasksThatAreNotInProgressOrLackACleanWorktree()
     {
         using var repo = new Repo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
 
         var idle = AddTask(board, "idle submit");
         var notInProgress = Assert.Throws<FleetException>(() => board.Submit(idle.Id, head: "abc"));
@@ -644,7 +644,7 @@ public sealed class LifecycleCoverageTests
     public void SubmitChecksTheHeadAndMovesTheTaskToReview()
     {
         using var repo = new Repo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         _ = AddReady(board, "submit");
         var claimed = board.ClaimNext("worker")!;
 
@@ -675,7 +675,7 @@ public sealed class LifecycleCoverageTests
     public void RecordReviewValidatesStateAndFallsBackToTheSummary()
     {
         using var repo = new Repo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var idle = AddTask(board, "idle review");
         var invalid = Assert.Throws<FleetException>(
             () => board.RecordReview(idle.Id, "primary", ReviewVerdict.Approve));
@@ -701,7 +701,7 @@ public sealed class LifecycleCoverageTests
     public void RecordVerificationValidatesStateAndStoresTheVerdict()
     {
         using var repo = new Repo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var idle = AddTask(board, "idle verify");
         var invalid = Assert.Throws<FleetException>(
             () => board.RecordVerification(idle.Id, VerificationStatus.Pass));
@@ -722,7 +722,7 @@ public sealed class LifecycleCoverageTests
     public void FinishRequiresApprovalsOrADegradedReason()
     {
         using var repo = new Repo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var idle = AddTask(board, "idle finish");
         var invalid = Assert.Throws<FleetException>(() => board.Finish(idle.Id));
         Assert.Equal("invalid_state", invalid.Code);
@@ -753,7 +753,7 @@ public sealed class LifecycleCoverageTests
     public void FinishRequiresAPassingVerificationWhenRequested()
     {
         using var repo = new Repo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var task = AddTask(board, "verified", reviewCount: 0, verifyRequired: true);
         SetState(repo.Root, task.Id, entity => entity.Status = TaskStatus.Review);
 
@@ -769,7 +769,7 @@ public sealed class LifecycleCoverageTests
     public void FinishOnlyForcesTrivialRiskTasks()
     {
         using var repo = new Repo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var trivial = AddTask(board, "trivial", risk: TaskRisk.Trivial);
         SetState(repo.Root, trivial.Id, entity => entity.Status = TaskStatus.Review);
 
@@ -785,7 +785,7 @@ public sealed class LifecycleCoverageTests
     public void FinishRejectsDirtyAndMovedWorktrees()
     {
         using var repo = new Repo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
 
         var dirty = AddTask(board, "dirty worktree", reviewCount: 0);
         var dirtyPath = InitRepository(board.WorktreePath(dirty.Id));
@@ -822,7 +822,7 @@ public sealed class LifecycleCoverageTests
         // Arrange
         using var repo = new Repo();
         _ = AddBareOrigin(repo);
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var claimed = ReviewNoCommitTask(board, "report only");
         var baseSha = GitRunner.Out(repo.Root, ["rev-parse", "origin/main"])!;
         _ = new FleetDeliveries(repo.Root).Save(new DeliveryRecord
@@ -854,7 +854,7 @@ public sealed class LifecycleCoverageTests
         // Arrange
         using var repo = new Repo();
         _ = AddBareOrigin(repo);
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var claimed = ReviewNoCommitTask(board, "report only");
 
         // Act
@@ -874,7 +874,7 @@ public sealed class LifecycleCoverageTests
         // Arrange
         using var repo = new Repo();
         _ = AddBareOrigin(repo);
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var claimed = ReviewNoCommitTask(board, "report only");
 
         // Act
@@ -890,7 +890,7 @@ public sealed class LifecycleCoverageTests
         // Arrange
         using var repo = new Repo();
         _ = AddBareOrigin(repo);
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         _ = ReviewNoCommitTask(board, "report only");
 
         // Act
@@ -906,7 +906,7 @@ public sealed class LifecycleCoverageTests
         // Arrange
         using var repo = new Repo();
         _ = AddBareOrigin(repo);
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var reviewed = ReviewCommittedTask(board, "delivered change");
 
         // Act
@@ -922,7 +922,7 @@ public sealed class LifecycleCoverageTests
         // Arrange
         using var repo = new Repo();
         _ = AddBareOrigin(repo);
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         _ = ReviewCommittedTask(board, "delivered change");
 
         // Act
@@ -938,7 +938,7 @@ public sealed class LifecycleCoverageTests
         // Arrange
         using var repo = new Repo();
         _ = AddBareOrigin(repo);
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var claimed = ReviewNoCommitTask(board, "report only");
         var baseSha = GitRunner.Out(repo.Root, ["rev-parse", "origin/main"])!;
 
@@ -956,7 +956,7 @@ public sealed class LifecycleCoverageTests
         // Arrange
         using var repo = new Repo();
         _ = AddBareOrigin(repo);
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var claimed = ReviewNoCommitTask(board, "report only");
         _ = board.Finish(claimed.Id);
 
@@ -976,7 +976,7 @@ public sealed class LifecycleCoverageTests
         // Arrange
         using var repo = new Repo();
         _ = AddBareOrigin(repo);
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var claimed = ReviewNoCommitTask(board, "report only");
         _ = board.Finish(claimed.Id);
 
@@ -993,7 +993,7 @@ public sealed class LifecycleCoverageTests
         // Arrange
         using var repo = new Repo();
         _ = AddBareOrigin(repo);
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var reviewed = ReviewCommittedTask(board, "delivered change");
 
         // Act
@@ -1014,7 +1014,7 @@ public sealed class LifecycleCoverageTests
         // Arrange
         using var repo = new Repo();
         _ = AddBareOrigin(repo);
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var reviewed = ReviewNoCommitTask(board, "report only");
         _ = Commit(reviewed.Worktree!, "change");
         GitRunner.Ensure(reviewed.Worktree!, "checkout", "-q", "--detach", "origin/main");
@@ -1037,7 +1037,7 @@ public sealed class LifecycleCoverageTests
         // Arrange
         using var repo = new Repo();
         _ = AddBareOrigin(repo);
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var reviewed = ReviewNoCommitTask(board, "report only");
         SetState(repo.Root, reviewed.Id, entity => entity.Branch = "missing-branch");
 
@@ -1059,7 +1059,7 @@ public sealed class LifecycleCoverageTests
         // Arrange
         using var repo = new Repo();
         GitRunner.Ensure(repo.Root, "remote", "add", "origin", "https://example.test/repo.git");
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var task = AddTask(board, "missing worktree", reviewCount: 0);
         SetState(repo.Root, task.Id, entity =>
         {
@@ -1081,7 +1081,7 @@ public sealed class LifecycleCoverageTests
         // Arrange
         using var repo = new Repo();
         GitRunner.Ensure(repo.Root, "remote", "add", "origin", "https://example.test/repo.git");
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var reviewed = ReviewCommittedTask(board, "locally merged");
         GitRunner.Ensure(repo.Root, "merge", "--ff-only", reviewed.Branch!);
 
@@ -1099,7 +1099,7 @@ public sealed class LifecycleCoverageTests
         // Arrange
         using var repo = new Repo();
         GitRunner.Ensure(repo.Root, "remote", "add", "origin", "https://example.test/repo.git");
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var task = AddTask(board, "no worktree", reviewCount: 0);
         SetState(repo.Root, task.Id, entity => entity.Status = TaskStatus.Review);
 
@@ -1117,7 +1117,7 @@ public sealed class LifecycleCoverageTests
         // Arrange
         using var repo = new Repo();
         _ = AddBareOrigin(repo);
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var task = ReviewCommittedTask(board, "duplicate delivery");
         var path = FleetRoot.DeliveriesPath(repo.Root);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
@@ -1146,7 +1146,7 @@ public sealed class LifecycleCoverageTests
     public void CancelRejectsInProgressAndTerminalWork()
     {
         using var repo = new Repo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         _ = AddReady(board, "doing cancel");
         var doing = board.ClaimNext("worker")!;
         var inProgress = Assert.Throws<FleetException>(() => board.CancelTask(doing.Id, "stop"));
@@ -1177,7 +1177,7 @@ public sealed class LifecycleCoverageTests
     public void UnblockReturnsBlockedTasksToReadyWithAFreshRetryBudget()
     {
         using var repo = new Repo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         _ = AddReady(board, "unblock");
         var claimed = board.ClaimNext("worker")!;
         _ = board.BlockTask(claimed.Id, "waiting");
@@ -1205,7 +1205,7 @@ public sealed class LifecycleCoverageTests
     public void RetryRequeuesUnfinishedTasksOnly()
     {
         using var repo = new Repo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var blocked = AddTask(board, "blocked retry");
         _ = board.BlockTask(blocked.Id, "waiting");
         SetState(repo.Root, blocked.Id, entity => entity.Attempts = 2);
@@ -1241,7 +1241,7 @@ public sealed class LifecycleCoverageTests
     {
         using var repo = new Repo();
         Configure(repo.Root, config => config.Wip.Doing = 8);
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
 
         var noLease = AddTask(board, "no lease");
         SetState(repo.Root, noLease.Id, entity =>
@@ -1291,7 +1291,7 @@ public sealed class LifecycleCoverageTests
             config.MaxAttempts = 1;
             config.Wip.Doing = 8;
         });
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var task = AddReady(board, "exhausted lease");
         var claimed = board.ClaimTask(task.Id, "worker", null, leaseMinutes: -5);
         Assert.Equal(1, claimed.Attempts);
@@ -1315,7 +1315,7 @@ public sealed class LifecycleCoverageTests
     public void LifecycleGuardsRejectMissingTasksAndUnexpectedStatuses()
     {
         using var repo = new Repo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var task = AddTask(board, "guards");
         using var database = new FleetDbContextFactory(repo.Root).Create();
 
@@ -1335,7 +1335,7 @@ public sealed class LifecycleCoverageTests
     public void RequeueExpiredLeavesTasksThatAreNoLongerInProgressAlone()
     {
         using var repo = new Repo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var idle = AddTask(board, "idle requeue");
         var doing = AddTask(board, "doing requeue");
         SetState(repo.Root, doing.Id, entity => entity.Status = TaskStatus.Doing);

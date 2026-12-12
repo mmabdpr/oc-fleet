@@ -27,7 +27,7 @@ public sealed class BoardSmokeTests : IDisposable
         var init = FleetInitializer.Initialize(_root);
         Assert.True(File.Exists(init.Board));
 
-        var board = FleetBoard.Open(_root);
+        var board = TestBoards.Open(_root);
         var task = board.AddTask(new AddTaskRequest
         {
             Title = "Make a small change",
@@ -66,7 +66,7 @@ public sealed class BoardSmokeTests : IDisposable
     public void DependencyAndReviewReworkAreEnforced()
     {
         _ = FleetInitializer.Initialize(_root);
-        var board = FleetBoard.Open(_root);
+        var board = TestBoards.Open(_root);
         var first = board.AddTask(new AddTaskRequest
         {
             Title = "First",
@@ -99,7 +99,7 @@ public sealed class BoardSmokeTests : IDisposable
     public void FixedCapacityCapsConcurrentClaims()
     {
         _ = FleetInitializer.Initialize(_root, wipDoing: 1);
-        var board = FleetBoard.Open(_root);
+        var board = TestBoards.Open(_root);
         _ = board.AddTask(new AddTaskRequest
         {
             Title = "First",
@@ -128,7 +128,7 @@ public sealed class BoardSmokeTests : IDisposable
     public void BacklogWithAcceptanceIsActionable()
     {
         _ = FleetInitializer.Initialize(_root);
-        var board = FleetBoard.Open(_root);
+        var board = TestBoards.Open(_root);
         _ = board.AddTask(new AddTaskRequest
         {
             Title = "Specified backlog task",
@@ -154,7 +154,7 @@ public sealed class BoardSmokeTests : IDisposable
     public void BacklogWithoutAcceptanceReasonsAboutRefinement()
     {
         _ = FleetInitializer.Initialize(_root);
-        var board = FleetBoard.Open(_root);
+        var board = TestBoards.Open(_root);
         _ = board.AddTask(new AddTaskRequest
         {
             Title = "Vague idea",
@@ -171,7 +171,7 @@ public sealed class BoardSmokeTests : IDisposable
     public void DetailIncludesDirectChildren()
     {
         _ = FleetInitializer.Initialize(_root);
-        var board = FleetBoard.Open(_root);
+        var board = TestBoards.Open(_root);
         var parent = board.AddTask(new AddTaskRequest { Title = "Parent task" });
         var first = board.AddTask(new AddTaskRequest { Title = "First child", ParentId = parent.Id });
         var second = board.AddTask(new AddTaskRequest { Title = "Second child", ParentId = parent.Id });

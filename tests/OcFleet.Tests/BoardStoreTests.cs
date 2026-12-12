@@ -1,0 +1,227 @@
+using OcFleet.Core;
+
+namespace OcFleet.Tests;
+
+// State-based tests cover the store/probe/source values; collaboration tests
+// drive the entry-point adapters with injected ports; the store and probe tests
+// exercise the real SQLite boundary against a temporary database.
+public sealed class BoardStoreTests : IDisposable
+{
+    private readonly string _root = Path.Combine(
+        Path.GetTempPath(),
+        "fleet-store-" + Guid.NewGuid().ToString("N"));
+
+    public BoardStoreTests()
+    {
+        Directory.CreateDirectory(_root);
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            if (Directory.Exists(_root))
+            {
+                Directory.Delete(_root, recursive: true);
+            }
+        }
+        catch (IOException)
+        {
+            // Best effort cleanup.
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // Best effort cleanup.
+        }
+    }
+
+    [Fact]
+    public void StoreCreatesAndReopensTheBoardDatabase()
+    {
+        var root = NewRoot();
+        var store = new SqliteBoardStore(root, create: true);
+
+        Assert.False(FleetRoot.HasBoard(root));
+
+        store.EnsureCreated();
+
+        Assert.True(FleetRoot.HasBoard(root));
+        Assert.Equal(FleetRoot.BoardPath(root), store.DatabasePath);
+
+        using (var database = store.Create())
+        {
+            database.SetMeta("schema", "1");
+            database.SaveChanges();
+        }
+
+        using var reopened = new SqliteBoardStore(root).Create();
+        Assert.Equal("1", reopened.GetMeta("schema"));
+    }
+
+    [Fact]
+    public void StoreRejectsAMissingBoard()
+    {
+        var error = Assert.Throws<FleetException>(() => new SqliteBoardStore(NewRoot()));
+
+        Assert.Equal("not_initialized", error.Code);
+    }
+
+    [Fact]
+    public void ProbeDetectsMissingEmptyInvalidAndInitializedBoards()
+    {
+        var root = NewRoot();
+        var probe = new SqliteBoardProbe();
+
+        Assert.False(probe.HasBoard(root));
+
+        var path = FleetRoot.BoardPath(root);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, string.Empty);
+        Assert.False(probe.HasBoard(root));
+
+        File.WriteAllText(path, "not a sqlite database");
+        Assert.False(probe.HasBoard(root));
+
+        File.Delete(path);
+        CreateBoard(root);
+        Assert.True(probe.HasBoard(root));
+    }
+
+    [Fact]
+    public void SourceOpensAnInitializedBoard()
+    {
+        var root = NewRoot();
+        CreateBoard(root);
+
+        var board = new SqliteBoardSource().Open(root);
+
+        Assert.Equal(root, board.Root);
+        Assert.Equal(FleetRoot.BoardPath(root), board.DatabasePath);
+    }
+
+    [Fact]
+    public void RootHasBoardDelegatesToTheInjectedProbe()
+    {
+        var probe = new RecordingProbe { Result = true };
+
+        Assert.True(FleetRoot.HasBoard(_root, probe));
+        Assert.Equal(new[] { _root }, probe.Roots);
+    }
+
+    [Fact]
+    public void BoardReviewsDoesNotOpenTheBoardWhenTheProbeReportsNone()
+    {
+        var source = new CountingSource(new SqliteBoardSource());
+        var reviews = new FleetBoardReviews(_root, source, new RecordingProbe { Result = false });
+
+        var status = reviews.Status();
+
+        Assert.False(status.Due);
+        Assert.Equal(0, source.Opened);
+    }
+
+    [Fact]
+    public void BoardReviewsOpensTheInjectedSourceWhenTheProbeReportsABoard()
+    {
+        CreateBoard(_root);
+        var source = new CountingSource(new SqliteBoardSource());
+        var reviews = new FleetBoardReviews(_root, source, new RecordingProbe { Result = true });
+
+        var status = reviews.Status();
+
+        Assert.False(status.Due);
+        Assert.Equal(1, source.Opened);
+    }
+
+    [Fact]
+    public void LoopStatusUsesTheInjectedBoardSource()
+    {
+        CreateBoard(_root);
+        var source = new CountingSource(new SqliteBoardSource());
+        var loop = new FleetLoop(_root, source, new RecordingProbe { Result = true });
+
+        _ = loop.Status();
+
+        // The loop status and the board review status each open the board.
+        Assert.Equal(2, source.Opened);
+    }
+
+    [Fact]
+    public void CliBoardSourceUsesTheInjectedCoreSource()
+    {
+        CreateBoard(_root);
+        var source = new CountingSource(new SqliteBoardSource());
+        var cli = new OcFleet.Cli.FleetBoardSource(new FixedRootLocator(_root), source);
+
+        var board = cli.Open("ignored");
+
+        Assert.Equal(_root, board.Root);
+        Assert.Equal(1, source.Opened);
+    }
+
+    [Fact]
+    public void DaemonStatusSourceUsesTheInjectedCoreSource()
+    {
+        CreateBoard(_root);
+        var source = new CountingSource(new SqliteBoardSource());
+        var daemon = new OcFleet.Daemon.FleetBoardStatusSource(source);
+
+        _ = daemon.Status(_root);
+
+        Assert.Equal(1, source.Opened);
+    }
+
+    [Fact]
+    public void EngineBoardSourceUsesTheInjectedCoreSource()
+    {
+        CreateBoard(_root);
+        var source = new CountingSource(new SqliteBoardSource());
+        var engine = new OcFleet.Engine.FleetBoardSource(
+            new OcFleet.Engine.FleetRootPaths(),
+            source);
+
+        var board = engine.Open(_root);
+
+        Assert.NotNull(board);
+        Assert.Equal(1, source.Opened);
+    }
+
+    private string NewRoot()
+    {
+        var root = Path.Combine(_root, Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        return root;
+    }
+
+    private static void CreateBoard(string root) =>
+        new SqliteBoardStore(root, create: true).EnsureCreated();
+
+    private sealed class RecordingProbe : IBoardProbe
+    {
+        public bool Result { get; init; }
+
+        public List<string> Roots { get; } = [];
+
+        public bool HasBoard(string root)
+        {
+            Roots.Add(root);
+            return Result;
+        }
+    }
+
+    private sealed class CountingSource(IBoardSource inner) : IBoardSource
+    {
+        public int Opened { get; private set; }
+
+        public FleetBoard Open(string root)
+        {
+            Opened++;
+            return inner.Open(root);
+        }
+    }
+
+    private sealed class FixedRootLocator(string root) : OcFleet.Cli.IRootLocator
+    {
+        public string Find(string? explicitRoot) => root;
+    }
+}

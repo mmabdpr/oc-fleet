@@ -32,7 +32,7 @@ public sealed partial class FleetBoard
         var record = new FleetArchives(Root).Archive(taskId, task.Status, reason, actor);
         WriteWithRetry(() =>
         {
-            using var database = Contexts.Create();
+            using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
             database.LogEvent(
                 taskId,
@@ -53,7 +53,7 @@ public sealed partial class FleetBoard
         {
             WriteWithRetry(() =>
             {
-                using var database = Contexts.Create();
+                using var database = _store.Create();
                 using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
                 database.LogEvent(taskId, "restored", actor);
                 database.SaveChanges();

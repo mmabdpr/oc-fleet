@@ -1204,7 +1204,7 @@ public sealed class FleetBoardCoverageTests
                 database.SaveChanges();
             }
 
-            Board = FleetBoard.Open(Root);
+            Board = TestBoards.Open(Root);
         }
 
         public string Root { get; }

@@ -12,26 +12,7 @@ internal static class Program
 {
     internal const string Version = "0.2.0";
 
-    internal static int Main(string[] args) => CreateHost().Run(args);
-
-    /// <summary>
-    /// Composition root. Wires the real adapters around the process
-    /// boundaries; contains no command logic.
-    /// </summary>
-    internal static CliHost CreateHost()
-    {
-        var console = new SystemConsole();
-        var environment = new SystemEnvironment();
-        var roots = new FleetRootLocator();
-        return new CliHost(
-            console,
-            environment,
-            roots,
-            new FleetBoardSource(roots),
-            new FleetInitializerAdapter(),
-            new FleetQuotaProbe(),
-            new SystemDoctorProbe());
-    }
+    internal static int Main(string[] args) => Composition.CreateHost().Run(args);
 }
 
 /// <summary>Parses arguments, dispatches commands, and renders results.</summary>
@@ -899,10 +880,15 @@ internal interface IBoardSource
     IBoard Open(string? explicitRoot);
 }
 
-internal sealed class FleetBoardSource(IRootLocator roots) : IBoardSource
+internal sealed class FleetBoardSource(IRootLocator roots, OcFleet.Core.IBoardSource boards) : IBoardSource
 {
+    public FleetBoardSource(IRootLocator roots)
+        : this(roots, new SqliteBoardSource())
+    {
+    }
+
     public IBoard Open(string? explicitRoot) =>
-        new FleetBoardAdapter(FleetBoard.Open(roots.Find(explicitRoot)));
+        new FleetBoardAdapter(boards.Open(roots.Find(explicitRoot)));
 }
 
 internal interface IFleetInitializerPort
@@ -910,10 +896,15 @@ internal interface IFleetInitializerPort
     InitResult Initialize(string root, string? baseBranch, int? wipDoing, bool force);
 }
 
-internal sealed class FleetInitializerAdapter : IFleetInitializerPort
+internal sealed class FleetInitializerAdapter(IBoardStoreFactory stores) : IFleetInitializerPort
 {
+    public FleetInitializerAdapter()
+        : this(new SqliteBoardStoreFactory())
+    {
+    }
+
     public InitResult Initialize(string root, string? baseBranch, int? wipDoing, bool force) =>
-        FleetInitializer.Initialize(root, baseBranch, wipDoing, force);
+        FleetInitializer.Initialize(root, baseBranch, wipDoing, force, stores);
 }
 
 internal interface IQuotaPort

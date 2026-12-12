@@ -1740,7 +1740,7 @@ public sealed class CliTests
         }
     }
 
-    private sealed class FakeBoardSource(IBoard board) : IBoardSource
+    private sealed class FakeBoardSource(IBoard board) : OcFleet.Cli.IBoardSource
     {
         public List<string?> Calls { get; } = [];
 
