@@ -315,6 +315,7 @@ export type FleetActionPorts = {
     focusSession(sessionID: string): boolean
     navigateSession(sessionID: string): void
     call: EngineCall
+    initDirect(): Promise<unknown>
     ensure(): Promise<EnsureResult>
     loop(): Promise<LoopInfo>
     tick(input: { force: boolean; parent?: string }): Promise<TickResult>
@@ -404,10 +405,17 @@ export function createFleetActions(ports: FleetActionPorts): FleetActions {
     }
 
     const init = async () => {
+        const session = ports.routeIsSession()
         try {
-            await ports.call("init", {})
+            if (session) {
+                await ports.call("init", {})
+            } else {
+                await ports.initDirect()
+            }
             ports.toast("Fleet initialized.")
-            open()
+            if (session) {
+                open()
+            }
         } catch (error) {
             ports.toast(message(error), "error")
         }
