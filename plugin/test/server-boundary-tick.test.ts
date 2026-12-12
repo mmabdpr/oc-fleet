@@ -897,3 +897,424 @@ test("resume admits exactly one normal tick after the pause is cleared", async (
         await flush()
     }
 })
+
+// ---------------------------------------------------------------------------
+// Paused context maintenance: compaction is maintenance, not a tick. The
+// plugin evaluates an existing loop session on every ticker poll even while
+// the engine denies the ticker claim, so any workspace keeps a bounded loop
+// context without project-local configuration.
+// ---------------------------------------------------------------------------
+
+const GENERIC_ROOT = "/workspace/generic-app"
+
+test("paused ticker poll compacts a generic workspace loop at the context limit", async () => {
+    // Arrange
+    const h = await harness({ root: GENERIC_ROOT, canonical: GENERIC_ROOT })
+    try {
+        h.setEngine("loop_ticker", () => false)
+        h.setEngine("loop_status", () => ({ paused: true, context_limit: 350_000 }))
+        h.setEngine("loop_decision", () => ({ action: "compact", reason: "context is full" }))
+        h.storage.values.set(loopSessionKey(GENERIC_ROOT), "ses_generic")
+        h.behavior.get = async (sessionID) => loopInfo(sessionID, { location: { directory: GENERIC_ROOT } })
+        h.behavior.context = async () => [{ type: "assistant", text: "", tokens: { input: 350_000 } }]
+
+        // Act
+        h.interval()
+        await flush()
+
+        // Assert
+        assert.deepEqual(h.sessionCalls.compact, ["ses_generic"])
+        assert.deepEqual(h.sessionCalls.prompt, [])
+        assert.deepEqual(h.sessionCalls.create, [])
+        const decision = h.engineCalls.find((call) => call.method === "loop_decision")
+        assert.equal(decision?.params.context_tokens, 350_000)
+        assert.equal(decision?.root, GENERIC_ROOT)
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("unpaused ticker poll compacts a generic workspace loop before tick admission", async () => {
+    // Arrange
+    const h = await harness({ root: GENERIC_ROOT, canonical: GENERIC_ROOT })
+    try {
+        h.setEngine("loop_ticker", (params) => params.action === "claim")
+        h.setEngine(
+            "loop_decision",
+            decisionSequence([
+                { action: "compact", reason: "context is full" },
+                { action: "tick", reason: "ready" },
+            ]),
+        )
+        h.storage.values.set(loopSessionKey(GENERIC_ROOT), "ses_generic")
+        h.behavior.get = async (sessionID) => loopInfo(sessionID, { location: { directory: GENERIC_ROOT } })
+        h.behavior.context = async () => [{ type: "assistant", text: "", tokens: { input: 350_000 } }]
+
+        // Act
+        h.interval()
+        await flush()
+
+        // Assert
+        assert.deepEqual(h.sessionCalls.compact, ["ses_generic"])
+        assert.deepEqual(h.sessionCalls.prompt, [{ sessionID: "ses_generic", text: "fleet tick", delivery: "queue" }])
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("paused maintenance does nothing without a live loop session", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("loop_ticker", () => false)
+        h.setEngine("loop_status", () => ({ paused: true, context_limit: 350_000 }))
+
+        // Act
+        h.interval()
+        await flush()
+
+        // Assert
+        assert.deepEqual(h.sessionCalls.compact, [])
+        assert.deepEqual(h.sessionCalls.context, [])
+        assert.equal(
+            h.engineCalls.some((call) => call.method === "loop_decision"),
+            false,
+        )
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("paused maintenance ignores a loop session owned by another project", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("loop_ticker", () => false)
+        h.setEngine("loop_status", () => ({ paused: true, context_limit: 350_000 }))
+        h.storage.values.set(loopSessionKey(ROOT), "ses_other")
+        h.behavior.get = async (sessionID) => sessionInfo(sessionID, { location: { directory: "/other" } })
+
+        // Act
+        h.interval()
+        await flush()
+
+        // Assert
+        assert.deepEqual(h.sessionCalls.compact, [])
+        assert.deepEqual(h.sessionCalls.context, [])
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("paused maintenance ignores a stale loop session", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("loop_ticker", () => false)
+        h.setEngine("loop_status", () => ({ paused: true, context_limit: 350_000 }))
+        h.storage.values.set(loopSessionKey(ROOT), "ses_stale")
+        h.behavior.get = async () => {
+            throw new Error("session vanished")
+        }
+
+        // Act
+        h.interval()
+        await flush()
+
+        // Assert
+        assert.deepEqual(h.sessionCalls.compact, [])
+        assert.deepEqual(h.sessionCalls.context, [])
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("paused maintenance does nothing while the engine reports running", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("loop_ticker", () => false)
+        h.setEngine("loop_status", () => ({ paused: false, context_limit: 350_000 }))
+        h.storage.values.set(loopSessionKey(ROOT), "ses_loop")
+        h.behavior.get = async (sessionID) => loopInfo(sessionID)
+
+        // Act
+        h.interval()
+        await flush()
+
+        // Assert
+        assert.deepEqual(h.sessionCalls.context, [])
+        assert.deepEqual(h.sessionCalls.compact, [])
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("paused maintenance requires a numeric context limit", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("loop_ticker", () => false)
+        h.setEngine("loop_status", () => ({ paused: true }))
+        h.storage.values.set(loopSessionKey(ROOT), "ses_loop")
+        h.behavior.get = async (sessionID) => loopInfo(sessionID)
+
+        // Act
+        h.interval()
+        await flush()
+
+        // Assert
+        assert.deepEqual(h.sessionCalls.context, [])
+        assert.deepEqual(h.sessionCalls.compact, [])
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("paused maintenance skips a non-positive context limit", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("loop_ticker", () => false)
+        h.setEngine("loop_status", () => ({ paused: true, context_limit: 0 }))
+        h.storage.values.set(loopSessionKey(ROOT), "ses_loop")
+        h.behavior.get = async (sessionID) => loopInfo(sessionID)
+
+        // Act
+        h.interval()
+        await flush()
+
+        // Assert
+        assert.deepEqual(h.sessionCalls.context, [])
+        assert.deepEqual(h.sessionCalls.compact, [])
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("paused maintenance skips a loop below the context limit", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("loop_ticker", () => false)
+        h.setEngine("loop_status", () => ({ paused: true, context_limit: 350_000 }))
+        h.storage.values.set(loopSessionKey(ROOT), "ses_loop")
+        h.behavior.get = async (sessionID) => loopInfo(sessionID)
+        h.behavior.context = async () => [{ type: "assistant", text: "", tokens: { input: 349_999 } }]
+
+        // Act
+        h.interval()
+        await flush()
+
+        // Assert
+        assert.deepEqual(h.sessionCalls.compact, [])
+        assert.equal(
+            h.engineCalls.some((call) => call.method === "loop_decision"),
+            false,
+        )
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("paused maintenance warns when the loop status read fails", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("loop_ticker", () => false)
+        h.setEngine("loop_status", () => {
+            throw new Error("status offline")
+        })
+
+        // Act
+        h.interval()
+        await flush()
+
+        // Assert
+        assert.match(h.logs.warn.find((line) => line.includes("context maintenance")) ?? "", /status offline/)
+        assert.deepEqual(h.sessionCalls.compact, [])
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("paused maintenance warns when the context read fails", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("loop_ticker", () => false)
+        h.setEngine("loop_status", () => ({ paused: true, context_limit: 350_000 }))
+        h.storage.values.set(loopSessionKey(ROOT), "ses_loop")
+        h.behavior.get = async (sessionID) => loopInfo(sessionID)
+        h.behavior.context = async () => {
+            throw new Error("context offline")
+        }
+
+        // Act
+        h.interval()
+        await flush()
+
+        // Assert
+        assert.match(
+            h.logs.warn.find((line) => line.includes("could not read loop context usage")) ?? "",
+            /context offline/,
+        )
+        assert.deepEqual(h.sessionCalls.compact, [])
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("paused maintenance warns when the decision read fails", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("loop_ticker", () => false)
+        h.setEngine("loop_status", () => ({ paused: true, context_limit: 350_000 }))
+        h.setEngine("loop_decision", () => {
+            throw new Error("decision offline")
+        })
+        h.storage.values.set(loopSessionKey(ROOT), "ses_loop")
+        h.behavior.get = async (sessionID) => loopInfo(sessionID)
+        h.behavior.context = async () => [{ type: "assistant", text: "", tokens: { input: 350_000 } }]
+
+        // Act
+        h.interval()
+        await flush()
+
+        // Assert
+        assert.match(
+            h.logs.warn.find((line) => line.includes("could not evaluate paused loop context")) ?? "",
+            /decision offline/,
+        )
+        assert.deepEqual(h.sessionCalls.compact, [])
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("paused maintenance skips a non-compact decision", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("loop_ticker", () => false)
+        h.setEngine("loop_status", () => ({ paused: true, context_limit: 350_000 }))
+        h.setEngine("loop_decision", () => ({ action: "wait", reason: "paused" }))
+        h.storage.values.set(loopSessionKey(ROOT), "ses_loop")
+        h.behavior.get = async (sessionID) => loopInfo(sessionID)
+        h.behavior.context = async () => [{ type: "assistant", text: "", tokens: { input: 350_000 } }]
+
+        // Act
+        h.interval()
+        await flush()
+
+        // Assert
+        assert.deepEqual(h.sessionCalls.compact, [])
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("paused maintenance skips a missing decision", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("loop_ticker", () => false)
+        h.setEngine("loop_status", () => ({ paused: true, context_limit: 350_000 }))
+        h.setEngine("loop_decision", () => undefined)
+        h.storage.values.set(loopSessionKey(ROOT), "ses_loop")
+        h.behavior.get = async (sessionID) => loopInfo(sessionID)
+        h.behavior.context = async () => [{ type: "assistant", text: "", tokens: { input: 350_000 } }]
+
+        // Act
+        h.interval()
+        await flush()
+
+        // Assert
+        assert.deepEqual(h.sessionCalls.compact, [])
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("paused tick admission compacts before acknowledging the pause", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("loop_preflight", () => ({ initialized: true, paused: true, paused_reason: "maintenance" }))
+        h.setEngine("loop_status", () => ({ paused: true, context_limit: 350_000 }))
+        h.setEngine("loop_decision", () => ({ action: "compact", reason: "context is full" }))
+        h.storage.values.set(loopSessionKey(ROOT), "ses_loop")
+        h.behavior.get = async (sessionID) => loopInfo(sessionID)
+        h.behavior.context = async () => [{ type: "assistant", text: "", tokens: { input: 350_000 } }]
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.deepEqual(result, { started: false, reason: "fleet auto-ticks are paused: maintenance" })
+        assert.deepEqual(h.sessionCalls.compact, ["ses_loop"])
+        assert.deepEqual(h.sessionCalls.prompt, [])
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("ticker poll does not maintain context after the plugin is disposed", async () => {
+    // Arrange
+    const h = await harness()
+    const claim = deferred<boolean>()
+    h.setEngine("loop_ticker", (params) => (params.action === "claim" ? claim.promise : undefined))
+    h.setEngine("loop_status", () => ({ paused: true, context_limit: 350_000 }))
+    h.storage.values.set(loopSessionKey(ROOT), "ses_loop")
+
+    // Act
+    h.interval()
+    h.runCleanup()
+    claim.resolve(false)
+    await flush()
+
+    // Assert
+    assert.equal(
+        h.engineCalls.some((call) => call.method === "loop_status"),
+        false,
+    )
+})
+
+test("paused maintenance logs unexpected failures instead of rejecting the poll", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("loop_ticker", () => false)
+        h.setEngine("loop_status", () => ({ paused: true, context_limit: 350_000 }))
+        h.host.storage.get = () => {
+            throw new Error("storage offline")
+        }
+
+        // Act
+        h.interval()
+        await flush()
+
+        // Assert
+        assert.match(h.logs.error.find((line) => line.includes("paused context maintenance")) ?? "", /storage offline/)
+        assert.deepEqual(h.sessionCalls.compact, [])
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
