@@ -217,6 +217,51 @@ test("fleet_tick proceeds when preflight has no pause state", async () => {
     }
 })
 
+test("fleet_tick proceeds on a forced tick while paused", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("loop_preflight", () => ({
+            initialized: true,
+            paused: true,
+            paused_reason: "maintenance",
+        }))
+
+        // Act
+        const result = await h.tool("fleet_tick").execute({ force: true }, { sessionID: "ses_root" })
+
+        // Assert
+        assert.deepEqual(JSON.parse(result.content), {
+            action: "proceed",
+            paused: true,
+            forced: true,
+            reason: "maintenance",
+        })
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("fleet_tick reports an error action when preflight fails", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("loop_preflight", () => {
+            throw new Error("engine down")
+        })
+
+        // Act
+        const result = await h.tool("fleet_tick").execute({}, { sessionID: "ses_root" })
+
+        // Assert
+        assert.deepEqual(JSON.parse(result.content), { action: "error", reason: "engine down" })
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
 test("fleet_tick admits normal work after resume", async () => {
     // Arrange
     const h = await harness()

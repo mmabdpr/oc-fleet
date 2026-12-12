@@ -47,14 +47,18 @@ work. Waiting for a user form or a busy session does not hide the pause.
 
 ## Tick protocol
 
-Every automatic tick is exactly the prompt `fleet tick`. The loop begins every
-tick by calling the read-only `fleet_tick` tool, which reads the same pause
-marker through `loop_preflight`:
+Every automatic tick is exactly the prompt `fleet tick`; an explicit operator
+tick uses the distinguishable prompt `fleet tick (forced)`. The loop begins
+every tick by calling the read-only `fleet_tick` tool, which reads the same
+pause marker through `loop_preflight`. A forced tick calls it with
+`{ "force": true }`:
 
 - `{ "action": "proceed", "paused": false }`: continue with normal board work.
 - `{ "action": "paused", "paused": true, "reason": "..." }`: reply once with
   `Fleet tick acknowledged; automatic ticks are paused: <reason>.`, do no board
   work, and end the turn.
+- `{ "action": "error", "reason": "..." }`: report the reason once and end the
+  turn without board work; the pause state is unknown.
 
 A tick that was already queued when the pause landed therefore resolves to one
 acknowledgement. It is not a refusal, it does not create a conversational stop
@@ -73,9 +77,9 @@ Or use `/fleet pause` from the command palette. The pause path:
 - writes the marker with the reason (default `user requested`);
 - stops new tick admission immediately at the engine, the plugin guard, and the
   periodic timer;
-- from the TUI or GUI, cancels queued `fleet tick` prompts through the real
-  OpenCode inbox API; only prompts whose text is exactly `fleet tick` are
-  cancelled, never a user message;
+- from the TUI or GUI, cancels queued `fleet tick` and `fleet tick (forced)`
+  prompts through the real OpenCode inbox API; only prompts whose text is
+  exactly one of those is cancelled, never a user message;
 - from the server-side `fleet_pause` tool, attempts to end the current loop turn
   with a best-effort interrupt; the pause marker remains authoritative, so a
   tick that is already queued at that moment resolves through the tick protocol.
@@ -97,8 +101,11 @@ therefore preserves an intentional stop.
 ## Forced ticks
 
 An explicit forced tick (`/fleet run` or `runTick(root, true)`) still executes
-while paused. It is an operator request, not automatic admission, and it does
-not clear the marker. Automatic ticks stay suppressed until resume.
+while paused. It queues the distinguishable prompt `fleet tick (forced)`, and
+the loop calls `fleet_tick({ "force": true })`, which returns `proceed` even
+while the marker exists. It is an operator request, not automatic admission,
+and it does not clear the marker. Automatic ticks stay suppressed until
+resume.
 
 ## Test coverage
 

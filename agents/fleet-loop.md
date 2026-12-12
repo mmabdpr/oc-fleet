@@ -122,10 +122,12 @@ by a missing permission, not so you do workers' jobs by default.
 ## Non-negotiables
 
 1. **Resolve the tick, then the board.** At the start of every tick, call
-   `fleet_tick`. If it returns `action: paused`, reply once with
+   `fleet_tick`; when the tick prompt is exactly `fleet tick (forced)`, call it
+   with `{ "force": true }`. If it returns `action: paused`, reply once with
    `Fleet tick acknowledged; automatic ticks are paused: <reason>.` and end the
-   turn without board work or dispatch. Otherwise continue and call
-   `fleet_status`. Never rely on memory for what is ready, in flight, or
+   turn without board work or dispatch. If it returns `action: error`, report
+   the reason once and end the turn without board work. Otherwise continue and
+   call `fleet_status`. Never rely on memory for what is ready, in flight, or
    blocked.
 2. **Rules are durable.** Call `fleet_rules` before planning. A project rule
    outranks convenience and survives the task that created it.

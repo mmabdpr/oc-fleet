@@ -1,5 +1,5 @@
 import { isFleetMissingError, isFleetUninitialized } from "./fleet-state.ts"
-import { TICK_PROMPT } from "./loop-session.ts"
+import { FORCE_TICK_PROMPT, TICK_PROMPT } from "./loop-session.ts"
 import { filterTasks, LANES, type LaneId } from "./tui-format.ts"
 import type { BoardStatus, BoardTask, LoopInfo, LoopState, QuotaPlan, Stats, SyncStatus } from "./tui-types.ts"
 import type { ActionApi, SelectOption } from "./ui-actions.ts"
@@ -430,24 +430,27 @@ export function createFleetActions(ports: FleetActionPorts): FleetActions {
         }
     }
 
-    const clearInbox = async (sessionID: string) => {
+    const clearInbox = async (sessionID: string): Promise<number> => {
         const inbox = await ports.inboxList(sessionID)
-        await Promise.all(
-            inbox
-                .filter((item) => item.text?.trim() === TICK_PROMPT)
-                .map((item) => ports.inboxCancel(sessionID, item.id)),
-        )
+        const ticks = inbox.filter((item) => {
+            const text = item.text?.trim()
+            return text === TICK_PROMPT || text === FORCE_TICK_PROMPT
+        })
+        await Promise.all(ticks.map((item) => ports.inboxCancel(sessionID, item.id)))
+        return ticks.length
     }
 
     const pause = async () => {
         try {
             const result = await ports.pause()
+            let cleared = 0
             if (result.session) {
-                await clearInbox(result.session).catch((error: unknown) => {
+                cleared = await clearInbox(result.session).catch((error: unknown) => {
                     ports.logError(`[oc-fleet] cannot clear paused loop inbox: ${message(error)}`)
+                    return 0
                 })
             }
-            ports.toast("Fleet auto-ticks paused. Queued ticks cleared.")
+            ports.toast(cleared > 0 ? "Fleet auto-ticks paused. Queued ticks cleared." : "Fleet auto-ticks paused.")
             await refreshStatus()
         } catch (error) {
             ports.toast(message(error), "error")

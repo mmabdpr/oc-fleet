@@ -845,7 +845,9 @@ test("forced tick bypasses the paused admission guard", async () => {
 
         // Assert
         assert.equal(result.started, true)
-        assert.deepEqual(h.sessionCalls.prompt, [{ sessionID: "ses_created", text: "fleet tick", delivery: "queue" }])
+        assert.deepEqual(h.sessionCalls.prompt, [
+            { sessionID: "ses_created", text: "fleet tick (forced)", delivery: "queue" },
+        ])
     } finally {
         h.runCleanup()
         await flush()

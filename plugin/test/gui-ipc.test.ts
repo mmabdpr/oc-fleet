@@ -247,6 +247,7 @@ test("clearInbox cancels only fleet tick prompts", async () => {
             data: [
                 { id: "one", type: "user", payload: { text: "fleet tick" } },
                 { id: "gone", type: "user", payload: { text: "fleet tick" } },
+                { id: "forced", type: "user", payload: { text: "fleet tick (forced)" } },
                 { id: "user", type: "user", payload: { text: "keep my message" } },
                 { id: "synthetic", type: "synthetic" },
                 {},
@@ -263,8 +264,8 @@ test("clearInbox cancels only fleet tick prompts", async () => {
     )
 
     // Assert
-    assert.equal(count, 2)
-    assert.equal(calls.length, 3)
+    assert.equal(count, 3)
+    assert.equal(calls.length, 4)
 
     const list = calls[0]
     assert.ok(list)
@@ -276,6 +277,7 @@ test("clearInbox cancels only fleet tick prompts", async () => {
         [
             ["DELETE", "/api/session/ses%2Floop/inbox/one"],
             ["DELETE", "/api/session/ses%2Floop/inbox/gone"],
+            ["DELETE", "/api/session/ses%2Floop/inbox/forced"],
         ],
     )
 })

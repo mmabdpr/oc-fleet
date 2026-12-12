@@ -678,6 +678,8 @@ test("pause clears only queued fleet tick prompts", async () => {
         pause: async () => ({ paused: true, session: "loop" }),
         inboxList: async () => [
             { id: "i1", text: "fleet tick" },
+            { id: "i3", text: "fleet tick (forced)" },
+            { id: "i4" },
             { id: "i2", text: "a user question" },
         ],
     })
@@ -686,7 +688,7 @@ test("pause clears only queued fleet tick prompts", async () => {
     await createFleetActions(paused.ports).pause()
 
     // Assert
-    assert.deepEqual(paused.rec.inbox, ["list:loop", "cancel:loop:i1"])
+    assert.deepEqual(paused.rec.inbox, ["list:loop", "cancel:loop:i1", "cancel:loop:i3"])
     assert.equal(paused.rec.toasts[0].message, "Fleet auto-ticks paused. Queued ticks cleared.")
     assert.ok(paused.rec.calls.some((item) => item.method === "status"))
 })
@@ -700,6 +702,7 @@ test("pause without a loop session skips the inbox", async () => {
 
     // Assert
     assert.deepEqual(noSession.rec.inbox, [])
+    assert.equal(noSession.rec.toasts[0].message, "Fleet auto-ticks paused.")
 })
 
 test("pause logs an inbox failure and still reports the pause", async () => {
@@ -714,7 +717,7 @@ test("pause logs an inbox failure and still reports the pause", async () => {
 
     // Assert
     assert.match(inboxFailure.rec.logs[0], /cannot clear paused loop inbox: inbox down/)
-    assert.equal(inboxFailure.rec.toasts[0].message, "Fleet auto-ticks paused. Queued ticks cleared.")
+    assert.equal(inboxFailure.rec.toasts[0].message, "Fleet auto-ticks paused.")
 })
 
 test("pause reports a pause failure", async () => {

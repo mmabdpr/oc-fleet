@@ -8,6 +8,7 @@ import {
     LOOP_PARENT_KEY,
     LOOP_SESSION_KEY,
     LOOP_TITLE,
+    FORCE_TICK_PROMPT,
     TICK_PROMPT,
     ensureLoopSession,
     isLoopParentEligible,
@@ -557,7 +558,11 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         }
 
         const started = await ctx.session
-            .prompt({ sessionID: sessionID, text: TICK_PROMPT, delivery: "queue" })
+            .prompt({
+                sessionID: sessionID,
+                text: force ? FORCE_TICK_PROMPT : TICK_PROMPT,
+                delivery: "queue",
+            })
             .then(() => true)
             .catch(async (error: unknown) => {
                 tickRunningByRoot.set(projectRoot, false)
@@ -1034,15 +1039,36 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 return { content }
             }
             if (name === "fleet_tick") {
-                const preflight = await deps.engine(projectRoot).call<{
-                    initialized?: boolean
-                    paused?: boolean
-                    paused_reason?: string | null
-                }>("loop_preflight", {}, projectRoot)
+                const forced = params.force === true
+                let preflight:
+                    | {
+                          initialized?: boolean
+                          paused?: boolean
+                          paused_reason?: string | null
+                      }
+                    | undefined
+                try {
+                    preflight = await deps.engine(projectRoot).call<{
+                        initialized?: boolean
+                        paused?: boolean
+                        paused_reason?: string | null
+                    }>("loop_preflight", {}, projectRoot)
+                } catch (error) {
+                    const content = JSON.stringify({ action: "error", reason: message(error) })
+                    loading(projectRoot, "tool_end", {
+                        method: name,
+                        session,
+                        ok: false,
+                        duration_ms: deps.now() - started,
+                        content_chars: content.length,
+                    })
+                    return { content }
+                }
                 const paused = preflight?.paused === true
                 const content = JSON.stringify({
-                    action: paused ? "paused" : "proceed",
+                    action: forced || !paused ? "proceed" : "paused",
                     paused,
+                    ...(forced ? { forced: true } : {}),
                     ...(paused && typeof preflight?.paused_reason === "string"
                         ? { reason: preflight.paused_reason }
                         : {}),
@@ -1127,8 +1153,8 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         editor.add({
             name: "fleet_tick",
             description:
-                "Resolve the current fleet tick before any board work. Returns action proceed or action paused with the pause reason; a paused tick is acknowledged once and the turn ends without work.",
-            input: schema({}),
+                "Resolve the current fleet tick before any board work. Without force, returns action paused with the reason while the marker exists; with force true, an operator-forced tick proceeds even while paused. On engine failure returns action error with the reason.",
+            input: schema({ force: { type: "boolean" } }),
             execute: runTool("fleet_tick"),
         })
 

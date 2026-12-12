@@ -1,5 +1,7 @@
-/** The only prompt text that represents an automatic fleet tick. */
+/** The prompt text that represents an automatic fleet tick. */
 export const TICK_PROMPT = "fleet tick"
+/** The prompt text for an explicit operator-forced tick. */
+export const FORCE_TICK_PROMPT = "fleet tick (forced)"
 export const LOOP_AGENT = "fleet-loop"
 export const LOOP_TITLE = "Fleet loop · background"
 export const LOOP_SESSION_KEY = "fleet-loop-session"

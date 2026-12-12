@@ -630,13 +630,12 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
     {
         var force = ParamBool(parameters, "force") ?? false;
         var status = ports.Loop.Status(force);
-        var pause = ReadPauseState();
         return new
         {
             needs_tick = status.NeedsTick,
             reasons = status.Reasons,
-            paused = pause.Paused,
-            paused_reason = pause.Paused ? pause.Reason : null,
+            paused = status.Paused,
+            paused_reason = status.Paused ? status.PausedReason : null,
             status,
         };
     }

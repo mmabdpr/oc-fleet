@@ -1,6 +1,6 @@
 import { Ipc } from "@opencode/plugin/gui"
 import { Schema } from "effect"
-import { TICK_PROMPT } from "./loop-session.ts"
+import { FORCE_TICK_PROMPT, TICK_PROMPT } from "./loop-session.ts"
 
 /**
  * GUI bridge to the local OpenCode server.
@@ -136,7 +136,9 @@ export async function clearInbox(
     const items = payload.data ?? []
     const ticks = items.filter(
         (item): item is { id: string; type?: string; payload?: { text?: string } } =>
-            typeof item.id === "string" && item.type === "user" && item.payload?.text?.trim() === TICK_PROMPT,
+            typeof item.id === "string" &&
+            item.type === "user" &&
+            (item.payload?.text?.trim() === TICK_PROMPT || item.payload?.text?.trim() === FORCE_TICK_PROMPT),
     )
     await Promise.all(
         ticks.map(async (item) => {
