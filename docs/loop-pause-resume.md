@@ -77,14 +77,19 @@ context bounding.
   An instance takes the lease only immediately before it compacts, never on a
   poll that only reads status.
 - Acquisition is atomic: the lease file is created exclusively (`O_EXCL`) with
-  the owner's token. A lease is reclaimed only after its file mtime is ten
-  minutes old, so a live holder, an empty file, or an unreadable lease is never
-  cleared early. Reclaim first renames the lease aside, so only one instance can
-  capture it; a lease that turns out to be live is restored untouched. Release
-  removes the file only while it still names the caller, so an expired instance
-  cannot delete a replacement holder's lease. If release or reclaim fails, the
-  root is not stranded: the in-flight flag is always cleared, the lease ages out
-  after ten minutes, and the next poll retries.
+  the owner's token. An existing lease is inspected before it is moved: it is
+  reclaimed only after its file mtime is ten minutes old, so a live holder, an
+  empty file, or an unreadable lease is never cleared early. A confirmed-stale
+  lease is captured under a name unique to the attempt, and the captured record
+  is checked again; if a live lease replaced it in the meantime, it is restored
+  with a hard link so the restore can never overwrite a newer holder (the newer
+  holder keeps the path, and the captured copy is dropped). Release captures
+  the file the same way and deletes it only while it still names the caller, so
+  an expired instance cannot delete a replacement holder's lease; a record that
+  is not the caller's is put back unless a newer holder already took the path.
+  If release or reclaim fails, the root is not stranded: the in-flight flag is
+  always cleared, the lease ages out after ten minutes, and the next poll
+  retries.
 - Repeated failed paused compactions back off per root within each plugin
   instance: the first failure waits one poll (15 seconds), then the delay doubles
   up to five minutes. Separate instances keep their own failure state and retry

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { linkSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { Plugin } from "@opencode/plugin"
 import { assertFleetToolAllowed } from "./fleet-guard.ts"
@@ -620,7 +620,13 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             return fail("fleet board is not initialized")
         }
         if (preflight.paused && !force) {
-            await maintainPausedLoopContext(projectRoot)
+            try {
+                await maintainPausedLoopContext(projectRoot)
+            } catch (error) {
+                // A maintenance failure must never escape the tick: the
+                // in-flight flag is cleared by fail() so later ticks still run.
+                deps.console.warn(`[oc-fleet] paused context maintenance failed: ${message(error)}`)
+            }
             return fail(pausedMessage(preflight.paused_reason))
         }
 
@@ -2054,12 +2060,17 @@ function isNotFound(error: unknown): boolean {
 /**
  * File-backed compaction lease under `.fleet/loop` so every plugin instance
  * serving the same root agrees on who may compact a loop. Acquisition is an
- * atomic exclusive create that records its owner. A lease older than the
- * timeout is captured by renaming it aside first, so only one instance can
- * reclaim it and an unreadable or empty lease is never removed before its
- * mtime ages out. Release removes the file only while it still names the
- * caller; a failed release is reported and leaves the lease to age out instead
- * of blocking the root forever.
+ * atomic exclusive create that records its owner. An existing lease is
+ * inspected before it is touched: a lease younger than the timeout, including
+ * an empty or unreadable one, is left alone, so a live holder never loses its
+ * file. Only a confirmed-stale lease is captured, under a name unique to the
+ * attempt, and the captured file is checked again; a lease that was replaced
+ * by a live one in the meantime is restored with a hard link, so it can never
+ * overwrite a newer holder and a captured stale lease is cleaned up. Release
+ * captures the file the same way, deletes it only while it still names the
+ * caller, restores a record that is not the caller's, and treats a vanished
+ * lease as already released. A failed release is reported and leaves the lease
+ * to age out instead of blocking the root forever.
  */
 export function createFileMaintenanceLease(now: () => number, warn: (line: string) => void): MaintenanceLease {
     const warned = new Map<string, string>()
@@ -2072,27 +2083,40 @@ export function createFileMaintenanceLease(now: () => number, warn: (line: strin
         warned.set(projectRoot, text)
         warn(`[oc-fleet] cannot use the loop maintenance lease; paused compaction may overlap: ${text}`)
     }
+    // Put a captured record back under the lease path unless a concurrent
+    // holder already recreated it, then drop our captured name.
+    const restore = (captured: string, path: string) => {
+        try {
+            linkSync(captured, path)
+        } catch {
+            // A newer holder owns the path now; never overwrite it.
+        }
+        unlinkSync(captured)
+    }
     return {
         tryAcquire(projectRoot, owner) {
             const path = pathFor(projectRoot)
+            const claim = `${path}.claim.${owner}`
             try {
                 mkdirSync(dirname(path), { recursive: true })
-                writeFileSync(path, JSON.stringify({ owner }), { flag: "wx" })
-                return true
-            } catch (error) {
-                if (!isAlreadyExists(error)) {
-                    warnOnce(projectRoot, error)
+                try {
+                    writeFileSync(path, JSON.stringify({ owner }), { flag: "wx" })
+                    return true
+                } catch (error) {
+                    if (!isAlreadyExists(error)) {
+                        throw error
+                    }
+                }
+                const leaseMtime = statSync(path).mtimeMs
+                if (now() - leaseMtime < MAINTENANCE_LEASE_MS) {
                     return false
                 }
-            }
-            const claim = `${path}.claim`
-            try {
                 renameSync(path, claim)
                 if (now() - statSync(claim).mtimeMs < MAINTENANCE_LEASE_MS) {
-                    renameSync(claim, path)
-                } else {
-                    rmSync(claim, { force: true })
+                    restore(claim, path)
+                    return false
                 }
+                rmSync(claim, { force: true })
             } catch (error) {
                 if (!isNotFound(error)) {
                     warnOnce(projectRoot, error)
@@ -2101,13 +2125,30 @@ export function createFileMaintenanceLease(now: () => number, warn: (line: strin
             return false
         },
         release(projectRoot, owner) {
+            const path = pathFor(projectRoot)
+            const captured = `${path}.release.${owner}`
             try {
-                const path = pathFor(projectRoot)
-                const record = JSON.parse(readFileSync(path, "utf8")) as { owner?: unknown }
-                if (record.owner !== owner) {
-                    return
+                renameSync(path, captured)
+            } catch (error) {
+                // A missing lease was already released or reclaimed.
+                if (!isNotFound(error)) {
+                    warn(`[oc-fleet] cannot release the loop maintenance lease: ${message(error)}`)
                 }
-                rmSync(path, { force: true })
+                return
+            }
+            let owned = false
+            try {
+                const record = JSON.parse(readFileSync(captured, "utf8")) as { owner?: unknown }
+                owned = record.owner === owner
+            } catch (error) {
+                warn(`[oc-fleet] cannot release the loop maintenance lease: ${message(error)}`)
+            }
+            try {
+                if (owned) {
+                    rmSync(captured, { force: true })
+                } else {
+                    restore(captured, path)
+                }
             } catch (error) {
                 warn(`[oc-fleet] cannot release the loop maintenance lease: ${message(error)}`)
             }
