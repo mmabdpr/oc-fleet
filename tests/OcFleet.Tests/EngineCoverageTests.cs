@@ -6,9 +6,10 @@ using OcFleet.Engine;
 namespace OcFleet.Tests;
 
 /// <summary>
-/// Collaboration coverage for the engine's pause marker. These tests wire the
-/// real loop, board, and filesystem adapters so the pause state is the same one
-/// the plugin and loop prompt observe.
+/// Collaboration and contract coverage for the engine. Loop tests wire the real
+/// loop, board, and filesystem adapters so the pause state is the same one the
+/// plugin and loop prompt observe. Attachment tests round-trip the typed
+/// attachment RPCs through the real board API and filesystem store.
 /// </summary>
 public sealed class EngineCoverageTests
 {
