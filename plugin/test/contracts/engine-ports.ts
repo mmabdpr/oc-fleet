@@ -80,22 +80,37 @@ export function defineEnginePortContracts(): void {
         assert.equal(process.env[name], previous)
     })
 
-    test("environment contract: home, join, and moduleDirectory compose host paths", () => {
+    test("environment contract: home returns a non-empty directory", () => {
+        // Act
+        const home = nodeEnvironment.home()
+
+        // Assert
+        assert.equal(home.length > 0, true)
+    })
+
+    test("environment contract: join composes path segments", () => {
+        // Arrange
+        const segments = ["alpha", "beta"]
+
+        // Act
+        const joined = nodeEnvironment.join(...segments)
+
+        // Assert
+        assert.equal(joined, join(...segments))
+    })
+
+    test("environment contract: moduleDirectory resolves a module URL", () => {
         // Arrange
         const moduleUrl = pathToFileURL(join(tmpdir(), "oc-fleet-contract", "engine.ts")).href
 
         // Act
-        const home = nodeEnvironment.home()
-        const joined = nodeEnvironment.join("alpha", "beta")
         const directory = nodeEnvironment.moduleDirectory(moduleUrl)
 
         // Assert
-        assert.equal(home.length > 0, true)
-        assert.equal(joined, join("alpha", "beta"))
         assert.equal(directory, dirname(fileURLToPath(moduleUrl)))
     })
 
-    test("environment contract: exists and statMtime report real files and missing paths", (t) => {
+    test("environment contract: exists reports present and missing paths", (t) => {
         // Arrange
         const directory = mkdtempSync(join(tmpdir(), "oc-fleet-contract-"))
         t.after(() => rmSync(directory, { recursive: true, force: true }))
@@ -106,12 +121,25 @@ export function defineEnginePortContracts(): void {
         // Act
         const presentExists = nodeEnvironment.exists(present)
         const absentExists = nodeEnvironment.exists(absent)
-        const presentMtime = nodeEnvironment.statMtime(present)
-        const absentMtime = nodeEnvironment.statMtime(absent)
 
         // Assert
         assert.equal(presentExists, true)
         assert.equal(absentExists, false)
+    })
+
+    test("environment contract: statMtime reports file metadata and missing paths", (t) => {
+        // Arrange
+        const directory = mkdtempSync(join(tmpdir(), "oc-fleet-contract-"))
+        t.after(() => rmSync(directory, { recursive: true, force: true }))
+        const present = join(directory, "present.txt")
+        writeFileSync(present, "content")
+        const absent = join(directory, "absent.txt")
+
+        // Act
+        const presentMtime = nodeEnvironment.statMtime(present)
+        const absentMtime = nodeEnvironment.statMtime(absent)
+
+        // Assert
         assert.equal(typeof presentMtime?.mtimeMs, "number")
         assert.equal(absentMtime, null)
     })
@@ -125,9 +153,9 @@ export function defineEnginePortContracts(): void {
         t.after(() => {
             child.kill("SIGTERM")
         })
-        const result = await collect(child)
 
         // Assert
+        const result = await collect(child)
         assert.equal(result.stdout, "engine-ready")
         assert.equal(result.code, 0)
     })

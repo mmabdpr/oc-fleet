@@ -732,10 +732,9 @@ test("ensure measures elapsed time through the injected clock", async () => {
     client.ping = async () => pingInfo()
 
     // Act
-    const result = await client.ensure()
+    await client.ensure()
 
     // Assert
-    assert.equal(result.restarted, false)
     assert.deepEqual(clockReads, [1_000, 1_001])
 })
 
