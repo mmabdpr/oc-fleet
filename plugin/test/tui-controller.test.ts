@@ -160,6 +160,7 @@ type ActionOptions = {
     viewMode?: ViewMode
     dialog?: DialogPort
     call?: (method: string, params?: Record<string, unknown>) => Promise<unknown>
+    initDirect?: () => Promise<unknown>
     ensure?: () => Promise<EnsureResult>
     loop?: () => Promise<LoopInfo>
     tick?: (input: { force: boolean; parent?: string }) => Promise<TickResult>
@@ -219,6 +220,7 @@ function actionPorts(options: ActionOptions = {}) {
             rec.calls.push({ method, params })
             return options.call ? options.call(method, params) : {}
         },
+        initDirect: options.initDirect ?? (async () => ({})),
         ensure: options.ensure ?? (async () => ({})),
         loop: options.loop ?? (async () => ({ paused: false })),
         tick: async (input) => {
@@ -628,6 +630,25 @@ test("fleet actions open the loop session or navigate when focus fails", async (
     const failing = actionPorts({ loop: async () => Promise.reject(new Error("loop down")) })
     await createFleetActions(failing.ports).openLoop()
     assert.equal(failing.rec.toasts[0].message, "loop down")
+})
+
+test("init prefers the direct port when the route has no session", async () => {
+    const direct: string[] = []
+    const configured = actionPorts({
+        routeIsSession: false,
+        initDirect: async () => {
+            direct.push("init")
+            return {}
+        },
+    })
+    const actions = createFleetActions(configured.ports)
+
+    await actions.init()
+
+    assert.deepEqual(direct, ["init"])
+    assert.deepEqual(configured.rec.calls, [])
+    assert.deepEqual(configured.rec.toasts, [{ message: "Fleet initialized.", variant: undefined }])
+    assert.deepEqual(configured.rec.panels, [])
 })
 
 test("fleet actions init and run path the engine results", async () => {
