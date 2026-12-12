@@ -3,6 +3,7 @@ import { For, Show, createEffect, createSignal, onCleanup, onMount } from "solid
 import type { ScrollBoxRenderable } from "@opentui/core"
 import { Plugin, usePlugin } from "@opencode/plugin/tui"
 import { FleetRpc } from "./rpc"
+import { engineFor } from "./engine"
 import { versionLabel } from "./version-label"
 import type { BoardTask, LoopInfo } from "./tui-types"
 import {
@@ -97,6 +98,9 @@ export default Plugin.define({
             focusSession: (sessionID) => ctx.ui.tabs.focus(sessionID),
             navigateSession: (sessionID) => ctx.ui.router.navigate({ type: "session", sessionID }),
             call,
+            initDirect: async () => {
+                await engineFor(root()).call("init", {}, root())
+            },
             ensure: async () => (await rpc().ensure({ root: root() }, { location: location() })) as EnsureResult,
             loop: async () => (await rpc().loop({ root: root() }, { location: location() })) as LoopInfo,
             tick: async (input) =>
