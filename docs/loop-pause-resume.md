@@ -40,6 +40,11 @@ Every tick producer and every loop entry point reads the same marker:
    reason. Automatic decisions wait instead of ticking.
 5. The periodic tick loop calls the same `runTick` guard, so a pause stops both
    manual and timer-driven admission.
+6. The legacy `fleetd loop` and `fleetd once` producer reads the same marker
+   through its board-status port before spawning. While paused it skips the
+   `opencode run ... fleet tick` spawn and reports `paused` with the reason;
+   after resume it spawns and reports ticks normally. `--force` still proceeds,
+   matching operator forced ticks.
 
 `fleet_status` keeps `needs_tick: false` while paused and reports `paused` plus
 `paused_reason` (and the reason in `reasons`). The TUI and GUI show `PAUSED`
@@ -114,6 +119,7 @@ resume.
 Focused tests cover the marker format, legacy and corrupt markers, pause
 reason propagation, paused status and forced status, tick admission in the
 plugin, the `fleet_tick` paused acknowledgement, resume admitting exactly one
-tick, background timer suppression, `fleet_pause`/`fleet_resume` tools, and the
+tick, background timer suppression, `fleet_pause`/`fleet_resume` tools, the
+legacy `fleetd` producer's pause suppression and resume, and the
 TUI/GUI pause lines and tick-only inbox clearing. No test relies on a real timer
 or a long-lived session.
