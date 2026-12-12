@@ -797,7 +797,12 @@ async function settle(): Promise<void> {
 }
 
 function setupHarness(
-    options: { session?: GuiSession | null; view?: "side" | "popup"; presence?: BoardPresence } = {},
+    options: {
+        session?: GuiSession | null
+        view?: "side" | "popup"
+        presence?: BoardPresence
+        shellTab?: boolean
+    } = {},
 ) {
     const alerts: Array<{ title: string; description: string }> = []
     const toasts: Array<{ description: string; variant: ToastVariant }> = []
@@ -871,6 +876,7 @@ function setupHarness(
         },
         openPopup: (value) => popups.push(value),
         openSide: (value) => sides.push(value),
+        hasShellTab: () => options.shellTab ?? true,
     }
     const controller = createSetupController(ports)
     return {
@@ -971,6 +977,50 @@ test("setup open shows the board in the side panel when that view is configured"
 
     assert.deepEqual(h.sides, [session()])
     assert.deepEqual(h.popups, [])
+})
+
+test("setup open shows the board as a popup for a routed session without a shell tab", async () => {
+    // Arrange: Inbox routes a session without a shell tab, and the host drops
+    // side-region writes for such sessions.
+    const h = setupHarness({ shellTab: false })
+
+    // Act
+    h.controller.open()
+    await settle()
+
+    // Assert
+    assert.deepEqual(h.popups, [session()])
+    assert.deepEqual(h.sides, [])
+})
+
+test("setup switchView opens a popup for a side-preferring session without a shell tab", async () => {
+    // Arrange
+    const h = setupHarness({ shellTab: false })
+
+    // Act
+    h.controller.switchView()
+    await settle()
+
+    // Assert
+    assert.deepEqual(h.viewModes, ["popup"])
+    assert.deepEqual(h.popups, [session()])
+    assert.deepEqual(h.sides, [])
+    assert.deepEqual(h.toasts, [{ description: "Fleet board opens as a popup.", variant: "default" }])
+})
+
+test("setup switchView keeps the popup for a routed session without a shell tab", async () => {
+    // Arrange
+    const h = setupHarness({ view: "popup", shellTab: false })
+
+    // Act
+    h.controller.switchView()
+    await settle()
+
+    // Assert
+    assert.deepEqual(h.viewModes, [])
+    assert.deepEqual(h.popups, [session()])
+    assert.deepEqual(h.sides, [])
+    assert.deepEqual(h.toasts, [{ description: "board.popupLayout", variant: "default" }])
 })
 
 test("setup open leaves the side panel alone in a workspace without a board", async () => {

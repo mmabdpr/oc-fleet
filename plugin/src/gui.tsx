@@ -107,6 +107,7 @@ const definition = Plugin.define({
             "board.refresh": "Refresh",
             "board.viewSide": "Side panel",
             "board.viewPopup": "Popup",
+            "board.popupLayout": "This layout opens the Fleet board as a popup.",
             "board.run": "Run tick",
             "board.pause": "Pause ticks",
             "board.resume": "Resume ticks",
@@ -242,6 +243,14 @@ export default Plugin.define({
                 }),
             openPopup,
             openSide,
+            // Inbox and other layouts route a session without a shell tab. The
+            // host keys the side region by tab and drops side-region writes for
+            // those sessions, so the setup controller falls back to the popup.
+            // The fallback does not depend on a host fix landing upstream.
+            hasShellTab: (current) =>
+                ctx.tabs
+                    .list()
+                    .some((tab) => tab.session?.id === current.id && tab.session.server.id === current.server.id),
         })
 
         // A stored board tab can outlive its board, or belong to a workspace that
