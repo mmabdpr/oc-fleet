@@ -189,6 +189,7 @@ export function createHarness(options: HarnessOptions = {}) {
     let intervalCallback: (() => void) | undefined
     const intervalHandle = 1 as unknown as ReturnType<typeof setInterval>
     const clearIntervalCalls: Array<ReturnType<typeof setInterval>> = []
+    const deferredCallbacks: Array<() => void> = []
 
     const host: FleetServerHost = {
         location: {
@@ -311,6 +312,9 @@ export function createHarness(options: HarnessOptions = {}) {
         clearInterval: (handle) => {
             clearIntervalCalls.push(handle)
         },
+        defer: (callback) => {
+            deferredCallbacks.push(callback)
+        },
         console: {
             info: (message) => logs.info.push(String(message)),
             warn: (message) => logs.warn.push(String(message)),
@@ -362,6 +366,11 @@ export function createHarness(options: HarnessOptions = {}) {
         interval() {
             assert.ok(intervalCallback, "ticker interval was registered")
             intervalCallback()
+        },
+        runDeferred() {
+            for (const callback of deferredCallbacks.splice(0)) {
+                callback()
+            }
         },
         runCleanup() {
             assert.ok(cleanup, "setup returned a cleanup")

@@ -103,7 +103,10 @@ export default Plugin.define({
                 (await rpc().tick({ root: root(), ...input }, { location: location() })) as TickResult,
             pause: async () => (await rpc().pause({ root: root() }, { location: location() })) as PauseResult,
             resume: async () => rpc().resume({ root: root() }, { location: location() }),
-            inboxList: (sessionID) => ctx.client.session.inbox.list({ sessionID }),
+            inboxList: async (sessionID) =>
+                (await ctx.client.session.inbox.list({ sessionID })).map((item) =>
+                    item.type === "user" ? { id: item.id, text: item.payload.text } : { id: item.id },
+                ),
             inboxCancel: (sessionID, inboxID) => ctx.client.session.inbox.cancel({ sessionID, inboxID }),
         })
 

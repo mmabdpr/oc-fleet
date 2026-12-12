@@ -377,21 +377,13 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
     private object Status(JsonElement parameters)
     {
         _ = parameters;
-        var status = EffectiveStatus() with
+        var pause = ReadPauseState();
+        return EffectiveStatus(pause) with
         {
             Quota = StatusQuota(),
             EngineVersion = EngineVersion,
             EngineProtocol = EngineProtocol,
         };
-        var pausedReason = PauseReasonValue();
-        if (pausedReason is null)
-        {
-            return status;
-        }
-
-        var node = JsonSerializer.SerializeToNode(status, FleetJson.Options)!.AsObject();
-        node["paused_reason"] = pausedReason;
-        return node;
     }
 
     private QuotaPlan StatusQuota()
@@ -416,27 +408,45 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
 
     private bool Paused()
     {
-        return ports.Paths.FileExists(ports.Paths.PausePath(_root));
+        return ReadPauseState().Paused;
     }
 
-    private string? PauseReasonValue()
+    private LoopPauseState ReadPauseState()
     {
         var pause = ports.Loop.PauseState();
+        if (pause.Paused || !ports.Paths.FileExists(ports.Paths.PausePath(_root)))
+        {
+            return pause;
+        }
+
+        // Some loop adapters surface the marker only through the path port.
+        // Fold it into the same state so admission and status cannot disagree.
+        return pause with { Paused = true };
+    }
+
+    private static string? PauseReasonValue(LoopPauseState pause)
+    {
         return pause.Paused && !string.IsNullOrWhiteSpace(pause.Reason) ? pause.Reason : null;
     }
 
     private BoardStatus EffectiveStatus()
     {
+        return EffectiveStatus(ReadPauseState());
+    }
+
+    private BoardStatus EffectiveStatus(LoopPauseState pause)
+    {
         var status = Board().StatusSummary();
-        if (!Paused())
+        if (!pause.Paused)
         {
             return status;
         }
 
-        var reason = PauseReasonValue();
+        var reason = PauseReasonValue(pause);
         return status with
         {
             Paused = true,
+            PausedReason = reason,
             NeedsTick = false,
             Reasons = reason is null ? ["paused"] : ["paused", $"pause reason: {reason}"],
         };
@@ -620,13 +630,12 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
     {
         var force = ParamBool(parameters, "force") ?? false;
         var status = ports.Loop.Status(force);
-        var pause = ports.Loop.PauseState();
         return new
         {
             needs_tick = status.NeedsTick,
             reasons = status.Reasons,
-            paused = ports.Loop.Paused(),
-            paused_reason = pause.Paused ? pause.Reason : null,
+            paused = status.Paused,
+            paused_reason = status.Paused ? status.PausedReason : null,
             status,
         };
     }
@@ -654,11 +663,11 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
 
     private object LoopPreflight()
     {
-        var pause = ports.Loop.PauseState();
+        var pause = ReadPauseState();
         return new
         {
             initialized = ports.Paths.HasBoard(_root),
-            paused = pause.Paused || ports.Loop.Paused(),
+            paused = pause.Paused,
             paused_reason = pause.Paused ? pause.Reason : null,
         };
     }
@@ -667,7 +676,7 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
     {
         var reason = Param(parameters, "reason");
         _ = ports.Loop.Pause(reason);
-        var pause = ports.Loop.PauseState();
+        var pause = ReadPauseState();
         return new { paused = true, paused_reason = pause.Reason };
     }
 

@@ -170,12 +170,14 @@ and carries out the returned action.
 Pause is engine state, never a conversation-only decision. Automatic ticks stop
 only while the `.fleet/loop/paused` marker exists; the marker records the
 reason, and `fleet_status`, the TUI, and the GUI show `paused` with that reason
-and `needs_tick: false`. `fleet_pause` and `/fleet pause` write the marker,
-interrupt the current loop turn, and clear queued auto-tick prompts;
-`fleet_resume` and `/fleet resume` delete it. A loop agent that receives a
-`fleet tick` prompt always has work to do: it must never answer with a
-conversational "stopped" message and refuse ticks. See
-[Loop pause and resume](docs/loop-pause-resume.md).
+and `needs_tick: false`. `fleet_pause` and `/fleet pause` write the marker and
+stop new tick admission. A TUI/GUI pause also cancels queued `fleet tick`
+prompts through the real OpenCode inbox, never a user message; the server-side
+tool attempts a best-effort interrupt of the current loop turn, and a tick that
+was already queued resolves once through `fleet_tick`, which reports the pause
+so the loop acknowledges it without board work. `fleet_resume` and `/fleet resume` delete the marker. A loop
+agent must never answer a tick with a conversational "stopped" message or
+refuse ticks one by one. See [Loop pause and resume](docs/loop-pause-resume.md).
 
 The orchestrator runs in a visible **Fleet loop** session. A tick started from
 a user session creates the loop as its child; the board has a link to it, and
@@ -448,9 +450,11 @@ Only one automatic ticker may drive a project at a time:
 - the marker is JSON with a reason; `fleet_status` exposes it as
   `paused_reason`, and the TUI/GUI show `PAUSED` with that reason instead of
   reporting an idle loop that still has work
-- pausing interrupts the current loop turn and removes queued auto-tick
-  prompts, so a tick that was already queued does not run after the pause;
-  resuming deletes the marker and lets the next eligible tick run exactly once
+- `fleet_tick` resolves every tick against the marker before board work, so a
+  tick already queued when the pause lands is acknowledged once with the pause
+  reason and performs no work; a TUI/GUI pause also cancels queued `fleet tick`
+  prompts through the real inbox without touching user messages; resuming
+  deletes the marker and lets the next eligible tick run exactly once
 - session restart or rotation does not remove the marker, so an intentional
   stop survives a new loop session; only an explicit resume clears it
 

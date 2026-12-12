@@ -130,7 +130,7 @@ test("fleet_pause records the reason and interrupts the loop session", async () 
     }
 })
 
-test("fleet_pause from the loop session does not interrupt itself", async () => {
+test("fleet_pause from the loop session defers an interrupt without creating a session", async () => {
     // Arrange
     const h = await harness()
     try {
@@ -139,9 +139,144 @@ test("fleet_pause from the loop session does not interrupt itself", async () => 
 
         // Act
         await h.tool("fleet_pause").execute({}, { sessionID: "ses_loop" })
+        h.runDeferred()
+        await flush()
 
         // Assert
-        assert.deepEqual(h.sessionCalls.interrupt, [])
+        assert.deepEqual(h.sessionCalls.interrupt, ["ses_loop"])
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.deepEqual(h.sessionCalls.prompt, [])
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("fleet_tick resolves a paused tick to a single acknowledgement", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("loop_preflight", () => ({
+            initialized: true,
+            paused: true,
+            paused_reason: "maintenance",
+        }))
+
+        // Act
+        const result = await h.tool("fleet_tick").execute({}, { sessionID: "ses_root" })
+
+        // Assert
+        assert.deepEqual(JSON.parse(result.content), {
+            action: "paused",
+            paused: true,
+            reason: "maintenance",
+        })
+        assert.equal(
+            h.engineCalls.some((call) => call.method === "tool"),
+            false,
+        )
+        assert.deepEqual(h.sessionCalls.prompt, [])
+        assert.deepEqual(h.sessionCalls.create, [])
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("fleet_tick acknowledges a paused tick without a reason", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("loop_preflight", () => ({ initialized: true, paused: true, paused_reason: null }))
+
+        // Act
+        const result = await h.tool("fleet_tick").execute({}, { sessionID: "ses_root" })
+
+        // Assert
+        assert.deepEqual(JSON.parse(result.content), { action: "paused", paused: true })
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("fleet_tick proceeds when preflight has no pause state", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("loop_preflight", () => undefined)
+
+        // Act
+        const result = await h.tool("fleet_tick").execute({}, { sessionID: "ses_root" })
+
+        // Assert
+        assert.deepEqual(JSON.parse(result.content), { action: "proceed", paused: false })
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("fleet_tick proceeds on a forced tick while paused", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("loop_preflight", () => ({
+            initialized: true,
+            paused: true,
+            paused_reason: "maintenance",
+        }))
+
+        // Act
+        const result = await h.tool("fleet_tick").execute({ force: true }, { sessionID: "ses_root" })
+
+        // Assert
+        assert.deepEqual(JSON.parse(result.content), {
+            action: "proceed",
+            paused: true,
+            forced: true,
+            reason: "maintenance",
+        })
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("fleet_tick reports an error action when preflight fails", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("loop_preflight", () => {
+            throw new Error("engine down")
+        })
+
+        // Act
+        const result = await h.tool("fleet_tick").execute({}, { sessionID: "ses_root" })
+
+        // Assert
+        assert.deepEqual(JSON.parse(result.content), { action: "error", reason: "engine down" })
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("fleet_tick admits normal work after resume", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("loop_preflight", () => ({ initialized: true, paused: false }))
+
+        // Act
+        const result = await h.tool("fleet_tick").execute({}, { sessionID: "ses_root" })
+
+        // Assert
+        assert.deepEqual(JSON.parse(result.content), { action: "proceed", paused: false })
+        assert.equal(
+            h.engineCalls.some((call) => call.method === "tool"),
+            false,
+        )
     } finally {
         h.runCleanup()
         await flush()

@@ -237,21 +237,35 @@ test("callServer rejects successful responses without output", async () => {
     )
 })
 
-test("clearInbox lists and cancels every identified inbox item", async () => {
+test("clearInbox cancels only fleet tick prompts", async () => {
+    // Arrange
     const { http, calls } = fakeHttp((url, init) => {
         if (init?.method === "DELETE") {
             return new Response("", { status: url.pathname.endsWith("/gone") ? 404 : 200 })
         }
-        return Response.json({ data: [{ id: "one" }, { id: "gone" }, {}, { id: 7 }] })
+        return Response.json({
+            data: [
+                { id: "one", type: "user", payload: { text: "fleet tick" } },
+                { id: "gone", type: "user", payload: { text: "fleet tick" } },
+                { id: "forced", type: "user", payload: { text: "fleet tick (forced)" } },
+                { id: "user", type: "user", payload: { text: "keep my message" } },
+                { id: "synthetic", type: "synthetic" },
+                {},
+                { id: 7 },
+            ],
+        })
     })
 
+    // Act
     const count = await clearInbox(
         context(() => endpoint()),
         "ses/loop",
         http,
     )
-    assert.equal(count, 4)
-    assert.equal(calls.length, 3)
+
+    // Assert
+    assert.equal(count, 3)
+    assert.equal(calls.length, 4)
 
     const list = calls[0]
     assert.ok(list)
@@ -263,42 +277,60 @@ test("clearInbox lists and cancels every identified inbox item", async () => {
         [
             ["DELETE", "/api/session/ses%2Floop/inbox/one"],
             ["DELETE", "/api/session/ses%2Floop/inbox/gone"],
+            ["DELETE", "/api/session/ses%2Floop/inbox/forced"],
         ],
     )
 })
 
-test("clearInbox tolerates a missing data array and rejects list/cancel failures", async () => {
+test("clearInbox tolerates a missing data array", async () => {
+    // Arrange
     const empty = fakeHttp(() => Response.json({}))
-    assert.equal(
-        await clearInbox(
-            context(() => endpoint()),
-            "ses_loop",
-            empty.http,
-        ),
-        0,
+
+    // Act
+    const count = await clearInbox(
+        context(() => endpoint()),
+        "ses_loop",
+        empty.http,
     )
 
+    // Assert
+    assert.equal(count, 0)
+})
+
+test("clearInbox rejects a list failure", async () => {
+    // Arrange
     const listFailure = fakeHttp(() => new Response("", { status: 500 }))
-    await assert.rejects(
-        clearInbox(
-            context(() => endpoint()),
-            "ses_loop",
-            listFailure.http,
-        ),
-        /inbox request failed \(500\)/,
+
+    // Act
+    const pending = clearInbox(
+        context(() => endpoint()),
+        "ses_loop",
+        listFailure.http,
     )
 
+    // Assert
+    await assert.rejects(pending, /inbox request failed \(500\)/)
+})
+
+test("clearInbox rejects a cancel failure", async () => {
+    // Arrange
     const cancelFailure = fakeHttp((_url, init) =>
-        init?.method === "DELETE" ? new Response("", { status: 500 }) : Response.json({ data: [{ id: "one" }] }),
+        init?.method === "DELETE"
+            ? new Response("", { status: 500 })
+            : Response.json({
+                  data: [{ id: "one", type: "user", payload: { text: "fleet tick" } }],
+              }),
     )
-    await assert.rejects(
-        clearInbox(
-            context(() => endpoint()),
-            "ses_loop",
-            cancelFailure.http,
-        ),
-        /inbox cancel failed \(500\)/,
+
+    // Act
+    const pending = clearInbox(
+        context(() => endpoint()),
+        "ses_loop",
+        cancelFailure.http,
     )
+
+    // Assert
+    await assert.rejects(pending, /inbox cancel failed \(500\)/)
 })
 
 test("FleetGui validates the root and method on every call frame", () => {

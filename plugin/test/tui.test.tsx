@@ -38,7 +38,11 @@ type FakeHost = {
         rpc: () => unknown
         session: {
             inbox: {
-                list: (input: { sessionID: string }) => Promise<Array<{ id: string }>>
+                list: (input: {
+                    sessionID: string
+                }) => Promise<
+                    Array<{ id: string; type: "user"; payload: { text: string } } | { id: string; type: "synthetic" }>
+                >
                 cancel: (input: { sessionID: string; id: string }) => Promise<unknown>
             }
         }
@@ -201,7 +205,11 @@ function createHarness(options: HarnessOptions = {}) {
             rpc: () => engine,
             session: {
                 inbox: {
-                    list: async () => [{ id: "inbox-1" }, { id: "inbox-2" }],
+                    list: async () => [
+                        { id: "inbox-1", type: "user", payload: { text: "fleet tick" } },
+                        { id: "inbox-2", type: "user", payload: { text: "a user question" } },
+                        { id: "inbox-3", type: "synthetic" },
+                    ],
                     cancel: () => inboxCancel(),
                 },
             },

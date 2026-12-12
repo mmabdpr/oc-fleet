@@ -110,6 +110,46 @@ public sealed class LoopCoverageTests
     }
 
     [Fact]
+    public void PauseStateTreatsAMarkerDeletedAtReadTimeAsAbsent()
+    {
+        // Arrange
+        using var repo = new LoopRepo();
+        var paused = new FleetLoop(repo.Root, new FakeClock(Start));
+        _ = paused.Pause("deploy window");
+        var raced = new FleetLoop(
+            repo.Root,
+            new FakeClock(Start),
+            path =>
+            {
+                File.Delete(path);
+                return File.ReadAllText(path);
+            });
+
+        // Act
+        var state = raced.PauseState();
+
+        // Assert
+        Assert.False(state.Paused);
+        Assert.Null(state.Reason);
+        Assert.False(File.Exists(FleetRoot.PausePath(repo.Root)));
+    }
+
+    [Fact]
+    public void PauseStateTreatsAMissingPauseDirectoryAsAbsent()
+    {
+        // Arrange
+        using var repo = new LoopRepo();
+        var loop = new FleetLoop(repo.Root, new FakeClock(Start));
+
+        // Act
+        var state = loop.PauseState();
+
+        // Assert
+        Assert.False(state.Paused);
+        Assert.Null(state.Reason);
+    }
+
+    [Fact]
     public void StatusSurfacesRuleAndBoardReviewDeadlines()
     {
         using var repo = new LoopRepo();
