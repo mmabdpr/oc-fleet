@@ -171,8 +171,9 @@ Pause is engine state, never a conversation-only decision. Automatic ticks stop
 only while the `.fleet/loop/paused` marker exists; the marker records the
 reason, and `fleet_status`, the TUI, and the GUI show `paused` with that reason
 and `needs_tick: false`. `fleet_pause` and `/fleet pause` write the marker and
-stop new tick admission. A TUI/GUI pause also cancels queued `fleet tick`
-prompts through the real OpenCode inbox, never a user message; the server-side
+stop new tick admission. A TUI/GUI pause also cancels queued `fleet tick` and
+`fleet tick (forced)` prompts through the real OpenCode inbox, never a user
+message; the server-side
 tool attempts a best-effort interrupt of the current loop turn, and a tick that
 was already queued resolves once through `fleet_tick`, which reports the pause
 so the loop acknowledges it without board work. `fleet_resume` and `/fleet resume` delete the marker. A loop
@@ -453,7 +454,8 @@ Only one automatic ticker may drive a project at a time:
 - `fleet_tick` resolves every tick against the marker before board work, so a
   tick already queued when the pause lands is acknowledged once with the pause
   reason and performs no work; a TUI/GUI pause also cancels queued `fleet tick`
-  prompts through the real inbox without touching user messages; resuming
+  and `fleet tick (forced)` prompts through the real inbox without touching user
+  messages; resuming
   deletes the marker and lets the next eligible tick run exactly once
 - session restart or rotation does not remove the marker, so an intentional
   stop survives a new loop session; only an explicit resume clears it
