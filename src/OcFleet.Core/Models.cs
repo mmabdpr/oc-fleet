@@ -234,6 +234,9 @@ public sealed record DeliveryPendingTask
     public required string Id { get; init; }
     public required string Title { get; init; }
     public string? Url { get; init; }
+    public string? BaseBranch { get; init; }
+    public string? StackParentId { get; init; }
+    public int? StackOrder { get; init; }
     public string? ChecksState { get; init; }
     public int ChecksTotal { get; init; }
     public int ChecksPassing { get; init; }

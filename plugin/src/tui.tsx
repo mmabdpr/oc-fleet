@@ -36,6 +36,7 @@ import {
 import {
     attachmentCount,
     attachmentSize,
+    deliveryStack,
     deliveryView,
     detailMeta,
     detailSectionIds,
@@ -807,11 +808,14 @@ function BoardPanel(props: {
 
                     <Show when={(deliveryPending()?.length ?? 0) > 0}>
                         <For each={deliveryPending()}>
-                            {(item) => (
-                                <text fg={muted}>
-                                    {`CI ${item.id} ${truncate(item.title, 42)}  ${deliveryBar(item, 8)}  review ${item.review_state ?? "?"}  ${item.mergeable ?? ""}`}
-                                </text>
-                            )}
+                            {(item) => {
+                                const stack = deliveryStack(item)
+                                return (
+                                    <text fg={muted}>
+                                        {`CI ${item.id} ${truncate(item.title, 42)}  ${deliveryBar(item, 8)}  review ${item.review_state ?? "?"}  ${item.mergeable ?? ""}${stack ? `  ${stack}` : ""}`}
+                                    </text>
+                                )
+                            }}
                         </For>
                     </Show>
 
@@ -1104,6 +1108,9 @@ export function DetailView(props: {
                         <text fg={muted}>
                             {`  ${delivery()?.checks} · review ${delivery()?.review} · merge ${delivery()?.merge}`}
                         </text>
+                        <Show when={deliveryStack(task().delivery)}>
+                            <text fg={muted}>{`  ${deliveryStack(task().delivery)}`}</text>
+                        </Show>
                     </Show>
 
                     <Show when={has("sync")}>

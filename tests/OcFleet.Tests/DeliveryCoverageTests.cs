@@ -382,6 +382,7 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness();
         var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Review, title: "parent");
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(parent, head: "parent-head"));
         var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
         _ = new FleetDeliveries(harness.Root).Save(StackedDelivery(child, parent));
         Script(harness.Process, Ok(GithubFind(9)), Ok());
@@ -421,21 +422,56 @@ public sealed class DeliveryCoverageTests
     }
 
     [Fact]
-    public void DeliverFailsWhenStackParentDeliveryIsMissing()
+    public void StatusSummaryIncludesDeliveryBaseAndStackMetadata()
     {
         using var harness = new Harness();
-        var child = harness.NewTask(harness.Worktree, branch: null, title: "orphan stack");
-        _ = new FleetDeliveries(harness.Root).Save(StackedDelivery(child, "T-9999"));
+        var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Doing, title: "parent");
+        var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
+        _ = new FleetDeliveries(harness.Root).Save(StackedDelivery(child, parent));
 
-        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(child));
+        var pending = Assert.Single(harness.Board.StatusSummary().DeliveryPending);
 
-        Assert.Equal("delivery_parent_unknown", error.Code);
-        Assert.Contains("T-9999", error.Message, StringComparison.Ordinal);
-        Assert.DoesNotContain("fetch", harness.Process.GitCalls);
+        Assert.Equal("fleet/" + parent, pending.BaseBranch);
+        Assert.Equal(parent, pending.StackParentId);
+        Assert.Equal(2, pending.StackOrder);
     }
 
     [Fact]
-    public void DeliverFailsWhenClosedStackParentNeedsRetargeting()
+    public void DeliverFailsWhenStackParentTaskIsMissing()
+    {
+        using var harness = new Harness();
+        var child = harness.NewTask(harness.Worktree, branch: null, title: "orphan stack");
+        _ = new FleetDeliveries(harness.Root).Save(
+            StackedDelivery(child, "T-9999") with { BaseBranch = null });
+
+        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(child));
+
+        Assert.Equal("delivery_parent_unavailable", error.Code);
+        Assert.Contains("T-9999", error.Message, StringComparison.Ordinal);
+        Assert.Contains("unknown branch", error.Message, StringComparison.Ordinal);
+        Assert.Contains("deleted", error.Message, StringComparison.Ordinal);
+        Assert.Contains("base branch override", error.Message, StringComparison.Ordinal);
+        AssertNoParentWrite(harness);
+    }
+
+    [Fact]
+    public void DeliverFailsWhenStackParentDeliveryIsMissing()
+    {
+        using var harness = new Harness();
+        var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Blocked, title: "parent");
+        var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
+        _ = new FleetDeliveries(harness.Root).Save(StackedDelivery(child, parent));
+
+        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(child));
+
+        Assert.Equal("delivery_parent_unavailable", error.Code);
+        Assert.Contains(parent, error.Message, StringComparison.Ordinal);
+        Assert.Contains("no delivery state", error.Message, StringComparison.Ordinal);
+        AssertNoParentWrite(harness);
+    }
+
+    [Fact]
+    public void DeliverFailsWhenStackParentWasCancelled()
     {
         using var harness = new Harness();
         var parent = harness.NewTask(
@@ -448,11 +484,52 @@ public sealed class DeliveryCoverageTests
 
         var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(child));
 
-        Assert.Equal("delivery_parent_closed", error.Code);
-        Assert.DoesNotContain("fetch", harness.Process.GitCalls);
-        Assert.DoesNotContain(
-            harness.Process.GitCalls,
-            call => call.StartsWith("push", StringComparison.Ordinal));
+        Assert.Equal("delivery_parent_unavailable", error.Code);
+        Assert.Contains(parent, error.Message, StringComparison.Ordinal);
+        Assert.Contains("cancelled", error.Message, StringComparison.Ordinal);
+        AssertNoParentWrite(harness);
+    }
+
+    [Fact]
+    public void DeliverFailsWhenStackParentBranchIsGone()
+    {
+        using var harness = new Harness();
+        var parent = harness.NewTask(
+            harness.Worktree,
+            status: TaskStatus.Blocked,
+            branch: null,
+            title: "parent without a branch");
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(parent, head: "parent-head"));
+        var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
+        _ = new FleetDeliveries(harness.Root).Save(StackedDelivery(child, parent));
+
+        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(child));
+
+        Assert.Equal("delivery_parent_unavailable", error.Code);
+        Assert.Contains(parent, error.Message, StringComparison.Ordinal);
+        Assert.Contains("no branch left", error.Message, StringComparison.Ordinal);
+        AssertNoParentWrite(harness);
+    }
+
+    [Fact]
+    public void DeliverFailsWhenStackParentRequestWasClosedWithoutMerging()
+    {
+        using var harness = new Harness();
+        var parent = harness.NewTask(
+            harness.Worktree,
+            status: TaskStatus.Blocked,
+            title: "closed parent request");
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(parent, head: "parent-head"));
+        var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
+        _ = new FleetDeliveries(harness.Root).Save(StackedDelivery(child, parent));
+
+        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(child));
+
+        Assert.Equal("delivery_parent_unavailable", error.Code);
+        Assert.Contains(parent, error.Message, StringComparison.Ordinal);
+        Assert.Contains("no merged pull/merge request", error.Message, StringComparison.Ordinal);
+        Assert.Contains("blocked", error.Message, StringComparison.Ordinal);
+        AssertNoParentWrite(harness);
     }
 
     [Fact]
@@ -468,6 +545,22 @@ public sealed class DeliveryCoverageTests
 
         Assert.Equal("delivery_parent_unknown", error.Code);
         Assert.DoesNotContain("fetch", harness.Process.GitCalls);
+    }
+
+    [Fact]
+    public void DeliverFailsWhenStackParentLostItsDeliveryRecord()
+    {
+        using var harness = new Harness();
+        var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Ready, title: "parent");
+        var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
+        _ = new FleetDeliveries(harness.Root).Save(StackedDelivery(child, parent));
+
+        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(child));
+
+        Assert.Equal("delivery_parent_unknown", error.Code);
+        Assert.Contains(parent, error.Message, StringComparison.Ordinal);
+        Assert.Contains("no delivery state", error.Message, StringComparison.Ordinal);
+        AssertNoParentWrite(harness);
     }
 
     [Fact]
@@ -621,6 +714,34 @@ public sealed class DeliveryCoverageTests
         var failed = new FleetDeliveries(harness.Root).Get(child)!;
         Assert.Contains("no worktree", failed.LastError, StringComparison.Ordinal);
         Assert.Equal("fleet/" + parent, failed.BaseBranch);
+    }
+
+    [Fact]
+    public void MergeDeliveryRecordsUnexpectedChildRetargetFailuresWithoutFailingTheMerge()
+    {
+        using var harness = new Harness();
+        var parent = harness.NewTask(harness.Worktree, headSha: null, title: "parent");
+        var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(parent, head: "parent-head", review: "fleet_approved"));
+        _ = new FleetDeliveries(harness.Root).Save(StackedDelivery(child, parent));
+        harness.Process.GitHandler = (_, arguments) =>
+            arguments[0] == "status"
+                ? throw new InvalidOperationException("git status exploded")
+                : new GitResult(0, string.Empty, string.Empty);
+        Script(
+            harness.Process,
+            Ok(GithubView(
+                statusCheckRollup: new object[] { Check("SUCCESS") },
+                reviewDecision: "APPROVED")),
+            Ok(),
+            Ok(),
+            Ok(GithubView(state: "MERGED")));
+
+        var finished = harness.Board.MergeDelivery(parent);
+
+        Assert.Equal(TaskStatus.Done, finished.Status);
+        var failed = new FleetDeliveries(harness.Root).Get(child)!;
+        Assert.Contains("git status exploded", failed.LastError, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -2410,6 +2531,16 @@ public sealed class DeliveryCoverageTests
         var error = Assert.Throws<FleetException>(() => harness.Board.MergeDelivery(id));
 
         Assert.Equal("delivery_not_merged", error.Code);
+    }
+
+    private static void AssertNoParentWrite(Harness harness)
+    {
+        Assert.DoesNotContain(
+            harness.Process.GitCalls,
+            call => call.StartsWith("push", StringComparison.Ordinal)
+                    || call.StartsWith("fetch", StringComparison.Ordinal)
+                    || call.StartsWith("rebase", StringComparison.Ordinal));
+        Assert.Empty(harness.Process.ProviderCalls);
     }
 
     private sealed class AlwaysLockedFileSystem : IDeliveryFileSystem

@@ -506,6 +506,9 @@ const fullTask = makeTask({
     delivery: {
         url: "https://example.test/pr/7",
         pull_request_number: 7,
+        base_branch: "fleet/T-0001",
+        stack_parent_id: "T-0001",
+        stack_order: 2,
         checks_total: 2,
         checks_passing: 1,
         checks_pending: 1,
@@ -626,7 +629,13 @@ describe("TUI board shell (state-based render tests)", () => {
                         review_state: "approved",
                         mergeable: "clean",
                     },
-                    { id: "T-0301", title: "Pending checks" },
+                    {
+                        id: "T-0301",
+                        title: "Pending checks",
+                        base_branch: "fleet/T-0300",
+                        stack_parent_id: "T-0300",
+                        stack_order: 2,
+                    },
                 ],
             }),
         })
@@ -646,6 +655,7 @@ describe("TUI board shell (state-based render tests)", () => {
             expect(body).toContain("blocked reasons")
             expect(body).toContain("CI T-0300 Ready work")
             expect(body).toContain("CI T-0301 Pending checks")
+            expect(body).toContain("base fleet/T-0300 · stack T-0300 #2")
             expect(body).toContain("review ?")
             expect(body).toContain("T-0300  Ready work")
             expect(body).toContain("P10 · S/standard · @worker")
@@ -770,6 +780,7 @@ describe("TUI detail view (state-based render tests)", () => {
             expect(body).toContain("Reviews")
             expect(body).toContain("Verification")
             expect(body).toContain("Delivery")
+            expect(body).toContain("base fleet/T-0001 · stack T-0001 #2")
             expect(body).toContain("Remote sync")
             press(mounted.container, "  T-0002 [ open ]")
             await settle()
