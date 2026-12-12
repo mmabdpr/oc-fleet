@@ -342,13 +342,17 @@ When the user asks to stop automatic work:
    ```
 
    `/fleet pause` performs the same engine operation. Pause stops new tick
-   admission at once. The TUI/GUI pause also cancels queued `fleet tick` prompts
-   through the real inbox; the server-side tool attempts a best-effort
+   admission at once. The TUI/GUI pause also cancels queued `fleet tick` and
+   `fleet tick (forced)` prompts through the real inbox; the server-side tool
+   attempts a best-effort
    interrupt of the current turn, and any tick that was already queued resolves
    through `fleet_tick`.
 2. Report the pause and the reason. While paused, `fleet_status` returns
    `paused: true`, a `paused_reason`, and `needs_tick: false`; the TUI/GUI show
-   `PAUSED`. Do not dispatch workers or start new work while paused.
+   `PAUSED`. Do not dispatch workers or start new work while paused. The
+   exception is an explicit `fleet tick (forced)` prompt or
+   `fleet_tick({ "force": true })`: it is an operator request that proceeds
+   with board work and does not clear the marker.
 3. If a tick is already running when the pause lands, end it cleanly without
    starting new work and do not manufacture a conversational stop state. If a
    later tick begins before the marker is cleared, `fleet_tick` reports
