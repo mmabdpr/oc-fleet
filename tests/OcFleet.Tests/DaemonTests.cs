@@ -765,6 +765,81 @@ public sealed class DaemonTests
     }
 
     [Fact]
+    public void Tick_ForcedDryRunUsesTheForcedPrompt()
+    {
+        var harness = new Harness();
+        harness.Boards.StatusValue = MakeBoardStatus(needsTick: false, paused: true);
+        harness.Configs.Config = new FleetConfig { OpencodeBin = "oc", AgentName = "fleet" };
+
+        var result = harness.Runner.Run("/root", new TickOptions { Force = true, DryRun = true });
+
+        Assert.Equal(
+            new[] { "oc", "run", "--agent", "fleet", "--auto", "--format", "json", "--title", "Fleet loop", "fleet tick (forced)" },
+            result.Command);
+        Assert.Empty(harness.Processes.Requests);
+    }
+
+    [Fact]
+    public void Tick_ExplicitPromptOverridesTheForcedPrompt()
+    {
+        var harness = new Harness();
+        harness.Boards.StatusValue = MakeBoardStatus(needsTick: false, paused: true);
+
+        var result = harness.Runner.Run(
+            "/root",
+            new TickOptions { Force = true, DryRun = true, Prompt = "go" });
+
+        Assert.Equal("go", result.Command![^1]);
+    }
+
+    [Fact]
+    public void Tick_PausedNonForcedReturnsThePauseReason()
+    {
+        var harness = new Harness();
+        harness.Boards.StatusValue = MakeBoardStatus(
+            needsTick: false,
+            paused: true,
+            pausedReason: "maintenance");
+
+        var result = harness.Runner.Run("/root", new TickOptions());
+
+        Assert.False(result.Ran);
+        Assert.Equal("fleet auto-ticks are paused: maintenance", result.Reason);
+        Assert.Empty(harness.Processes.Requests);
+    }
+
+    [Fact]
+    public void Tick_PausedWithoutReasonReportsTheGenericPause()
+    {
+        var harness = new Harness();
+        harness.Boards.StatusValue = MakeBoardStatus(needsTick: false, paused: true);
+
+        var result = harness.Runner.Run("/root", new TickOptions());
+
+        Assert.False(result.Ran);
+        Assert.Equal("fleet auto-ticks are paused", result.Reason);
+        Assert.Empty(harness.Processes.Requests);
+    }
+
+    [Fact]
+    public void Tick_PausedForcedTickSpawnsTheForcedPromptAndRuns()
+    {
+        var harness = new Harness();
+        harness.Boards.StatusValue = MakeBoardStatus(
+            needsTick: false,
+            paused: true,
+            pausedReason: "maintenance");
+        harness.Processes.StartHandler = _ => ExitedProcess(0);
+
+        var result = harness.Runner.Run("/root", new TickOptions { Force = true });
+
+        Assert.True(result.Ran);
+        Assert.Equal(0, result.ExitCode);
+        var request = Assert.Single(harness.Processes.Requests);
+        Assert.Equal("fleet tick (forced)", request.Arguments[^1]);
+    }
+
+    [Fact]
     public void Tick_InvalidTimeoutIsIgnoredWhenNoTickIsNeeded()
     {
         var harness = new Harness();
@@ -1687,12 +1762,16 @@ public sealed class DaemonTests
 
     private static BoardStatus MakeBoardStatus(
         bool needsTick,
-        IReadOnlyList<string>? reasons = null) => new()
+        IReadOnlyList<string>? reasons = null,
+        bool paused = false,
+        string? pausedReason = null) => new()
         {
             Root = "/root",
             Counts = new StatusCounts { Ready = 2, Review = 1, Blocked = 1 },
             Wip = new WipStatus { Doing = 1, Max = 3, Load = 4, MaxLoad = 8, Mode = "auto" },
             Capacity = null,
+            Paused = paused,
+            PausedReason = pausedReason,
             NeedsTick = needsTick,
             Reasons = reasons ?? [],
             GeneratedAt = "2026-01-01T00:00:00Z",
