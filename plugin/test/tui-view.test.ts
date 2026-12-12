@@ -1,0 +1,458 @@
+import assert from "node:assert/strict"
+import test from "node:test"
+import type { BoardStatus, BoardTask, ReviewRecord, TaskEventRecord, VerificationRecord } from "../src/tui-types.ts"
+import {
+    attachmentLine,
+    blockedRow,
+    capacityLine,
+    childLine,
+    columnScrollLeft,
+    detailHeader,
+    detailStatusLine,
+    distributionLine,
+    eventLine,
+    headRow,
+    laneRow,
+    loopLine,
+    markdownBlockView,
+    metadataRow,
+    needsTickLine,
+    needsTickTone,
+    pausedHeader,
+    popupBoardLine,
+    popupSize,
+    reviewLine,
+    taskCardMeta,
+    taskFlagLine,
+    throughputLine,
+    touchesRow,
+    verificationLine,
+    wipLine,
+} from "../src/tui-view.ts"
+
+function task(overrides: Partial<BoardTask> = {}): BoardTask {
+    return {
+        id: "T-0001",
+        title: "Ship the board",
+        status: "ready",
+        touches: ["plugin/src/tui.tsx"],
+        size: "S",
+        risk: "standard",
+        priority: 10,
+        review_count: 0,
+        verify_required: false,
+        attempts: 0,
+        block_count: 0,
+        iteration: 0,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-02T00:00:00Z",
+        deps: [],
+        dependents: [],
+        deps_done: true,
+        approvals: 0,
+        approving_families: [],
+        review_total: 0,
+        verified: false,
+        lease_expired: false,
+        can_finish: false,
+        ...overrides,
+    }
+}
+
+function status(overrides: Partial<BoardStatus> = {}): BoardStatus {
+    return {
+        root: "/repo",
+        counts: {},
+        wip: { doing: 0, max: 4, review: 0, load: 0, max_load: 8, mode: "auto" },
+        needs_tick: false,
+        reasons: [],
+        in_flight: [],
+        reviews_pending: [],
+        delivery_pending: [],
+        ready: [],
+        blocked: [],
+        done_unintegrated: [],
+        expired_leases: [],
+        generated_at: "2026-01-02T00:00:00Z",
+        ...overrides,
+    }
+}
+
+test("a running board has no paused header", () => {
+    const header = pausedHeader(status())
+
+    assert.equal(header, "")
+})
+
+test("a paused board shows its pause reason", () => {
+    const header = pausedHeader(status({ paused: true, paused_reason: "maintenance" }))
+
+    assert.equal(header, "PAUSED · maintenance  ")
+})
+
+test("a pause without a reason still shows a paused header", () => {
+    const header = pausedHeader(status({ paused: true, paused_reason: null }))
+
+    assert.equal(header, "PAUSED  ")
+})
+
+test("an idle board reports no pending tick", () => {
+    const line = needsTickLine(status({ needs_tick: false, reasons: [] }))
+
+    assert.equal(line, "needs tick: no")
+})
+
+test("a pending tick lists its queued reasons", () => {
+    const line = needsTickLine(status({ needs_tick: true, reasons: ["ready", "review"] }))
+
+    assert.equal(line, "needs tick: yes — ready; review")
+})
+
+test("a paused tick names the pause reason and drops queued reasons", () => {
+    const line = needsTickLine(
+        status({ paused: true, paused_reason: "maintenance", needs_tick: true, reasons: ["queued"] }),
+    )
+
+    assert.equal(line, "needs tick: suppressed (paused: maintenance)")
+})
+
+test("a paused tick without a reason still lists queued reasons", () => {
+    const line = needsTickLine(status({ paused: true, paused_reason: null, needs_tick: true, reasons: ["queued"] }))
+
+    assert.equal(line, "needs tick: suppressed (paused) — queued")
+})
+
+test("a paused tick without a reason or queue is suppressed plainly", () => {
+    const line = needsTickLine(status({ paused: true, paused_reason: null, needs_tick: false, reasons: [] }))
+
+    assert.equal(line, "needs tick: suppressed (paused)")
+})
+
+test("a paused board uses the success tone", () => {
+    const tone = needsTickTone(status({ paused: true, needs_tick: true }))
+
+    assert.equal(tone, "success")
+})
+
+test("a pending tick uses the warning tone", () => {
+    const tone = needsTickTone(status({ needs_tick: true }))
+
+    assert.equal(tone, "warning")
+})
+
+test("an idle board uses the muted tone", () => {
+    const tone = needsTickTone(status({ needs_tick: false }))
+
+    assert.equal(tone, "muted")
+})
+
+test("the WIP line renders load bars and capacity mode", () => {
+    const line = wipLine({ doing: 3, max: 10, load: 4, max_load: 8, mode: "auto" })
+
+    assert.equal(line, "WIP ███░░░░░░░ 3/10   load █████░░░░░ 4/8 (auto)")
+})
+
+test("the WIP line falls back to empty single-unit bars", () => {
+    const line = wipLine()
+
+    assert.equal(line, "WIP ░░░░░░░░░░ 0/0   load ░░░░░░░░░░ 0/0 (auto)")
+})
+
+test("the distribution line renders the sparkline and active counts", () => {
+    const line = distributionLine({ backlog: 1, ready: 2, doing: 3, review: 4, blocked: 5, done: 6, cancelled: 7 })
+
+    assert.equal(line, "distribution ▁▂▃▅▆▇█   ready 2 · review 4 · blocked 5")
+})
+
+test("the distribution line tolerates an empty count record", () => {
+    const line = distributionLine({})
+
+    assert.equal(line, "distribution ▄▄▄▄▄▄▄   ready 0 · review 0 · blocked 0")
+})
+
+test("a lane row pads its title and draws a proportion bar", () => {
+    const line = laneRow("Ready", 2, 4)
+
+    assert.equal(line, "  Ready     ██████░░░░░░ 2")
+})
+
+test("the throughput line joins every stats metric", () => {
+    const line = throughputLine({
+        throughput: "4/7d",
+        cycle: "1h 30m",
+        reviewBlockRate: "25%",
+        assumptions: 2,
+    })
+
+    assert.equal(line, "throughput 4/7d · cycle 1h 30m · block 25% · assumptions 2")
+})
+
+test("the loop line renders phase, next tick, and backoff", () => {
+    const line = loopLine({
+        phase: "running",
+        ticks: 5,
+        next: "2026-01-04T00:00:00Z",
+        failures: 1,
+        backoffSeconds: 30,
+        pausedReason: null,
+    })
+
+    assert.equal(line, "loop running · ticks 5 · next 2026-01-04 00:00:00 · failures 1 · backoff 30s")
+})
+
+test("the loop line appends the loop pause reason", () => {
+    const line = loopLine({
+        phase: "paused",
+        ticks: 5,
+        next: undefined,
+        failures: 0,
+        backoffSeconds: 0,
+        pausedReason: "maintenance",
+    })
+
+    assert.equal(line, "loop paused · ticks 5 · next — · failures 0 · backoff 0s · paused: maintenance")
+})
+
+test("a blocked reason row draws its bar and truncates the reason", () => {
+    const line = blockedRow("dependency", 2, 4)
+
+    assert.equal(line, "  ████░░░░ 2  dependency")
+})
+
+test("the popup line shows WIP and count totals", () => {
+    const line = popupBoardLine({ doing: 1, max: 3 }, { ready: 2, review: 4, blocked: 5, done: 6 })
+
+    assert.equal(line, "WIP 1/3 · ready 2 · review 4 · blocked 5 · done 6")
+})
+
+test("the popup line defaults missing values to zero", () => {
+    const line = popupBoardLine(undefined, {})
+
+    assert.equal(line, "WIP 0/0 · ready 0 · review 0 · blocked 0 · done 0")
+})
+
+test("the capacity line surfaces the engine capacity reason", () => {
+    const line = capacityLine(status({ capacity: { reason: "low memory" } }))
+
+    assert.equal(line, "low memory")
+})
+
+test("the capacity line falls back when capacity is absent", () => {
+    const line = capacityLine(status())
+
+    assert.equal(line, "capacity unknown")
+})
+
+test("the popup size leaves room around the renderer viewport", () => {
+    const size = popupSize(100, 30)
+
+    assert.deepEqual(size, { width: 92, height: 24 })
+})
+
+test("a narrow popup clamps to the minimum size", () => {
+    const size = popupSize(10, 10)
+
+    assert.deepEqual(size, { width: 40, height: 14 })
+})
+
+test("a wide popup clamps to the maximum size", () => {
+    const size = popupSize(1000, 100)
+
+    assert.deepEqual(size, { width: 140, height: 40 })
+})
+
+test("an unknown lane index leaves the column scroll alone", () => {
+    const left = columnScrollLeft(-1, 80, 0)
+
+    assert.equal(left, undefined)
+})
+
+test("a visible lane column needs no scroll", () => {
+    const left = columnScrollLeft(0, 80, 0)
+
+    assert.equal(left, undefined)
+})
+
+test("a lane column beyond the right edge scrolls into view", () => {
+    const left = columnScrollLeft(1, 20, 0)
+
+    assert.equal(left, 34)
+})
+
+test("a lane column left of the viewport scrolls back", () => {
+    const left = columnScrollLeft(1, 80, 100)
+
+    assert.equal(left, 34)
+})
+
+test("the card meta line includes size, risk, and owner", () => {
+    const meta = taskCardMeta(task({ priority: 10, size: "S", risk: "standard", owner: "worker" }))
+
+    assert.equal(meta, "P10 · S/standard · @worker")
+})
+
+test("the card meta line omits an absent owner", () => {
+    const meta = taskCardMeta(task({ priority: 10, size: "S", risk: "standard" }))
+
+    assert.equal(meta, "P10 · S/standard")
+})
+
+test("the card flag line joins the first two flags", () => {
+    const line = taskFlagLine(task({ owner: "worker", deps: ["T-0002"] }))
+
+    assert.equal(line, "owner worker · deps 1")
+})
+
+test("the card flag line falls back to the task status", () => {
+    const line = taskFlagLine(task({ status: "blocked" }))
+
+    assert.equal(line, "blocked")
+})
+
+test("a heading block keeps its text and heading tone", () => {
+    const view = markdownBlockView({ kind: "heading", level: 1, text: "Title" })
+
+    assert.deepEqual(view, { text: "Title", tone: "heading" })
+})
+
+test("a code block indents every line", () => {
+    const view = markdownBlockView({ kind: "code", text: "a\nb" })
+
+    assert.deepEqual(view, { text: "  a\n  b", tone: "code" })
+})
+
+test("a bullet block gains a bullet prefix and body tone", () => {
+    const view = markdownBlockView({ kind: "bullet", text: "item" })
+
+    assert.deepEqual(view, { text: "• item", tone: "text" })
+})
+
+test("a plain block keeps its text and body tone", () => {
+    const view = markdownBlockView({ kind: "text", text: "plain" })
+
+    assert.deepEqual(view, { text: "plain", tone: "text" })
+})
+
+test("the detail header joins the task id and title", () => {
+    const line = detailHeader(task({ id: "T-0100", title: "Populated" }))
+
+    assert.equal(line, "T-0100 · Populated")
+})
+
+test("the detail status reports review progress", () => {
+    const line = detailStatusLine(task({ status: "review", approvals: 1, review_count: 2 }))
+
+    assert.equal(line, "review · review 1/2")
+})
+
+test("the detail status marks verification", () => {
+    const line = detailStatusLine(
+        task({ status: "review", approvals: 1, review_count: 2, verified: true, verify_required: false }),
+    )
+
+    assert.equal(line, "review · review 1/2 · verified")
+})
+
+test("the detail status marks a required verification", () => {
+    const line = detailStatusLine(
+        task({ status: "review", approvals: 1, review_count: 2, verified: false, verify_required: true }),
+    )
+
+    assert.equal(line, "review · review 1/2 (required)")
+})
+
+test("a metadata row lowercases its label", () => {
+    const line = metadataRow("Priority", "P10")
+
+    assert.equal(line, "  priority P10")
+})
+
+test("the head row truncates the head sha", () => {
+    const line = headRow({ head_sha: "abcdef1234567890abc" })
+
+    assert.equal(line, "  head abcdef123456789…")
+})
+
+test("the head row shows a dash when no head is recorded", () => {
+    const line = headRow({})
+
+    assert.equal(line, "  head —")
+})
+
+test("the touches row joins every touch", () => {
+    const line = touchesRow({ touches: ["a.ts", "b.ts"] })
+
+    assert.equal(line, "  touches a.ts, b.ts")
+})
+
+test("the touches row shows a dash when nothing is touched", () => {
+    const line = touchesRow({ touches: [] })
+
+    assert.equal(line, "  touches —")
+})
+
+test("an attachment line shows name, media type, and size", () => {
+    const line = attachmentLine({
+        id: "a-1",
+        task_id: "T-0001",
+        original_file_name: "pic.png",
+        display_name: "pic.png",
+        media_type: "image/png",
+        byte_size: 1536,
+        sha256: "abc",
+        created_at: "2026-01-01T00:00:00Z",
+        storage_path: "attachments/a-1",
+    })
+
+    assert.equal(line, "  pic.png · image/png · 1.5 KiB")
+})
+
+test("a child line links to the open detail", () => {
+    const line = childLine({ id: "T-0002", title: "Child", status: "ready" })
+
+    assert.equal(line, "  T-0002 Child · ready [ open ]")
+})
+
+test("a review line shows verdict, family, time, and summary", () => {
+    const review: ReviewRecord = {
+        id: 1,
+        at: "2026-01-03T00:00:00Z",
+        model_family: "reviewer",
+        verdict: "APPROVE",
+        summary: "looks good",
+        findings: "",
+    }
+
+    const line = reviewLine(review)
+
+    assert.equal(line, "  APPROVE reviewer 2026-01-03 00:00:00 · looks good")
+})
+
+test("a verification line shows padded status, time, and evidence", () => {
+    const verification: VerificationRecord = {
+        id: 1,
+        at: "2026-01-03T01:00:00Z",
+        status: "PASS",
+        evidence: "tests passed",
+    }
+
+    const line = verificationLine(verification)
+
+    assert.equal(line, "  PASS 2026-01-03 01:00:00 · tests passed")
+})
+
+test("an event line appends the acting actor", () => {
+    const event: TaskEventRecord = { id: 1, at: "2026-01-03T02:00:00Z", kind: "checkpoint", actor: "worker" }
+
+    const line = eventLine(event)
+
+    assert.equal(line, "  2026-01-03 02:00:00 checkpoint · worker")
+})
+
+test("an event line omits an absent actor", () => {
+    const event: TaskEventRecord = { id: 1, at: "2026-01-03T02:00:00Z", kind: "checkpoint" }
+
+    const line = eventLine(event)
+
+    assert.equal(line, "  2026-01-03 02:00:00 checkpoint")
+})
