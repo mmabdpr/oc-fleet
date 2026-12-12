@@ -159,15 +159,22 @@ export function createBrowserAttachmentPicker(
             })
             input.addEventListener("cancel", () => settle(() => resolve(undefined)))
             document.body.append(input)
+            // Some hosts expose an oncancel handler without firing input cancel, so register the
+            // focus fallback everywhere; settle stays idempotent and selection/reading wins.
             stopFallback = fallback(() => {
-                if (reading) return
+                // A focus can arrive before the change event while files are already set.
+                if (reading || input.files?.length) return
                 settle(() => resolve(undefined))
             })
             if (settled) {
                 stopFallback()
                 stopFallback = undefined
             }
-            input.click()
+            try {
+                input.click()
+            } catch (error) {
+                settle(() => reject(error))
+            }
         })
 }
 
