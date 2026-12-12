@@ -50,6 +50,26 @@ and never mutate files or records. Commands (`AddAttachment`,
 default composition root wires both to `FileSystemAttachmentStore`; tests can
 inject a narrow `IAttachmentFileStore`.
 
+## Plugin tools
+
+The plugin exposes four attachment tools. They are distinct from `fleet_attach`,
+which only records an OpenCode session id on a task. No tool uploads bytes to a
+remote service; attachment bytes stay in `.fleet/attachments/` on the board
+machine.
+
+| Tool | Input | Behavior |
+| --- | --- | --- |
+| `fleet_attach_file` | `id`, `file_name`, `media_type`, `content` | Add one attachment. `content` is the file bytes encoded as base64. |
+| `fleet_attachments` | `id` | List ordered attachment metadata for the task. |
+| `fleet_open_attachment` | `id`, `attachment_id` | Return the attachment metadata and its bytes as `content_base64`. |
+| `fleet_remove_attachment` | `id`, `attachment_id` | Remove the metadata record and the stored bytes. |
+
+`fleet_show` includes `attachments` and `attachment_count` for the task. Other
+task payloads omit those fields so their shape stays unchanged. The engine RPC
+methods behind the tools are `attach_file`, `attachments`, `open_attachment`,
+and `remove_attachment`; they accept and return the same base64-encoded content
+as the plugin tools.
+
 ## Schema upgrade
 
 The attachments table was added after the first board schema shipped.
