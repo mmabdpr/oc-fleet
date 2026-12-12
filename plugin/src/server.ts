@@ -1,11 +1,9 @@
-import { randomUUID } from "node:crypto"
-import { linkSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs"
-import { dirname, join } from "node:path"
 import { Plugin } from "@opencode/plugin"
 import { assertFleetToolAllowed } from "./fleet-guard.ts"
 import { engineFor } from "./engine.ts"
 import { createLoadingLog } from "./loading-log.ts"
-import { nodeEnginePorts } from "./ports.ts"
+import { createSessionClient, nodeClock, nodeEnginePorts, nodeIds } from "./ports.ts"
+import type { EngineClock, PluginFilesystem, PluginIds, SessionForm, SessionHost, SessionRecord } from "./ports.ts"
 import {
     LOOP_AGENT,
     LOOP_PARENT_KEY,
@@ -64,35 +62,6 @@ type ToolEditor = {
     }): void
 }
 
-type SessionInfo = {
-    id: string
-    parentID?: string | null
-    agent?: string | null
-    title?: string | null
-    location?: { directory?: string | null } | null
-    time: {
-        busy?: number | null
-        idle?: number | null
-        archived?: number
-        updated?: number
-    }
-}
-
-type SessionMessage = {
-    type: string
-    text: string
-    tokens?: {
-        input?: number
-        cache?: { read?: number }
-        output?: number
-        reasoning?: number
-    }
-}
-
-type SessionForm = {
-    title?: string | null
-}
-
 /** Narrow session/storage/RPC/tool ports the server depends on at the OpenCode boundary. */
 export type FleetServerHost = {
     location: {
@@ -104,20 +73,7 @@ export type FleetServerHost = {
         set(key: string, value: string): Promise<void>
         remove(key: string): Promise<void>
     }
-    session: {
-        get(input: { sessionID: string }): Promise<SessionInfo>
-        list(input: { directory: string; parentID?: null; archived?: boolean }): Promise<{ data: SessionInfo[] }>
-        switchAgent(input: { sessionID: string; agent: string }): Promise<void>
-        update(input: { sessionID: string; title?: string; archived?: boolean }): Promise<void>
-        remove(input: { sessionID: string }): Promise<void>
-        context(input: { sessionID: string }): Promise<SessionMessage[]>
-        form: { list(input: { sessionID: string }): Promise<SessionForm[]> }
-        compact(input: { sessionID: string }): Promise<void>
-        wait(input: { sessionID: string }): Promise<unknown>
-        create(input: { title: string; agent: string; parentID: string }): Promise<SessionInfo>
-        interrupt(input: { sessionID: string }): Promise<void>
-        prompt(input: { sessionID: string; text: string; delivery: "queue" }): Promise<unknown>
-    }
+    session: SessionHost
     rpc: {
         register(definition: unknown, handlers: FleetServerRpcHandlers): Promise<unknown>
     }
@@ -177,8 +133,8 @@ export type FleetServerDeps = {
     loading(projectRoot: string, event: string, data?: JsonObject): void
     loadingLogPath(projectRoot: string): string
     maintenanceLease: MaintenanceLease
-    uuid(): string
-    now(): number
+    ids: PluginIds
+    clock: EngineClock
     pid: number
     setInterval(callback: () => void, ms: number): FleetInterval
     clearInterval(handle: FleetInterval): void
@@ -192,13 +148,14 @@ const MAINTENANCE_BACKOFF_MAX_MS = 5 * 60_000
 
 export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDeps): Promise<() => void> {
     const root = ctx.location.project?.canonical || ctx.location.directory
+    const session = createSessionClient(ctx.session)
     const loading = (projectRoot: string, event: string, data: JsonObject = {}) => {
         deps.loading(projectRoot, event, data)
     }
     const sessionKeyFor = loopSessionKey
-    const ownsSession = (projectRoot: string, info: Pick<SessionInfo, "location">) =>
+    const ownsSession = (projectRoot: string, info: Pick<SessionRecord, "location">) =>
         info.location?.directory === projectRoot
-    const tickerOwner = deps.uuid()
+    const tickerOwner = deps.ids.uuid()
     const engine = deps.engine(root)
     try {
         await engine.ensureCompatible(root)
@@ -262,7 +219,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
 
     const getSessionInfo = async (sessionID: string) => {
         try {
-            return await ctx.session.get({ sessionID: sessionID })
+            return await session.get(sessionID)
         } catch {
             return undefined
         }
@@ -305,15 +262,15 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         loopIDs: ReadonlyArray<string>,
     ): Promise<string | undefined> => {
         try {
-            let response = await ctx.session.list({
+            let response = await session.list({
                 directory: projectRoot,
                 parentID: null,
                 archived: false,
             })
-            if (response.data.length === 0) {
-                response = await ctx.session.list({ directory: projectRoot, archived: false })
+            if (response.length === 0) {
+                response = await session.list({ directory: projectRoot, archived: false })
             }
-            return selectLoopParent(response.data, loopIDs)
+            return selectLoopParent(response, loopIDs)
         } catch (error) {
             deps.console.warn(`[oc-fleet] cannot find a parent session for the loop: ${message(error)}`)
             return undefined
@@ -329,21 +286,21 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
 
     const prepareLoopSession = async (
         projectRoot: string,
-        session: { id: string; agent?: string | null; title?: string | null },
+        loopSession: { id: string; agent?: string | null; title?: string | null },
         parentSessionID?: string,
     ) => {
         try {
-            await migrateLoopSession(session, parentSessionID, {
+            await migrateLoopSession(loopSession, parentSessionID, {
                 switchAgent: async ({ sessionID, agent }) => {
-                    await ctx.session.switchAgent({ sessionID: sessionID, agent })
+                    await session.switchAgent(sessionID, agent)
                 },
                 update: async ({ sessionID, title }) => {
-                    await ctx.session.update({ sessionID: sessionID, title })
+                    await session.update(sessionID, { title })
                 },
             })
         } catch (error) {
             throw new Error(
-                `Fleet loop session ${session.id} cannot use agent ${LOOP_AGENT}: ${message(error)}. ` +
+                `Fleet loop session ${loopSession.id} cannot use agent ${LOOP_AGENT}: ${message(error)}. ` +
                     "Install agents/fleet-loop.md and reload OpenCode.",
                 { cause: error },
             )
@@ -358,12 +315,12 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         // instead of leaving a live loop behind while a replacement is created.
         if (archive) {
             try {
-                await ctx.session.update({ sessionID: sessionID, archived: true })
+                await session.update(sessionID, { archived: true })
             } catch (error) {
                 throw loopSessionArchiveFailure(sessionID, error)
             }
         } else {
-            await ctx.session.remove({ sessionID: sessionID }).catch(() => undefined)
+            await session.remove(sessionID).catch(() => undefined)
         }
         loopSessions.delete(projectRoot)
         await ctx.storage.remove(sessionKeyFor(projectRoot)).catch(() => undefined)
@@ -379,7 +336,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
 
     const contextTokens = async (sessionID: string): Promise<number | null> => {
         try {
-            const messages = await ctx.session.context({ sessionID: sessionID })
+            const messages = await session.context(sessionID)
             const last = [...messages]
                 .reverse()
                 .find((entry) => entry.type === "assistant" && entry.tokens !== undefined)
@@ -394,10 +351,10 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
 
     const observeSession = async (sessionID: string, includeMessages = true): Promise<JsonObject> => {
         try {
-            const info = await ctx.session.get({ sessionID: sessionID })
-            let forms: Awaited<ReturnType<typeof ctx.session.form.list>> = []
+            const info = await session.get(sessionID)
+            let forms: readonly SessionForm[] = []
             try {
-                forms = await ctx.session.form.list({ sessionID: sessionID })
+                forms = await session.forms(sessionID)
             } catch (error) {
                 deps.console.warn(`[oc-fleet] could not read loop forms: ${message(error)}`)
             }
@@ -405,7 +362,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             let lastText: string | null = null
             if (includeMessages) {
                 try {
-                    const messages = await ctx.session.context({ sessionID: sessionID })
+                    const messages = await session.context(sessionID)
                     const last = messages[messages.length - 1]
                     if (last) {
                         lastType = last.type
@@ -441,8 +398,8 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             deps.console.info(
                 `[oc-fleet] full-compacting loop session at ${usage} context tokens; keeping the same session`,
             )
-            await ctx.session.compact({ sessionID: sessionID })
-            await ctx.session.wait({ sessionID: sessionID })
+            await session.compact(sessionID)
+            await session.wait(sessionID)
             deps.console.info("[oc-fleet] loop compaction requested; continuing in the same session")
             return true
         } catch (error) {
@@ -469,7 +426,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     // Cross-instance lease for loop compaction. The owner token travels with
     // the acquisition so a release can never remove another instance's lease.
     const acquireMaintenanceLease = (projectRoot: string): (() => void) | undefined => {
-        const owner = deps.uuid()
+        const owner = deps.ids.uuid()
         if (!deps.maintenanceLease.tryAcquire(projectRoot, owner)) {
             return undefined
         }
@@ -487,7 +444,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             return
         }
         const previousFailure = maintenanceFailures.get(projectRoot)
-        if (previousFailure && deps.now() < previousFailure.retryAt) {
+        if (previousFailure && deps.clock.now() < previousFailure.retryAt) {
             return
         }
         maintainingByRoot.add(projectRoot)
@@ -553,7 +510,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             const failures = (previousFailure?.failures ?? 0) + 1
             maintenanceFailures.set(projectRoot, {
                 failures,
-                retryAt: deps.now() + maintenanceBackoffMs(failures),
+                retryAt: deps.clock.now() + maintenanceBackoffMs(failures),
                 lastError: text,
             })
             if (previousFailure?.lastError !== text) {
@@ -581,9 +538,9 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             await retireSession(projectRoot, sessionID, true)
         },
         archiveSession: async (sessionID) => {
-            await ctx.session.update({ sessionID: sessionID, archived: true })
+            await session.update(sessionID, { archived: true })
         },
-        createSession: (input) => ctx.session.create(input),
+        createSession: (input) => session.create(input),
         logError: (message) => {
             deps.console.error(message)
         },
@@ -711,7 +668,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             return fail(pausedMessage(latest.paused_reason))
         }
 
-        const started = await ctx.session
+        const started = await session
             .prompt({
                 sessionID: sessionID,
                 text: force ? FORCE_TICK_PROMPT : TICK_PROMPT,
@@ -740,16 +697,16 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             return { started: false, reason: "tick admission failed" }
         }
 
-        void ctx.session
-            .wait({ sessionID: sessionID })
+        void session
+            .wait(sessionID)
             .then(async () => {
-                const session = await observeSession(sessionID)
+                const observation = await observeSession(sessionID)
                 await tickEngine
                     .call(
                         "loop_tick",
                         {
                             success: true,
-                            session,
+                            session: observation,
                         },
                         projectRoot,
                     )
@@ -819,7 +776,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         }
 
         try {
-            const info = await ctx.session.get({ sessionID: sessionID })
+            const info = await session.get(sessionID)
             const observation = await observeSession(sessionID, false)
             const status = (await deps
                 .engine(projectRoot)
@@ -877,7 +834,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     }
 
     const interruptLoop = async (sessionID: string) => {
-        await ctx.session.interrupt({ sessionID }).catch((error: unknown) => {
+        await session.interrupt(sessionID).catch((error: unknown) => {
             deps.console.error(`[oc-fleet] pause interrupt failed: ${message(error)}`)
         })
     }
@@ -888,7 +845,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         requesterSession?: string,
         exposeReason = false,
     ) => {
-        const started = deps.now()
+        const started = deps.clock.now()
         loading(projectRoot, "pause_start", { method: "pause", reason })
         const paused = await deps
             .engine(projectRoot)
@@ -912,7 +869,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         loading(projectRoot, "pause_end", {
             method: "pause",
             ok: true,
-            duration_ms: deps.now() - started,
+            duration_ms: deps.clock.now() - started,
             session,
             paused_reason: pausedReason,
         })
@@ -924,13 +881,13 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     }
 
     const resumeFleet = async (projectRoot: string) => {
-        const started = deps.now()
+        const started = deps.clock.now()
         loading(projectRoot, "resume_start", { method: "resume" })
         await deps.engine(projectRoot).call("loop_resume", {}, projectRoot)
         loading(projectRoot, "resume_end", {
             method: "resume",
             ok: true,
-            duration_ms: deps.now() - started,
+            duration_ms: deps.clock.now() - started,
         })
         return { paused: false }
     }
@@ -948,14 +905,14 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     const registration = await ctx.rpc.register(FleetRpc, {
         ping: async (input) => {
             const projectRoot = rpcRoot(input)
-            const started = deps.now()
+            const started = deps.clock.now()
             loading(projectRoot, "rpc_ping_start", { method: "ping" })
             try {
                 const ping = await deps.engine(projectRoot).ping(projectRoot)
                 loading(projectRoot, "rpc_ping_end", {
                     method: "ping",
                     ok: true,
-                    duration_ms: deps.now() - started,
+                    duration_ms: deps.clock.now() - started,
                     version: ping.version,
                     protocol: ping.protocol,
                 })
@@ -970,7 +927,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 loading(projectRoot, "rpc_ping_end", {
                     method: "ping",
                     ok: false,
-                    duration_ms: deps.now() - started,
+                    duration_ms: deps.clock.now() - started,
                     error: message(error),
                 })
                 return {
@@ -985,14 +942,14 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         },
         ensure: async (input) => {
             const projectRoot = rpcRoot(input)
-            const started = deps.now()
+            const started = deps.clock.now()
             loading(projectRoot, "ensure_start", { method: "ensure" })
             try {
                 const result = withPluginVersion(await deps.engine(projectRoot).ensure(projectRoot), pluginVersion)
                 loading(projectRoot, "ensure_end", {
                     method: "ensure",
                     ok: true,
-                    duration_ms: deps.now() - started,
+                    duration_ms: deps.clock.now() - started,
                     version: result.version,
                     protocol: result.protocol,
                     restarted: result.restarted,
@@ -1002,7 +959,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 loading(projectRoot, "ensure_end", {
                     method: "ensure",
                     ok: false,
-                    duration_ms: deps.now() - started,
+                    duration_ms: deps.clock.now() - started,
                     error: message(error),
                 })
                 throw error
@@ -1020,7 +977,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 })
                 return { result: { ok: true } }
             }
-            const started = deps.now()
+            const started = deps.clock.now()
             loading(projectRoot, "rpc_call_start", {
                 method,
                 session: typeof params?.session === "string" ? params.session : undefined,
@@ -1034,7 +991,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 loading(projectRoot, "rpc_call_end", {
                     method,
                     ok: true,
-                    duration_ms: deps.now() - started,
+                    duration_ms: deps.clock.now() - started,
                     rows: dimensions.rows,
                     counts: dimensions.counts,
                 })
@@ -1051,7 +1008,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 loading(projectRoot, "rpc_call_end", {
                     method,
                     ok: false,
-                    duration_ms: deps.now() - started,
+                    duration_ms: deps.clock.now() - started,
                     error: message(error),
                 })
                 throw error
@@ -1060,14 +1017,14 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         tick: async (input) => {
             const { force, parent } = input as { force?: boolean; parent?: string }
             const projectRoot = rpcRoot(input)
-            const started = deps.now()
+            const started = deps.clock.now()
             loading(projectRoot, "tick_start", { method: "tick" })
             try {
                 const result = await runTick(projectRoot, force ?? false, parent)
                 loading(projectRoot, "tick_end", {
                     method: "tick",
                     ok: true,
-                    duration_ms: deps.now() - started,
+                    duration_ms: deps.clock.now() - started,
                     started: result.started,
                     reason: result.reason,
                 })
@@ -1076,7 +1033,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 loading(projectRoot, "tick_end", {
                     method: "tick",
                     ok: false,
-                    duration_ms: deps.now() - started,
+                    duration_ms: deps.clock.now() - started,
                     error: message(error),
                 })
                 throw error
@@ -1090,14 +1047,14 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         },
         loop: async (input) => {
             const projectRoot = rpcRoot(input)
-            const started = deps.now()
+            const started = deps.clock.now()
             loading(projectRoot, "loop_start", { method: "loop" })
             try {
                 const result = await loopInfo(projectRoot)
                 loading(projectRoot, "loop_end", {
                     method: "loop",
                     ok: true,
-                    duration_ms: deps.now() - started,
+                    duration_ms: deps.clock.now() - started,
                     paused: result.paused,
                     running: result.running,
                     ticks: result.ticks,
@@ -1107,7 +1064,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 loading(projectRoot, "loop_end", {
                     method: "loop",
                     ok: false,
-                    duration_ms: deps.now() - started,
+                    duration_ms: deps.clock.now() - started,
                     error: message(error),
                 })
                 throw error
@@ -1131,12 +1088,12 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                   })
             : undefined
 
-    const sessionRoot = async (session?: string): Promise<string> => {
-        if (!session) {
+    const sessionRoot = async (requestSession?: string): Promise<string> => {
+        if (!requestSession) {
             throw new Error("fleet tool request is missing its session")
         }
         try {
-            const info = await ctx.session.get({ sessionID: session })
+            const info = await session.get(requestSession)
             const directory = info.location?.directory
             if (typeof directory === "string" && directory.trim().length > 0) {
                 return rememberRoot(directory.trim())
@@ -1144,11 +1101,11 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         } catch {
             // Fall through to the explicit error below.
         }
-        throw new Error(`fleet tool session ${session} has no project root`)
+        throw new Error(`fleet tool session ${requestSession} has no project root`)
     }
 
     const toolResult = async (method: string, params: JsonObject, session?: string): Promise<{ content: string }> => {
-        const started = deps.now()
+        const started = deps.clock.now()
         let projectRoot: string = root
         const name = method
         try {
@@ -1169,7 +1126,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                     method: name,
                     session,
                     ok: true,
-                    duration_ms: deps.now() - started,
+                    duration_ms: deps.clock.now() - started,
                     content_chars: content.length,
                 })
                 return { content }
@@ -1195,7 +1152,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                         method: name,
                         session,
                         ok: false,
-                        duration_ms: deps.now() - started,
+                        duration_ms: deps.clock.now() - started,
                         content_chars: content.length,
                     })
                     return { content }
@@ -1213,7 +1170,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                     method: name,
                     session,
                     ok: true,
-                    duration_ms: deps.now() - started,
+                    duration_ms: deps.clock.now() - started,
                     content_chars: content.length,
                 })
                 return { content }
@@ -1232,7 +1189,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 method: name,
                 session,
                 ok: true,
-                duration_ms: deps.now() - started,
+                duration_ms: deps.clock.now() - started,
                 content_chars: content.length,
             })
             return { content }
@@ -1241,7 +1198,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 method: name,
                 session,
                 ok: false,
-                duration_ms: deps.now() - started,
+                duration_ms: deps.clock.now() - started,
                 error: message(error),
             })
             return { content: `fleet error: ${message(error)}` }
@@ -1985,9 +1942,9 @@ const serverDeps: FleetServerDeps = {
     engine: (projectRoot) => engineFor(projectRoot, { ports: nodeEnginePorts }),
     loading: loadingLog.append,
     loadingLogPath: loadingLog.path,
-    maintenanceLease: createFileMaintenanceLease(Date.now, (line) => console.warn(line)),
-    uuid: randomUUID,
-    now: Date.now,
+    maintenanceLease: createFileMaintenanceLease(nodeEnginePorts.filesystem, nodeClock, (line) => console.warn(line)),
+    ids: nodeIds,
+    clock: nodeClock,
     pid: process.pid,
     setInterval,
     clearInterval,
@@ -2076,9 +2033,13 @@ function isNotFound(error: unknown): boolean {
  * lease as already released. A failed release is reported and leaves the lease
  * to age out instead of blocking the root forever.
  */
-export function createFileMaintenanceLease(now: () => number, warn: (line: string) => void): MaintenanceLease {
+export function createFileMaintenanceLease(
+    filesystem: PluginFilesystem,
+    clock: EngineClock,
+    warn: (line: string) => void,
+): MaintenanceLease {
     const warned = new Map<string, string>()
-    const pathFor = (projectRoot: string) => join(projectRoot, ".fleet", "loop", "maintenance.lock")
+    const pathFor = (projectRoot: string) => filesystem.join(projectRoot, ".fleet", "loop", "maintenance.lock")
     const warnOnce = (projectRoot: string, error: unknown) => {
         const text = message(error)
         if (warned.get(projectRoot) === text) {
@@ -2091,36 +2052,36 @@ export function createFileMaintenanceLease(now: () => number, warn: (line: strin
     // holder already recreated it, then drop our captured name.
     const restore = (captured: string, path: string) => {
         try {
-            linkSync(captured, path)
+            filesystem.link(captured, path)
         } catch {
             // A newer holder owns the path now; never overwrite it.
         }
-        unlinkSync(captured)
+        filesystem.unlink(captured)
     }
     return {
         tryAcquire(projectRoot, owner) {
             const path = pathFor(projectRoot)
             const claim = `${path}.claim.${owner}`
             try {
-                mkdirSync(dirname(path), { recursive: true })
+                filesystem.mkdir(filesystem.dirname(path))
                 try {
-                    writeFileSync(path, JSON.stringify({ owner }), { flag: "wx" })
+                    filesystem.writeNew(path, JSON.stringify({ owner }))
                     return true
                 } catch (error) {
                     if (!isAlreadyExists(error)) {
                         throw error
                     }
                 }
-                const leaseMtime = statSync(path).mtimeMs
-                if (now() - leaseMtime < MAINTENANCE_LEASE_MS) {
+                const leaseMtime = filesystem.stat(path).mtimeMs
+                if (clock.now() - leaseMtime < MAINTENANCE_LEASE_MS) {
                     return false
                 }
-                renameSync(path, claim)
-                if (now() - statSync(claim).mtimeMs < MAINTENANCE_LEASE_MS) {
+                filesystem.rename(path, claim)
+                if (clock.now() - filesystem.stat(claim).mtimeMs < MAINTENANCE_LEASE_MS) {
                     restore(claim, path)
                     return false
                 }
-                rmSync(claim, { force: true })
+                filesystem.remove(claim)
             } catch (error) {
                 if (!isNotFound(error)) {
                     warnOnce(projectRoot, error)
@@ -2132,7 +2093,7 @@ export function createFileMaintenanceLease(now: () => number, warn: (line: strin
             const path = pathFor(projectRoot)
             const captured = `${path}.release.${owner}`
             try {
-                renameSync(path, captured)
+                filesystem.rename(path, captured)
             } catch (error) {
                 // A missing lease was already released or reclaimed.
                 if (!isNotFound(error)) {
@@ -2142,14 +2103,14 @@ export function createFileMaintenanceLease(now: () => number, warn: (line: strin
             }
             let owned = false
             try {
-                const record = JSON.parse(readFileSync(captured, "utf8")) as { owner?: unknown }
+                const record = JSON.parse(filesystem.read(captured)) as { owner?: unknown }
                 owned = record.owner === owner
             } catch (error) {
                 warn(`[oc-fleet] cannot release the loop maintenance lease: ${message(error)}`)
             }
             try {
                 if (owned) {
-                    rmSync(captured, { force: true })
+                    filesystem.remove(captured)
                 } else {
                     restore(captured, path)
                 }

@@ -326,8 +326,8 @@ export function createHarness(options: HarnessOptions = {}) {
         },
         loadingLogPath: (projectRoot) => `${projectRoot}/.fleet/logs/loading.jsonl`,
         maintenanceLease: options.lease ?? memoryMaintenanceLease(),
-        uuid: () => "ticker-owner",
-        now: () => 1234,
+        ids: { uuid: () => "ticker-owner" },
+        clock: { now: () => 1234 },
         pid: 4242,
         setInterval: (callback) => {
             intervalCallback = callback
