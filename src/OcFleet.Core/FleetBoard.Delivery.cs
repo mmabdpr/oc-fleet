@@ -66,6 +66,7 @@ public sealed partial class FleetBoard
         }
 
         var plan = ResolveDeliveryPlan(task, deliveries, previous);
+        EnsureStackParentAvailable(task, previous, deliveries, plan);
         var retarget = ShouldRetarget(previous, plan);
         if (retarget)
         {
@@ -89,7 +90,7 @@ public sealed partial class FleetBoard
             PersistRetargetedState(task.Id, plan, head, actor);
         }
 
-        var stackBaseSha = ResolveStackBaseSha(plan, previous, deliveries);
+        var stackBaseSha = ResolveStackBaseSha(plan, previous, deliveries, worktree);
         var existing = provider == "github"
             ? FindGithubPullRequest(branch)
             : FindGitlabMergeRequest(branch);
@@ -246,6 +247,13 @@ public sealed partial class FleetBoard
             RetargetStackedDependents(taskId, actor);
             return alreadyMerged;
         }
+
+        // A delivered stacked child must not merge after its parent became
+        // unusable: the merge would land the child commits on a closed or
+        // deleted parent branch and Finish would mark Done although nothing
+        // reached the configured base. The guard runs before any rewrite or
+        // merge command.
+        EnsureStackParentAvailable(task, record, new FleetDeliveries(Root));
 
         if (!string.Equals(record.ChecksState, "success", StringComparison.Ordinal))
         {
@@ -409,12 +417,15 @@ public sealed partial class FleetBoard
     /// Capture the commit the child was built on when its stack is created and
     /// reuse it on reruns. The parent's delivery head is mutable because the
     /// parent may itself be retargeted, so it is only a fallback for legacy
-    /// records and a first capture.
+    /// records and a first capture. The captured commit is the merge base of
+    /// the parent head and HEAD, so the cut point is always an ancestor of the
+    /// child branch even when the parent head was itself retargeted.
     /// </summary>
-    private static string? ResolveStackBaseSha(
+    private string? ResolveStackBaseSha(
         DeliveryStackPlan plan,
         DeliveryRecord? previous,
-        FleetDeliveries deliveries)
+        FleetDeliveries deliveries,
+        string worktree)
     {
         if (plan.StackParentId is null)
         {
@@ -423,16 +434,119 @@ public sealed partial class FleetBoard
 
         var sameParent = previous is not null
             && string.Equals(previous.StackParentId, plan.StackParentId, StringComparison.Ordinal);
-        return sameParent && previous!.StackBaseSha is { } recorded
-            ? recorded
-            : deliveries.Get(plan.StackParentId)?.HeadSha;
+        if (sameParent && previous!.StackBaseSha is { } recorded)
+        {
+            return recorded;
+        }
+
+        var parentHead = deliveries.Get(plan.StackParentId)?.HeadSha;
+        if (string.IsNullOrWhiteSpace(parentHead))
+        {
+            return null;
+        }
+
+        var mergeBase = _deliveryProcess.GitOutput(worktree, ["merge-base", parentHead, "HEAD"]);
+        return string.IsNullOrWhiteSpace(mergeBase) ? parentHead : mergeBase;
+    }
+
+    /// <summary>
+    /// A recorded stack parent must still be usable before the child pushes or
+    /// rewrites anything. The parent task may have been deleted, cancelled, or
+    /// left without a branch, and a terminal parent whose request never merged
+    /// is closed. A live parent without delivery state is still a branch base.
+    /// When the resolved plan moves the child onto a different parent the
+    /// recorded parent no longer gates the delivery.
+    /// </summary>
+    private void EnsureStackParentAvailable(
+        FleetTask task,
+        DeliveryRecord? previous,
+        FleetDeliveries deliveries,
+        DeliveryStackPlan? plan = null)
+    {
+        if (previous?.StackParentId is not { } parentId)
+        {
+            return;
+        }
+
+        // An explicit base override means the child deliberately targets its
+        // own base instead of the parent branch, so the parent's availability
+        // is irrelevant to this delivery.
+        if (!string.IsNullOrWhiteSpace(previous.BaseBranchOverride))
+        {
+            return;
+        }
+
+        if (plan?.StackParentId is { } plannedParent
+            && !string.Equals(plannedParent, parentId, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        var parentTask = ListTasks(includeArchived: true)
+            .FirstOrDefault(candidate => string.Equals(candidate.Id, parentId, StringComparison.Ordinal));
+        var parent = deliveries.Get(parentId);
+        var parentBranch = parentTask?.Branch;
+        if (string.IsNullOrWhiteSpace(parentBranch))
+        {
+            parentBranch = parent?.Branch;
+        }
+
+        if (string.IsNullOrWhiteSpace(parentBranch))
+        {
+            parentBranch = previous.BaseBranch;
+        }
+
+        var branch = parentBranch ?? "unknown branch";
+
+        if (parentTask is null)
+        {
+            throw ParentUnavailable(task.Id, parentId, branch, "has been deleted from the board");
+        }
+
+        if (parentTask.Status == TaskStatus.Cancelled)
+        {
+            throw ParentUnavailable(task.Id, parentId, branch, "was cancelled");
+        }
+
+        if (string.IsNullOrWhiteSpace(parentTask.Branch))
+        {
+            throw ParentUnavailable(task.Id, parentId, branch, "has no branch left");
+        }
+
+        if (parent is null)
+        {
+            if (parentTask.Status is TaskStatus.Done or TaskStatus.Blocked)
+            {
+                throw ParentUnavailable(task.Id, parentId, branch, "has no delivery state");
+            }
+
+            return;
+        }
+
+        if (!parent.Merged && parent.Closed)
+        {
+            throw ParentUnavailable(
+                task.Id,
+                parentId,
+                branch,
+                "has a closed pull/merge request that never merged");
+        }
+
+        if (!parent.Merged && parentTask.Status is TaskStatus.Done or TaskStatus.Blocked)
+        {
+            throw ParentUnavailable(
+                task.Id,
+                parentId,
+                branch,
+                $"has no merged pull/merge request (parent status {parentTask.Status.ToDb()})");
+        }
     }
 
     /// <summary>
     /// Rebase a stacked child so only its own commits remain. The child's
     /// recorded stack base is the cut point, falling back to the parent's
-    /// delivery head for legacy records; the parent must have merged. A
-    /// cancelled parent or a deleted parent branch fails before any write.
+    /// delivery head for legacy records; the parent must have merged and its
+    /// branch is never rewritten.
     /// </summary>
     private string RetargetStackedBranch(
         FleetTask task,
@@ -448,9 +562,11 @@ public sealed partial class FleetBoard
                          "delivery_parent_unknown");
         if (!parent.Merged)
         {
-            throw new FleetException(
-                $"stack parent {parentId} of {task.Id} is not merged; refusing to retarget",
-                "delivery_parent_closed");
+            // Availability was enforced before this method runs, so only an
+            // explicit base override reaches here: the child was never cut
+            // from the parent branch. The stale stack metadata is cleared with
+            // no rebase and no rewrite of the parent.
+            return Head(worktree);
         }
 
         var baseSha = previous.StackBaseSha;
@@ -468,6 +584,21 @@ public sealed partial class FleetBoard
 
         return RebaseOntoBase(worktree, plan.BaseBranch, baseSha);
     }
+
+    /// <summary>
+    /// A stacked child cannot retarget when its parent is closed or gone. The
+    /// failure names the parent and branch and tells the operator exactly how to
+    /// unblock the child without rewriting the parent.
+    /// </summary>
+    private static FleetException ParentUnavailable(
+        string taskId,
+        string parentId,
+        string parentBranch,
+        string detail) =>
+        new(
+            $"stack parent {parentId} ({parentBranch}) of {taskId} {detail}; "
+            + "restore or reopen the parent and merge it, or set an explicit base branch override on the child and rerun",
+            "delivery_parent_unavailable");
 
     /// <summary>
     /// Fetch the new base and replay the child commits that sit above the old
@@ -598,14 +729,35 @@ public sealed partial class FleetBoard
             {
                 _ = Deliver(childId, actor);
             }
-            catch (FleetException exception)
+            catch (Exception exception)
             {
-                _ = deliveries.Update(childId, record => record with
-                {
-                    LastError = exception.Message,
-                    UpdatedAt = FleetTime.UtcNow(),
-                });
+                // A retarget failure belongs to the child. Catch every
+                // exception (not just FleetException) so an unexpected failure
+                // still isolates the already-merged parent. Recording the
+                // failure is best effort: the parent already merged, so a
+                // failed write must not surface as a parent delivery failure.
+                _ = TryRecordChildFailure(deliveries, childId, exception);
             }
+        }
+    }
+
+    private static bool TryRecordChildFailure(
+        FleetDeliveries deliveries,
+        string childId,
+        Exception exception)
+    {
+        try
+        {
+            _ = deliveries.Update(childId, record => record with
+            {
+                LastError = exception.Message,
+                UpdatedAt = FleetTime.UtcNow(),
+            });
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
         }
     }
 
@@ -890,6 +1042,7 @@ public sealed partial class FleetBoard
         var merged = string.Equals(state, "MERGED", StringComparison.OrdinalIgnoreCase)
                      || !string.IsNullOrWhiteSpace(mergedAt)
                      || !string.IsNullOrWhiteSpace(mergeSha);
+        var closed = !merged && string.Equals(state, "CLOSED", StringComparison.OrdinalIgnoreCase);
 
         return PreserveFleetReview(record with
         {
@@ -908,6 +1061,7 @@ public sealed partial class FleetBoard
             Merged = merged,
             MergedAt = merged ? mergedAt ?? FleetTime.UtcNow() : null,
             MergeSha = mergeSha,
+            Closed = closed,
         }, record);
     }
 
@@ -963,6 +1117,7 @@ public sealed partial class FleetBoard
         var mergedSha = Text(item, "squash_commit_sha") ?? Text(item, "merge_commit_sha");
         var merged = string.Equals(state, "merged", StringComparison.OrdinalIgnoreCase)
                      || !string.IsNullOrWhiteSpace(mergedSha);
+        var closed = !merged && string.Equals(state, "closed", StringComparison.OrdinalIgnoreCase);
 
         return PreserveFleetReview(record with
         {
@@ -982,6 +1137,7 @@ public sealed partial class FleetBoard
             Merged = merged,
             MergedAt = Text(item, "merged_at"),
             MergeSha = mergedSha,
+            Closed = closed,
         }, record);
     }
 

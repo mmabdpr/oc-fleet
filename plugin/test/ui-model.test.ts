@@ -3,6 +3,7 @@ import test from "node:test"
 import type { BoardStatus, Delivery, LoopInfo, LoopState, QuotaPlan, Stats, SyncStatus } from "../src/tui-types.ts"
 import {
     TASK_DETAIL_SECTIONS,
+    deliveryStack,
     deliveryView,
     detailMeta,
     detailSectionIds,
@@ -220,6 +221,28 @@ test("delivery view summarises checks, review, and merge state", () => {
 
     assert.equal(deliveryView({ mergeable: "CLEAN" })?.merge, "CLEAN")
     assert.equal(deliveryView({ merge_state: "BEHIND" })?.merge, "BEHIND")
+})
+
+test("delivery stack view is undefined without a delivery", () => {
+    assert.equal(deliveryStack(), undefined)
+})
+
+test("delivery stack view is undefined for a single-root delivery", () => {
+    const delivery: Delivery = { base_branch: "main" }
+
+    assert.equal(deliveryStack(delivery), undefined)
+})
+
+test("delivery stack view renders the base and parent order", () => {
+    const delivery: Delivery = { base_branch: "fleet/T-0001", stack_parent_id: "T-0001", stack_order: 2 }
+
+    assert.equal(deliveryStack(delivery), "base fleet/T-0001 · stack T-0001 #2")
+})
+
+test("delivery stack view falls back when base or order is missing", () => {
+    const delivery: Delivery = { stack_parent_id: "T-0001" }
+
+    assert.equal(deliveryStack(delivery), "base ? · stack T-0001 #?")
 })
 
 test("sync view reports missing, unconfigured, and configured state", () => {
@@ -452,7 +475,14 @@ test("renderTaskDetail renders every populated section in board order", () => {
                 { status: "PASS", evidence: "npm test", at: "2026-01-02T00:00:00Z" },
                 { status: "FAIL", evidence: "y".repeat(140), at: "2026-01-03T00:00:00Z" },
             ],
-            delivery: { pull_request_number: 7, checks_passing: 2, checks_total: 2 },
+            delivery: {
+                pull_request_number: 7,
+                checks_passing: 2,
+                checks_total: 2,
+                base_branch: "fleet/T-0002",
+                stack_parent_id: "T-0002",
+                stack_order: 2,
+            },
             sync_reference: "#24",
             events: [
                 { kind: "created", at: "2026-01-01T00:00:00Z" },
@@ -492,6 +522,7 @@ test("renderTaskDetail renders every populated section in board order", () => {
     assert.ok(lines.includes(`- FAIL 2026-01-03 00:00:00 · ${"y".repeat(99)}…`))
     assert.ok(lines.includes("- #7 · CI 2/2 ? · review ? · merge ?"))
     assert.ok(lines.includes("- CI ██████████ 2/2"))
+    assert.ok(lines.includes("- base fleet/T-0002 · stack T-0002 #2"))
     assert.ok(lines.includes("- #24"))
     assert.ok(lines.includes("- 2026-01-01 00:00:00 created"))
     assert.ok(lines.includes("- 2026-01-02 00:00:00 review · secondary"))
