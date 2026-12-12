@@ -130,10 +130,16 @@ export function cancelOnWindowFocus(cancel: () => void): () => void {
     return () => window.removeEventListener("focus", listener)
 }
 
+/** Whether the host fires the file input `cancel` event, so no focus fallback is needed. */
+export function hostSupportsCancel(input: HTMLInputElement): boolean {
+    return typeof (input as { oncancel?: unknown }).oncancel !== "undefined"
+}
+
 /** Build a GUI picker over the browser file input boundary. */
 export function createBrowserAttachmentPicker(
     createInput: () => HTMLInputElement,
     fallback: PickerFallback = cancelOnWindowFocus,
+    supportsCancel: (input: HTMLInputElement) => boolean = hostSupportsCancel,
 ): () => Promise<AttachmentPick | undefined> {
     return () =>
         new Promise((resolve, reject) => {
@@ -159,15 +165,22 @@ export function createBrowserAttachmentPicker(
             })
             input.addEventListener("cancel", () => settle(() => resolve(undefined)))
             document.body.append(input)
-            stopFallback = fallback(() => {
-                if (reading) return
-                settle(() => resolve(undefined))
-            })
-            if (settled) {
-                stopFallback()
-                stopFallback = undefined
+            if (!supportsCancel(input)) {
+                stopFallback = fallback(() => {
+                    // A focus can arrive before the change event while files are already set.
+                    if (reading || input.files?.length) return
+                    settle(() => resolve(undefined))
+                })
+                if (settled) {
+                    stopFallback()
+                    stopFallback = undefined
+                }
             }
-            input.click()
+            try {
+                input.click()
+            } catch (error) {
+                settle(() => reject(error))
+            }
         })
 }
 

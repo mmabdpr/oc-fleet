@@ -17,6 +17,7 @@ import {
     guiAttachmentFailure,
     guiAttachmentPorts,
     guiAttachmentReveal,
+    hostSupportsCancel,
     TaskDetailPanel,
     type ShellContext,
 } from "../src/gui.tsx"
@@ -479,6 +480,7 @@ describe("GUI browser picker", () => {
                 cancel = notify
                 return () => {}
             },
+            () => false,
         )()
 
         // Act
@@ -503,6 +505,7 @@ describe("GUI browser picker", () => {
                 cancel = notify
                 return () => {}
             },
+            () => false,
         )()
         input.dispatchEvent(new Event("change"))
 
@@ -514,6 +517,71 @@ describe("GUI browser picker", () => {
         expect(result?.file_name).toBe("diagram.png")
     })
 
+    it("keeps a selected file when the fallback fires before the change event", async () => {
+        // Arrange
+        const input = document.createElement("input")
+        Object.defineProperty(input, "files", {
+            value: [{ name: "diagram.png", type: "image/png", arrayBuffer: async () => new Uint8Array([1]).buffer }],
+            configurable: true,
+        })
+        let cancel: (() => void) | undefined
+        const pending = createBrowserAttachmentPicker(
+            () => input,
+            (notify) => {
+                cancel = notify
+                return () => {}
+            },
+            () => false,
+        )()
+
+        // Act
+        cancel?.()
+        input.dispatchEvent(new Event("change"))
+        const result = await pending
+
+        // Assert
+        expect(result?.file_name).toBe("diagram.png")
+    })
+
+    it("does not register a fallback when the host fires cancel", async () => {
+        // Arrange
+        const input = document.createElement("input")
+        const fallback = vi.fn(() => () => {})
+        const pending = createBrowserAttachmentPicker(() => input, fallback)()
+
+        // Act
+        const registrations = fallback.mock.calls.length
+
+        // Assert
+        expect(registrations).toBe(0)
+
+        input.dispatchEvent(new Event("cancel"))
+        await pending
+    })
+
+    it("treats a host with the cancel event as supported", () => {
+        // Arrange
+        const input = document.createElement("input")
+
+        // Act
+        const supported = hostSupportsCancel(input)
+
+        // Assert
+        expect(supported).toBe(true)
+    })
+
+    it("treats a host without the cancel event as unsupported", () => {
+        // Arrange
+        const input = document.createElement("input")
+        Object.defineProperty(input, "oncancel", { value: undefined, configurable: true })
+
+        // Act
+        const supported = hostSupportsCancel(input)
+
+        // Assert
+        expect(supported).toBe(false)
+    })
+
     it("stops the fallback after a selection", async () => {
         // Arrange
         const input = document.createElement("input")
@@ -521,6 +589,7 @@ describe("GUI browser picker", () => {
         const pending = createBrowserAttachmentPicker(
             () => input,
             () => stop,
+            () => false,
         )()
         Object.defineProperty(input, "files", {
             value: [{ name: "diagram.png", type: "image/png", arrayBuffer: async () => new Uint8Array([1]).buffer }],
@@ -545,6 +614,7 @@ describe("GUI browser picker", () => {
                 cancel()
                 return stop
             },
+            () => false,
         )()
 
         // Act
@@ -557,7 +627,11 @@ describe("GUI browser picker", () => {
 
     it("settles on window focus through the default fallback", async () => {
         // Arrange
-        const pending = createBrowserAttachmentPicker(() => document.createElement("input"))()
+        const pending = createBrowserAttachmentPicker(
+            () => document.createElement("input"),
+            undefined,
+            () => false,
+        )()
 
         // Act
         window.dispatchEvent(new Event("focus"))
@@ -649,6 +723,55 @@ describe("GUI browser picker", () => {
 
         // Assert
         await expect(pending).rejects.toThrow("missing_file")
+    })
+
+    it("rejects when clicking the input throws", async () => {
+        // Arrange
+        const input = document.createElement("input")
+        input.click = () => {
+            throw new Error("click_blocked")
+        }
+
+        // Act
+        const pending = createBrowserAttachmentPicker(() => input)()
+
+        // Assert
+        await expect(pending).rejects.toThrow("click_blocked")
+    })
+
+    it("removes the input when clicking the input throws", async () => {
+        // Arrange
+        const input = document.createElement("input")
+        input.click = () => {
+            throw new Error("click_blocked")
+        }
+
+        // Act
+        const pending = createBrowserAttachmentPicker(() => input)()
+        await pending.catch(() => {})
+
+        // Assert
+        expect(document.body.contains(input)).toBe(false)
+    })
+
+    it("stops the fallback when clicking the input throws", async () => {
+        // Arrange
+        const input = document.createElement("input")
+        input.click = () => {
+            throw new Error("click_blocked")
+        }
+        const stop = vi.fn()
+        const pending = createBrowserAttachmentPicker(
+            () => input,
+            () => stop,
+            () => false,
+        )()
+
+        // Act
+        await pending.catch(() => {})
+
+        // Assert
+        expect(stop).toHaveBeenCalledOnce()
     })
 
     it("adds a picked file", async () => {
@@ -1007,6 +1130,17 @@ describe("TUI attachment boundary", () => {
 
         // Assert
         expect([...bytes]).toEqual([1])
+    })
+
+    it("pins the attachment size limit to the board limit", () => {
+        // Arrange
+        const boardLimit = 10 * 1024 * 1024
+
+        // Act
+        const limit = MAX_ATTACHMENT_BYTES
+
+        // Assert
+        expect(limit).toBe(boardLimit)
     })
 })
 
