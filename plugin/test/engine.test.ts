@@ -9,12 +9,14 @@ import {
     ENGINE_PROTOCOL,
     ENGINE_VERSION,
     EngineClient,
+    engineBuildId,
     engineFor,
     isUnknownMethod,
     resolveEngine,
     type EngineClientOptions,
     type EngineCommand,
     type EnginePing,
+    type EngineStat,
 } from "../src/engine.ts"
 
 const FAKE_ENGINE: EngineCommand = { command: "fake-engine", args: ["--fake"], label: "fake-engine" }
@@ -130,6 +132,7 @@ type MakeClientOptions = {
     logging?: boolean
     dotnet?: string
     engine?: EngineCommand | null
+    statMtime?: EngineStat
     requestTimeoutMs?: number
     idleStopMs?: number
 }
@@ -143,6 +146,7 @@ function makeClient(options: MakeClientOptions = {}) {
         logging: options.logging ?? false,
         spawn: spawner.spawn as unknown as NonNullable<EngineClientOptions["spawn"]>,
         engineCommand: () => (options.engine === undefined ? FAKE_ENGINE : options.engine),
+        statMtime: options.statMtime,
         requestTimeoutMs: options.requestTimeoutMs ?? 600_000,
         idleStopMs: options.idleStopMs ?? 600_000,
     })
@@ -683,4 +687,110 @@ test("ensure wraps restart failures with the engine error message", async () => 
 
     const nonError = stubPingClient([new Error("missing"), "still down"])
     await assert.rejects(nonError.client.ensure(), /not available after restart for \/tmp\/project: still down/)
+})
+
+test("engineBuildId distinguishes builds by target and modification time", () => {
+    // Arrange
+    const command: EngineCommand = { command: "dotnet", args: ["/tmp/engine.dll"], label: "/tmp/engine.dll" }
+    const executable: EngineCommand = { command: "/tmp/engine", args: [], label: "/tmp/engine" }
+
+    // Act
+    const missingTarget = engineBuildId(null)
+    const unreadableStat = engineBuildId(command, () => null)
+    const built = engineBuildId(command, () => ({ mtimeMs: 1234 }))
+    const executableBuilt = engineBuildId(executable, () => ({ mtimeMs: 5 }))
+
+    // Assert
+    assert.equal(missingTarget, "no-engine")
+    assert.equal(unreadableStat, "/tmp/engine.dll")
+    assert.equal(built, "/tmp/engine.dll@1234")
+    assert.equal(executableBuilt, "/tmp/engine@5")
+})
+
+test("engineFor replaces a matching engine whose resolved build changed", () => {
+    // Arrange
+    const registry = globalThis as typeof globalThis & {
+        __ocFleetEngine?: EngineClient
+    }
+    const existing = new EngineClient("/stale", {
+        logging: false,
+        engineCommand: () => FAKE_ENGINE,
+        statMtime: () => ({ mtimeMs: 1 }),
+    })
+    const stops: Array<string | undefined> = []
+    existing.stop = (reason) => {
+        stops.push(reason)
+    }
+    registry.__ocFleetEngine = existing
+
+    try {
+        // Act
+        const replacement = engineFor("/fresh", {
+            engineCommand: () => FAKE_ENGINE,
+            statMtime: () => ({ mtimeMs: 2 }),
+        })
+
+        // Assert
+        assert.notEqual(replacement, existing)
+        assert.deepEqual(stops, ["replaced"])
+        assert.equal(registry.__ocFleetEngine, replacement)
+    } finally {
+        delete registry.__ocFleetEngine
+    }
+})
+
+test("ensure keeps a running engine whose build predates its spawn", async () => {
+    // Arrange
+    const first = new FakeChild()
+    const { client, spawner } = makeClient({
+        children: [first],
+        statMtime: () => ({ mtimeMs: 1_000 }),
+    })
+    const initial = client.ping()
+    await waitFor(() => first.writes.length === 1, "initial ping write")
+    respond(first, { id: "req-1", result: pingInfo() })
+    await initial
+
+    // Act
+    const ensured = client.ensure()
+    await waitFor(() => first.writes.length === 2, "ensure ping write")
+    respond(first, { id: "req-2", result: pingInfo() })
+    const result = await ensured
+
+    // Assert
+    assert.equal(result.restarted, false)
+    assert.deepEqual(first.killSignals, [])
+    assert.equal(spawner.calls.length, 1)
+    client.stop()
+})
+
+test("ensure replaces a running engine that was rebuilt after it started", async () => {
+    // Arrange
+    const first = new FakeChild()
+    const second = new FakeChild()
+    let mtimeMs = 1_000
+    const { client, spawner } = makeClient({
+        children: [first, second],
+        statMtime: () => ({ mtimeMs }),
+    })
+    const initial = client.ping()
+    await waitFor(() => first.writes.length === 1, "initial ping write")
+    respond(first, { id: "req-1", result: pingInfo() })
+    await initial
+    mtimeMs = 9_000
+
+    // Act
+    const ensured = client.ensure()
+    await waitFor(() => first.writes.length === 2, "ensure ping write")
+    respond(first, { id: "req-2", result: pingInfo() })
+    await waitFor(() => second.writes.length === 1, "restart ping write")
+    respond(second, { id: "req-3", result: pingInfo() })
+    const result = await ensured
+
+    // Assert
+    assert.equal(result.restarted, true)
+    assert.deepEqual(first.killSignals, ["SIGTERM"])
+    assert.equal(spawner.calls.length, 2)
+    assert.equal(second.writes.length, 1)
+    client.stop()
 })

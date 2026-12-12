@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
-import { existsSync } from "node:fs"
+import { existsSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -20,14 +20,19 @@ export type EngineCommand = {
     label: string
 }
 
+export type EngineStat = (path: string) => { mtimeMs: number } | null
+
 export type EngineClientOptions = {
     dotnet?: string
     logging?: boolean
     spawn?: typeof spawn
     engineCommand?: () => EngineCommand | null
+    statMtime?: EngineStat
     requestTimeoutMs?: number
     idleStopMs?: number
 }
+
+export type EngineForOptions = Pick<EngineClientOptions, "engineCommand" | "statMtime">
 
 export type EngineResolveOptions = {
     env?: NodeJS.ProcessEnv
@@ -44,7 +49,7 @@ type EngineRegistry = typeof globalThis & {
 const registry = globalThis as EngineRegistry
 
 /** One engine per OpenCode server/process, shared across plugin hot reloads and project roots. */
-export function engineFor(root: string): EngineClient {
+export function engineFor(root: string, options: EngineForOptions = {}): EngineClient {
     const legacy = registry.__ocFleetEngines
     if (legacy) {
         for (const engine of legacy.values()) {
@@ -53,14 +58,25 @@ export function engineFor(root: string): EngineClient {
         delete registry.__ocFleetEngines
     }
 
+    const command = (options.engineCommand ?? resolveEngine)()
+    const statMtime = options.statMtime ?? defaultStat
+    const buildId = engineBuildId(command, statMtime)
+
     const existing = registry.__ocFleetEngine
-    if (existing && existing.clientProtocol === ENGINE_PROTOCOL && existing.clientVersion === ENGINE_VERSION) {
+    if (
+        existing &&
+        existing.clientProtocol === ENGINE_PROTOCOL &&
+        existing.clientVersion === ENGINE_VERSION &&
+        existing.buildId === buildId
+    ) {
         return existing
     }
     if (existing) {
+        // A plugin hot reload can leave a child from an older build registered.
+        // Replace it so the next call spawns the current build instead of reusing it.
         existing.stop("replaced")
     }
-    const engine = new EngineClient(root)
+    const engine = new EngineClient(root, options)
     registry.__ocFleetEngine = engine
     return engine
 }
@@ -84,15 +100,18 @@ export type EngineEnsure = EnginePing & {
 export class EngineClient {
     readonly clientProtocol = ENGINE_PROTOCOL
     readonly clientVersion = ENGINE_VERSION
+    readonly buildId: string
     private readonly root: string
     private readonly dotnet: string
     private readonly logging: boolean
     private readonly spawnProcess: typeof spawn
     private readonly engineCommand: () => EngineCommand | null
+    private readonly statMtime: EngineStat
     private readonly requestTimeoutMs: number
     private readonly idleStopMs: number
     private lastRoot: string
     private child: ChildProcessWithoutNullStreams | null = null
+    private spawnedBuildId: string | null = null
     private readonly pending = new Map<string, Pending>()
     private sequence = 0
     private stdout = ""
@@ -107,6 +126,8 @@ export class EngineClient {
         this.dotnet = options.dotnet ?? process.env.OC_FLEET_DOTNET ?? "dotnet"
         this.spawnProcess = options.spawn ?? spawn
         this.engineCommand = options.engineCommand ?? resolveEngine
+        this.statMtime = options.statMtime ?? defaultStat
+        this.buildId = engineBuildId(this.engineCommand(), this.statMtime)
         this.requestTimeoutMs = options.requestTimeoutMs ?? 600_000
         this.idleStopMs = options.idleStopMs ?? IDLE_STOP_MS
     }
@@ -195,13 +216,17 @@ export class EngineClient {
             // No engine is running yet; the restart below will start the current build.
         }
 
+        const initialMismatch = info ? mismatch(info) : "missing"
+        // A running child can report a matching protocol/version while the engine
+        // target on disk was rebuilt after that child started; replace that build too.
+        const staleBuild = initialMismatch === null && this.buildIsStale()
         let restarted = false
-        if (!info || mismatch(info)) {
+        if (initialMismatch !== null || staleBuild) {
             this.log("engine_restart", {
-                reason: info ? "incompatible" : "missing",
+                reason: initialMismatch ?? "stale_build",
                 trigger_root: root,
             })
-            this.stop("incompatible")
+            this.stop(initialMismatch ?? "stale_build")
             restarted = true
             try {
                 info = await this.ping(root)
@@ -218,7 +243,9 @@ export class EngineClient {
             }
         }
 
-        const reason = mismatch(info)
+        // If no engine was pingable above, the restart branch either produced one or threw.
+        const finalInfo = info as EnginePing
+        const reason = mismatch(finalInfo)
         if (reason) {
             this.log("ensure_end", {
                 method: "ensure",
@@ -230,23 +257,23 @@ export class EngineClient {
         }
 
         this.log("engine_ready", {
-            version: info.version,
-            protocol: info.protocol,
+            version: finalInfo.version,
+            protocol: finalInfo.protocol,
         })
         this.log("ensure_end", {
             method: "ensure",
             ok: true,
             duration_ms: Date.now() - started,
-            version: info.version,
-            protocol: info.protocol,
+            version: finalInfo.version,
+            protocol: finalInfo.protocol,
             restarted,
         })
         return {
             ok: true,
-            root: info.root || root,
-            initialized: info.initialized,
-            version: info.version,
-            protocol: info.protocol,
+            root: finalInfo.root || root,
+            initialized: finalInfo.initialized,
+            version: finalInfo.version,
+            protocol: finalInfo.protocol,
             restarted,
         }
     }
@@ -265,6 +292,7 @@ export class EngineClient {
             this.log("engine_stop", { reason, pid: child.pid }, this.lastRoot)
         }
         this.child = null
+        this.spawnedBuildId = null
         if (child && !child.killed) {
             child.kill("SIGTERM")
         }
@@ -289,6 +317,16 @@ export class EngineClient {
             this.stop("idle")
         }, this.idleStopMs)
         this.idleTimer.unref()
+    }
+
+    private buildIsStale(): boolean {
+        const spawnedBuildId = this.spawnedBuildId
+        if (spawnedBuildId === null) {
+            return false
+        }
+        // Only the child this client spawned can be replaced; a build id change
+        // means the engine target on disk was rebuilt after the child started.
+        return engineBuildId(this.engineCommand(), this.statMtime) !== spawnedBuildId
     }
 
     private async ensureStarted(root: string): Promise<void> {
@@ -316,6 +354,7 @@ export class EngineClient {
             stdio: ["pipe", "pipe", "pipe"],
         })
         this.child = child
+        this.spawnedBuildId = engineBuildId(command, this.statMtime)
         this.stdout = ""
         this.stderr = ""
         this.lastError = null
@@ -336,6 +375,7 @@ export class EngineClient {
         child.on("exit", (code, signal) => {
             const pid = child.pid
             this.child = null
+            this.spawnedBuildId = null
             if (this.idleTimer) {
                 clearTimeout(this.idleTimer)
                 this.idleTimer = null
@@ -408,6 +448,29 @@ export class EngineClient {
         }
         this.pending.clear()
     }
+}
+
+/** Filesystem mtime of the engine target, or null when it cannot be read. */
+function defaultStat(path: string): { mtimeMs: number } | null {
+    try {
+        return { mtimeMs: statSync(path).mtimeMs }
+    } catch {
+        return null
+    }
+}
+
+/**
+ * Identity of the engine build a client would spawn: the resolved target plus its
+ * modification time. A rebuild in place changes the id even when the reported
+ * product version and protocol stay the same.
+ */
+export function engineBuildId(command: EngineCommand | null, statMtime: EngineStat = defaultStat): string {
+    const target = command ? (command.args[0] ?? command.command) : null
+    if (!target) {
+        return "no-engine"
+    }
+    const info = statMtime(target)
+    return info ? `${target}@${info.mtimeMs}` : target
 }
 
 export function resolveEngine(options: EngineResolveOptions = {}): EngineCommand | null {

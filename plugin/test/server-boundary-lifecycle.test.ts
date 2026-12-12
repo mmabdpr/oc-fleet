@@ -8,7 +8,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
 import defaultPlugin from "../src/server.ts"
-import { ENGINE_PROTOCOL, ENGINE_VERSION } from "../src/engine.ts"
+import { ENGINE_PROTOCOL, ENGINE_VERSION, engineBuildId, resolveEngine } from "../src/engine.ts"
 import { ROOT, createHarness, engineMethods, flush, harness } from "./support/server-boundary.ts"
 
 // ---------------------------------------------------------------------------
@@ -84,6 +84,7 @@ test("default plugin definition wires the real composition root", async () => {
     registry.__ocFleetEngine = {
         clientProtocol: ENGINE_PROTOCOL,
         clientVersion: ENGINE_VERSION,
+        buildId: engineBuildId(resolveEngine()),
         ensureCompatible: async (projectRoot: string) => {
             calls.push(`ensure:${projectRoot}`)
         },
