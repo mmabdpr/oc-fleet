@@ -1218,7 +1218,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
 
         editor.add({
             name: "fleet_show",
-            description: "Show a task, including dependencies, reviews, and checkpoint when available.",
+            description: "Show a task, including dependencies, reviews, attachments, and checkpoint when available.",
             input: schema({ id: { type: "string" }, reviews: { type: "boolean" } }, ["id"]),
             execute: runTool("fleet_show"),
         })
@@ -1701,6 +1701,43 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             description: "Attach the OpenCode session ID that is executing a claimed task.",
             input: schema({ id: { type: "string" }, session: { type: "string" } }, ["id", "session"]),
             execute: runTool("fleet_attach"),
+        })
+
+        editor.add({
+            name: "fleet_attach_file",
+            description:
+                "Attach a file to a task from base64-encoded content. Bytes are stored locally in the board and never uploaded to a remote.",
+            input: schema(
+                {
+                    id: { type: "string" },
+                    file_name: { type: "string" },
+                    media_type: { type: "string" },
+                    content: { type: "string" },
+                },
+                ["id", "file_name", "media_type", "content"],
+            ),
+            execute: runTool("fleet_attach_file"),
+        })
+
+        editor.add({
+            name: "fleet_attachments",
+            description: "List a task's attachment metadata and count.",
+            input: schema({ id: { type: "string" } }, ["id"]),
+            execute: runTool("fleet_attachments"),
+        })
+
+        editor.add({
+            name: "fleet_open_attachment",
+            description: "Open one task attachment and return its metadata with base64-encoded bytes.",
+            input: schema({ id: { type: "string" }, attachment_id: { type: "string" } }, ["id", "attachment_id"]),
+            execute: runTool("fleet_open_attachment"),
+        })
+
+        editor.add({
+            name: "fleet_remove_attachment",
+            description: "Remove one task attachment and its stored bytes.",
+            input: schema({ id: { type: "string" }, attachment_id: { type: "string" } }, ["id", "attachment_id"]),
+            execute: runTool("fleet_remove_attachment"),
         })
 
         editor.add({
