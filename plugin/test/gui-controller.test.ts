@@ -3,7 +3,10 @@ import test from "node:test"
 import { formatWhen, statusTone as tuiStatusTone } from "../src/tui-format.ts"
 import type { SelectOption } from "../src/ui-actions.ts"
 import {
+    BOARD_TAB_ID,
     EMPTY_DETAIL_STATE,
+    boardPresenceOf,
+    clearStaleBoardTabs,
     compact,
     coordinatorId,
     coordinatorLabel,
@@ -26,6 +29,7 @@ import {
     visibleTasks,
     when,
     type BoardActionsPorts,
+    type BoardPresence,
     type BoardTask,
     type DetailState,
     type GuiSession,
@@ -788,7 +792,13 @@ function session(overrides: Partial<GuiSession> = {}): GuiSession {
     return { directory: "/repo", id: "S-1", server: { id: "server-1" }, ...overrides }
 }
 
-function setupHarness(options: { session?: GuiSession | null; view?: "side" | "popup" } = {}) {
+async function settle(): Promise<void> {
+    for (let turn = 0; turn < 5; turn += 1) await Promise.resolve()
+}
+
+function setupHarness(
+    options: { session?: GuiSession | null; view?: "side" | "popup"; presence?: BoardPresence } = {},
+) {
     const alerts: Array<{ title: string; description: string }> = []
     const toasts: Array<{ description: string; variant: ToastVariant }> = []
     const tabs: Array<{ server: string; id: string }> = []
@@ -797,6 +807,12 @@ function setupHarness(options: { session?: GuiSession | null; view?: "side" | "p
     const viewModes: string[] = []
     const bridgeCalls: string[] = []
     const prompts: Array<string | undefined> = []
+    const board = {
+        queries: [] as string[],
+        presence: (async () => options.presence ?? "present") as (directory: string) => Promise<BoardPresence>,
+        stored: [] as string[],
+        closed: [] as GuiSession[],
+    }
     let current = options.session === null ? undefined : (options.session ?? session())
     let view = options.view ?? "side"
     const results = {
@@ -842,6 +858,12 @@ function setupHarness(options: { session?: GuiSession | null; view?: "side" | "p
             },
         },
         openTab: (server, id) => tabs.push({ server, id }),
+        boardPresence: (directory) => {
+            board.queries.push(directory)
+            return board.presence(directory)
+        },
+        storedTabs: () => board.stored,
+        closeTab: (value) => board.closed.push(value),
         viewMode: () => view,
         setViewMode: (mode) => {
             view = mode
@@ -862,44 +884,171 @@ function setupHarness(options: { session?: GuiSession | null; view?: "side" | "p
         bridgeCalls,
         prompts,
         results,
+        board,
         setSession(value: GuiSession | undefined) {
             current = value
         },
     }
 }
 
-test("setup open alerts without a session and routes by view mode", () => {
-    const empty = setupHarness({ session: null })
-    empty.controller.open()
-    assert.deepEqual(empty.alerts, [{ title: "title", description: "board.noSession" }])
-    assert.deepEqual(empty.popups, [])
-    assert.deepEqual(empty.sides, [])
-
-    const popup = setupHarness({ view: "popup" })
-    popup.controller.open()
-    assert.deepEqual(popup.popups, [session()])
-    assert.deepEqual(popup.sides, [])
-
-    const side = setupHarness()
-    side.controller.open()
-    assert.deepEqual(side.sides, [session()])
+test("boardPresenceOf maps an engine ensure result to board presence", () => {
+    assert.equal(boardPresenceOf({ initialized: true }), "present")
+    assert.equal(boardPresenceOf({ initialized: false }), "absent")
+    assert.equal(boardPresenceOf({ initialized: "yes" }), "unknown")
+    assert.equal(boardPresenceOf(null), "unknown")
+    assert.equal(boardPresenceOf(undefined), "unknown")
 })
 
-test("setup switchView toggles storage, opens the matching surface, and toasts", () => {
+test("clearStaleBoardTabs closes a stored board tab only where no board exists", async () => {
+    const sessions = [session({ id: "S-1" }), session({ id: "S-2" }), session({ id: "S-3" }), session({ id: "S-4" })]
+    const stored = new Map([
+        ["S-1", ["board"]],
+        ["S-2", ["board"]],
+        ["S-3", ["board"]],
+        ["S-4", []],
+    ])
+    const closed: GuiSession[] = []
+    const presence = new Map<string, BoardPresence>([
+        ["S-1", "absent"],
+        ["S-2", "present"],
+        ["S-3", "unknown"],
+        ["S-4", "absent"],
+    ])
+    const ports = {
+        boardPresence: async (directory: string) => presence.get(directory.slice("dir-".length)) ?? "unknown",
+        storedTabs: (value: GuiSession) => stored.get(value.id) ?? [],
+        closeTab: (value: GuiSession) => closed.push(value),
+    }
+
+    await clearStaleBoardTabs(
+        sessions.map((value) => ({ session: value, directory: `dir-${value.id}` })),
+        ports,
+    )
+
+    assert.deepEqual(closed, [sessions[0]])
+})
+
+test("clearStaleBoardTabs keeps tabs when the presence query fails", async () => {
+    const closed: GuiSession[] = []
+    const ports = {
+        boardPresence: async () => {
+            throw new Error("engine unavailable")
+        },
+        storedTabs: () => [BOARD_TAB_ID],
+        closeTab: (value: GuiSession) => closed.push(value),
+    }
+
+    await clearStaleBoardTabs([{ session: session(), directory: "/repo" }], ports)
+
+    assert.deepEqual(closed, [])
+})
+
+test("setup open alerts without a session", async () => {
+    const h = setupHarness({ session: null })
+
+    h.controller.open()
+    await settle()
+
+    assert.deepEqual(h.alerts, [{ title: "title", description: "board.noSession" }])
+    assert.deepEqual(h.board.queries, [])
+})
+
+test("setup open shows the board as a popup when that view is configured", async () => {
+    const h = setupHarness({ view: "popup" })
+
+    h.controller.open()
+    await settle()
+
+    assert.deepEqual(h.popups, [session()])
+    assert.deepEqual(h.sides, [])
+})
+
+test("setup open shows the board in the side panel when that view is configured", async () => {
     const h = setupHarness()
+
+    h.controller.open()
+    await settle()
+
+    assert.deepEqual(h.sides, [session()])
+    assert.deepEqual(h.popups, [])
+})
+
+test("setup open leaves the side panel alone in a workspace without a board", async () => {
+    const h = setupHarness({ presence: "absent" })
+
+    h.controller.open()
+    await settle()
+
+    assert.deepEqual(h.sides, [])
+    assert.deepEqual(h.popups, [])
+    assert.deepEqual(h.board.closed, [])
+    assert.deepEqual(h.toasts, [{ description: "board.notInitializedDetail", variant: "default" }])
+})
+
+test("setup open clears a stale board tab in a workspace without a board", async () => {
+    const h = setupHarness({ presence: "absent" })
+    h.board.stored = [BOARD_TAB_ID]
+
+    h.controller.open()
+    await settle()
+
+    assert.deepEqual(h.board.closed, [session()])
+    assert.deepEqual(h.sides, [])
+})
+
+test("setup open keeps the board available when its presence is unknown", async () => {
+    const h = setupHarness()
+    h.board.presence = async () => {
+        throw new Error("engine unavailable")
+    }
+
+    h.controller.open()
+    await settle()
+
+    assert.deepEqual(h.sides, [session()])
+    assert.deepEqual(h.toasts, [])
+})
+
+test("setup switchView toggles the side panel to a popup and toasts", async () => {
+    const h = setupHarness()
+
     h.controller.switchView()
+    await settle()
+
     assert.deepEqual(h.viewModes, ["popup"])
     assert.deepEqual(h.popups, [session()])
     assert.deepEqual(h.toasts, [{ description: "Fleet board opens as a popup.", variant: "default" }])
+})
+
+test("setup switchView toggles a popup back to the side panel and toasts", async () => {
+    const h = setupHarness({ view: "popup" })
 
     h.controller.switchView()
-    assert.deepEqual(h.viewModes, ["popup", "side"])
-    assert.deepEqual(h.sides, [session()])
-    assert.deepEqual(h.toasts.at(-1), { description: "Fleet board opens in the side panel.", variant: "default" })
+    await settle()
 
+    assert.deepEqual(h.viewModes, ["side"])
+    assert.deepEqual(h.sides, [session()])
+    assert.deepEqual(h.toasts, [{ description: "Fleet board opens in the side panel.", variant: "default" }])
+})
+
+test("setup switchView alerts without a session", async () => {
     const empty = setupHarness({ session: null })
+
     empty.controller.switchView()
+    await settle()
+
     assert.deepEqual(empty.alerts, [{ title: "title", description: "board.noSession" }])
+})
+
+test("setup switchView keeps the current view in a workspace without a board", async () => {
+    const h = setupHarness({ presence: "absent" })
+
+    h.controller.switchView()
+    await settle()
+
+    assert.deepEqual(h.viewModes, [])
+    assert.deepEqual(h.sides, [])
+    assert.deepEqual(h.toasts, [{ description: "board.notInitializedDetail", variant: "default" }])
 })
 
 test("setup run starts ticks and reports the reason or a generic empty result", async () => {
