@@ -2,9 +2,10 @@
 
 Pause is engine state, not a conversation state. The only supported way to stop
 automatic fleet ticks is the engine pause marker. The loop never keeps a private
-stop flag and never refuses ticks one by one: a tick that begins while the
-marker is set resolves once through the tick protocol, acknowledges the pause,
-and ends without board work.
+stop flag and never refuses ticks one by one: an automatic (non-forced) tick
+that begins while the marker is set resolves once through the tick protocol,
+acknowledges the pause, and ends without board work; a forced tick proceeds
+with board work.
 
 ## The marker
 
@@ -60,9 +61,10 @@ pause marker through `loop_preflight`. A forced tick calls it with
 - `{ "action": "error", "reason": "..." }`: report the reason once and end the
   turn without board work; the pause state is unknown.
 
-A tick that was already queued when the pause landed therefore resolves to one
-acknowledgement. It is not a refusal, it does not create a conversational stop
-state, and no further tick is admitted while the marker exists.
+An automatic (non-forced) tick that was already queued when the pause landed
+therefore resolves to one acknowledgement. It is not a refusal, it does not
+create a conversational stop state, and no further automatic tick is admitted
+while the marker exists; a forced tick instead proceeds with board work.
 
 ## Pausing
 
