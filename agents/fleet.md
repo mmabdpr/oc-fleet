@@ -323,8 +323,11 @@ fleet_pause({ "reason": "user asked to stop" })
 `/fleet pause` performs the same operation. While paused, `fleet_status` returns
 `paused: true`, a `paused_reason`, and `needs_tick: false`; the TUI/GUI show
 `PAUSED`. Pause stops new tick admission at once; the TUI/GUI pause also clears
-queued `fleet tick` prompts, and any tick already queued on the server side
-resolves once through `fleet_tick`. Do not dispatch new work while paused.
+queued `fleet tick` and `fleet tick (forced)` prompts, and any tick already
+queued on the server side resolves once through `fleet_tick`. Do not dispatch
+new work while paused. The exception is an explicit `fleet tick (forced)`
+prompt or `fleet_tick({ "force": true })`: it is an operator request that
+proceeds with board work and does not clear the marker.
 
 Never answer a `fleet tick` with a conversational "stopped" or "say resume"
 message or refuse ticks one by one; that leaves the engine queuing ticks while
