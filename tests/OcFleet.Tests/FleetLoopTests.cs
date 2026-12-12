@@ -53,6 +53,67 @@ public sealed class FleetLoopTests
     }
 
     [Fact]
+    public void PausedIdleLoopCompactsAtTheContextLimit()
+    {
+        // Arrange
+        using var repo = new TestRepo();
+        var loop = new FleetLoop(repo.Root);
+        _ = loop.Pause("context recovery");
+
+        // Act
+        var decision = loop.Decide(new LoopObservation
+        {
+            ContextTokens = FleetLoop.ContextLimit,
+        });
+
+        // Assert
+        Assert.Equal("compact", decision.Action);
+        Assert.True(decision.Paused);
+        Assert.Equal(FleetLoop.ContextLimit, decision.ContextLimit);
+        Assert.Contains("paused", decision.Reason, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void PausedIdleLoopBelowTheContextLimitWaits()
+    {
+        // Arrange
+        using var repo = new TestRepo();
+        var loop = new FleetLoop(repo.Root);
+        _ = loop.Pause("context recovery");
+
+        // Act
+        var decision = loop.Decide(new LoopObservation
+        {
+            ContextTokens = FleetLoop.ContextLimit - 1,
+        });
+
+        // Assert
+        Assert.Equal("wait", decision.Action);
+        Assert.True(decision.Paused);
+    }
+
+    [Fact]
+    public void PausedWorkingLoopDoesNotCompact()
+    {
+        // Arrange
+        using var repo = new TestRepo();
+        var loop = new FleetLoop(repo.Root);
+        _ = loop.Pause("context recovery");
+
+        // Act
+        var decision = loop.Decide(new LoopObservation
+        {
+            ContextTokens = FleetLoop.ContextLimit + 1,
+            SessionBusyAt = 200,
+            SessionIdleAt = 100,
+        });
+
+        // Assert
+        Assert.Equal("wait", decision.Action);
+        Assert.Equal("working", decision.Phase);
+    }
+
+    [Fact]
     public void NoProgressBacksOffUntilTheBoardChanges()
     {
         using var repo = new TestRepo();

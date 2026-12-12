@@ -219,6 +219,22 @@ public sealed class FleetLoop
 
         if (paused && !observation.Force)
         {
+            // Compaction is maintenance, not a tick: a paused idle loop still
+            // gets its context bounded before the pause early return.
+            if (phase == "idle"
+                && observation.ContextTokens is int pausedTokens
+                && pausedTokens >= ContextLimit)
+            {
+                return Decision(
+                    "compact",
+                    $"loop context is {pausedTokens} tokens; compacting while paused",
+                    paused,
+                    status,
+                    observation,
+                    phase,
+                    state);
+            }
+
             return Decision("wait", PauseReason(pause), paused, status, observation, phase, state);
         }
 

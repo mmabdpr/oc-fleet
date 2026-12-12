@@ -431,6 +431,65 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         }
     }
 
+    const existingLoopSession = async (projectRoot: string): Promise<string | undefined> => {
+        for (const candidate of await loopIDsFor(projectRoot)) {
+            const info = await getSessionInfo(candidate)
+            if (info && ownsSession(projectRoot, info)) {
+                loopSessions.set(projectRoot, candidate)
+                return candidate
+            }
+        }
+        return undefined
+    }
+
+    // Context maintenance is not tick admission. While paused the engine denies
+    // the ticker claim, so every poll still bounds an existing loop session
+    // without creating one, prompting the loop, or touching board work.
+    const maintainPausedLoopContext = async (projectRoot: string): Promise<void> => {
+        if (disposed) {
+            return
+        }
+        let status: LoopStatus | undefined
+        try {
+            status = await deps.engine(projectRoot).call<LoopStatus>("loop_status", {}, projectRoot)
+        } catch (error) {
+            deps.console.warn(`[oc-fleet] could not read loop status for context maintenance: ${message(error)}`)
+            return
+        }
+        if (status?.paused !== true || typeof status.context_limit !== "number" || status.context_limit <= 0) {
+            return
+        }
+        const sessionID = await existingLoopSession(projectRoot)
+        if (!sessionID) {
+            return
+        }
+        const usage = await contextTokens(sessionID)
+        if (usage === null || usage < status.context_limit) {
+            return
+        }
+        const session = await observeSession(sessionID)
+        let decision: LoopDecision | undefined
+        try {
+            decision = await deps.engine(projectRoot).call<LoopDecision>(
+                "loop_decision",
+                {
+                    force: false,
+                    context_tokens: usage,
+                    session,
+                    compaction_failed: false,
+                },
+                projectRoot,
+            )
+        } catch (error) {
+            deps.console.warn(`[oc-fleet] could not evaluate paused loop context: ${message(error)}`)
+            return
+        }
+        if (decision?.action !== "compact") {
+            return
+        }
+        await compactLoopSession(sessionID, usage)
+    }
+
     const loopSessionDeps: LoopSessionDeps = {
         resolveParent: resolveLoopParent,
         liveSession: (projectRoot) => loopSessions.get(projectRoot),
@@ -486,6 +545,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             return fail("fleet board is not initialized")
         }
         if (preflight.paused && !force) {
+            await maintainPausedLoopContext(projectRoot)
             return fail(pausedMessage(preflight.paused_reason))
         }
 
@@ -646,25 +706,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     }
 
     const loopInfo = async (projectRoot: string) => {
-        const stored = await ctx.storage.get(sessionKeyFor(projectRoot)).catch(() => undefined)
-        const legacy = await ctx.storage.get(LOOP_SESSION_KEY).catch(() => undefined)
-        const candidates = [loopSessions.get(projectRoot), stored, legacy].filter(
-            (value): value is string => typeof value === "string" && value.length > 0,
-        )
-        let sessionID: string | null = null
-        for (const candidate of candidates) {
-            try {
-                const info = await ctx.session.get({ sessionID: candidate })
-                if (!ownsSession(projectRoot, info)) {
-                    continue
-                }
-                sessionID = candidate
-                loopSessions.set(projectRoot, candidate)
-                break
-            } catch {
-                // Try the next candidate.
-            }
-        }
+        const sessionID = await existingLoopSession(projectRoot)
         if (!sessionID) {
             loopSessions.delete(projectRoot)
             const status = (await deps
@@ -1805,11 +1847,17 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     const timer = deps.setInterval(() => {
         for (const projectRoot of tickRoots) {
             void claimTicker(projectRoot).then((claimed) => {
-                if (!claimed) {
+                if (claimed) {
+                    void runTick(projectRoot).catch((error: unknown) => {
+                        deps.console.error(`[oc-fleet] tick loop: ${message(error)}`)
+                    })
                     return
                 }
-                void runTick(projectRoot).catch((error: unknown) => {
-                    deps.console.error(`[oc-fleet] tick loop: ${message(error)}`)
+                // A denied claim means the engine is paused or another live
+                // ticker owns the loop. Only the paused path needs maintenance;
+                // the live owner bounds context through tick admission.
+                void maintainPausedLoopContext(projectRoot).catch((error: unknown) => {
+                    deps.console.error(`[oc-fleet] paused context maintenance: ${message(error)}`)
                 })
             })
         }

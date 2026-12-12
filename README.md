@@ -421,7 +421,10 @@ The board, not the chat, is the source of truth:
   avoids large new work as it approaches 340K, and treats 400K as a hard
   ceiling
 - the engine decides to run OpenCode full compaction at ~350K and continues in
-  the same session; the plugin executes it. The board is the durable handoff
+  the same session; the plugin executes it. The plugin checks context on every
+  15-second ticker poll: through tick admission while running, and through a
+  paused-maintenance path while the pause marker is set. The board is the
+  durable handoff
 - DCP compression is the early, cheap layer. Full compaction is the reliable
   second layer. Session rotation is an engine decision used only after a
   context-limit error, a failed compaction, or repeated tick failures
@@ -431,6 +434,13 @@ The board, not the chat, is the source of truth:
 
 These are absolute token budgets, not percentages. A 1M-token context window
 is a capacity limit, not a good working range.
+
+The threshold and trigger are shared engine/plugin behavior, not project
+configuration: every workspace that loads the installed plugin and engine gets
+the same ~350K compaction bound, including while automatic ticks are paused.
+Compaction is maintenance, not a tick: it never creates a loop session, never
+prompts the loop, and never performs board work. A paused loop stays paused
+until an explicit resume.
 
 Full compaction is deliberately invisible: it replaces old chat detail with a
 summary and continues in the same session. If a failure forces rotation, a
