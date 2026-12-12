@@ -1,4 +1,5 @@
-import { appendLoadingLog } from "./loading-log.ts"
+import { createLoadingLog } from "./loading-log.ts"
+import type { LoadingLog } from "./loading-log.ts"
 import {
     nodeEnginePorts,
     type EngineClock,
@@ -111,6 +112,7 @@ export class EngineClient {
     private readonly dotnet: string
     private readonly logging: boolean
     private readonly ports: EnginePorts
+    private readonly loading: LoadingLog
     private readonly clock: EngineClock
     private readonly environment: EngineEnvironment
     private readonly spawnProcess: EngineSpawn
@@ -133,6 +135,7 @@ export class EngineClient {
         this.lastRoot = root
         this.logging = options.logging ?? true
         this.ports = resolvePorts(options.ports)
+        this.loading = createLoadingLog(this.ports.filesystem)
         this.clock = this.ports.clock
         this.environment = this.ports.environment
         this.spawnProcess = this.ports.spawn
@@ -165,7 +168,7 @@ export class EngineClient {
 
     private log(event: string, data: Record<string, unknown> = {}, root = this.lastRoot): void {
         if (!this.logging) return
-        appendLoadingLog(root, event, {
+        this.loading.append(root, event, {
             ...data,
             root,
             owner_root: this.root,
