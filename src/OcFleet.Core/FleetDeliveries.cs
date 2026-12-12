@@ -54,6 +54,13 @@ public sealed record DeliveryRecord
     public bool Merged { get; init; }
     public string? MergedAt { get; init; }
     public string? MergeSha { get; init; }
+
+    /// <summary>
+    /// True when the provider reports the request closed without merging. A
+    /// closed request can never carry the stacked child, so its branch is
+    /// unavailable even while the parent task is still in review.
+    /// </summary>
+    public bool Closed { get; init; }
     public string? UpdatedAt { get; init; }
     public string? LastError { get; init; }
 }

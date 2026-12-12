@@ -3,7 +3,7 @@ import { Schema } from "effect"
 import { Command, MenuItem, Panel, Plugin, TitlebarItem, type Context } from "@opencode/plugin/gui"
 import { FleetGui, callServer, clearInbox } from "./gui-ipc"
 import { versionLabel } from "./version-label"
-import { deliveryView, attachmentCount, attachmentPath, attachmentSize } from "./ui-model"
+import { deliveryStack, deliveryView, attachmentCount, attachmentPath, attachmentSize } from "./ui-model"
 import type { AttachmentMetadata, AttachmentTask } from "./ui-model"
 import type { SelectOption } from "./ui-actions"
 import { attachmentFailure, createAttachmentActions, readPickedFileFromInput, type AttachmentPick } from "./ui-actions"
@@ -1001,6 +1001,9 @@ export function Board(props: {
                                                                 {item.delivery?.pull_request_number ? (
                                                                     <span>{`PR #${item.delivery.pull_request_number} · CI ${item.delivery.checks_state ?? "?"} · review ${item.delivery.review_state ?? "?"}`}</span>
                                                                 ) : null}
+                                                                {deliveryStack(item.delivery) ? (
+                                                                    <span>{deliveryStack(item.delivery)}</span>
+                                                                ) : null}
                                                             </div>
                                                             {item.blocked_reason ? (
                                                                 <div
@@ -1779,6 +1782,9 @@ export function TaskDetailPanel(props: {
                                 <div
                                     style={d.muted}
                                 >{`${deliveryView(task()!.delivery)?.checks} · review ${deliveryView(task()!.delivery)?.review} · ${deliveryView(task()!.delivery)?.merge}`}</div>
+                                <Show when={deliveryStack(task()!.delivery)}>
+                                    <div style={d.muted}>{deliveryStack(task()!.delivery)}</div>
+                                </Show>
                             </div>
                         </Show>
 
