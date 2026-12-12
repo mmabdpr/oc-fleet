@@ -59,6 +59,19 @@ public sealed record FleetTask
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<TaskEventRecord>? Events { get; init; }
+
+    /// <summary>
+    /// Attachment metadata, populated only for task detail reads. List payloads
+    /// omit the field so they stay unchanged.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<FleetAttachment>? Attachments { get; init; }
+
+    /// <summary>
+    /// Number of attachments, populated only for task detail reads.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? AttachmentCount { get; init; }
 }
 
 public sealed record FleetTaskLink

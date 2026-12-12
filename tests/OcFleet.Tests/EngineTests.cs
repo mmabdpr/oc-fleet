@@ -857,7 +857,7 @@ public sealed class EngineTests
         _ = board.AddTask(new AddTaskRequest { Title = "First" });
 
         // Act
-        var task = board.GetTask("T-0001", includeReviews: true);
+        var task = board.GetTask("T-0001", includeReviews: true, includeAttachments: false);
 
         // Assert
         Assert.Equal("T-0001", task.Id);
@@ -871,7 +871,7 @@ public sealed class EngineTests
         var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
 
         // Act
-        var exception = Record.Exception(() => board.GetTask("T-9999", includeReviews: false));
+        var exception = Record.Exception(() => board.GetTask("T-9999", includeReviews: false, includeAttachments: false));
 
         // Assert
         var fleetException = Assert.IsType<FleetException>(exception);
@@ -5368,6 +5368,21 @@ public sealed class EngineTests
             UpdatedAt = "2026-01-01T00:00:00Z",
         };
 
+    private static FleetAttachment MakeAttachment(
+        string id = "A-1",
+        string taskId = "T-0001") => new()
+        {
+            Id = id,
+            TaskId = taskId,
+            OriginalFileName = "notes.txt",
+            DisplayName = "notes.txt",
+            MediaType = "text/plain",
+            ByteSize = 6,
+            Sha256 = "abc",
+            CreatedAt = "2026-01-01T00:00:00Z",
+            StoragePath = $".fleet/attachments/{taskId}/{id}",
+        };
+
     private static BoardStatus MakeStatus(
         StatusCounts? counts = null,
         string? capacityReason = null,
@@ -5708,6 +5723,18 @@ public sealed class EngineTests
 
         public bool? LastIncludeReviews { get; private set; }
 
+        public bool? LastIncludeAttachments { get; private set; }
+
+        public AddAttachmentRequest? LastAttachmentRequest { get; private set; }
+
+        public string? LastAttachmentId { get; private set; }
+
+        public FleetAttachment Attachment { get; set; } = MakeAttachment();
+
+        public IReadOnlyList<FleetAttachment> AttachmentList { get; set; } = [];
+
+        public byte[] AttachmentContent { get; set; } = [];
+
         public string? LastOwner { get; private set; }
 
         public string? LastSession { get; private set; }
@@ -5813,11 +5840,12 @@ public sealed class EngineTests
             return Tasks;
         }
 
-        public FleetTask GetTask(string id, bool includeReviews)
+        public FleetTask GetTask(string id, bool includeReviews, bool includeAttachments)
         {
             Calls.Add("show");
             LastId = id;
             LastIncludeReviews = includeReviews;
+            LastIncludeAttachments = includeAttachments;
             if (GetTaskError is not null)
             {
                 throw GetTaskError;
@@ -5863,6 +5891,45 @@ public sealed class EngineTests
             LastId = id;
             LastSession = session;
             return Task;
+        }
+
+        public FleetAttachment AddAttachment(AddAttachmentRequest request)
+        {
+            Calls.Add("attach_file");
+            LastId = request.TaskId;
+            LastAttachmentRequest = request;
+            return Attachment;
+        }
+
+        public IReadOnlyList<FleetAttachment> ListAttachments(string id)
+        {
+            Calls.Add("attachments");
+            LastId = id;
+            return AttachmentList;
+        }
+
+        public FleetAttachment GetAttachment(string id, string attachmentId)
+        {
+            Calls.Add("get_attachment");
+            LastId = id;
+            LastAttachmentId = attachmentId;
+            return Attachment;
+        }
+
+        public byte[] OpenAttachment(string id, string attachmentId)
+        {
+            Calls.Add("open_attachment");
+            LastId = id;
+            LastAttachmentId = attachmentId;
+            return AttachmentContent;
+        }
+
+        public void RemoveAttachment(string id, string attachmentId, string actor)
+        {
+            Calls.Add("remove_attachment");
+            LastId = id;
+            LastAttachmentId = attachmentId;
+            LastActor = actor;
         }
 
         public FleetTask Heartbeat(string id, int? minutes)

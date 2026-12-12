@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using OcFleet.Core;
 using OcFleet.Engine;
@@ -119,6 +120,153 @@ public sealed class EngineCoverageTests
         // Assert
         Assert.False(result.GetBoolean());
         Assert.False(File.Exists(FleetRoot.TickerPath(harness.Root)));
+    }
+
+    [Fact]
+    public void AttachFileStoresAttachmentAndReportsMetadata()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var taskId = AddTask(harness);
+        var content = Convert.ToBase64String(Encoding.UTF8.GetBytes("hello"));
+        var parameters = AttachmentParameters(taskId, content);
+
+        // Act
+        var result = Json(harness.Dispatch("attach_file", parameters));
+
+        // Assert
+        Assert.StartsWith("A-", result.GetProperty("id").GetString(), StringComparison.Ordinal);
+        Assert.Equal(taskId, result.GetProperty("task_id").GetString());
+        Assert.Equal("notes.txt", result.GetProperty("original_file_name").GetString());
+        Assert.Equal("text/plain", result.GetProperty("media_type").GetString());
+        Assert.Equal(5, result.GetProperty("byte_size").GetInt64());
+        Assert.True(File.Exists(Path.Combine(harness.Root, result.GetProperty("storage_path").GetString()!)));
+    }
+
+    [Fact]
+    public void AttachmentsListsStoredAttachmentMetadata()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var taskId = AddTask(harness);
+        _ = harness.Dispatch("attach_file", AttachmentParameters(taskId, Content("hello")));
+
+        // Act
+        var result = Json(harness.Dispatch("attachments", JsonSerializer.Serialize(new { id = taskId })));
+
+        // Assert
+        Assert.Equal(1, result.GetArrayLength());
+        Assert.Equal("notes.txt", result[0].GetProperty("original_file_name").GetString());
+        Assert.Equal("text/plain", result[0].GetProperty("media_type").GetString());
+    }
+
+    [Fact]
+    public void OpenAttachmentReturnsStoredBytesAndMetadata()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var taskId = AddTask(harness);
+        var attached = Json(harness.Dispatch("attach_file", AttachmentParameters(taskId, Content("hello"))));
+        var attachmentId = attached.GetProperty("id").GetString()!;
+
+        // Act
+        var result = Json(
+            harness.Dispatch(
+                "open_attachment",
+                JsonSerializer.Serialize(new { id = taskId, attachment_id = attachmentId })));
+
+        // Assert
+        Assert.Equal(attachmentId, result.GetProperty("attachment").GetProperty("id").GetString());
+        Assert.Equal("hello", Encoding.UTF8.GetString(Convert.FromBase64String(
+            result.GetProperty("content_base64").GetString()!)));
+    }
+
+    [Fact]
+    public void RemoveAttachmentDeletesTheStoredBytes()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var taskId = AddTask(harness);
+        var attached = Json(harness.Dispatch("attach_file", AttachmentParameters(taskId, Content("hello"))));
+        var attachmentId = attached.GetProperty("id").GetString()!;
+        var storagePath = attached.GetProperty("storage_path").GetString()!;
+
+        // Act
+        var result = Json(
+            harness.Dispatch(
+                "remove_attachment",
+                JsonSerializer.Serialize(new { id = taskId, attachment_id = attachmentId })));
+
+        // Assert
+        Assert.True(result.GetProperty("removed").GetBoolean());
+        Assert.Equal(attachmentId, result.GetProperty("attachment_id").GetString());
+        Assert.False(File.Exists(Path.Combine(harness.Root, storagePath)));
+    }
+
+    [Fact]
+    public void AttachFileRejectsMalformedBase64()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var taskId = AddTask(harness);
+
+        // Act
+        var exception = Assert.Throws<FleetException>(
+            () => harness.Dispatch("attach_file", AttachmentParameters(taskId, "not base64!")));
+
+        // Assert
+        Assert.Equal("invalid_params", exception.Code);
+        Assert.Equal("content must be base64", exception.Message);
+    }
+
+    [Fact]
+    public void ShowIncludesAttachmentMetadataAndCount()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var taskId = AddTask(harness);
+        _ = harness.Dispatch("attach_file", AttachmentParameters(taskId, Content("hello")));
+
+        // Act
+        var result = Json(harness.Dispatch("show", JsonSerializer.Serialize(new { id = taskId })));
+
+        // Assert
+        Assert.Equal(1, result.GetProperty("attachment_count").GetInt32());
+        Assert.Equal(1, result.GetProperty("attachments").GetArrayLength());
+        Assert.Equal("notes.txt", result.GetProperty("attachments")[0].GetProperty("display_name").GetString());
+    }
+
+    [Fact]
+    public void ShowReportsZeroAttachmentsForATaskWithoutAny()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var taskId = AddTask(harness);
+
+        // Act
+        var result = Json(harness.Dispatch("show", JsonSerializer.Serialize(new { id = taskId })));
+
+        // Assert
+        Assert.Equal(0, result.GetProperty("attachment_count").GetInt32());
+        Assert.Equal(0, result.GetProperty("attachments").GetArrayLength());
+    }
+
+    private static string Content(string value) =>
+        Convert.ToBase64String(Encoding.UTF8.GetBytes(value));
+
+    private static string AttachmentParameters(string taskId, string content) =>
+        JsonSerializer.Serialize(new
+        {
+            id = taskId,
+            file_name = "notes.txt",
+            media_type = "text/plain",
+            content,
+        });
+
+    private static string AddTask(Harness harness)
+    {
+        var task = Json(harness.Dispatch("add", """{"title":"attachment host"}"""));
+        return task.GetProperty("id").GetString()!;
     }
 
     private static JsonElement Json(object value) =>

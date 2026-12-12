@@ -278,10 +278,13 @@ public sealed partial class FleetBoard
         };
     }
 
-    private FleetAttachment GetAttachment(string taskId, string attachmentId)
+    public FleetAttachment GetAttachment(string taskId, string attachmentId)
     {
+        var task = AttachmentRules.ValidateSegment(taskId, "task id");
+        var id = AttachmentRules.ValidateSegment(attachmentId, "attachment id");
         using var database = Contexts.Create();
-        return AttachmentMapping.ToDomain(RequireAttachment(database, taskId, attachmentId));
+        _ = RequireTask(database, task);
+        return AttachmentMapping.ToDomain(RequireAttachment(database, task, id));
     }
 
     private bool HasAttachmentRecord(string taskId, string attachmentId)

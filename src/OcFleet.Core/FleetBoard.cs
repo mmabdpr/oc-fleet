@@ -321,7 +321,7 @@ public sealed partial class FleetBoard
         return GetTask(taskId);
     }
 
-    public FleetTask GetTask(string taskId, bool includeReviews = false)
+    public FleetTask GetTask(string taskId, bool includeReviews = false, bool includeAttachments = false)
     {
         using var database = _contexts.Create();
         var task = GetTask(database, taskId, includeReviews);
@@ -335,7 +335,18 @@ public sealed partial class FleetBoard
             CanFinish = canFinish,
             ArchivedAt = archived?.ArchivedAt,
         };
-        return result;
+
+        if (!includeAttachments)
+        {
+            return result;
+        }
+
+        var attachments = ListAttachments(taskId);
+        return result with
+        {
+            Attachments = attachments,
+            AttachmentCount = attachments.Count,
+        };
     }
 
     private string? LoadSyncReference(string taskId)
