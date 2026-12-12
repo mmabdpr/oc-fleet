@@ -6,6 +6,26 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { PluginContextProvider } from "@opencode/plugin/tui"
 import plugin from "../src/tui.tsx"
 import type { BoardStatus, BoardTask, LoopInfo, LoopState, QuotaPlan, Stats, SyncStatus } from "../src/tui-types.ts"
+import { createFleetActions, type DialogPort, type FleetActionPorts } from "../src/tui-controller.ts"
+
+const directEngine = vi.hoisted(() => {
+    const calls: Array<{ method: string; params?: Record<string, unknown>; root: string }> = []
+    const roots: string[] = []
+    const client = {
+        call: async (method: string, params: Record<string, unknown> | undefined, root: string) => {
+            calls.push({ method, params, root })
+            return {}
+        },
+    }
+    return { calls, roots, client }
+})
+
+vi.mock("../src/engine", () => ({
+    engineFor: (root: string) => {
+        directEngine.roots.push(root)
+        return directEngine.client
+    },
+}))
 
 type ViewMode = "panel" | "popup"
 type PanelInput = { name: string; focused: boolean; close: () => void }
@@ -365,6 +385,40 @@ function layer(harness: Harness, priority: number): KeyLayer {
     const match = harness.layers.find((item) => item.priority === priority)
     if (!match) throw new Error(`missing keymap layer: ${priority}`)
     return match
+}
+
+const silentDialog: DialogPort = {
+    alert: async () => {},
+    confirm: async () => undefined,
+    prompt: async () => undefined,
+    select: async () => undefined,
+}
+
+function createActionPorts(overrides: Partial<FleetActionPorts> = {}): FleetActionPorts {
+    return {
+        root: () => "/repo",
+        viewMode: () => "panel",
+        setViewMode: () => {},
+        routeIsSession: () => false,
+        openPanel: () => true,
+        closePanel: () => {},
+        dialog: silentDialog,
+        toast: () => {},
+        logError: () => {},
+        currentSession: () => undefined,
+        focusSession: () => true,
+        navigateSession: () => {},
+        call: async () => ({}),
+        initDirect: async () => ({}),
+        ensure: async () => ({}),
+        loop: async () => ({ paused: false }),
+        tick: async () => ({ started: false }),
+        pause: async () => ({ paused: false }),
+        resume: async () => ({}),
+        inboxList: async () => [],
+        inboxCancel: async () => ({}),
+        ...overrides,
+    }
 }
 
 function makeTask(overrides: Partial<BoardTask> = {}): BoardTask {
@@ -1286,6 +1340,67 @@ describe("TUI board interaction wiring", () => {
 })
 
 describe("TUI host wiring (collaboration tests)", () => {
+    it("initializes through the direct port when the home route has no session RPC", async () => {
+        const initDirect = vi.fn(async () => ({}))
+        const call = vi.fn(async () => {
+            throw new Error("RPC call failed")
+        })
+        const toasts: ToastCall[] = []
+        const actions = createFleetActions(
+            createActionPorts({
+                routeIsSession: () => false,
+                call,
+                initDirect,
+                toast: (text, variant) => {
+                    toasts.push({ message: text, variant })
+                },
+            }),
+        )
+
+        await actions.init()
+
+        expect(initDirect).toHaveBeenCalledTimes(1)
+        expect(call).not.toHaveBeenCalled()
+        expect(toasts).toContainEqual({ message: "Fleet initialized.", variant: undefined })
+        expect(toasts.some((toast) => toast.variant === "error")).toBe(false)
+        expect(toasts.some((toast) => toast.message.includes("RPC call failed"))).toBe(false)
+        expect(toasts.some((toast) => toast.message.includes("Open a session first"))).toBe(false)
+    })
+
+    it("calls the engine directly from the home route when session RPC fails", async () => {
+        const harness = createHarness({ route: { type: "home" } })
+        harness.engine.on("init", () => {
+            throw new Error("RPC call failed")
+        })
+        directEngine.calls.length = 0
+        directEngine.roots.length = 0
+        await plugin.setup(harness.context)
+
+        await command(harness, "oc-fleet.init").run()
+
+        expect(directEngine.roots).toEqual(["/sessions/repo"])
+        expect(directEngine.calls).toEqual([{ method: "init", params: {}, root: "/sessions/repo" }])
+        expect(harness.engine.calls.some((call) => call.method === "init")).toBe(false)
+        expect(harness.toasts).toContainEqual({ message: "Fleet initialized.", variant: "success" })
+        expect(harness.toasts.some((toast) => toast.variant === "error")).toBe(false)
+        expect(harness.toasts.some((toast) => toast.message.includes("Open a session first"))).toBe(false)
+        expect(harness.opens).toHaveLength(0)
+    })
+
+    it("keeps in-session init on the session RPC", async () => {
+        const harness = createHarness()
+        harness.engine.on("init", () => ({}))
+        directEngine.calls.length = 0
+        await plugin.setup(harness.context)
+
+        await command(harness, "oc-fleet.init").run()
+
+        expect(harness.engine.calls.filter((call) => call.method === "init")).toHaveLength(1)
+        expect(directEngine.calls).toHaveLength(0)
+        expect(harness.toasts).toContainEqual({ message: "Fleet initialized.", variant: "success" })
+        expect(harness.opens).toHaveLength(1)
+    })
+
     it("routes every palette command through the host ports", async () => {
         const harness = createHarness()
         wireFullBoard(harness)
