@@ -4,6 +4,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { ENGINE_PROTOCOL, ENGINE_VERSION } from "../src/engine.ts"
+import { LOOP_SESSION_KEY } from "../src/loop-session.ts"
 import { flush, harness, sessionInfo } from "./support/server-boundary.ts"
 
 // ---------------------------------------------------------------------------
@@ -94,6 +95,69 @@ test("rpc roots are remembered for the ticker loop", async () => {
             .filter((call) => call.method === "loop_ticker" && call.params.action === "claim")
             .map((call) => call.root)
         assert.deepEqual(claims.sort(), ["/other", "/repo"])
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("fleet_pause records the reason and interrupts the loop session", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.storage.values.set(LOOP_SESSION_KEY, "ses_loop")
+        h.setEngine("loop_pause", (params) => ({
+            paused: true,
+            paused_reason: typeof params.reason === "string" ? params.reason : undefined,
+        }))
+        h.setEngine("loop_status", () => ({ paused: true, ticks: 2 }))
+
+        // Act
+        const result = await h.tool("fleet_pause").execute({ reason: "maintenance" }, { sessionID: "ses_root" })
+
+        // Assert
+        assert.deepEqual(JSON.parse(result.content), {
+            paused: true,
+            session: "ses_loop",
+            paused_reason: "maintenance",
+        })
+        assert.deepEqual(h.sessionCalls.interrupt, ["ses_loop"])
+        const pauseCall = h.engineCalls.find((call) => call.method === "loop_pause")
+        assert.deepEqual(pauseCall?.params, { reason: "maintenance" })
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("fleet_pause from the loop session does not interrupt itself", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.storage.values.set(LOOP_SESSION_KEY, "ses_loop")
+        h.setEngine("loop_pause", () => ({ paused: true, paused_reason: "user requested" }))
+
+        // Act
+        await h.tool("fleet_pause").execute({}, { sessionID: "ses_loop" })
+
+        // Assert
+        assert.deepEqual(h.sessionCalls.interrupt, [])
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("fleet_resume clears the engine pause through the tool contract", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        // Act
+        const result = await h.tool("fleet_resume").execute({}, { sessionID: "ses_root" })
+
+        // Assert
+        assert.deepEqual(JSON.parse(result.content), { paused: false })
+        assert.ok(h.engineCalls.some((call) => call.method === "loop_resume"))
     } finally {
         h.runCleanup()
         await flush()

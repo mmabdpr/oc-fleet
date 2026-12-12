@@ -1586,3 +1586,25 @@ test("createActionApi adapts call, dialogs, select, and toast variants", async (
         { text: "error", variant: "error" },
     ])
 })
+
+test("counts line shows the pause reason", () => {
+    // Arrange
+    const paused = status({ paused: true, paused_reason: "maintenance" })
+
+    // Act
+    const line = countsLine(paused)
+
+    // Assert
+    assert.equal(line, "PAUSED · maintenance · 1 ready · 2 doing · 3 review · 4 blocked · 5 done")
+})
+
+test("tick line shows the pause reason instead of hidden reasons", () => {
+    // Arrange
+    const paused = status({ paused: true, paused_reason: "maintenance", reasons: ["queued tick"] })
+
+    // Act
+    const line = tickLine(paused, loopInfo({ session: "S-1", running: false }))
+
+    // Assert
+    assert.equal(line, "needs tick: suppressed (paused: maintenance) · loop idle")
+})

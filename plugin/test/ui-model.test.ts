@@ -270,6 +270,7 @@ test("loop view prefers engine state and falls back to loop info", () => {
         phase: "idle",
         ticks: 0,
         failures: 0,
+        pausedReason: undefined,
         next: undefined,
         backoffSeconds: 0,
     })
@@ -282,6 +283,7 @@ test("loop view prefers engine state and falls back to loop info", () => {
         phase: "running",
         ticks: 4,
         failures: 0,
+        pausedReason: undefined,
         next: undefined,
         backoffSeconds: 0,
     })
@@ -302,6 +304,7 @@ test("loop view prefers engine state and falls back to loop info", () => {
         phase: "waiting",
         ticks: 0,
         failures: 2,
+        pausedReason: undefined,
         next: "2026-01-02T00:00:00Z",
         backoffSeconds: 30,
     })
@@ -374,6 +377,7 @@ test("status view surfaces counts, capacity, and tick state", () => {
         counts: {},
         wip: undefined,
         paused: false,
+        pausedReason: undefined,
         needsTick: false,
         reasons: [],
         capacity: "capacity unknown",
@@ -382,6 +386,7 @@ test("status view surfaces counts, capacity, and tick state", () => {
         counts: {},
         wip: { doing: 0, max: 2, review: 0, load: 0, max_load: 2, mode: "normal" },
         paused: true,
+        pausedReason: undefined,
         needsTick: true,
         reasons: [],
         capacity: "capacity unknown",
@@ -392,6 +397,7 @@ test("status view surfaces counts, capacity, and tick state", () => {
         counts: { ready: 2 },
         wip: { doing: 0, max: 2, review: 0, load: 0, max_load: 2, mode: "normal" },
         paused: false,
+        pausedReason: undefined,
         needsTick: false,
         reasons: ["tick"],
         capacity: "capacity unknown",
@@ -514,4 +520,45 @@ test("renderTaskDetail keeps only the last ten activity events", () => {
 test("delivery view accepts a board delivery payload", () => {
     const delivery: Delivery = { checks_passing: 1, checks_total: 2, review_state: "BLOCK", mergeable: "DIRTY" }
     assert.equal(deliveryView(delivery)?.checks, "1/2 passing · 0 pending · 0 failing")
+})
+
+test("status view surfaces the pause reason", () => {
+    // Arrange
+    const status = boardStatus({ paused: true, paused_reason: "maintenance" })
+
+    // Act
+    const view = statusView(status)
+
+    // Assert
+    assert.equal(view.pausedReason, "maintenance")
+})
+
+test("loop view surfaces the loop pause reason", () => {
+    // Arrange
+    const loop: LoopInfo = { paused: true, paused_reason: "maintenance" }
+
+    // Act
+    const view = loopView(loop)
+
+    // Assert
+    assert.equal(view.pausedReason, "maintenance")
+})
+
+test("loop view prefers the observed pause reason", () => {
+    // Arrange
+    const loop: LoopInfo = { paused: true, paused_reason: "maintenance" }
+    const state: LoopState = {
+        ticks: 0,
+        consecutive_failures: 0,
+        context_limit: 100,
+        no_progress_backoff_seconds: 30,
+        paused: true,
+        paused_reason: "deploy",
+    }
+
+    // Act
+    const view = loopView(loop, state)
+
+    // Assert
+    assert.equal(view.pausedReason, "deploy")
 })

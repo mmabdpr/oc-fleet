@@ -33,6 +33,7 @@ type LoopStatus = {
     ticks?: number
     phase?: string
     paused?: boolean
+    paused_reason?: string | null
     waiting_for?: string | null
     next_tick_at?: string | null
     last_tick_at?: string | null
@@ -468,14 +469,21 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             return { started: false, reason }
         }
 
-        let preflight: { initialized?: boolean } | undefined
+        let preflight: { initialized?: boolean; paused?: boolean; paused_reason?: string | null } | undefined
         try {
-            preflight = await tickEngine.call<{ initialized?: boolean }>("loop_preflight", {}, projectRoot)
+            preflight = await tickEngine.call<{
+                initialized?: boolean
+                paused?: boolean
+                paused_reason?: string | null
+            }>("loop_preflight", {}, projectRoot)
         } catch (error) {
             return fail(message(error))
         }
         if (!preflight?.initialized) {
             return fail("fleet board is not initialized")
+        }
+        if (preflight.paused && !force) {
+            return fail(pausedMessage(preflight.paused_reason))
         }
 
         let sessionID: string
@@ -695,6 +703,51 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         }
     }
 
+    const pauseFleet = async (
+        projectRoot: string,
+        reason?: string,
+        requesterSession?: string,
+        exposeReason = false,
+    ) => {
+        const started = deps.now()
+        loading(projectRoot, "pause_start", { method: "pause", reason })
+        const paused = await deps
+            .engine(projectRoot)
+            .call<{ paused_reason?: string | null }>("loop_pause", reason ? { reason } : {}, projectRoot)
+        const pausedReason = typeof paused?.paused_reason === "string" ? paused.paused_reason : undefined
+        const info = await loopInfo(projectRoot)
+        const session = typeof info.session === "string" ? info.session : undefined
+        if (session && session !== requesterSession) {
+            await ctx.session.interrupt({ sessionID: session }).catch((error: unknown) => {
+                deps.console.error(`[oc-fleet] pause interrupt failed: ${message(error)}`)
+            })
+        }
+        loading(projectRoot, "pause_end", {
+            method: "pause",
+            ok: true,
+            duration_ms: deps.now() - started,
+            session,
+            paused_reason: pausedReason,
+        })
+        return {
+            paused: true,
+            ...(session ? { session } : {}),
+            ...(exposeReason && pausedReason ? { paused_reason: pausedReason } : {}),
+        }
+    }
+
+    const resumeFleet = async (projectRoot: string) => {
+        const started = deps.now()
+        loading(projectRoot, "resume_start", { method: "resume" })
+        await deps.engine(projectRoot).call("loop_resume", {}, projectRoot)
+        loading(projectRoot, "resume_end", {
+            method: "resume",
+            ok: true,
+            duration_ms: deps.now() - started,
+        })
+        return { paused: false }
+    }
+
     const rpcRoot = (input: unknown): string => {
         if (typeof input === "object" && input !== null && "root" in input) {
             const value = (input as { root?: unknown }).root
@@ -843,36 +896,10 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             }
         },
         pause: async (input) => {
-            const projectRoot = rpcRoot(input)
-            const started = deps.now()
-            loading(projectRoot, "pause_start", { method: "pause" })
-            await deps.engine(projectRoot).call("loop_pause", {}, projectRoot)
-            const info = await loopInfo(projectRoot)
-            const session = typeof info.session === "string" ? info.session : undefined
-            if (session) {
-                await ctx.session.interrupt({ sessionID: session }).catch((error: unknown) => {
-                    deps.console.error(`[oc-fleet] pause interrupt failed: ${message(error)}`)
-                })
-            }
-            loading(projectRoot, "pause_end", {
-                method: "pause",
-                ok: true,
-                duration_ms: deps.now() - started,
-                session,
-            })
-            return session ? { paused: true, session } : { paused: true }
+            return await pauseFleet(rpcRoot(input))
         },
         resume: async (input) => {
-            const projectRoot = rpcRoot(input)
-            const started = deps.now()
-            loading(projectRoot, "resume_start", { method: "resume" })
-            await deps.engine(projectRoot).call("loop_resume", {}, projectRoot)
-            loading(projectRoot, "resume_end", {
-                method: "resume",
-                ok: true,
-                duration_ms: deps.now() - started,
-            })
-            return { paused: false }
+            return await resumeFleet(rpcRoot(input))
         },
         loop: async (input) => {
             const projectRoot = rpcRoot(input)
@@ -940,6 +967,26 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         try {
             projectRoot = await sessionRoot(session)
             loading(projectRoot, "tool_start", { method: name, session })
+            if (name === "fleet_pause" || name === "fleet_resume") {
+                const result =
+                    name === "fleet_pause"
+                        ? await pauseFleet(
+                              projectRoot,
+                              typeof params.reason === "string" ? params.reason : undefined,
+                              session,
+                              true,
+                          )
+                        : await resumeFleet(projectRoot)
+                const content = JSON.stringify(result)
+                loading(projectRoot, "tool_end", {
+                    method: name,
+                    session,
+                    ok: true,
+                    duration_ms: deps.now() - started,
+                    content_chars: content.length,
+                })
+                return { content }
+            }
             const result = await deps.engine(projectRoot).call<{ content?: string }>(
                 "tool",
                 {
@@ -1006,6 +1053,21 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             description: "Read fleet counts, capacity, in-flight work, reviews, and whether a tick is needed.",
             input: schema({}),
             execute: runTool("fleet_status"),
+        })
+
+        editor.add({
+            name: "fleet_pause",
+            description:
+                "Pause automatic fleet ticks for this project. The pause marker is the only stop source; record why.",
+            input: schema({ reason: { type: "string" } }),
+            execute: runTool("fleet_pause"),
+        })
+
+        editor.add({
+            name: "fleet_resume",
+            description: "Resume automatic fleet ticks by clearing the engine pause marker.",
+            input: schema({}),
+            execute: runTool("fleet_resume"),
         })
 
         editor.add({
@@ -1694,6 +1756,10 @@ function resultDimensions(result: unknown): { rows?: number; counts?: unknown } 
     const rows = Array.isArray(record.tasks) ? record.tasks.length : undefined
     const counts = typeof record.counts === "object" && record.counts !== null ? record.counts : undefined
     return { rows, counts }
+}
+
+function pausedMessage(reason?: string | null): string {
+    return reason ? `fleet auto-ticks are paused: ${reason}` : "fleet auto-ticks are paused"
 }
 
 function message(error: unknown): string {
