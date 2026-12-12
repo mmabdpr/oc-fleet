@@ -8,8 +8,8 @@ import { nodeFilesystem, type PluginFilesystem } from "../../src/ports.ts"
 
 // Boundary kind (R-0003): contract tests for the real filesystem adapter plus
 // an in-memory fake for state-based unit and collaboration tests. Each contract
-// expectation is one filesystem behavior the loading log and version lookup
-// rely on.
+// expectation is one filesystem behavior the loading log, version lookup, and
+// file-backed maintenance lease rely on.
 
 function temporaryDirectory(t: TestContext): string {
     const directory = mkdtempSync(join(tmpdir(), "oc-fleet-filesystem-"))
@@ -149,6 +149,107 @@ export function defineFilesystemContracts(): void {
         assert.equal(readFileSync(target, "utf8"), "content")
     })
 
+    test("filesystem contract: join composes a relative path", () => {
+        // Arrange
+        const segments = [".fleet", "loop", "maintenance.lock"]
+
+        // Act
+        const path = nodeFilesystem.join(...segments)
+
+        // Assert
+        assert.equal(path, join(...segments))
+    })
+
+    test("filesystem contract: stat reports the modification time", (t) => {
+        // Arrange
+        const path = join(temporaryDirectory(t), "maintenance.lock")
+        writeFileSync(path, "owner")
+
+        // Act
+        const metadata = nodeFilesystem.stat(path)
+
+        // Assert
+        assert.equal(metadata.mtimeMs, statSync(path).mtimeMs)
+    })
+
+    test("filesystem contract: writeNew creates a file", (t) => {
+        // Arrange
+        const path = join(temporaryDirectory(t), "maintenance.lock")
+
+        // Act
+        nodeFilesystem.writeNew(path, '{"owner":"a"}')
+
+        // Assert
+        assert.equal(readFileSync(path, "utf8"), '{"owner":"a"}')
+    })
+
+    test("filesystem contract: writeNew refuses to overwrite an existing file", (t) => {
+        // Arrange
+        const path = join(temporaryDirectory(t), "maintenance.lock")
+        writeFileSync(path, "holder")
+
+        // Act
+        const attempt = () => nodeFilesystem.writeNew(path, "challenger")
+
+        // Assert
+        assert.throws(attempt, (error: NodeJS.ErrnoException) => error.code === "EEXIST")
+        assert.equal(readFileSync(path, "utf8"), "holder")
+    })
+
+    test("filesystem contract: link shares the source content", (t) => {
+        // Arrange
+        const directory = temporaryDirectory(t)
+        const source = join(directory, "maintenance.lock")
+        const target = join(directory, "maintenance.lock.release")
+        writeFileSync(source, "owner")
+
+        // Act
+        nodeFilesystem.link(source, target)
+
+        // Assert
+        assert.equal(readFileSync(target, "utf8"), "owner")
+        assert.equal(statSync(source).ino, statSync(target).ino)
+    })
+
+    test("filesystem contract: link refuses an existing target", (t) => {
+        // Arrange
+        const directory = temporaryDirectory(t)
+        const source = join(directory, "maintenance.lock")
+        const target = join(directory, "maintenance.lock.release")
+        writeFileSync(source, "owner")
+        writeFileSync(target, "holder")
+
+        // Act
+        const attempt = () => nodeFilesystem.link(source, target)
+
+        // Assert
+        assert.throws(attempt, (error: NodeJS.ErrnoException) => error.code === "EEXIST")
+        assert.equal(readFileSync(target, "utf8"), "holder")
+    })
+
+    test("filesystem contract: unlink removes the file", (t) => {
+        // Arrange
+        const path = join(temporaryDirectory(t), "maintenance.lock.release")
+        writeFileSync(path, "owner")
+
+        // Act
+        nodeFilesystem.unlink(path)
+
+        // Assert
+        assert.equal(existsSync(path), false)
+    })
+
+    test("filesystem contract: unlink reports a missing file", (t) => {
+        // Arrange
+        const path = join(temporaryDirectory(t), "maintenance.lock.release")
+
+        // Act
+        const attempt = () => nodeFilesystem.unlink(path)
+
+        // Assert
+        assert.throws(attempt, (error: NodeJS.ErrnoException) => error.code === "ENOENT")
+    })
+
     test("filesystem contract: remove deletes the file", (t) => {
         // Arrange
         const path = join(temporaryDirectory(t), "loading.jsonl.1")
@@ -201,12 +302,19 @@ export function memoryFilesystem(options: MemoryFilesystemOptions = {}): MemoryF
         mkdirs,
         filesystem: {
             resolve: (...segments) => segments.join("/"),
+            join: (...segments) => segments.join("/"),
             dirname: (path) => path.slice(0, path.lastIndexOf("/")),
             exists: (path) => files.has(path),
-            stat: (path) => ({ size: Buffer.byteLength(content(path)) }),
+            stat: (path) => ({ size: Buffer.byteLength(content(path)), mtimeMs: 0 }),
             read: (path) => content(key(path)),
             append: (path, data) => {
                 files.set(path, (files.get(path) ?? "") + data)
+            },
+            writeNew: (path, data) => {
+                if (files.has(path)) {
+                    throw Object.assign(new Error(`file exists: ${path}`), { code: "EEXIST" })
+                }
+                files.set(path, data)
             },
             mkdir: (path) => {
                 if (options.failMkdir) {
@@ -217,6 +325,17 @@ export function memoryFilesystem(options: MemoryFilesystemOptions = {}): MemoryF
             rename: (from, to) => {
                 files.set(to, content(from))
                 files.delete(from)
+            },
+            link: (from, to) => {
+                if (files.has(to)) {
+                    throw Object.assign(new Error(`file exists: ${to}`), { code: "EEXIST" })
+                }
+                files.set(to, content(from))
+            },
+            unlink: (path) => {
+                if (!files.delete(path)) {
+                    throw Object.assign(new Error(`missing file: ${path}`), { code: "ENOENT" })
+                }
             },
             remove: (path) => {
                 files.delete(path)
