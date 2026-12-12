@@ -2,6 +2,9 @@ export type Delivery = {
     url?: string
     provider?: string
     pull_request_number?: number
+    base_branch?: string
+    stack_parent_id?: string
+    stack_order?: number
     checks_state?: string
     checks_total?: number
     checks_passing?: number
@@ -157,6 +160,9 @@ export type BoardStatus = {
         id: string
         title: string
         url?: string
+        base_branch?: string
+        stack_parent_id?: string
+        stack_order?: number
         checks_state?: string
         checks_passing?: number
         checks_total?: number
