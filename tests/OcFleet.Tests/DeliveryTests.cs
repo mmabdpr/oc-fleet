@@ -144,6 +144,225 @@ public sealed class DeliveryTests
     }
 
     [Fact]
+    public void DeliveryBaseDefaultsToConfiguredBaseForSingleRootTask()
+    {
+        var task = DeliveryTask("T-0001");
+
+        var plan = DeliveryStackPlanner.Resolve(task, new Dictionary<string, FleetTask>(), "dev");
+
+        Assert.Equal("dev", plan.BaseBranch);
+        Assert.Null(plan.StackParentId);
+        Assert.Null(plan.StackOrder);
+        Assert.Null(plan.BaseBranchOverride);
+    }
+
+    [Fact]
+    public void DeliveryBaseUsesParentBranchWhenParentIsInReview()
+    {
+        var parent = DeliveryTask("T-0001", TaskStatus.Review, branch: "fleet/T-0001");
+        var child = DeliveryTask("T-0002", parentId: parent.Id);
+        var tasks = new Dictionary<string, FleetTask>
+        {
+            [parent.Id] = parent,
+            [child.Id] = child,
+        };
+
+        var plan = DeliveryStackPlanner.Resolve(child, tasks, "dev");
+
+        Assert.Equal("fleet/T-0001", plan.BaseBranch);
+        Assert.Equal("T-0001", plan.StackParentId);
+        Assert.Equal(2, plan.StackOrder);
+    }
+
+    [Fact]
+    public void DeliveryBaseUsesInFlightDependencyBranch()
+    {
+        var parent = DeliveryTask("T-0001", TaskStatus.Doing, branch: "fleet/T-0001");
+        var child = DeliveryTask("T-0002", deps: [parent.Id]);
+        var tasks = new Dictionary<string, FleetTask>
+        {
+            [parent.Id] = parent,
+            [child.Id] = child,
+        };
+
+        var plan = DeliveryStackPlanner.Resolve(child, tasks, "dev");
+
+        Assert.Equal("fleet/T-0001", plan.BaseBranch);
+        Assert.Equal("T-0001", plan.StackParentId);
+        Assert.Equal(2, plan.StackOrder);
+    }
+
+    [Fact]
+    public void DeliveryBaseIgnoresCompletedDependency()
+    {
+        var done = DeliveryTask("T-0001", TaskStatus.Done, branch: "fleet/T-0001");
+        var child = DeliveryTask("T-0002", deps: [done.Id]);
+        var tasks = new Dictionary<string, FleetTask>
+        {
+            [done.Id] = done,
+            [child.Id] = child,
+        };
+
+        var plan = DeliveryStackPlanner.Resolve(child, tasks, "dev");
+
+        Assert.Equal("dev", plan.BaseBranch);
+        Assert.Null(plan.StackParentId);
+        Assert.Null(plan.StackOrder);
+    }
+
+    [Fact]
+    public void DeliveryBaseIgnoresParentWithoutBranch()
+    {
+        var parent = DeliveryTask("T-0001", TaskStatus.Backlog);
+        var child = DeliveryTask("T-0002", parentId: parent.Id);
+        var tasks = new Dictionary<string, FleetTask>
+        {
+            [parent.Id] = parent,
+            [child.Id] = child,
+        };
+
+        var plan = DeliveryStackPlanner.Resolve(child, tasks, "dev");
+
+        Assert.Equal("dev", plan.BaseBranch);
+        Assert.Null(plan.StackParentId);
+    }
+
+    [Fact]
+    public void DeliveryBaseIgnoresUnknownParentAndDependency()
+    {
+        var child = DeliveryTask("T-0002", parentId: "T-9999", deps: ["T-9998"]);
+
+        var plan = DeliveryStackPlanner.Resolve(child, new Dictionary<string, FleetTask>(), "dev");
+
+        Assert.Equal("dev", plan.BaseBranch);
+        Assert.Null(plan.StackParentId);
+    }
+
+    [Fact]
+    public void DeliveryBaseOverrideWinsOverStackedBase()
+    {
+        var parent = DeliveryTask("T-0001", TaskStatus.Review, branch: "fleet/T-0001");
+        var child = DeliveryTask("T-0002", parentId: parent.Id);
+        var tasks = new Dictionary<string, FleetTask>
+        {
+            [parent.Id] = parent,
+            [child.Id] = child,
+        };
+
+        var plan = DeliveryStackPlanner.Resolve(child, tasks, "dev", "release");
+
+        Assert.Equal("release", plan.BaseBranch);
+        Assert.Equal("T-0001", plan.StackParentId);
+        Assert.Equal(2, plan.StackOrder);
+        Assert.Equal("release", plan.BaseBranchOverride);
+    }
+
+    [Fact]
+    public void BlankDeliveryBaseOverrideFallsBackToDerivedBase()
+    {
+        var task = DeliveryTask("T-0001");
+
+        var plan = DeliveryStackPlanner.Resolve(task, new Dictionary<string, FleetTask>(), "dev", "   ");
+
+        Assert.Equal("dev", plan.BaseBranch);
+        Assert.Null(plan.BaseBranchOverride);
+    }
+
+    [Fact]
+    public void DeliveryStackOrderCountsNestedStackAncestors()
+    {
+        var root = DeliveryTask("T-0001", TaskStatus.Review, branch: "fleet/T-0001");
+        var middle = DeliveryTask("T-0002", TaskStatus.Review, parentId: root.Id, branch: "fleet/T-0002");
+        var leaf = DeliveryTask("T-0003", parentId: middle.Id);
+        var tasks = new Dictionary<string, FleetTask>
+        {
+            [root.Id] = root,
+            [middle.Id] = middle,
+            [leaf.Id] = leaf,
+        };
+
+        var plan = DeliveryStackPlanner.Resolve(leaf, tasks, "dev");
+
+        Assert.Equal("fleet/T-0002", plan.BaseBranch);
+        Assert.Equal("T-0002", plan.StackParentId);
+        Assert.Equal(3, plan.StackOrder);
+    }
+
+    [Fact]
+    public void DeliveryStackOrderStopsOnParentCycle()
+    {
+        var first = DeliveryTask("T-0001", TaskStatus.Review, parentId: "T-0002", branch: "fleet/T-0001");
+        var second = DeliveryTask("T-0002", TaskStatus.Review, parentId: "T-0001", branch: "fleet/T-0002");
+        var tasks = new Dictionary<string, FleetTask>
+        {
+            [first.Id] = first,
+            [second.Id] = second,
+        };
+
+        var plan = DeliveryStackPlanner.Resolve(first, tasks, "dev");
+
+        Assert.Equal("fleet/T-0002", plan.BaseBranch);
+        Assert.Equal("T-0002", plan.StackParentId);
+        Assert.Equal(2, plan.StackOrder);
+    }
+
+    [Fact]
+    public void DeliveryStateRoundTripsStackMetadata()
+    {
+        using var repo = new TestRepo();
+        var deliveries = new FleetDeliveries(repo.Root);
+        var record = new DeliveryRecord
+        {
+            TaskId = "T-0002",
+            Branch = "fleet/T-0002",
+            Provider = "github",
+            BaseBranch = "fleet/T-0001",
+            BaseBranchOverride = "release",
+            StackParentId = "T-0001",
+            StackOrder = 2,
+        };
+
+        _ = deliveries.Save(record);
+        var loaded = deliveries.Get("T-0002");
+
+        Assert.NotNull(loaded);
+        Assert.Equal("fleet/T-0001", loaded!.BaseBranch);
+        Assert.Equal("release", loaded.BaseBranchOverride);
+        Assert.Equal("T-0001", loaded.StackParentId);
+        Assert.Equal(2, loaded.StackOrder);
+    }
+
+    [Fact]
+    public void LegacyDeliveryStateWithoutStackMetadataStillLoads()
+    {
+        using var repo = new TestRepo();
+        var path = FleetRoot.DeliveriesPath(repo.Root);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, """
+            {
+              "schema": 1,
+              "tasks": [
+                {
+                  "task_id": "T-0001",
+                  "branch": "fleet/T-0001",
+                  "provider": "github",
+                  "base_branch": "main",
+                  "pull_request_number": 5
+                }
+              ]
+            }
+            """);
+
+        var loaded = new FleetDeliveries(repo.Root).Get("T-0001");
+
+        Assert.NotNull(loaded);
+        Assert.Equal("main", loaded!.BaseBranch);
+        Assert.Null(loaded.BaseBranchOverride);
+        Assert.Null(loaded.StackParentId);
+        Assert.Null(loaded.StackOrder);
+    }
+
+    [Fact]
     public void RemoteFinishRequiresMergedDelivery()
     {
         using var repo = new TestRepo();
@@ -244,6 +463,31 @@ public sealed class DeliveryTests
         Assert.Equal("secondary", blocked.Reviewer);
         Assert.Equal(1, blocked.ChangesRequested);
     }
+
+    private static FleetTask DeliveryTask(
+        string id,
+        TaskStatus status = TaskStatus.Ready,
+        string? parentId = null,
+        string? branch = null,
+        params string[] deps) => new()
+        {
+            Id = id,
+            Title = id,
+            Status = status,
+            Priority = 50,
+            Size = TaskSize.S,
+            Risk = TaskRisk.Standard,
+            ReviewCount = 1,
+            VerifyRequired = false,
+            Iteration = 1,
+            Acceptance = "done",
+            Touches = ["src/file.cs"],
+            ParentId = parentId,
+            Branch = branch,
+            Deps = deps,
+            CreatedAt = "2026-12-12T00:00:00Z",
+            UpdatedAt = "2026-12-12T00:00:00Z",
+        };
 
     private static string? Commit(string worktree, string name)
     {
