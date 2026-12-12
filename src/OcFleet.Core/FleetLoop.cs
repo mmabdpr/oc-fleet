@@ -53,6 +53,19 @@ public sealed record LoopStatusInfo
     public string? Phase { get; init; }
     public string? WaitingFor { get; init; }
     public bool Paused { get; init; }
+    public string? PausedReason { get; init; }
+}
+
+/// <summary>
+/// The single durable pause marker for automatic ticks. The presence of the
+/// marker is authoritative; the payload carries why the pause was requested so
+/// status, the GUI, and the TUI can explain it.
+/// </summary>
+public sealed record LoopPauseState
+{
+    public bool Paused { get; init; }
+    public string? Reason { get; init; }
+    public string? PausedAt { get; init; }
 }
 
 internal interface IFleetClock
@@ -95,16 +108,45 @@ public sealed class FleetLoop
 
     public bool Paused()
     {
-        return File.Exists(FleetRoot.PausePath(_root));
+        return PauseState().Paused;
     }
 
-    public bool Pause()
+    public LoopPauseState PauseState()
+    {
+        var path = FleetRoot.PausePath(_root);
+        if (!File.Exists(path))
+        {
+            return new LoopPauseState();
+        }
+
+        try
+        {
+            var state = JsonSerializer.Deserialize<LoopPauseState>(
+                File.ReadAllText(path),
+                FleetJson.Options);
+            return state is null
+                ? new LoopPauseState { Paused = true }
+                : state with { Paused = true };
+        }
+        catch (JsonException)
+        {
+            // A marker written by an older release (or any non-JSON content)
+            // still means paused; only the reason is unavailable.
+            return new LoopPauseState { Paused = true };
+        }
+    }
+
+    public bool Pause(string? reason = null)
     {
         var path = FleetRoot.PausePath(_root);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllText(
-            path,
-            _clock.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture) + "\n");
+        var state = new LoopPauseState
+        {
+            Paused = true,
+            Reason = string.IsNullOrWhiteSpace(reason) ? "user requested" : reason.Trim(),
+            PausedAt = _clock.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture),
+        };
+        File.WriteAllText(path, JsonSerializer.Serialize(state, FleetJson.Options));
         return true;
     }
 
@@ -116,7 +158,8 @@ public sealed class FleetLoop
 
     public BoardStatus Status(bool force = false)
     {
-        var paused = Paused();
+        var pause = PauseState();
+        var paused = pause.Paused;
         var status = FleetBoard.Open(_root).StatusSummary();
         if (paused)
         {
@@ -124,7 +167,7 @@ public sealed class FleetLoop
             {
                 Paused = true,
                 NeedsTick = force && status.NeedsTick,
-                Reasons = force ? status.Reasons : ["paused"],
+                Reasons = force ? status.Reasons : PauseReasons(pause),
             };
         }
 
@@ -152,7 +195,8 @@ public sealed class FleetLoop
 
     public LoopDecision Decide(LoopObservation observation)
     {
-        var paused = Paused();
+        var pause = PauseState();
+        var paused = pause.Paused;
         var status = Status(observation.Force);
         var phase = Phase(observation);
         var now = Now();
@@ -160,7 +204,7 @@ public sealed class FleetLoop
 
         if (paused && !observation.Force)
         {
-            return Decision("wait", "fleet auto-ticks are paused", paused, status, observation, phase, state);
+            return Decision("wait", PauseReason(pause), paused, status, observation, phase, state);
         }
 
         if (phase == "working")
@@ -338,19 +382,38 @@ public sealed class FleetLoop
         return StatusInfo(next);
     }
 
-    private LoopStatusInfo StatusInfo(LoopState state, LoopObservation? observation = null) => new()
+    private LoopStatusInfo StatusInfo(LoopState state, LoopObservation? observation = null)
     {
-        Ticks = state.Ticks,
-        LastTickAt = Iso(state.LastTickAt),
-        NextTickAt = Iso(state.NextTickAt),
-        LastReason = state.LastReason,
-        ConsecutiveFailures = state.ConsecutiveFailures,
-        ContextLimit = ContextLimit,
-        NoProgressBackoffSeconds = NoProgressBackoffSeconds,
-        Phase = observation is null ? null : Phase(observation),
-        WaitingFor = observation?.PendingForms > 0 ? observation.FormTitle : null,
-        Paused = Paused(),
-    };
+        var pause = PauseState();
+        return new LoopStatusInfo
+        {
+            Ticks = state.Ticks,
+            LastTickAt = Iso(state.LastTickAt),
+            NextTickAt = Iso(state.NextTickAt),
+            LastReason = state.LastReason,
+            ConsecutiveFailures = state.ConsecutiveFailures,
+            ContextLimit = ContextLimit,
+            NoProgressBackoffSeconds = NoProgressBackoffSeconds,
+            Phase = observation is null ? null : Phase(observation),
+            WaitingFor = observation?.PendingForms > 0 ? observation.FormTitle : null,
+            Paused = pause.Paused,
+            PausedReason = pause.Reason,
+        };
+    }
+
+    private static IReadOnlyList<string> PauseReasons(LoopPauseState pause)
+    {
+        return string.IsNullOrWhiteSpace(pause.Reason)
+            ? ["paused"]
+            : ["paused", $"pause reason: {pause.Reason}"];
+    }
+
+    private static string PauseReason(LoopPauseState pause)
+    {
+        return string.IsNullOrWhiteSpace(pause.Reason)
+            ? "fleet auto-ticks are paused"
+            : $"fleet auto-ticks are paused: {pause.Reason}";
+    }
 
     private static LoopDecision Decision(
         string action,

@@ -167,6 +167,16 @@ the engine backs off for 60 seconds. Loop decisions and state live in the C#
 engine (`.fleet/loop/state.json`); the plugin only supplies raw session facts
 and carries out the returned action.
 
+Pause is engine state, never a conversation-only decision. Automatic ticks stop
+only while the `.fleet/loop/paused` marker exists; the marker records the
+reason, and `fleet_status`, the TUI, and the GUI show `paused` with that reason
+and `needs_tick: false`. `fleet_pause` and `/fleet pause` write the marker,
+interrupt the current loop turn, and clear queued auto-tick prompts;
+`fleet_resume` and `/fleet resume` delete it. A loop agent that receives a
+`fleet tick` prompt always has work to do: it must never answer with a
+conversational "stopped" message and refuse ticks. See
+[Loop pause and resume](docs/loop-pause-resume.md).
+
 The orchestrator runs in a visible **Fleet loop** session. A tick started from
 a user session creates the loop as its child; the board has a link to it, and
 `/fleet loop` opens it. The loop keeps its own context, model, and compaction
@@ -431,11 +441,18 @@ Only one automatic ticker may drive a project at a time:
   and heartbeat
 - the lease is renewed every poll and can be taken over after 45 seconds
 - a hot-reloaded or duplicate plugin instance sees a live lease and stays quiet
-- the engine also returns `needs_tick: false` while
-  `.fleet/loop/paused` exists, so even an older loop cannot keep prompting
-  after `/fleet pause`
+- the `.fleet/loop/paused` marker is the single source of truth for pause:
+  the engine returns `needs_tick: false` while it exists, `loop_ticker` denies
+  new claims, and the plugin refuses tick admission before prompting, so even
+  an older loop cannot keep prompting after `/fleet pause`
+- the marker is JSON with a reason; `fleet_status` exposes it as
+  `paused_reason`, and the TUI/GUI show `PAUSED` with that reason instead of
+  reporting an idle loop that still has work
 - pausing interrupts the current loop turn and removes queued auto-tick
-  prompts, so a tick that was already queued does not run after the pause
+  prompts, so a tick that was already queued does not run after the pause;
+  resuming deletes the marker and lets the next eligible tick run exactly once
+- session restart or rotation does not remove the marker, so an intentional
+  stop survives a new loop session; only an explicit resume clears it
 
 OpenCode upgrades can leave an old `opencode serve --service` process behind.
 That is especially easy to miss when one process listens on IPv4 and the newer

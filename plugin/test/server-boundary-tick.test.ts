@@ -719,3 +719,92 @@ test("tick tolerates session removal failure during rotation", async () => {
         await flush()
     }
 })
+
+test("tick refuses admission while paused and reports the pause reason", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("loop_preflight", () => ({
+            initialized: true,
+            paused: true,
+            paused_reason: "maintenance",
+        }))
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.deepEqual(result, { started: false, reason: "fleet auto-ticks are paused: maintenance" })
+        assert.deepEqual(h.sessionCalls.prompt, [])
+        assert.equal(
+            h.engineCalls.some((call) => call.method === "loop_decision"),
+            false,
+        )
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("tick refuses admission while paused without a reason", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("loop_preflight", () => ({ initialized: true, paused: true }))
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.deepEqual(result, { started: false, reason: "fleet auto-ticks are paused" })
+        assert.deepEqual(h.sessionCalls.prompt, [])
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("forced tick bypasses the paused admission guard", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("loop_preflight", () => ({
+            initialized: true,
+            paused: true,
+            paused_reason: "maintenance",
+        }))
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT, force: true })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.started, true)
+        assert.deepEqual(h.sessionCalls.prompt, [{ sessionID: "ses_created", text: "fleet tick", delivery: "queue" }])
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("background timer does not prompt while the engine is paused", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("loop_preflight", () => ({
+            initialized: true,
+            paused: true,
+            paused_reason: "maintenance",
+        }))
+
+        // Act
+        h.interval()
+        await flush()
+
+        // Assert
+        assert.deepEqual(h.sessionCalls.prompt, [])
+        assert.equal(
+            h.engineCalls.some((call) => call.method === "loop_decision"),
+            false,
+        )
+    } finally {
+        h.runCleanup()
+    }
+})

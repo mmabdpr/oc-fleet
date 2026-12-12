@@ -140,6 +140,7 @@ export function loopView(loop?: LoopInfo | null, state?: LoopState | null) {
         phase: state?.phase ?? (loop?.running ? "running" : "idle"),
         ticks: state?.ticks ?? loop?.ticks ?? 0,
         failures: state?.consecutive_failures ?? 0,
+        pausedReason: state?.paused_reason ?? loop?.paused_reason,
         next: state?.next_tick_at,
         backoffSeconds: state?.no_progress_backoff_seconds ?? 0,
     }
@@ -168,6 +169,7 @@ export function statusView(status?: BoardStatus | null) {
         counts: status?.counts ?? {},
         wip: status?.wip,
         paused: Boolean(status?.paused),
+        pausedReason: status?.paused_reason,
         needsTick: Boolean(status?.needs_tick),
         reasons: status?.reasons ?? [],
         capacity: status?.capacity?.reason ?? "capacity unknown",

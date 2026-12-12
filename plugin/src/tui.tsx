@@ -560,7 +560,9 @@ function BoardPanel(props: {
                     </text>
                 </Show>
                 <text fg={muted}>
-                    {board().status?.paused ? "PAUSED  " : ""}
+                    {board().status?.paused
+                        ? `PAUSED${board().status?.paused_reason ? ` · ${board().status?.paused_reason}` : ""}  `
+                        : ""}
                     {board().status?.root ?? root()}
                 </text>
             </box>
@@ -661,12 +663,12 @@ function BoardPanel(props: {
                                 }
                             >
                                 {board().status?.paused
-                                    ? `needs tick: suppressed (paused)${board().status?.reasons?.length ? ` — ${board().status?.reasons?.join("; ")}` : ""}`
+                                    ? `needs tick: suppressed (paused${board().status?.paused_reason ? `: ${board().status?.paused_reason}` : ""})${board().status?.paused_reason ? "" : board().status?.reasons?.length ? ` — ${board().status?.reasons?.join("; ")}` : ""}`
                                     : `needs tick: ${board().status?.needs_tick ? "yes" : "no"}${board().status?.reasons?.length ? ` — ${board().status?.reasons?.join("; ")}` : ""}`}
                             </text>
                             <Show when={board().loop || board().loopState}>
                                 <text fg={muted}>
-                                    {`loop ${loopDetails().phase} · ticks ${loopDetails().ticks} · next ${formatWhen(loopDetails().next)} · failures ${loopDetails().failures} · backoff ${loopDetails().backoffSeconds}s`}
+                                    {`loop ${loopDetails().phase} · ticks ${loopDetails().ticks} · next ${formatWhen(loopDetails().next)} · failures ${loopDetails().failures} · backoff ${loopDetails().backoffSeconds}s${loopDetails().pausedReason ? ` · paused: ${loopDetails().pausedReason}` : ""}`}
                                 </text>
                             </Show>
                             <Show when={Object.keys(blockedReasons()).length > 0}>
