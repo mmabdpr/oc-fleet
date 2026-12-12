@@ -1268,6 +1268,52 @@ describe("TUI board interaction wiring", () => {
         }
     })
 
+    it("targets the selected card when actions is clicked after focusing an empty lane", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness)
+        const mounted = await mount(harness)
+        try {
+            pressExact(mounted.container, "Backlog")
+            await settle()
+
+            // Act
+            press(mounted.container, "[ actions ]")
+            await settle()
+
+            // Assert
+            const titles = harness.dialogs.calls
+                .filter((call) => call.kind === "select")
+                .map((call) => call.options.title)
+            expect(titles).toEqual(["T-0300 · Ready work"])
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("targets the selected card when actions is clicked after focusing another populated lane", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness)
+        const mounted = await mount(harness)
+        try {
+            pressExact(mounted.container, "Done")
+            await settle()
+
+            // Act
+            press(mounted.container, "[ actions ]")
+            await settle()
+
+            // Assert
+            const titles = harness.dialogs.calls
+                .filter((call) => call.kind === "select")
+                .map((call) => call.options.title)
+            expect(titles).toEqual(["T-0300 · Ready work"])
+        } finally {
+            mounted.dispose()
+        }
+    })
+
     it("focuses lanes from the column header", async () => {
         const harness = createHarness()
         wireFullBoard(harness)
