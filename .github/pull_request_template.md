@@ -28,6 +28,11 @@ Do not include task identifiers, board references, worktree paths, or secrets.
 
 Boundary rationale: <!-- Which boundaries are real, which collaborators are stubbed, and which contract tests back each stub or expectation? -->
 
+Architecture impact: <!-- Does this change cross a layer, add a dependency, or touch a guard? State the dependency direction and the boundary that protects it. Write "none" when the change is local. -->
+
+- [ ] `dotnet test ... --filter "FullyQualifiedName~OcFleet.Tests.ArchitectureTests"`
+- [ ] `cd plugin && npm run lint:boundaries`
+
 - [ ] `dotnet format OcFleet.slnx --verify-no-changes`
 - [ ] `dotnet build OcFleet.slnx -c Release --no-restore`
 - [ ] `dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-build --collect:"XPlat Code Coverage" --results-directory artifacts/coverage && python3 scripts/check_dotnet_coverage.py artifacts/coverage`

@@ -1,0 +1,328 @@
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Xml.Linq;
+using OcFleet.Core;
+
+namespace OcFleet.Tests;
+
+/// <summary>
+/// Enforceable architecture guardrails for the doctrine in docs/TESTING.md.
+///
+/// Enforced here:
+/// - the production project graph only points downward: Core references no
+///   other project, and every entry point references Core only;
+/// - production projects and assemblies never reference the test project or a
+///   test framework;
+/// - hand-written production code has no static mutable state;
+/// - boundary singletons are immutable, explicitly allowlisted, and new ones
+///   fail the guard;
+/// - hand-written production classes are sealed; abstract classes remain the
+///   only intentional inheritance point;
+/// - production source does not reach for a service locator;
+/// - Core does not construct the external effect adapters directly.
+///
+/// Deferred with rationale:
+/// - The existing read-only <c>Instance</c> singletons on boundary adapters
+///   (<c>SystemSyncProcess</c>, <c>SystemSyncClock</c>, <c>SyncCli</c>,
+///   <c>GitRunnerAdapter</c>, <c>SystemDeliveryFileSystem</c>, and
+///   <c>SystemDeliveryProcess</c>) remain. Removing them requires constructor
+///   injection at every <c>FleetBoard.Open</c>/adapter entry point, which is a
+///   production refactor outside this guardrail task. The singleton allowlist
+///   below makes each remaining exception explicit and rejects new ones, so the
+///   debt can only shrink.
+/// - Generated <c>OcFleet.Core.CompiledModels</c> types are excluded from the
+///   static-state and sealing checks. They are EF Core generated code, matching
+///   the generated-code exclusion already documented in docs/COVERAGE.md;
+///   hand-written code has no exclusion. Coverage instrumentation types injected
+///   by coverlet at test time are excluded for the same reason: they are a
+///   measurement shim, not production code the team writes or reviews.
+/// - Inheritance-based reuse cannot be inferred from metadata alone, so the
+///   guard enforces the observable half: no unsealed hand-written class. An
+///   inheritance relationship that still needs to be extracted can be probed in
+///   an abstract class without tripping this guard.
+/// - Mutation through a <c>static readonly</c> reference (arrays, dictionaries,
+///   and serializer options) is not distinguishable from an immutable value by
+///   reflection. The guard blocks non-readonly static fields and settable static
+///   properties; review still owns the "readonly but mutable" case. The current
+///   instances are lookup tables and serializer options populated once during
+///   type initialization.
+/// </summary>
+public sealed class ArchitectureTests
+{
+    private static readonly Assembly[] ProductionAssemblies =
+    [
+        typeof(FleetBoard).Assembly,
+        Assembly.Load("fleetctl"),
+        Assembly.Load("fleetd"),
+        Assembly.Load("oc-fleet-engine"),
+    ];
+
+    private static readonly string[] ExcludedTypePrefixes =
+    [
+        "Coverlet.Core.Instrumentation",
+        "OcFleet.Core.CompiledModels",
+    ];
+
+    [Fact]
+    public void CoreProjectDoesNotReferenceEntryPointProjects()
+    {
+        // Arrange
+        var projectPath = ProjectPath("OcFleet.Core");
+        var forbidden = new[]
+        {
+            "OcFleet.Cli.csproj",
+            "OcFleet.Daemon.csproj",
+            "OcFleet.Engine.csproj",
+            "OcFleet.Tests.csproj",
+        };
+
+        // Act
+        var references = ProjectReferences(projectPath);
+
+        // Assert
+        Assert.Empty(references.Intersect(forbidden, StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void EntryPointProjectsReferenceOnlyCore()
+    {
+        // Arrange
+        var expected = new[] { "OcFleet.Core.csproj" };
+        var entryPoints = new[] { "OcFleet.Cli", "OcFleet.Daemon", "OcFleet.Engine" };
+
+        // Act
+        var references = entryPoints
+            .Select(project => (Project: project, References: ProjectReferences(ProjectPath(project))))
+            .ToArray();
+
+        // Assert
+        Assert.All(references, entry => Assert.Equal(expected, entry.References));
+    }
+
+    [Fact]
+    public void ProductionProjectsDoNotReferenceTestsOrTestFrameworks()
+    {
+        // Arrange
+        var productionProjects = new[] { "OcFleet.Core", "OcFleet.Cli", "OcFleet.Daemon", "OcFleet.Engine" };
+        var forbiddenProject = "OcFleet.Tests.csproj";
+        var forbiddenPackagePrefixes = new[] { "xunit", "coverlet", "Microsoft.NET.Test", "Microsoft.Testing" };
+
+        // Act
+        var violations = productionProjects
+            .SelectMany(project =>
+            {
+                var document = XDocument.Load(ProjectPath(project));
+                var projectViolations = ProjectReferences(ProjectPath(project))
+                    .Where(reference => reference == forbiddenProject)
+                    .Select(reference => $"{project} references {reference}");
+                var packageViolations = document.Descendants("PackageReference")
+                    .Select(element => (string?)element.Attribute("Include"))
+                    .OfType<string>()
+                    .Where(package => forbiddenPackagePrefixes.Any(
+                        prefix => package.StartsWith(prefix, StringComparison.Ordinal)))
+                    .Select(package => $"{project} references package {package}");
+                return projectViolations.Concat(packageViolations);
+            })
+            .ToArray();
+
+        // Assert
+        Assert.Empty(violations);
+    }
+
+    [Fact]
+    public void ProductionAssembliesDoNotReferenceTestAssemblies()
+    {
+        // Arrange
+        var testAssemblyName = typeof(ArchitectureTests).Assembly.GetName().Name!;
+        var forbiddenPrefixes = new[]
+        {
+            testAssemblyName,
+            "xunit",
+            "coverlet",
+            "Microsoft.NET.Test",
+            "Microsoft.Testing",
+        };
+
+        // Act
+        var violations = ProductionAssemblies
+            .SelectMany(assembly => assembly.GetReferencedAssemblies()
+                .Where(reference => reference.Name is not null &&
+                    forbiddenPrefixes.Any(prefix =>
+                        reference.Name.StartsWith(prefix, StringComparison.Ordinal)))
+                .Select(reference => $"{assembly.GetName().Name} references {reference.Name}"))
+            .ToArray();
+
+        // Assert
+        Assert.Empty(violations);
+    }
+
+    [Fact]
+    public void ProductionCodeHasNoStaticMutableState()
+    {
+        // Arrange
+        var staticFields = ProductionTypes()
+            .SelectMany(type => type.GetFields(
+                    BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly)
+                .Where(field => !field.IsLiteral && !field.IsInitOnly)
+                .Select(field => $"{type.FullName}.{field.Name} is a mutable static field"));
+        var staticProperties = ProductionTypes()
+            .SelectMany(type => type.GetProperties(
+                    BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly)
+                .Where(property => property.GetSetMethod(nonPublic: true) is not null)
+                .Select(property => $"{type.FullName}.{property.Name} has a static setter"));
+
+        // Act
+        var violations = staticFields.Concat(staticProperties).ToArray();
+
+        // Assert
+        Assert.Empty(violations);
+    }
+
+    [Fact]
+    public void BoundarySingletonsAreImmutableAndAllowlisted()
+    {
+        // Arrange
+        var allowed = new[]
+        {
+            "OcFleet.Core.GitRunnerAdapter.Instance",
+            "OcFleet.Core.SyncCli.Instance",
+            "OcFleet.Core.SystemDeliveryFileSystem.Instance",
+            "OcFleet.Core.SystemDeliveryProcess.Instance",
+            "OcFleet.Core.SystemSyncClock.Instance",
+            "OcFleet.Core.SystemSyncProcess.Instance",
+        };
+
+        // Act
+        var actual = ProductionTypes()
+            .SelectMany(type => type.GetProperties(
+                    BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly)
+                .Where(property => property.Name == "Instance" && property.GetSetMethod(nonPublic: true) is null)
+                .Select(property => $"{type.FullName}.{property.Name}"))
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+
+        // Assert
+        Assert.Equal(allowed.Order(StringComparer.Ordinal), actual);
+    }
+
+    [Fact]
+    public void HandWrittenProductionClassesAreSealed()
+    {
+        // Arrange
+        var unsealed = ProductionTypes()
+            .Where(type => type.IsClass && !type.IsAbstract && !type.IsSealed);
+
+        // Act
+        var violations = unsealed.Select(type => type.FullName ?? type.Name).ToArray();
+
+        // Assert
+        Assert.Empty(violations);
+    }
+
+    [Fact]
+    public void ProductionSourceDoesNotReachForAServiceLocator()
+    {
+        // Arrange
+        var tokens = new[] { ".GetService(", ".GetRequiredService(", "BuildServiceProvider(", "ServiceLocator" };
+
+        // Act
+        var violations = ProductionSourceFiles()
+            .SelectMany(path => File.ReadLines(path)
+                .Select((line, index) => (Line: line, Number: index + 1))
+                .Where(entry => tokens.Any(token => entry.Line.Contains(token, StringComparison.Ordinal)))
+                .Select(entry => $"{RelativePath(path)}:{entry.Number}"))
+            .ToArray();
+
+        // Assert
+        Assert.Empty(violations);
+    }
+
+    [Fact]
+    public void CoreDoesNotConstructExternalEffectAdaptersDirectly()
+    {
+        // Arrange
+        var adapters = new[]
+        {
+            "GitRunnerAdapter",
+            "SystemDeliveryFileSystem",
+            "SystemDeliveryProcess",
+            "SystemSyncClock",
+            "SystemSyncProcess",
+        };
+
+        // Act
+        var violations = ProductionSourceFiles("OcFleet.Core")
+            .SelectMany(path => File.ReadLines(path)
+                .Select((line, index) => (Line: line, Number: index + 1))
+                .Where(entry => adapters.Any(adapter =>
+                    entry.Line.Contains($"new {adapter}(", StringComparison.Ordinal)))
+                .Select(entry => $"{RelativePath(path)}:{entry.Number}"))
+            .ToArray();
+
+        // Assert
+        Assert.Empty(violations);
+    }
+
+    private static string ProjectPath(string project)
+    {
+        var root = RepositoryRoot();
+        return Path.Combine(root.FullName, "src", project, $"{project}.csproj");
+    }
+
+    private static string[] ProjectReferences(string projectPath)
+    {
+        return XDocument.Load(projectPath)
+            .Descendants("ProjectReference")
+            .Select(element => (string?)element.Attribute("Include"))
+            .OfType<string>()
+            .Select(include => Path.GetFileName(include.Replace('\\', '/')))
+            .ToArray();
+    }
+
+    private static IEnumerable<Type> ProductionTypes()
+    {
+        return ProductionAssemblies
+            .SelectMany(assembly => assembly.GetTypes())
+            .Where(type => !type.IsDefined(typeof(CompilerGeneratedAttribute), inherit: false))
+            .Where(type => type.FullName is null ||
+                !ExcludedTypePrefixes.Any(prefix =>
+                    type.FullName.StartsWith(prefix, StringComparison.Ordinal)));
+    }
+
+    private static IEnumerable<string> ProductionSourceFiles(string project = "src")
+    {
+        var root = RepositoryRoot();
+        var directory = project == "src"
+            ? Path.Combine(root.FullName, "src")
+            : Path.Combine(root.FullName, "src", project);
+        return Directory.EnumerateFiles(directory, "*.cs", SearchOption.AllDirectories)
+            .Where(path => !IsBuildOutput(path));
+    }
+
+    private static bool IsBuildOutput(string path)
+    {
+        var segments = path.Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries);
+        return segments.Contains("bin", StringComparer.Ordinal) || segments.Contains("obj", StringComparer.Ordinal);
+    }
+
+    private static string RelativePath(string path)
+    {
+        return Path.GetRelativePath(RepositoryRoot().FullName, path);
+    }
+
+    private static DirectoryInfo RepositoryRoot()
+    {
+        for (var directory = new DirectoryInfo(AppContext.BaseDirectory);
+             directory is not null;
+             directory = directory.Parent)
+        {
+            if (File.Exists(Path.Combine(directory.FullName, "OcFleet.slnx")))
+            {
+                return directory;
+            }
+        }
+
+        throw new InvalidOperationException(
+            $"Could not find OcFleet.slnx above {AppContext.BaseDirectory}.");
+    }
+}
