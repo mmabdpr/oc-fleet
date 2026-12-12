@@ -246,8 +246,10 @@ public sealed partial class FleetBoard
         // A delivered stacked child must not merge after its parent became
         // unusable: the merge would land the child commits on a closed or
         // deleted parent branch and Finish would mark Done although nothing
-        // reached the configured base. The guard runs before any rewrite or
-        // merge command.
+        // reached the configured base. Refresh the recorded parent first so a
+        // request closed outside the fleet is seen on the child's first merge
+        // attempt, then run the guard before any rewrite or merge command.
+        RefreshStackParentForMerge(record, actor);
         EnsureStackParentAvailable(task, record, new FleetDeliveries(Root));
 
         if (!string.Equals(record.ChecksState, "success", StringComparison.Ordinal))
@@ -279,8 +281,14 @@ public sealed partial class FleetBoard
         var publicText = PublicDelivery.Compose(task, _config, DeliveryConfigText());
 
         // Reused requests are rewritten before the merge so the squash subject
-        // and the published body both come from the sanitized text.
-        record = ReconcileExistingDelivery(record.Provider, record, publicText);
+        // and the published body both come from the sanitized text. The
+        // reconcile also moves the request onto the override base when one was
+        // set directly on the record without a Deliver rerun; otherwise it
+        // keeps the recorded base, matching the remote.
+        var targetBase = string.IsNullOrWhiteSpace(record.BaseBranchOverride)
+            ? record.BaseBranch
+            : record.BaseBranchOverride;
+        record = ReconcileExistingDelivery(record.Provider, record, publicText, targetBase);
         var subject = publicText.Title;
         var merge = record.Provider == "gitlab"
             ? Provider("glab", Root, "mr", "merge", number.ToString(CultureInfo.InvariantCulture),
@@ -409,10 +417,40 @@ public sealed partial class FleetBoard
         && !string.Equals(previous.BaseBranch, plan.BaseBranch, StringComparison.Ordinal);
 
     /// <summary>
+    /// Refresh the recorded stack parent so the merge guard sees a request
+    /// closed outside the fleet. The refresh is best-effort only in the sense
+    /// that a parent without a delivery record has nothing remote to read; a
+    /// recorded parent that no longer refreshes leaves the stored state in place
+    /// and the guard decides.
+    /// </summary>
+    private void RefreshStackParentForMerge(DeliveryRecord child, string actor)
+    {
+        if (child.StackParentId is not { } parentId)
+        {
+            return;
+        }
+
+        // The override path deliberately ignores the parent, so refreshing it
+        // would only spend a remote call the guard never consults.
+        if (!string.IsNullOrWhiteSpace(child.BaseBranchOverride))
+        {
+            return;
+        }
+
+        if (new FleetDeliveries(Root).Get(parentId) is not null)
+        {
+            _ = RefreshDeliveryCore(parentId, actor, requireOpen: false);
+        }
+    }
+
+    /// <summary>
     /// A recorded stack parent must still be usable before the child pushes or
     /// rewrites anything. The parent task may have been deleted, cancelled, or
     /// left without a branch, and a terminal parent whose request never merged
     /// is closed. A live parent without delivery state is still a branch base.
+    /// An explicit base override means the child deliberately targets its own
+    /// base, so the parent's availability is irrelevant and the merge reconcile
+    /// moves the request onto that base before merging.
     /// </summary>
     private void EnsureStackParentAvailable(
         FleetTask task,
@@ -631,7 +669,21 @@ public sealed partial class FleetBoard
                 // still isolates the already-merged parent. Recording the
                 // failure is best effort: the parent already merged, so a
                 // failed write must not surface as a parent delivery failure.
-                _ = TryRecordChildFailure(deliveries, childId, exception);
+                if (!TryRecordChildFailure(deliveries, childId, exception))
+                {
+                    // The child record could not be updated. Surface the lost
+                    // failure on the board event log instead of dropping it.
+                    LogDelivery(
+                        childId,
+                        "delivery_child_failure_unsurfaced",
+                        actor,
+                        new DeliveryRecord
+                        {
+                            TaskId = childId,
+                            Branch = string.Empty,
+                            LastError = exception.Message,
+                        });
+                }
             }
         }
     }
@@ -1343,6 +1395,7 @@ public sealed partial class FleetBoard
                 mergeable = record.Mergeable,
                 merged = record.Merged,
                 merge_sha = record.MergeSha,
+                error = record.LastError,
             });
             database.SaveChanges();
             transaction.Commit();

@@ -148,13 +148,15 @@ public static class DeliveryStackPlanner
     /// The persisted delivery merge state is authoritative: a Done task whose
     /// delivery has not merged still needs its branch as the child base, while
     /// a merged delivery is already in the configured base regardless of the
-    /// task status. Tasks that never produced delivery state fall back to their
-    /// in-flight status.
+    /// task status. A request closed without merging will never land in the
+    /// base either, so its branch is not a usable stack base. Tasks that never
+    /// produced delivery state fall back to their in-flight status.
     /// </summary>
     private static bool IsStackParent(FleetTask task) =>
         !string.IsNullOrWhiteSpace(task.Branch)
         && task.Status != TaskStatus.Cancelled
         && task.Delivery is not { Merged: true }
+        && task.Delivery is not { Closed: true }
         && (task.Delivery is not null || task.Status is TaskStatus.Doing or TaskStatus.Review);
 
     /// <summary>
