@@ -1,17 +1,55 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import type { Plugin } from "@opencode/plugin"
 import {
     createSessionClient,
     nodeIds,
+    type SessionCommand,
     type SessionForm,
     type SessionHost,
     type SessionMessage,
+    type SessionQuery,
     type SessionRecord,
 } from "../../src/ports.ts"
 
 // Boundary kind (R-0003): contract tests for the real session-client adapter
 // over a fake OpenCode session host, plus the real id adapter. Each expectation
 // is one semantic behavior the plugin server relies on, not only a signature.
+//
+// The runtime OpenCode host is only available inside OpenCode, so the fake
+// below is the structural contract boundary. `SessionSdkConformance` keeps that
+// boundary honest against the installed SDK at typecheck time.
+
+type RealSessionHost = Plugin.Context["session"]
+type Assert<T extends true> = T
+type IsAny<T> = 0 extends 1 & T ? true : false
+
+/**
+ * Compile-time structural checks against the installed OpenCode SDK. These
+ * fail `npm run typecheck` if the real session surface stops satisfying the
+ * narrow `SessionHost` methods the adapter calls.
+ *
+ * `context` is excluded on purpose: the SDK returns a richer message union in
+ * which `text` is optional, while the server's observation path treats `text`
+ * as present inside a try/catch. Only the shared input shape is asserted.
+ */
+export type SessionSdkConformance = {
+    realHostIsTyped: Assert<IsAny<RealSessionHost> extends false ? true : false>
+    get: Assert<RealSessionHost["get"] extends SessionHost["get"] ? true : false>
+    list: Assert<RealSessionHost["list"] extends SessionHost["list"] ? true : false>
+    switchAgent: Assert<RealSessionHost["switchAgent"] extends SessionHost["switchAgent"] ? true : false>
+    update: Assert<RealSessionHost["update"] extends SessionHost["update"] ? true : false>
+    remove: Assert<RealSessionHost["remove"] extends SessionHost["remove"] ? true : false>
+    contextInput: Assert<
+        Parameters<SessionHost["context"]>[0] extends Parameters<RealSessionHost["context"]>[0] ? true : false
+    >
+    forms: Assert<RealSessionHost["form"]["list"] extends SessionHost["form"]["list"] ? true : false>
+    compact: Assert<RealSessionHost["compact"] extends SessionHost["compact"] ? true : false>
+    wait: Assert<RealSessionHost["wait"] extends SessionHost["wait"] ? true : false>
+    create: Assert<RealSessionHost["create"] extends SessionHost["create"] ? true : false>
+    interrupt: Assert<RealSessionHost["interrupt"] extends SessionHost["interrupt"] ? true : false>
+    prompt: Assert<RealSessionHost["prompt"] extends SessionHost["prompt"] ? true : false>
+}
 
 type HostCall = {
     method: string
@@ -87,10 +125,10 @@ export function defineSessionClientContracts(): void {
     test("session client contract: get forwards the id and returns the record", async () => {
         // Arrange
         const { host, calls } = fakeHost()
-        const client = createSessionClient(host)
+        const query: SessionQuery = createSessionClient(host)
 
         // Act
-        const record = await client.get("ses_one")
+        const record = await query.get("ses_one")
 
         // Assert
         assert.deepEqual(calls, [{ method: "get", input: { sessionID: "ses_one" } }])
@@ -100,10 +138,10 @@ export function defineSessionClientContracts(): void {
     test("session client contract: list forwards filters and unwraps the data array", async () => {
         // Arrange
         const { host, calls } = fakeHost()
-        const client = createSessionClient(host)
+        const query: SessionQuery = createSessionClient(host)
 
         // Act
-        const records = await client.list({ directory: "/repo", parentID: null, archived: false })
+        const records = await query.list({ directory: "/repo", parentID: null, archived: false })
 
         // Assert
         assert.deepEqual(calls, [{ method: "list", input: { directory: "/repo", parentID: null, archived: false } }])
@@ -116,10 +154,10 @@ export function defineSessionClientContracts(): void {
     test("session client contract: switchAgent forwards the session and agent", async () => {
         // Arrange
         const { host, calls } = fakeHost()
-        const client = createSessionClient(host)
+        const command: SessionCommand = createSessionClient(host)
 
         // Act
-        await client.switchAgent("ses_loop", "fleet-loop")
+        await command.switchAgent("ses_loop", "fleet-loop")
 
         // Assert
         assert.deepEqual(calls, [{ method: "switchAgent", input: { sessionID: "ses_loop", agent: "fleet-loop" } }])
@@ -128,10 +166,10 @@ export function defineSessionClientContracts(): void {
     test("session client contract: update merges title and archived changes", async () => {
         // Arrange
         const { host, calls } = fakeHost()
-        const client = createSessionClient(host)
+        const command: SessionCommand = createSessionClient(host)
 
         // Act
-        await client.update("ses_loop", { title: "Fleet loop", archived: true })
+        await command.update("ses_loop", { title: "Fleet loop", archived: true })
 
         // Assert
         assert.deepEqual(calls, [
@@ -142,10 +180,10 @@ export function defineSessionClientContracts(): void {
     test("session client contract: remove forwards the session id", async () => {
         // Arrange
         const { host, calls } = fakeHost()
-        const client = createSessionClient(host)
+        const command: SessionCommand = createSessionClient(host)
 
         // Act
-        await client.remove("ses_loop")
+        await command.remove("ses_loop")
 
         // Assert
         assert.deepEqual(calls, [{ method: "remove", input: { sessionID: "ses_loop" } }])
@@ -154,10 +192,10 @@ export function defineSessionClientContracts(): void {
     test("session client contract: context returns the message list", async () => {
         // Arrange
         const { host, calls } = fakeHost()
-        const client = createSessionClient(host)
+        const query: SessionQuery = createSessionClient(host)
 
         // Act
-        const messages: readonly SessionMessage[] = await client.context("ses_loop")
+        const messages: readonly SessionMessage[] = await query.context("ses_loop")
 
         // Assert
         assert.deepEqual(calls, [{ method: "context", input: { sessionID: "ses_loop" } }])
@@ -167,10 +205,10 @@ export function defineSessionClientContracts(): void {
     test("session client contract: forms reads the nested form list", async () => {
         // Arrange
         const { host, calls } = fakeHost()
-        const client = createSessionClient(host)
+        const query: SessionQuery = createSessionClient(host)
 
         // Act
-        const forms: readonly SessionForm[] = await client.forms("ses_loop")
+        const forms: readonly SessionForm[] = await query.forms("ses_loop")
 
         // Assert
         assert.deepEqual(calls, [{ method: "forms", input: { sessionID: "ses_loop" } }])
@@ -180,10 +218,10 @@ export function defineSessionClientContracts(): void {
     test("session client contract: compact forwards the session id", async () => {
         // Arrange
         const { host, calls } = fakeHost()
-        const client = createSessionClient(host)
+        const command: SessionCommand = createSessionClient(host)
 
         // Act
-        await client.compact("ses_loop")
+        await command.compact("ses_loop")
 
         // Assert
         assert.deepEqual(calls, [{ method: "compact", input: { sessionID: "ses_loop" } }])
@@ -192,10 +230,10 @@ export function defineSessionClientContracts(): void {
     test("session client contract: wait forwards the session id and resolves", async () => {
         // Arrange
         const { host, calls } = fakeHost()
-        const client = createSessionClient(host)
+        const command: SessionCommand = createSessionClient(host)
 
         // Act
-        const result = await client.wait("ses_loop")
+        const result = await command.wait("ses_loop")
 
         // Assert
         assert.deepEqual(calls, [{ method: "wait", input: { sessionID: "ses_loop" } }])
@@ -205,11 +243,11 @@ export function defineSessionClientContracts(): void {
     test("session client contract: create forwards the loop input and returns the session", async () => {
         // Arrange
         const { host, calls, created } = fakeHost()
-        const client = createSessionClient(host)
+        const command: SessionCommand = createSessionClient(host)
         const input = { title: "Fleet loop", agent: "fleet-loop", parentID: "ses_parent" }
 
         // Act
-        const record = await client.create(input)
+        const record = await command.create(input)
 
         // Assert
         assert.deepEqual(calls, [{ method: "create", input }])
@@ -219,10 +257,10 @@ export function defineSessionClientContracts(): void {
     test("session client contract: interrupt forwards the session id", async () => {
         // Arrange
         const { host, calls } = fakeHost()
-        const client = createSessionClient(host)
+        const command: SessionCommand = createSessionClient(host)
 
         // Act
-        await client.interrupt("ses_loop")
+        await command.interrupt("ses_loop")
 
         // Assert
         assert.deepEqual(calls, [{ method: "interrupt", input: { sessionID: "ses_loop" } }])
@@ -231,11 +269,11 @@ export function defineSessionClientContracts(): void {
     test("session client contract: prompt forwards the queued tick prompt", async () => {
         // Arrange
         const { host, calls } = fakeHost()
-        const client = createSessionClient(host)
+        const command: SessionCommand = createSessionClient(host)
         const input = { sessionID: "ses_loop", text: "fleet tick", delivery: "queue" as const }
 
         // Act
-        const result = await client.prompt(input)
+        const result = await command.prompt(input)
 
         // Assert
         assert.deepEqual(calls, [{ method: "prompt", input }])
@@ -248,10 +286,10 @@ export function defineSessionClientContracts(): void {
         host.compact = async () => {
             throw new Error("compact denied")
         }
-        const client = createSessionClient(host)
+        const command: SessionCommand = createSessionClient(host)
 
         // Act
-        const attempt = client.compact("ses_loop")
+        const attempt = command.compact("ses_loop")
 
         // Assert
         await assert.rejects(attempt, /compact denied/)
