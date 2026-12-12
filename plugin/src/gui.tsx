@@ -6,7 +6,7 @@ import { versionLabel } from "./version-label"
 import { deliveryView, attachmentCount, attachmentPath, attachmentSize } from "./ui-model"
 import type { AttachmentMetadata, AttachmentTask } from "./ui-model"
 import type { SelectOption } from "./ui-actions"
-import { createAttachmentActions, readPickedFileFromInput, type AttachmentPick } from "./ui-actions"
+import { attachmentFailure, createAttachmentActions, readPickedFileFromInput, type AttachmentPick } from "./ui-actions"
 import {
     EMPTY_DETAIL_STATE,
     EMPTY_RULES_STATE,
@@ -121,12 +121,12 @@ export function createBrowserAttachmentPicker(
     createInput: () => HTMLInputElement,
 ): () => Promise<AttachmentPick | undefined> {
     return () =>
-        new Promise((resolve) => {
+        new Promise((resolve, reject) => {
             const input = createInput()
             input.type = "file"
             input.style.display = "none"
             input.addEventListener("change", () => {
-                void readPickedFileFromInput(input).then(resolve)
+                readPickedFileFromInput(input).then(resolve, reject)
             })
             input.addEventListener("cancel", () => resolve(undefined))
             input.click()
@@ -137,10 +137,26 @@ export function createBrowserAttachmentPicker(
 export function createBrowserAddAttachment(
     pick: () => Promise<AttachmentPick | undefined>,
     add: (pick: AttachmentPick) => Promise<void>,
+    fail?: (error: unknown) => void,
 ): () => Promise<void> {
     return async () => {
-        const picked = await pick()
-        if (picked) await add(picked)
+        try {
+            const picked = await pick()
+            if (picked) await add(picked)
+        } catch (error) {
+            fail?.(error)
+        }
+    }
+}
+
+/** Report a GUI attachment failure through the shell toast. */
+export function guiAttachmentFailure(host: Pick<ShellContext, "t" | "toast">): (error: unknown) => void {
+    return (error) => {
+        host.toast.show({
+            title: host.t("title"),
+            description: attachmentFailure("add", error),
+            variant: "error",
+        })
     }
 }
 
@@ -537,6 +553,7 @@ export function Board(props: {
     const addAttachment = createBrowserAddAttachment(
         createBrowserAttachmentPicker(createBrowserFileInput),
         attachmentActions.add,
+        guiAttachmentFailure(ctx),
     )
     const run = async () => await actions.run()
     const togglePause = async () => await actions.togglePause()

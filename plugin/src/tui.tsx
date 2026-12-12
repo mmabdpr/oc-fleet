@@ -64,7 +64,10 @@ import {
 const [dialogOpen, setDialogOpen] = createSignal(false)
 const dialogTracker = createDialogTracker((open) => setDialogOpen(open))
 
-type DetachedProcess = { unref(): void }
+type DetachedProcess = {
+    on(event: "error", listener: (error: Error) => void): void
+    unref(): void
+}
 type SpawnProcess = (
     command: string,
     args: string[],
@@ -74,7 +77,10 @@ type SpawnProcess = (
 /** Spawn a detached process for opening a stored attachment; injectable for tests. */
 export function detachedRunner(spawnProcess: SpawnProcess): (command: string, args: string[]) => void {
     return (command, args) => {
-        spawnProcess(command, args, { detached: true, stdio: "ignore" }).unref()
+        const child = spawnProcess(command, args, { detached: true, stdio: "ignore" })
+        // A missing system opener must not surface as an uncaught child error.
+        child.on("error", () => {})
+        child.unref()
     }
 }
 
@@ -979,6 +985,7 @@ export function DetailView(props: {
                                     <text fg={muted}>
                                         {`  ${attachment.display_name} · ${attachment.media_type} · ${attachmentSize(attachment.byte_size)}`}
                                     </text>
+                                    <text fg={muted}>{`  ${attachment.storage_path}`}</text>
                                     <box flexDirection="row" gap={1}>
                                         <text
                                             fg={accent}

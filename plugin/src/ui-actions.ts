@@ -66,14 +66,6 @@ export async function readPickedFileFromInput(input: AttachmentInput): Promise<A
     return await readPickedFile(file)
 }
 
-export async function pickAttachmentFromInput(
-    input: AttachmentInput,
-    add?: (pick: AttachmentPick) => void | Promise<void>,
-): Promise<void> {
-    const pick = await readPickedFileFromInput(input)
-    if (pick && add) await add(pick)
-}
-
 /** Build a platform opener for a stored attachment; the process boundary is injected. */
 export function storedFileOpener(
     platform: string,
@@ -108,31 +100,6 @@ export function createLocalAttachmentPicker(ports: {
         if (!trimmed) return undefined
         return attachmentPick(ports.fileName(trimmed), "", await ports.read(trimmed))
     }
-}
-
-export async function listAttachments(api: ActionApi, task: AttachmentTask): Promise<AttachmentMetadata[]> {
-    return (await api.call("attachments", { id: task.id })) as AttachmentMetadata[]
-}
-
-export async function selectAttachment(
-    api: ActionApi,
-    task: AttachmentTask,
-    title = "Select attachment",
-): Promise<AttachmentMetadata | undefined> {
-    const attachments = await listAttachments(api, task)
-    if (attachments.length === 0) {
-        api.toast(`${task.id} has no attachments`, "info")
-        return undefined
-    }
-    const id = await api.select(
-        title,
-        attachments.map((attachment) => ({
-            value: attachment.id,
-            title: attachment.display_name,
-            description: `${attachment.media_type} · ${attachmentSize(attachment.byte_size)}`,
-        })),
-    )
-    return attachments.find((attachment) => attachment.id === id)
 }
 
 export async function addAttachment(api: ActionApi, task: AttachmentTask, pick: AttachmentPick): Promise<void> {
@@ -185,6 +152,11 @@ function attachmentError(error: unknown): string {
     return String(error)
 }
 
+/** The user-facing message for a failed attachment command. */
+export function attachmentFailure(action: string, error: unknown): string {
+    return `Attachment ${action} failed: ${attachmentError(error)}`
+}
+
 /** Run one attachment command and surface validation, size, or integrity errors. */
 export async function runAttachmentSafely(
     api: ActionApi,
@@ -196,7 +168,7 @@ export async function runAttachmentSafely(
         await work()
         await refresh?.()
     } catch (error) {
-        api.toast(`Attachment ${action} failed: ${attachmentError(error)}`, "error")
+        api.toast(attachmentFailure(action, error), "error")
     }
 }
 
@@ -251,9 +223,13 @@ export function createTuiAttachmentHandler(options: {
         if (!detail) return
         const api = options.api()
         if (action === "add") {
-            const pick = await options.pick()
-            if (!pick) return
-            await runAttachmentSafely(api, "add", () => addAttachment(api, detail, pick), options.refresh)
+            try {
+                const pick = await options.pick()
+                if (!pick) return
+                await runAttachmentSafely(api, "add", () => addAttachment(api, detail, pick), options.refresh)
+            } catch (error) {
+                api.toast(attachmentFailure("add", error), "error")
+            }
             return
         }
         if (!attachment) return
@@ -267,17 +243,6 @@ export function createTuiAttachmentHandler(options: {
             return
         }
         await runAttachmentSafely(api, "remove", () => removeAttachment(api, detail, attachment), options.refresh)
-    }
-}
-
-/** Resolve the absolute stored path for a GUI surface. */
-export function revealStoredAttachment(
-    root: string,
-    attachment: AttachmentMetadata,
-    reveal: (path: string) => Promise<void> | void,
-): () => Promise<void> {
-    return async () => {
-        await reveal(attachmentPath(root, attachment.storage_path))
     }
 }
 

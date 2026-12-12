@@ -15,25 +15,25 @@ import {
     createAttachmentActions,
     createLocalAttachmentPicker,
     createTuiAttachmentHandler,
-    listAttachments,
     mediaTypeForFile,
     openAttachment,
-    pickAttachmentFromInput,
     readPickedFile,
     readPickedFileFromInput,
     refreshDetailTask,
     removeAttachment,
-    revealStoredAttachment,
     runAttachmentSafely,
-    selectAttachment,
     storedAttachmentRevealer,
     storedFileOpener,
     type ActionApi,
     type AttachmentFile,
     type AttachmentInput,
-    type AttachmentPick,
 } from "../src/ui-actions.ts"
 import type { BoardTask } from "../src/tui-types.ts"
+
+// Test kinds: command, model, and picker tests are state-based unit/microtests
+// over injected ports. The attachment actions and TUI handler tests are
+// collaboration tests between command handlers and those ports. There is no
+// process, filesystem, git, or network boundary in this file.
 
 const attachment: AttachmentMetadata = {
     id: "A-0001",
@@ -155,16 +155,22 @@ describe("attachment model", () => {
         assert.equal(count, 0)
     })
 
-    it("renders byte sizes", () => {
-        // Arrange
-        const sizes = [512, 2048, 2 * 1024 * 1024]
+    for (const [bytes, expected] of [
+        [512, "512 B"],
+        [2048, "2.0 KiB"],
+        [2 * 1024 * 1024, "2.0 MiB"],
+    ] as const) {
+        it(`renders ${bytes} bytes as ${expected}`, () => {
+            // Arrange
+            const size = bytes
 
-        // Act
-        const labels = sizes.map((bytes) => attachmentSize(bytes))
+            // Act
+            const label = attachmentSize(size)
 
-        // Assert
-        assert.deepEqual(labels, ["512 B", "2.0 KiB", "2.0 MiB"])
-    })
+            // Assert
+            assert.equal(label, expected)
+        })
+    }
 
     it("renders deterministic metadata rows", () => {
         // Arrange
@@ -214,16 +220,23 @@ describe("attachment model", () => {
 })
 
 describe("attachment commands", () => {
-    it("maps known media types", () => {
-        // Arrange
-        const names = ["photo.PNG", "notes.txt", "archive.xyz", "no-extension"]
+    for (const [name, expected] of [
+        ["photo.PNG", "image/png"],
+        ["notes.txt", "text/plain"],
+        ["archive.xyz", ""],
+        ["no-extension", ""],
+    ] as const) {
+        it(`maps ${name} to ${expected || "no media type"}`, () => {
+            // Arrange
+            const fileName = name
 
-        // Act
-        const types = names.map((name) => mediaTypeForFile(name))
+            // Act
+            const mediaType = mediaTypeForFile(fileName)
 
-        // Assert
-        assert.deepEqual(types, ["image/png", "text/plain", "", ""])
-    })
+            // Assert
+            assert.equal(mediaType, expected)
+        })
+    }
 
     it("base64-encodes bytes", () => {
         // Arrange
@@ -293,54 +306,25 @@ describe("attachment commands", () => {
         assert.equal(input.value, "")
     })
 
-    it("sends a picked input file to the add callback", async () => {
-        // Arrange
-        const input: AttachmentInput = { files: [fakeFile()], value: "" }
-        const added: AttachmentPick[] = []
+    for (const [platform, command, args] of [
+        ["darwin", "open", ["/repo/file.png"]],
+        ["win32", "cmd", ["/c", "start", "", "/repo/file.png"]],
+        ["linux", "xdg-open", ["/repo/file.png"]],
+    ] as const) {
+        it(`builds the ${platform} opener`, () => {
+            // Arrange
+            const launches: Array<{ command: string; args: readonly string[] }> = []
+            const run = (nextCommand: string, nextArgs: string[]) => {
+                launches.push({ command: nextCommand, args: nextArgs })
+            }
 
-        // Act
-        await pickAttachmentFromInput(input, (pick) => {
-            added.push(pick)
+            // Act
+            storedFileOpener(platform, run)("/repo/file.png")
+
+            // Assert
+            assert.deepEqual(launches, [{ command, args }])
         })
-
-        // Assert
-        assert.equal(added.length, 1)
-        assert.equal(added[0]?.file_name, "diagram.png")
-    })
-
-    it("skips the add callback for an empty input", async () => {
-        // Arrange
-        const input: AttachmentInput = { files: null, value: "" }
-        const added: AttachmentPick[] = []
-
-        // Act
-        await pickAttachmentFromInput(input, (pick) => {
-            added.push(pick)
-        })
-
-        // Assert
-        assert.equal(added.length, 0)
-    })
-
-    it("builds platform openers", () => {
-        // Arrange
-        const launches: Array<{ command: string; args: string[] }> = []
-        const run = (command: string, args: string[]) => {
-            launches.push({ command, args })
-        }
-
-        // Act
-        storedFileOpener("darwin", run)("/repo/file.png")
-        storedFileOpener("win32", run)("/repo/file.png")
-        storedFileOpener("linux", run)("/repo/file.png")
-
-        // Assert
-        assert.deepEqual(launches, [
-            { command: "open", args: ["/repo/file.png"] },
-            { command: "cmd", args: ["/c", "start", "", "/repo/file.png"] },
-            { command: "xdg-open", args: ["/repo/file.png"] },
-        ])
-    })
+    }
 
     it("resolves a stored path before revealing", () => {
         // Arrange
@@ -400,7 +384,7 @@ describe("attachment commands", () => {
         // Arrange
         const reads: string[] = []
         const picker = createLocalAttachmentPicker({
-            prompt: async () => "  /tmp/notes.txt  ",
+            prompt: async () => "  /repo/notes.txt  ",
             read: async (path) => {
                 reads.push(path)
                 return new Uint8Array([104, 105])
@@ -412,63 +396,8 @@ describe("attachment commands", () => {
         const pick = await picker()
 
         // Assert
-        assert.deepEqual(reads, ["/tmp/notes.txt"])
+        assert.deepEqual(reads, ["/repo/notes.txt"])
         assert.deepEqual(pick, { file_name: "notes.txt", media_type: "text/plain", content: "aGk=" })
-    })
-
-    it("lists attachments through the read command", async () => {
-        // Arrange
-        const { api, calls } = fakeApi()
-        api.call = async (method, params) => {
-            calls.push({ method, params })
-            return [attachment]
-        }
-
-        // Act
-        const listed = await listAttachments(api, { id: "T-0001" })
-
-        // Assert
-        assert.deepEqual(calls, [{ method: "attachments", params: { id: "T-0001" } }])
-        assert.deepEqual(listed, [attachment])
-    })
-
-    it("reports an empty attachment list", async () => {
-        // Arrange
-        const { api, toasts } = fakeApi()
-        api.call = async () => []
-
-        // Act
-        const selected = await selectAttachment(api, { id: "T-0001" })
-
-        // Assert
-        assert.equal(selected, undefined)
-        assert.deepEqual(toasts, [{ text: "T-0001 has no attachments", variant: "info" }])
-    })
-
-    it("selects an attachment by id", async () => {
-        // Arrange
-        const { api } = fakeApi()
-        api.call = async () => [attachment]
-        api.select = (async () => "A-0001") as ActionApi["select"]
-
-        // Act
-        const selected = await selectAttachment(api, { id: "T-0001" })
-
-        // Assert
-        assert.deepEqual(selected, attachment)
-    })
-
-    it("returns undefined for an unknown selected id", async () => {
-        // Arrange
-        const { api } = fakeApi()
-        api.call = async () => [attachment]
-        api.select = (async () => "A-9999") as ActionApi["select"]
-
-        // Act
-        const selected = await selectAttachment(api, { id: "T-0001" })
-
-        // Assert
-        assert.equal(selected, undefined)
     })
 
     it("adds an attachment through the command", async () => {
@@ -619,50 +548,85 @@ describe("attachment commands", () => {
         assert.deepEqual(toasts, [{ text: "Attachment add failed: oversize", variant: "error" }])
     })
 
-    it("no-ops attachment actions without a task", async () => {
+    it("no-ops add without a task", async () => {
         // Arrange
         const { api, calls } = fakeApi()
         const actions = createAttachmentActions({ api, task: () => null })
 
         // Act
         await actions.add({ file_name: "a.txt", media_type: "text/plain", content: "" })
+
+        // Assert
+        assert.equal(calls.length, 0)
+    })
+
+    it("no-ops open without a task", async () => {
+        // Arrange
+        const { api, calls } = fakeApi()
+        const actions = createAttachmentActions({ api, task: () => null })
+
+        // Act
         await actions.open(attachment)
+
+        // Assert
+        assert.equal(calls.length, 0)
+    })
+
+    it("no-ops remove without a task", async () => {
+        // Arrange
+        const { api, calls } = fakeApi()
+        const actions = createAttachmentActions({ api, task: () => null })
+
+        // Act
         await actions.remove(attachment)
 
         // Assert
         assert.equal(calls.length, 0)
     })
 
-    it("runs every attachment action for the active task", async () => {
+    it("runs add for the active task", async () => {
         // Arrange
         const { api, calls } = fakeApi()
         const actions = createAttachmentActions({ api, task: () => ({ id: "T-0001" }) })
 
         // Act
         await actions.add({ file_name: "a.txt", media_type: "text/plain", content: "" })
+
+        // Assert
+        assert.deepEqual(
+            calls.map((call) => call.method),
+            ["attach_file"],
+        )
+    })
+
+    it("runs open for the active task", async () => {
+        // Arrange
+        const { api, calls } = fakeApi()
+        const actions = createAttachmentActions({ api, task: () => ({ id: "T-0001" }) })
+
+        // Act
         await actions.open(attachment)
+
+        // Assert
+        assert.deepEqual(
+            calls.map((call) => call.method),
+            ["open_attachment"],
+        )
+    })
+
+    it("runs remove for the active task", async () => {
+        // Arrange
+        const { api, calls } = fakeApi()
+        const actions = createAttachmentActions({ api, task: () => ({ id: "T-0001" }) })
+
+        // Act
         await actions.remove(attachment)
 
         // Assert
         assert.deepEqual(
             calls.map((call) => call.method),
-            ["attach_file", "open_attachment", "remove_attachment"],
+            ["remove_attachment"],
         )
-    })
-
-    it("surfaces an attachment action failure", async () => {
-        // Arrange
-        const { api, toasts } = fakeApi()
-        api.call = async () => {
-            throw new Error("missing_file")
-        }
-        const actions = createAttachmentActions({ api, task: () => ({ id: "T-0001" }) })
-
-        // Act
-        await actions.add({ file_name: "a.txt", media_type: "text/plain", content: "" })
-
-        // Assert
-        assert.deepEqual(toasts, [{ text: "Attachment add failed: missing_file", variant: "error" }])
     })
 
     it("reopens the detail after a command", async () => {
@@ -742,6 +706,26 @@ describe("attachment commands", () => {
 
         // Assert
         assert.equal(calls.length, 0)
+    })
+
+    it("surfaces a TUI picker read failure", async () => {
+        // Arrange
+        const { api, toasts } = fakeApi()
+        const handler = createTuiAttachmentHandler({
+            api: () => api,
+            state: () => ({ detail: { id: "T-0001" } }),
+            pick: async () => {
+                throw new Error("missing_file")
+            },
+            reveal: () => {},
+            refresh: async () => {},
+        })
+
+        // Act
+        await handler("add")
+
+        // Assert
+        assert.deepEqual(toasts, [{ text: "Attachment add failed: missing_file", variant: "error" }])
     })
 
     it("adds a picked TUI attachment and refreshes", async () => {
@@ -831,18 +815,5 @@ describe("attachment commands", () => {
             calls.map((call) => call.method),
             ["remove_attachment"],
         )
-    })
-
-    it("resolves a stored path through the reveal closure", async () => {
-        // Arrange
-        const paths: string[] = []
-
-        // Act
-        await revealStoredAttachment("/repo/", attachment, (path) => {
-            paths.push(path)
-        })()
-
-        // Assert
-        assert.deepEqual(paths, ["/repo/attachments/T-0001/A-0001"])
     })
 })

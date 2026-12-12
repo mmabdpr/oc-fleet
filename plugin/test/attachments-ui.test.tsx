@@ -6,43 +6,14 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import {
-    attachmentCount,
-    attachmentPath,
-    attachmentRows,
-    attachmentSize,
-    renderTaskDetail,
-    type AttachmentMetadata,
-    type AttachmentTask,
-} from "../src/ui-model.ts"
-import {
-    base64FromBytes,
-    createAttachmentActions,
-    createLocalAttachmentPicker,
-    createTuiAttachmentHandler,
-    listAttachments,
-    mediaTypeForFile,
-    openAttachment,
-    pickAttachmentFromInput,
-    readPickedFile,
-    readPickedFileFromInput,
-    refreshDetailTask,
-    removeAttachment,
-    revealStoredAttachment,
-    runAttachmentSafely,
-    selectAttachment,
-    storedAttachmentRevealer,
-    storedFileOpener,
-    addAttachment,
-    attachmentPick,
-    type ActionApi,
-    type AttachmentPick,
-} from "../src/ui-actions.ts"
+import { type AttachmentMetadata } from "../src/ui-model.ts"
+import type { AttachmentPick } from "../src/ui-actions.ts"
 import {
     Board,
     createBrowserAddAttachment,
     createBrowserAttachmentPicker,
     createBrowserFileInput,
+    guiAttachmentFailure,
     guiAttachmentPorts,
     guiAttachmentReveal,
     TaskDetailPanel,
@@ -51,6 +22,12 @@ import {
 import { DetailView, detachedRunner, readLocalAttachment } from "../src/tui.tsx"
 import type { BoardTask } from "../src/tui-types.ts"
 import type { TaskDetail } from "../src/gui-controller.ts"
+
+// Test kinds: the ports, picker, model, and command tests are state-based unit
+// tests over injected narrow ports. The TaskDetailPanel and DetailView renders
+// are collaboration tests between the JSX surface and those ports. The local
+// file read adapter is a thin external-boundary test; the child-process runner
+// is a state-based unit test over its injected spawn port.
 
 const attachment: AttachmentMetadata = {
     id: "A-0001",
@@ -64,31 +41,9 @@ const attachment: AttachmentMetadata = {
     storage_path: "attachments/T-0001/A-0001",
 }
 
-function fakeFile(name = "diagram.png", type = "image/png", bytes = [1, 2, 3]): File {
-    return new File([new Uint8Array(bytes)], name, { type })
-}
-
-function fakeApi(overrides: Partial<ActionApi> = {}) {
-    const call = vi.fn(async (_method: string, _params?: Record<string, unknown>): Promise<unknown> => undefined)
-    const alert = vi.fn(async (_title: string, _text: string) => {})
-    const confirm = vi.fn(async (_title: string, _text: string) => true)
-    const prompt = vi.fn(async (_title: string, _options?: unknown) => undefined as string | undefined)
-    const select = vi.fn(async (_title: string, _options: unknown, _current?: unknown): Promise<unknown> => undefined)
-    const toast = vi.fn((_text: string, _variant: string) => {})
-    const api = {
-        root: "/repo",
-        call,
-        alert,
-        confirm,
-        prompt,
-        select,
-        toast,
-        ...overrides,
-    } as ActionApi
-    return { api, call, alert, confirm, prompt, select, toast }
-}
-
-function guiTask(overrides: Partial<TaskDetail & AttachmentTask> = {}): TaskDetail & AttachmentTask {
+function guiTask(
+    overrides: Partial<TaskDetail & { attachments?: AttachmentMetadata[]; attachment_count?: number }> = {},
+) {
     return {
         id: "T-0001",
         title: "Alpha",
@@ -114,10 +69,10 @@ function guiTask(overrides: Partial<TaskDetail & AttachmentTask> = {}): TaskDeta
         lease_expired: false,
         can_finish: false,
         ...overrides,
-    }
+    } satisfies TaskDetail & { attachments?: AttachmentMetadata[]; attachment_count?: number }
 }
 
-function makeTask(overrides: Partial<BoardTask & AttachmentTask> = {}): BoardTask & AttachmentTask {
+function makeTask(overrides: Partial<BoardTask> = {}): BoardTask {
     return {
         id: "T-0001",
         title: "Ship the board",
@@ -260,748 +215,46 @@ function boardStatus() {
     }
 }
 
-function clickableCard(container: HTMLElement, text: string) {
-    const found = [...container.querySelectorAll<HTMLElement>("div")].find(
-        (element) => element.textContent?.includes(text) && element.style.cursor === "pointer",
+function mountBoard() {
+    const { ctx, dialogs } = createShell()
+    const bridge = {
+        call: vi.fn(async (input: { method: string; params?: Record<string, unknown> }) => {
+            if (input.method === "ensure") return { result: { ok: true, initialized: true } }
+            if (input.method === "board_tasks") return { result: [makeTask({ title: "Alpha" })] }
+            if (input.method === "status") return { result: boardStatus() }
+            if (input.method === "show") return { result: guiTask({ attachments: [attachment] }) }
+            if (input.method === "open_attachment") return { result: { content_base64: "aGk=" } }
+            return { result: {} }
+        }),
+        tick: vi.fn(),
+        pause: vi.fn(),
+        resume: vi.fn(),
+        loop: vi.fn(async () => ({ paused: false, running: false, ticks: 0 })),
+    }
+    const shell = { ...ctx, main: () => bridge } as ShellContext
+    const mounted = mount(() =>
+        createComponent(Board, {
+            ctx: shell,
+            session: { directory: "/repo", id: "ses_current", server: { id: "srv_1" } } as never,
+        }),
     )
-    if (!found) throw new Error(`clickable card not found: ${text}\n${container.textContent ?? ""}`)
-    return found
+    return { mounted, bridge, dialogs }
+}
+
+async function openBoardDetail(container: HTMLElement) {
+    const card = [...container.querySelectorAll<HTMLElement>("div")].find(
+        (element) => element.textContent?.includes("Alpha") && element.style.cursor === "pointer",
+    )
+    if (!card) throw new Error(`clickable card not found\n${container.textContent ?? ""}`)
+    card.click()
+    await flush()
 }
 
 afterEach(() => {
     document.body.innerHTML = ""
 })
 
-describe("attachment model", () => {
-    it("counts the attachment list", () => {
-        // Arrange
-        const task = { id: "T-0001", attachments: [attachment] }
-
-        // Act
-        const count = attachmentCount(task)
-
-        // Assert
-        expect(count).toBe(1)
-    })
-
-    it("falls back to the attachment count field", () => {
-        // Arrange
-        const task = { id: "T-0001", attachment_count: 3 }
-
-        // Act
-        const count = attachmentCount(task)
-
-        // Assert
-        expect(count).toBe(3)
-    })
-
-    it("reports zero when no attachment metadata is present", () => {
-        // Arrange
-        const task = { id: "T-0001" }
-
-        // Act
-        const count = attachmentCount(task)
-
-        // Assert
-        expect(count).toBe(0)
-    })
-
-    it.each([
-        [512, "512 B"],
-        [2048, "2.0 KiB"],
-        [2 * 1024 * 1024, "2.0 MiB"],
-    ])("renders %i bytes as %s", (bytes, expected) => {
-        // Arrange
-        const size = bytes
-
-        // Act
-        const label = attachmentSize(size)
-
-        // Assert
-        expect(label).toBe(expected)
-    })
-
-    it("renders deterministic metadata rows", () => {
-        // Arrange
-        const rows = attachmentRows([attachment])
-
-        // Act
-        const rendered = rows[0]
-
-        // Assert
-        expect(rendered).toContain("A-0001")
-        expect(rendered).toContain("diagram.png")
-        expect(rendered).toContain("image/png")
-        expect(rendered).toContain("2.0 KiB")
-    })
-
-    it("joins a root and a stored relative path", () => {
-        // Arrange
-        const root = "/repo/"
-        const storagePath = "/attachments/T-0001/A-0001"
-
-        // Act
-        const path = attachmentPath(root, storagePath)
-
-        // Assert
-        expect(path).toBe("/repo/attachments/T-0001/A-0001")
-    })
-
-    it("adds an attachments block to the shared detail render", () => {
-        // Arrange
-        const task = makeTask({ attachments: [attachment] })
-
-        // Act
-        const rendered = renderTaskDetail(task)
-
-        // Assert
-        expect(rendered).toContain("## Attachments")
-        expect(rendered).toContain("- A-0001 · diagram.png · image/png · 2.0 KiB")
-    })
-
-    it("omits the attachments block when the task has none", () => {
-        // Arrange
-        const task = makeTask()
-
-        // Act
-        const rendered = renderTaskDetail(task)
-
-        // Assert
-        expect(rendered).not.toContain("## Attachments")
-    })
-})
-
-describe("attachment commands", () => {
-    it.each([
-        ["photo.PNG", "image/png"],
-        ["notes.txt", "text/plain"],
-        ["archive.xyz", ""],
-        ["no-extension", ""],
-    ])("maps %s to %s", (name, expected) => {
-        // Arrange
-        const fileName = name
-
-        // Act
-        const mediaType = mediaTypeForFile(fileName)
-
-        // Assert
-        expect(mediaType).toBe(expected)
-    })
-
-    it("base64-encodes bytes", () => {
-        // Arrange
-        const bytes = new Uint8Array([104, 105])
-
-        // Act
-        const encoded = base64FromBytes(bytes)
-
-        // Assert
-        expect(encoded).toBe("aGk=")
-    })
-
-    it("uses a supplied media type", () => {
-        // Arrange
-        const bytes = new Uint8Array([1, 2])
-
-        // Act
-        const pick = attachmentPick("file.png", "image/png", bytes)
-
-        // Assert
-        expect(pick.media_type).toBe("image/png")
-    })
-
-    it("derives the media type when one is not supplied", () => {
-        // Arrange
-        const bytes = new Uint8Array([1, 2])
-
-        // Act
-        const pick = attachmentPick("file.png", "", bytes)
-
-        // Assert
-        expect(pick.media_type).toBe("image/png")
-    })
-
-    it("reads a picked file", async () => {
-        // Arrange
-        const file = fakeFile()
-
-        // Act
-        const pick = await readPickedFile(file)
-
-        // Assert
-        expect(pick.file_name).toBe("diagram.png")
-        expect(pick.media_type).toBe("image/png")
-        expect(pick.content).toBe("AQID")
-    })
-
-    it("reads a file input and clears its value", async () => {
-        // Arrange
-        const input = { files: [fakeFile()], value: "diagram.png" }
-
-        // Act
-        const pick = await readPickedFileFromInput(input)
-
-        // Assert
-        expect(pick?.file_name).toBe("diagram.png")
-        expect(input.value).toBe("")
-    })
-
-    it("returns undefined for an empty file input", async () => {
-        // Arrange
-        const input = { files: null, value: "diagram.png" }
-
-        // Act
-        const pick = await readPickedFileFromInput(input)
-
-        // Assert
-        expect(pick).toBeUndefined()
-        expect(input.value).toBe("")
-    })
-
-    it("sends a picked input file to the add callback", async () => {
-        // Arrange
-        const input = { files: [fakeFile()], value: "" }
-        const add = vi.fn(async (_pick: AttachmentPick) => {})
-
-        // Act
-        await pickAttachmentFromInput(input, add)
-
-        // Assert
-        expect(add).toHaveBeenCalledOnce()
-    })
-
-    it("does not call the add callback when the input is empty", async () => {
-        // Arrange
-        const input = { files: null, value: "" }
-        const add = vi.fn(async (_pick: AttachmentPick) => {})
-
-        // Act
-        await pickAttachmentFromInput(input, add)
-
-        // Assert
-        expect(add).not.toHaveBeenCalled()
-    })
-
-    it.each([
-        ["darwin", "open", ["/repo/file.png"]],
-        ["win32", "cmd", ["/c", "start", "", "/repo/file.png"]],
-        ["linux", "xdg-open", ["/repo/file.png"]],
-    ])("builds the %s opener", (platform, command, args) => {
-        // Arrange
-        const run = vi.fn((_command: string, _args: string[]) => {})
-
-        // Act
-        storedFileOpener(platform, run)("/repo/file.png")
-
-        // Assert
-        expect(run).toHaveBeenCalledWith(command, args)
-    })
-
-    it("resolves a stored attachment path before revealing it", () => {
-        // Arrange
-        const reveal = vi.fn((_path: string) => {})
-
-        // Act
-        storedAttachmentRevealer(() => "/repo/", reveal)(attachment)
-
-        // Assert
-        expect(reveal).toHaveBeenCalledWith("/repo/attachments/T-0001/A-0001")
-    })
-
-    it("creates a browser file input", () => {
-        // Arrange
-        const create = createBrowserFileInput
-
-        // Act
-        const element = create()
-
-        // Assert
-        expect(element.tagName).toBe("INPUT")
-    })
-
-    it("reads the selected file from the browser picker", async () => {
-        // Arrange
-        const input = document.createElement("input")
-        const pick = createBrowserAttachmentPicker(() => input)
-        const pending = pick()
-        Object.defineProperty(input, "files", { value: [fakeFile()], configurable: true })
-
-        // Act
-        input.dispatchEvent(new Event("change"))
-        const result = await pending
-
-        // Assert
-        expect(result?.file_name).toBe("diagram.png")
-    })
-
-    it("resolves undefined when the browser picker is cancelled", async () => {
-        // Arrange
-        const input = document.createElement("input")
-        const pick = createBrowserAttachmentPicker(() => input)
-        const pending = pick()
-
-        // Act
-        input.dispatchEvent(new Event("cancel"))
-        const result = await pending
-
-        // Assert
-        expect(result).toBeUndefined()
-    })
-
-    it("adds a picked browser file", async () => {
-        // Arrange
-        const pick = vi.fn(async () => ({ file_name: "a.txt", media_type: "text/plain", content: "aGk=" }))
-        const add = vi.fn(async (_pick: AttachmentPick) => {})
-
-        // Act
-        await createBrowserAddAttachment(pick, add)()
-
-        // Assert
-        expect(add).toHaveBeenCalledOnce()
-    })
-
-    it("skips the add when the browser picker is cancelled", async () => {
-        // Arrange
-        const pick = vi.fn(async () => undefined)
-        const add = vi.fn(async (_pick: AttachmentPick) => {})
-
-        // Act
-        await createBrowserAddAttachment(pick, add)()
-
-        // Assert
-        expect(add).not.toHaveBeenCalled()
-    })
-
-    it("returns undefined when the TUI path prompt is cancelled", async () => {
-        // Arrange
-        const read = vi.fn(async (_path: string) => new Uint8Array([1]))
-        const picker = createLocalAttachmentPicker({
-            prompt: async () => undefined,
-            read,
-            fileName: (path) => path,
-        })
-
-        // Act
-        const pick = await picker()
-
-        // Assert
-        expect(pick).toBeUndefined()
-        expect(read).not.toHaveBeenCalled()
-    })
-
-    it("returns undefined when the TUI path prompt is blank", async () => {
-        // Arrange
-        const read = vi.fn(async (_path: string) => new Uint8Array([1]))
-        const picker = createLocalAttachmentPicker({
-            prompt: async () => "   ",
-            read,
-            fileName: (path) => path,
-        })
-
-        // Act
-        const pick = await picker()
-
-        // Assert
-        expect(pick).toBeUndefined()
-        expect(read).not.toHaveBeenCalled()
-    })
-
-    it("reads a trimmed TUI path", async () => {
-        // Arrange
-        const read = vi.fn(async (_path: string) => new Uint8Array([104, 105]))
-        const picker = createLocalAttachmentPicker({
-            prompt: async () => "  /tmp/notes.txt  ",
-            read,
-            fileName: (path) => path.split("/").pop() ?? "",
-        })
-
-        // Act
-        const pick = await picker()
-
-        // Assert
-        expect(read).toHaveBeenCalledWith("/tmp/notes.txt")
-        expect(pick).toEqual({ file_name: "notes.txt", media_type: "text/plain", content: "aGk=" })
-    })
-
-    it("lists attachments through the read command", async () => {
-        // Arrange
-        const { api, call } = fakeApi()
-        call.mockResolvedValue([attachment])
-
-        // Act
-        const listed = await listAttachments(api, { id: "T-0001" })
-
-        // Assert
-        expect(call).toHaveBeenCalledWith("attachments", { id: "T-0001" })
-        expect(listed).toEqual([attachment])
-    })
-
-    it("reports an empty attachment list", async () => {
-        // Arrange
-        const { api, call, toast } = fakeApi()
-        call.mockResolvedValue([])
-
-        // Act
-        const selected = await selectAttachment(api, { id: "T-0001" })
-
-        // Assert
-        expect(selected).toBeUndefined()
-        expect(toast).toHaveBeenCalledWith("T-0001 has no attachments", "info")
-    })
-
-    it("selects an attachment by id", async () => {
-        // Arrange
-        const { api, call, select } = fakeApi()
-        call.mockResolvedValue([attachment])
-        select.mockResolvedValue("A-0001")
-
-        // Act
-        const selected = await selectAttachment(api, { id: "T-0001" })
-
-        // Assert
-        expect(selected).toEqual(attachment)
-    })
-
-    it("returns undefined for an unknown selected id", async () => {
-        // Arrange
-        const { api, call, select } = fakeApi()
-        call.mockResolvedValue([attachment])
-        select.mockResolvedValue("A-9999")
-
-        // Act
-        const selected = await selectAttachment(api, { id: "T-0001" })
-
-        // Assert
-        expect(selected).toBeUndefined()
-    })
-
-    it("adds an attachment through the command", async () => {
-        // Arrange
-        const { api, call, toast } = fakeApi()
-        const pick = { file_name: "a.txt", media_type: "text/plain", content: "aGk=" }
-
-        // Act
-        await addAttachment(api, { id: "T-0001" }, pick)
-
-        // Assert
-        expect(call).toHaveBeenCalledWith("attach_file", {
-            id: "T-0001",
-            file_name: "a.txt",
-            media_type: "text/plain",
-            content: "aGk=",
-        })
-        expect(toast).toHaveBeenCalledWith("T-0001 attachment added", "success")
-    })
-
-    it("opens an attachment and reveals the stored file", async () => {
-        // Arrange
-        const { api, call, alert } = fakeApi()
-        call.mockResolvedValue({ content_base64: "aGk=" })
-        const reveal = vi.fn(async (_attachment: AttachmentMetadata) => {})
-
-        // Act
-        await openAttachment(api, { id: "T-0001" }, attachment, reveal)
-
-        // Assert
-        expect(call).toHaveBeenCalledWith("open_attachment", { id: "T-0001", attachment_id: "A-0001" })
-        expect(reveal).toHaveBeenCalledWith(attachment)
-        expect(alert).not.toHaveBeenCalled()
-    })
-
-    it("alerts attachment metadata when no reveal host exists", async () => {
-        // Arrange
-        const { api, call, alert } = fakeApi()
-        call.mockResolvedValue({ content_base64: "aGk=" })
-
-        // Act
-        await openAttachment(api, { id: "T-0001" }, attachment)
-
-        // Assert
-        expect(alert).toHaveBeenCalledWith("Attachment diagram.png", expect.stringContaining("bytes 4"))
-    })
-
-    it("alerts zero bytes when the open response is empty", async () => {
-        // Arrange
-        const { api, call, alert } = fakeApi()
-        call.mockResolvedValue(undefined)
-
-        // Act
-        await openAttachment(api, { id: "T-0001" }, attachment)
-
-        // Assert
-        expect(alert).toHaveBeenCalledWith("Attachment diagram.png", expect.stringContaining("bytes 0"))
-    })
-
-    it("does not remove an attachment when confirmation is declined", async () => {
-        // Arrange
-        const { api, call, confirm } = fakeApi()
-        confirm.mockResolvedValue(false)
-
-        // Act
-        await removeAttachment(api, { id: "T-0001" }, attachment)
-
-        // Assert
-        expect(call).not.toHaveBeenCalled()
-    })
-
-    it("removes an attachment after confirmation", async () => {
-        // Arrange
-        const { api, call, toast } = fakeApi()
-
-        // Act
-        await removeAttachment(api, { id: "T-0001" }, attachment)
-
-        // Assert
-        expect(call).toHaveBeenCalledWith("remove_attachment", { id: "T-0001", attachment_id: "A-0001" })
-        expect(toast).toHaveBeenCalledWith("T-0001 attachment removed", "success")
-    })
-
-    it("refreshes after a successful command", async () => {
-        // Arrange
-        const { api } = fakeApi()
-        const refresh = vi.fn(async () => {})
-
-        // Act
-        await runAttachmentSafely(api, "add", async () => {}, refresh)
-
-        // Assert
-        expect(refresh).toHaveBeenCalledOnce()
-    })
-
-    it("runs without a refresh port", async () => {
-        // Arrange
-        const { api, toast } = fakeApi()
-        const work = vi.fn(async () => {})
-
-        // Act
-        await runAttachmentSafely(api, "add", work)
-
-        // Assert
-        expect(work).toHaveBeenCalledOnce()
-        expect(toast).not.toHaveBeenCalled()
-    })
-
-    it("surfaces an Error from a command", async () => {
-        // Arrange
-        const { api, toast } = fakeApi()
-
-        // Act
-        await runAttachmentSafely(api, "add", async () => {
-            throw new Error("invalid_media_type")
-        })
-
-        // Assert
-        expect(toast).toHaveBeenCalledWith("Attachment add failed: invalid_media_type", "error")
-    })
-
-    it("surfaces a non-Error from a command", async () => {
-        // Arrange
-        const { api, toast } = fakeApi()
-
-        // Act
-        await runAttachmentSafely(api, "add", async () => {
-            throw "oversize"
-        })
-
-        // Assert
-        expect(toast).toHaveBeenCalledWith("Attachment add failed: oversize", "error")
-    })
-
-    it("no-ops attachment actions without a task", async () => {
-        // Arrange
-        const { api, call } = fakeApi()
-        const actions = createAttachmentActions({ api, task: () => null })
-
-        // Act
-        await actions.add({ file_name: "a.txt", media_type: "text/plain", content: "" })
-        await actions.open(attachment)
-        await actions.remove(attachment)
-
-        // Assert
-        expect(call).not.toHaveBeenCalled()
-    })
-
-    it("runs all attachment actions for the active task", async () => {
-        // Arrange
-        const { api, call } = fakeApi()
-        const actions = createAttachmentActions({ api, task: () => ({ id: "T-0001" }) })
-
-        // Act
-        await actions.add({ file_name: "a.txt", media_type: "text/plain", content: "" })
-        await actions.open(attachment)
-        await actions.remove(attachment)
-
-        // Assert
-        expect(call).toHaveBeenCalledWith("attach_file", expect.any(Object))
-        expect(call).toHaveBeenCalledWith("open_attachment", { id: "T-0001", attachment_id: "A-0001" })
-        expect(call).toHaveBeenCalledWith("remove_attachment", { id: "T-0001", attachment_id: "A-0001" })
-    })
-
-    it("surfaces an attachment action failure", async () => {
-        // Arrange
-        const { api, call, toast } = fakeApi()
-        call.mockRejectedValue(new Error("missing_file"))
-        const actions = createAttachmentActions({ api, task: () => ({ id: "T-0001" }) })
-
-        // Act
-        await actions.add({ file_name: "a.txt", media_type: "text/plain", content: "" })
-
-        // Assert
-        expect(toast).toHaveBeenCalledWith("Attachment add failed: missing_file", "error")
-    })
-
-    it("reopens the detail after a command", async () => {
-        // Arrange
-        const detail = { id: "T-0001" }
-        const open = vi.fn(async (_task: { id: string }) => {})
-        const refresh = vi.fn(async () => {})
-
-        // Act
-        await refreshDetailTask(() => ({ detail }), refresh, open)()
-
-        // Assert
-        expect(open).toHaveBeenCalledWith(detail)
-        expect(refresh).not.toHaveBeenCalled()
-    })
-
-    it("refreshes the list when no detail is open", async () => {
-        // Arrange
-        const open = vi.fn(async (_task: { id: string }) => {})
-        const refresh = vi.fn(async () => {})
-
-        // Act
-        await refreshDetailTask(() => ({ detail: null }), refresh, open)()
-
-        // Assert
-        expect(refresh).toHaveBeenCalledOnce()
-        expect(open).not.toHaveBeenCalled()
-    })
-
-    it("no-ops TUI attachment actions without an open detail", async () => {
-        // Arrange
-        const { api, call } = fakeApi()
-        const handler = createTuiAttachmentHandler({
-            api: () => api,
-            state: () => ({ detail: null }),
-            pick: async () => undefined,
-            reveal: () => {},
-            refresh: async () => {},
-        })
-
-        // Act
-        await handler("add")
-
-        // Assert
-        expect(call).not.toHaveBeenCalled()
-    })
-
-    it("no-ops a TUI add when the picker is cancelled", async () => {
-        // Arrange
-        const { api, call } = fakeApi()
-        const handler = createTuiAttachmentHandler({
-            api: () => api,
-            state: () => ({ detail: { id: "T-0001" } }),
-            pick: async () => undefined,
-            reveal: () => {},
-            refresh: async () => {},
-        })
-
-        // Act
-        await handler("add")
-
-        // Assert
-        expect(call).not.toHaveBeenCalled()
-    })
-
-    it("adds a picked TUI attachment and refreshes", async () => {
-        // Arrange
-        const { api, call } = fakeApi()
-        const refresh = vi.fn(async () => {})
-        const handler = createTuiAttachmentHandler({
-            api: () => api,
-            state: () => ({ detail: { id: "T-0001" } }),
-            pick: async () => ({ file_name: "a.txt", media_type: "text/plain", content: "" }),
-            reveal: () => {},
-            refresh,
-        })
-
-        // Act
-        await handler("add")
-
-        // Assert
-        expect(call).toHaveBeenCalledWith("attach_file", expect.objectContaining({ id: "T-0001" }))
-        expect(refresh).toHaveBeenCalledOnce()
-    })
-
-    it("no-ops TUI open without an attachment", async () => {
-        // Arrange
-        const { api, call } = fakeApi()
-        const handler = createTuiAttachmentHandler({
-            api: () => api,
-            state: () => ({ detail: { id: "T-0001" } }),
-            pick: async () => undefined,
-            reveal: () => {},
-            refresh: async () => {},
-        })
-
-        // Act
-        await handler("open")
-
-        // Assert
-        expect(call).not.toHaveBeenCalled()
-    })
-
-    it("opens a TUI attachment through the reveal host", async () => {
-        // Arrange
-        const { api, call } = fakeApi()
-        const reveal = vi.fn((_attachment: AttachmentMetadata) => {})
-        const handler = createTuiAttachmentHandler({
-            api: () => api,
-            state: () => ({ detail: { id: "T-0001" } }),
-            pick: async () => undefined,
-            reveal,
-            refresh: async () => {},
-        })
-
-        // Act
-        await handler("open", attachment)
-
-        // Assert
-        expect(call).toHaveBeenCalledWith("open_attachment", { id: "T-0001", attachment_id: "A-0001" })
-        expect(reveal).toHaveBeenCalledWith(attachment)
-    })
-
-    it("removes a TUI attachment after confirmation", async () => {
-        // Arrange
-        const { api, call } = fakeApi()
-        const handler = createTuiAttachmentHandler({
-            api: () => api,
-            state: () => ({ detail: { id: "T-0001" } }),
-            pick: async () => undefined,
-            reveal: () => {},
-            refresh: async () => {},
-        })
-
-        // Act
-        await handler("remove", attachment)
-
-        // Assert
-        expect(call).toHaveBeenCalledWith("remove_attachment", { id: "T-0001", attachment_id: "A-0001" })
-    })
-
-    it("resolves a stored path through the reveal closure", async () => {
-        // Arrange
-        const reveal = vi.fn(async (_path: string) => {})
-
-        // Act
-        await revealStoredAttachment("/repo/", attachment, reveal)()
-
-        // Assert
-        expect(reveal).toHaveBeenCalledWith("/repo/attachments/T-0001/A-0001")
-    })
-})
-
-describe("GUI attachment surface", () => {
+describe("GUI attachment ports", () => {
     it("adapts the call port", async () => {
         // Arrange
         const { ctx } = createShell()
@@ -1046,14 +299,14 @@ describe("GUI attachment surface", () => {
         const ports = guiAttachmentPorts(ctx, "/repo", async () => ({ result: undefined }))
 
         // Act
-        await ports.prompt("Title", { description: "Desc", placeholder: "Path", value: "/tmp" })
+        await ports.prompt("Title", { description: "Desc", placeholder: "Path", value: "/repo" })
 
         // Assert
         expect(dialogs.prompt).toHaveBeenCalledWith({
             title: "Title",
             description: "Desc",
             placeholder: "Path",
-            value: "/tmp",
+            value: "/repo",
         })
     })
 
@@ -1082,6 +335,20 @@ describe("GUI attachment surface", () => {
         expect(toasts).toEqual([{ title: "title", description: "Added", variant: "success" }])
     })
 
+    it("reports an attachment failure through the shell", () => {
+        // Arrange
+        const { ctx, toasts } = createShell()
+        const fail = guiAttachmentFailure(ctx)
+
+        // Act
+        fail(new Error("missing_file"))
+
+        // Assert
+        expect(toasts).toEqual([
+            { title: "title", description: "Attachment add failed: missing_file", variant: "error" },
+        ])
+    })
+
     it("reveals an attachment through the desktop host", async () => {
         // Arrange
         const reveal = vi.fn(async (_path: string) => true)
@@ -1108,64 +375,131 @@ describe("GUI attachment surface", () => {
             description: "/repo/attachments/T-0001/A-0001",
         })
     })
+})
 
-    it("wires board attachment open and remove controls", async () => {
+describe("GUI browser picker", () => {
+    it("creates a browser file input", () => {
         // Arrange
-        const { ctx, dialogs } = createShell()
-        const bridge = {
-            call: vi.fn(async (input: { method: string; params?: Record<string, unknown> }) => {
-                if (input.method === "ensure") return { result: { ok: true, initialized: true } }
-                if (input.method === "board_tasks") return { result: [makeTask({ title: "Alpha" })] }
-                if (input.method === "status") return { result: boardStatus() }
-                if (input.method === "show") return { result: guiTask({ attachments: [attachment] }) }
-                if (input.method === "open_attachment") return { result: { content_base64: "aGk=" } }
-                return { result: {} }
-            }),
-            tick: vi.fn(),
-            pause: vi.fn(),
-            resume: vi.fn(),
-            loop: vi.fn(async () => ({ paused: false, running: false, ticks: 0 })),
-        }
-        const shell = { ...ctx, main: () => bridge } as ShellContext
-        const mounted = mount(() =>
-            createComponent(Board, {
-                ctx: shell,
-                session: { directory: "/repo", id: "ses_current", server: { id: "srv_1" } } as never,
-            }),
-        )
+        const create = createBrowserFileInput
 
-        try {
-            await flush()
-            clickableCard(mounted.container, "Alpha").click()
-            await flush()
+        // Act
+        const element = create()
 
-            // Act
-            button(mounted.container, "Open").click()
-            await flush()
-            button(mounted.container, "Remove").click()
-            await flush()
-
-            // Assert
-            expect(dialogs.confirm).toHaveBeenCalled()
-            expect(bridge.call).toHaveBeenCalledWith({
-                root: "/repo",
-                method: "open_attachment",
-                params: { id: "T-0001", attachment_id: "A-0001" },
-            })
-            expect(bridge.call).toHaveBeenCalledWith({
-                root: "/repo",
-                method: "remove_attachment",
-                params: { id: "T-0001", attachment_id: "A-0001" },
-            })
-        } finally {
-            mounted.dispose()
-        }
+        // Assert
+        expect(element.tagName).toBe("INPUT")
     })
 
-    it("renders attachment metadata and count in the task detail", () => {
+    it("reads the selected file", async () => {
         // Arrange
+        const input = document.createElement("input")
+        const pick = createBrowserAttachmentPicker(() => input)
+        const pending = pick()
+        Object.defineProperty(input, "files", {
+            value: [{ name: "diagram.png", type: "image/png", arrayBuffer: async () => new Uint8Array([1]).buffer }],
+            configurable: true,
+        })
+
+        // Act
+        input.dispatchEvent(new Event("change"))
+        const result = await pending
+
+        // Assert
+        expect(result?.file_name).toBe("diagram.png")
+    })
+
+    it("resolves undefined when cancelled", async () => {
+        // Arrange
+        const input = document.createElement("input")
+        const pending = createBrowserAttachmentPicker(() => input)()
+
+        // Act
+        input.dispatchEvent(new Event("cancel"))
+        const result = await pending
+
+        // Assert
+        expect(result).toBeUndefined()
+    })
+
+    it("rejects when the selected file cannot be read", async () => {
+        // Arrange
+        const input = document.createElement("input")
+        const pending = createBrowserAttachmentPicker(() => input)()
+        Object.defineProperty(input, "files", {
+            value: [
+                {
+                    name: "diagram.png",
+                    type: "image/png",
+                    arrayBuffer: async () => {
+                        throw new Error("missing_file")
+                    },
+                },
+            ],
+            configurable: true,
+        })
+
+        // Act
+        input.dispatchEvent(new Event("change"))
+
+        // Assert
+        await expect(pending).rejects.toThrow("missing_file")
+    })
+
+    it("adds a picked file", async () => {
+        // Arrange
+        const pick = vi.fn(async () => ({ file_name: "a.txt", media_type: "text/plain", content: "aGk=" }))
+        const add = vi.fn(async (_pick: AttachmentPick) => {})
+
+        // Act
+        await createBrowserAddAttachment(pick, add)()
+
+        // Assert
+        expect(add).toHaveBeenCalledOnce()
+    })
+
+    it("skips the add when cancelled", async () => {
+        // Arrange
+        const pick = vi.fn(async () => undefined)
+        const add = vi.fn(async (_pick: AttachmentPick) => {})
+
+        // Act
+        await createBrowserAddAttachment(pick, add)()
+
+        // Assert
+        expect(add).not.toHaveBeenCalled()
+    })
+
+    it("reports a picker failure", async () => {
+        // Arrange
+        const pick = vi.fn(async () => {
+            throw new Error("missing_file")
+        })
+        const fail = vi.fn()
+
+        // Act
+        await createBrowserAddAttachment(pick, async () => {}, fail)()
+
+        // Assert
+        expect(fail).toHaveBeenCalledWith(expect.objectContaining({ message: "missing_file" }))
+    })
+
+    it("settles a picker failure without a reporter", async () => {
+        // Arrange
+        const pick = vi.fn(async () => {
+            throw new Error("missing_file")
+        })
+
+        // Act
+        await createBrowserAddAttachment(pick, async () => {})()
+
+        // Assert
+        expect(pick).toHaveBeenCalledOnce()
+    })
+})
+
+describe("GUI task detail", () => {
+    function renderPanel(overrides: Record<string, unknown> = {}) {
         const { ctx } = createShell()
-        const mounted = mount(() =>
+        return mount(() =>
             createComponent(TaskDetailPanel, {
                 ctx,
                 id: "T-0001",
@@ -1182,8 +516,14 @@ describe("GUI attachment surface", () => {
                 dependencyTasks: [],
                 onActions: () => {},
                 onOpenTask: () => {},
+                ...overrides,
             }),
         )
+    }
+
+    it("renders attachment metadata and count", () => {
+        // Arrange
+        const mounted = renderPanel()
 
         try {
             // Act
@@ -1199,28 +539,9 @@ describe("GUI attachment surface", () => {
         }
     })
 
-    it("shows the empty attachment state with the fallback count", () => {
+    it("shows the empty state with the fallback count", () => {
         // Arrange
-        const { ctx } = createShell()
-        const mounted = mount(() =>
-            createComponent(TaskDetailPanel, {
-                ctx,
-                id: "T-0001",
-                task: guiTask({ attachment_count: 2 }) as never,
-                loading: false,
-                error: null,
-                onClose: () => {},
-                onRefresh: () => {},
-                onBack: () => {},
-                canBack: false,
-                trail: [],
-                onTrail: () => {},
-                childTasks: [],
-                dependencyTasks: [],
-                onActions: () => {},
-                onOpenTask: () => {},
-            }),
-        )
+        const mounted = renderPanel({ task: guiTask({ attachment_count: 2 }) })
 
         try {
             // Act
@@ -1234,79 +555,80 @@ describe("GUI attachment surface", () => {
         }
     })
 
-    it("invokes the attachment callbacks from the detail controls", async () => {
+    it("invokes the add control", async () => {
         // Arrange
-        const { ctx } = createShell()
         const onAddAttachment = vi.fn(async () => {})
-        const onOpenAttachment = vi.fn(async (_item: AttachmentMetadata) => {})
-        const onRemoveAttachment = vi.fn(async (_item: AttachmentMetadata) => {})
-        const mounted = mount(() =>
-            createComponent(TaskDetailPanel, {
-                ctx,
-                id: "T-0001",
-                task: guiTask({ attachments: [attachment] }) as never,
-                loading: false,
-                error: null,
-                onClose: () => {},
-                onRefresh: () => {},
-                onBack: () => {},
-                canBack: false,
-                trail: [],
-                onTrail: () => {},
-                childTasks: [],
-                dependencyTasks: [],
-                onAddAttachment,
-                onOpenAttachment,
-                onRemoveAttachment,
-                onActions: () => {},
-                onOpenTask: () => {},
-            }),
-        )
+        const mounted = renderPanel({ onAddAttachment })
 
         try {
             // Act
             button(mounted.container, "Add attachment").click()
-            button(mounted.container, "Open").click()
-            button(mounted.container, "Remove").click()
             await flush()
 
             // Assert
             expect(onAddAttachment).toHaveBeenCalledOnce()
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("invokes the open control", async () => {
+        // Arrange
+        const onOpenAttachment = vi.fn(async (_item: AttachmentMetadata) => {})
+        const mounted = renderPanel({ onOpenAttachment })
+
+        try {
+            // Act
+            button(mounted.container, "Open").click()
+            await flush()
+
+            // Assert
             expect(onOpenAttachment).toHaveBeenCalledWith(attachment)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("invokes the remove control", async () => {
+        // Arrange
+        const onRemoveAttachment = vi.fn(async (_item: AttachmentMetadata) => {})
+        const mounted = renderPanel({ onRemoveAttachment })
+
+        try {
+            // Act
+            button(mounted.container, "Remove").click()
+            await flush()
+
+            // Assert
             expect(onRemoveAttachment).toHaveBeenCalledWith(attachment)
         } finally {
             mounted.dispose()
         }
     })
 
-    it("tolerates missing attachment callbacks", async () => {
+    it("tolerates a missing add control", async () => {
         // Arrange
-        const { ctx } = createShell()
-        const mounted = mount(() =>
-            createComponent(TaskDetailPanel, {
-                ctx,
-                id: "T-0001",
-                task: guiTask({ attachments: [attachment] }) as never,
-                loading: false,
-                error: null,
-                onClose: () => {},
-                onRefresh: () => {},
-                onBack: () => {},
-                canBack: false,
-                trail: [],
-                onTrail: () => {},
-                childTasks: [],
-                dependencyTasks: [],
-                onActions: () => {},
-                onOpenTask: () => {},
-            }),
-        )
+        const mounted = renderPanel()
 
         try {
             // Act
             button(mounted.container, "Add attachment").click()
+            await flush()
+
+            // Assert
+            expect(hasButton(mounted.container, "Add attachment")).toBe(true)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("tolerates a missing open control", async () => {
+        // Arrange
+        const mounted = renderPanel()
+
+        try {
+            // Act
             button(mounted.container, "Open").click()
-            button(mounted.container, "Remove").click()
             await flush()
 
             // Assert
@@ -1315,20 +637,116 @@ describe("GUI attachment surface", () => {
             mounted.dispose()
         }
     })
+
+    it("tolerates a missing remove control", async () => {
+        // Arrange
+        const mounted = renderPanel()
+
+        try {
+            // Act
+            button(mounted.container, "Remove").click()
+            await flush()
+
+            // Assert
+            expect(hasButton(mounted.container, "Remove")).toBe(true)
+        } finally {
+            mounted.dispose()
+        }
+    })
 })
 
-describe("TUI attachment surface", () => {
-    it("spawns a detached process", () => {
+describe("GUI board attachment wiring", () => {
+    it("opens an attachment through the board", async () => {
+        // Arrange
+        const { mounted, bridge } = mountBoard()
+        try {
+            await flush()
+            await openBoardDetail(mounted.container)
+
+            // Act
+            button(mounted.container, "Open").click()
+            await flush()
+
+            // Assert
+            expect(bridge.call).toHaveBeenCalledWith({
+                root: "/repo",
+                method: "open_attachment",
+                params: { id: "T-0001", attachment_id: "A-0001" },
+            })
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("removes an attachment through the board", async () => {
+        // Arrange
+        const { mounted, bridge, dialogs } = mountBoard()
+        try {
+            await flush()
+            await openBoardDetail(mounted.container)
+
+            // Act
+            button(mounted.container, "Remove").click()
+            await flush()
+
+            // Assert
+            expect(dialogs.confirm).toHaveBeenCalled()
+            expect(bridge.call).toHaveBeenCalledWith({
+                root: "/repo",
+                method: "remove_attachment",
+                params: { id: "T-0001", attachment_id: "A-0001" },
+            })
+        } finally {
+            mounted.dispose()
+        }
+    })
+})
+
+describe("TUI attachment boundary", () => {
+    it("spawns detached and unreferences", () => {
         // Arrange
         const unref = vi.fn()
-        const spawnProcess = vi.fn(() => ({ unref }))
+        const spawnProcess = vi.fn(() => ({ on: vi.fn(), unref }))
 
         // Act
         detachedRunner(spawnProcess)("open", ["/repo/file.png"])
 
         // Assert
-        expect(spawnProcess).toHaveBeenCalledWith("open", ["/repo/file.png"], { detached: true, stdio: "ignore" })
+        expect(spawnProcess).toHaveBeenCalledWith("open", ["/repo/file.png"], {
+            detached: true,
+            stdio: "ignore",
+        })
         expect(unref).toHaveBeenCalledOnce()
+    })
+
+    it("registers a child error listener", () => {
+        // Arrange
+        const on = vi.fn()
+        const spawnProcess = vi.fn(() => ({ on, unref: vi.fn() }))
+
+        // Act
+        detachedRunner(spawnProcess)("open", ["/repo/file.png"])
+
+        // Assert
+        expect(on).toHaveBeenCalledWith("error", expect.any(Function))
+    })
+
+    it("swallows a child spawn error", () => {
+        // Arrange
+        let listener: ((error: Error) => void) | undefined
+        const spawnProcess = () => ({
+            on: (_event: "error", handler: (error: Error) => void) => {
+                listener = handler
+            },
+            unref: () => {},
+        })
+        detachedRunner(spawnProcess)("missing-opener", ["/repo/file.png"])
+
+        // Act
+        const act = () => listener?.(new Error("ENOENT"))
+
+        // Assert
+        expect(act).not.toThrow()
     })
 
     it("reads a local attachment", async () => {
@@ -1347,26 +765,21 @@ describe("TUI attachment surface", () => {
             await rm(directory, { recursive: true, force: true })
         }
     })
+})
 
-    it("renders attachment metadata and dispatches open, remove, and add", async () => {
+describe("TUI attachment detail", () => {
+    it("renders metadata, count, and stored path", () => {
         // Arrange
-        const handler = vi.fn()
-        const mounted = mountDetail({ ...makeTask(), attachments: [attachment] }, handler)
+        const mounted = mountDetail({ ...makeTask(), attachments: [attachment] })
 
         try {
             // Act
             const rendered = mounted.container.textContent ?? ""
-            press(mounted.container, "[ open ]")
-            press(mounted.container, "[ remove ]")
-            press(mounted.container, "[ add attachment ]")
-            await flush()
 
             // Assert
             expect(rendered).toContain("Attachments (1)")
             expect(rendered).toContain("diagram.png")
-            expect(handler).toHaveBeenCalledWith("open", attachment)
-            expect(handler).toHaveBeenCalledWith("remove", attachment)
-            expect(handler).toHaveBeenCalledWith("add")
+            expect(rendered).toContain("attachments/T-0001/A-0001")
         } finally {
             mounted.dispose()
         }
@@ -1388,19 +801,100 @@ describe("TUI attachment surface", () => {
         }
     })
 
-    it("tolerates attachment controls without a handler", async () => {
+    it("dispatches open", async () => {
+        // Arrange
+        const handler = vi.fn()
+        const mounted = mountDetail({ ...makeTask(), attachments: [attachment] }, handler)
+
+        try {
+            // Act
+            press(mounted.container, "[ open ]")
+            await flush()
+
+            // Assert
+            expect(handler).toHaveBeenCalledWith("open", attachment)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("dispatches remove", async () => {
+        // Arrange
+        const handler = vi.fn()
+        const mounted = mountDetail({ ...makeTask(), attachments: [attachment] }, handler)
+
+        try {
+            // Act
+            press(mounted.container, "[ remove ]")
+            await flush()
+
+            // Assert
+            expect(handler).toHaveBeenCalledWith("remove", attachment)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("dispatches add", async () => {
+        // Arrange
+        const handler = vi.fn()
+        const mounted = mountDetail({ ...makeTask(), attachments: [attachment] }, handler)
+
+        try {
+            // Act
+            press(mounted.container, "[ add attachment ]")
+            await flush()
+
+            // Assert
+            expect(handler).toHaveBeenCalledWith("add")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("tolerates a missing open handler", async () => {
         // Arrange
         const mounted = mountDetail({ ...makeTask(), attachments: [attachment] })
 
         try {
             // Act
             press(mounted.container, "[ open ]")
+            await flush()
+
+            // Assert
+            expect(mounted.container.textContent).toContain("[ open ]")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("tolerates a missing remove handler", async () => {
+        // Arrange
+        const mounted = mountDetail({ ...makeTask(), attachments: [attachment] })
+
+        try {
+            // Act
             press(mounted.container, "[ remove ]")
+            await flush()
+
+            // Assert
+            expect(mounted.container.textContent).toContain("[ remove ]")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("tolerates a missing add handler", async () => {
+        // Arrange
+        const mounted = mountDetail({ ...makeTask(), attachments: [attachment] })
+
+        try {
+            // Act
             press(mounted.container, "[ add attachment ]")
             await flush()
 
             // Assert
-            expect(mounted.container.textContent).toContain("Attachments (1)")
+            expect(mounted.container.textContent).toContain("[ add attachment ]")
         } finally {
             mounted.dispose()
         }
