@@ -7,7 +7,7 @@ that are integrated in the sense used there: a test whose result depends on more
 than one non-trivial behavior of our own code.
 
 - Baseline: `dev` at `02eac3a` (the boundary-testing doctrine merge).
-- Scope: 46 .NET test files and 32 plugin test files, plus the plugin test
+- Scope: 45 .NET test files and 32 plugin test files, plus the plugin test
   setup/support files.
 - Verification: the suites are green at the baseline. `dotnet test` passes
   1,548 cases; the plugin node suite passes 643 cases and the JSX suite passes
@@ -44,7 +44,7 @@ are named in the group column.
 
 | Area | Files | Cases | Dominant kinds | Integrated clusters |
 | --- | --- | --- | --- | --- |
-| .NET tests | 46 | 1,548 | unit, collaboration, thin boundary | 15 |
+| .NET tests | 45 | 1,548 | unit, collaboration, thin boundary | 15 |
 | Plugin tests | 32 | 760 (643 node + 117 JSX) | unit, collaboration, contract, thin boundary | 6 |
 
 The .NET suite is mostly healthy microtests and collaboration tests. The large
@@ -121,8 +121,11 @@ can be written without a new seam, that is called out.
   contract tests*; prerequisite: the C# port task.
 
 ### A5 — `LifecycleCoverageTests` review/finish cluster (`Finish*`, review,
-verification)
+verification, archive)
 
+- Tests: the `Finish*` group (16 declarations), `RecordReview*`,
+  `RecordVerification*`, and `ArchiveSucceedsAfterANoDiffFinish` (a no-diff
+  finish followed by an archive assertion).
 - Coupled behaviors: review verdicts, verification results, finish policy
   (delivery merged, no-diff, force, degraded review), archive and recovery, and
   lease handling.
@@ -166,19 +169,35 @@ verification)
 - Owner: *Migrate remaining integrated tests to unit, collaboration, and
   contract tests*.
 
-### A8 — `DeliveryCoverageTests` deliver and stacked-delivery cluster
+### A8 — `DeliveryCoverageTests` deliver, stacked-delivery, merge, and refresh clusters
 
+- Tests: the `Deliver*` group (77 declarations); the multi-outcome
+  `MergeDelivery*` cases (24 declarations), including
+  `MergeDeliveryRetargetsDeliveredChildToConfiguredBase`,
+  `MergeDeliveryRecordsChildRetargetFailuresWithoutFailingTheMerge`,
+  `MergeDeliveryRefreshesAnExternallyClosedStackParentBeforeTheMergeGuard`, and
+  `MergeDeliveryFailsWhenTheStackParentRefreshFails`; and the multi-outcome
+  `RefreshDelivery*` cases (24 declarations), including
+  `RefreshDeliveryGithubCollectsChecksAndReviews` and
+  `RefreshDeliveryGithubPreservesAFleetReviewAtTheSameHead`.
 - Coupled behaviors: delivery-base and stack-order selection, delivery state
-  persistence, provider command composition, rebase and retarget planning, and
-  review/merge state.
+  persistence, provider command composition, rebase and retarget planning,
+  review/merge state; for merge, the merge guard, squash-subject rewriting,
+  child retarget/rebase, failure recording, and finish policy; for refresh,
+  provider check/review collection, fleet-review preservation, base-branch
+  resolution, and record persistence.
 - Existing replacement: `DeliveryTests` covers commit messages, base/stack
   order, and state round-trip; `FakeDeliveryProcess` collaboration exists for
   the process port; `SystemDeliveryProcessAdaptsGitAndProviderCommands` is the
-  adapter contract.
+  adapter contract; `RecordDeliveryReview*` and `DeliveryStore*` cover record
+  validation and persistence.
 - Smallest slice: pure retarget and stack-planner units (extend the existing
-  base/stack-order tests), then a collaboration test for `Deliver` through the
-  fake process plus an in-memory store. Keep the system adapter contract and
-  one real-git retarget.
+  base/stack-order tests), a merge-policy unit table over a delivery record and
+  remote state (one row per guard and outcome), and a refresh-mapping unit table
+  over provider payloads (checks, reviews, base resolution) before any provider
+  process runs. Then a collaboration test for `Deliver`, `MergeDelivery`, and
+  `RefreshDelivery` through the fake process plus an in-memory store. Keep the
+  system adapter contract and one real-git retarget.
 - Owner: *Migrate remaining integrated tests to unit, collaboration, and
   contract tests*; prerequisite: *Add reusable contract-test suites and
   crash-test doubles for shared ports*.
@@ -186,10 +205,15 @@ verification)
 ### A9 — `IntegrationCoverageTests` conflict-resolver cluster
 
 - Tests: `IntegrateCreatesResolverForMergeConflict`,
-  `IntegrateBlocksTaskWhenTaskBranchIsMissing`,
-  `MergeOneMarksBlockedParentDoneWhenResolverBranchIsAncestor`.
+  `IntegrateReportsUnknownConflictFilesWithoutCreatingResolver`,
+  `MergeOneMarksBlockedParentDoneWhenResolverBranchIsAncestor`,
+  `MergeOneDoesNotUpdateParentsThatAreNotBlockedForConflicts`,
+  `MergeOneDoesNotUpdateParentWhenMergeBaseFails`,
+  `MergeOneUsesEmptyShaWhenRevParseFails`, and
+  `MergeOneUsesParentBranchNameWhenParentHasNoBranch` (7 declarations).
 - Coupled behaviors: conflict detection, resolver task creation (title, status,
-  touches), parent status transitions, and branch ancestry.
+  touches), unknown-conflict reporting, parent status transitions, and branch
+  ancestry.
 - Existing replacement: the fake-git setup in the same file; no resolver
   factory unit.
 - Smallest slice: extract the resolver-task factory into a unit with explicit
@@ -201,6 +225,7 @@ verification)
 
 ### A10 — `IntegrationCoverageTests` garbage-collection cluster
 
+- Tests: the `GarbageCollect*` group (7 declarations).
 - Coupled behaviors: eligibility selection, branch removal, worktree removal,
   and status reporting across several tasks.
 - Existing replacement: fake-git scaffolding only.
@@ -225,13 +250,20 @@ verification)
 
 ### A12 — `SyncCoverageTests` `Now*` cluster
 
-- Tests: stale-link marking, baseline establishment, pulling remote-done tasks
-  when delivery is merged, export/conflict, import-only, export-new-only, and
-  cancelled-task export.
+- Tests: the seven integrated flows — `NowMarksStaleLinkAndSkipsRepeatedly`,
+  `NowEstablishesBaselineWithoutWritingAndRecordsBothHashes`,
+  `NowPullsRemoteDoneWhenDeliveryIsMerged`,
+  `NowExportsDoneTaskAndConflictsWhenRemoteRenamesAfterwards`,
+  `NowImportModeSkipsExportAndWarns`,
+  `NowExportNewOnlyCreatesRemoteItemsForEligibleTasks`, and
+  `NowExportsCancelledLinkedTaskWithoutChangingRemoteColumn`.
 - Coupled behaviors: pull mapping, push mapping, conflict resolution, hash and
   baseline decisions, and delivery-state coupling.
 - Existing replacement: `Plan*`, `Enable*`, and `Status*` tests cover the same
-  decisions individually; `BoardSyncTests` covers each plan outcome.
+  decisions individually; `BoardSyncTests` covers each plan outcome. The six
+  focused `Now*` guard tests (disabled, lock contention, missing board, dry run,
+  remote-missing recording, pull-request skip) are already single-behavior and
+  are not part of this cluster.
 - Smallest slice: extract the conflict and baseline decisions into units over a
   snapshot, then keep one thin orchestration collaboration per `Now` mode with
   a fake provider and store.
@@ -364,7 +396,7 @@ verification)
 | `AllocationTests.cs` | allocation and disposal guards | 3 | Unit | Path sampling, bounded output, touch globs, dispose. |
 | `AttachmentFileStoreTests.cs` | filesystem adapter | 53 | Boundary | Real temporary filesystem: symlinks, oversize, integrity. Keep thin. |
 | `AttachmentTests.cs` | metadata validation | — | Unit | Name, media type, and size rules. |
-| `AttachmentTests.cs` | board attach/list/open/remove | — | Collaboration | Recording attachment store. |
+| `AttachmentTests.cs` | board attach/list/open/remove round-trips | — | Collaboration / Integrated | Single-command cases use a recording store; the add/open/remove/list round-trip cluster couples board and file store (A14). |
 | `AttachmentTests.cs` | restart and schema upgrade | — | Boundary | Real database and filesystem. |
 | `BehaviorTests.cs` | lifecycle behavior flows | 11 | Integrated | A6. |
 | `BehaviorTests.cs` | quota and cache | 3 | Unit | Selection and cache behavior. |
@@ -384,10 +416,12 @@ verification)
 | `DaemonTests.cs` | dispatch, parse, heartbeat | — | Unit | Daemon request handling. |
 | `DaemonTests.cs` | command to port | — | Collaboration | Fake process, filesystem, clock, signals, tick runner. |
 | `DaemonTests.cs` | `System*` adapters | — | Boundary / Contract | Environment, clock, filesystem, signal, process, handle, store. |
-| `DeliveryCoverageTests.cs` | delivery store | — | Unit | Real file store fixture. |
+| `DeliveryCoverageTests.cs` | delivery store | 3 | Unit | Real file store fixture. |
 | `DeliveryCoverageTests.cs` | `SystemDeliveryProcessAdaptsGitAndProviderCommands` | 1 | Boundary / Contract | Adapter contract. Keep. |
-| `DeliveryCoverageTests.cs` | `Deliver*`, stacked delivery | 20 | Integrated | A8. |
-| `DeliveryCoverageTests.cs` | refresh/discover/review/merge | — | Mixed | Mostly unit/collaboration; split only multi-outcome cases. |
+| `DeliveryCoverageTests.cs` | `Deliver*`, stacked delivery | 77 | Integrated | A8. |
+| `DeliveryCoverageTests.cs` | `MergeDelivery*` | 24 | Collaboration / Integrated | Multi-outcome merge, child-retarget, and failure-record cases; A8. |
+| `DeliveryCoverageTests.cs` | `RefreshDelivery*` | 24 | Collaboration / Unit | Provider payload mapping plus record persistence; multi-outcome cases in A8. |
+| `DeliveryCoverageTests.cs` | `RecordDeliveryReview*`, status, config fallback | 8 | Unit | Record validation, status projection, and config fallback. |
 | `DeliveryTests.cs` | commit message and sync reference | — | Unit | Subject formatting and reference rules. |
 | `DeliveryTests.cs` | base and stack order, state round-trip, legacy state | — | Unit | Pure ordering and persistence. |
 | `DeliveryTests.cs` | commit-subject extraction over real git | — | Boundary / Contract | Thin real repository fixture. |
@@ -411,13 +445,25 @@ verification)
 | `FleetSyncModelsTests.cs` | sync models | 8 | Unit | Serialization and mapping. |
 | `FleetSyncStoreTests.cs` | sync store | 14 | Unit | Real file fixture. |
 | `FleetValuesTests.cs` | value objects | 19 | Unit | Pure. |
-| `IntegrationCoverageTests.cs` | integration planning with fake git | 37 | Collaboration | Focused planner and state scenarios. |
-| `IntegrationCoverageTests.cs` | resolver cluster, GC cluster | 3 | Integrated | A9, A10. |
+| `IntegrationCoverageTests.cs` | `Integrate*` planning with fake git | 26 | Collaboration | Focused planner and state scenarios. |
+| `IntegrationCoverageTests.cs` | resolver/conflict cluster (2 `Integrate*` resolver cases + 5 `MergeOne*`) | 7 | Integrated | A9. |
+| `IntegrationCoverageTests.cs` | `GarbageCollect*` cluster | 7 | Integrated | A10. |
 | `IntegrationTests.cs` | real-git merge and promote | 3 | Integrated | A7. |
-| `LifecycleCoverageTests.cs` | `ClaimNext*` | — | Integrated | A3. |
-| `LifecycleCoverageTests.cs` | `Submit*` | — | Integrated | A4. |
-| `LifecycleCoverageTests.cs` | review, verification, `Finish*` | — | Integrated | A5. |
-| `LifecycleCoverageTests.cs` | archive/recover/retry/cancel/unblock | — | Mixed | Mostly unit over real stores; split multi-behavior cases. |
+| `LifecycleCoverageTests.cs` | `ClaimNext*` | 13 | Integrated | A3. |
+| `LifecycleCoverageTests.cs` | `ClaimTaskUsesTheRequestedLease` | 1 | Collaboration | Direct claim and lease recorded through the board port. |
+| `LifecycleCoverageTests.cs` | `Submit*` | 2 | Integrated | A4. |
+| `LifecycleCoverageTests.cs` | `Finish*` | 16 | Integrated | A5. |
+| `LifecycleCoverageTests.cs` | `RecordReview*`, `RecordVerification*` | 2 | Integrated | A5. |
+| `LifecycleCoverageTests.cs` | `ArchiveSucceedsAfterANoDiffFinish` | 1 | Integrated | A5; no-diff finish followed by an archive assertion. |
+| `LifecycleCoverageTests.cs` | `StatusSummary*` | 4 | Unit | Stall and backlog projection over a board snapshot. |
+| `LifecycleCoverageTests.cs` | `ResolveBaseRef*` | 2 | Collaboration | Base-ref preference against a real git ref fixture. |
+| `LifecycleCoverageTests.cs` | `AttachSession*` | 1 | Collaboration | Session record and event through the board port. |
+| `LifecycleCoverageTests.cs` | `Heartbeat*` | 1 | Collaboration | Lease extension and inactive-task guard. |
+| `LifecycleCoverageTests.cs` | `Checkpoint*` | 1 | Collaboration | Checkpoint append and lease option. |
+| `LifecycleCoverageTests.cs` | `Handoff*` | 1 | Collaboration | Ready transition with checkpoint and event. |
+| `LifecycleCoverageTests.cs` | `ListProjection*`, `ListTasksKeeps*` | 3 | Unit | Finish-readiness read model over board records. |
+| `LifecycleCoverageTests.cs` | `Recover*`, `RequeueExpired*` | 3 | Collaboration | Expired-lease recovery and requeue over a board store. |
+| `LifecycleCoverageTests.cs` | `Retry*`, `Cancel*`, `Unblock*`, `LifecycleGuards*` | 4 | Unit | Status guards and retry-budget decisions. |
 | `LoopCoverageTests.cs` | clock, pause marker, decide, backoff, status | — | Unit | Temporary files as fixture. |
 | `LoopCoverageTests.cs` | session and process ports | — | Collaboration | Fake ports. |
 | `LoopCoverageTests.cs` | pause/lease files, legacy producer spawn | — | Boundary | Real filesystem and process. |
@@ -430,8 +476,10 @@ verification)
 | `QuotaVisibilityTests.cs` | quota visibility | 2 | Unit | Serialization. |
 | `RuleReviewTests.cs` | rule review store | 2 | Unit | Persistence. |
 | `RuleTests.cs` | rule store | 2 | Unit | Persistence and corrupt file. |
-| `SyncCoverageTests.cs` | `Plan*`, `Enable*`, `Status*` | — | Collaboration | Fake provider plus real store. |
-| `SyncCoverageTests.cs` | `Now*` flows | 7 | Integrated | A12. |
+| `SyncCoverageTests.cs` | `Plan*`, `Enable*`, `Status*` | 14 | Collaboration | Fake provider plus real store. |
+| `SyncCoverageTests.cs` | `Now*` integrated flows | 7 | Integrated | A12. |
+| `SyncCoverageTests.cs` | `Now*` focused guards | 6 | Unit / Collaboration | Disabled, lock contention, missing board, dry run, remote-missing record, pull-request skip. |
+| `SyncCoverageTests.cs` | `DisableTurnsSyncOffAndRecordsEvent` | 1 | Collaboration | Disable command through the store and event log. |
 | `SyncProvidersCoverageTests.cs` | provider selection, CLI arguments, parsing | 69 | Unit / Collaboration | Fake CLI, git, and clock. |
 | `SyncProvidersCoverageTests.cs` | `SystemPortsDelegateToRealProcesses` | 1 | Boundary | Real CLI binaries, no network. |
 | `TickerTests.cs` | file lease | 3 | Boundary | Exclusive, takeover, stale. Keep thin. |
