@@ -18,6 +18,7 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import test from "node:test"
 import { LOOP_SESSION_KEY, LOOP_TITLE, loopSessionKey } from "../src/loop-session.ts"
+import { nodeClock, nodeFilesystem } from "../src/ports.ts"
 import { createFileMaintenanceLease } from "../src/server.ts"
 import type { MaintenanceLease } from "../src/server.ts"
 import {
@@ -1433,8 +1434,8 @@ test("two plugin instances compact once through the real file lease", async () =
     // Arrange
     const root = mkdtempSync(join(tmpdir(), "oc-fleet-maintenance-"))
     const warnings: string[] = []
-    const firstLease = createFileMaintenanceLease(Date.now, (line) => warnings.push(line))
-    const secondLease = createFileMaintenanceLease(Date.now, (line) => warnings.push(line))
+    const firstLease = createFileMaintenanceLease(nodeFilesystem, nodeClock, (line) => warnings.push(line))
+    const secondLease = createFileMaintenanceLease(nodeFilesystem, nodeClock, (line) => warnings.push(line))
     const gate = deferred<void>()
     let compacts = 0
     const first = await harness({ root, canonical: root, lease: firstLease })
@@ -1726,10 +1727,7 @@ test("file maintenance lease admits only one holder at a time", () => {
     const root = mkdtempSync(join(tmpdir(), "oc-fleet-lease-"))
     const lock = join(root, ".fleet", "loop", "maintenance.lock")
     const warnings: string[] = []
-    const lease = createFileMaintenanceLease(
-        () => 1_000,
-        (line) => warnings.push(line),
-    )
+    const lease = createFileMaintenanceLease(nodeFilesystem, { now: () => 1_000 }, (line) => warnings.push(line))
     try {
         // Act
         const first = lease.tryAcquire(root, "owner-a")
@@ -1749,14 +1747,8 @@ test("two real file leases admit exactly one holder", () => {
     // Arrange
     const root = mkdtempSync(join(tmpdir(), "oc-fleet-lease-"))
     const lock = join(root, ".fleet", "loop", "maintenance.lock")
-    const first = createFileMaintenanceLease(
-        () => Date.now(),
-        () => undefined,
-    )
-    const second = createFileMaintenanceLease(
-        () => Date.now(),
-        () => undefined,
-    )
+    const first = createFileMaintenanceLease(nodeFilesystem, { now: () => Date.now() }, () => undefined)
+    const second = createFileMaintenanceLease(nodeFilesystem, { now: () => Date.now() }, () => undefined)
     try {
         // Act
         const firstAcquired = first.tryAcquire(root, "owner-a")
@@ -1774,14 +1766,8 @@ test("two real file leases admit exactly one holder", () => {
 test("two real file leases hand off only after the holder releases", () => {
     // Arrange
     const root = mkdtempSync(join(tmpdir(), "oc-fleet-lease-"))
-    const first = createFileMaintenanceLease(
-        () => Date.now(),
-        () => undefined,
-    )
-    const second = createFileMaintenanceLease(
-        () => Date.now(),
-        () => undefined,
-    )
+    const first = createFileMaintenanceLease(nodeFilesystem, { now: () => Date.now() }, () => undefined)
+    const second = createFileMaintenanceLease(nodeFilesystem, { now: () => Date.now() }, () => undefined)
     first.tryAcquire(root, "owner-a")
     first.release(root, "owner-a")
     try {
@@ -1799,14 +1785,8 @@ test("a second real lease cannot release the holder's lease", () => {
     // Arrange
     const root = mkdtempSync(join(tmpdir(), "oc-fleet-lease-"))
     const lock = join(root, ".fleet", "loop", "maintenance.lock")
-    const first = createFileMaintenanceLease(
-        () => Date.now(),
-        () => undefined,
-    )
-    const second = createFileMaintenanceLease(
-        () => Date.now(),
-        () => undefined,
-    )
+    const first = createFileMaintenanceLease(nodeFilesystem, { now: () => Date.now() }, () => undefined)
+    const second = createFileMaintenanceLease(nodeFilesystem, { now: () => Date.now() }, () => undefined)
     first.tryAcquire(root, "owner-a")
     try {
         // Act
@@ -1822,10 +1802,7 @@ test("a second real lease cannot release the holder's lease", () => {
 test("file maintenance lease reopens after release", () => {
     // Arrange
     const root = mkdtempSync(join(tmpdir(), "oc-fleet-lease-"))
-    const lease = createFileMaintenanceLease(
-        () => 1_000,
-        () => undefined,
-    )
+    const lease = createFileMaintenanceLease(nodeFilesystem, { now: () => 1_000 }, () => undefined)
     try {
         lease.tryAcquire(root, "owner-a")
 
@@ -1844,10 +1821,7 @@ test("file maintenance lease keeps a lease owned by someone else", () => {
     // Arrange
     const root = mkdtempSync(join(tmpdir(), "oc-fleet-lease-"))
     const lock = join(root, ".fleet", "loop", "maintenance.lock")
-    const lease = createFileMaintenanceLease(
-        () => 1_000,
-        () => undefined,
-    )
+    const lease = createFileMaintenanceLease(nodeFilesystem, { now: () => 1_000 }, () => undefined)
     try {
         lease.tryAcquire(root, "owner-a")
 
@@ -1870,10 +1844,7 @@ test("file maintenance lease clears a stale lease", () => {
     writeFileSync(lock, JSON.stringify({ owner: "owner-a" }))
     const stale = new Date(base - 600_001)
     utimesSync(lock, stale, stale)
-    const lease = createFileMaintenanceLease(
-        () => base,
-        () => undefined,
-    )
+    const lease = createFileMaintenanceLease(nodeFilesystem, { now: () => base }, () => undefined)
     try {
         // Act
         const acquired = lease.tryAcquire(root, "owner-b")
@@ -1895,10 +1866,7 @@ test("file maintenance lease does not clear an unreadable lease within the timeo
     const base = Date.now()
     mkdirSync(dirname(lock), { recursive: true })
     writeFileSync(lock, "")
-    const lease = createFileMaintenanceLease(
-        () => base,
-        () => undefined,
-    )
+    const lease = createFileMaintenanceLease(nodeFilesystem, { now: () => base }, () => undefined)
     try {
         // Act
         const acquired = lease.tryAcquire(root, "owner-a")
@@ -1920,10 +1888,7 @@ test("file maintenance lease clears an unreadable lease after the timeout", () =
     writeFileSync(lock, "")
     const stale = new Date(base - 600_001)
     utimesSync(lock, stale, stale)
-    const lease = createFileMaintenanceLease(
-        () => base,
-        () => undefined,
-    )
+    const lease = createFileMaintenanceLease(nodeFilesystem, { now: () => base }, () => undefined)
     try {
         // Act
         const acquired = lease.tryAcquire(root, "owner-a")
@@ -1942,10 +1907,7 @@ test("file maintenance lease warns once and skips when the root cannot hold it",
     const root = mkdtempSync(join(tmpdir(), "oc-fleet-lease-"))
     writeFileSync(join(root, ".fleet"), "not a directory")
     const warnings: string[] = []
-    const lease = createFileMaintenanceLease(
-        () => 1_000,
-        (line) => warnings.push(line),
-    )
+    const lease = createFileMaintenanceLease(nodeFilesystem, { now: () => 1_000 }, (line) => warnings.push(line))
     try {
         // Act
         const first = lease.tryAcquire(root, "owner-a")
@@ -1969,10 +1931,7 @@ test("file maintenance lease never moves a fresh lease aside", () => {
     mkdirSync(dirname(lock), { recursive: true })
     writeFileSync(lock, JSON.stringify({ owner: "owner-a" }))
     writeFileSync(`${lock}.claim`, "sentinel")
-    const lease = createFileMaintenanceLease(
-        () => 1_000,
-        () => undefined,
-    )
+    const lease = createFileMaintenanceLease(nodeFilesystem, { now: () => 1_000 }, () => undefined)
     try {
         // Act
         const acquired = lease.tryAcquire(root, "owner-b")
@@ -2005,7 +1964,7 @@ test("file maintenance lease restores a lease replaced while it was captured", (
         }
         return base
     }
-    const lease = createFileMaintenanceLease(now, () => undefined)
+    const lease = createFileMaintenanceLease(nodeFilesystem, { now }, () => undefined)
     try {
         // Act
         const acquired = lease.tryAcquire(root, "owner-b")
@@ -2041,7 +2000,7 @@ test("file maintenance lease keeps a holder that reappears during restore", () =
         }
         return base
     }
-    const lease = createFileMaintenanceLease(now, () => undefined)
+    const lease = createFileMaintenanceLease(nodeFilesystem, { now }, () => undefined)
     try {
         // Act
         const acquired = lease.tryAcquire(root, "owner-b")
@@ -2063,10 +2022,7 @@ test("file maintenance lease leaves a lease it cannot stat in place", () => {
     mkdirSync(dirname(lock), { recursive: true })
     symlinkSync(join(root, "missing-target"), lock)
     const warnings: string[] = []
-    const lease = createFileMaintenanceLease(
-        () => 1_000,
-        (line) => warnings.push(line),
-    )
+    const lease = createFileMaintenanceLease(nodeFilesystem, { now: () => 1_000 }, (line) => warnings.push(line))
     try {
         // Act
         const acquired = lease.tryAcquire(root, "owner-a")
@@ -2087,10 +2043,7 @@ test("file maintenance lease reports a lease path it cannot create", () => {
     mkdirSync(loopDir, { recursive: true })
     chmodSync(loopDir, 0o500)
     const warnings: string[] = []
-    const lease = createFileMaintenanceLease(
-        () => 1_000,
-        (line) => warnings.push(line),
-    )
+    const lease = createFileMaintenanceLease(nodeFilesystem, { now: () => 1_000 }, (line) => warnings.push(line))
     try {
         // Act
         const acquired = lease.tryAcquire(root, "owner-a")
@@ -2116,10 +2069,7 @@ test("file maintenance lease reports a claim it cannot capture", () => {
     utimesSync(lock, stale, stale)
     mkdirSync(`${lock}.claim.owner-b`, { recursive: true })
     const warnings: string[] = []
-    const lease = createFileMaintenanceLease(
-        () => base,
-        (line) => warnings.push(line),
-    )
+    const lease = createFileMaintenanceLease(nodeFilesystem, { now: () => base }, (line) => warnings.push(line))
     try {
         // Act
         const acquired = lease.tryAcquire(root, "owner-b")
@@ -2140,10 +2090,7 @@ test("file maintenance lease reports a release failure", () => {
     const lock = join(root, ".fleet", "loop", "maintenance.lock")
     mkdirSync(lock, { recursive: true })
     const warnings: string[] = []
-    const lease = createFileMaintenanceLease(
-        () => 1_000,
-        (line) => warnings.push(line),
-    )
+    const lease = createFileMaintenanceLease(nodeFilesystem, { now: () => 1_000 }, (line) => warnings.push(line))
     try {
         // Act
         lease.release(root, "owner-a")
@@ -2161,10 +2108,7 @@ test("file maintenance lease release ignores an already released lease", () => {
     // Arrange
     const root = mkdtempSync(join(tmpdir(), "oc-fleet-lease-"))
     const warnings: string[] = []
-    const lease = createFileMaintenanceLease(
-        () => 1_000,
-        (line) => warnings.push(line),
-    )
+    const lease = createFileMaintenanceLease(nodeFilesystem, { now: () => 1_000 }, (line) => warnings.push(line))
     lease.tryAcquire(root, "owner-a")
     lease.release(root, "owner-a")
     try {
@@ -2183,10 +2127,7 @@ test("file maintenance lease release reports an unreachable lease path", () => {
     const root = mkdtempSync(join(tmpdir(), "oc-fleet-lease-"))
     writeFileSync(join(root, ".fleet"), "not a directory")
     const warnings: string[] = []
-    const lease = createFileMaintenanceLease(
-        () => 1_000,
-        (line) => warnings.push(line),
-    )
+    const lease = createFileMaintenanceLease(nodeFilesystem, { now: () => 1_000 }, (line) => warnings.push(line))
     try {
         // Act
         lease.release(root, "owner-a")
@@ -2206,10 +2147,7 @@ test("file maintenance lease release restores an unreadable lease", () => {
     mkdirSync(dirname(lock), { recursive: true })
     writeFileSync(lock, "")
     const warnings: string[] = []
-    const lease = createFileMaintenanceLease(
-        () => 1_000,
-        (line) => warnings.push(line),
-    )
+    const lease = createFileMaintenanceLease(nodeFilesystem, { now: () => 1_000 }, (line) => warnings.push(line))
     try {
         // Act
         lease.release(root, "owner-a")
@@ -2232,7 +2170,7 @@ test("paused maintenance backs off repeated failed compactions", async () => {
     // Arrange
     const h = await harness()
     let clock = 1_000_000
-    h.deps.now = () => clock
+    h.deps.clock = { now: () => clock }
     try {
         h.setEngine("loop_ticker", () => false)
         h.setEngine("loop_status", () => ({ paused: true, context_limit: 350_000 }))
@@ -2268,7 +2206,7 @@ test("paused maintenance logs a changed compaction failure", async () => {
     // Arrange
     const h = await harness()
     let clock = 1_000_000
-    h.deps.now = () => clock
+    h.deps.clock = { now: () => clock }
     try {
         h.setEngine("loop_ticker", () => false)
         h.setEngine("loop_status", () => ({ paused: true, context_limit: 350_000 }))
@@ -2305,7 +2243,7 @@ test("paused maintenance clears the failure backoff after a successful compactio
     // Arrange
     const h = await harness()
     let clock = 1_000_000
-    h.deps.now = () => clock
+    h.deps.clock = { now: () => clock }
     try {
         h.setEngine("loop_ticker", () => false)
         h.setEngine("loop_status", () => ({ paused: true, context_limit: 350_000 }))

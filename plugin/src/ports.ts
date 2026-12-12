@@ -1,5 +1,17 @@
 import { spawn } from "node:child_process"
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs"
+import { randomUUID } from "node:crypto"
+import {
+    appendFileSync,
+    existsSync,
+    linkSync,
+    mkdirSync,
+    readFileSync,
+    renameSync,
+    rmSync,
+    statSync,
+    unlinkSync,
+    writeFileSync,
+} from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -42,6 +54,11 @@ export type EngineClock = {
     now(): number
 }
 
+/** Narrow identity port for unique owner tokens. */
+export type PluginIds = {
+    uuid(): string
+}
+
 /**
  * Narrow environment port for ambient variables, the user home directory,
  * host path composition, module-directory resolution, and file metadata reads.
@@ -57,19 +74,89 @@ export type EngineEnvironment = {
 }
 
 /**
- * Narrow filesystem port for loading diagnostics and package manifest reads.
- * It exposes only the operations those adapters need, not the whole Node fs API.
+ * Narrow filesystem port for loading diagnostics, package manifest reads, and
+ * the file-backed loop maintenance lease. It exposes only the operations those
+ * adapters need, not the whole Node fs API.
  */
 export type PluginFilesystem = {
     resolve(...segments: string[]): string
+    join(...segments: string[]): string
     dirname(path: string): string
     exists(path: string): boolean
-    stat(path: string): { size: number }
+    stat(path: string): { size: number; mtimeMs: number }
     read(path: string | URL): string
     append(path: string, data: string): void
+    /** Create a new file, failing with EEXIST instead of overwriting. */
+    writeNew(path: string, data: string): void
     mkdir(path: string): void
     rename(from: string, to: string): void
+    link(from: string, to: string): void
+    unlink(path: string): void
     remove(path: string): void
+}
+
+/** Structural session record the server reads from the OpenCode host. */
+export type SessionRecord = {
+    readonly id: string
+    readonly parentID?: string | null
+    readonly agent?: string | null
+    readonly title?: string | null
+    readonly location?: { readonly directory?: string | null } | null
+    readonly time: {
+        readonly busy?: number | null
+        readonly idle?: number | null
+        readonly archived?: number
+        readonly updated?: number
+    }
+}
+
+/** Structural session message the loop reads for context and observation. */
+export type SessionMessage = {
+    readonly type: string
+    readonly text: string
+    readonly tokens?: {
+        readonly input?: number
+        readonly cache?: { readonly read?: number }
+        readonly output?: number
+        readonly reasoning?: number
+    }
+}
+
+/** Structural session form summary the loop observation reports. */
+export type SessionForm = {
+    readonly title?: string | null
+}
+
+/** Narrow session-client port for the OpenCode session effects the server drives. */
+export type SessionClient = {
+    get(sessionID: string): Promise<SessionRecord>
+    list(input: { directory: string; parentID?: null; archived?: boolean }): Promise<readonly SessionRecord[]>
+    switchAgent(sessionID: string, agent: string): Promise<void>
+    update(sessionID: string, changes: { title?: string; archived?: boolean }): Promise<void>
+    remove(sessionID: string): Promise<void>
+    context(sessionID: string): Promise<readonly SessionMessage[]>
+    forms(sessionID: string): Promise<readonly SessionForm[]>
+    compact(sessionID: string): Promise<void>
+    wait(sessionID: string): Promise<void>
+    create(input: { title: string; agent: string; parentID: string }): Promise<SessionRecord>
+    interrupt(sessionID: string): Promise<void>
+    prompt(input: { sessionID: string; text: string; delivery: "queue" }): Promise<void>
+}
+
+/** Narrow OpenCode session host surface the real adapter maps onto the port. */
+export type SessionHost = {
+    get(input: { sessionID: string }): Promise<SessionRecord>
+    list(input: { directory: string; parentID?: null; archived?: boolean }): Promise<{ data: SessionRecord[] }>
+    switchAgent(input: { sessionID: string; agent: string }): Promise<void>
+    update(input: { sessionID: string; title?: string; archived?: boolean }): Promise<void>
+    remove(input: { sessionID: string }): Promise<void>
+    context(input: { sessionID: string }): Promise<SessionMessage[]>
+    form: { list(input: { sessionID: string }): Promise<SessionForm[]> }
+    compact(input: { sessionID: string }): Promise<void>
+    wait(input: { sessionID: string }): Promise<unknown>
+    create(input: { title: string; agent: string; parentID: string }): Promise<SessionRecord>
+    interrupt(input: { sessionID: string }): Promise<void>
+    prompt(input: { sessionID: string; text: string; delivery: "queue" }): Promise<unknown>
 }
 
 /** Collaborators the engine client needs from the host. */
@@ -82,6 +169,10 @@ export type EnginePorts = {
 
 export const nodeClock: EngineClock = {
     now: () => Date.now(),
+}
+
+export const nodeIds: PluginIds = {
+    uuid: () => randomUUID(),
 }
 
 export const nodeEnvironment: EngineEnvironment = {
@@ -102,14 +193,43 @@ export const nodeEnvironment: EngineEnvironment = {
 
 export const nodeFilesystem: PluginFilesystem = {
     resolve: (...segments) => resolve(...segments),
+    join: (...segments) => join(...segments),
     dirname: (path) => dirname(path),
     exists: (path) => existsSync(path),
-    stat: (path) => ({ size: statSync(path).size }),
+    stat: (path) => {
+        const metadata = statSync(path)
+        return { size: metadata.size, mtimeMs: metadata.mtimeMs }
+    },
     read: (path) => readFileSync(path, "utf8"),
     append: (path, data) => appendFileSync(path, data, { encoding: "utf8", flag: "a" }),
+    writeNew: (path, data) => writeFileSync(path, data, { flag: "wx" }),
     mkdir: (path) => mkdirSync(path, { recursive: true }),
     rename: (from, to) => renameSync(from, to),
+    link: (from, to) => linkSync(from, to),
+    unlink: (path) => unlinkSync(path),
     remove: (path) => rmSync(path, { force: true }),
+}
+
+/** Adapt the OpenCode session host to the server's narrow session-client port. */
+export function createSessionClient(host: SessionHost): SessionClient {
+    return {
+        get: (sessionID) => host.get({ sessionID }),
+        list: async (input) => (await host.list(input)).data,
+        switchAgent: (sessionID, agent) => host.switchAgent({ sessionID, agent }),
+        update: (sessionID, changes) => host.update({ sessionID, ...changes }),
+        remove: (sessionID) => host.remove({ sessionID }),
+        context: (sessionID) => host.context({ sessionID }),
+        forms: (sessionID) => host.form.list({ sessionID }),
+        compact: (sessionID) => host.compact({ sessionID }),
+        wait: async (sessionID) => {
+            await host.wait({ sessionID })
+        },
+        create: (input) => host.create(input),
+        interrupt: (sessionID) => host.interrupt({ sessionID }),
+        prompt: async (input) => {
+            await host.prompt(input)
+        },
+    }
 }
 
 export function nodeSpawn(command: string, args: readonly string[], options: EngineSpawnOptions): EngineProcess {

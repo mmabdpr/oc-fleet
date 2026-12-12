@@ -9,7 +9,12 @@ import { join } from "node:path"
 import test from "node:test"
 import defaultPlugin from "../src/server.ts"
 import { ENGINE_PROTOCOL, ENGINE_VERSION, engineBuildId, resolveEngine } from "../src/engine.ts"
+import { defineSessionClientContracts } from "./contracts/session-client.ts"
 import { ROOT, createHarness, engineMethods, flush, harness } from "./support/server-boundary.ts"
+
+// Contract tests for the session-client and id adapters the composition root
+// wires into the server, plus the lifecycle collaboration tests below.
+defineSessionClientContracts()
 
 // ---------------------------------------------------------------------------
 // Lifecycle and composition root
