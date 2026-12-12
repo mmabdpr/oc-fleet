@@ -653,12 +653,14 @@ public sealed partial class FleetBoard
 
         var delivery = task.Delivery;
         var remoteDeliveryMissing = HasRemote && delivery?.Merged != true;
-        var noDiff = remoteDeliveryMissing ? NoDiffBase(task, delivery) : null;
+        string? noDiffDetail = null;
+        var noDiff = remoteDeliveryMissing ? NoDiffBase(task, delivery, out noDiffDetail) : null;
         if (remoteDeliveryMissing && noDiff is null)
         {
             throw new FleetException(
-                $"{taskId} has no merged remote delivery; push the branch, open a PR/MR, "
-                + "wait for green CI and approval, then merge it before finishing",
+                $"{taskId} has no merged remote delivery; {noDiffDetail}. "
+                + "Push the branch, open a PR/MR, wait for green CI and approval, "
+                + "then merge it before finishing",
                 "delivery_incomplete");
         }
 
@@ -761,8 +763,12 @@ public sealed partial class FleetBoard
     /// worktree is missing, or <c>origin/&lt;base&gt;</c> cannot be resolved; in
     /// that case the normal remote-delivery gate applies.
     /// </summary>
-    private NoDiffFinish? NoDiffBase(FleetTask task, DeliveryRecord? delivery)
+    private NoDiffFinish? NoDiffBase(
+        FleetTask task,
+        DeliveryRecord? delivery,
+        out string? incompleteDetail)
     {
+        incompleteDetail = "the task worktree is missing";
         if (string.IsNullOrWhiteSpace(task.Worktree) || !Directory.Exists(task.Worktree))
         {
             return null;
@@ -780,15 +786,21 @@ public sealed partial class FleetBoard
         var baseRef = $"origin/{baseBranch}";
         if (!GitRunner.RefExists(task.Worktree, baseRef))
         {
+            incompleteDetail = $"{baseRef} cannot be resolved";
             return null;
         }
 
-        var ahead = GitRunner.Out(task.Worktree, ["rev-list", "--count", $"{baseRef}..HEAD"]);
+        // Count the task branch, not the worktree HEAD: a detached or
+        // other-ref worktree must not let the task branch's commits hide.
+        var branchRef = $"refs/heads/{task.Branch}";
+        var ahead = GitRunner.Out(task.Worktree, ["rev-list", "--count", $"{baseRef}..{branchRef}"]);
         if (ahead != "0")
         {
+            incompleteDetail = $"{branchRef} is {ahead} commit(s) ahead of {baseRef}";
             return null;
         }
 
+        incompleteDetail = null;
         var headSha = GitRunner.Out(task.Worktree, ["rev-parse", baseRef])!;
         return new NoDiffFinish(baseRef, headSha);
     }
