@@ -882,6 +882,33 @@ describe("TUI board interaction wiring", () => {
         }
     })
 
+    it("renders the pause reason in the header, tick line, and loop line", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness, {
+            status: makeStatus({
+                paused: true,
+                needs_tick: true,
+                reasons: [],
+                paused_reason: "maintenance",
+            }),
+        })
+        harness.engine.on("loop_status", () => ({ ...fullLoopState, paused: true, paused_reason: "maintenance" }))
+
+        // Act
+        const mounted = await mount(harness)
+
+        // Assert
+        try {
+            const body = text(mounted.container)
+            expect(body).toContain("PAUSED · maintenance")
+            expect(body).toContain("needs tick: suppressed (paused: maintenance)")
+            expect(body).toContain("paused: maintenance")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
     it("renders paused, idle, and minimal board state", async () => {
         const paused = createHarness()
         let status = makeStatus({ paused: true, needs_tick: true, reasons: [] })

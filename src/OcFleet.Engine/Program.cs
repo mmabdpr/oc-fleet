@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using OcFleet.Core;
 using TaskStatus = OcFleet.Core.TaskStatus;
 
@@ -301,7 +302,7 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
         "loop_tick" => LoopTick(parameters),
         "loop_status" => LoopStatus(parameters),
         "loop_reset" => LoopReset(),
-        "loop_pause" => LoopPause(),
+        "loop_pause" => LoopPause(parameters),
         "loop_resume" => LoopResume(),
         "loop_ticker" => LoopTicker(parameters),
         "sync_plan" => SyncPlan(parameters),
@@ -373,15 +374,24 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
         return result;
     }
 
-    private BoardStatus Status(JsonElement parameters)
+    private object Status(JsonElement parameters)
     {
         _ = parameters;
-        return EffectiveStatus() with
+        var status = EffectiveStatus() with
         {
             Quota = StatusQuota(),
             EngineVersion = EngineVersion,
             EngineProtocol = EngineProtocol,
         };
+        var pausedReason = PauseReasonValue();
+        if (pausedReason is null)
+        {
+            return status;
+        }
+
+        var node = JsonSerializer.SerializeToNode(status, FleetJson.Options)!.AsObject();
+        node["paused_reason"] = pausedReason;
+        return node;
     }
 
     private QuotaPlan StatusQuota()
@@ -409,17 +419,27 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
         return ports.Paths.FileExists(ports.Paths.PausePath(_root));
     }
 
+    private string? PauseReasonValue()
+    {
+        var pause = ports.Loop.PauseState();
+        return pause.Paused && !string.IsNullOrWhiteSpace(pause.Reason) ? pause.Reason : null;
+    }
+
     private BoardStatus EffectiveStatus()
     {
         var status = Board().StatusSummary();
-        return Paused()
-            ? status with
-            {
-                Paused = true,
-                NeedsTick = false,
-                Reasons = ["paused"],
-            }
-            : status;
+        if (!Paused())
+        {
+            return status;
+        }
+
+        var reason = PauseReasonValue();
+        return status with
+        {
+            Paused = true,
+            NeedsTick = false,
+            Reasons = reason is null ? ["paused"] : ["paused", $"pause reason: {reason}"],
+        };
     }
 
     private object BoardTasks()
@@ -600,11 +620,13 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
     {
         var force = ParamBool(parameters, "force") ?? false;
         var status = ports.Loop.Status(force);
+        var pause = ports.Loop.PauseState();
         return new
         {
             needs_tick = status.NeedsTick,
             reasons = status.Reasons,
             paused = ports.Loop.Paused(),
+            paused_reason = pause.Paused ? pause.Reason : null,
             status,
         };
     }
@@ -630,16 +652,23 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
 
     private OcFleet.Core.LoopStatusInfo LoopReset() => ports.Loop.Reset();
 
-    private object LoopPreflight() => new
+    private object LoopPreflight()
     {
-        initialized = ports.Paths.HasBoard(_root),
-        paused = ports.Loop.Paused(),
-    };
+        var pause = ports.Loop.PauseState();
+        return new
+        {
+            initialized = ports.Paths.HasBoard(_root),
+            paused = pause.Paused || ports.Loop.Paused(),
+            paused_reason = pause.Paused ? pause.Reason : null,
+        };
+    }
 
-    private object LoopPause()
+    private object LoopPause(JsonElement parameters)
     {
-        _ = ports.Loop.Pause();
-        return new { paused = true };
+        var reason = Param(parameters, "reason");
+        _ = ports.Loop.Pause(reason);
+        var pause = ports.Loop.PauseState();
+        return new { paused = true, paused_reason = pause.Reason };
     }
 
     private object LoopResume()
@@ -651,7 +680,7 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
     private bool LoopTicker(JsonElement parameters)
     {
         var action = Required(parameters, "action");
-        if (action == "claim" && !ports.Paths.HasBoard(_root))
+        if (action == "claim" && (Paused() || !ports.Paths.HasBoard(_root)))
         {
             return false;
         }
@@ -2047,6 +2076,10 @@ internal interface IEngineLoopPort
 {
     bool Paused();
 
+    LoopPauseState PauseState() => Paused()
+        ? new LoopPauseState { Paused = true }
+        : new LoopPauseState();
+
     BoardStatus Status(bool force);
 
     LoopDecision Decide(LoopObservation observation);
@@ -2059,12 +2092,16 @@ internal interface IEngineLoopPort
 
     bool Pause();
 
+    bool Pause(string? reason) => Pause();
+
     bool Resume();
 }
 
 internal sealed class FleetLoopPort(string root) : IEngineLoopPort
 {
     public bool Paused() => new FleetLoop(root).Paused();
+
+    public LoopPauseState PauseState() => new FleetLoop(root).PauseState();
 
     public BoardStatus Status(bool force) => new FleetLoop(root).Status(force);
 
@@ -2079,6 +2116,8 @@ internal sealed class FleetLoopPort(string root) : IEngineLoopPort
     public LoopStatusInfo Reset() => new FleetLoop(root).Reset();
 
     public bool Pause() => new FleetLoop(root).Pause();
+
+    public bool Pause(string? reason) => new FleetLoop(root).Pause(reason);
 
     public bool Resume() => new FleetLoop(root).Resume();
 }
