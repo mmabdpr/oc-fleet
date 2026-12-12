@@ -38,6 +38,12 @@ public sealed record FleetTask
     public required string CreatedAt { get; init; }
     public required string UpdatedAt { get; init; }
     public string? CompletedAt { get; init; }
+
+    /// <summary>
+    /// The first time this task was claimed for work, derived from the `claimed`
+    /// activity event so reads expose the working start without a schema change.
+    /// </summary>
+    public string? StartedAt { get; init; }
     public string? ArchivedAt { get; init; }
 
     public IReadOnlyList<string> Deps { get; init; } = [];
@@ -227,7 +233,10 @@ public sealed record BoardTask(
     DateTimeOffset? IntegratedAt,
     string? Owner,
     string UpdatedAt,
-    DeliveryRecord? Delivery = null);
+    DeliveryRecord? Delivery = null,
+    string? CreatedAt = null,
+    string? CompletedAt = null,
+    string? StartedAt = null);
 
 public sealed record DeliveryPendingTask
 {

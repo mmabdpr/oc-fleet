@@ -363,6 +363,36 @@ public sealed class BehaviorTests
         Assert.Contains("Fleet board", html, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void ClaimedTasksExposeStartedAtInListAndDetail()
+    {
+        using var repo = new TestRepo();
+        var board = TestBoards.Open(repo.Root);
+        var task = AddReady(board, "start clock", "src/start.cs");
+
+        var claimed = board.ClaimTask(task.Id);
+
+        var listed = board.ListTasks().Single(item => item.Id == task.Id);
+        var detail = board.GetTask(task.Id);
+        Assert.NotNull(claimed.StartedAt);
+        Assert.Equal(claimed.StartedAt, listed.StartedAt);
+        Assert.Equal(listed.StartedAt, detail.StartedAt);
+    }
+
+    [Fact]
+    public void UnclaimedTasksHaveNoStartedAt()
+    {
+        using var repo = new TestRepo();
+        var board = TestBoards.Open(repo.Root);
+        var task = AddReady(board, "waiting", "src/wait.cs");
+
+        var listed = board.ListTasks().Single(item => item.Id == task.Id);
+        var detail = board.GetTask(task.Id);
+
+        Assert.Null(listed.StartedAt);
+        Assert.Null(detail.StartedAt);
+    }
+
     private static FleetTask AddReady(FleetBoard board, string title, string touch, int priority = 50) =>
         board.AddTask(new AddTaskRequest
         {

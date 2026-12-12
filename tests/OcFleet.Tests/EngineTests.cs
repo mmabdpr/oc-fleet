@@ -2249,7 +2249,10 @@ public sealed class EngineTests
                 false,
                 null,
                 "worker",
-                "2026-01-01T00:00:00Z"),
+                "2026-01-02T00:00:00Z",
+                CreatedAt: "2026-01-01T00:00:00Z",
+                CompletedAt: null,
+                StartedAt: "2026-01-01T12:00:00Z"),
         ];
 
         // Act
@@ -2259,6 +2262,42 @@ public sealed class EngineTests
         Assert.Equal("T-0001", result[0].GetProperty("id").GetString());
         Assert.Equal("First task", result[0].GetProperty("title").GetString());
         Assert.Equal("doing", result[0].GetProperty("status").GetString());
+        Assert.Equal("2026-01-01T00:00:00Z", result[0].GetProperty("created_at").GetString());
+        Assert.Equal(JsonValueKind.Null, result[0].GetProperty("completed_at").ValueKind);
+        Assert.Equal("2026-01-01T12:00:00Z", result[0].GetProperty("started_at").GetString());
+    }
+
+    [Fact]
+    public void BoardTasks_ProjectsCreatedCompletedAndEarliestStartedTimestamps()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = TestBoards.Open(repo.Root);
+        var created = board.AddTask(new AddTaskRequest
+        {
+            Title = "Timestamped",
+            Acceptance = "done",
+            Size = TaskSize.S,
+            Touches = ["src/timestamped.cs"],
+            Ready = true,
+        });
+        var claimed = board.ClaimTask(created.Id, owner: "worker");
+        using (var database = board.NewContext())
+        {
+            var entity = database.Tasks.Single(item => item.Id == created.Id);
+            entity.CompletedAt = "2026-02-03T04:05:06Z";
+            database.SaveChanges();
+        }
+
+        // Act
+        var rows = board.BoardTasks();
+
+        // Assert
+        var row = Assert.Single(rows);
+        Assert.Equal(created.CreatedAt, row.CreatedAt);
+        Assert.Equal("2026-02-03T04:05:06Z", row.CompletedAt);
+        Assert.NotNull(claimed.StartedAt);
+        Assert.Equal(claimed.StartedAt, row.StartedAt);
     }
 
     // -- context --

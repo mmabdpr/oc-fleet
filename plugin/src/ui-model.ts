@@ -18,6 +18,162 @@ export const TASK_DETAIL_SECTIONS = [
 
 export type TaskDetailSectionId = (typeof TASK_DETAIL_SECTIONS)[number]["id"]
 
+/** A column sort key shared by the TUI and GUI board surfaces. */
+export type SortKey = "priority" | "created" | "updated" | "completed" | "started" | "title" | "size"
+
+/** A sort menu choice, including the default (engine order) entry. */
+export type SortChoice = "default" | SortKey
+
+export type SortDirection = "asc" | "desc"
+
+/** One column's selected sort. */
+export type ColumnSort = { key: SortKey; direction: SortDirection }
+
+/** The chosen sort per board column id; an absent column keeps the engine order. */
+export type ColumnSorts = Record<string, ColumnSort | undefined>
+
+/** The shared sort keys, in menu order, with their full and short labels. */
+export const SORT_CHOICES: ReadonlyArray<{ id: SortChoice; label: string; short: string }> = [
+    { id: "default", label: "Default order", short: "Sort" },
+    { id: "priority", label: "Priority", short: "P" },
+    { id: "created", label: "Created time", short: "Created" },
+    { id: "updated", label: "Last changed", short: "Changed" },
+    { id: "completed", label: "Completed time", short: "Done" },
+    { id: "started", label: "Started working", short: "Started" },
+    { id: "title", label: "Title", short: "Title" },
+    { id: "size", label: "Size", short: "Size" },
+]
+
+const SIZE_RANK: Record<string, number> = { XS: 0, S: 1, M: 2, L: 3 }
+
+export function sortKeyLabel(choice: SortChoice): string {
+    return SORT_CHOICES.find((item) => item.id === choice)!.label
+}
+
+export function sortKeyShort(choice: SortChoice): string {
+    return SORT_CHOICES.find((item) => item.id === choice)!.short
+}
+
+/** The natural first direction for a key: newest-first times, ascending numbers/text. */
+export function defaultDirection(key: SortKey): SortDirection {
+    switch (key) {
+        case "created":
+        case "updated":
+        case "completed":
+        case "started":
+            return "desc"
+        default:
+            return "asc"
+    }
+}
+
+export function otherDirection(direction: SortDirection): SortDirection {
+    return direction === "asc" ? "desc" : "asc"
+}
+
+export function directionGlyph(direction: SortDirection): string {
+    return direction === "asc" ? "↑" : "↓"
+}
+
+export function columnSort(sorts: ColumnSorts | undefined, column: string): ColumnSort | undefined {
+    return sorts?.[column]
+}
+
+/** The slice of a task the shared sort needs; both surfaces' read models satisfy it. */
+export type SortableTask = {
+    id: string
+    title: string
+    priority: number
+    size: string
+    created_at?: string | null
+    updated_at?: string | null
+    completed_at?: string | null
+    started_at?: string | null
+}
+
+function sortValue(task: SortableTask, key: SortKey): string | number | undefined {
+    switch (key) {
+        case "priority":
+            return Number.isFinite(task.priority) ? task.priority : undefined
+        case "created":
+            return task.created_at || undefined
+        case "updated":
+            return task.updated_at || undefined
+        case "completed":
+            return task.completed_at || undefined
+        case "started":
+            return task.started_at || undefined
+        case "title":
+            return task.title.toLowerCase()
+        case "size":
+            return SIZE_RANK[task.size]
+    }
+}
+
+function compareValues(
+    left: string | number | undefined,
+    right: string | number | undefined,
+    direction: SortDirection,
+): number {
+    if (left === undefined) return right === undefined ? 0 : 1
+    if (right === undefined) return -1
+    const comparison =
+        typeof left === "number" && typeof right === "number"
+            ? left - right
+            : String(left) < String(right)
+              ? -1
+              : String(left) > String(right)
+                ? 1
+                : 0
+    const normalized = comparison < 0 ? -1 : comparison > 0 ? 1 : 0
+    return direction === "asc" ? normalized : -normalized
+}
+
+function compareTasks(left: SortableTask, right: SortableTask, sort: ColumnSort): number {
+    const comparison = compareValues(sortValue(left, sort.key), sortValue(right, sort.key), sort.direction)
+    if (comparison !== 0) return comparison
+    return left.id < right.id ? -1 : left.id > right.id ? 1 : 0
+}
+
+/**
+ * Sorts a copy of the tasks for one column. A missing sort (or the default
+ * choice) returns the same order the engine sent; board state is never mutated.
+ */
+export function sortTasks<T extends SortableTask>(tasks: readonly T[], sort?: ColumnSort | null): T[] {
+    if (!sort) return [...tasks]
+    return [...tasks].sort((left, right) => compareTasks(left, right, sort))
+}
+
+/** Replaces one column's sort, or clears it for the default engine order. */
+export function withColumnSort(sorts: ColumnSorts, column: string, sort?: ColumnSort): ColumnSorts {
+    if (!sort) {
+        const next = { ...sorts }
+        delete next[column]
+        return next
+    }
+    return { ...sorts, [column]: sort }
+}
+
+/** Flips a sorted column's direction; a default-ordered column is left alone. */
+export function toggledColumnSorts(sorts: ColumnSorts, column: string): ColumnSorts {
+    const sort = sorts[column]
+    if (!sort) return sorts
+    return { ...sorts, [column]: { ...sort, direction: otherDirection(sort.direction) } }
+}
+
+/** Menu options for the shared sort key picker. */
+export function sortChoiceOptions(): Array<{ id: SortChoice; label: string }> {
+    return SORT_CHOICES.map(({ id, label }) => ({ id, label }))
+}
+
+/** Menu options for the shared direction picker. */
+export function sortDirectionOptions(): Array<{ id: SortDirection; label: string }> {
+    return [
+        { id: "asc", label: "Ascending ↑" },
+        { id: "desc", label: "Descending ↓" },
+    ]
+}
+
 export type AttachmentMetadata = {
     id: string
     task_id: string
