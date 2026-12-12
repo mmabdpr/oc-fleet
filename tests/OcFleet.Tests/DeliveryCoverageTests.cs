@@ -142,6 +142,58 @@ public sealed class DeliveryCoverageTests
         Assert.Equal(42, new FleetDeliveries(harness.Root).Get(id)!.PullRequestNumber);
     }
 
+    [Fact]
+    public void DeliverForcePushesABranchRebasedAfterReview()
+    {
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree, reviewCount: 1);
+        harness.Approve(id);
+        var branch = "fleet/" + id;
+        harness.Process.GitOutputHandler = (_, arguments) => arguments[0] switch
+        {
+            "remote" => GithubRemote,
+            "rev-parse" => Head,
+            "ls-remote" => "old-remote-head\trefs/heads/" + branch,
+            _ => null,
+        };
+        harness.Process.GitHandler = (_, arguments) => arguments[0] == "merge-base"
+            ? new GitResult(1, string.Empty, string.Empty)
+            : new GitResult(0, string.Empty, string.Empty);
+        Script(harness.Process, Ok(GithubFind(42)), Ok());
+
+        var record = harness.Board.Deliver(id);
+
+        Assert.Equal(Head, record.HeadSha);
+        Assert.Contains(
+            "push --force-with-lease=refs/heads/" + branch + ":old-remote-head -u origin " + branch,
+            harness.Process.GitCalls);
+    }
+
+    [Fact]
+    public void DeliverPushesAnExistingFastForwardBranchWithoutForce()
+    {
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree, reviewCount: 1);
+        harness.Approve(id);
+        var branch = "fleet/" + id;
+        harness.Process.GitOutputHandler = (_, arguments) => arguments[0] switch
+        {
+            "remote" => GithubRemote,
+            "rev-parse" => Head,
+            "ls-remote" => "old-remote-head\trefs/heads/" + branch,
+            _ => null,
+        };
+        Script(harness.Process, Ok(GithubFind(42)), Ok());
+
+        var record = harness.Board.Deliver(id);
+
+        Assert.Equal(Head, record.HeadSha);
+        Assert.Contains("push -u origin " + branch, harness.Process.GitCalls);
+        Assert.DoesNotContain(
+            harness.Process.GitCalls,
+            call => call.Contains("--force-with-lease", StringComparison.Ordinal));
+    }
+
     [Theory]
     [InlineData("MERGED")]
     [InlineData("CLOSED")]
