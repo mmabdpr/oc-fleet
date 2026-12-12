@@ -70,6 +70,29 @@ methods behind the tools are `attach_file`, `attachments`, `open_attachment`,
 and `remove_attachment`; they accept and return the same base64-encoded content
 as the plugin tools.
 
+## Task detail in the clients
+
+The TUI and GUI task detail show an `Attachments` block with the task's
+attachment count and, for each attachment, its display name, media type, byte
+size, and stored relative path. An empty task states that it has no
+attachments. The block is part of the existing detail view; no global
+keybinding or command changes.
+
+- **Add:** the GUI opens a local file picker, reads the selected bytes, and
+  sends them through the board API. The TUI prompts for an absolute local path,
+  reads the file, and sends the same base64 content. Cancelling either picker
+  does nothing.
+- **Open or reveal:** the GUI reveals the stored file in the system file manager
+  when the desktop host is available and shows the absolute path otherwise. The
+  TUI opens the stored file with the platform's default application. Neither
+  path downloads or uploads attachment bytes.
+- **Remove:** both clients ask for confirmation before deleting the record and
+  stored bytes. Cancelling keeps the attachment.
+
+Validation, oversize, missing-file, and integrity failures from the board or
+the local filesystem are surfaced as an error toast in the active client. The
+clients never upload attachment bytes to a remote service automatically.
+
 ## Schema upgrade
 
 The attachments table was added after the first board schema shipped.
