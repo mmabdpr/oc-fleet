@@ -67,9 +67,25 @@ context bounding.
   the last assistant message's input, cache-read, output, and reasoning
   tokens). At or above it, an idle session is compacted in place and continues
   in the same session.
+- Maintenance is serialized per root. Inside one plugin instance, a per-root
+  in-flight flag stops the periodic timer and a manual paused `fleet_tick` from
+  compacting at the same time. Across plugin instances, a lease at
+  `.fleet/loop/maintenance.lock` lets only one instance compact a root at a
+  time; the others skip that poll instead of queueing a second compaction. The
+  lease is removed when the attempt finishes and expires after ten minutes if a
+  process dies mid-compaction.
 - A working, waiting-for-user, or queued-tick session is not compacted
-  mid-turn; the next idle poll compacts it. A failed compaction is logged and
-  retried on a later poll; rotation stays an admission decision.
+  mid-turn; the next idle poll compacts it. The queued-tick edge is deliberate:
+  an automatic `fleet tick` that is already queued keeps the session in
+  `queued_tick`, so maintenance waits for that turn to resolve to an idle
+  session instead of compacting under a pending turn. If the queued prompt
+  never becomes an idle turn (for example it is cancelled), maintenance keeps
+  waiting until the session's last message changes; the next idle poll then
+  compacts.
+- Repeated failed paused compactions back off per root: the first failure waits
+  one poll (15 seconds), then the delay doubles up to five minutes. A failure
+  is logged when its message first appears or changes; identical retries stay
+  quiet. A successful compaction clears the backoff.
 - The paused-maintenance path never creates a loop session, prompts the loop,
   or performs board work. Automatic ticks stay suppressed until resume.
 
@@ -92,7 +108,9 @@ After updating a checkout, rebuild and reload the shared pieces:
 `install.sh` publishes the engine to `artifacts/engine` and builds the plugin
 GUI. Reload OpenCode (or restart the service process) so the new plugin source
 and engine process are loaded. The next 15-second poll applies the bound in
-every open workspace; no per-workspace configuration is required.
+every open workspace; no per-workspace configuration is required. The same
+reload applies the per-root maintenance lease and failure backoff, so every
+workspace served by the plugin gets serialized paused compaction.
 
 ## Tick protocol
 
@@ -169,5 +187,9 @@ or a long-lived session. Paused context maintenance is covered for the generic
 workspace path: compaction at the limit, no session, another project's session,
 a non-paused engine, missing or non-positive limits, below-limit usage, failed
 status/context/decision reads, non-compact decisions, paused tick admission,
-and disposal. The engine decision is covered for paused idle, below-limit, and
-working sessions.
+and disposal. Serialization is covered by concurrent timer/manual triggers
+issuing one compaction and by two plugin instances sharing the maintenance
+lease; stale, corrupt, unreadable, and unwritable leases are covered at the
+file boundary. Failed compactions are covered for the backoff, log-on-change,
+and success-reset behavior. The engine decision is covered for paused idle,
+below-limit, and working sessions.
