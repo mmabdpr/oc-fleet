@@ -587,6 +587,9 @@ describe("gui shell", () => {
                     pull_request_number: 42,
                     checks_state: "green",
                     review_state: "approved",
+                    base_branch: "fleet/T-0000",
+                    stack_parent_id: "T-0000",
+                    stack_order: 2,
                 },
             }),
             boardTask({ id: "T-0002", status: "backlog", title: "Beta" }),
@@ -629,6 +632,7 @@ describe("gui shell", () => {
             expect(mounted.container.textContent).toContain("lease expired")
             expect(mounted.container.textContent).toContain("integrated")
             expect(mounted.container.textContent).toContain("PR #42 · CI green · review approved")
+            expect(mounted.container.textContent).toContain("base fleet/T-0000 · stack T-0000 #2")
             expect(mounted.container.textContent).toContain("Blocked: waiting")
             expect(mounted.container.textContent).toContain("Cancelled: obsolete")
             expect(mounted.container.textContent).toContain("PR #7 · CI ? · review ?")
@@ -1154,6 +1158,9 @@ describe("gui shell", () => {
                 review_state: "approved",
                 mergeable: "clean",
                 merged: false,
+                base_branch: "fleet/T-0000",
+                stack_parent_id: "T-0000",
+                stack_order: 2,
             },
         })
         const [task, setTask] = createSignal<TaskDetail | null>(full)
@@ -1206,6 +1213,7 @@ describe("gui shell", () => {
             expect(mounted.container.textContent).toContain("Remote sync")
             expect(mounted.container.textContent).toContain("#42")
             expect(mounted.container.textContent).toContain("Delivery")
+            expect(mounted.container.textContent).toContain("base fleet/T-0000 · stack T-0000 #2")
             expect(mounted.container.textContent).toContain("Activity")
             expect(mounted.container.textContent).toContain("system")
             expect(mounted.container.textContent).toContain("worker")

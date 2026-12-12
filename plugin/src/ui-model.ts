@@ -157,6 +157,24 @@ export function deliveryView(delivery?: Delivery) {
     }
 }
 
+export type DeliveryStackFields = {
+    base_branch?: string
+    stack_parent_id?: string
+    stack_order?: number
+}
+
+/**
+ * Delivery base and stack position for stacked deliveries. A single-root task
+ * has no stack parent, so the helper returns undefined and the renderers keep
+ * their existing single-task output.
+ */
+export function deliveryStack(delivery?: DeliveryStackFields): string | undefined {
+    if (!delivery?.stack_parent_id) return undefined
+    const base = delivery.base_branch ? `base ${delivery.base_branch}` : "base ?"
+    const order = delivery.stack_order ? `#${delivery.stack_order}` : "#?"
+    return `${base} · stack ${delivery.stack_parent_id} ${order}`
+}
+
 export function syncView(status?: SyncStatus) {
     if (!status) return { summary: "sync —", configured: false, flags: [] as string[] }
     if (!status.config_exists) return { summary: "sync not configured", configured: false, flags: [] as string[] }
@@ -250,6 +268,8 @@ export function renderTaskDetail(task: TaskDetailModel): string[] {
         } else if (section.id === "delivery") {
             lines.push(`- ${deliverySummary(task.delivery)}`)
             lines.push(`- ${deliveryBar(task.delivery, 10)}`)
+            const stack = deliveryStack(task.delivery)
+            if (stack) lines.push(`- ${stack}`)
         } else if (section.id === "sync") {
             lines.push(`- ${task.sync_reference}`)
         } else if (section.id === "blocked") {
