@@ -243,6 +243,13 @@ public sealed partial class FleetBoard
             return alreadyMerged;
         }
 
+        // A delivered stacked child must not merge after its parent became
+        // unusable: the merge would land the child commits on a closed or
+        // deleted parent branch and Finish would mark Done although nothing
+        // reached the configured base. The guard runs before any rewrite or
+        // merge command.
+        EnsureStackParentAvailable(task, record, new FleetDeliveries(Root));
+
         if (!string.Equals(record.ChecksState, "success", StringComparison.Ordinal))
         {
             throw new FleetException(
@@ -417,6 +424,14 @@ public sealed partial class FleetBoard
             return;
         }
 
+        // An explicit base override means the child deliberately targets its
+        // own base instead of the parent branch, so the parent's availability
+        // is irrelevant to this delivery.
+        if (!string.IsNullOrWhiteSpace(previous.BaseBranchOverride))
+        {
+            return;
+        }
+
         var parentTask = ListTasks(includeArchived: true)
             .FirstOrDefault(candidate => string.Equals(candidate.Id, parentId, StringComparison.Ordinal));
         var parent = deliveries.Get(parentId);
@@ -456,6 +471,15 @@ public sealed partial class FleetBoard
             }
 
             return;
+        }
+
+        if (!parent.Merged && parent.Closed)
+        {
+            throw ParentUnavailable(
+                task.Id,
+                parentId,
+                branch,
+                "has a closed pull/merge request that never merged");
         }
 
         if (!parent.Merged && parentTask.Status is TaskStatus.Done or TaskStatus.Blocked)
@@ -604,13 +628,31 @@ public sealed partial class FleetBoard
             {
                 // A retarget failure belongs to the child. Catch every
                 // exception (not just FleetException) so an unexpected failure
-                // still isolates the already-merged parent.
-                _ = deliveries.Update(childId, record => record with
-                {
-                    LastError = exception.Message,
-                    UpdatedAt = FleetTime.UtcNow(),
-                });
+                // still isolates the already-merged parent. Recording the
+                // failure is best effort: the parent already merged, so a
+                // failed write must not surface as a parent delivery failure.
+                _ = TryRecordChildFailure(deliveries, childId, exception);
             }
+        }
+    }
+
+    private static bool TryRecordChildFailure(
+        FleetDeliveries deliveries,
+        string childId,
+        Exception exception)
+    {
+        try
+        {
+            _ = deliveries.Update(childId, record => record with
+            {
+                LastError = exception.Message,
+                UpdatedAt = FleetTime.UtcNow(),
+            });
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
         }
     }
 
@@ -895,6 +937,7 @@ public sealed partial class FleetBoard
         var merged = string.Equals(state, "MERGED", StringComparison.OrdinalIgnoreCase)
                      || !string.IsNullOrWhiteSpace(mergedAt)
                      || !string.IsNullOrWhiteSpace(mergeSha);
+        var closed = !merged && string.Equals(state, "CLOSED", StringComparison.OrdinalIgnoreCase);
 
         return PreserveFleetReview(record with
         {
@@ -913,6 +956,7 @@ public sealed partial class FleetBoard
             Merged = merged,
             MergedAt = merged ? mergedAt ?? FleetTime.UtcNow() : null,
             MergeSha = mergeSha,
+            Closed = closed,
         }, record);
     }
 
@@ -968,6 +1012,7 @@ public sealed partial class FleetBoard
         var mergedSha = Text(item, "squash_commit_sha") ?? Text(item, "merge_commit_sha");
         var merged = string.Equals(state, "merged", StringComparison.OrdinalIgnoreCase)
                      || !string.IsNullOrWhiteSpace(mergedSha);
+        var closed = !merged && string.Equals(state, "closed", StringComparison.OrdinalIgnoreCase);
 
         return PreserveFleetReview(record with
         {
@@ -987,6 +1032,7 @@ public sealed partial class FleetBoard
             Merged = merged,
             MergedAt = Text(item, "merged_at"),
             MergeSha = mergedSha,
+            Closed = closed,
         }, record);
     }
 

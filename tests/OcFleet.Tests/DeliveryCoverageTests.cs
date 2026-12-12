@@ -745,6 +745,175 @@ public sealed class DeliveryCoverageTests
     }
 
     [Fact]
+    public void MergeDeliveryKeepsTheParentMergedWhenTheChildFailureCannotBeRecorded()
+    {
+        using var harness = new Harness();
+        var parent = harness.NewTask(harness.Worktree, headSha: null, title: "parent");
+        var child = harness.NewTask(harness.Worktree, headSha: null, title: "child", parentId: parent);
+        _ = new FleetDeliveries(harness.Root).Save(
+            Delivery(parent, head: "parent-head", review: "fleet_approved"));
+        _ = new FleetDeliveries(harness.Root).Save(StackedDelivery(child, parent));
+        var deliveriesPath = FleetRoot.DeliveriesPath(harness.Root);
+        harness.Process.GitHandler = (_, arguments) =>
+        {
+            if (arguments[0] == "status")
+            {
+                File.WriteAllText(deliveriesPath, "{ not valid json");
+                throw new InvalidOperationException("child delivery exploded");
+            }
+
+            return new GitResult(0, string.Empty, string.Empty);
+        };
+        Script(
+            harness.Process,
+            Ok(GithubView(
+                statusCheckRollup: new object[] { Check("SUCCESS") },
+                reviewDecision: "APPROVED")),
+            Ok(),
+            Ok(),
+            Ok(GithubView(state: "MERGED")));
+
+        var finished = harness.Board.MergeDelivery(parent);
+
+        Assert.Equal(TaskStatus.Done, finished.Status);
+    }
+
+    [Theory]
+    [InlineData("blocked", "no merged pull/merge request")]
+    [InlineData("cancelled", "was cancelled")]
+    [InlineData("deleted", "has been deleted")]
+    public void MergeDeliveryFailsWhenStackParentIsUnavailable(string parentState, string detail)
+    {
+        using var harness = new Harness();
+        string child;
+        if (parentState == "deleted")
+        {
+            child = harness.NewTask(harness.Worktree, headSha: null, title: "child");
+            _ = new FleetDeliveries(harness.Root).Save(StackedDelivery(child, "T-9999"));
+        }
+        else
+        {
+            var parent = harness.NewTask(
+                harness.Worktree,
+                status: TaskStatus.Ready,
+                headSha: null,
+                title: "parent");
+            child = harness.NewTask(harness.Worktree, headSha: null, title: "child", parentId: parent);
+            _ = new FleetDeliveries(harness.Root).Save(Delivery(parent, head: "parent-head"));
+            _ = new FleetDeliveries(harness.Root).Save(StackedDelivery(child, parent));
+            if (parentState == "blocked")
+            {
+                _ = harness.Board.BlockTask(parent, "parent is blocked");
+            }
+            else
+            {
+                _ = harness.Board.CancelTask(parent, "parent is obsolete");
+            }
+        }
+
+        Script(
+            harness.Process,
+            Ok(GithubView(
+                statusCheckRollup: new object[] { Check("SUCCESS") },
+                reviewDecision: "APPROVED")));
+
+        var error = Assert.Throws<FleetException>(() => harness.Board.MergeDelivery(child));
+
+        Assert.Equal("delivery_parent_unavailable", error.Code);
+        Assert.Contains(detail, error.Message, StringComparison.Ordinal);
+        Assert.Single(harness.Process.ProviderCalls);
+        Assert.Contains("gh pr view", harness.Process.ProviderCalls[0], StringComparison.Ordinal);
+        Assert.Equal(TaskStatus.Review, harness.Board.GetTask(child).Status);
+    }
+
+    [Fact]
+    public void RefreshDeliveryPersistsGithubClosedUnmergedState()
+    {
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree, headSha: null);
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(id, head: "reviewed-head"));
+        Script(harness.Process, Ok(GithubView(state: "CLOSED")));
+
+        var refreshed = harness.Board.RefreshDelivery(id);
+
+        Assert.False(refreshed.Merged);
+        Assert.True(refreshed.Closed);
+        Assert.True(new FleetDeliveries(harness.Root).Get(id)!.Closed);
+    }
+
+    [Fact]
+    public void RefreshDeliveryPersistsGitlabClosedUnmergedState()
+    {
+        using var harness = new Harness(remoteUrl: GitlabRemote);
+        var id = harness.NewTask(harness.Worktree, headSha: null);
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(id, provider: "gitlab"));
+        Script(harness.Process, Ok(GitlabView(state: "closed")));
+
+        var refreshed = harness.Board.RefreshDelivery(id);
+
+        Assert.False(refreshed.Merged);
+        Assert.True(refreshed.Closed);
+        Assert.True(new FleetDeliveries(harness.Root).Get(id)!.Closed);
+    }
+
+    [Fact]
+    public void MergeDeliveryFailsWhenStackParentRequestWasClosedWithoutMerging()
+    {
+        using var harness = new Harness();
+        var parent = harness.NewTask(harness.Worktree, headSha: null, title: "parent");
+        var child = harness.NewTask(harness.Worktree, headSha: null, title: "child", parentId: parent);
+        _ = new FleetDeliveries(harness.Root).Save(
+            Delivery(parent, head: "parent-head") with { Closed = true });
+        _ = new FleetDeliveries(harness.Root).Save(StackedDelivery(child, parent));
+        Script(
+            harness.Process,
+            Ok(GithubView(
+                statusCheckRollup: new object[] { Check("SUCCESS") },
+                reviewDecision: "APPROVED")));
+
+        var error = Assert.Throws<FleetException>(() => harness.Board.MergeDelivery(child));
+
+        Assert.Equal("delivery_parent_unavailable", error.Code);
+        Assert.Contains("closed", error.Message, StringComparison.Ordinal);
+        Assert.Single(harness.Process.ProviderCalls);
+        Assert.Equal(TaskStatus.Review, harness.Board.GetTask(child).Status);
+    }
+
+    [Fact]
+    public void DeliverWithExplicitBaseOverrideSkipsUnavailableParentGuard()
+    {
+        using var harness = new Harness();
+        var parent = harness.NewTask(
+            harness.Worktree,
+            status: TaskStatus.Cancelled,
+            title: "cancelled parent");
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(parent, head: "parent-head"));
+        var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
+        _ = new FleetDeliveries(harness.Root).Save(new DeliveryRecord
+        {
+            TaskId = child,
+            Branch = "fleet/" + child,
+            Provider = "github",
+            BaseBranch = "release",
+            BaseBranchOverride = "release",
+            StackParentId = parent,
+            StackOrder = 2,
+            PullRequestNumber = 12,
+            HeadSha = Head,
+        });
+        Script(
+            harness.Process,
+            Ok("[]"),
+            Ok("https://github.com/acme/repo/pull/41\n"));
+
+        var record = harness.Board.Deliver(child);
+
+        Assert.Equal("release", record.BaseBranch);
+        Assert.Equal("release", record.BaseBranchOverride);
+        Assert.Contains("--base release", harness.Process.ProviderCalls[1], StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void DeliverPublishesSanitizedStructuredBodyInsteadOfRawTaskBody()
     {
         using var harness = new Harness();
