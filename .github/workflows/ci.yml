@@ -69,6 +69,11 @@ jobs:
       - name: Build Release
         run: dotnet build OcFleet.slnx -c Release --no-restore
 
+      - name: Run architecture guardrails
+        run: >-
+          dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-build
+          --filter "FullyQualifiedName~OcFleet.Tests.ArchitectureTests"
+
       - name: Run tests with coverage
         run: >-
           dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-build
@@ -121,6 +126,9 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Enforce pure-core boundary guards
+        run: npm run lint:boundaries
 
       - name: Lint
         run: npm run lint
