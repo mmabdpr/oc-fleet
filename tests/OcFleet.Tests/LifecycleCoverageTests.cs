@@ -223,6 +223,42 @@ public sealed class LifecycleCoverageTests
     }
 
     [Fact]
+    public void ClaimTaskClaimsAReadyTaskWhoseDependencyWasCancelled()
+    {
+        // Arrange
+        using var repo = new Repo();
+        var board = FleetBoard.Open(repo.Root);
+        var cancelled = AddTask(board, "superseded prerequisite", acceptance: string.Empty);
+        SetState(repo.Root, cancelled.Id, entity => entity.Status = TaskStatus.Cancelled);
+        var dependent = AddTask(board, "dependent ready", ready: true, dependsOn: [cancelled.Id]);
+
+        // Act
+        var claimed = board.ClaimTask(dependent.Id, "worker");
+
+        // Assert
+        Assert.Equal(TaskStatus.Doing, claimed.Status);
+        Assert.True(board.GetTask(dependent.Id).DepsDone);
+    }
+
+    [Fact]
+    public void ClaimTaskRefusesAReadyTaskWhoseDependencyIsActive()
+    {
+        // Arrange
+        using var repo = new Repo();
+        var board = FleetBoard.Open(repo.Root);
+        var blocker = AddTask(board, "active prerequisite", acceptance: string.Empty);
+        var dependent = AddTask(board, "dependent ready", ready: true, dependsOn: [blocker.Id]);
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => board.ClaimTask(dependent.Id, "worker"));
+
+        // Assert
+        Assert.Equal("not_claimable", error.Code);
+        Assert.Contains("dependencies must be done or cancelled", error.Message, StringComparison.Ordinal);
+        Assert.Equal(TaskStatus.Ready, board.GetTask(dependent.Id).Status);
+    }
+
+    [Fact]
     public void ClaimNextRefusesBacklogTasksWhoseTouchesOverlapActiveWork()
     {
         // Arrange
@@ -415,7 +451,7 @@ public sealed class LifecycleCoverageTests
         Assert.True(status.Stalled);
         Assert.Equal(0, status.ActionableBacklog);
         Assert.Contains("no ready task is claimable", status.StallReason, StringComparison.Ordinal);
-        Assert.Contains("dependencies are not done", status.StallReason, StringComparison.Ordinal);
+        Assert.Contains("dependencies must be done or cancelled", status.StallReason, StringComparison.Ordinal);
     }
 
     [Fact]
