@@ -385,21 +385,33 @@ public sealed class FileSystemAttachmentStore : IAttachmentFileStore
             .ToArray();
     }
 
-    public bool PruneEmptyTaskDirectory(string taskId)
+    public bool PruneEmptyTaskDirectory(string taskId) =>
+        PruneEmptyDirectory(TaskDirectory(taskId));
+
+    /// <summary>
+    /// Deletes <paramref name="directory"/> only when it is empty. A concurrent
+    /// cleanup may remove the directory, and a concurrent add may populate it
+    /// again, between the emptiness check and the delete; both races leave the
+    /// directory alone instead of aborting the surrounding cleanup run.
+    /// </summary>
+    internal static bool PruneEmptyDirectory(string directory, Action? afterEmptyCheck = null)
     {
-        var directory = TaskDirectory(taskId);
-        if (!Directory.Exists(directory))
+        try
+        {
+            if (!Directory.Exists(directory)
+                || Directory.EnumerateFileSystemEntries(directory).Any())
+            {
+                return false;
+            }
+
+            afterEmptyCheck?.Invoke();
+            Directory.Delete(directory);
+            return true;
+        }
+        catch (Exception exception) when (IsToleratedCleanupException(exception))
         {
             return false;
         }
-
-        if (Directory.EnumerateFileSystemEntries(directory).Any())
-        {
-            return false;
-        }
-
-        Directory.Delete(directory);
-        return true;
     }
 
     public int RemoveStaleTemporaryFiles(DateTimeOffset olderThan)
@@ -421,12 +433,8 @@ public sealed class FileSystemAttachmentStore : IAttachmentFileStore
 
             foreach (var filePath in EnumerateFilesOrEmpty(directoryPath))
             {
-                var name = Path.GetFileName(filePath);
-                if (name.StartsWith('.', StringComparison.Ordinal)
-                    && name.EndsWith(".tmp", StringComparison.Ordinal)
-                    && File.GetLastWriteTimeUtc(filePath) < olderThan.UtcDateTime)
+                if (TryRemoveStaleTemporaryFile(filePath, olderThan.UtcDateTime))
                 {
-                    File.Delete(filePath);
                     removed++;
                 }
             }
@@ -434,6 +442,45 @@ public sealed class FileSystemAttachmentStore : IAttachmentFileStore
 
         return removed;
     }
+
+    /// <summary>
+    /// Deletes one abandoned temporary file. A file that vanished, became
+    /// unreadable, or is younger than the threshold is skipped and not counted,
+    /// so a single concurrent change can never abort the cleanup run.
+    /// </summary>
+    internal static bool TryRemoveStaleTemporaryFile(string filePath, DateTime olderThanUtc)
+    {
+        var name = Path.GetFileName(filePath);
+        if (!name.StartsWith('.', StringComparison.Ordinal)
+            || !name.EndsWith(".tmp", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        try
+        {
+            var file = new FileInfo(filePath);
+            if (!file.Exists || file.LastWriteTimeUtc >= olderThanUtc)
+            {
+                return false;
+            }
+
+            File.Delete(filePath);
+            return true;
+        }
+        catch (Exception exception) when (IsToleratedCleanupException(exception))
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Failures that a best-effort cleanup run tolerates: a path that vanished
+    /// or became inaccessible between listing and the delete. DirectoryNotFound
+    /// and FileNotFound derive from IOException and are covered by it.
+    /// </summary>
+    internal static bool IsToleratedCleanupException(Exception exception) =>
+        exception is IOException or UnauthorizedAccessException;
 
     /// <summary>
     /// Enumerates task directories without failing when the root or a directory

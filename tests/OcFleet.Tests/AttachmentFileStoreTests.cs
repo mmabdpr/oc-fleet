@@ -505,6 +505,33 @@ public sealed class AttachmentFileStoreTests : IDisposable
     }
 
     [Fact]
+    public void PruneEmptyDirectoryToleratesADirectoryThatVanishesBeforeTheDelete()
+    {
+        var directory = CreateTaskDirectory("T-0001");
+
+        var pruned = FileSystemAttachmentStore.PruneEmptyDirectory(
+            directory,
+            () => Directory.Delete(directory));
+
+        Assert.False(pruned);
+        Assert.False(Directory.Exists(directory));
+    }
+
+    [Fact]
+    public void PruneEmptyDirectoryKeepsADirectoryThatBecomesNonEmptyBeforeTheDelete()
+    {
+        var directory = CreateTaskDirectory("T-0001");
+        var added = Path.Combine(directory, "A-added");
+
+        var pruned = FileSystemAttachmentStore.PruneEmptyDirectory(
+            directory,
+            () => File.WriteAllText(added, "data"));
+
+        Assert.False(pruned);
+        Assert.True(File.Exists(added));
+    }
+
+    [Fact]
     public void RemoveStaleTemporaryFilesDeletesOnlyOldTemporaryFiles()
     {
         var taskDirectory = CreateTaskDirectory("T-0001");
@@ -560,6 +587,53 @@ public sealed class AttachmentFileStoreTests : IDisposable
     }
 
     [Fact]
+    public void RemoveStaleTemporaryFilesDoesNotCountAVanishedTemporaryFile()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var taskDirectory = CreateTaskDirectory("T-0001");
+        var vanished = Path.Combine(taskDirectory, ".A-one.tmp");
+        var outside = Path.Combine(_root, "outside.txt");
+        File.CreateSymbolicLink(vanished, outside);
+
+        var removed = _store.RemoveStaleTemporaryFiles(DateTimeOffset.UtcNow.AddHours(-1));
+
+        Assert.Equal(0, removed);
+        Assert.NotNull(new FileInfo(vanished).LinkTarget);
+    }
+
+    [Fact]
+    public void RemoveStaleTemporaryFilesToleratesAnUnremovableTemporaryFile()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var taskDirectory = CreateTaskDirectory("T-0001");
+        var stale = Path.Combine(taskDirectory, ".A-one.tmp");
+        File.WriteAllText(stale, "stale");
+        File.SetLastWriteTimeUtc(stale, DateTime.UtcNow.AddHours(-2));
+        var originalMode = File.GetUnixFileMode(taskDirectory);
+        try
+        {
+            File.SetUnixFileMode(taskDirectory, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+
+            var removed = _store.RemoveStaleTemporaryFiles(DateTimeOffset.UtcNow.AddHours(-1));
+
+            Assert.Equal(0, removed);
+            Assert.True(File.Exists(stale));
+        }
+        finally
+        {
+            File.SetUnixFileMode(taskDirectory, originalMode);
+        }
+    }
+
+    [Fact]
     public void RemoveStaleTemporaryFilesRejectsARootSymlink()
     {
         CreateSymbolicRoot();
@@ -578,6 +652,32 @@ public sealed class AttachmentFileStoreTests : IDisposable
         var restarted = new FileSystemAttachmentStore(_root);
 
         Assert.Equal(bytes, restarted.Read("T-0001", "A-one"));
+    }
+
+    [Fact]
+    public void IsToleratedCleanupExceptionAcceptsRecoverableFileFailures()
+    {
+        Exception[] exceptions =
+        [
+            new DirectoryNotFoundException(),
+            new FileNotFoundException(),
+            new IOException(),
+            new UnauthorizedAccessException(),
+        ];
+
+        var tolerated = exceptions.Select(FileSystemAttachmentStore.IsToleratedCleanupException).ToArray();
+
+        Assert.All(tolerated, Assert.True);
+    }
+
+    [Fact]
+    public void IsToleratedCleanupExceptionRejectsUnexpectedFailures()
+    {
+        var exception = new InvalidOperationException();
+
+        var tolerated = FileSystemAttachmentStore.IsToleratedCleanupException(exception);
+
+        Assert.False(tolerated);
     }
 
     private string CreateTaskDirectory(string taskId)
