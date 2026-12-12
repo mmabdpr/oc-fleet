@@ -7,7 +7,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace OcFleet.Core;
 
-public sealed partial class FleetBoard
+public sealed partial class FleetBoard : IDeliveryCommandPort
 {
     private IDeliveryProcess _deliveryProcess = SystemDeliveryProcess.Instance;
 
@@ -1554,6 +1554,51 @@ public sealed partial class FleetBoard
             transaction.Commit();
             return true;
         });
+}
+
+/// <summary>
+/// Command port for delivery workflows. Push, refresh, review recording, and
+/// merge all mutate persisted delivery state or the remote request, unlike the
+/// read-only delivery query port.
+/// </summary>
+public interface IDeliveryCommandPort
+{
+    DeliveryRecord Deliver(string taskId, string actor);
+
+    DeliveryRecord RefreshDelivery(string taskId, string actor);
+
+    DeliveryRecord RecordDeliveryReview(
+        string taskId,
+        ReviewVerdict verdict,
+        string reviewer,
+        string summary,
+        string actor);
+
+    FleetTask MergeDelivery(string taskId, string actor);
+}
+
+/// <summary>
+/// Command handler for delivery workflows. The engine dispatches delivery and
+/// merge commands here; the handler can only reach the write-side port.
+/// </summary>
+public sealed class DeliveryCommandHandler(IDeliveryCommandPort commands)
+{
+    public DeliveryRecord Deliver(string taskId, string actor) =>
+        commands.Deliver(taskId, actor);
+
+    public DeliveryRecord RefreshDelivery(string taskId, string actor) =>
+        commands.RefreshDelivery(taskId, actor);
+
+    public DeliveryRecord RecordDeliveryReview(
+        string taskId,
+        ReviewVerdict verdict,
+        string reviewer,
+        string summary,
+        string actor) =>
+        commands.RecordDeliveryReview(taskId, verdict, reviewer, summary, actor);
+
+    public FleetTask MergeDelivery(string taskId, string actor) =>
+        commands.MergeDelivery(taskId, actor);
 }
 
 internal interface IDeliveryProcess
