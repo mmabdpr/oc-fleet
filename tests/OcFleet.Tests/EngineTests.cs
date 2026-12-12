@@ -2307,6 +2307,44 @@ public sealed class EngineTests
         Assert.Equal(claimed.StartedAt, row.StartedAt);
     }
 
+    [Fact]
+    public void BoardTasks_KeepsEarliestStartedAtWhenTaskIsClaimedAgain()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = TestBoards.Open(repo.Root);
+        var created = board.AddTask(new AddTaskRequest
+        {
+            Title = "Claimed twice",
+            Acceptance = "done",
+            Size = TaskSize.S,
+            Touches = ["src/claimed-twice.cs"],
+            Ready = true,
+        });
+        var firstClaim = board.ClaimTask(created.Id, owner: "worker");
+        using (var database = board.NewContext())
+        {
+            database.Events.Add(new EventEntity
+            {
+                TaskId = created.Id,
+                At = "2999-01-01T00:00:00Z",
+                Kind = "claimed",
+                Actor = "second-worker",
+                DataJson = "{}",
+            });
+            database.SaveChanges();
+        }
+
+        // Act
+        var rows = board.BoardTasks();
+
+        // Assert
+        var row = Assert.Single(rows);
+        Assert.NotNull(firstClaim.StartedAt);
+        Assert.Equal(firstClaim.StartedAt, row.StartedAt);
+        Assert.NotEqual("2999-01-01T00:00:00Z", row.StartedAt);
+    }
+
     // -- context --
 
     [Fact]
