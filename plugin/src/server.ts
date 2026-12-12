@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { Plugin } from "@opencode/plugin"
 import { assertFleetToolAllowed } from "./fleet-guard.ts"
@@ -162,10 +162,12 @@ export type FleetEnginePort = {
 
 type FleetInterval = ReturnType<typeof setInterval>
 
-/** Narrow cross-instance lease that serializes paused context maintenance per root. */
+/** Narrow cross-instance lease that serializes loop compaction per root. */
 export type MaintenanceLease = {
-    tryAcquire(projectRoot: string): boolean
-    release(projectRoot: string): void
+    /** Take the lease for `owner`; false when another owner holds a live lease. */
+    tryAcquire(projectRoot: string, owner: string): boolean
+    /** Remove the lease only when it still belongs to `owner`. */
+    release(projectRoot: string, owner: string): void
 }
 
 /** Injected collaborators and process ports for the plugin server. */
@@ -463,6 +465,16 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         return undefined
     }
 
+    // Cross-instance lease for loop compaction. The owner token travels with
+    // the acquisition so a release can never remove another instance's lease.
+    const acquireMaintenanceLease = (projectRoot: string): (() => void) | undefined => {
+        const owner = deps.uuid()
+        if (!deps.maintenanceLease.tryAcquire(projectRoot, owner)) {
+            return undefined
+        }
+        return () => deps.maintenanceLease.release(projectRoot, owner)
+    }
+
     // Context maintenance is not tick admission. While paused the engine denies
     // the ticker claim, so every poll still bounds an existing loop session
     // without creating one, prompting the loop, or touching board work.
@@ -478,7 +490,6 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             return
         }
         maintainingByRoot.add(projectRoot)
-        let leaseHeld = false
         try {
             let status: LoopStatus | undefined
             try {
@@ -488,10 +499,6 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 return
             }
             if (status?.paused !== true || typeof status.context_limit !== "number" || status.context_limit <= 0) {
-                return
-            }
-            leaseHeld = deps.maintenanceLease.tryAcquire(projectRoot)
-            if (!leaseHeld) {
                 return
             }
             const sessionID = await existingLoopSession(projectRoot)
@@ -522,10 +529,21 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             if (decision?.action !== "compact") {
                 return
             }
+            // Take the lease only when there is a compaction to run, so polls
+            // that only read status never claim it.
+            const releaseLease = acquireMaintenanceLease(projectRoot)
+            if (!releaseLease) {
+                return
+            }
             let compactionError: unknown
-            const compacted = await compactLoopSession(sessionID, usage, (error) => {
-                compactionError = error
-            })
+            let compacted: boolean
+            try {
+                compacted = await compactLoopSession(sessionID, usage, (error) => {
+                    compactionError = error
+                })
+            } finally {
+                releaseLease()
+            }
             if (compacted) {
                 maintenanceFailures.delete(projectRoot)
                 return
@@ -541,9 +559,8 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 deps.console.error(`[oc-fleet] loop compaction failed: ${text}`)
             }
         } finally {
-            if (leaseHeld) {
-                deps.maintenanceLease.release(projectRoot)
-            }
+            // The outer finally still runs when releaseLease throws, so a
+            // failed release cannot strand this root in the in-flight set.
             maintainingByRoot.delete(projectRoot)
         }
     }
@@ -635,11 +652,23 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             }
 
             if (decision.action === "compact") {
-                if (await compactLoopSession(sessionID, usage ?? 0)) {
-                    compactionFailed = false
-                    continue
+                // The same lease serializes this admission compaction against
+                // paused maintenance and other plugin instances.
+                const releaseLease = acquireMaintenanceLease(projectRoot)
+                if (!releaseLease) {
+                    return fail("the loop context is being compacted by another plugin instance")
                 }
-                compactionFailed = true
+                let compacted: boolean
+                try {
+                    compacted = await compactLoopSession(sessionID, usage ?? 0)
+                } finally {
+                    try {
+                        releaseLease()
+                    } catch (error) {
+                        deps.console.warn(`[oc-fleet] cannot release the loop maintenance lease: ${message(error)}`)
+                    }
+                }
+                compactionFailed = !compacted
                 continue
             }
 
@@ -2018,13 +2047,19 @@ function isAlreadyExists(error: unknown): boolean {
     return (error as { code?: string }).code === "EEXIST"
 }
 
+function isNotFound(error: unknown): boolean {
+    return (error as { code?: string }).code === "ENOENT"
+}
+
 /**
- * File-backed maintenance lease under `.fleet/loop` so every plugin instance
- * serving the same root agrees on who may compact a paused loop. A lease that
- * is older than the timeout is treated as abandoned and removed; the next poll
- * acquires a fresh one. Lease failures never stop maintenance: they are
- * reported once per root and the caller proceeds without cross-instance
- * serialization.
+ * File-backed compaction lease under `.fleet/loop` so every plugin instance
+ * serving the same root agrees on who may compact a loop. Acquisition is an
+ * atomic exclusive create that records its owner. A lease older than the
+ * timeout is captured by renaming it aside first, so only one instance can
+ * reclaim it and an unreadable or empty lease is never removed before its
+ * mtime ages out. Release removes the file only while it still names the
+ * caller; a failed release is reported and leaves the lease to age out instead
+ * of blocking the root forever.
  */
 export function createFileMaintenanceLease(now: () => number, warn: (line: string) => void): MaintenanceLease {
     const warned = new Map<string, string>()
@@ -2038,38 +2073,41 @@ export function createFileMaintenanceLease(now: () => number, warn: (line: strin
         warn(`[oc-fleet] cannot use the loop maintenance lease; paused compaction may overlap: ${text}`)
     }
     return {
-        tryAcquire(projectRoot) {
+        tryAcquire(projectRoot, owner) {
             const path = pathFor(projectRoot)
             try {
                 mkdirSync(dirname(path), { recursive: true })
-                writeFileSync(path, String(now()), { flag: "wx" })
+                writeFileSync(path, JSON.stringify({ owner }), { flag: "wx" })
                 return true
             } catch (error) {
                 if (!isAlreadyExists(error)) {
                     warnOnce(projectRoot, error)
-                    return true
+                    return false
                 }
             }
-            let acquiredAt = Number.NaN
+            const claim = `${path}.claim`
             try {
-                acquiredAt = Number.parseInt(readFileSync(path, "utf8"), 10)
-            } catch {
-                // A lease that vanished or cannot be read is treated as stale.
-            }
-            if (Number.isFinite(acquiredAt) && now() - acquiredAt < MAINTENANCE_LEASE_MS) {
-                return false
-            }
-            try {
-                rmSync(path, { force: true })
+                renameSync(path, claim)
+                if (now() - statSync(claim).mtimeMs < MAINTENANCE_LEASE_MS) {
+                    renameSync(claim, path)
+                } else {
+                    rmSync(claim, { force: true })
+                }
             } catch (error) {
-                warnOnce(projectRoot, error)
-                return true
+                if (!isNotFound(error)) {
+                    warnOnce(projectRoot, error)
+                }
             }
             return false
         },
-        release(projectRoot) {
+        release(projectRoot, owner) {
             try {
-                rmSync(pathFor(projectRoot), { force: true })
+                const path = pathFor(projectRoot)
+                const record = JSON.parse(readFileSync(path, "utf8")) as { owner?: unknown }
+                if (record.owner !== owner) {
+                    return
+                }
+                rmSync(path, { force: true })
             } catch (error) {
                 warn(`[oc-fleet] cannot release the loop maintenance lease: ${message(error)}`)
             }

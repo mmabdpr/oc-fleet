@@ -72,8 +72,25 @@ context bounding.
   compacting at the same time. Across plugin instances, a lease at
   `.fleet/loop/maintenance.lock` lets only one instance compact a root at a
   time; the others skip that poll instead of queueing a second compaction. The
-  lease is removed when the attempt finishes and expires after ten minutes if a
-  process dies mid-compaction.
+  same lease serializes the compaction that an admission tick performs before
+  it prompts the loop, so maintenance and admission cannot compact concurrently.
+  An instance takes the lease only immediately before it compacts, never on a
+  poll that only reads status.
+- Acquisition is atomic: the lease file is created exclusively (`O_EXCL`) with
+  the owner's token. A lease is reclaimed only after its file mtime is ten
+  minutes old, so a live holder, an empty file, or an unreadable lease is never
+  cleared early. Reclaim first renames the lease aside, so only one instance can
+  capture it; a lease that turns out to be live is restored untouched. Release
+  removes the file only while it still names the caller, so an expired instance
+  cannot delete a replacement holder's lease. If release or reclaim fails, the
+  root is not stranded: the in-flight flag is always cleared, the lease ages out
+  after ten minutes, and the next poll retries.
+- Repeated failed paused compactions back off per root within each plugin
+  instance: the first failure waits one poll (15 seconds), then the delay doubles
+  up to five minutes. Separate instances keep their own failure state and retry
+  independently, while the lease still prevents overlapping compactions. A
+  failure is logged when its message first appears or changes; identical retries
+  stay quiet. A successful compaction clears the backoff.
 - A working, waiting-for-user, or queued-tick session is not compacted
   mid-turn; the next idle poll compacts it. The queued-tick edge is deliberate:
   an automatic `fleet tick` that is already queued keeps the session in
@@ -82,10 +99,6 @@ context bounding.
   never becomes an idle turn (for example it is cancelled), maintenance keeps
   waiting until the session's last message changes; the next idle poll then
   compacts.
-- Repeated failed paused compactions back off per root: the first failure waits
-  one poll (15 seconds), then the delay doubles up to five minutes. A failure
-  is logged when its message first appears or changes; identical retries stay
-  quiet. A successful compaction clears the backoff.
 - The paused-maintenance path never creates a loop session, prompts the loop,
   or performs board work. Automatic ticks stay suppressed until resume.
 

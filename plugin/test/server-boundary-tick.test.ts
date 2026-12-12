@@ -2,7 +2,16 @@
 // with a fake host, storage, engine, and session ports; decisions are scripted
 // through the narrow engine port.
 import assert from "node:assert/strict"
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import {
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    readFileSync,
+    rmSync,
+    symlinkSync,
+    utimesSync,
+    writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import test from "node:test"
@@ -1406,7 +1415,7 @@ test("two plugin instances compact once while the maintenance lease is held", as
         assert.equal(
             first.engineCalls.filter((call) => call.method === "loop_decision").length +
                 second.engineCalls.filter((call) => call.method === "loop_decision").length,
-            1,
+            2,
         )
         gate.resolve()
         await flush()
@@ -1418,9 +1427,195 @@ test("two plugin instances compact once while the maintenance lease is held", as
     }
 })
 
+test("two plugin instances serialize an admission compaction through the lease", async () => {
+    // Arrange
+    const held = new Set<string>()
+    const lease: MaintenanceLease = {
+        tryAcquire: (projectRoot) => {
+            if (held.has(projectRoot)) {
+                return false
+            }
+            held.add(projectRoot)
+            return true
+        },
+        release: (projectRoot) => {
+            held.delete(projectRoot)
+        },
+    }
+    const gate = deferred<void>()
+    let compacts = 0
+    const first = await harness({ lease })
+    const second = await harness({ lease })
+    try {
+        for (const h of [first, second]) {
+            h.setEngine("loop_preflight", () => ({ initialized: true }))
+            h.setEngine("loop_decision", () => ({ action: "compact", reason: "context is full" }))
+            h.storage.values.set(loopSessionKey(ROOT), "ses_shared")
+            h.behavior.get = async (sessionID) => loopInfo(sessionID)
+            h.behavior.context = async () => [{ type: "assistant", text: "", tokens: { input: 350_000 } }]
+            h.behavior.compact = async () => {
+                compacts += 1
+                await gate.promise
+            }
+        }
+
+        // Act
+        const running = first.handlers().tick({ root: ROOT })
+        await flush()
+        const blocked = (await second.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.deepEqual(blocked, {
+            started: false,
+            reason: "the loop context is being compacted by another plugin instance",
+        })
+        assert.equal(compacts, 1)
+        assert.equal(held.has(ROOT), true)
+        gate.resolve()
+        await running
+        await flush()
+    } finally {
+        first.runCleanup()
+        second.runCleanup()
+        await flush()
+    }
+})
+
+test("tick admission continues when the lease release throws", async () => {
+    // Arrange
+    const lease: MaintenanceLease = {
+        tryAcquire: () => true,
+        release: () => {
+            throw new Error("release offline")
+        },
+    }
+    const h = await harness({ lease })
+    try {
+        h.setEngine("loop_preflight", () => ({ initialized: true }))
+        h.setEngine(
+            "loop_decision",
+            decisionSequence([
+                { action: "compact", reason: "context is full" },
+                { action: "tick", reason: "ready" },
+            ]),
+        )
+        h.storage.values.set(loopSessionKey(ROOT), "ses_loop")
+        h.behavior.get = async (sessionID) => loopInfo(sessionID)
+        h.behavior.context = async () => [{ type: "assistant", text: "", tokens: { input: 100 } }]
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.started, true)
+        assert.equal(h.sessionCalls.prompt.length, 1)
+        assert.match(h.logs.warn.find((line) => line.includes("loop maintenance lease")) ?? "", /release offline/)
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("paused maintenance skips compaction while another instance holds the lease", async () => {
+    // Arrange
+    const lease: MaintenanceLease = {
+        tryAcquire: () => false,
+        release: () => undefined,
+    }
+    const h = await harness({ lease })
+    try {
+        h.setEngine("loop_ticker", () => false)
+        h.setEngine("loop_status", () => ({ paused: true, context_limit: 350_000 }))
+        h.setEngine("loop_decision", () => ({ action: "compact", reason: "context is full" }))
+        h.storage.values.set(loopSessionKey(ROOT), "ses_loop")
+        h.behavior.get = async (sessionID) => loopInfo(sessionID)
+        h.behavior.context = async () => [{ type: "assistant", text: "", tokens: { input: 350_000 } }]
+
+        // Act
+        h.interval()
+        await flush()
+
+        // Assert
+        assert.deepEqual(h.sessionCalls.compact, [])
+        assert.equal(h.engineCalls.filter((call) => call.method === "loop_decision").length, 1)
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("paused maintenance takes the lease only when it compacts", async () => {
+    // Arrange
+    let acquisitions = 0
+    const lease: MaintenanceLease = {
+        tryAcquire: () => {
+            acquisitions += 1
+            return true
+        },
+        release: () => undefined,
+    }
+    const h = await harness({ lease })
+    try {
+        h.setEngine("loop_ticker", () => false)
+        h.setEngine("loop_status", () => ({ paused: true, context_limit: 350_000 }))
+        h.storage.values.set(loopSessionKey(ROOT), "ses_loop")
+        h.behavior.get = async (sessionID) => loopInfo(sessionID)
+        h.behavior.context = async () => [{ type: "assistant", text: "", tokens: { input: 100 } }]
+
+        // Act
+        h.interval()
+        await flush()
+
+        // Assert
+        assert.equal(acquisitions, 0)
+        assert.deepEqual(h.sessionCalls.compact, [])
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("paused maintenance frees the root when the lease release throws", async () => {
+    // Arrange
+    let attempts = 0
+    const lease: MaintenanceLease = {
+        tryAcquire: () => {
+            attempts += 1
+            return true
+        },
+        release: () => {
+            throw new Error("release offline")
+        },
+    }
+    const h = await harness({ lease })
+    try {
+        h.setEngine("loop_ticker", () => false)
+        h.setEngine("loop_status", () => ({ paused: true, context_limit: 350_000 }))
+        h.setEngine("loop_decision", () => ({ action: "compact", reason: "context is full" }))
+        h.storage.values.set(loopSessionKey(ROOT), "ses_loop")
+        h.behavior.get = async (sessionID) => loopInfo(sessionID)
+        h.behavior.context = async () => [{ type: "assistant", text: "", tokens: { input: 350_000 } }]
+
+        // Act
+        h.interval()
+        await flush()
+        h.interval()
+        await flush()
+
+        // Assert
+        assert.deepEqual(h.sessionCalls.compact, ["ses_loop", "ses_loop"])
+        assert.equal(attempts, 2)
+        assert.match(h.logs.error.find((line) => line.includes("paused context maintenance")) ?? "", /release offline/)
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
 test("file maintenance lease admits only one holder at a time", () => {
     // Arrange
     const root = mkdtempSync(join(tmpdir(), "oc-fleet-lease-"))
+    const lock = join(root, ".fleet", "loop", "maintenance.lock")
     const warnings: string[] = []
     const lease = createFileMaintenanceLease(
         () => 1_000,
@@ -1428,12 +1623,13 @@ test("file maintenance lease admits only one holder at a time", () => {
     )
     try {
         // Act
-        const first = lease.tryAcquire(root)
-        const second = lease.tryAcquire(root)
+        const first = lease.tryAcquire(root, "owner-a")
+        const second = lease.tryAcquire(root, "owner-b")
 
         // Assert
         assert.equal(first, true)
         assert.equal(second, false)
+        assert.equal((JSON.parse(readFileSync(lock, "utf8")) as { owner: string }).owner, "owner-a")
         assert.deepEqual(warnings, [])
     } finally {
         rmSync(root, { recursive: true, force: true })
@@ -1448,14 +1644,35 @@ test("file maintenance lease reopens after release", () => {
         () => undefined,
     )
     try {
-        lease.tryAcquire(root)
+        lease.tryAcquire(root, "owner-a")
 
         // Act
-        lease.release(root)
-        const acquired = lease.tryAcquire(root)
+        lease.release(root, "owner-a")
+        const acquired = lease.tryAcquire(root, "owner-b")
 
         // Assert
         assert.equal(acquired, true)
+    } finally {
+        rmSync(root, { recursive: true, force: true })
+    }
+})
+
+test("file maintenance lease keeps a lease owned by someone else", () => {
+    // Arrange
+    const root = mkdtempSync(join(tmpdir(), "oc-fleet-lease-"))
+    const lock = join(root, ".fleet", "loop", "maintenance.lock")
+    const lease = createFileMaintenanceLease(
+        () => 1_000,
+        () => undefined,
+    )
+    try {
+        lease.tryAcquire(root, "owner-a")
+
+        // Act
+        lease.release(root, "owner-b")
+
+        // Assert
+        assert.equal((JSON.parse(readFileSync(lock, "utf8")) as { owner: string }).owner, "owner-a")
     } finally {
         rmSync(root, { recursive: true, force: true })
     }
@@ -1465,15 +1682,18 @@ test("file maintenance lease clears a stale lease", () => {
     // Arrange
     const root = mkdtempSync(join(tmpdir(), "oc-fleet-lease-"))
     const lock = join(root, ".fleet", "loop", "maintenance.lock")
+    const base = Date.now()
     mkdirSync(dirname(lock), { recursive: true })
-    writeFileSync(lock, "0")
+    writeFileSync(lock, JSON.stringify({ owner: "owner-a" }))
+    const stale = new Date(base - 600_001)
+    utimesSync(lock, stale, stale)
     const lease = createFileMaintenanceLease(
-        () => 600_001,
+        () => base,
         () => undefined,
     )
     try {
         // Act
-        const acquired = lease.tryAcquire(root)
+        const acquired = lease.tryAcquire(root, "owner-b")
 
         // Assert
         assert.equal(acquired, false)
@@ -1483,19 +1703,45 @@ test("file maintenance lease clears a stale lease", () => {
     }
 })
 
-test("file maintenance lease treats a corrupt lease as stale", () => {
+test("file maintenance lease does not clear an unreadable lease within the timeout", () => {
     // Arrange
     const root = mkdtempSync(join(tmpdir(), "oc-fleet-lease-"))
     const lock = join(root, ".fleet", "loop", "maintenance.lock")
+    const base = Date.now()
     mkdirSync(dirname(lock), { recursive: true })
-    writeFileSync(lock, "not-a-timestamp")
+    writeFileSync(lock, "")
     const lease = createFileMaintenanceLease(
-        () => 1_000,
+        () => base,
         () => undefined,
     )
     try {
         // Act
-        const acquired = lease.tryAcquire(root)
+        const acquired = lease.tryAcquire(root, "owner-a")
+
+        // Assert
+        assert.equal(acquired, false)
+        assert.equal(existsSync(lock), true)
+    } finally {
+        rmSync(root, { recursive: true, force: true })
+    }
+})
+
+test("file maintenance lease clears an unreadable lease after the timeout", () => {
+    // Arrange
+    const root = mkdtempSync(join(tmpdir(), "oc-fleet-lease-"))
+    const lock = join(root, ".fleet", "loop", "maintenance.lock")
+    const base = Date.now()
+    mkdirSync(dirname(lock), { recursive: true })
+    writeFileSync(lock, "")
+    const stale = new Date(base - 600_001)
+    utimesSync(lock, stale, stale)
+    const lease = createFileMaintenanceLease(
+        () => base,
+        () => undefined,
+    )
+    try {
+        // Act
+        const acquired = lease.tryAcquire(root, "owner-a")
 
         // Assert
         assert.equal(acquired, false)
@@ -1505,7 +1751,7 @@ test("file maintenance lease treats a corrupt lease as stale", () => {
     }
 })
 
-test("file maintenance lease warns once and proceeds when the root cannot hold it", () => {
+test("file maintenance lease warns once and skips when the root cannot hold it", () => {
     // Arrange
     const root = mkdtempSync(join(tmpdir(), "oc-fleet-lease-"))
     writeFileSync(join(root, ".fleet"), "not a directory")
@@ -1516,12 +1762,12 @@ test("file maintenance lease warns once and proceeds when the root cannot hold i
     )
     try {
         // Act
-        const first = lease.tryAcquire(root)
-        const second = lease.tryAcquire(root)
+        const first = lease.tryAcquire(root, "owner-a")
+        const second = lease.tryAcquire(root, "owner-b")
 
         // Assert
-        assert.equal(first, true)
-        assert.equal(second, true)
+        assert.equal(first, false)
+        assert.equal(second, false)
         assert.equal(warnings.length, 1)
         assert.match(warnings[0] ?? "", /cannot use the loop maintenance lease/)
     } finally {
@@ -1529,11 +1775,12 @@ test("file maintenance lease warns once and proceeds when the root cannot hold i
     }
 })
 
-test("file maintenance lease warns and proceeds when the lease path is unreadable", () => {
+test("file maintenance lease ignores a lease that vanished while it was claimed", () => {
     // Arrange
     const root = mkdtempSync(join(tmpdir(), "oc-fleet-lease-"))
     const lock = join(root, ".fleet", "loop", "maintenance.lock")
-    mkdirSync(lock, { recursive: true })
+    mkdirSync(dirname(lock), { recursive: true })
+    symlinkSync(join(root, "missing-target"), lock)
     const warnings: string[] = []
     const lease = createFileMaintenanceLease(
         () => 1_000,
@@ -1541,10 +1788,34 @@ test("file maintenance lease warns and proceeds when the lease path is unreadabl
     )
     try {
         // Act
-        const acquired = lease.tryAcquire(root)
+        const acquired = lease.tryAcquire(root, "owner-a")
 
         // Assert
-        assert.equal(acquired, true)
+        assert.equal(acquired, false)
+        assert.deepEqual(warnings, [])
+    } finally {
+        rmSync(root, { recursive: true, force: true })
+    }
+})
+
+test("file maintenance lease reports a claim it cannot capture", () => {
+    // Arrange
+    const root = mkdtempSync(join(tmpdir(), "oc-fleet-lease-"))
+    const lock = join(root, ".fleet", "loop", "maintenance.lock")
+    mkdirSync(dirname(lock), { recursive: true })
+    writeFileSync(lock, JSON.stringify({ owner: "owner-a" }))
+    mkdirSync(`${lock}.claim`, { recursive: true })
+    const warnings: string[] = []
+    const lease = createFileMaintenanceLease(
+        () => 1_000,
+        (line) => warnings.push(line),
+    )
+    try {
+        // Act
+        const acquired = lease.tryAcquire(root, "owner-b")
+
+        // Assert
+        assert.equal(acquired, false)
         assert.equal(warnings.length, 1)
         assert.match(warnings[0] ?? "", /cannot use the loop maintenance lease/)
     } finally {
@@ -1564,7 +1835,7 @@ test("file maintenance lease reports a release failure", () => {
     )
     try {
         // Act
-        lease.release(root)
+        lease.release(root, "owner-a")
 
         // Assert
         assert.equal(warnings.length, 1)
