@@ -18,6 +18,49 @@ export const TASK_DETAIL_SECTIONS = [
 
 export type TaskDetailSectionId = (typeof TASK_DETAIL_SECTIONS)[number]["id"]
 
+export type AttachmentMetadata = {
+    id: string
+    task_id: string
+    original_file_name: string
+    display_name: string
+    media_type: string
+    byte_size: number
+    sha256: string
+    created_at: string
+    storage_path: string
+}
+
+export type AttachmentTask = {
+    id: string
+    attachments?: AttachmentMetadata[]
+    attachment_count?: number
+}
+
+/** Number of attachments known to a task detail payload. */
+export function attachmentCount(task: AttachmentTask): number {
+    return task.attachments?.length ?? task.attachment_count ?? 0
+}
+
+/** Human-readable byte size for attachment metadata. */
+export function attachmentSize(bytes: number): string {
+    if (bytes < 1024) return `${bytes} B`
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`
+}
+
+/** Deterministic attachment rows shared by the TUI render and tests. */
+export function attachmentRows(attachments: readonly AttachmentMetadata[]): string[] {
+    return attachments.map(
+        (attachment) =>
+            `${attachment.id} · ${attachment.display_name} · ${attachment.media_type} · ${attachmentSize(attachment.byte_size)}`,
+    )
+}
+
+/** Absolute path of a stored attachment under a board root. */
+export function attachmentPath(root: string, storagePath: string): string {
+    return `${root.replace(/\/+$/, "")}/${storagePath.replace(/^\/+/, "")}`
+}
+
 export type DetailMetaTask = {
     priority: number
     size: string
@@ -43,6 +86,8 @@ export type TaskDetailModel = DetailMetaTask & {
     acceptance?: string
     checkpoint?: string
     blocked_reason?: string
+    attachments?: AttachmentMetadata[]
+    attachment_count?: number
     deps: string[]
     children?: Array<{ id: string; title: string; status: string }>
     reviews?: Array<{ verdict: string; model_family: string; summary: string; at: string }>
@@ -180,6 +225,11 @@ export function statusView(status?: BoardStatus | null) {
 export function renderTaskDetail(task: TaskDetailModel): string[] {
     const lines = [`${task.id} · ${task.title}`, `${task.status} · P${task.priority} · ${task.size}/${task.risk}`]
     for (const [label, value] of detailMeta(task)) lines.push(`${label}: ${value}`)
+    const attachments = task.attachments ?? []
+    if (attachments.length > 0) {
+        lines.push("## Attachments")
+        for (const row of attachmentRows(attachments)) lines.push(`- ${row}`)
+    }
     for (const section of TASK_DETAIL_SECTIONS) {
         if (section.id === "metadata" || section.id === "dependencies" || section.id === "children") continue
         if (!detailSectionIds(task).includes(section.id)) continue

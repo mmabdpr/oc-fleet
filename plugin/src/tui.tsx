@@ -1,5 +1,8 @@
 /** @jsxImportSource @opentui/solid */
 import { For, Show, createEffect, createSignal, onCleanup, onMount } from "solid-js"
+import { spawn } from "node:child_process"
+import { readFile } from "node:fs/promises"
+import { basename } from "node:path"
 import type { ScrollBoxRenderable } from "@opentui/core"
 import { Plugin, usePlugin } from "@opencode/plugin/tui"
 import { FleetRpc } from "./rpc"
@@ -20,8 +23,19 @@ import {
     truncate,
     type LaneId,
 } from "./tui-format"
-import { chooseFleetCommand, chooseTaskAction, runTaskAction } from "./ui-actions"
 import {
+    chooseFleetCommand,
+    chooseTaskAction,
+    createLocalAttachmentPicker,
+    createTuiAttachmentHandler,
+    refreshDetailTask,
+    runTaskAction,
+    storedAttachmentRevealer,
+    storedFileOpener,
+} from "./ui-actions"
+import {
+    attachmentCount,
+    attachmentSize,
     deliveryView,
     detailMeta,
     detailSectionIds,
@@ -31,6 +45,7 @@ import {
     syncView,
     TASK_DETAIL_SECTIONS,
 } from "./ui-model"
+import type { AttachmentMetadata, AttachmentTask } from "./ui-model"
 import {
     BOARD_LANES,
     PANEL,
@@ -48,6 +63,25 @@ import {
 
 const [dialogOpen, setDialogOpen] = createSignal(false)
 const dialogTracker = createDialogTracker((open) => setDialogOpen(open))
+
+type DetachedProcess = { unref(): void }
+type SpawnProcess = (
+    command: string,
+    args: string[],
+    options: { detached: boolean; stdio: "ignore" },
+) => DetachedProcess
+
+/** Spawn a detached process for opening a stored attachment; injectable for tests. */
+export function detachedRunner(spawnProcess: SpawnProcess): (command: string, args: string[]) => void {
+    return (command, args) => {
+        spawnProcess(command, args, { detached: true, stdio: "ignore" }).unref()
+    }
+}
+
+/** Read a local attachment path at the filesystem boundary. */
+export async function readLocalAttachment(path: string): Promise<Uint8Array> {
+    return new Uint8Array(await readFile(path))
+}
 
 export default Plugin.define({
     id: "oc-fleet.tui",
@@ -307,6 +341,20 @@ function BoardPanel(props: {
     const [board, setBoard] = createSignal(controller.state())
     const unsubscribe = controller.subscribe((next) => setBoard(next))
     onCleanup(unsubscribe)
+
+    const attachmentApi = api()
+    const pickAttachment = createLocalAttachmentPicker({
+        prompt: attachmentApi.prompt,
+        read: readLocalAttachment,
+        fileName: basename,
+    })
+    const attachmentHandler = createTuiAttachmentHandler({
+        api,
+        state: board,
+        pick: pickAttachment,
+        reveal: storedAttachmentRevealer(root, storedFileOpener(process.platform, detachedRunner(spawn))),
+        refresh: refreshDetailTask(board, controller.refresh, controller.openTask),
+    })
 
     onMount(() => {
         // Start the board immediately. `call` starts the engine if needed; the
@@ -628,9 +676,10 @@ function BoardPanel(props: {
                 <Show when={board().detail}>
                     <box flexDirection="column" gap={1} flexGrow={1} minHeight={0}>
                         <DetailView
-                            task={board().detail as BoardTask}
+                            task={board().detail as BoardTask & AttachmentTask}
                             onOpen={(id) => void controller.openTask({ id })}
                             onScrollRef={setDetailScroller}
+                            onAttachment={attachmentHandler}
                         />
                         <text fg={muted}>esc / backspace / b back · ↑↓ scroll · a actions · wheel scroll</text>
                     </box>
@@ -868,10 +917,11 @@ function BoardColumns(props: {
     )
 }
 
-function DetailView(props: {
-    task: BoardTask
+export function DetailView(props: {
+    task: BoardTask & AttachmentTask
     onOpen: (id: string) => void
     onScrollRef?: (element: ScrollBoxRenderable) => void
+    onAttachment?: (action: "add" | "open" | "remove", attachment?: AttachmentMetadata) => Promise<void> | void
 }) {
     const ctx = usePlugin()
     const task = () => props.task
@@ -888,6 +938,7 @@ function DetailView(props: {
     const reviews = () => task().reviews ?? []
     const verifications = () => task().verifications ?? []
     const events = () => task().events ?? []
+    const attachments = () => task().attachments ?? []
 
     return (
         <box flexDirection="column" flexGrow={1} minHeight={0}>
@@ -919,6 +970,36 @@ function DetailView(props: {
                             </text>
                         </Show>
                     </Show>
+
+                    <text fg={heading}>{`Attachments (${attachmentCount(task())})`}</text>
+                    <Show when={attachments().length > 0} fallback={<text fg={muted}>{"  no attachments"}</text>}>
+                        <For each={attachments()}>
+                            {(attachment) => (
+                                <box flexDirection="column">
+                                    <text fg={muted}>
+                                        {`  ${attachment.display_name} · ${attachment.media_type} · ${attachmentSize(attachment.byte_size)}`}
+                                    </text>
+                                    <box flexDirection="row" gap={1}>
+                                        <text
+                                            fg={accent}
+                                            onMouseDown={() => void props.onAttachment?.("open", attachment)}
+                                        >
+                                            {"  [ open ]"}
+                                        </text>
+                                        <text
+                                            fg={errorColor}
+                                            onMouseDown={() => void props.onAttachment?.("remove", attachment)}
+                                        >
+                                            {"[ remove ]"}
+                                        </text>
+                                    </box>
+                                </box>
+                            )}
+                        </For>
+                    </Show>
+                    <text fg={accent} onMouseDown={() => void props.onAttachment?.("add")}>
+                        {"  [ add attachment ]"}
+                    </text>
 
                     <Show when={has("blocked")}>
                         <text fg={heading}>{section("blocked")}</text>

@@ -3,8 +3,10 @@ import { Schema } from "effect"
 import { Command, MenuItem, Panel, Plugin, TitlebarItem, type Context } from "@opencode/plugin/gui"
 import { FleetGui, callServer, clearInbox } from "./gui-ipc"
 import { versionLabel } from "./version-label"
-import { deliveryView } from "./ui-model"
+import { deliveryView, attachmentCount, attachmentPath, attachmentSize } from "./ui-model"
+import type { AttachmentMetadata, AttachmentTask } from "./ui-model"
 import type { SelectOption } from "./ui-actions"
+import { createAttachmentActions, readPickedFileFromInput, type AttachmentPick } from "./ui-actions"
 import {
     EMPTY_DETAIL_STATE,
     EMPTY_RULES_STATE,
@@ -12,6 +14,7 @@ import {
     coordinatorId,
     coordinatorLabel,
     countsLine,
+    createActionApi,
     createBoardActionsController,
     createDetailController,
     createRefreshController,
@@ -39,6 +42,7 @@ import {
     type Status,
     type TaskDetail,
     type TaskLink,
+    type ActionPorts,
 } from "./gui-controller"
 
 type GuiBridge = {
@@ -57,6 +61,87 @@ export type ShellContext = {
     dialogs: Pick<Context["dialogs"], "alert" | "prompt" | "select" | "confirm">
     toast: Pick<Context["toast"], "show">
     tabs: Pick<Context["tabs"], "open">
+    desktop?: Pick<NonNullable<Context["desktop"]>, "reveal">
+}
+
+/** Adapt the shell's dialogs and toast to the attachment command ports. */
+export function guiAttachmentPorts(
+    host: Pick<ShellContext, "t" | "dialogs" | "toast">,
+    root: string,
+    call: (method: string, params?: Record<string, unknown>) => Promise<{ result: unknown }>,
+): ActionPorts {
+    return {
+        root,
+        call,
+        alert: async (title, message) => await host.dialogs.alert({ title, description: message }),
+        confirm: async (title, message) => await host.dialogs.confirm({ title, description: message }),
+        prompt: async (title, options) =>
+            await host.dialogs.prompt({
+                title,
+                description: options?.description,
+                placeholder: options?.placeholder,
+                value: options?.value,
+            }),
+        select: async <T,>(title: string, options: readonly SelectOption<T>[], current?: T) =>
+            await host.dialogs.select({ title, options, current }),
+        toast: (text, variant) =>
+            host.toast.show({
+                title: host.t("title"),
+                description: text,
+                variant,
+            }),
+    }
+}
+
+/** Reveal a stored attachment in the shell's file manager, or show its path when unavailable. */
+export function guiAttachmentReveal(
+    host: Pick<ShellContext, "desktop" | "toast">,
+    root: string,
+): (attachment: AttachmentMetadata) => Promise<void> {
+    return async (attachment) => {
+        const path = attachmentPath(root, attachment.storage_path)
+        if (host.desktop) {
+            await host.desktop.reveal(path)
+            return
+        }
+        host.toast.show({
+            title: attachment.display_name,
+            description: path,
+        })
+    }
+}
+
+/** The browser file input boundary used by the GUI picker. */
+export function createBrowserFileInput(): HTMLInputElement {
+    return document.createElement("input")
+}
+
+/** Build a GUI picker over the browser file input boundary. */
+export function createBrowserAttachmentPicker(
+    createInput: () => HTMLInputElement,
+): () => Promise<AttachmentPick | undefined> {
+    return () =>
+        new Promise((resolve) => {
+            const input = createInput()
+            input.type = "file"
+            input.style.display = "none"
+            input.addEventListener("change", () => {
+                void readPickedFileFromInput(input).then(resolve)
+            })
+            input.addEventListener("cancel", () => resolve(undefined))
+            input.click()
+        })
+}
+
+/** Compose a picker with the add command for a one-click GUI action. */
+export function createBrowserAddAttachment(
+    pick: () => Promise<AttachmentPick | undefined>,
+    add: (pick: AttachmentPick) => Promise<void>,
+): () => Promise<void> {
+    return async () => {
+        const picked = await pick()
+        if (picked) await add(picked)
+    }
 }
 
 const definition = Plugin.define({
@@ -442,6 +527,17 @@ export function Board(props: {
             refresh: async () => await detailController.refresh(),
         },
     })
+    const attachmentApi = createActionApi(guiAttachmentPorts(ctx, props.session.directory, call))
+    const attachmentActions = createAttachmentActions({
+        api: attachmentApi,
+        task: detail,
+        refresh: detailController.refresh,
+        reveal: guiAttachmentReveal(ctx, props.session.directory),
+    })
+    const addAttachment = createBrowserAddAttachment(
+        createBrowserAttachmentPicker(createBrowserFileInput),
+        attachmentActions.add,
+    )
     const run = async () => await actions.run()
     const togglePause = async () => await actions.togglePause()
     const add = async () => await actions.add()
@@ -843,6 +939,9 @@ export function Board(props: {
                     onTrail={(id, index) => void jumpDetail(id, index)}
                     childTasks={detailChildTasks(detail(), tasks())}
                     dependencyTasks={detailDependencyTasks(detail(), tasks())}
+                    onAddAttachment={addAttachment}
+                    onOpenAttachment={attachmentActions.open}
+                    onRemoveAttachment={attachmentActions.remove}
                     onActions={() => {
                         const current = detail()?.id ?? detailId()
                         closeDetail()
@@ -1051,7 +1150,7 @@ export function RulesPanel(props: {
 export function TaskDetailPanel(props: {
     ctx: ShellContext
     id: string
-    task: TaskDetail | null
+    task: (TaskDetail & AttachmentTask) | null
     loading: boolean
     error: string | null
     onClose: () => void
@@ -1062,11 +1161,15 @@ export function TaskDetailPanel(props: {
     onTrail: (id: string, index: number) => void
     childTasks: TaskLink[]
     dependencyTasks: TaskLink[]
+    onAddAttachment?: () => Promise<void>
+    onOpenAttachment?: (attachment: AttachmentMetadata) => Promise<void>
+    onRemoveAttachment?: (attachment: AttachmentMetadata) => Promise<void>
     onActions: () => void
     onOpenTask: (id: string) => void
 }) {
     const ctx = props.ctx
     const task = () => props.task
+    const attachments = () => task()?.attachments ?? []
     const meta = () => {
         const value = task()
         if (!value) return []
@@ -1405,6 +1508,45 @@ export function TaskDetailPanel(props: {
                                 </For>
                             </div>
                         </Show>
+
+                        <div style={d.section}>
+                            <span style={d.sectionTitle}>{`Attachments (${attachmentCount(task()!)})`}</span>
+                            <Show when={attachments().length > 0} fallback={<div style={d.empty}>No attachments.</div>}>
+                                <For each={attachments()}>
+                                    {(attachment) => (
+                                        <div style={d.review}>
+                                            <div style={d.reviewHead}>
+                                                <span style={d.value}>{attachment.display_name}</span>
+                                                <span style={d.muted}>{attachment.media_type}</span>
+                                                <span style={d.muted}>{attachmentSize(attachment.byte_size)}</span>
+                                            </div>
+                                            <div style={d.muted}>{attachment.storage_path}</div>
+                                            <div style={d.row}>
+                                                <ctx.ui.Button
+                                                    size="small"
+                                                    variant="ghost"
+                                                    onClick={() => void props.onOpenAttachment?.(attachment)}
+                                                >
+                                                    Open
+                                                </ctx.ui.Button>
+                                                <ctx.ui.Button
+                                                    size="small"
+                                                    variant="ghost"
+                                                    onClick={() => void props.onRemoveAttachment?.(attachment)}
+                                                >
+                                                    Remove
+                                                </ctx.ui.Button>
+                                            </div>
+                                        </div>
+                                    )}
+                                </For>
+                            </Show>
+                            <div style={d.row}>
+                                <ctx.ui.Button size="small" onClick={() => void props.onAddAttachment?.()}>
+                                    Add attachment
+                                </ctx.ui.Button>
+                            </div>
+                        </div>
 
                         <div style={d.section}>
                             <span style={d.sectionTitle}>{`Dependencies (${props.dependencyTasks.length})`}</span>
