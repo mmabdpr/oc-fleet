@@ -1,7 +1,6 @@
 import { createLoadingLog } from "./loading-log.ts"
 import type { LoadingLog } from "./loading-log.ts"
 import {
-    nodeEnginePorts,
     type EngineClock,
     type EngineEnvironment,
     type EnginePorts,
@@ -29,17 +28,21 @@ export type EngineStat = (path: string) => { mtimeMs: number } | null
 export type EngineClientOptions = {
     dotnet?: string
     logging?: boolean
-    ports?: Partial<EnginePorts>
+    ports: EnginePorts
     engineCommand?: () => EngineCommand | null
     statMtime?: EngineStat
     requestTimeoutMs?: number
     idleStopMs?: number
 }
 
-export type EngineForOptions = Pick<EngineClientOptions, "engineCommand" | "statMtime" | "ports">
+export type EngineForOptions = {
+    ports: EnginePorts
+    engineCommand?: () => EngineCommand | null
+    statMtime?: EngineStat
+}
 
 export type EngineResolveOptions = {
-    environment?: EngineEnvironment
+    environment: EngineEnvironment
 }
 
 type EngineRegistry = typeof globalThis & {
@@ -51,7 +54,7 @@ type EngineRegistry = typeof globalThis & {
 const registry = globalThis as EngineRegistry
 
 /** One engine per OpenCode server/process, shared across plugin hot reloads and project roots. */
-export function engineFor(root: string, options: EngineForOptions = {}): EngineClient {
+export function engineFor(root: string, options: EngineForOptions): EngineClient {
     const legacy = registry.__ocFleetEngines
     if (legacy) {
         for (const engine of legacy.values()) {
@@ -60,7 +63,7 @@ export function engineFor(root: string, options: EngineForOptions = {}): EngineC
         delete registry.__ocFleetEngines
     }
 
-    const ports = resolvePorts(options.ports)
+    const ports = options.ports
     const engineCommand = options.engineCommand ?? (() => resolveEngine({ environment: ports.environment }))
     const statMtime = options.statMtime ?? ports.environment.statMtime
     const buildId = engineBuildId(engineCommand(), statMtime)
@@ -82,10 +85,6 @@ export function engineFor(root: string, options: EngineForOptions = {}): EngineC
     const engine = new EngineClient(root, { ...options, ports })
     registry.__ocFleetEngine = engine
     return engine
-}
-
-function resolvePorts(overrides: Partial<EnginePorts> = {}): EnginePorts {
-    return { ...nodeEnginePorts, ...overrides }
 }
 
 const IDLE_STOP_MS = 10 * 60_000
@@ -111,7 +110,6 @@ export class EngineClient {
     private readonly root: string
     private readonly dotnet: string
     private readonly logging: boolean
-    private readonly ports: EnginePorts
     private readonly loading: LoadingLog
     private readonly clock: EngineClock
     private readonly environment: EngineEnvironment
@@ -130,15 +128,14 @@ export class EngineClient {
     private lastError: string | null = null
     private idleTimer: ReturnType<typeof setTimeout> | null = null
 
-    constructor(root: string, options: EngineClientOptions = {}) {
+    constructor(root: string, options: EngineClientOptions) {
         this.root = root
         this.lastRoot = root
         this.logging = options.logging ?? true
-        this.ports = resolvePorts(options.ports)
-        this.loading = createLoadingLog(this.ports.filesystem)
-        this.clock = this.ports.clock
-        this.environment = this.ports.environment
-        this.spawnProcess = this.ports.spawn
+        this.loading = createLoadingLog(options.ports.filesystem)
+        this.clock = options.ports.clock
+        this.environment = options.ports.environment
+        this.spawnProcess = options.ports.spawn
         this.dotnet = options.dotnet ?? this.environment.variable("OC_FLEET_DOTNET") ?? "dotnet"
         this.engineCommand = options.engineCommand ?? (() => resolveEngine({ environment: this.environment }))
         this.statMtime = options.statMtime ?? this.environment.statMtime
@@ -482,10 +479,7 @@ export class EngineClient {
  * modification time. A rebuild in place changes the id even when the reported
  * product version and protocol stay the same.
  */
-export function engineBuildId(
-    command: EngineCommand | null,
-    statMtime: EngineStat = nodeEnginePorts.environment.statMtime,
-): string {
+export function engineBuildId(command: EngineCommand | null, statMtime: EngineStat): string {
     const target = command ? (command.args[0] ?? command.command) : null
     if (!target) {
         return "no-engine"
@@ -494,8 +488,8 @@ export function engineBuildId(
     return info ? `${target}@${info.mtimeMs}` : target
 }
 
-export function resolveEngine(options: EngineResolveOptions = {}): EngineCommand | null {
-    const environment = options.environment ?? nodeEnginePorts.environment
+export function resolveEngine(options: EngineResolveOptions): EngineCommand | null {
+    const environment = options.environment
     const here = environment.moduleDirectory(import.meta.url)
     const repoRoot = environment.join(here, "..", "..")
     const candidates = [
