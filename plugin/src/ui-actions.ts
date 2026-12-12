@@ -1,4 +1,250 @@
 import type { BoardTask, Postmortem, ProjectRule, SyncPlan, SyncStatus } from "./tui-types"
+import type { AttachmentMetadata, AttachmentTask } from "./ui-model.ts"
+import { attachmentPath, attachmentSize } from "./ui-model.ts"
+
+export type AttachmentPick = {
+    file_name: string
+    media_type: string
+    content: string
+}
+
+export type AttachmentFile = {
+    name: string
+    type: string
+    arrayBuffer(): Promise<ArrayBuffer>
+}
+
+export type AttachmentInput = {
+    files: ArrayLike<AttachmentFile> | null
+    value: string
+}
+
+const ATTACHMENT_MEDIA_TYPES: Record<string, string> = {
+    png: "image/png",
+    jpg: "image/jpeg",
+    jpeg: "image/jpeg",
+    gif: "image/gif",
+    webp: "image/webp",
+    pdf: "application/pdf",
+    json: "application/json",
+    txt: "text/plain",
+    md: "text/markdown",
+    csv: "text/csv",
+}
+
+/** Map a filename extension to one of the board's allowed media types. */
+export function mediaTypeForFile(fileName: string): string {
+    const dot = fileName.lastIndexOf(".")
+    if (dot < 0) return ""
+    return ATTACHMENT_MEDIA_TYPES[fileName.slice(dot + 1).toLowerCase()] ?? ""
+}
+
+/** Base64-encode bytes without relying on Node's Buffer in the renderer. */
+export function base64FromBytes(bytes: Uint8Array): string {
+    let binary = ""
+    for (const byte of bytes) binary += String.fromCharCode(byte)
+    return btoa(binary)
+}
+
+export function attachmentPick(fileName: string, mediaType: string, bytes: Uint8Array): AttachmentPick {
+    return {
+        file_name: fileName,
+        media_type: mediaType || mediaTypeForFile(fileName),
+        content: base64FromBytes(bytes),
+    }
+}
+
+export async function readPickedFile(file: AttachmentFile): Promise<AttachmentPick> {
+    return attachmentPick(file.name, file.type, new Uint8Array(await file.arrayBuffer()))
+}
+
+/** Read the pending file from a file input, clearing it so the same file can be picked again. */
+export async function readPickedFileFromInput(input: AttachmentInput): Promise<AttachmentPick | undefined> {
+    const file = input.files?.[0]
+    input.value = ""
+    if (!file) return undefined
+    return await readPickedFile(file)
+}
+
+/** Build a platform opener for a stored attachment; the process boundary is injected. */
+export function storedFileOpener(
+    platform: string,
+    run: (command: string, args: string[]) => void,
+): (path: string) => void {
+    if (platform === "darwin") return (path) => run("open", [path])
+    if (platform === "win32") return (path) => run("cmd", ["/c", "start", "", path])
+    return (path) => run("xdg-open", [path])
+}
+
+/** Resolve an attachment's absolute path lazily and hand it to the platform opener. */
+export function storedAttachmentRevealer(
+    root: () => string,
+    reveal: (path: string) => void,
+): (attachment: AttachmentMetadata) => void {
+    return (attachment) => reveal(attachmentPath(root(), attachment.storage_path))
+}
+
+/** Prompt for a local path and read it through an injected filesystem port. */
+export function createLocalAttachmentPicker(ports: {
+    prompt(
+        title: string,
+        options?: { description?: string; placeholder?: string; value?: string },
+    ): Promise<string | undefined>
+    read(path: string): Promise<Uint8Array>
+    fileName(path: string): string
+}): () => Promise<AttachmentPick | undefined> {
+    return async () => {
+        const path = await ports.prompt("Attachment path", { placeholder: "/path/to/file" })
+        if (path === undefined) return undefined
+        const trimmed = path.trim()
+        if (!trimmed) return undefined
+        return attachmentPick(ports.fileName(trimmed), "", await ports.read(trimmed))
+    }
+}
+
+export async function addAttachment(api: ActionApi, task: AttachmentTask, pick: AttachmentPick): Promise<void> {
+    await api.call("attach_file", {
+        id: task.id,
+        file_name: pick.file_name,
+        media_type: pick.media_type,
+        content: pick.content,
+    })
+    api.toast(`${task.id} attachment added`, "success")
+}
+
+export async function openAttachment(
+    api: ActionApi,
+    task: AttachmentTask,
+    attachment: AttachmentMetadata,
+    reveal?: (attachment: AttachmentMetadata) => Promise<void> | void,
+): Promise<void> {
+    const opened = (await api.call("open_attachment", {
+        id: task.id,
+        attachment_id: attachment.id,
+    })) as { content_base64?: string } | undefined
+    if (reveal) {
+        await reveal(attachment)
+        return
+    }
+    await api.alert(
+        `Attachment ${attachment.display_name}`,
+        [
+            `${attachment.media_type} · ${attachmentSize(attachment.byte_size)}`,
+            `sha256 ${attachment.sha256}`,
+            `stored ${attachment.storage_path}`,
+            `bytes ${opened?.content_base64?.length ?? 0}`,
+        ].join("\n"),
+    )
+}
+
+export async function removeAttachment(
+    api: ActionApi,
+    task: AttachmentTask,
+    attachment: AttachmentMetadata,
+): Promise<void> {
+    if (!(await api.confirm("Remove attachment", `Remove ${attachment.display_name}?`))) return
+    await api.call("remove_attachment", { id: task.id, attachment_id: attachment.id })
+    api.toast(`${task.id} attachment removed`, "success")
+}
+
+function attachmentError(error: unknown): string {
+    if (error instanceof Error) return error.message
+    return String(error)
+}
+
+/** The user-facing message for a failed attachment command. */
+export function attachmentFailure(action: string, error: unknown): string {
+    return `Attachment ${action} failed: ${attachmentError(error)}`
+}
+
+/** Run one attachment command and surface validation, size, or integrity errors. */
+export async function runAttachmentSafely(
+    api: ActionApi,
+    action: string,
+    work: () => Promise<void>,
+    refresh?: () => Promise<void>,
+): Promise<void> {
+    try {
+        await work()
+        await refresh?.()
+    } catch (error) {
+        api.toast(attachmentFailure(action, error), "error")
+    }
+}
+
+export type AttachmentActions = {
+    add(pick: AttachmentPick): Promise<void>
+    open(attachment: AttachmentMetadata): Promise<void>
+    remove(attachment: AttachmentMetadata): Promise<void>
+}
+
+/** Build the GUI/TUI detail command handlers from narrow injected ports. */
+export function createAttachmentActions(options: {
+    api: ActionApi
+    task: () => AttachmentTask | null | undefined
+    refresh?: () => Promise<void>
+    reveal?: (attachment: AttachmentMetadata) => Promise<void> | void
+}): AttachmentActions {
+    const run = (action: string, work: (task: AttachmentTask) => Promise<void>) => {
+        const task = options.task()
+        if (!task) return Promise.resolve()
+        return runAttachmentSafely(options.api, action, () => work(task), options.refresh)
+    }
+    return {
+        add: (pick) => run("add", (task) => addAttachment(options.api, task, pick)),
+        open: (attachment) => run("open", (task) => openAttachment(options.api, task, attachment, options.reveal)),
+        remove: (attachment) => run("remove", (task) => removeAttachment(options.api, task, attachment)),
+    }
+}
+
+/** Re-open the current detail after a command so attachment counts refresh. */
+export function refreshDetailTask(
+    state: () => { detail: AttachmentTask | null },
+    refresh: () => Promise<void>,
+    open: (task: { id: string }) => Promise<void>,
+): () => Promise<void> {
+    return async () => {
+        const detail = state().detail
+        if (detail) await open(detail)
+        else await refresh()
+    }
+}
+
+/** TUI handler for the per-row attachment controls. */
+export function createTuiAttachmentHandler(options: {
+    api: () => ActionApi
+    state: () => { detail: AttachmentTask | null }
+    pick: () => Promise<AttachmentPick | undefined>
+    reveal: (attachment: AttachmentMetadata) => void | Promise<void>
+    refresh: () => Promise<void>
+}): (action: "add" | "open" | "remove", attachment?: AttachmentMetadata) => Promise<void> {
+    return async (action, attachment) => {
+        const detail = options.state().detail
+        if (!detail) return
+        const api = options.api()
+        if (action === "add") {
+            try {
+                const pick = await options.pick()
+                if (!pick) return
+                await runAttachmentSafely(api, "add", () => addAttachment(api, detail, pick), options.refresh)
+            } catch (error) {
+                api.toast(attachmentFailure("add", error), "error")
+            }
+            return
+        }
+        if (!attachment) return
+        if (action === "open") {
+            await runAttachmentSafely(
+                api,
+                "open",
+                () => openAttachment(api, detail, attachment, options.reveal),
+                options.refresh,
+            )
+            return
+        }
+        await runAttachmentSafely(api, "remove", () => removeAttachment(api, detail, attachment), options.refresh)
+    }
+}
 
 export type SelectOption<T> = {
     title: string
