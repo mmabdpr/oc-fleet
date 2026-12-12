@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { ENGINE_PROTOCOL, ENGINE_VERSION, EngineClient, type EngineCommand, type EnginePing } from "../src/engine.ts"
-import type { EngineEnvironment } from "../src/ports.ts"
+import { nodeFilesystem, type EngineEnvironment } from "../src/ports.ts"
 
 const FAKE_ENGINE: EngineCommand = { command: "fake-engine", args: [], label: "fake-engine" }
 
@@ -35,6 +35,7 @@ function fakeClient(responses: Array<EnginePing | Error>) {
             },
             clock: { now: () => 0 },
             environment: fakeEnvironment,
+            filesystem: nodeFilesystem,
         },
     })
     let stops = 0

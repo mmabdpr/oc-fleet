@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import test from "node:test"
@@ -110,38 +110,58 @@ export function defineEnginePortContracts(): void {
         assert.equal(directory, dirname(fileURLToPath(moduleUrl)))
     })
 
-    test("environment contract: exists reports present and missing paths", (t) => {
+    test("environment contract: exists reports a present path", (t) => {
         // Arrange
         const directory = mkdtempSync(join(tmpdir(), "oc-fleet-contract-"))
         t.after(() => rmSync(directory, { recursive: true, force: true }))
         const present = join(directory, "present.txt")
         writeFileSync(present, "content")
-        const absent = join(directory, "absent.txt")
 
         // Act
-        const presentExists = nodeEnvironment.exists(present)
-        const absentExists = nodeEnvironment.exists(absent)
+        const exposed = nodeEnvironment.exists(present)
 
         // Assert
-        assert.equal(presentExists, true)
-        assert.equal(absentExists, false)
+        assert.equal(exposed, true)
     })
 
-    test("environment contract: statMtime reports file metadata and missing paths", (t) => {
+    test("environment contract: exists reports a missing path", (t) => {
+        // Arrange
+        const directory = mkdtempSync(join(tmpdir(), "oc-fleet-contract-"))
+        t.after(() => rmSync(directory, { recursive: true, force: true }))
+        const absent = join(directory, "absent.txt")
+
+        // Act
+        const exposed = nodeEnvironment.exists(absent)
+
+        // Assert
+        assert.equal(exposed, false)
+    })
+
+    test("environment contract: statMtime reports file metadata", (t) => {
         // Arrange
         const directory = mkdtempSync(join(tmpdir(), "oc-fleet-contract-"))
         t.after(() => rmSync(directory, { recursive: true, force: true }))
         const present = join(directory, "present.txt")
         writeFileSync(present, "content")
+
+        // Act
+        const metadata = nodeEnvironment.statMtime(present)
+
+        // Assert
+        assert.equal(typeof metadata?.mtimeMs, "number")
+    })
+
+    test("environment contract: statMtime reports a missing path", (t) => {
+        // Arrange
+        const directory = mkdtempSync(join(tmpdir(), "oc-fleet-contract-"))
+        t.after(() => rmSync(directory, { recursive: true, force: true }))
         const absent = join(directory, "absent.txt")
 
         // Act
-        const presentMtime = nodeEnvironment.statMtime(present)
-        const absentMtime = nodeEnvironment.statMtime(absent)
+        const metadata = nodeEnvironment.statMtime(absent)
 
         // Assert
-        assert.equal(typeof presentMtime?.mtimeMs, "number")
-        assert.equal(absentMtime, null)
+        assert.equal(metadata, null)
     })
 
     test("process contract: spawn streams stdout and reports the exit code", async (t) => {
@@ -157,6 +177,32 @@ export function defineEnginePortContracts(): void {
         // Assert
         const result = await collect(child)
         assert.equal(result.stdout, "engine-ready")
+        assert.equal(result.code, 0)
+    })
+
+    test("process contract: spawn forwards cwd and environment overrides", async (t) => {
+        // Arrange
+        const directory = mkdtempSync(join(tmpdir(), "oc-fleet-contract-"))
+        t.after(() => rmSync(directory, { recursive: true, force: true }))
+        const marker = "OC_FLEET_CONTRACT_MARKER"
+        const script = `process.stdout.write(JSON.stringify({ cwd: process.cwd(), marker: process.env.${marker} }))`
+
+        // Act
+        const child = nodeSpawn(process.execPath, ["-e", script], {
+            cwd: directory,
+            env: nodeEnvironment.variables({ [marker]: "forwarded" }),
+            stdio: ["pipe", "pipe", "pipe"],
+        })
+        t.after(() => {
+            child.kill("SIGTERM")
+        })
+
+        // Assert
+        const result = await collect(child)
+        assert.deepEqual(JSON.parse(result.stdout), {
+            cwd: realpathSync(directory),
+            marker: "forwarded",
+        })
         assert.equal(result.code, 0)
     })
 
