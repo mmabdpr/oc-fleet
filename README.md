@@ -164,8 +164,9 @@ progress or the board is intentionally idle.
 `claim_next` tries the ready queue first. When no ready task is claimable and
 capacity is free, it promotes the highest-priority actionable backlog task and
 claims it in the same atomic operation. Actionable means the task has acceptance
-criteria, is not user-held or blocked, is not too large to start, has all
-dependencies done, and its declared touches do not overlap active work.
+criteria, is not user-held or blocked, is not too large to start, has every
+dependency satisfied (done or cancelled), and its declared touches do not
+overlap active work.
 Promotion changes only the board status: title, body, acceptance, touches, size,
 risk, priority, and dependencies are never rewritten. `fleet_status` exposes the
 actionable-backlog count and a stalled flag with the reason no ready task is
@@ -226,7 +227,7 @@ small or the repo is large, the budget naturally lowers concurrency.
 | State | Meaning |
 | --- | --- |
 | `backlog` | Rough task; auto-promoted once specified, when no ready task is claimable |
-| `ready` | Refined and eligible; dependencies and capacity still gate claiming |
+| `ready` | Refined and eligible; unmet dependencies (anything but done or cancelled) and capacity still gate claiming |
 | `doing` | One worker owns a lease and a worktree |
 | `review` | Submitted; waiting for approvals and/or verification |
 | `done` | Accepted and delivered: remote PR/MR merged for remote repos, or integrated locally for local-only repos |
@@ -237,6 +238,12 @@ Blocked means the fleet needs a decision or a fix. Cancelled means the work is
 deliberately not being done. Use `fleet_cancel({ "id": "...", "reason": "..." })`
 for obsolete or superseded tasks; they are terminal and do not wake the fleet.
 Do not park obsolete work in Blocked.
+
+A cancelled dependency no longer gates its dependents: readiness treats `done`
+and `cancelled` dependencies as satisfied, while `backlog`, `ready`, `doing`,
+`review`, and `blocked` dependencies still block claiming until they are done.
+The dependent stays responsible for re-scoping around the prerequisite that was
+never delivered; there is no dependency-removal command.
 
 Terminal tasks can be hidden from the active board with
 `fleet_archive({ "id": "...", "reason": "..." })`. Only integrated `done` tasks
