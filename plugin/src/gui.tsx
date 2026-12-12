@@ -8,8 +8,11 @@ import type { AttachmentMetadata, AttachmentTask } from "./ui-model"
 import type { SelectOption } from "./ui-actions"
 import { attachmentFailure, createAttachmentActions, readPickedFileFromInput, type AttachmentPick } from "./ui-actions"
 import {
+    BOARD_TAB_ID,
     EMPTY_DETAIL_STATE,
     EMPTY_RULES_STATE,
+    boardPresenceOf,
+    clearStaleBoardTabs,
     compact,
     coordinatorId,
     coordinatorLabel,
@@ -43,6 +46,7 @@ import {
     type TaskDetail,
     type TaskLink,
     type ActionPorts,
+    type BoardPresence,
 } from "./gui-controller"
 
 type GuiBridge = {
@@ -268,6 +272,21 @@ export default Plugin.define({
             ctx.layout.open(panelKey(), target)
         }
         const bridge = ctx.main(FleetGui)
+        const readPresence = async (directory: string): Promise<BoardPresence> => {
+            const response = (await bridge.call({ root: directory, method: "ensure", params: {} })) as {
+                result?: unknown
+            }
+            return boardPresenceOf(response.result)
+        }
+        // Setup ports carry mounted sessions, which hold the full host session ref
+        // the layout reads and writes.
+        type LayoutSession = Parameters<Context["layout"]["stored"]>[0]
+        const layoutSession = (current: GuiSession) => current as unknown as LayoutSession
+        const boardTabs = {
+            boardPresence: readPresence,
+            storedTabs: (ref: LayoutSession) => ctx.layout.stored(ref),
+            closeTab: (ref: LayoutSession) => ctx.layout.close(panelKey(), ref),
+        }
         const setup = createSetupController({
             session,
             t: (key) => ctx.t(key),
@@ -284,6 +303,9 @@ export default Plugin.define({
                 loop: (input) => bridge.loop(input),
             },
             openTab: (server, id) => ctx.tabs.open({ server, id }, { focus: true }),
+            boardPresence: readPresence,
+            storedTabs: (current) => ctx.layout.stored(layoutSession(current)),
+            closeTab: (current) => ctx.layout.close(panelKey(), layoutSession(current)),
             viewMode,
             setViewMode: (mode) =>
                 view.update((draft) => {
@@ -291,6 +313,18 @@ export default Plugin.define({
                 }),
             openPopup,
             openSide,
+        })
+
+        // A stored board tab can outlive its board, or belong to a workspace that
+        // never had one; it would keep the side region on the Fleet board where the
+        // native review pane belongs. Clear it for open sessions, but only ask the
+        // engine once a board tab is actually stored.
+        createEffect(() => {
+            for (const ref of ctx.sessions.list()) {
+                if (!ref.location) continue
+                if (!ctx.layout.stored(ref).includes(BOARD_TAB_ID)) continue
+                void clearStaleBoardTabs([{ session: ref, directory: ref.location.directory }], boardTabs)
+            }
         })
 
         ctx.add(Panel, () => {
