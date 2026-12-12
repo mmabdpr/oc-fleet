@@ -8,6 +8,8 @@ import {
     LOOP_PARENT_KEY,
     LOOP_SESSION_KEY,
     LOOP_TITLE,
+    FORCE_TICK_PROMPT,
+    TICK_PROMPT,
     ensureLoopSession,
     isLoopParentEligible,
     loopParentKey,
@@ -168,6 +170,7 @@ export type FleetServerDeps = {
     pid: number
     setInterval(callback: () => void, ms: number): FleetInterval
     clearInterval(handle: FleetInterval): void
+    defer(callback: () => void): void
     console: Pick<Console, "info" | "warn" | "error">
 }
 
@@ -541,8 +544,25 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             return fail(decision?.reason ?? "loop decision failed")
         }
 
+        let latest: { initialized?: boolean; paused?: boolean; paused_reason?: string | null } | undefined
+        try {
+            latest = await tickEngine.call("loop_preflight", {}, projectRoot)
+        } catch (error) {
+            return fail(message(error))
+        }
+        if (latest?.initialized === false) {
+            return fail("fleet board is not initialized")
+        }
+        if (latest?.paused && !force) {
+            return fail(pausedMessage(latest.paused_reason))
+        }
+
         const started = await ctx.session
-            .prompt({ sessionID: sessionID, text: "fleet tick", delivery: "queue" })
+            .prompt({
+                sessionID: sessionID,
+                text: force ? FORCE_TICK_PROMPT : TICK_PROMPT,
+                delivery: "queue",
+            })
             .then(() => true)
             .catch(async (error: unknown) => {
                 tickRunningByRoot.set(projectRoot, false)
@@ -651,11 +671,15 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 .engine(projectRoot)
                 .call("loop_status", {}, projectRoot)
                 .catch(() => undefined)) as LoopStatus | undefined
-            return {
+            const result: Record<string, unknown> = {
                 paused: status?.paused ?? false,
                 running: tickRunningByRoot.get(projectRoot) === true,
                 ticks: status?.ticks ?? 0,
             }
+            if (typeof status?.paused_reason === "string") {
+                result.paused_reason = status.paused_reason
+            }
+            return result
         }
 
         try {
@@ -683,6 +707,9 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             if (status?.waiting_for) {
                 result.waiting_for = status.waiting_for
             }
+            if (typeof status?.paused_reason === "string") {
+                result.paused_reason = status.paused_reason
+            }
             if (status?.next_tick_at) {
                 result.next_tick_at = status.next_tick_at
             }
@@ -695,12 +722,28 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             }
             return result
         } catch {
-            return {
-                paused: false,
-                running: tickRunningByRoot.get(projectRoot) === true,
-                ticks: 0,
+            let status: { paused?: boolean; paused_reason?: string | null; ticks?: number } | undefined
+            try {
+                status = await deps.engine(projectRoot).call("loop_status", {}, projectRoot)
+            } catch {
+                status = undefined
             }
+            const result: Record<string, unknown> = {
+                paused: status?.paused ?? false,
+                running: tickRunningByRoot.get(projectRoot) === true,
+                ticks: status?.ticks ?? 0,
+            }
+            if (typeof status?.paused_reason === "string") {
+                result.paused_reason = status.paused_reason
+            }
+            return result
         }
+    }
+
+    const interruptLoop = async (sessionID: string) => {
+        await ctx.session.interrupt({ sessionID }).catch((error: unknown) => {
+            deps.console.error(`[oc-fleet] pause interrupt failed: ${message(error)}`)
+        })
     }
 
     const pauseFleet = async (
@@ -717,10 +760,18 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         const pausedReason = typeof paused?.paused_reason === "string" ? paused.paused_reason : undefined
         const info = await loopInfo(projectRoot)
         const session = typeof info.session === "string" ? info.session : undefined
-        if (session && session !== requesterSession) {
-            await ctx.session.interrupt({ sessionID: session }).catch((error: unknown) => {
-                deps.console.error(`[oc-fleet] pause interrupt failed: ${message(error)}`)
-            })
+        if (session) {
+            // The server plugin has no inbox access: OpenCode exposes queue
+            // cancellation only to the TUI/GUI clients, which clear fleet tick
+            // prompts themselves. End the current loop turn instead; any tick
+            // that was already queued resolves through the fleet_tick protocol.
+            if (session === requesterSession) {
+                deps.defer(() => {
+                    void interruptLoop(session)
+                })
+            } else {
+                await interruptLoop(session)
+            }
         }
         loading(projectRoot, "pause_end", {
             method: "pause",
@@ -987,6 +1038,50 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 })
                 return { content }
             }
+            if (name === "fleet_tick") {
+                const forced = params.force === true
+                let preflight:
+                    | {
+                          initialized?: boolean
+                          paused?: boolean
+                          paused_reason?: string | null
+                      }
+                    | undefined
+                try {
+                    preflight = await deps.engine(projectRoot).call<{
+                        initialized?: boolean
+                        paused?: boolean
+                        paused_reason?: string | null
+                    }>("loop_preflight", {}, projectRoot)
+                } catch (error) {
+                    const content = JSON.stringify({ action: "error", reason: message(error) })
+                    loading(projectRoot, "tool_end", {
+                        method: name,
+                        session,
+                        ok: false,
+                        duration_ms: deps.now() - started,
+                        content_chars: content.length,
+                    })
+                    return { content }
+                }
+                const paused = preflight?.paused === true
+                const content = JSON.stringify({
+                    action: forced || !paused ? "proceed" : "paused",
+                    paused,
+                    ...(forced ? { forced: true } : {}),
+                    ...(paused && typeof preflight?.paused_reason === "string"
+                        ? { reason: preflight.paused_reason }
+                        : {}),
+                })
+                loading(projectRoot, "tool_end", {
+                    method: name,
+                    session,
+                    ok: true,
+                    duration_ms: deps.now() - started,
+                    content_chars: content.length,
+                })
+                return { content }
+            }
             const result = await deps.engine(projectRoot).call<{ content?: string }>(
                 "tool",
                 {
@@ -1053,6 +1148,14 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             description: "Read fleet counts, capacity, in-flight work, reviews, and whether a tick is needed.",
             input: schema({}),
             execute: runTool("fleet_status"),
+        })
+
+        editor.add({
+            name: "fleet_tick",
+            description:
+                "Resolve the current fleet tick before any board work. Without force, returns action paused with the reason while the marker exists; with force true, an operator-forced tick proceeds even while paused. On engine failure returns action error with the reason.",
+            input: schema({ force: { type: "boolean" } }),
+            execute: runTool("fleet_tick"),
         })
 
         editor.add({
@@ -1705,6 +1808,7 @@ const serverDeps: FleetServerDeps = {
     pid: process.pid,
     setInterval,
     clearInterval,
+    defer: setTimeout,
     console,
 }
 

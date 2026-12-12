@@ -1,5 +1,6 @@
 import { Ipc } from "@opencode/plugin/gui"
 import { Schema } from "effect"
+import { FORCE_TICK_PROMPT, TICK_PROMPT } from "./loop-session.ts"
 
 /**
  * GUI bridge to the local OpenCode server.
@@ -129,26 +130,32 @@ export async function clearInbox(
     if (!response.ok) {
         throw new Error(`OpenCode inbox request failed (${response.status})`)
     }
-    const payload = (await response.json()) as { data?: Array<{ id?: string }> }
+    const payload = (await response.json()) as {
+        data?: Array<{ id?: string; type?: string; payload?: { text?: string } }>
+    }
     const items = payload.data ?? []
-    await Promise.all(
-        items
-            .filter((item): item is { id: string } => typeof item.id === "string")
-            .map(async (item) => {
-                const cancelURL = new URL(
-                    `/api/session/${encodeURIComponent(sessionID)}/inbox/${encodeURIComponent(item.id)}`,
-                    endpoint.url,
-                )
-                const cancelled = await http.fetch(cancelURL, {
-                    method: "DELETE",
-                    headers: endpoint.headers,
-                })
-                if (!cancelled.ok && cancelled.status !== 404) {
-                    throw new Error(`OpenCode inbox cancel failed (${cancelled.status})`)
-                }
-            }),
+    const ticks = items.filter(
+        (item): item is { id: string; type?: string; payload?: { text?: string } } =>
+            typeof item.id === "string" &&
+            item.type === "user" &&
+            (item.payload?.text?.trim() === TICK_PROMPT || item.payload?.text?.trim() === FORCE_TICK_PROMPT),
     )
-    return items.length
+    await Promise.all(
+        ticks.map(async (item) => {
+            const cancelURL = new URL(
+                `/api/session/${encodeURIComponent(sessionID)}/inbox/${encodeURIComponent(item.id)}`,
+                endpoint.url,
+            )
+            const cancelled = await http.fetch(cancelURL, {
+                method: "DELETE",
+                headers: endpoint.headers,
+            })
+            if (!cancelled.ok && cancelled.status !== 404) {
+                throw new Error(`OpenCode inbox cancel failed (${cancelled.status})`)
+            }
+        }),
+    )
+    return ticks.length
 }
 
 async function waitForEndpoint(

@@ -221,6 +221,7 @@ test("loop reports a live session with status detail and parent resolution", asy
         }
         h.setEngine("loop_status", () => ({
             paused: true,
+            paused_reason: "maintenance",
             phase: "working",
             ticks: 5,
             waiting_for: "user",
@@ -232,6 +233,7 @@ test("loop reports a live session with status detail and parent resolution", asy
         assert.equal(result.title, LOOP_TITLE)
         assert.equal(result.running, true)
         assert.equal(result.phase, "working")
+        assert.equal(result.paused_reason, "maintenance")
         assert.equal(result.ticks, 5)
         assert.equal(result.waiting_for, "user")
         assert.equal(result.next_tick_at, "next")
@@ -264,9 +266,9 @@ test("loop reports a live session with status detail and parent resolution", asy
 test("loop returns status defaults without a live session and degrades on inspection errors", async () => {
     const h = await harness()
     try {
-        h.setEngine("loop_status", () => ({ paused: true, ticks: 3 }))
+        h.setEngine("loop_status", () => ({ paused: true, paused_reason: "maintenance", ticks: 3 }))
         const idle = (await h.handlers().loop({ root: ROOT })) as Record<string, unknown>
-        assert.deepEqual(idle, { paused: true, running: false, ticks: 3 })
+        assert.deepEqual(idle, { paused: true, paused_reason: "maintenance", running: false, ticks: 3 })
 
         h.setEngine("loop_status", () => {
             throw new Error("status offline")
@@ -292,6 +294,32 @@ test("loop returns status defaults without a live session and degrades on inspec
         h.behavior.get = async (sessionID) => sessionInfo(sessionID, { location: { directory: "/other" } })
         const other = (await h.handlers().loop({ root: ROOT })) as Record<string, unknown>
         assert.equal(other.session, undefined)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("loop falls back to a paused status when a tracked session vanishes", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.storage.values.set(loopSessionKey(ROOT), "ses_vanishing")
+        let reads = 0
+        h.behavior.get = async (sessionID) => {
+            reads += 1
+            if (reads > 1) throw new Error("session vanished")
+            return sessionInfo(sessionID)
+        }
+        h.setEngine("loop_status", () => ({ paused: true, paused_reason: "maintenance", ticks: 4 }))
+
+        // Act
+        const result = (await h.handlers().loop({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.session, undefined)
+        assert.equal(result.paused, true)
+        assert.equal(result.paused_reason, "maintenance")
+        assert.equal(result.ticks, 4)
     } finally {
         h.runCleanup()
     }

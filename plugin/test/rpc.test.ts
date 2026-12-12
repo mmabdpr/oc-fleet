@@ -79,11 +79,16 @@ test("pause, resume, and loop are root-only requests with their required reply f
         assert.equal(output(method).additionalProperties, false)
     }
     assert.deepEqual(Object.keys(output("loop").properties ?? {}).sort(), [
+        "last_tick_at",
+        "next_tick_at",
         "parent",
         "paused",
+        "paused_reason",
+        "phase",
         "running",
         "session",
         "ticks",
         "title",
+        "waiting_for",
     ])
 })
