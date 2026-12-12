@@ -4,7 +4,7 @@ import { dirname, join } from "node:path"
 import { Plugin } from "@opencode/plugin"
 import { assertFleetToolAllowed } from "./fleet-guard.ts"
 import { engineFor } from "./engine.ts"
-import { appendLoadingLog, loadingLogPath } from "./loading-log.ts"
+import { createLoadingLog } from "./loading-log.ts"
 import { nodeEnginePorts } from "./ports.ts"
 import {
     LOOP_AGENT,
@@ -24,7 +24,7 @@ import {
 } from "./loop-session.ts"
 import { FleetRpc } from "./rpc.ts"
 import type { LoopSessionDeps } from "./loop-session.ts"
-import { PLUGIN_VERSION, withPluginVersion } from "./version.ts"
+import { loadPluginVersion, withPluginVersion } from "./version.ts"
 
 type JsonObject = Record<string, unknown>
 type LoopDecision = {
@@ -963,7 +963,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                     ...ping,
                     root: ping.root || projectRoot,
                     engine: "running",
-                    plugin_version: PLUGIN_VERSION,
+                    plugin_version: pluginVersion,
                     loading_log: deps.loadingLogPath(projectRoot),
                 }
             } catch (error) {
@@ -978,7 +978,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                     root: projectRoot,
                     initialized: false,
                     engine: message(error),
-                    plugin_version: PLUGIN_VERSION,
+                    plugin_version: pluginVersion,
                     loading_log: deps.loadingLogPath(projectRoot),
                 }
             }
@@ -988,7 +988,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             const started = deps.now()
             loading(projectRoot, "ensure_start", { method: "ensure" })
             try {
-                const result = withPluginVersion(await deps.engine(projectRoot).ensure(projectRoot))
+                const result = withPluginVersion(await deps.engine(projectRoot).ensure(projectRoot), pluginVersion)
                 loading(projectRoot, "ensure_end", {
                     method: "ensure",
                     ok: true,
@@ -1028,7 +1028,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             try {
                 const result =
                     method === "ensure"
-                        ? withPluginVersion(await deps.engine(projectRoot).ensure(projectRoot))
+                        ? withPluginVersion(await deps.engine(projectRoot).ensure(projectRoot), pluginVersion)
                         : await deps.engine(projectRoot).call(method, params ?? {}, projectRoot)
                 const dimensions = resultDimensions(result)
                 loading(projectRoot, "rpc_call_end", {
@@ -1041,7 +1041,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 if (method === "status" && typeof result === "object" && result !== null) {
                     return {
                         result: {
-                            ...withPluginVersion(result as Record<string, unknown>),
+                            ...withPluginVersion(result as Record<string, unknown>, pluginVersion),
                             loading_log: deps.loadingLogPath(projectRoot),
                         },
                     }
@@ -1978,10 +1978,13 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     }
 }
 
+const pluginVersion = loadPluginVersion(nodeEnginePorts.filesystem)
+const loadingLog = createLoadingLog(nodeEnginePorts.filesystem)
+
 const serverDeps: FleetServerDeps = {
     engine: (projectRoot) => engineFor(projectRoot, { ports: nodeEnginePorts }),
-    loading: appendLoadingLog,
-    loadingLogPath,
+    loading: loadingLog.append,
+    loadingLogPath: loadingLog.path,
     maintenanceLease: createFileMaintenanceLease(Date.now, (line) => console.warn(line)),
     uuid: randomUUID,
     now: Date.now,

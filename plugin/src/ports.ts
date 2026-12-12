@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process"
-import { existsSync, statSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs"
 import { homedir } from "node:os"
-import { dirname, join } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 
 /** Narrow readable stream the engine client consumes. */
@@ -56,11 +56,28 @@ export type EngineEnvironment = {
     statMtime(path: string): { mtimeMs: number } | null
 }
 
+/**
+ * Narrow filesystem port for loading diagnostics and package manifest reads.
+ * It exposes only the operations those adapters need, not the whole Node fs API.
+ */
+export type PluginFilesystem = {
+    resolve(...segments: string[]): string
+    dirname(path: string): string
+    exists(path: string): boolean
+    stat(path: string): { size: number }
+    read(path: string | URL): string
+    append(path: string, data: string): void
+    mkdir(path: string): void
+    rename(from: string, to: string): void
+    remove(path: string): void
+}
+
 /** Collaborators the engine client needs from the host. */
 export type EnginePorts = {
     spawn: EngineSpawn
     clock: EngineClock
     environment: EngineEnvironment
+    filesystem: PluginFilesystem
 }
 
 export const nodeClock: EngineClock = {
@@ -83,6 +100,18 @@ export const nodeEnvironment: EngineEnvironment = {
     },
 }
 
+export const nodeFilesystem: PluginFilesystem = {
+    resolve: (...segments) => resolve(...segments),
+    dirname: (path) => dirname(path),
+    exists: (path) => existsSync(path),
+    stat: (path) => ({ size: statSync(path).size }),
+    read: (path) => readFileSync(path, "utf8"),
+    append: (path, data) => appendFileSync(path, data, { encoding: "utf8", flag: "a" }),
+    mkdir: (path) => mkdirSync(path, { recursive: true }),
+    rename: (from, to) => renameSync(from, to),
+    remove: (path) => rmSync(path, { force: true }),
+}
+
 export function nodeSpawn(command: string, args: readonly string[], options: EngineSpawnOptions): EngineProcess {
     return spawn(command, [...args], {
         cwd: options.cwd,
@@ -96,4 +125,5 @@ export const nodeEnginePorts: EnginePorts = {
     spawn: nodeSpawn,
     clock: nodeClock,
     environment: nodeEnvironment,
+    filesystem: nodeFilesystem,
 }

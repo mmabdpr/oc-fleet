@@ -16,6 +16,7 @@ import {
     type EnginePing,
     type EngineStat,
 } from "../src/engine.ts"
+import { nodeFilesystem } from "../src/ports.ts"
 import type { EngineEnvironment, EnginePorts, EngineProcess, EngineSpawnOptions } from "../src/ports.ts"
 import { defineEnginePortContracts } from "./contracts/engine-ports.ts"
 
@@ -165,6 +166,7 @@ function makeClient(options: MakeClientOptions = {}) {
         spawn: spawner.spawn,
         clock: { now: () => 1_000 },
         environment,
+        filesystem: nodeFilesystem,
         ...options.ports,
     }
     const client = new EngineClient(root, {
