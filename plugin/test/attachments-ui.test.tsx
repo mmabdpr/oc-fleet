@@ -10,6 +10,7 @@ import { type AttachmentMetadata } from "../src/ui-model.ts"
 import type { AttachmentPick } from "../src/ui-actions.ts"
 import {
     Board,
+    cancelOnWindowFocus,
     createBrowserAddAttachment,
     createBrowserAttachmentPicker,
     createBrowserFileInput,
@@ -19,7 +20,13 @@ import {
     TaskDetailPanel,
     type ShellContext,
 } from "../src/gui.tsx"
-import { DetailView, detachedRunner, readLocalAttachment } from "../src/tui.tsx"
+import {
+    DetailView,
+    detachedRunner,
+    localAttachmentReader,
+    MAX_ATTACHMENT_BYTES,
+    readLocalAttachment,
+} from "../src/tui.tsx"
 import type { BoardTask } from "../src/tui-types.ts"
 import type { TaskDetail } from "../src/gui-controller.ts"
 
@@ -166,6 +173,18 @@ function press(container: ParentNode, label: string) {
     const element = [...container.querySelectorAll("text")].find((node) => node.textContent?.includes(label))
     if (!element) throw new Error(`missing rendered text: ${label}\n${container.textContent ?? ""}`)
     element.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))
+}
+
+/** Fixture that runs the detached runner and captures its child error listener. */
+function detachedRunnerErrorListener(): ((error: Error) => void) | undefined {
+    let listener: ((error: Error) => void) | undefined
+    detachedRunner(() => ({
+        on: (_event: "error", handler: (error: Error) => void) => {
+            listener = handler
+        },
+        unref: () => {},
+    }))("missing-opener", ["/repo/file.png"])
+    return listener
 }
 
 function tuiContext() {
@@ -389,6 +408,194 @@ describe("GUI browser picker", () => {
         expect(element.tagName).toBe("INPUT")
     })
 
+    it("attaches the input to the document while picking", async () => {
+        // Arrange
+        const input = document.createElement("input")
+        const pick = createBrowserAttachmentPicker(() => input)
+
+        // Act
+        const pending = pick()
+
+        try {
+            // Assert
+            expect(document.body.contains(input)).toBe(true)
+        } finally {
+            input.dispatchEvent(new Event("cancel"))
+            await pending
+        }
+    })
+
+    it("removes the input after a selection settles", async () => {
+        // Arrange
+        const input = document.createElement("input")
+        const pending = createBrowserAttachmentPicker(() => input)()
+        Object.defineProperty(input, "files", {
+            value: [{ name: "diagram.png", type: "image/png", arrayBuffer: async () => new Uint8Array([1]).buffer }],
+            configurable: true,
+        })
+
+        // Act
+        input.dispatchEvent(new Event("change"))
+        await pending
+
+        // Assert
+        expect(document.body.contains(input)).toBe(false)
+    })
+
+    it("removes the input after cancel settles", async () => {
+        // Arrange
+        const input = document.createElement("input")
+        const pending = createBrowserAttachmentPicker(() => input)()
+
+        // Act
+        input.dispatchEvent(new Event("cancel"))
+        await pending
+
+        // Assert
+        expect(document.body.contains(input)).toBe(false)
+    })
+
+    it("settles once when cancel fires twice", async () => {
+        // Arrange
+        const input = document.createElement("input")
+        const pending = createBrowserAttachmentPicker(() => input)()
+
+        // Act
+        input.dispatchEvent(new Event("cancel"))
+        input.dispatchEvent(new Event("cancel"))
+        const result = await pending
+
+        // Assert
+        expect(result).toBeUndefined()
+    })
+
+    it("settles through the fallback when cancel is unavailable", async () => {
+        // Arrange
+        const input = document.createElement("input")
+        let cancel: (() => void) | undefined
+        const pending = createBrowserAttachmentPicker(
+            () => input,
+            (notify) => {
+                cancel = notify
+                return () => {}
+            },
+        )()
+
+        // Act
+        cancel?.()
+        const result = await pending
+
+        // Assert
+        expect(result).toBeUndefined()
+    })
+
+    it("keeps a selected file when the fallback fires while reading", async () => {
+        // Arrange
+        const input = document.createElement("input")
+        Object.defineProperty(input, "files", {
+            value: [{ name: "diagram.png", type: "image/png", arrayBuffer: async () => new Uint8Array([1]).buffer }],
+            configurable: true,
+        })
+        let cancel: (() => void) | undefined
+        const pending = createBrowserAttachmentPicker(
+            () => input,
+            (notify) => {
+                cancel = notify
+                return () => {}
+            },
+        )()
+        input.dispatchEvent(new Event("change"))
+
+        // Act
+        cancel?.()
+        const result = await pending
+
+        // Assert
+        expect(result?.file_name).toBe("diagram.png")
+    })
+
+    it("stops the fallback after a selection", async () => {
+        // Arrange
+        const input = document.createElement("input")
+        const stop = vi.fn()
+        const pending = createBrowserAttachmentPicker(
+            () => input,
+            () => stop,
+        )()
+        Object.defineProperty(input, "files", {
+            value: [{ name: "diagram.png", type: "image/png", arrayBuffer: async () => new Uint8Array([1]).buffer }],
+            configurable: true,
+        })
+
+        // Act
+        input.dispatchEvent(new Event("change"))
+        await pending
+
+        // Assert
+        expect(stop).toHaveBeenCalledOnce()
+    })
+
+    it("stops a synchronous fallback after settling", async () => {
+        // Arrange
+        const input = document.createElement("input")
+        const stop = vi.fn()
+        const pending = createBrowserAttachmentPicker(
+            () => input,
+            (cancel) => {
+                cancel()
+                return stop
+            },
+        )()
+
+        // Act
+        const result = await pending
+
+        // Assert
+        expect(result).toBeUndefined()
+        expect(stop).toHaveBeenCalledOnce()
+    })
+
+    it("settles on window focus through the default fallback", async () => {
+        // Arrange
+        const pending = createBrowserAttachmentPicker(() => document.createElement("input"))()
+
+        // Act
+        window.dispatchEvent(new Event("focus"))
+        const result = await pending
+
+        // Assert
+        expect(result).toBeUndefined()
+    })
+
+    it("cancels when the window regains focus", () => {
+        // Arrange
+        const cancel = vi.fn()
+        const stop = cancelOnWindowFocus(cancel)
+
+        try {
+            // Act
+            window.dispatchEvent(new Event("focus"))
+
+            // Assert
+            expect(cancel).toHaveBeenCalledOnce()
+        } finally {
+            stop()
+        }
+    })
+
+    it("stops listening after cleanup", () => {
+        // Arrange
+        const cancel = vi.fn()
+        const stop = cancelOnWindowFocus(cancel)
+
+        // Act
+        stop()
+        window.dispatchEvent(new Event("focus"))
+
+        // Assert
+        expect(cancel).not.toHaveBeenCalled()
+    })
+
     it("reads the selected file", async () => {
         // Arrange
         const input = document.createElement("input")
@@ -534,6 +741,7 @@ describe("GUI task detail", () => {
             expect(rendered).toContain("diagram.png")
             expect(rendered).toContain("image/png")
             expect(rendered).toContain("2.0 KiB")
+            expect(rendered).toContain("attachments/T-0001/A-0001")
         } finally {
             mounted.dispose()
         }
@@ -733,20 +941,18 @@ describe("TUI attachment boundary", () => {
 
     it("swallows a child spawn error", () => {
         // Arrange
-        let listener: ((error: Error) => void) | undefined
-        const spawnProcess = () => ({
-            on: (_event: "error", handler: (error: Error) => void) => {
-                listener = handler
-            },
-            unref: () => {},
-        })
-        detachedRunner(spawnProcess)("missing-opener", ["/repo/file.png"])
+        const listener = detachedRunnerErrorListener()
 
         // Act
-        const act = () => listener?.(new Error("ENOENT"))
+        let thrown: unknown
+        try {
+            listener?.(new Error("ENOENT"))
+        } catch (error) {
+            thrown = error
+        }
 
         // Assert
-        expect(act).not.toThrow()
+        expect(thrown).toBeUndefined()
     })
 
     it("reads a local attachment", async () => {
@@ -764,6 +970,43 @@ describe("TUI attachment boundary", () => {
         } finally {
             await rm(directory, { recursive: true, force: true })
         }
+    })
+
+    it("rejects an oversize file before reading it", async () => {
+        // Arrange
+        const read = vi.fn(async (_path: string) => new Uint8Array([1]))
+        const reader = localAttachmentReader({ size: async () => 11, read }, 10)
+
+        // Act
+        const act = reader("/repo/big.bin")
+
+        // Assert
+        await expect(act).rejects.toThrow("attachment is 11 bytes; the limit is 10 bytes")
+        expect(read).not.toHaveBeenCalled()
+    })
+
+    it("reads a file within the limit", async () => {
+        // Arrange
+        const read = vi.fn(async (_path: string) => new Uint8Array([7]))
+        const reader = localAttachmentReader({ size: async () => 10, read }, 10)
+
+        // Act
+        const bytes = await reader("/repo/small.bin")
+
+        // Assert
+        expect([...bytes]).toEqual([7])
+    })
+
+    it("uses the board limit by default", async () => {
+        // Arrange
+        const read = vi.fn(async (_path: string) => new Uint8Array([1]))
+        const reader = localAttachmentReader({ size: async () => MAX_ATTACHMENT_BYTES, read })
+
+        // Act
+        const bytes = await reader("/repo/limit.bin")
+
+        // Assert
+        expect([...bytes]).toEqual([1])
     })
 })
 
