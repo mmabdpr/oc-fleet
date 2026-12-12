@@ -1,6 +1,19 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { ENGINE_PROTOCOL, ENGINE_VERSION, EngineClient, type EnginePing } from "../src/engine.ts"
+import { ENGINE_PROTOCOL, ENGINE_VERSION, EngineClient, type EngineCommand, type EnginePing } from "../src/engine.ts"
+import type { EngineEnvironment } from "../src/ports.ts"
+
+const FAKE_ENGINE: EngineCommand = { command: "fake-engine", args: [], label: "fake-engine" }
+
+const fakeEnvironment: EngineEnvironment = {
+    variable: () => undefined,
+    variables: (overrides) => ({ ...overrides }),
+    home: () => "/home/tester",
+    join: (...segments) => segments.join("/"),
+    moduleDirectory: () => "/repo/plugin/src",
+    exists: () => false,
+    statMtime: () => null,
+}
 
 const expected = (overrides: Partial<EnginePing> = {}): EnginePing => ({
     ok: true,
@@ -12,7 +25,18 @@ const expected = (overrides: Partial<EnginePing> = {}): EnginePing => ({
 })
 
 function fakeClient(responses: Array<EnginePing | Error>) {
-    const client = new EngineClient("/tmp/project", { logging: false })
+    const client = new EngineClient("/tmp/project", {
+        logging: false,
+        engineCommand: () => FAKE_ENGINE,
+        statMtime: () => null,
+        ports: {
+            spawn: () => {
+                throw new Error("unexpected engine spawn")
+            },
+            clock: { now: () => 0 },
+            environment: fakeEnvironment,
+        },
+    })
     let stops = 0
     let pings = 0
 
