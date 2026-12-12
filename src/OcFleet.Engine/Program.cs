@@ -1940,6 +1940,8 @@ internal interface IEngineBoard
 
 internal sealed class FleetBoardAdapter(FleetBoard board) : IEngineBoard
 {
+    private readonly BoardQueryHandler _queries = new(new FleetBoardReadAdapter(board));
+
     public FleetTask AddTask(AddTaskRequest request) => board.AddTask(request);
 
     public FleetTask Refine(string id, bool ready, string actor, UpdateTaskRequest changes) =>
@@ -1953,14 +1955,14 @@ internal sealed class FleetBoardAdapter(FleetBoard board) : IEngineBoard
         int? limit,
         bool includeArchived,
         int? offset) =>
-        board.ListTasks(status, ready, limit, includeArchived, offset);
+        _queries.List(status, ready, limit, includeArchived, offset).Tasks;
 
     public FleetTask GetTask(string id, bool includeReviews, bool includeAttachments) =>
-        board.GetTask(id, includeReviews, includeAttachments);
+        _queries.Show(id, includeReviews, includeAttachments).Task;
 
-    public BoardStatus StatusSummary() => board.StatusSummary();
+    public BoardStatus StatusSummary() => _queries.Status().Status;
 
-    public IReadOnlyList<BoardTask> BoardTasks() => board.BoardTasks();
+    public IReadOnlyList<BoardTask> BoardTasks() => _queries.BoardCards().Tasks;
 
     public FleetTask? ClaimNext(string owner, string? session, int? leaseMinutes) =>
         board.ClaimNext(owner, session, leaseMinutes);
@@ -2066,7 +2068,8 @@ internal sealed class FleetBoardAdapter(FleetBoard board) : IEngineBoard
 
     public StatsResult Stats() => board.Stats();
 
-    public string Render(string format) => FleetBoardRenderer.Render(board, format);
+    public string Render(string format) =>
+        FleetBoardRenderer.Render(_queries.Status(), board.Root, _queries.BoardCards(), format);
 }
 
 internal interface IEngineRulesPort

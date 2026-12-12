@@ -1025,6 +1025,8 @@ internal interface IBoard
 
 internal sealed class FleetBoardAdapter(FleetBoard board) : IBoard
 {
+    private readonly BoardQueryHandler _queries = new(new FleetBoardReadAdapter(board));
+
     public string Root => board.Root;
 
     public FleetTask AddTask(AddTaskRequest request) => board.AddTask(request);
@@ -1035,11 +1037,12 @@ internal sealed class FleetBoardAdapter(FleetBoard board) : IBoard
     public FleetTask AddDependency(string id, string dependsOn) => board.AddDependency(id, dependsOn);
 
     public IReadOnlyList<FleetTask> ListTasks(TaskStatus? status, bool ready, int? limit) =>
-        board.ListTasks(status, ready, limit);
+        _queries.List(status, ready, limit).Tasks;
 
-    public FleetTask GetTask(string id, bool includeReviews) => board.GetTask(id, includeReviews);
+    public FleetTask GetTask(string id, bool includeReviews) =>
+        _queries.Show(id, includeReviews).Task;
 
-    public BoardStatus StatusSummary() => board.StatusSummary();
+    public BoardStatus StatusSummary() => _queries.Status().Status;
 
     public FleetTask? ClaimNext(string owner, string? session, int? leaseMinutes) =>
         board.ClaimNext(owner, session, leaseMinutes);
@@ -1100,5 +1103,6 @@ internal sealed class FleetBoardAdapter(FleetBoard board) : IBoard
 
     public StatsResult Stats() => board.Stats();
 
-    public string Render(string format) => FleetBoardRenderer.Render(board, format);
+    public string Render(string format) =>
+        FleetBoardRenderer.Render(_queries.Status(), board.Root, _queries.BoardCards(), format);
 }
