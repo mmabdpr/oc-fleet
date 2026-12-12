@@ -19,11 +19,12 @@ the board before the current session ends.
 ## 3. Parallelize independent work
 
 Workers claim tasks, not conversations. The board allows parallel claims only
-when dependencies are done, the automatic size-aware capacity budget allows it,
-and declared file ownership does not overlap. Declare `--touches` and `--size`
-honestly; the AI updates them as it learns. Serializing two tasks is cheaper than
-resolving one avoidable conflict, and the fleet derives concurrency from the
-machine rather than making the user tune a worker count.
+when dependencies are done or cancelled (satisfied), the automatic size-aware
+capacity budget allows it, and declared file ownership does not overlap. Declare
+`--touches` and `--size` honestly; the AI updates them as it learns. Serializing
+two tasks is cheaper than resolving one avoidable conflict, and the fleet
+derives concurrency from the machine rather than making the user tune a worker
+count.
 
 ## 4. Review effort follows risk
 

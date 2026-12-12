@@ -421,10 +421,11 @@ Claim one task per worker:
 fleet_claim_next({ "owner": "fleet-worker" })
 ```
 
-The claim is atomic. A task may be skipped because its dependencies are not
-done, its `touches` overlap an active task, the automatic capacity budget is
-full, or its retry limit is exhausted. Respect the skip; do not force it, and do
-not raise a WIP number just to fill lanes.
+The claim is atomic. A task may be skipped because a dependency is unmet (only
+done or cancelled dependencies are satisfied), its `touches` overlap an active
+task, the automatic capacity budget is full, or its retry limit is exhausted.
+Respect the skip; do not force it, and do not raise a WIP number just to fill
+lanes.
 
 For each claimed task, launch `fleet-worker` with a self-contained brief (see
 template). The agent inherits the locally configured OpenCode model; pin a
