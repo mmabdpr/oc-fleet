@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using OcFleet.Core;
+using OcFleet.Daemon;
 using TaskStatus = OcFleet.Core.TaskStatus;
 
 namespace OcFleet.Tests;
@@ -700,6 +701,158 @@ public sealed class LoopCoverageTests
         Assert.Equal("ticker_locked", error.Code);
         Assert.Equal(Start.AddSeconds(3), clock.UtcNow);
         Assert.Equal(60, clock.Sleeps);
+    }
+
+    [Fact]
+    public void BoardStatusSourceProjectsThePauseMarker()
+    {
+        // Arrange
+        using var repo = new LoopRepo();
+        _ = repo.AddReadyTask("work");
+        var loop = new FleetLoop(repo.Root, new FakeClock(Start));
+        _ = loop.Pause("maintenance");
+
+        // Act
+        var status = new FleetBoardStatusSource().Status(repo.Root);
+
+        // Assert
+        Assert.True(status.Paused);
+        Assert.Equal("maintenance", status.PausedReason);
+        Assert.False(status.NeedsTick);
+        Assert.Equal(["paused", "pause reason: maintenance"], status.Reasons);
+    }
+
+    [Fact]
+    public void LegacyProducerSkipsTheSpawnWhilePaused()
+    {
+        // Arrange
+        using var repo = new LoopRepo();
+        _ = repo.AddReadyTask("work");
+        var loop = new FleetLoop(repo.Root, new FakeClock(Start));
+        _ = loop.Pause("maintenance");
+        var processes = new RecordingProcessPort();
+        var runner = CreateTickRunner(processes);
+
+        // Act
+        var result = runner.Run(repo.Root, new TickOptions());
+
+        // Assert
+        Assert.False(result.Ran);
+        Assert.Equal("fleet auto-ticks are paused: maintenance", result.Reason);
+        Assert.True(result.Status?.Paused);
+        Assert.Empty(processes.Requests);
+    }
+
+    [Fact]
+    public void LegacyProducerReportsAPausedMarkerWithoutAReason()
+    {
+        // Arrange
+        using var repo = new LoopRepo();
+        _ = repo.AddReadyTask("work");
+        Directory.CreateDirectory(FleetRoot.LoopDir(repo.Root));
+        File.WriteAllText(FleetRoot.PausePath(repo.Root), "legacy pause marker");
+        var processes = new RecordingProcessPort();
+        var runner = CreateTickRunner(processes);
+
+        // Act
+        var result = runner.Run(repo.Root, new TickOptions());
+
+        // Assert
+        Assert.False(result.Ran);
+        Assert.Equal("fleet auto-ticks are paused", result.Reason);
+        Assert.True(result.Status?.Paused);
+        Assert.Empty(processes.Requests);
+    }
+
+    [Fact]
+    public void LegacyProducerStillSpawnsForcedTicksWhilePaused()
+    {
+        // Arrange
+        using var repo = new LoopRepo();
+        _ = repo.AddReadyTask("work");
+        var loop = new FleetLoop(repo.Root, new FakeClock(Start));
+        _ = loop.Pause("maintenance");
+        var processes = new RecordingProcessPort();
+        var runner = CreateTickRunner(processes);
+
+        // Act
+        var result = runner.Run(repo.Root, new TickOptions { Force = true });
+
+        // Assert
+        Assert.True(result.Ran);
+        Assert.Single(processes.Requests);
+    }
+
+    [Fact]
+    public void LegacyProducerSpawnsAndReportsAfterResume()
+    {
+        // Arrange
+        using var repo = new LoopRepo();
+        _ = repo.AddReadyTask("work");
+        var loop = new FleetLoop(repo.Root, new FakeClock(Start));
+        _ = loop.Pause("maintenance");
+        _ = loop.Resume();
+        var processes = new RecordingProcessPort();
+        var runner = CreateTickRunner(processes);
+
+        // Act
+        var result = runner.Run(repo.Root, new TickOptions());
+
+        // Assert
+        Assert.True(result.Ran);
+        Assert.Equal(0, result.ExitCode);
+        var request = Assert.Single(processes.Requests);
+        Assert.Equal("fleet tick", request.Arguments[^1]);
+    }
+
+    private static DaemonTickRunner CreateTickRunner(IProcessPort processes)
+    {
+        var fileSystem = new OcFleet.Daemon.SystemFileSystem();
+        var clock = new OcFleet.Daemon.SystemClock();
+        return new DaemonTickRunner(
+            fileSystem,
+            processes,
+            clock,
+            new StopRequestState(),
+            new FleetBoardStatusSource(),
+            new FleetConfigLoader(),
+            new DaemonStore(fileSystem, clock));
+    }
+
+    private sealed class RecordingProcessPort : IProcessPort
+    {
+        public List<ProcessRequest> Requests { get; } = [];
+
+        public IProcessHandle Start(ProcessRequest request)
+        {
+            Requests.Add(request);
+            return new CompletedProcess();
+        }
+
+        public bool IsAlive(int pid) => false;
+
+        public int Kill(int pid, int signal) => 0;
+
+        private sealed class CompletedProcess : IProcessHandle
+        {
+            public int Id => 1;
+
+            public Task<string> Output => Task.FromResult(string.Empty);
+
+            public Task<string> Error => Task.FromResult(string.Empty);
+
+            public bool WaitForExit(int milliseconds) => true;
+
+            public int ExitCode => 0;
+
+            public void Kill(bool entireProcessTree)
+            {
+            }
+
+            public void Dispose()
+            {
+            }
+        }
     }
 
     private static void WriteLease(string root, string owner, int pid, DateTimeOffset heartbeat)
