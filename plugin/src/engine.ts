@@ -1,9 +1,12 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
-import { existsSync, statSync } from "node:fs"
-import { homedir } from "node:os"
-import { dirname, join } from "node:path"
-import { fileURLToPath } from "node:url"
 import { appendLoadingLog } from "./loading-log.ts"
+import {
+    nodeEnginePorts,
+    type EngineClock,
+    type EngineEnvironment,
+    type EnginePorts,
+    type EngineProcess,
+    type EngineSpawn,
+} from "./ports.ts"
 
 type EngineResponse =
     { id: string | null; result: unknown } | { id: string | null; error: { message: string; code?: string } }
@@ -25,19 +28,17 @@ export type EngineStat = (path: string) => { mtimeMs: number } | null
 export type EngineClientOptions = {
     dotnet?: string
     logging?: boolean
-    spawn?: typeof spawn
+    ports?: Partial<EnginePorts>
     engineCommand?: () => EngineCommand | null
     statMtime?: EngineStat
     requestTimeoutMs?: number
     idleStopMs?: number
 }
 
-export type EngineForOptions = Pick<EngineClientOptions, "engineCommand" | "statMtime">
+export type EngineForOptions = Pick<EngineClientOptions, "engineCommand" | "statMtime" | "ports">
 
 export type EngineResolveOptions = {
-    env?: NodeJS.ProcessEnv
-    exists?: (path: string) => boolean
-    home?: string
+    environment?: EngineEnvironment
 }
 
 type EngineRegistry = typeof globalThis & {
@@ -58,9 +59,10 @@ export function engineFor(root: string, options: EngineForOptions = {}): EngineC
         delete registry.__ocFleetEngines
     }
 
-    const command = (options.engineCommand ?? resolveEngine)()
-    const statMtime = options.statMtime ?? defaultStat
-    const buildId = engineBuildId(command, statMtime)
+    const ports = resolvePorts(options.ports)
+    const engineCommand = options.engineCommand ?? (() => resolveEngine({ environment: ports.environment }))
+    const statMtime = options.statMtime ?? ports.environment.statMtime
+    const buildId = engineBuildId(engineCommand(), statMtime)
 
     const existing = registry.__ocFleetEngine
     if (
@@ -76,9 +78,13 @@ export function engineFor(root: string, options: EngineForOptions = {}): EngineC
         // Replace it so the next call spawns the current build instead of reusing it.
         existing.stop("replaced")
     }
-    const engine = new EngineClient(root, options)
+    const engine = new EngineClient(root, { ...options, ports })
     registry.__ocFleetEngine = engine
     return engine
+}
+
+function resolvePorts(overrides: Partial<EnginePorts> = {}): EnginePorts {
+    return { ...nodeEnginePorts, ...overrides }
 }
 
 const IDLE_STOP_MS = 10 * 60_000
@@ -104,13 +110,16 @@ export class EngineClient {
     private readonly root: string
     private readonly dotnet: string
     private readonly logging: boolean
-    private readonly spawnProcess: typeof spawn
+    private readonly ports: EnginePorts
+    private readonly clock: EngineClock
+    private readonly environment: EngineEnvironment
+    private readonly spawnProcess: EngineSpawn
     private readonly engineCommand: () => EngineCommand | null
     private readonly statMtime: EngineStat
     private readonly requestTimeoutMs: number
     private readonly idleStopMs: number
     private lastRoot: string
-    private child: ChildProcessWithoutNullStreams | null = null
+    private child: EngineProcess | null = null
     private spawnedBuildId: string | null = null
     private readonly pending = new Map<string, Pending>()
     private sequence = 0
@@ -123,10 +132,13 @@ export class EngineClient {
         this.root = root
         this.lastRoot = root
         this.logging = options.logging ?? true
-        this.dotnet = options.dotnet ?? process.env.OC_FLEET_DOTNET ?? "dotnet"
-        this.spawnProcess = options.spawn ?? spawn
-        this.engineCommand = options.engineCommand ?? resolveEngine
-        this.statMtime = options.statMtime ?? defaultStat
+        this.ports = resolvePorts(options.ports)
+        this.clock = this.ports.clock
+        this.environment = this.ports.environment
+        this.spawnProcess = this.ports.spawn
+        this.dotnet = options.dotnet ?? this.environment.variable("OC_FLEET_DOTNET") ?? "dotnet"
+        this.engineCommand = options.engineCommand ?? (() => resolveEngine({ environment: this.environment }))
+        this.statMtime = options.statMtime ?? this.environment.statMtime
         this.buildId = engineBuildId(this.engineCommand(), this.statMtime)
         this.requestTimeoutMs = options.requestTimeoutMs ?? 600_000
         this.idleStopMs = options.idleStopMs ?? IDLE_STOP_MS
@@ -206,7 +218,7 @@ export class EngineClient {
      * published engine version. A stale or missing child is replaced exactly once.
      */
     async ensure(root: string = this.root): Promise<EngineEnsure> {
-        const started = Date.now()
+        const started = this.clock.now()
         this.lastRoot = root
         this.log("ensure_start", { method: "ensure", trigger_root: root })
         let info: EnginePing | undefined
@@ -234,7 +246,7 @@ export class EngineClient {
                 this.log("ensure_end", {
                     method: "ensure",
                     ok: false,
-                    duration_ms: Date.now() - started,
+                    duration_ms: this.clock.now() - started,
                     error: errorMessage(error),
                 })
                 throw new Error(`oc-fleet engine is not available after restart for ${root}: ${errorMessage(error)}`, {
@@ -250,7 +262,7 @@ export class EngineClient {
             this.log("ensure_end", {
                 method: "ensure",
                 ok: false,
-                duration_ms: Date.now() - started,
+                duration_ms: this.clock.now() - started,
                 error: reason,
             })
             throw new Error(`oc-fleet engine ${reason}; rebuild the engine or update the plugin so they match`)
@@ -263,7 +275,7 @@ export class EngineClient {
         this.log("ensure_end", {
             method: "ensure",
             ok: true,
-            duration_ms: Date.now() - started,
+            duration_ms: this.clock.now() - started,
             version: finalInfo.version,
             protocol: finalInfo.protocol,
             restarted,
@@ -351,13 +363,12 @@ export class EngineClient {
         this.log("engine_spawn_start", { command: command.label, trigger_root: root }, root)
         const child = this.spawnProcess(command.command, command.args, {
             // The root travels with every request; the process cwd is only a neutral fallback.
-            cwd: homedir(),
-            env: {
-                ...process.env,
+            cwd: this.environment.home(),
+            env: this.environment.variables({
                 DOTNET_NOLOGO: "1",
                 DOTNET_CLI_TELEMETRY_OPTOUT: "1",
                 DOTNET_EnableDiagnostics: "0",
-            },
+            }),
             stdio: ["pipe", "pipe", "pipe"],
         })
         this.child = child
@@ -463,21 +474,15 @@ export class EngineClient {
     }
 }
 
-/** Filesystem mtime of the engine target, or null when it cannot be read. */
-function defaultStat(path: string): { mtimeMs: number } | null {
-    try {
-        return { mtimeMs: statSync(path).mtimeMs }
-    } catch {
-        return null
-    }
-}
-
 /**
  * Identity of the engine build a client would spawn: the resolved target plus its
  * modification time. A rebuild in place changes the id even when the reported
  * product version and protocol stay the same.
  */
-export function engineBuildId(command: EngineCommand | null, statMtime: EngineStat = defaultStat): string {
+export function engineBuildId(
+    command: EngineCommand | null,
+    statMtime: EngineStat = nodeEnginePorts.environment.statMtime,
+): string {
     const target = command ? (command.args[0] ?? command.command) : null
     if (!target) {
         return "no-engine"
@@ -487,26 +492,24 @@ export function engineBuildId(command: EngineCommand | null, statMtime: EngineSt
 }
 
 export function resolveEngine(options: EngineResolveOptions = {}): EngineCommand | null {
-    const env = options.env ?? process.env
-    const exists = options.exists ?? existsSync
-    const home = options.home ?? homedir()
-    const here = dirname(fileURLToPath(import.meta.url))
-    const repoRoot = join(here, "..", "..")
+    const environment = options.environment ?? nodeEnginePorts.environment
+    const here = environment.moduleDirectory(import.meta.url)
+    const repoRoot = environment.join(here, "..", "..")
     const candidates = [
-        env.OC_FLEET_ENGINE,
-        join(repoRoot, "src", "OcFleet.Engine", "bin", "Release", "net11.0", "oc-fleet-engine.dll"),
-        join(repoRoot, "artifacts", "engine", "oc-fleet-engine.dll"),
-        join(home, ".local", "share", "oc-fleet", "engine", "oc-fleet-engine.dll"),
+        environment.variable("OC_FLEET_ENGINE"),
+        environment.join(repoRoot, "src", "OcFleet.Engine", "bin", "Release", "net11.0", "oc-fleet-engine.dll"),
+        environment.join(repoRoot, "artifacts", "engine", "oc-fleet-engine.dll"),
+        environment.join(environment.home(), ".local", "share", "oc-fleet", "engine", "oc-fleet-engine.dll"),
     ].filter((candidate): candidate is string => Boolean(candidate))
 
     for (const candidate of candidates) {
-        if (!exists(candidate)) {
+        if (!environment.exists(candidate)) {
             continue
         }
 
         if (candidate.endsWith(".dll")) {
             return {
-                command: env.OC_FLEET_DOTNET ?? "dotnet",
+                command: environment.variable("OC_FLEET_DOTNET") ?? "dotnet",
                 args: [candidate],
                 label: candidate,
             }
