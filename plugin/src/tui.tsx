@@ -538,7 +538,8 @@ function BoardPanel(props: {
                         <text
                             fg={muted}
                             onMouseDown={() => {
-                                void panel.actionsBoardTask()
+                                const task = currentTask()
+                                if (task) void panel.actOn(task)
                             }}
                         >
                             [ actions ]
