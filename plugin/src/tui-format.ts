@@ -177,6 +177,16 @@ export type MarkdownBlock = {
     text: string
 }
 
+function isWhitespace(char: string): boolean {
+    return char.trim().length === 0
+}
+
+function skipWhitespace(line: string, start: number): number {
+    let index = start
+    while (index < line.length && isWhitespace(line[index])) index += 1
+    return index
+}
+
 export function parseMarkdown(text: string): MarkdownBlock[] {
     const blocks: MarkdownBlock[] = []
     let code: string[] | null = null
@@ -196,14 +206,15 @@ export function parseMarkdown(text: string): MarkdownBlock[] {
         }
         const line = raw.trimEnd()
         if (line.trim().length === 0) continue
-        const heading = /^(#{1,4})\s+(.*)$/.exec(line)
-        if (heading) {
-            blocks.push({ kind: "heading", level: heading[1].length, text: heading[2] })
+        let level = 0
+        while (level < 4 && line[level] === "#") level += 1
+        if (level > 0 && level < line.length && isWhitespace(line[level])) {
+            blocks.push({ kind: "heading", level, text: line.slice(skipWhitespace(line, level)) })
             continue
         }
-        const bullet = /^[-*]\s+(.*)$/.exec(line)
-        if (bullet) {
-            blocks.push({ kind: "bullet", text: bullet[1] })
+        const marker = line[0]
+        if ((marker === "-" || marker === "*") && line.length > 1 && isWhitespace(line[1])) {
+            blocks.push({ kind: "bullet", text: line.slice(skipWhitespace(line, 1)) })
             continue
         }
         blocks.push({ kind: "text", text: line })

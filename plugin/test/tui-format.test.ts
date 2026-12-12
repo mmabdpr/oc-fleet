@@ -279,6 +279,38 @@ test("markdown parsing handles heading levels, bullets, fences, and text", () =>
     ])
 })
 
+test("markdown headings and bullets tolerate long whitespace runs", () => {
+    const spaces = " ".repeat(1000)
+    const tabs = "\t".repeat(1000)
+
+    const blocks = parseMarkdown(`#${spaces}Title\n-${tabs}Bullet`)
+
+    assert.deepEqual(blocks, [
+        { kind: "heading", level: 1, text: "Title" },
+        { kind: "bullet", text: "Bullet" },
+    ])
+})
+
+test("markdown headings and bullets keep text after multi-space runs", () => {
+    const blocks = parseMarkdown("##   Spaced heading\n* \t Padded bullet\n###\tTabbed heading")
+
+    assert.deepEqual(blocks, [
+        { kind: "heading", level: 2, text: "Spaced heading" },
+        { kind: "bullet", text: "Padded bullet" },
+        { kind: "heading", level: 3, text: "Tabbed heading" },
+    ])
+})
+
+test("markdown markers without a separator stay text", () => {
+    const blocks = parseMarkdown("##\n-\n*star")
+
+    assert.deepEqual(blocks, [
+        { kind: "text", text: "##" },
+        { kind: "text", text: "-" },
+        { kind: "text", text: "*star" },
+    ])
+})
+
 test("markdown fences keep inner content and close correctly", () => {
     assert.deepEqual(parseMarkdown("```ts\n# not a heading\n\n- not a bullet\n```\nafter"), [
         { kind: "code", text: "# not a heading\n\n- not a bullet" },
