@@ -51,6 +51,18 @@ export function defineFilesystemContracts(): void {
         assert.equal(existsSync(path), true)
     })
 
+    test("filesystem contract: mkdir accepts an existing directory", (t) => {
+        // Arrange
+        const path = join(temporaryDirectory(t), ".fleet/logs")
+        nodeFilesystem.mkdir(path)
+
+        // Act
+        const attempt = () => nodeFilesystem.mkdir(path)
+
+        // Assert
+        assert.doesNotThrow(attempt)
+    })
+
     test("filesystem contract: append creates a missing file", (t) => {
         // Arrange
         const path = join(temporaryDirectory(t), "loading.jsonl")
@@ -172,6 +184,17 @@ export function defineFilesystemContracts(): void {
         assert.equal(metadata.mtimeMs, statSync(path).mtimeMs)
     })
 
+    test("filesystem contract: stat reports a missing path", (t) => {
+        // Arrange
+        const path = join(temporaryDirectory(t), "missing.lock")
+
+        // Act
+        const attempt = () => nodeFilesystem.stat(path)
+
+        // Assert
+        assert.throws(attempt, (error: NodeJS.ErrnoException) => error.code === "ENOENT")
+    })
+
     test("filesystem contract: writeNew creates a file", (t) => {
         // Arrange
         const path = join(temporaryDirectory(t), "maintenance.lock")
@@ -272,6 +295,41 @@ export function defineFilesystemContracts(): void {
         // Assert
         assert.equal(existsSync(path), false)
     })
+
+    test("memory filesystem: stat defaults to a realistic modification time", () => {
+        // Arrange
+        const memory = memoryFilesystem({ files: { "/repo/loading.jsonl": "content" } })
+
+        // Act
+        const metadata = memory.filesystem.stat("/repo/loading.jsonl")
+
+        // Assert
+        assert.ok(metadata.mtimeMs >= Date.UTC(2020, 0, 1))
+        assert.ok(metadata.mtimeMs <= Date.UTC(2030, 0, 1))
+    })
+
+    test("memory filesystem: stat reports the configured modification time", () => {
+        // Arrange
+        const mtimeMs = 1_650_000_000_123
+        const memory = memoryFilesystem({ files: { "/repo/loading.jsonl": "content" }, mtimeMs })
+
+        // Act
+        const metadata = memory.filesystem.stat("/repo/loading.jsonl")
+
+        // Assert
+        assert.equal(metadata.mtimeMs, mtimeMs)
+    })
+
+    test("memory filesystem: stat reports a missing path as ENOENT", () => {
+        // Arrange
+        const memory = memoryFilesystem()
+
+        // Act
+        const attempt = () => memory.filesystem.stat("/repo/missing.lock")
+
+        // Assert
+        assert.throws(attempt, (error: NodeJS.ErrnoException) => error.code === "ENOENT")
+    })
 }
 
 export type MemoryFilesystem = {
@@ -280,9 +338,14 @@ export type MemoryFilesystem = {
     mkdirs: string[]
 }
 
+/** Fixed, realistic epoch milliseconds the fake reports when no mtime is configured. */
+const DEFAULT_MTIME_MS = 1_700_000_000_000
+
 export type MemoryFilesystemOptions = {
     files?: Record<string, string>
     failMkdir?: boolean
+    /** Modification time reported by `stat`; defaults to a fixed realistic epoch. */
+    mtimeMs?: number
 }
 
 /** In-memory filesystem fake for loading-log and version unit tests. */
@@ -293,7 +356,7 @@ export function memoryFilesystem(options: MemoryFilesystemOptions = {}): MemoryF
     const content = (path: string): string => {
         const value = files.get(path)
         if (value === undefined) {
-            throw new Error(`missing file: ${path}`)
+            throw Object.assign(new Error(`missing file: ${path}`), { code: "ENOENT" })
         }
         return value
     }
@@ -305,7 +368,7 @@ export function memoryFilesystem(options: MemoryFilesystemOptions = {}): MemoryF
             join: (...segments) => segments.join("/"),
             dirname: (path) => path.slice(0, path.lastIndexOf("/")),
             exists: (path) => files.has(path),
-            stat: (path) => ({ size: Buffer.byteLength(content(path)), mtimeMs: 0 }),
+            stat: (path) => ({ size: Buffer.byteLength(content(path)), mtimeMs: options.mtimeMs ?? DEFAULT_MTIME_MS }),
             read: (path) => content(key(path)),
             append: (path, data) => {
                 files.set(path, (files.get(path) ?? "") + data)
@@ -316,6 +379,10 @@ export function memoryFilesystem(options: MemoryFilesystemOptions = {}): MemoryF
                 }
                 files.set(path, data)
             },
+            /**
+             * Record the requested directory. The port creates missing parents,
+             * so the fake records the leaf path and treats parents as implicit.
+             */
             mkdir: (path) => {
                 if (options.failMkdir) {
                     throw new Error(`cannot create: ${path}`)
