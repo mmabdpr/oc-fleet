@@ -14,6 +14,21 @@ public sealed class AgentPromptTests
     private const string BoundaryStart = "<!-- root-agent-boundary:start -->";
     private const string BoundaryEnd = "<!-- root-agent-boundary:end -->";
     private static readonly string[] RootAgentPromptPaths = ["agents/fleet.md", "agents/fleet-loop.md"];
+    private static readonly string[] ForbiddenLatitudePhrases =
+    [
+        "may act directly whenever that is faster, safer, or necessary",
+        "Delegation is the default, not a restriction",
+        "You have full tool permission",
+        "direct action is the exception for urgent, tiny, or coordination-critical work",
+        "fix a small issue yourself",
+        "shell is fully available",
+        "Run real commands, pipelines, scripts, builds, tests, `git`, `gh`, `glab`, and package managers",
+        "do it directly",
+        "inspect its diff quickly yourself",
+        "fix the workspace",
+        "You have full capability",
+        "almost always should delegate product work",
+    ];
 
     [Theory]
     [InlineData("agents/fleet.md")]
@@ -88,29 +103,30 @@ public sealed class AgentPromptTests
     {
         // Arrange
         var path = Path.Combine(RepositoryRoot(), relativePath);
-        var forbidden =
-            new[]
-            {
-                "may act directly whenever that is faster, safer, or necessary",
-                "Delegation is the default, not a restriction",
-                "You have full tool permission",
-                "direct action is the exception for urgent, tiny, or coordination-critical work",
-                "fix a small issue yourself",
-                "shell is fully available",
-                "Run real commands, pipelines, scripts, builds, tests, `git`, `gh`, `glab`, and package managers",
-                "do it directly",
-                "inspect its diff quickly yourself",
-                "fix the workspace",
-            };
 
         // Act
         var prompt = NormalizeWhitespace(File.ReadAllText(path));
 
         // Assert
-        foreach (var phrase in forbidden)
+        foreach (var phrase in ForbiddenLatitudePhrases)
         {
             Assert.DoesNotContain(phrase, prompt, StringComparison.Ordinal);
         }
+    }
+
+    [Theory]
+    [InlineData("You have full capability")]
+    [InlineData("almost always should delegate product work")]
+    public void CoordinatorBoundaryCheckRejectsLegacyRootAgentLatitude(string phrase)
+    {
+        // Arrange
+        var prompt = "You are the coordinator, manager, and team lead. " + phrase;
+
+        // Act
+        var violations = FindForbiddenLatitudePhrases(prompt);
+
+        // Assert
+        Assert.Contains(phrase, violations);
     }
 
     [Fact]
@@ -196,6 +212,11 @@ public sealed class AgentPromptTests
 
     private static string NormalizeWhitespace(string value) =>
         string.Join(' ', value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+
+    private static string[] FindForbiddenLatitudePhrases(string prompt) =>
+        ForbiddenLatitudePhrases
+            .Where(phrase => prompt.Contains(phrase, StringComparison.Ordinal))
+            .ToArray();
 
     private static string ExtractBoundary(string prompt)
     {
