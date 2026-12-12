@@ -996,6 +996,28 @@ public sealed class LifecycleCoverageTests
     }
 
     [Fact]
+    public void FinishRefusesANoDiffTaskWhoseTaskBranchCannotBeResolved()
+    {
+        // Arrange
+        using var repo = new Repo();
+        _ = AddBareOrigin(repo);
+        var board = FleetBoard.Open(repo.Root);
+        var reviewed = ReviewNoCommitTask(board, "report only");
+        SetState(repo.Root, reviewed.Id, entity => entity.Branch = "missing-branch");
+
+        // Act
+        var rejected = Assert.Throws<FleetException>(() => board.Finish(reviewed.Id));
+
+        // Assert
+        Assert.Equal("delivery_incomplete", rejected.Code);
+        Assert.Contains(
+            "cannot resolve refs/heads/missing-branch",
+            rejected.Message,
+            StringComparison.Ordinal);
+        Assert.Equal(TaskStatus.Review, board.GetTask(reviewed.Id).Status);
+    }
+
+    [Fact]
     public void FinishRefusesANoDiffTaskWithAMissingWorktreeOnARemoteBackedBoard()
     {
         // Arrange
@@ -1054,21 +1076,21 @@ public sealed class LifecycleCoverageTests
     }
 
     [Fact]
-    public void ListTasksToleratesDuplicateDeliveryRecordsForOneTask()
+    public void ListTasksKeepsTheFirstDuplicateDeliveryRecordForFinishReadiness()
     {
         // Arrange
         using var repo = new Repo();
         _ = AddBareOrigin(repo);
         var board = FleetBoard.Open(repo.Root);
-        var task = AddTask(board, "duplicate delivery");
+        var task = ReviewCommittedTask(board, "duplicate delivery");
         var path = FleetRoot.DeliveriesPath(repo.Root);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, $$"""
             {
               "schema": 1,
               "tasks": [
-                { "task_id": "{{task.Id}}", "branch": "fleet/T-0001", "provider": "github" },
-                { "task_id": "{{task.Id}}", "branch": "fleet/T-0001", "provider": "github", "merged": true }
+                { "task_id": "{{task.Id}}", "branch": "{{task.Branch}}", "provider": "github" },
+                { "task_id": "{{task.Id}}", "branch": "{{task.Branch}}", "provider": "github", "merged": true }
               ]
             }
             """);
@@ -1077,7 +1099,9 @@ public sealed class LifecycleCoverageTests
         var listed = board.ListTasks();
 
         // Assert
-        Assert.Equal(task.Id, Assert.Single(listed).Id);
+        var projected = Assert.Single(listed);
+        Assert.Equal(task.Id, projected.Id);
+        Assert.False(projected.CanFinish);
     }
 
     // -------------------------------------------------- cancel and reschedule

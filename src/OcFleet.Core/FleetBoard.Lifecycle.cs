@@ -794,6 +794,15 @@ public sealed partial class FleetBoard
         // other-ref worktree must not let the task branch's commits hide.
         var branchRef = $"refs/heads/{task.Branch}";
         var ahead = GitRunner.Out(task.Worktree, ["rev-list", "--count", $"{baseRef}..{branchRef}"]);
+        if (ahead is null)
+        {
+            // git exits non-zero when the branch ref cannot be resolved, so the
+            // count is absent. Name the unresolvable ref instead of
+            // interpolating an empty count; the refusal stays fail-closed.
+            incompleteDetail = $"cannot resolve {branchRef}";
+            return null;
+        }
+
         if (ahead != "0")
         {
             incompleteDetail = $"{branchRef} is {ahead} commit(s) ahead of {baseRef}";
