@@ -463,6 +463,7 @@ public sealed class DeliveryTests
             BaseBranchOverride = "release",
             StackParentId = "T-0001",
             StackOrder = 2,
+            StackBaseSha = "parent-head",
         };
 
         _ = deliveries.Save(record);
@@ -473,6 +474,7 @@ public sealed class DeliveryTests
         Assert.Equal("release", loaded.BaseBranchOverride);
         Assert.Equal("T-0001", loaded.StackParentId);
         Assert.Equal(2, loaded.StackOrder);
+        Assert.Equal("parent-head", loaded.StackBaseSha);
     }
 
     [Fact]
@@ -503,6 +505,7 @@ public sealed class DeliveryTests
         Assert.Null(loaded.BaseBranchOverride);
         Assert.Null(loaded.StackParentId);
         Assert.Null(loaded.StackOrder);
+        Assert.Null(loaded.StackBaseSha);
     }
 
     [Fact]
