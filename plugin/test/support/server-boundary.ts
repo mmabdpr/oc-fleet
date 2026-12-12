@@ -1,6 +1,12 @@
 import assert from "node:assert/strict"
 import { setupFleetServer } from "../../src/server.ts"
-import type { FleetEnginePort, FleetServerDeps, FleetServerHost, FleetServerRpcHandlers } from "../../src/server.ts"
+import type {
+    FleetEnginePort,
+    FleetServerDeps,
+    FleetServerHost,
+    FleetServerRpcHandlers,
+    MaintenanceLease,
+} from "../../src/server.ts"
 import { ENGINE_PROTOCOL, ENGINE_VERSION } from "../../src/engine.ts"
 import { LOOP_AGENT, LOOP_TITLE } from "../../src/loop-session.ts"
 
@@ -69,6 +75,23 @@ export type HarnessOptions = {
     canonical?: string | null
     hook?: HookMode
     ensureCompatible?: () => Promise<void>
+    lease?: MaintenanceLease
+}
+
+export function memoryMaintenanceLease(): MaintenanceLease {
+    const held = new Set<string>()
+    return {
+        tryAcquire: (projectRoot) => {
+            if (held.has(projectRoot)) {
+                return false
+            }
+            held.add(projectRoot)
+            return true
+        },
+        release: (projectRoot) => {
+            held.delete(projectRoot)
+        },
+    }
 }
 
 export function createHarness(options: HarnessOptions = {}) {
@@ -302,6 +325,7 @@ export function createHarness(options: HarnessOptions = {}) {
             loading.push({ root: projectRoot, event, data })
         },
         loadingLogPath: (projectRoot) => `${projectRoot}/.fleet/logs/loading.jsonl`,
+        maintenanceLease: options.lease ?? memoryMaintenanceLease(),
         uuid: () => "ticker-owner",
         now: () => 1234,
         pid: 4242,

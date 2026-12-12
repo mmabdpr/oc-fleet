@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto"
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { dirname, join } from "node:path"
 import { Plugin } from "@opencode/plugin"
 import { assertFleetToolAllowed } from "./fleet-guard.ts"
 import { engineFor } from "./engine.ts"
@@ -160,11 +162,18 @@ export type FleetEnginePort = {
 
 type FleetInterval = ReturnType<typeof setInterval>
 
+/** Narrow cross-instance lease that serializes paused context maintenance per root. */
+export type MaintenanceLease = {
+    tryAcquire(projectRoot: string): boolean
+    release(projectRoot: string): void
+}
+
 /** Injected collaborators and process ports for the plugin server. */
 export type FleetServerDeps = {
     engine(projectRoot: string): FleetEnginePort
     loading(projectRoot: string, event: string, data?: JsonObject): void
     loadingLogPath(projectRoot: string): string
+    maintenanceLease: MaintenanceLease
     uuid(): string
     now(): number
     pid: number
@@ -175,6 +184,8 @@ export type FleetServerDeps = {
 }
 
 const POLL_MS = 15_000
+const MAINTENANCE_LEASE_MS = 10 * 60_000
+const MAINTENANCE_BACKOFF_MAX_MS = 5 * 60_000
 
 export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDeps): Promise<() => void> {
     const root = ctx.location.project?.canonical || ctx.location.directory
@@ -193,6 +204,8 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     }
     const loopSessions = new Map<string, string>()
     const tickRunningByRoot = new Map<string, boolean>()
+    const maintainingByRoot = new Set<string>()
+    const maintenanceFailures = new Map<string, { failures: number; retryAt: number; lastError: string }>()
     const tickRoots = new Set<string>([root])
     const rememberRoot = (projectRoot: string): string => {
         tickRoots.add(projectRoot)
@@ -416,7 +429,11 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         }
     }
 
-    const compactLoopSession = async (sessionID: string, usage: number): Promise<boolean> => {
+    const compactLoopSession = async (
+        sessionID: string,
+        usage: number,
+        onFailure?: (error: unknown) => void,
+    ): Promise<boolean> => {
         try {
             deps.console.info(
                 `[oc-fleet] full-compacting loop session at ${usage} context tokens; keeping the same session`,
@@ -426,7 +443,11 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             deps.console.info("[oc-fleet] loop compaction requested; continuing in the same session")
             return true
         } catch (error) {
-            deps.console.error(`[oc-fleet] loop compaction failed: ${message(error)}`)
+            if (onFailure) {
+                onFailure(error)
+            } else {
+                deps.console.error(`[oc-fleet] loop compaction failed: ${message(error)}`)
+            }
             return false
         }
     }
@@ -445,49 +466,86 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     // Context maintenance is not tick admission. While paused the engine denies
     // the ticker claim, so every poll still bounds an existing loop session
     // without creating one, prompting the loop, or touching board work.
+    // One trigger per root runs at a time: the in-flight set serializes the
+    // timer and a manual paused tick inside this instance, and the injected
+    // lease serializes separate plugin instances for the same root.
     const maintainPausedLoopContext = async (projectRoot: string): Promise<void> => {
-        if (disposed) {
+        if (disposed || maintainingByRoot.has(projectRoot)) {
             return
         }
-        let status: LoopStatus | undefined
+        const previousFailure = maintenanceFailures.get(projectRoot)
+        if (previousFailure && deps.now() < previousFailure.retryAt) {
+            return
+        }
+        maintainingByRoot.add(projectRoot)
+        let leaseHeld = false
         try {
-            status = await deps.engine(projectRoot).call<LoopStatus>("loop_status", {}, projectRoot)
-        } catch (error) {
-            deps.console.warn(`[oc-fleet] could not read loop status for context maintenance: ${message(error)}`)
-            return
+            let status: LoopStatus | undefined
+            try {
+                status = await deps.engine(projectRoot).call<LoopStatus>("loop_status", {}, projectRoot)
+            } catch (error) {
+                deps.console.warn(`[oc-fleet] could not read loop status for context maintenance: ${message(error)}`)
+                return
+            }
+            if (status?.paused !== true || typeof status.context_limit !== "number" || status.context_limit <= 0) {
+                return
+            }
+            leaseHeld = deps.maintenanceLease.tryAcquire(projectRoot)
+            if (!leaseHeld) {
+                return
+            }
+            const sessionID = await existingLoopSession(projectRoot)
+            if (!sessionID) {
+                return
+            }
+            const usage = await contextTokens(sessionID)
+            if (usage === null || usage < status.context_limit) {
+                return
+            }
+            const session = await observeSession(sessionID)
+            let decision: LoopDecision | undefined
+            try {
+                decision = await deps.engine(projectRoot).call<LoopDecision>(
+                    "loop_decision",
+                    {
+                        force: false,
+                        context_tokens: usage,
+                        session,
+                        compaction_failed: false,
+                    },
+                    projectRoot,
+                )
+            } catch (error) {
+                deps.console.warn(`[oc-fleet] could not evaluate paused loop context: ${message(error)}`)
+                return
+            }
+            if (decision?.action !== "compact") {
+                return
+            }
+            let compactionError: unknown
+            const compacted = await compactLoopSession(sessionID, usage, (error) => {
+                compactionError = error
+            })
+            if (compacted) {
+                maintenanceFailures.delete(projectRoot)
+                return
+            }
+            const text = message(compactionError)
+            const failures = (previousFailure?.failures ?? 0) + 1
+            maintenanceFailures.set(projectRoot, {
+                failures,
+                retryAt: deps.now() + maintenanceBackoffMs(failures),
+                lastError: text,
+            })
+            if (previousFailure?.lastError !== text) {
+                deps.console.error(`[oc-fleet] loop compaction failed: ${text}`)
+            }
+        } finally {
+            if (leaseHeld) {
+                deps.maintenanceLease.release(projectRoot)
+            }
+            maintainingByRoot.delete(projectRoot)
         }
-        if (status?.paused !== true || typeof status.context_limit !== "number" || status.context_limit <= 0) {
-            return
-        }
-        const sessionID = await existingLoopSession(projectRoot)
-        if (!sessionID) {
-            return
-        }
-        const usage = await contextTokens(sessionID)
-        if (usage === null || usage < status.context_limit) {
-            return
-        }
-        const session = await observeSession(sessionID)
-        let decision: LoopDecision | undefined
-        try {
-            decision = await deps.engine(projectRoot).call<LoopDecision>(
-                "loop_decision",
-                {
-                    force: false,
-                    context_tokens: usage,
-                    session,
-                    compaction_failed: false,
-                },
-                projectRoot,
-            )
-        } catch (error) {
-            deps.console.warn(`[oc-fleet] could not evaluate paused loop context: ${message(error)}`)
-            return
-        }
-        if (decision?.action !== "compact") {
-            return
-        }
-        await compactLoopSession(sessionID, usage)
     }
 
     const loopSessionDeps: LoopSessionDeps = {
@@ -1888,6 +1946,7 @@ const serverDeps: FleetServerDeps = {
     engine: engineFor,
     loading: appendLoadingLog,
     loadingLogPath,
+    maintenanceLease: createFileMaintenanceLease(Date.now, (line) => console.warn(line)),
     uuid: randomUUID,
     now: Date.now,
     pid: process.pid,
@@ -1949,6 +2008,73 @@ function resultDimensions(result: unknown): { rows?: number; counts?: unknown } 
 
 function pausedMessage(reason?: string | null): string {
     return reason ? `fleet auto-ticks are paused: ${reason}` : "fleet auto-ticks are paused"
+}
+
+function maintenanceBackoffMs(failures: number): number {
+    return Math.min(POLL_MS * 2 ** Math.max(0, failures - 1), MAINTENANCE_BACKOFF_MAX_MS)
+}
+
+function isAlreadyExists(error: unknown): boolean {
+    return (error as { code?: string }).code === "EEXIST"
+}
+
+/**
+ * File-backed maintenance lease under `.fleet/loop` so every plugin instance
+ * serving the same root agrees on who may compact a paused loop. A lease that
+ * is older than the timeout is treated as abandoned and removed; the next poll
+ * acquires a fresh one. Lease failures never stop maintenance: they are
+ * reported once per root and the caller proceeds without cross-instance
+ * serialization.
+ */
+export function createFileMaintenanceLease(now: () => number, warn: (line: string) => void): MaintenanceLease {
+    const warned = new Map<string, string>()
+    const pathFor = (projectRoot: string) => join(projectRoot, ".fleet", "loop", "maintenance.lock")
+    const warnOnce = (projectRoot: string, error: unknown) => {
+        const text = message(error)
+        if (warned.get(projectRoot) === text) {
+            return
+        }
+        warned.set(projectRoot, text)
+        warn(`[oc-fleet] cannot use the loop maintenance lease; paused compaction may overlap: ${text}`)
+    }
+    return {
+        tryAcquire(projectRoot) {
+            const path = pathFor(projectRoot)
+            try {
+                mkdirSync(dirname(path), { recursive: true })
+                writeFileSync(path, String(now()), { flag: "wx" })
+                return true
+            } catch (error) {
+                if (!isAlreadyExists(error)) {
+                    warnOnce(projectRoot, error)
+                    return true
+                }
+            }
+            let acquiredAt = Number.NaN
+            try {
+                acquiredAt = Number.parseInt(readFileSync(path, "utf8"), 10)
+            } catch {
+                // A lease that vanished or cannot be read is treated as stale.
+            }
+            if (Number.isFinite(acquiredAt) && now() - acquiredAt < MAINTENANCE_LEASE_MS) {
+                return false
+            }
+            try {
+                rmSync(path, { force: true })
+            } catch (error) {
+                warnOnce(projectRoot, error)
+                return true
+            }
+            return false
+        },
+        release(projectRoot) {
+            try {
+                rmSync(pathFor(projectRoot), { force: true })
+            } catch (error) {
+                warn(`[oc-fleet] cannot release the loop maintenance lease: ${message(error)}`)
+            }
+        },
+    }
 }
 
 function message(error: unknown): string {
