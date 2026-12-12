@@ -94,6 +94,19 @@ public sealed class AssumptionEntity
     public string Status { get; set; } = "active";
 }
 
+public sealed class AttachmentEntity
+{
+    public string Id { get; set; } = string.Empty;
+    public string TaskId { get; set; } = string.Empty;
+    public string OriginalFileName { get; set; } = string.Empty;
+    public string DisplayName { get; set; } = string.Empty;
+    public string MediaType { get; set; } = string.Empty;
+    public long ByteSize { get; set; }
+    public string Sha256 { get; set; } = string.Empty;
+    public string CreatedAt { get; set; } = string.Empty;
+    public string StoragePath { get; set; } = string.Empty;
+}
+
 public sealed class FleetDbContext(DbContextOptions<FleetDbContext> options) : DbContext(options)
 {
     // The compiled model in CompiledModels/ is auto-discovered. Regenerate it after
@@ -107,6 +120,7 @@ public sealed class FleetDbContext(DbContextOptions<FleetDbContext> options) : D
     public DbSet<ReviewEntity> Reviews => Set<ReviewEntity>();
     public DbSet<VerificationEntity> Verifications => Set<VerificationEntity>();
     public DbSet<AssumptionEntity> Assumptions => Set<AssumptionEntity>();
+    public DbSet<AttachmentEntity> Attachments => Set<AttachmentEntity>();
 
     public string? GetMeta(string key, string? fallback = null) =>
         Meta.AsNoTracking().FirstOrDefault(entry => entry.Key == key)?.Value ?? fallback;
@@ -212,6 +226,21 @@ public sealed class FleetDbContext(DbContextOptions<FleetDbContext> options) : D
             entity.Property(item => item.Reversible).HasColumnName("reversible");
             entity.Property(item => item.Status).HasColumnName("status").HasDefaultValue("active");
         });
+        modelBuilder.Entity<AttachmentEntity>(entity =>
+        {
+            entity.ToTable("attachments");
+            entity.HasKey(item => item.Id);
+            entity.Property(item => item.Id).HasColumnName("id").IsRequired();
+            entity.Property(item => item.TaskId).HasColumnName("task_id").IsRequired();
+            entity.Property(item => item.OriginalFileName).HasColumnName("original_file_name").IsRequired();
+            entity.Property(item => item.DisplayName).HasColumnName("display_name").IsRequired();
+            entity.Property(item => item.MediaType).HasColumnName("media_type").IsRequired();
+            entity.Property(item => item.ByteSize).HasColumnName("byte_size");
+            entity.Property(item => item.Sha256).HasColumnName("sha256").IsRequired();
+            entity.Property(item => item.CreatedAt).HasColumnName("created_at").IsRequired();
+            entity.Property(item => item.StoragePath).HasColumnName("storage_path").IsRequired();
+            entity.HasIndex(item => item.TaskId).HasDatabaseName("idx_attachments_task");
+        });
     }
 
     private static void ConfigureTask(EntityTypeBuilder<TaskEntity> entity)
@@ -277,6 +306,24 @@ public sealed class FleetDbContext(DbContextOptions<FleetDbContext> options) : D
 
 public sealed class FleetDbContextFactory
 {
+    private const string CreateAttachmentsTableSql =
+        """
+        CREATE TABLE IF NOT EXISTS "attachments" (
+            "id" TEXT NOT NULL CONSTRAINT "PK_attachments" PRIMARY KEY,
+            "task_id" TEXT NOT NULL,
+            "original_file_name" TEXT NOT NULL,
+            "display_name" TEXT NOT NULL,
+            "media_type" TEXT NOT NULL,
+            "byte_size" INTEGER NOT NULL,
+            "sha256" TEXT NOT NULL,
+            "created_at" TEXT NOT NULL,
+            "storage_path" TEXT NOT NULL
+        )
+        """;
+
+    private const string CreateAttachmentsIndexSql =
+        """CREATE INDEX IF NOT EXISTS "idx_attachments_task" ON "attachments" ("task_id")""";
+
     private const int BusyTimeoutSeconds = 30;
     private readonly DbContextOptions<FleetDbContext> _options;
 
@@ -307,10 +354,40 @@ public sealed class FleetDbContextFactory
 
     public FleetDbContext Create() => new(_options);
 
+    /// <summary>
+    /// Applies the idempotent attachment schema upgrade to a populated board.
+    /// Board open and board initialization own this step; constructing the
+    /// factory performs no database I/O, so a read-only board can be inspected
+    /// without running DDL.
+    /// </summary>
+    internal void EnsureSchemaUpgraded()
+    {
+        // Boards created before attachments existed already have a populated
+        // database file, so EnsureCreated is a no-op for them. The DDL is
+        // idempotent, so every open can repeat it safely.
+        if (!File.Exists(DatabasePath) || new FileInfo(DatabasePath).Length == 0)
+        {
+            return;
+        }
+
+        using var context = Create();
+        UpgradeSchema(context);
+    }
+
     public void EnsureCreated()
     {
-        using var context = Create();
-        context.Database.EnsureCreated();
+        using (var context = Create())
+        {
+            context.Database.EnsureCreated();
+        }
+
+        EnsureSchemaUpgraded();
+    }
+
+    private static void UpgradeSchema(FleetDbContext context)
+    {
+        context.Database.ExecuteSqlRaw(CreateAttachmentsTableSql);
+        context.Database.ExecuteSqlRaw(CreateAttachmentsIndexSql);
     }
 }
 

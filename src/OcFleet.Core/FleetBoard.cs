@@ -9,15 +9,38 @@ public sealed partial class FleetBoard
 {
     private readonly FleetDbContextFactory _contexts;
     private readonly FleetConfig _config;
+    private readonly IAttachmentFileReader _attachmentReader;
+    private readonly IAttachmentFileWriter _attachmentWriter;
     private CapacitySnapshot? _capacitySnapshot;
     private DateTimeOffset _capacitySnapshotAt;
     private bool? _hasRemote;
 
     private FleetBoard(string root, FleetDbContextFactory contexts, FleetConfig config)
+        : this(root, contexts, config, new FileSystemAttachmentStore(root))
+    {
+    }
+
+    private FleetBoard(
+        string root,
+        FleetDbContextFactory contexts,
+        FleetConfig config,
+        IAttachmentFileStore attachments)
+        : this(root, contexts, config, attachments, attachments)
+    {
+    }
+
+    private FleetBoard(
+        string root,
+        FleetDbContextFactory contexts,
+        FleetConfig config,
+        IAttachmentFileReader attachmentReader,
+        IAttachmentFileWriter attachmentWriter)
     {
         Root = root;
         _contexts = contexts;
         _config = config;
+        _attachmentReader = attachmentReader;
+        _attachmentWriter = attachmentWriter;
     }
 
     public string Root { get; }
@@ -38,10 +61,14 @@ public sealed partial class FleetBoard
         return _capacitySnapshot;
     }
 
-    public static FleetBoard Open(string root) => new(
-        root,
-        new FleetDbContextFactory(root),
-        FleetConfig.Load(root));
+    public static FleetBoard Open(string root) => Open(root, new FileSystemAttachmentStore(root));
+
+    internal static FleetBoard Open(string root, IAttachmentFileStore attachments)
+    {
+        var contexts = new FleetDbContextFactory(root);
+        contexts.EnsureSchemaUpgraded();
+        return new FleetBoard(root, contexts, FleetConfig.Load(root), attachments);
+    }
 
     public FleetTask AddTask(AddTaskRequest request)
     {

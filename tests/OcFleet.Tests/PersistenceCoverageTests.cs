@@ -36,6 +36,13 @@ public sealed class PersistenceCoverageTests : IDisposable
         return factory;
     }
 
+    private static void DropAttachmentSchema(FleetDbContextFactory factory)
+    {
+        using var context = factory.Create();
+        context.Database.ExecuteSqlRaw("DROP INDEX IF EXISTS idx_attachments_task");
+        context.Database.ExecuteSqlRaw("DROP TABLE attachments");
+    }
+
     [Fact]
     public void FactoryRequiresExistingBoardUnlessCreateIsRequested()
     {
@@ -338,6 +345,20 @@ public sealed class PersistenceCoverageTests : IDisposable
             model,
             "assumptions",
             ["id", "task_id", "at", "text", "rationale", "reversible", "status"]);
+        AssertColumns<AttachmentEntity>(
+            model,
+            "attachments",
+            [
+                "id",
+                "task_id",
+                "original_file_name",
+                "display_name",
+                "media_type",
+                "byte_size",
+                "sha256",
+                "created_at",
+                "storage_path",
+            ]);
 
         AssertKey<MetaEntity>(model, "Key");
         AssertKey<TaskEntity>(model, "Id");
@@ -346,6 +367,7 @@ public sealed class PersistenceCoverageTests : IDisposable
         AssertKey<ReviewEntity>(model, "Id");
         AssertKey<VerificationEntity>(model, "Id");
         AssertKey<AssumptionEntity>(model, "Id");
+        AssertKey<AttachmentEntity>(model, "Id");
 
         AssertDefault<TaskEntity>(model, nameof(TaskEntity.Body), string.Empty);
         AssertDefault<TaskEntity>(model, nameof(TaskEntity.Status), TaskStatus.Backlog);
@@ -385,6 +407,137 @@ public sealed class PersistenceCoverageTests : IDisposable
         AssertIndex<EventEntity>(model, "idx_events_task", "TaskId", "Id");
         AssertIndex<ReviewEntity>(model, "idx_reviews_task", "TaskId", "Id");
         AssertIndex<VerificationEntity>(model, "idx_verifications_task", "TaskId", "Id");
+        AssertIndex<AttachmentEntity>(model, "idx_attachments_task", "TaskId");
+    }
+
+    [Fact]
+    public void AttachmentTableShapeMatchesTheModel()
+    {
+        var factory = CreateFactory();
+        using var context = factory.Create();
+
+        var columns = context.Database
+            .SqlQueryRaw<string>("SELECT name AS \"Value\" FROM pragma_table_info('attachments') ORDER BY cid")
+            .ToList();
+        var indexColumns = context.Database
+            .SqlQueryRaw<string>("SELECT name AS \"Value\" FROM pragma_index_info('idx_attachments_task') ORDER BY seqno")
+            .ToList();
+        var indexNames = context.Database
+            .SqlQueryRaw<string>("SELECT name AS \"Value\" FROM pragma_index_list('attachments') ORDER BY name")
+            .ToList()
+            .Where(name => name.StartsWith("idx_", StringComparison.Ordinal))
+            .ToList();
+
+        Assert.Equal(
+            [
+                "id",
+                "task_id",
+                "original_file_name",
+                "display_name",
+                "media_type",
+                "byte_size",
+                "sha256",
+                "created_at",
+                "storage_path",
+            ],
+            columns);
+        Assert.Equal(["task_id"], indexColumns);
+        Assert.Equal(["idx_attachments_task"], indexNames);
+    }
+
+    [Fact]
+    public void ConstructingTheFactoryDoesNotCreateTheAttachmentsTable()
+    {
+        var factory = CreateFactory();
+        DropAttachmentSchema(factory);
+
+        _ = new FleetDbContextFactory(_root);
+
+        using var context = factory.Create();
+        Assert.Empty(
+            context.Database
+                .SqlQueryRaw<string>(
+                    "SELECT name AS \"Value\" FROM sqlite_master WHERE type = 'table' AND name = 'attachments'")
+                .ToArray());
+    }
+
+    [Fact]
+    public void ConstructingTheFactoryDoesNotUpgradeAnEmptyBoardFile()
+    {
+        var boardPath = FleetRoot.BoardPath(_root);
+        Directory.CreateDirectory(Path.GetDirectoryName(boardPath)!);
+        File.WriteAllBytes(boardPath, []);
+
+        _ = new FleetDbContextFactory(_root, create: true);
+
+        Assert.Equal(0, new FileInfo(boardPath).Length);
+    }
+
+    [Fact]
+    public void EnsureSchemaUpgradedCreatesTheAttachmentsTable()
+    {
+        var factory = CreateFactory();
+        DropAttachmentSchema(factory);
+
+        factory.EnsureSchemaUpgraded();
+
+        using var context = factory.Create();
+        Assert.Equal(
+            ["attachments"],
+            context.Database
+                .SqlQueryRaw<string>(
+                    "SELECT name AS \"Value\" FROM sqlite_master WHERE type = 'table' AND name = 'attachments'")
+                .ToArray());
+        Assert.Equal(
+            ["task_id"],
+            context.Database
+                .SqlQueryRaw<string>("SELECT name AS \"Value\" FROM pragma_index_info('idx_attachments_task') ORDER BY seqno")
+                .ToArray());
+    }
+
+    [Fact]
+    public void EnsureCreatedBuildsTheFullSchemaOnAnEmptyBoardFile()
+    {
+        var boardPath = FleetRoot.BoardPath(_root);
+        Directory.CreateDirectory(Path.GetDirectoryName(boardPath)!);
+        File.WriteAllBytes(boardPath, []);
+        var factory = new FleetDbContextFactory(_root, create: true);
+
+        factory.EnsureCreated();
+
+        using var context = factory.Create();
+        Assert.True(context.Database.CanConnect());
+        Assert.Empty(context.Tasks);
+        Assert.Empty(context.Attachments);
+        Assert.Equal(
+            ["attachments"],
+            context.Database
+                .SqlQueryRaw<string>(
+                    "SELECT name AS \"Value\" FROM sqlite_master WHERE type = 'table' AND name = 'attachments'")
+                .ToArray());
+    }
+
+    [Fact]
+    public void EnsureSchemaUpgradedSkipsAMissingBoardFile()
+    {
+        var factory = new FleetDbContextFactory(_root, create: true);
+
+        factory.EnsureSchemaUpgraded();
+
+        Assert.False(File.Exists(FleetRoot.BoardPath(_root)));
+    }
+
+    [Fact]
+    public void EnsureSchemaUpgradedSkipsAnEmptyBoardFile()
+    {
+        var boardPath = FleetRoot.BoardPath(_root);
+        Directory.CreateDirectory(Path.GetDirectoryName(boardPath)!);
+        File.WriteAllBytes(boardPath, []);
+        var factory = new FleetDbContextFactory(_root, create: true);
+
+        factory.EnsureSchemaUpgraded();
+
+        Assert.Equal(0, new FileInfo(boardPath).Length);
     }
 
     [Fact]
