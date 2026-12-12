@@ -441,23 +441,28 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness();
         var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Review, title: "parent");
-        var deliveries = new FleetDeliveries(harness.Root);
-        _ = deliveries.Save(Delivery(parent, head: "parent-head"));
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(parent, head: "parent-new-head"));
         var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
-        Script(
-            harness.Process,
-            Ok(GithubFind(9, baseBranch: "fleet/" + parent)),
-            Ok(),
-            Ok(GithubFind(9, baseBranch: "fleet/" + parent)),
-            Ok());
-        _ = harness.Board.Deliver(child);
-        _ = deliveries.Update(parent, record => record with { HeadSha = "parent-new-head" });
+        _ = new FleetDeliveries(harness.Root).Save(new DeliveryRecord
+        {
+            TaskId = child,
+            Branch = "fleet/" + child,
+            Provider = "github",
+            BaseBranch = "fleet/" + parent,
+            StackParentId = parent,
+            StackOrder = 2,
+            StackBaseSha = "parent-head",
+            PullRequestNumber = 9,
+            Url = "https://github.com/acme/repo/pull/9",
+            HeadSha = Head,
+        });
+        Script(harness.Process, Ok(GithubFind(9, baseBranch: "fleet/" + parent)), Ok());
 
         var record = harness.Board.Deliver(child);
 
         Assert.Equal(parent, record.StackParentId);
         Assert.Equal("parent-head", record.StackBaseSha);
-        Assert.Equal(4, harness.Process.ProviderCalls.Count);
+        Assert.Equal(2, harness.Process.ProviderCalls.Count);
     }
 
     [Fact]
