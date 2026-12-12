@@ -513,7 +513,7 @@ public sealed class DeliveryTests
     {
         using var repo = new TestRepo();
         GitRunner.Ensure(repo.Root, "remote", "add", "origin", "https://github.com/example/repo.git");
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var task = board.AddTask(new AddTaskRequest
         {
             Title = "remote delivery",
@@ -563,7 +563,7 @@ public sealed class DeliveryTests
     {
         using var repo = new TestRepo();
         GitRunner.Ensure(repo.Root, "remote", "add", "origin", "https://github.com/example/repo.git");
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var task = board.AddTask(new AddTaskRequest
         {
             Title = "review delivery",

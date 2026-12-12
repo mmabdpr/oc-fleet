@@ -418,7 +418,7 @@ public sealed class BoardRendererCoverageTests
     public void PublicRenderDelegatesBoardStateAndOmitsArchivedTasks()
     {
         using var repo = new TempRepo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         _ = board.AddTask(new AddTaskRequest
         {
             Title = "Render me",

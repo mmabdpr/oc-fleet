@@ -1,5 +1,3 @@
-using Microsoft.Data.Sqlite;
-
 namespace OcFleet.Core;
 
 public static class FleetRoot
@@ -154,28 +152,9 @@ public static class FleetRoot
 
     public static string SyncLockPath(string root) => Path.Combine(SyncDir(root), SyncLockName);
 
-    public static bool HasBoard(string root)
-    {
-        var path = BoardPath(root);
-        try
-        {
-            if (!File.Exists(path) || new FileInfo(path).Length == 0) return false;
-            var connectionString = new SqliteConnectionStringBuilder
-            {
-                DataSource = path,
-                Mode = SqliteOpenMode.ReadOnly,
-            }.ToString();
-            using var connection = new SqliteConnection(connectionString);
-            connection.Open();
-            using var command = connection.CreateCommand();
-            command.CommandText = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tasks' LIMIT 1";
-            return command.ExecuteScalar() is not null;
-        }
-        catch
-        {
-            return false;
-        }
-    }
+    public static bool HasBoard(string root) => HasBoard(root, new SqliteBoardProbe());
+
+    internal static bool HasBoard(string root, IBoardProbe probe) => probe.HasBoard(root);
 
     public static string ExpandHome(string value)
     {

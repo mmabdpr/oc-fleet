@@ -16,19 +16,35 @@ public sealed class FleetSyncService
     private readonly IKanbanProvider? _provider;
     private readonly FleetSyncStore _store;
     private readonly ISyncLock _lock;
+    private readonly IBoardSource _boards;
     private FleetBoard? _board;
 
     public FleetSyncService(string root, IKanbanProvider? provider = null)
-        : this(root, provider, null)
+        : this(root, provider, (ISyncLock?)null)
+    {
+    }
+
+    public FleetSyncService(string root, IKanbanProvider? provider, IBoardSource boards)
+        : this(root, provider, null, boards)
     {
     }
 
     internal FleetSyncService(string root, IKanbanProvider? provider, ISyncLock? syncLock)
+        : this(root, provider, syncLock, new SqliteBoardSource())
+    {
+    }
+
+    internal FleetSyncService(
+        string root,
+        IKanbanProvider? provider,
+        ISyncLock? syncLock,
+        IBoardSource boards)
     {
         _root = root;
         _provider = provider;
         _store = new FleetSyncStore(root);
         _lock = syncLock ?? new StoreSyncLock(_store);
+        _boards = boards;
     }
 
     /// <summary>
@@ -957,7 +973,7 @@ public sealed class FleetSyncService
     }
 
     private FleetBoard Board() =>
-        _board ??= FleetBoard.Open(_root);
+        _board ??= _boards.Open(_root);
 
     private IKanbanProvider ResolveProvider(string provider) =>
         _provider ?? KanbanProviders.Create(_root, provider);

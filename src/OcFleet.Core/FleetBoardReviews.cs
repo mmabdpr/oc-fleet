@@ -26,17 +26,35 @@ public sealed class FleetBoardReviews
     private readonly string _path;
     private readonly string _lockPath;
     private readonly IClock _clock;
+    private readonly IBoardSource _boards;
+    private readonly IBoardProbe _probe;
 
     public FleetBoardReviews(string root) : this(root, new SystemClock())
     {
     }
 
+    public FleetBoardReviews(string root, IBoardSource boards, IBoardProbe probe)
+        : this(root, new SystemClock(), boards, probe)
+    {
+    }
+
     internal FleetBoardReviews(string root, IClock clock)
+        : this(root, clock, new SqliteBoardSource(), new SqliteBoardProbe())
+    {
+    }
+
+    internal FleetBoardReviews(
+        string root,
+        IClock clock,
+        IBoardSource boards,
+        IBoardProbe probe)
     {
         _root = root;
         _path = FleetRoot.BoardReviewsPath(root);
         _lockPath = Path.Combine(root, FleetRoot.FleetDir, "board-review.lock");
         _clock = clock;
+        _boards = boards;
+        _probe = probe;
     }
 
     public BoardReviewState Load()
@@ -61,8 +79,8 @@ public sealed class FleetBoardReviews
     {
         var state = Load();
         var interval = state.IntervalDays <= 0 ? 7 : state.IntervalDays;
-        var hasTasks = FleetRoot.HasBoard(_root)
-                       && FleetBoard.Open(_root).ListTasks(limit: 1).Count > 0;
+        var hasTasks = _probe.HasBoard(_root)
+                       && _boards.Open(_root).ListTasks(limit: 1).Count > 0;
         if (!hasTasks)
         {
             return new BoardReviewStatus { Due = false, IntervalDays = interval, TaskId = state.TaskId };

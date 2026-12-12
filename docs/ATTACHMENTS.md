@@ -97,8 +97,8 @@ clients never upload attachment bytes to a remote service automatically.
 
 The attachments table was added after the first board schema shipped.
 `EnsureCreated()` is a no-op on an existing populated database, so opening a
-board with `FleetBoard.Open` runs an idempotent upgrade before any attachment
-operation:
+board through `SqliteBoardStore` runs an idempotent upgrade before any
+attachment operation:
 
 - it creates the `attachments` table with `CREATE TABLE IF NOT EXISTS` and the
   exact column shape used by the EF model;

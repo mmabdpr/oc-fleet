@@ -82,7 +82,7 @@ public sealed class MultiRootEngineTests
     }
 
     private static void AddBacklogTask(string root, string title) =>
-        _ = FleetBoard.Open(root).AddTask(new AddTaskRequest
+        _ = TestBoards.Open(root).AddTask(new AddTaskRequest
         {
             Title = title,
             Ready = false,

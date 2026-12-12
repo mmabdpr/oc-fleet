@@ -9,7 +9,7 @@ public sealed class IntegrationTests
     public void ConflictBlocksTheTaskAndCreatesAReadyResolver()
     {
         using var repo = new TestRepo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var first = AddReady(board, "first");
         var second = AddReady(board, "second");
 
@@ -45,7 +45,7 @@ public sealed class IntegrationTests
     public void UnrelatedDirtyFilesDoNotBlockPromotion()
     {
         using var repo = new TestRepo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         File.WriteAllText(Path.Combine(repo.Root, "notes.txt"), "base\n");
         GitRunner.Ensure(repo.Root, "add", "notes.txt");
         GitRunner.Ensure(repo.Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "notes");
@@ -71,7 +71,7 @@ public sealed class IntegrationTests
     public void OverlappingDirtyFilesBlockPromotionWithoutDataLoss()
     {
         using var repo = new TestRepo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var task = AddReady(board, "overlap");
         var claimed = board.ClaimNext()!;
         Commit(repo.Root, claimed.Worktree!, "candidate");

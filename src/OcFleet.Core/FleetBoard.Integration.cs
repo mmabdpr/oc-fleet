@@ -13,8 +13,8 @@ public sealed partial class FleetBoard
 {
     private readonly IGit _git = GitRunnerAdapter.Instance;
 
-    internal FleetBoard(string root, FleetDbContextFactory contexts, FleetConfig config, IGit git)
-        : this(root, contexts, config)
+    internal FleetBoard(string root, IBoardStore store, FleetConfig config, IGit git)
+        : this(root, store, config)
     {
         _git = git;
     }
@@ -34,7 +34,7 @@ public sealed partial class FleetBoard
         }
         else if (auto)
         {
-            using var database = _contexts.Create();
+            using var database = _store.Create();
             ids = database.Tasks
                 .AsNoTracking()
                 .Where(task => task.Status == TaskStatus.Done && task.IntegratedAt == null)
@@ -112,7 +112,7 @@ public sealed partial class FleetBoard
         var removed = new List<string>();
         var skipped = new List<GcSkipped>();
         List<TaskEntity> rows;
-        using (var database = _contexts.Create())
+        using (var database = _store.Create())
         {
             rows = database.Tasks
                 .AsNoTracking()
@@ -170,7 +170,7 @@ public sealed partial class FleetBoard
     private void ClearWorktree(string taskId, string actor = "fleet", bool log = false) =>
         WriteWithRetry(() =>
         {
-            using var database = _contexts.Create();
+            using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
             var entity = database.Tasks.SingleOrDefault(task => task.Id == taskId);
             if (entity is not null)
@@ -247,7 +247,7 @@ public sealed partial class FleetBoard
 
             WriteWithRetry(() =>
             {
-                using var database = _contexts.Create();
+                using var database = _store.Create();
                 using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
                 database.LogEvent(task.Id, "integration_conflict", actor, new { files });
                 database.SaveChanges();
@@ -274,7 +274,7 @@ public sealed partial class FleetBoard
         var stamp = FleetTime.UtcNow();
         WriteWithRetry(() =>
         {
-            using var database = _contexts.Create();
+            using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
             var entity = database.Tasks.Single(item => item.Id == task.Id);
             entity.IntegratedAt = stamp;
@@ -336,7 +336,7 @@ public sealed partial class FleetBoard
         }
         else
         {
-            using var database = _contexts.Create();
+            using var database = _store.Create();
             var baseBranch = database.GetMeta("base_branch") ?? _config.BaseBranch ?? "main";
             if (!_git.RefExists(Root, baseBranch))
             {
@@ -381,7 +381,7 @@ public sealed partial class FleetBoard
 
         WriteWithRetry(() =>
         {
-            using var database = _contexts.Create();
+            using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
             database.LogEvent(
                 null,
@@ -415,7 +415,7 @@ public sealed partial class FleetBoard
         }
 
         string baseBranch;
-        using (var database = _contexts.Create())
+        using (var database = _store.Create())
         {
             baseBranch = database.GetMeta("base_branch") ?? _config.BaseBranch ?? "main";
         }
@@ -445,7 +445,7 @@ public sealed partial class FleetBoard
         };
         WriteWithRetry(() =>
         {
-            using var database = _contexts.Create();
+            using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
             database.LogEvent(
                 null,

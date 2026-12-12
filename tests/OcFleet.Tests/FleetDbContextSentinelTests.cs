@@ -21,7 +21,7 @@ public sealed class FleetDbContextSentinelTests : IDisposable
     [Fact]
     public void AddTaskPersistsSentinelEqualSizeRiskReviewCountAndPriority()
     {
-        var board = FleetBoard.Open(_root);
+        var board = TestBoards.Open(_root);
 
         var task = board.AddTask(new AddTaskRequest
         {

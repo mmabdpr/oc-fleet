@@ -731,7 +731,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+        var board = new FleetBoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
         var task = board.AddTask(new AddTaskRequest { Title = "First" });
@@ -745,7 +745,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+        var board = new FleetBoardAdapter(TestBoards.Open(repo.Root));
         _ = board.AddTask(new AddTaskRequest { Title = "First" });
 
         // Act
@@ -764,7 +764,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+        var board = new FleetBoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
         var exception = Record.Exception(
@@ -780,7 +780,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+        var board = new FleetBoardAdapter(TestBoards.Open(repo.Root));
         _ = board.AddTask(new AddTaskRequest { Title = "First" });
         _ = board.AddTask(new AddTaskRequest { Title = "Second" });
 
@@ -796,7 +796,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+        var board = new FleetBoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
         var exception = Record.Exception(() => board.AddDependency("T-9999", "T-0001"));
@@ -811,7 +811,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+        var board = new FleetBoardAdapter(TestBoards.Open(repo.Root));
         _ = board.AddTask(new AddTaskRequest { Title = "First" });
         _ = board.AddTask(new AddTaskRequest { Title = "Second" });
 
@@ -832,7 +832,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+        var board = new FleetBoardAdapter(TestBoards.Open(repo.Root));
         _ = board.AddTask(new AddTaskRequest { Title = "First" });
         _ = board.AddTask(new AddTaskRequest { Title = "Second" });
 
@@ -853,7 +853,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+        var board = new FleetBoardAdapter(TestBoards.Open(repo.Root));
         _ = board.AddTask(new AddTaskRequest { Title = "First" });
 
         // Act
@@ -868,7 +868,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+        var board = new FleetBoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
         var exception = Record.Exception(() => board.GetTask("T-9999", includeReviews: false, includeAttachments: false));
@@ -883,7 +883,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+        var board = new FleetBoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
         var status = board.StatusSummary();
@@ -897,7 +897,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+        var board = new FleetBoardAdapter(TestBoards.Open(repo.Root));
         _ = board.AddTask(new AddTaskRequest { Title = "First" });
 
         // Act
@@ -912,7 +912,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+        var board = new FleetBoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
         var task = board.ClaimNext("worker", session: null, leaseMinutes: null);
@@ -926,7 +926,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+        var board = new FleetBoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
         var exception = Record.Exception(
@@ -942,7 +942,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+        var board = new FleetBoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
         var exception = Record.Exception(() => board.AttachSession("T-9999", "session"));
@@ -957,7 +957,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+        var board = new FleetBoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
         var exception = Record.Exception(() => board.Heartbeat("T-9999", minutes: null));
@@ -972,7 +972,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+        var board = new FleetBoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
         var exception = Record.Exception(
@@ -988,7 +988,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+        var board = new FleetBoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
         var exception = Record.Exception(() => board.Handoff("T-9999", "note", "next"));
@@ -1003,7 +1003,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+        var board = new FleetBoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
         var exception = Record.Exception(
@@ -1019,7 +1019,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+        var board = new FleetBoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
         var exception = Record.Exception(
@@ -1042,7 +1042,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+        var board = new FleetBoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
         var exception = Record.Exception(
@@ -1058,7 +1058,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+        var board = new FleetBoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
         var exception = Record.Exception(
@@ -1074,7 +1074,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+        var board = new FleetBoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
         var exception = Record.Exception(() => board.Deliver("T-9999", "tester"));
@@ -1089,7 +1089,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+        var board = new FleetBoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
         var exception = Record.Exception(() => board.RefreshDelivery("T-9999", "tester"));
@@ -1104,7 +1104,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+        var board = new FleetBoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
         var exception = Record.Exception(
@@ -1125,7 +1125,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+        var board = new FleetBoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
         var exception = Record.Exception(() => board.MergeDelivery("T-9999", "tester"));
@@ -1140,7 +1140,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+        var board = new FleetBoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
         var result = board.Integrate(
@@ -1160,7 +1160,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+        var board = new FleetBoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
         var result = board.GarbageCollect(force: false, dryRun: true, actor: "tester");
@@ -1174,7 +1174,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+        var board = new FleetBoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
         var exception = Record.Exception(() => board.BlockTask("T-9999", "reason", "tester"));
@@ -1189,7 +1189,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+        var board = new FleetBoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
         var exception = Record.Exception(() => board.CancelTask("T-9999", "reason", "tester"));
@@ -1204,7 +1204,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+        var board = new FleetBoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
         var exception = Record.Exception(() => board.Unblock("T-9999", "tester"));
@@ -1219,7 +1219,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+        var board = new FleetBoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
         var exception = Record.Exception(() => board.Retry("T-9999", "tester"));
@@ -1234,7 +1234,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+        var board = new FleetBoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
         var recovered = board.Recover("tester");
@@ -1248,7 +1248,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+        var board = new FleetBoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
         var assumptions = board.ListAssumptions();
@@ -1262,7 +1262,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+        var board = new FleetBoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
         var assumption = board.AddAssumption("text", string.Empty, taskId: null, reversible: true, actor: "tester");
@@ -1276,7 +1276,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+        var board = new FleetBoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
         var exception = Record.Exception(() => board.ArchiveTask("T-9999", "reason", "tester"));
@@ -1291,7 +1291,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+        var board = new FleetBoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
         var exception = Record.Exception(() => board.RestoreTask("T-9999", "tester"));
@@ -1306,7 +1306,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+        var board = new FleetBoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
         var stats = board.Stats();
@@ -1320,7 +1320,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+        var board = new FleetBoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
         var text = board.Render("text");
@@ -1334,7 +1334,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = new FleetBoardAdapter(FleetBoard.Open(repo.Root));
+        var board = new FleetBoardAdapter(TestBoards.Open(repo.Root));
 
         // Act
         var text = board.Render("markdown");
