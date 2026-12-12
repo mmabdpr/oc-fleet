@@ -120,19 +120,53 @@ export function createBrowserFileInput(): HTMLInputElement {
     return document.createElement("input")
 }
 
+/** Register a cancellation signal for hosts without the file input cancel event. */
+export type PickerFallback = (cancel: () => void) => () => void
+
+/** Default fallback: treat a window focus after the dialog as a cancelled pick. */
+export function cancelOnWindowFocus(cancel: () => void): () => void {
+    const listener = () => cancel()
+    window.addEventListener("focus", listener)
+    return () => window.removeEventListener("focus", listener)
+}
+
 /** Build a GUI picker over the browser file input boundary. */
 export function createBrowserAttachmentPicker(
     createInput: () => HTMLInputElement,
+    fallback: PickerFallback = cancelOnWindowFocus,
 ): () => Promise<AttachmentPick | undefined> {
     return () =>
         new Promise((resolve, reject) => {
             const input = createInput()
             input.type = "file"
             input.style.display = "none"
+            let settled = false
+            let reading = false
+            let stopFallback: (() => void) | undefined
+            const settle = (done: () => void) => {
+                if (settled) return
+                settled = true
+                stopFallback?.()
+                input.remove()
+                done()
+            }
             input.addEventListener("change", () => {
-                readPickedFileFromInput(input).then(resolve, reject)
+                reading = true
+                readPickedFileFromInput(input).then(
+                    (pick) => settle(() => resolve(pick)),
+                    (error: unknown) => settle(() => reject(error)),
+                )
             })
-            input.addEventListener("cancel", () => resolve(undefined))
+            input.addEventListener("cancel", () => settle(() => resolve(undefined)))
+            document.body.append(input)
+            stopFallback = fallback(() => {
+                if (reading) return
+                settle(() => resolve(undefined))
+            })
+            if (settled) {
+                stopFallback()
+                stopFallback = undefined
+            }
             input.click()
         })
 }
