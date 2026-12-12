@@ -708,6 +708,83 @@ public sealed class FleetBoardCoverageTests
         Assert.Empty(fixture.Board.BoardTasks());
     }
 
+    [Theory]
+    [InlineData(TaskStatus.Done, true)]
+    [InlineData(TaskStatus.Cancelled, true)]
+    [InlineData(TaskStatus.Backlog, false)]
+    [InlineData(TaskStatus.Ready, false)]
+    [InlineData(TaskStatus.Doing, false)]
+    [InlineData(TaskStatus.Review, false)]
+    [InlineData(TaskStatus.Blocked, false)]
+    public void GetTaskTreatsOnlyDoneAndCancelledDependenciesAsDone(
+        TaskStatus dependencyStatus,
+        bool expected)
+    {
+        // Arrange
+        using var fixture = new BoardFixture();
+        fixture.SeedTask("T-0800", TaskStatus.Ready);
+        fixture.SeedDependency("T-0800", "T-0801");
+        fixture.SeedTask("T-0801", dependencyStatus);
+
+        // Act
+        var dependent = fixture.Board.GetTask("T-0800");
+
+        // Assert
+        Assert.Equal(expected, dependent.DepsDone);
+    }
+
+    [Theory]
+    [InlineData(TaskStatus.Done, true)]
+    [InlineData(TaskStatus.Cancelled, true)]
+    [InlineData(TaskStatus.Backlog, false)]
+    [InlineData(TaskStatus.Ready, false)]
+    [InlineData(TaskStatus.Doing, false)]
+    [InlineData(TaskStatus.Review, false)]
+    [InlineData(TaskStatus.Blocked, false)]
+    public void StatusSummaryReportsReadyTasksClaimableOnlyWhenDependenciesAreSatisfied(
+        TaskStatus dependencyStatus,
+        bool expected)
+    {
+        // Arrange
+        using var fixture = new BoardFixture();
+        fixture.SeedTask("T-0810", TaskStatus.Ready);
+        fixture.SeedDependency("T-0810", "T-0811");
+        fixture.SeedTask("T-0811", dependencyStatus);
+
+        // Act
+        var status = fixture.Board.StatusSummary();
+
+        // Assert
+        if (expected)
+        {
+            Assert.True(status.Ready.Single(task => task.Id == "T-0810").Claimable);
+        }
+        else
+        {
+            Assert.DoesNotContain(status.Ready, task => task.Id == "T-0810");
+        }
+    }
+
+    [Fact]
+    public void ListTasksTreatsCancelledDependenciesAsSatisfiedAndActiveOnesAsUnmet()
+    {
+        // Arrange
+        using var fixture = new BoardFixture();
+        fixture.SeedTask("T-0820", TaskStatus.Ready);
+        fixture.SeedDependency("T-0820", "T-0821");
+        fixture.SeedTask("T-0821", TaskStatus.Cancelled);
+        fixture.SeedTask("T-0822", TaskStatus.Ready);
+        fixture.SeedDependency("T-0822", "T-0823");
+        fixture.SeedTask("T-0823", TaskStatus.Blocked);
+
+        // Act
+        var tasks = fixture.Board.ListTasks();
+
+        // Assert
+        Assert.True(tasks.Single(task => task.Id == "T-0820").DepsDone);
+        Assert.False(tasks.Single(task => task.Id == "T-0822").DepsDone);
+    }
+
     [Fact]
     public void ListTasksHydratesApprovalsVerificationAndFinishReadiness()
     {
@@ -865,7 +942,7 @@ public sealed class FleetBoardCoverageTests
             "status is doing",
             FleetBoard.ClaimReason("T-0001", TaskStatus.Doing, true, 0, TaskSize.S, [], [], auto, 3));
         Assert.Equal(
-            "dependencies are not done",
+            "dependencies must be done or cancelled",
             FleetBoard.ClaimReason("T-0001", TaskStatus.Ready, false, 0, TaskSize.S, [], [], auto, 3));
         Assert.Equal(
             "retry limit reached",

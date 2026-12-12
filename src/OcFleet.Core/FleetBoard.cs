@@ -527,18 +527,12 @@ public sealed partial class FleetBoard
             .ToArray();
         var depStatuses = allDepIds.Length == 0
             ? new Dictionary<string, TaskStatus>(StringComparer.Ordinal)
-            : database.Tasks
-                .AsNoTracking()
-                .Where(task => allDepIds.Contains(task.Id))
-                .Select(task => new { task.Id, task.Status })
-                .ToArray()
-                .ToDictionary(static task => task.Id, static task => task.Status, StringComparer.Ordinal);
+            : ReadDependencyStatuses(database, allDepIds);
         var depsDone = new Dictionary<string, bool>(trackedIds.Length, StringComparer.Ordinal);
         foreach (var id in trackedIds)
         {
             var values = deps.GetValueOrDefault(id);
-            depsDone[id] = values is null
-                           || values.All(dep => depStatuses.GetValueOrDefault(dep) == TaskStatus.Done);
+            depsDone[id] = values is null || DependenciesSatisfied(values, depStatuses);
         }
 
         var reviewIds = review.Select(static row => row.Id).ToArray();
@@ -979,12 +973,7 @@ public sealed partial class FleetBoard
             .ToArray();
         var depStatuses = allDeps.Length == 0
             ? new Dictionary<string, TaskStatus>(StringComparer.Ordinal)
-            : database.Tasks
-                .AsNoTracking()
-                .Where(task => allDeps.Contains(task.Id))
-                .Select(task => new { task.Id, task.Status })
-                .ToArray()
-                .ToDictionary(static task => task.Id, static task => task.Status, StringComparer.Ordinal);
+            : ReadDependencyStatuses(database, allDeps);
 
         var reviewRows = database.Reviews
             .AsNoTracking()
@@ -1015,7 +1004,7 @@ public sealed partial class FleetBoard
             var entity = entities[index];
             var task = entity.ToDomain();
             var deps = depsByTask.GetValueOrDefault(task.Id) ?? [];
-            var depsDone = deps.All(dep => depStatuses.GetValueOrDefault(dep) == TaskStatus.Done);
+            var depsDone = DependenciesSatisfied(deps, depStatuses);
             var stats = ReviewStatsFor(reviewsByTask.GetValueOrDefault(task.Id) ?? [], task.HeadSha);
             var verified = verifiedByTask.TryGetValue(task.Id, out var heads)
                            && heads.Any(head => task.HeadSha is null || head is null || head == task.HeadSha);
@@ -1066,9 +1055,7 @@ public sealed partial class FleetBoard
             })
             .ToList();
         var depsDone = depIds.Count == 0
-                       || database.Tasks.Count(
-                           candidate => depIds.Contains(candidate.Id) && candidate.Status == TaskStatus.Done)
-                       == depIds.Count;
+                       || DependenciesSatisfied(depIds, ReadDependencyStatuses(database, depIds));
         var stats = ReadReviewStats(database, task.Id, task.HeadSha);
         var verified = ReadVerified(database, task.Id, task.HeadSha);
         var leaseExpired = FleetTime.Parse(task.LeaseUntil) is { } lease
@@ -1102,6 +1089,28 @@ public sealed partial class FleetBoard
             Events = ReadEvents(database, task.Id),
         };
     }
+
+    /// <summary>
+    /// A dependency is satisfied when it is done or cancelled. A cancelled
+    /// prerequisite was deliberately abandoned, so it no longer gates its
+    /// dependents; the dependent stays responsible for re-scoping around the
+    /// missing work. Every other dependency status still requires Done.
+    /// </summary>
+    private static bool DependenciesSatisfied(
+        IReadOnlyList<string> dependencies,
+        IReadOnlyDictionary<string, TaskStatus> statuses) =>
+        dependencies.All(dependency =>
+            statuses.GetValueOrDefault(dependency) is TaskStatus.Done or TaskStatus.Cancelled);
+
+    private static Dictionary<string, TaskStatus> ReadDependencyStatuses(
+        FleetDbContext database,
+        IReadOnlyList<string> dependencyIds) =>
+        database.Tasks
+            .AsNoTracking()
+            .Where(candidate => dependencyIds.Contains(candidate.Id))
+            .Select(candidate => new { candidate.Id, candidate.Status })
+            .ToArray()
+            .ToDictionary(static task => task.Id, static task => task.Status, StringComparer.Ordinal);
 
     private static ReviewStats ReviewStatsFor(IReadOnlyList<StatusReviewRow> rows, string? headSha)
     {
@@ -1273,7 +1282,7 @@ public sealed partial class FleetBoard
 
         if (!depsDone)
         {
-            return "dependencies are not done";
+            return "dependencies must be done or cancelled";
         }
 
         if (attempts >= maxAttempts)
