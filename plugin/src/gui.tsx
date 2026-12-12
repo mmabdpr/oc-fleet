@@ -120,14 +120,33 @@ export function createBrowserFileInput(): HTMLInputElement {
     return document.createElement("input")
 }
 
-/** Register a cancellation signal for hosts without the file input cancel event. */
+/**
+ * Register a cancellation signal for hosts without the file input cancel event.
+ * There is deliberately no `hostSupportsCancel` capability export: a global
+ * `oncancel` probe does not prove the file input fires `cancel`, so the fallback
+ * is registered on every host and a real `cancel` event settles first.
+ */
 export type PickerFallback = (cancel: () => void) => () => void
 
-/** Default fallback: treat a window focus after the dialog as a cancelled pick. */
+/**
+ * Default fallback: treat a window focus after the dialog as a cancelled pick.
+ * The cancel signal is deferred one task because some hosts fire `focus` before
+ * the `change` event installs the selected `FileList`; the picker re-checks its
+ * state and the input before accepting the cancel.
+ */
 export function cancelOnWindowFocus(cancel: () => void): () => void {
-    const listener = () => cancel()
+    let stopped = false
+    const listener = () => {
+        setTimeout(() => {
+            if (stopped) return
+            cancel()
+        }, 0)
+    }
     window.addEventListener("focus", listener)
-    return () => window.removeEventListener("focus", listener)
+    return () => {
+        stopped = true
+        window.removeEventListener("focus", listener)
+    }
 }
 
 /** Build a GUI picker over the browser file input boundary. */
@@ -162,18 +181,20 @@ export function createBrowserAttachmentPicker(
             // Some hosts expose an oncancel handler without firing input cancel, so register the
             // focus fallback everywhere; settle stays idempotent and selection/reading wins.
             stopFallback = fallback(() => {
-                // A focus can arrive before the change event while files are already set.
-                if (reading || input.files?.length) return
+                // A deferred focus can race the change event; a selection, an in-flight read,
+                // or a late cancel after settle must never drop a picked file.
+                if (settled || reading || input.files?.length) return
                 settle(() => resolve(undefined))
             })
             if (settled) {
                 stopFallback()
                 stopFallback = undefined
-            }
-            try {
-                input.click()
-            } catch (error) {
-                settle(() => reject(error))
+            } else {
+                try {
+                    input.click()
+                } catch (error) {
+                    settle(() => reject(error))
+                }
             }
         })
 }
