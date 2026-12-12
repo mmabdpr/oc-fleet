@@ -77,9 +77,10 @@ public sealed record DeliveryStackPlan(
 
 /// <summary>
 /// Derives a task's delivery base and stack position from its parent and
-/// dependency metadata. An in-flight parent or dependency with a branch is a
-/// stack parent; a completed dependency already merged into the configured
-/// base is not. An explicit override always wins over the derived base.
+/// dependency metadata. A parent or dependency whose branch still holds
+/// unmerged work is a stack parent; one whose delivery already merged into the
+/// configured base is not. An explicit override always wins over the derived
+/// base.
 /// </summary>
 public static class DeliveryStackPlanner
 {
@@ -102,32 +103,52 @@ public static class DeliveryStackPlanner
     }
 
     /// <summary>
-    /// A parent is a stack parent only when its branch exists and it is still
-    /// in flight. Plain dependencies are considered after the parent, and only
-    /// the same in-flight rule qualifies them.
+    /// A parent link wins over dependency links. Dependencies are considered
+    /// in declaration order (the board stores them ordinally), so a task with
+    /// several unmerged dependencies has one deterministic stack parent. A
+    /// self link is a malformed cycle and is ignored rather than targeting the
+    /// task's own branch.
     /// </summary>
     private static FleetTask? FindStackParent(
         FleetTask task,
         IReadOnlyDictionary<string, FleetTask> tasks)
     {
         if (task.ParentId is { } parentId
+            && !string.Equals(parentId, task.Id, StringComparison.Ordinal)
             && tasks.TryGetValue(parentId, out var parent)
             && IsStackParent(parent))
         {
             return parent;
         }
 
-        return task.Deps
-            .Where(tasks.ContainsKey)
-            .Select(dependency => tasks[dependency])
-            .Where(IsStackParent)
-            .OrderBy(candidate => candidate.Id, StringComparer.Ordinal)
-            .FirstOrDefault();
+        foreach (var dependency in task.Deps)
+        {
+            if (string.Equals(dependency, task.Id, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (tasks.TryGetValue(dependency, out var candidate) && IsStackParent(candidate))
+            {
+                return candidate;
+            }
+        }
+
+        return null;
     }
 
+    /// <summary>
+    /// The persisted delivery merge state is authoritative: a Done task whose
+    /// delivery has not merged still needs its branch as the child base, while
+    /// a merged delivery is already in the configured base regardless of the
+    /// task status. Tasks that never produced delivery state fall back to their
+    /// in-flight status.
+    /// </summary>
     private static bool IsStackParent(FleetTask task) =>
         !string.IsNullOrWhiteSpace(task.Branch)
-        && task.Status is TaskStatus.Doing or TaskStatus.Review;
+        && task.Status != TaskStatus.Cancelled
+        && task.Delivery is not { Merged: true }
+        && (task.Delivery is not null || task.Status is TaskStatus.Doing or TaskStatus.Review);
 
     /// <summary>
     /// Counts the task and each stack ancestor. The seen set stops a malformed
