@@ -96,6 +96,7 @@ public sealed class AttachmentTests : IDisposable
     [InlineData("report\tfinal:2026?.txt", "report_final_2026_.txt")]
     [InlineData("a/b.txt", "a_b.txt")]
     [InlineData("  spaced.txt  ", "spaced.txt")]
+    [InlineData(".", "attachment")]
     [InlineData("..", "attachment")]
     [InlineData("   ", "attachment")]
     public void BuildDisplayNameSanitizesUnsafeCharacters(string fileName, string expected)
