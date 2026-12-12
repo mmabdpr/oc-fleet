@@ -652,7 +652,9 @@ public sealed partial class FleetBoard
         }
 
         var delivery = task.Delivery;
-        if (HasRemote && delivery?.Merged != true)
+        var remoteDeliveryMissing = HasRemote && delivery?.Merged != true;
+        var noDiffBase = remoteDeliveryMissing ? NoDiffBase(task, delivery) : null;
+        if (remoteDeliveryMissing && noDiffBase is null)
         {
             throw new FleetException(
                 $"{taskId} has no merged remote delivery; push the branch, open a PR/MR, "
@@ -715,6 +717,15 @@ public sealed partial class FleetBoard
             entity.Owner = null;
             entity.OwnerSession = null;
             entity.LeaseUntil = null;
+            if (noDiffBase is not null)
+            {
+                database.LogEvent(
+                    taskId,
+                    "finish_no_diff",
+                    actor,
+                    new { base_ref = noDiffBase, ahead = 0 });
+            }
+
             database.LogEvent(
                 taskId,
                 "finished",
@@ -727,12 +738,40 @@ public sealed partial class FleetBoard
                     required = task.ReviewCount,
                     delivery_url = delivery?.Url,
                     merge_sha = delivery?.MergeSha,
+                    no_diff_base = noDiffBase,
                 });
             database.SaveChanges();
             transaction.Commit();
             return true;
         });
         return GetTask(taskId, includeReviews: true);
+    }
+
+    /// <summary>
+    /// A report-only task changes no tracked files, so its branch is identical
+    /// to the delivery base and no pull/merge request can exist. Prove that
+    /// locally from git history: the task branch has zero commits ahead of the
+    /// configured base. Returns the resolved base ref used as evidence, or null
+    /// when the branch has its own commits or the base cannot be resolved; in
+    /// that case the normal remote-delivery gate applies.
+    /// </summary>
+    private string? NoDiffBase(FleetTask task, DeliveryRecord? delivery)
+    {
+        if (string.IsNullOrWhiteSpace(task.Worktree))
+        {
+            return null;
+        }
+
+        var baseBranch = delivery?.BaseBranchOverride;
+        if (string.IsNullOrWhiteSpace(baseBranch))
+        {
+            baseBranch = BaseBranch();
+        }
+
+        var originBase = $"origin/{baseBranch}";
+        var baseRef = GitRunner.RefExists(task.Worktree, originBase) ? originBase : baseBranch;
+        var ahead = GitRunner.Out(task.Worktree, ["rev-list", "--count", $"{baseRef}..HEAD"]);
+        return ahead == "0" ? baseRef : null;
     }
 
     public FleetTask BlockTask(string taskId, string reason, string actor = "fleet")

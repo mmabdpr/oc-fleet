@@ -780,6 +780,81 @@ public sealed class LifecycleCoverageTests
         Assert.Equal("candidate_moved", movedError.Code);
     }
 
+    [Fact]
+    public void FinishAllowsAReviewedNoCommitTaskOnARemoteBackedBoard()
+    {
+        // Arrange
+        using var repo = new Repo();
+        var remote = Path.Combine(repo.Root, "origin.git");
+        GitRunner.Ensure(repo.Root, "init", "-q", "--bare", "--initial-branch=main", remote);
+        GitRunner.Ensure(repo.Root, "remote", "add", "origin", remote);
+        GitRunner.Ensure(repo.Root, "push", "-q", "origin", "main");
+        GitRunner.Ensure(repo.Root, "fetch", "-q", "origin");
+        var board = FleetBoard.Open(repo.Root);
+        var task = AddReady(board, "report only");
+        var claimed = board.ClaimTask(task.Id, "worker");
+        _ = board.Submit(claimed.Id, "no tracked change");
+        _ = board.RecordReview(claimed.Id, "primary", ReviewVerdict.Approve, summary: "ok");
+        _ = new FleetDeliveries(repo.Root).Save(new DeliveryRecord
+        {
+            TaskId = claimed.Id,
+            Branch = claimed.Branch!,
+            Provider = "github",
+            BaseBranch = "main",
+            BaseBranchOverride = "main",
+        });
+
+        // Act
+        var finished = board.Finish(claimed.Id);
+
+        // Assert
+        Assert.Equal(TaskStatus.Done, finished.Status);
+        var evidence = Assert.Single(
+            board.GetTask(claimed.Id, includeReviews: true).Events!,
+            item => item.Kind == "finish_no_diff");
+        Assert.Equal("origin/main", evidence.Data.GetProperty("base_ref").GetString());
+        Assert.Equal(0, evidence.Data.GetProperty("ahead").GetInt32());
+    }
+
+    [Fact]
+    public void FinishRefusesAReviewedTaskWithCommitsAndNoMergedDelivery()
+    {
+        // Arrange
+        using var repo = new Repo();
+        GitRunner.Ensure(repo.Root, "remote", "add", "origin", "https://example.test/repo.git");
+        var board = FleetBoard.Open(repo.Root);
+        var task = AddReady(board, "delivered change");
+        var claimed = board.ClaimTask(task.Id, "worker");
+        var head = Commit(claimed.Worktree!, "change");
+        _ = board.Submit(claimed.Id, "ready", head);
+        _ = board.RecordReview(claimed.Id, "primary", ReviewVerdict.Approve, summary: "ok");
+
+        // Act
+        var rejected = Assert.Throws<FleetException>(() => board.Finish(claimed.Id));
+
+        // Assert
+        Assert.Equal("delivery_incomplete", rejected.Code);
+        Assert.Equal(TaskStatus.Review, board.GetTask(claimed.Id).Status);
+    }
+
+    [Fact]
+    public void FinishRefusesANoDiffTaskWithoutAWorktreeOnARemoteBackedBoard()
+    {
+        // Arrange
+        using var repo = new Repo();
+        GitRunner.Ensure(repo.Root, "remote", "add", "origin", "https://example.test/repo.git");
+        var board = FleetBoard.Open(repo.Root);
+        var task = AddTask(board, "no worktree", reviewCount: 0);
+        SetState(repo.Root, task.Id, entity => entity.Status = TaskStatus.Review);
+
+        // Act
+        var rejected = Assert.Throws<FleetException>(() => board.Finish(task.Id));
+
+        // Assert
+        Assert.Equal("delivery_incomplete", rejected.Code);
+        Assert.Equal(TaskStatus.Review, board.GetTask(task.Id).Status);
+    }
+
     // -------------------------------------------------- cancel and reschedule
 
     [Fact]
