@@ -94,6 +94,92 @@ public sealed class PublicDeliveryTests
     }
 
     [Fact]
+    public void ComposeDoesNotRedactHyphenatedSessionProseInTheTitle()
+    {
+        // Arrange
+        var task = MakeTask(
+            title: "chore: extract plugin server, session-state, and loop ports");
+
+        // Act
+        var text = PublicDelivery.Compose(task);
+
+        // Assert
+        Assert.Equal(
+            "chore: extract plugin server, session-state, and loop ports",
+            text.Title);
+        Assert.DoesNotContain(PublicDelivery.Redaction, text.Title, StringComparison.Ordinal);
+        Assert.Empty(PublicDelivery.Matches(text.Title));
+    }
+
+    [Theory]
+    [InlineData("session-state")]
+    [InlineData("session-aware")]
+    [InlineData("session-timeout")]
+    [InlineData("sessions-state")]
+    public void RedactKeepsHyphenatedSessionProse(string input)
+    {
+        // Arrange
+        var text = input;
+
+        // Act
+        var redacted = PublicDelivery.Redact(text);
+
+        // Assert
+        Assert.Equal(text, redacted);
+        Assert.Empty(PublicDelivery.Matches(text));
+    }
+
+    [Theory]
+    [InlineData("ses_synthetic1234")]
+    [InlineData("sess_synthetic1234")]
+    [InlineData("session_id: synthetic-value")]
+    [InlineData("session_id=synthetic-value")]
+    [InlineData("session id: synthetic-value")]
+    public void RedactRemovesRealSessionIdShapes(string input)
+    {
+        // Arrange
+        var text = input;
+
+        // Act
+        var redacted = PublicDelivery.Redact(text);
+
+        // Assert
+        Assert.Equal(PublicDelivery.Redaction, redacted);
+        Assert.Empty(PublicDelivery.Matches(redacted));
+    }
+
+    [Fact]
+    public void ComposeLabelsTheChangesSectionAsIntendedTouches()
+    {
+        // Arrange
+        var task = MakeTask(touches: ["src/feature.cs"]);
+
+        // Act
+        var text = PublicDelivery.Compose(task);
+
+        // Assert
+        Assert.Contains("## Changes", text.Body, StringComparison.Ordinal);
+        Assert.Contains("Intended touches", text.Body, StringComparison.Ordinal);
+        Assert.Contains("not a final diff", text.Body, StringComparison.Ordinal);
+        Assert.Contains("- src/feature.cs", text.Body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ComposeLabelsAnEmptyChangesListAsIntendedTouches()
+    {
+        // Arrange
+        var task = MakeTask();
+
+        // Act
+        var text = PublicDelivery.Compose(task);
+
+        // Assert
+        Assert.Contains("Intended touches", text.Body, StringComparison.Ordinal);
+        Assert.Contains("No intended touches were reported.", text.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("No changed files were reported.", text.Body, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void RedactAndComposePreserveRepositoryRelativePaths()
     {
         string[] paths =
