@@ -11,13 +11,14 @@ namespace OcFleet.Core.CompiledModels;
 public partial class FleetDbContextModel
 {
     private FleetDbContextModel()
-        : base(skipDetectChanges: false, modelId: new Guid("ca144b77-79ab-4d44-b15f-a0fffaae66d1"), entityTypeCount: 7)
+        : base(skipDetectChanges: false, modelId: new Guid("6aa7b907-9a0c-428c-8e3a-75852ecb02fd"), entityTypeCount: 8)
     {
     }
 
     partial void Initialize()
     {
         var assumptionEntity = AssumptionEntityEntityType.Create(this);
+        var attachmentEntity = AttachmentEntityEntityType.Create(this);
         var dependencyEntity = DependencyEntityEntityType.Create(this);
         var eventEntity = EventEntityEntityType.Create(this);
         var metaEntity = MetaEntityEntityType.Create(this);
@@ -26,6 +27,7 @@ public partial class FleetDbContextModel
         var verificationEntity = VerificationEntityEntityType.Create(this);
 
         AssumptionEntityEntityType.CreateAnnotations(assumptionEntity);
+        AttachmentEntityEntityType.CreateAnnotations(attachmentEntity);
         DependencyEntityEntityType.CreateAnnotations(dependencyEntity);
         EventEntityEntityType.CreateAnnotations(eventEntity);
         MetaEntityEntityType.CreateAnnotations(metaEntity);
