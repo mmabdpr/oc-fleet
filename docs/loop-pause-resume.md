@@ -55,8 +55,10 @@ fleet_pause({ "reason": "maintenance window" })
 Or use `/fleet pause` from the command palette. The pause path:
 
 - writes the marker with the reason (default `user requested`);
-- interrupts the current loop turn and clears queued auto-tick prompts, so a
-  tick that was already queued does not run after the pause;
+- drops the loop session's queued prompts through the host inbox, so a
+  `fleet tick` that was already queued cannot start after the pause; if the
+  host cannot clear the inbox, the plugin defers an interrupt until the pause
+  tool result returns and ends the turn instead;
 - leaves the loop session and worktrees in place.
 
 The loop agent, the root fleet agent, and the user all use the same mechanism.

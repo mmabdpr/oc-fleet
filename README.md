@@ -448,9 +448,10 @@ Only one automatic ticker may drive a project at a time:
 - the marker is JSON with a reason; `fleet_status` exposes it as
   `paused_reason`, and the TUI/GUI show `PAUSED` with that reason instead of
   reporting an idle loop that still has work
-- pausing interrupts the current loop turn and removes queued auto-tick
-  prompts, so a tick that was already queued does not run after the pause;
-  resuming deletes the marker and lets the next eligible tick run exactly once
+- pausing drops the loop session's queued prompts (or defers an interrupt when
+  the host cannot clear them), so a tick that was already queued does not run
+  after the pause; resuming deletes the marker and lets the next eligible tick
+  run exactly once
 - session restart or rotation does not remove the marker, so an intentional
   stop survives a new loop session; only an explicit resume clears it
 

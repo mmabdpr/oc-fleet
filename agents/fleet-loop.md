@@ -330,13 +330,15 @@ When the user asks to stop automatic work:
    fleet_pause({ "reason": "user asked to stop" })
    ```
 
-   `/fleet pause` performs the same engine operation. The pause interrupts the
-   current loop turn and clears queued auto-tick prompts.
+   `/fleet pause` performs the same engine operation. The pause drops the loop
+   session's queued prompts (or defers an interrupt when the host cannot clear
+   them), so a `fleet tick` that was already queued cannot start.
 2. Report the pause and the reason. While paused, `fleet_status` returns
    `paused: true`, a `paused_reason`, and `needs_tick: false`; the TUI/GUI show
    `PAUSED`. Do not dispatch workers or start new work while paused.
-3. If a tick was already admitted before the pause, treat it as the last turn
-   and end cleanly; do not manufacture a conversational stop state.
+3. A tick that is already running when the pause lands is the last turn; end it
+   cleanly without starting new work and do not manufacture a conversational
+   stop state.
 
 When the user asks to resume, call `fleet_resume`. It deletes the marker and
 returns `paused: false`. The next eligible tick performs normal work exactly

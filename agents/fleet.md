@@ -322,8 +322,8 @@ fleet_pause({ "reason": "user asked to stop" })
 
 `/fleet pause` performs the same operation. While paused, `fleet_status` returns
 `paused: true`, a `paused_reason`, and `needs_tick: false`; the TUI/GUI show
-`PAUSED`. The pause interrupts the current loop turn and stops new tick
-admission, so do not dispatch new work.
+`PAUSED`. The pause drops queued loop prompts and stops new tick admission, so
+do not dispatch new work.
 
 A `fleet tick` prompt is always work. Never answer one with a conversational
 "stopped" or "say resume" message; that leaves the engine queuing ticks while
