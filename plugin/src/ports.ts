@@ -83,11 +83,19 @@ export type PluginFilesystem = {
     join(...segments: string[]): string
     dirname(path: string): string
     exists(path: string): boolean
+    /**
+     * Read file metadata. `mtimeMs` is epoch milliseconds. A missing path
+     * throws ENOENT so callers can treat a vanished file as absent.
+     */
     stat(path: string): { size: number; mtimeMs: number }
     read(path: string | URL): string
     append(path: string, data: string): void
     /** Create a new file, failing with EEXIST instead of overwriting. */
     writeNew(path: string, data: string): void
+    /**
+     * Create the directory and any missing parent directories, like `mkdir -p`.
+     * Succeeds when the directory already exists.
+     */
     mkdir(path: string): void
     rename(from: string, to: string): void
     link(from: string, to: string): void
@@ -127,15 +135,26 @@ export type SessionForm = {
     readonly title?: string | null
 }
 
-/** Narrow session-client port for the OpenCode session effects the server drives. */
-export type SessionClient = {
+/**
+ * Read-only session queries. The server reads host state through this port and
+ * must not mutate it; every method returns a read model.
+ */
+export type SessionQuery = {
     get(sessionID: string): Promise<SessionRecord>
     list(input: { directory: string; parentID?: null; archived?: boolean }): Promise<readonly SessionRecord[]>
+    context(sessionID: string): Promise<readonly SessionMessage[]>
+    forms(sessionID: string): Promise<readonly SessionForm[]>
+}
+
+/**
+ * Session commands and effects that change or synchronize host state. `wait`
+ * returns no read model, so it belongs with the command view rather than the
+ * query view.
+ */
+export type SessionCommand = {
     switchAgent(sessionID: string, agent: string): Promise<void>
     update(sessionID: string, changes: { title?: string; archived?: boolean }): Promise<void>
     remove(sessionID: string): Promise<void>
-    context(sessionID: string): Promise<readonly SessionMessage[]>
-    forms(sessionID: string): Promise<readonly SessionForm[]>
     compact(sessionID: string): Promise<void>
     wait(sessionID: string): Promise<void>
     create(input: { title: string; agent: string; parentID: string }): Promise<SessionRecord>
@@ -143,7 +162,22 @@ export type SessionClient = {
     prompt(input: { sessionID: string; text: string; delivery: "queue" }): Promise<void>
 }
 
-/** Narrow OpenCode session host surface the real adapter maps onto the port. */
+/**
+ * Composition of the query and command views that the server drives. The
+ * adapter returns both views from the same host at the entry point; handlers
+ * that only read should depend on `SessionQuery` and handlers that only write
+ * should depend on `SessionCommand`. This is a composition of two ports, not a
+ * shared read/write model: the query view never mutates and the command view
+ * never returns a read model.
+ */
+export type SessionClient = SessionQuery & SessionCommand
+
+/**
+ * Structural OpenCode session-host boundary the adapter maps onto the port.
+ * The runtime host exists only inside OpenCode, so tests use a fake with this
+ * shape. The session-client contract test checks that shape against the
+ * installed `@opencode/plugin` SDK at typecheck time.
+ */
 export type SessionHost = {
     get(input: { sessionID: string }): Promise<SessionRecord>
     list(input: { directory: string; parentID?: null; archived?: boolean }): Promise<{ data: SessionRecord[] }>
@@ -152,10 +186,10 @@ export type SessionHost = {
     remove(input: { sessionID: string }): Promise<void>
     context(input: { sessionID: string }): Promise<SessionMessage[]>
     form: { list(input: { sessionID: string }): Promise<SessionForm[]> }
-    compact(input: { sessionID: string }): Promise<void>
+    compact(input: { sessionID: string }): Promise<unknown>
     wait(input: { sessionID: string }): Promise<unknown>
     create(input: { title: string; agent: string; parentID: string }): Promise<SessionRecord>
-    interrupt(input: { sessionID: string }): Promise<void>
+    interrupt(input: { sessionID: string }): Promise<unknown>
     prompt(input: { sessionID: string; text: string; delivery: "queue" }): Promise<unknown>
 }
 
@@ -212,24 +246,31 @@ export const nodeFilesystem: PluginFilesystem = {
 
 /** Adapt the OpenCode session host to the server's narrow session-client port. */
 export function createSessionClient(host: SessionHost): SessionClient {
-    return {
+    const query: SessionQuery = {
         get: (sessionID) => host.get({ sessionID }),
         list: async (input) => (await host.list(input)).data,
+        context: (sessionID) => host.context({ sessionID }),
+        forms: (sessionID) => host.form.list({ sessionID }),
+    }
+    const command: SessionCommand = {
         switchAgent: (sessionID, agent) => host.switchAgent({ sessionID, agent }),
         update: (sessionID, changes) => host.update({ sessionID, ...changes }),
         remove: (sessionID) => host.remove({ sessionID }),
-        context: (sessionID) => host.context({ sessionID }),
-        forms: (sessionID) => host.form.list({ sessionID }),
-        compact: (sessionID) => host.compact({ sessionID }),
+        compact: async (sessionID) => {
+            await host.compact({ sessionID })
+        },
         wait: async (sessionID) => {
             await host.wait({ sessionID })
         },
         create: (input) => host.create(input),
-        interrupt: (sessionID) => host.interrupt({ sessionID }),
+        interrupt: async (sessionID) => {
+            await host.interrupt({ sessionID })
+        },
         prompt: async (input) => {
             await host.prompt(input)
         },
     }
+    return { ...query, ...command }
 }
 
 export function nodeSpawn(command: string, args: readonly string[], options: EngineSpawnOptions): EngineProcess {
