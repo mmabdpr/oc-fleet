@@ -9,18 +9,17 @@ const boundaryManifest = require("./boundary-manifest.json")
 
 // Build the Node builtin guard from `builtinModules` instead of only the
 // `node:` prefix, so `import fs from "fs"` and `import { join } from "path"`
-// are rejected alongside their `node:`-prefixed forms. Both a bare and a
-// `node:`-prefixed pattern are generated, plus a one-level subpath pattern
-// (`fs/*`) for entries such as `fs/promises`.
+// are rejected alongside their `node:`-prefixed forms. The guard is an
+// anchored regular expression over the literal specifier, so only an exact
+// builtin name or one of its subpaths matches. A glob pattern list would be
+// matched segment-wise and would also reject a clean relative import such as
+// `./fs` or a scoped package such as `@scope/fs` whose basename happens to
+// collide with a builtin.
 const nodeBuiltinSpecifiers = [
   ...new Set(
     builtinModules.map((name) => (name.startsWith("node:") ? name.slice("node:".length) : name)),
   ),
 ].sort()
-
-const nodeBuiltinPatterns = [
-  ...new Set(nodeBuiltinSpecifiers.flatMap((name) => [name, `${name}/*`, `node:${name}`, `node:${name}/*`])),
-]
 
 const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 // esquery regex literals are slash-delimited, so every literal slash in the
@@ -34,26 +33,25 @@ const hostValuePattern = esqueryRegExp(
   "^(?:@opencode(?:/.*)?|@opentui(?:/.*)?|effect(?:/.*)?|solid-js(?:/.*)?)$",
 )
 
-const nodeBuiltinImportGroup = {
-  group: nodeBuiltinPatterns,
-  message:
-    "Pure core modules must not import Node I/O. Put the effect behind an adapter port.",
-}
+const nodeBuiltinImportMessage =
+  "Pure core modules must not import or re-export Node builtins. Put the effect behind an adapter port."
+const hostImportMessage =
+  "Pure core modules must not import or re-export host, UI, or framework packages. Inject the behavior instead."
 
-const hostImportGroup = {
-  group: [
-    "@opencode/*",
-    "@opencode/*/*",
-    "@opentui/*",
-    "@opentui/*/*",
-    "effect",
-    "effect/*",
-    "solid-js",
-    "solid-js/*",
-  ],
-  message:
-    "Pure core modules must not import host, UI, or framework packages. Inject the behavior instead.",
-}
+// Static imports and re-exports carry their specifier as a Literal child, so
+// the same anchored value patterns used for dynamic imports reject the exact
+// builtin or host package without basename matching.
+const staticSpecifierBans = ["ImportDeclaration", "ExportNamedDeclaration", "ExportAllDeclaration"]
+  .flatMap((node) => [
+    {
+      selector: `${node} > Literal[value=${builtinValuePattern}]`,
+      message: nodeBuiltinImportMessage,
+    },
+    {
+      selector: `${node} > Literal[value=${hostValuePattern}]`,
+      message: hostImportMessage,
+    },
+  ])
 
 const dynamicImportBans = [
   {
@@ -87,6 +85,41 @@ const ambientEffectBans = [
     message: "Pure core modules must not read ambient time; inject a clock.",
   },
 ]
+
+// The pure-core rule set is exported so boundary-guard.test.ts can drive the
+// exact production rules through ESLint's public Linter interface and prove
+// which specifiers are rejected.
+export const pureCoreBoundaryRules = {
+  "no-restricted-globals": [
+    "error",
+    {
+      name: "process",
+      message: "Pure core modules must not read ambient process state; inject it.",
+    },
+    {
+      name: "console",
+      message: "Pure core modules must not write to the console; return the result instead.",
+    },
+    {
+      name: "fetch",
+      message: "Pure core modules must not perform network I/O; call an adapter port.",
+    },
+    {
+      name: "setTimeout",
+      message: "Pure core modules must not schedule timers; inject a clock or scheduler.",
+    },
+    {
+      name: "setInterval",
+      message: "Pure core modules must not schedule timers; inject a clock or scheduler.",
+    },
+  ],
+  "no-restricted-syntax": [
+    "error",
+    ...staticSpecifierBans,
+    ...dynamicImportBans,
+    ...ambientEffectBans,
+  ],
+}
 
 export default tseslint.config(
   {
@@ -159,37 +192,6 @@ export default tseslint.config(
     // list is actually effect-free. If a module needs I/O, list it as an
     // adapter and have it call a port.
     files: boundaryManifest.pureCore,
-    rules: {
-      "no-restricted-imports": [
-        "error",
-        {
-          patterns: [nodeBuiltinImportGroup, hostImportGroup],
-        },
-      ],
-      "no-restricted-globals": [
-        "error",
-        {
-          name: "process",
-          message: "Pure core modules must not read ambient process state; inject it.",
-        },
-        {
-          name: "console",
-          message: "Pure core modules must not write to the console; return the result instead.",
-        },
-        {
-          name: "fetch",
-          message: "Pure core modules must not perform network I/O; call an adapter port.",
-        },
-        {
-          name: "setTimeout",
-          message: "Pure core modules must not schedule timers; inject a clock or scheduler.",
-        },
-        {
-          name: "setInterval",
-          message: "Pure core modules must not schedule timers; inject a clock or scheduler.",
-        },
-      ],
-      "no-restricted-syntax": ["error", ...dynamicImportBans, ...ambientEffectBans],
-    },
+    rules: pureCoreBoundaryRules,
   },
 )
