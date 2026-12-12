@@ -700,6 +700,11 @@ The suite covers atomic parallel claims, dependency/capacity/touch gating, lease
 head-aware reviews and verification, degraded review, integration conflicts,
 quota fallback, rendering, and the board-driven loop.
 
+The testing doctrine behind the suite — programmer versus customer tests, the
+four boundary test kinds, the collaboration/contract correspondence rule, and
+the dependency-inversion design rules — is documented in
+[`docs/TESTING.md`](docs/TESTING.md).
+
 See `CHARTER.md` for the short list of principles this design is meant to
 enforce.
 
@@ -729,6 +734,21 @@ conflict unless Fleet has merged delivery evidence. `fleet_sync_status` reports
 links, last run, and conflicts; `fleet_sync_disable` stops syncing and leaves
 the remote untouched. See `docs/BOARD_SYNC.md` for the full reconciliation
 model.
+
+## Acknowledgements
+
+The testing doctrine and the dependency-inversion practices used by this
+project are adapted from the writing and teaching of
+[J.B. Rainsberger](https://blog.thecodewhisperer.com/). In particular:
+
+- [Beware the Integrated Tests Scam series](https://blog.thecodewhisperer.com/series#beware-the-integrated-tests-scam-was-integrated-tests-are-a-scam)
+  — programmer versus customer tests, integrated versus integration tests, and
+  the collaboration and contract test kinds.
+- [Dependency Inversion Principle series](https://blog.thecodewhisperer.com/series#dependency-inversion-principle-dip)
+  — composition roots, injection granularity, narrow ports, and the rejection
+  of service locators, singletons, and inheritance-based reuse.
+
+Any mistakes in adapting these ideas are ours, not his.
 
 ## License
 
