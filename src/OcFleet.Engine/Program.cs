@@ -320,6 +320,10 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
         "claim_next" => ClaimNext(parameters),
         "claim" => Claim(parameters),
         "attach" => Attach(parameters),
+        "attach_file" => AttachFile(parameters),
+        "attachments" => Attachments(parameters),
+        "open_attachment" => OpenAttachment(parameters),
+        "remove_attachment" => RemoveAttachment(parameters),
         "heartbeat" => Heartbeat(parameters),
         "checkpoint" => Checkpoint(parameters),
         "handoff" => Handoff(parameters),
@@ -993,7 +997,8 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
     private FleetTask Show(JsonElement parameters) =>
         Board().GetTask(
             Required(parameters, "id"),
-            ParamBool(parameters, "reviews") ?? false);
+            ParamBool(parameters, "reviews") ?? false,
+            includeAttachments: true);
 
     private FleetTask Add(JsonElement parameters)
     {
@@ -1071,6 +1076,49 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
         Board().AttachSession(
             Required(parameters, "id"),
             Required(parameters, "session"));
+
+    private FleetAttachment AttachFile(JsonElement parameters)
+    {
+        var encoded = Required(parameters, "content");
+        byte[] content;
+        try
+        {
+            content = Convert.FromBase64String(encoded);
+        }
+        catch (FormatException)
+        {
+            throw new FleetException("content must be base64", "invalid_params");
+        }
+
+        return Board().AddAttachment(new AddAttachmentRequest
+        {
+            TaskId = Required(parameters, "id"),
+            FileName = Required(parameters, "file_name"),
+            MediaType = Required(parameters, "media_type"),
+            Content = content,
+            Actor = "opencode",
+        });
+    }
+
+    private IReadOnlyList<FleetAttachment> Attachments(JsonElement parameters) =>
+        Board().ListAttachments(Required(parameters, "id"));
+
+    private AttachmentContent OpenAttachment(JsonElement parameters)
+    {
+        var taskId = Required(parameters, "id");
+        var attachmentId = Required(parameters, "attachment_id");
+        var attachment = Board().GetAttachment(taskId, attachmentId);
+        var content = Board().OpenAttachment(taskId, attachmentId);
+        return new AttachmentContent(attachment, Convert.ToBase64String(content));
+    }
+
+    private AttachmentRemoval RemoveAttachment(JsonElement parameters)
+    {
+        var taskId = Required(parameters, "id");
+        var attachmentId = Required(parameters, "attachment_id");
+        Board().RemoveAttachment(taskId, attachmentId, "opencode");
+        return new AttachmentRemoval(true, taskId, attachmentId);
+    }
 
     private FleetTask Heartbeat(JsonElement parameters) =>
         Board().Heartbeat(
@@ -1314,7 +1362,7 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
         {
             try
             {
-                var existing = Board().GetTask(existingId, includeReviews: false);
+                var existing = Board().GetTask(existingId, includeReviews: false, includeAttachments: false);
                 if (existing.Status is not (TaskStatus.Done or TaskStatus.Cancelled))
                 {
                     return new { due = true, status, task_id = existingId, created = false };
@@ -1360,7 +1408,7 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
         {
             try
             {
-                var existing = Board().GetTask(existingId, includeReviews: false);
+                var existing = Board().GetTask(existingId, includeReviews: false, includeAttachments: false);
                 if (existing.Status is not (TaskStatus.Done or TaskStatus.Cancelled))
                 {
                     return new { due = true, status, task_id = existingId, created = false };
@@ -1600,6 +1648,10 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
     }
 }
 
+internal sealed record AttachmentContent(FleetAttachment Attachment, string ContentBase64);
+
+internal sealed record AttachmentRemoval(bool Removed, string TaskId, string AttachmentId);
+
 internal interface IEngineConsole
 {
     string? ReadLine();
@@ -1753,7 +1805,7 @@ internal interface IEngineBoard
         bool includeArchived,
         int? offset);
 
-    FleetTask GetTask(string id, bool includeReviews);
+    FleetTask GetTask(string id, bool includeReviews, bool includeAttachments);
 
     BoardStatus StatusSummary();
 
@@ -1764,6 +1816,16 @@ internal interface IEngineBoard
     FleetTask ClaimTask(string id, string owner, string? session, int? leaseMinutes);
 
     FleetTask AttachSession(string id, string session);
+
+    FleetAttachment AddAttachment(AddAttachmentRequest request);
+
+    IReadOnlyList<FleetAttachment> ListAttachments(string id);
+
+    FleetAttachment GetAttachment(string id, string attachmentId);
+
+    byte[] OpenAttachment(string id, string attachmentId);
+
+    void RemoveAttachment(string id, string attachmentId, string actor);
 
     FleetTask Heartbeat(string id, int? minutes);
 
@@ -1849,7 +1911,8 @@ internal sealed class FleetBoardAdapter(FleetBoard board) : IEngineBoard
         int? offset) =>
         board.ListTasks(status, ready, limit, includeArchived, offset);
 
-    public FleetTask GetTask(string id, bool includeReviews) => board.GetTask(id, includeReviews);
+    public FleetTask GetTask(string id, bool includeReviews, bool includeAttachments) =>
+        board.GetTask(id, includeReviews, includeAttachments);
 
     public BoardStatus StatusSummary() => board.StatusSummary();
 
@@ -1862,6 +1925,17 @@ internal sealed class FleetBoardAdapter(FleetBoard board) : IEngineBoard
         board.ClaimTask(id, owner, session, leaseMinutes);
 
     public FleetTask AttachSession(string id, string session) => board.AttachSession(id, session);
+
+    public FleetAttachment AddAttachment(AddAttachmentRequest request) => board.AddAttachment(request);
+
+    public IReadOnlyList<FleetAttachment> ListAttachments(string id) => board.ListAttachments(id);
+
+    public FleetAttachment GetAttachment(string id, string attachmentId) => board.GetAttachment(id, attachmentId);
+
+    public byte[] OpenAttachment(string id, string attachmentId) => board.OpenAttachment(id, attachmentId);
+
+    public void RemoveAttachment(string id, string attachmentId, string actor) =>
+        board.RemoveAttachment(id, attachmentId, actor);
 
     public FleetTask Heartbeat(string id, int? minutes) => board.Heartbeat(id, minutes);
 
