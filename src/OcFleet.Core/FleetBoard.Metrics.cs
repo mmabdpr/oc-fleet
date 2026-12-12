@@ -25,7 +25,7 @@ public sealed partial class FleetBoard
         var stamp = FleetTime.UtcNow();
         var assumption = WriteWithRetry(() =>
         {
-            using var database = _contexts.Create();
+            using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
             var entity = new AssumptionEntity
             {
@@ -56,7 +56,7 @@ public sealed partial class FleetBoard
 
     public IReadOnlyList<AssumptionRecord> ListAssumptions()
     {
-        using var database = _contexts.Create();
+        using var database = _store.Create();
         return database.Assumptions
             .AsNoTracking()
             .Where(assumption => assumption.Status == "active")
@@ -93,7 +93,7 @@ public sealed partial class FleetBoard
         var throughput = done.Count(task => CompletedSince(task, weekAgo));
 
         List<ReviewVerdict> reviewVerdicts;
-        using (var database = _contexts.Create())
+        using (var database = _store.Create())
         {
             var activeIds = tasks.Select(static task => task.Id).ToArray();
             reviewVerdicts = activeIds.Length == 0

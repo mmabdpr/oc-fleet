@@ -23,7 +23,7 @@ public sealed class AttachmentTests : IDisposable
     {
         Directory.CreateDirectory(_root);
         new FleetDbContextFactory(_root, create: true).EnsureCreated();
-        _board = FleetBoard.Open(_root);
+        _board = TestBoards.Open(_root);
         _task = _board.AddTask(new AddTaskRequest { Title = "attachment host" });
     }
 
@@ -279,7 +279,7 @@ public sealed class AttachmentTests : IDisposable
     public void AddAttachmentWritesBytesAndPersistsMetadata()
     {
         var store = new RecordingAttachmentStore();
-        var board = FleetBoard.Open(_root, store);
+        var board = TestBoards.Open(_root, store);
         var bytes = "hello attachment"u8.ToArray();
 
         var attachment = board.AddAttachment(Request(bytes, fileName: "note.txt"));
@@ -298,7 +298,7 @@ public sealed class AttachmentTests : IDisposable
     public void AddAttachmentPersistsTheRecordBeforeWritingBytes()
     {
         var store = new RecordingAttachmentStore();
-        var board = FleetBoard.Open(_root, store);
+        var board = TestBoards.Open(_root, store);
         var recordVisible = false;
         store.OnWrite = () =>
         {
@@ -320,7 +320,7 @@ public sealed class AttachmentTests : IDisposable
         {
             WriteError = new FleetException("disk full", "attachment_io"),
         };
-        var board = FleetBoard.Open(_root, store);
+        var board = TestBoards.Open(_root, store);
 
         var error = Assert.Throws<FleetException>(
             () => board.AddAttachment(Request("fail"u8.ToArray())));
@@ -343,7 +343,7 @@ public sealed class AttachmentTests : IDisposable
     public void AddAttachmentAllowsDuplicateFileNamesWithDistinctIds()
     {
         var store = new RecordingAttachmentStore();
-        var board = FleetBoard.Open(_root, store);
+        var board = TestBoards.Open(_root, store);
         var first = board.AddAttachment(Request("one"u8.ToArray(), fileName: "same.txt"));
 
         var second = board.AddAttachment(Request("two"u8.ToArray(), fileName: "same.txt"));
@@ -358,7 +358,7 @@ public sealed class AttachmentTests : IDisposable
     public void AddAttachmentRejectsOversizeContentBeforeWriting()
     {
         var store = new RecordingAttachmentStore();
-        var board = FleetBoard.Open(_root, store);
+        var board = TestBoards.Open(_root, store);
 
         var error = Assert.Throws<FleetException>(
             () => board.AddAttachment(Request(new byte[AttachmentRules.MaxByteSize + 1])));
@@ -371,7 +371,7 @@ public sealed class AttachmentTests : IDisposable
     public void AddAttachmentRejectsInvalidMediaTypeBeforeWriting()
     {
         var store = new RecordingAttachmentStore();
-        var board = FleetBoard.Open(_root, store);
+        var board = TestBoards.Open(_root, store);
 
         var error = Assert.Throws<FleetException>(
             () => board.AddAttachment(Request("data"u8.ToArray(), mediaType: "application/x-msdownload")));
@@ -384,7 +384,7 @@ public sealed class AttachmentTests : IDisposable
     public void AddAttachmentRejectsTraversalFileNameBeforeWriting()
     {
         var store = new RecordingAttachmentStore();
-        var board = FleetBoard.Open(_root, store);
+        var board = TestBoards.Open(_root, store);
 
         var error = Assert.Throws<FleetException>(
             () => board.AddAttachment(Request("data"u8.ToArray(), fileName: "../../escape.txt")));
@@ -397,7 +397,7 @@ public sealed class AttachmentTests : IDisposable
     public void AddAttachmentAcceptsTheMaximumFileNameAndDisplayNameLength()
     {
         var store = new RecordingAttachmentStore();
-        var board = FleetBoard.Open(_root, store);
+        var board = TestBoards.Open(_root, store);
         var fileName = new string('a', AttachmentRules.MaxFileNameLength);
 
         var attachment = board.AddAttachment(Request("data"u8.ToArray(), fileName: fileName));
@@ -410,7 +410,7 @@ public sealed class AttachmentTests : IDisposable
     public void AddAttachmentRejectsOverlongFileNameBeforeWriting()
     {
         var store = new RecordingAttachmentStore();
-        var board = FleetBoard.Open(_root, store);
+        var board = TestBoards.Open(_root, store);
         var fileName = new string('a', AttachmentRules.MaxFileNameLength + 1);
 
         var error = Assert.Throws<FleetException>(
@@ -424,7 +424,7 @@ public sealed class AttachmentTests : IDisposable
     public void AddAttachmentRequiresContent()
     {
         var store = new RecordingAttachmentStore();
-        var board = FleetBoard.Open(_root, store);
+        var board = TestBoards.Open(_root, store);
 
         var error = Assert.Throws<FleetException>(() => board.AddAttachment(new AddAttachmentRequest
         {
@@ -442,7 +442,7 @@ public sealed class AttachmentTests : IDisposable
     public void AddAttachmentRequiresAKnownTask()
     {
         var store = new RecordingAttachmentStore();
-        var board = FleetBoard.Open(_root, store);
+        var board = TestBoards.Open(_root, store);
 
         var error = Assert.Throws<FleetException>(
             () => board.AddAttachment(Request("data"u8.ToArray(), taskId: "T-9999")));
@@ -463,7 +463,7 @@ public sealed class AttachmentTests : IDisposable
     public void OpenAttachmentReadsThroughTheReadPort()
     {
         var store = new RecordingAttachmentStore();
-        var board = FleetBoard.Open(_root, store);
+        var board = TestBoards.Open(_root, store);
         var bytes = "open me"u8.ToArray();
         var attachment = board.AddAttachment(Request(bytes));
 
@@ -476,7 +476,7 @@ public sealed class AttachmentTests : IDisposable
     public void OpenAttachmentReportsIntegrityWhenTheFileIsMissing()
     {
         var store = new RecordingAttachmentStore();
-        var board = FleetBoard.Open(_root, store);
+        var board = TestBoards.Open(_root, store);
         var attachment = board.AddAttachment(Request("gone"u8.ToArray()));
         _ = store.Files.Remove((_task.Id, attachment.Id));
 
@@ -491,7 +491,7 @@ public sealed class AttachmentTests : IDisposable
     public void OpenAttachmentReportsIntegrityWhenTheSizeChanged()
     {
         var store = new RecordingAttachmentStore();
-        var board = FleetBoard.Open(_root, store);
+        var board = TestBoards.Open(_root, store);
         var attachment = board.AddAttachment(Request("original"u8.ToArray()));
         store.Files[(_task.Id, attachment.Id)] = "short"u8.ToArray();
 
@@ -505,7 +505,7 @@ public sealed class AttachmentTests : IDisposable
     public void OpenAttachmentReportsIntegrityWhenTheDigestChanged()
     {
         var store = new RecordingAttachmentStore();
-        var board = FleetBoard.Open(_root, store);
+        var board = TestBoards.Open(_root, store);
         var attachment = board.AddAttachment(Request("original"u8.ToArray()));
         store.Files[(_task.Id, attachment.Id)] = "tampered"u8.ToArray();
 
@@ -519,7 +519,7 @@ public sealed class AttachmentTests : IDisposable
     public void OpenAttachmentRejectsAnUnexpectedStoragePath()
     {
         var store = new RecordingAttachmentStore();
-        var board = FleetBoard.Open(_root, store);
+        var board = TestBoards.Open(_root, store);
         var attachment = board.AddAttachment(Request("data"u8.ToArray()));
         using (var database = new FleetDbContextFactory(_root).Create())
         {
@@ -547,7 +547,7 @@ public sealed class AttachmentTests : IDisposable
     public void RemoveAttachmentDeletesMetadataBeforeBytes()
     {
         var store = new RecordingAttachmentStore();
-        var board = FleetBoard.Open(_root, store);
+        var board = TestBoards.Open(_root, store);
         var attachment = board.AddAttachment(Request("remove me"u8.ToArray()));
         var metadataPresentDuringRemove = true;
         store.OnRemove = () =>
@@ -569,7 +569,7 @@ public sealed class AttachmentTests : IDisposable
     public void RemoveAttachmentTreatsAlreadyMissingBytesAsRemoved()
     {
         var store = new RecordingAttachmentStore();
-        var board = FleetBoard.Open(_root, store);
+        var board = TestBoards.Open(_root, store);
         var attachment = board.AddAttachment(Request("remove me"u8.ToArray()));
         _ = store.Files.Remove((_task.Id, attachment.Id));
 
@@ -583,7 +583,7 @@ public sealed class AttachmentTests : IDisposable
     public void RemoveAttachmentSurfacesByteDeleteFailureAfterMetadataIsGone()
     {
         var store = new RecordingAttachmentStore();
-        var board = FleetBoard.Open(_root, store);
+        var board = TestBoards.Open(_root, store);
         var attachment = board.AddAttachment(Request("remove me"u8.ToArray()));
         store.RemoveError = new FleetException("locked", "attachment_io");
 
@@ -599,7 +599,7 @@ public sealed class AttachmentTests : IDisposable
     public void RemoveAttachmentDeletesARecordWithATamperedStoragePath()
     {
         var store = new RecordingAttachmentStore();
-        var board = FleetBoard.Open(_root, store);
+        var board = TestBoards.Open(_root, store);
         var attachment = board.AddAttachment(Request("tampered"u8.ToArray()));
         using (var database = new FleetDbContextFactory(_root).Create())
         {
@@ -635,7 +635,7 @@ public sealed class AttachmentTests : IDisposable
     public void CleanupAttachmentsRemovesOrphanFilesAndReportsMissingRecords()
     {
         var store = new RecordingAttachmentStore();
-        var board = FleetBoard.Open(_root, store);
+        var board = TestBoards.Open(_root, store);
         var kept = board.AddAttachment(Request("keep"u8.ToArray(), fileName: "keep.txt"));
         var missing = board.AddAttachment(Request("missing"u8.ToArray(), fileName: "missing.txt"));
         _ = store.Files.Remove((_task.Id, missing.Id));
@@ -655,7 +655,7 @@ public sealed class AttachmentTests : IDisposable
     public void CleanupAttachmentsRemovesRecordsForDeletedTasks()
     {
         var store = new RecordingAttachmentStore();
-        var board = FleetBoard.Open(_root, store);
+        var board = TestBoards.Open(_root, store);
         _ = board.AddAttachment(Request("orphan"u8.ToArray()));
         using (var database = new FleetDbContextFactory(_root).Create())
         {
@@ -677,7 +677,7 @@ public sealed class AttachmentTests : IDisposable
     public void CleanupAttachmentsPrunesEmptyDirectories()
     {
         var store = new RecordingAttachmentStore();
-        var board = FleetBoard.Open(_root, store);
+        var board = TestBoards.Open(_root, store);
         store.Directories.Add("T-8888");
 
         var result = board.CleanupAttachments();
@@ -690,7 +690,7 @@ public sealed class AttachmentTests : IDisposable
     public void CleanupAttachmentsDoesNotRemoveFilesFromAConcurrentAdd()
     {
         var store = new RecordingAttachmentStore();
-        var board = FleetBoard.Open(_root, store);
+        var board = TestBoards.Open(_root, store);
         _ = board.AddAttachment(Request("seed"u8.ToArray(), fileName: "seed.txt"));
         store.OnListFiles = () =>
             _ = board.AddAttachment(Request("racing"u8.ToArray(), fileName: "racing.txt"));
@@ -706,7 +706,7 @@ public sealed class AttachmentTests : IDisposable
     public void CleanupAttachmentsContinuesWhenAFileVanishes()
     {
         var store = new RecordingAttachmentStore();
-        var board = FleetBoard.Open(_root, store);
+        var board = TestBoards.Open(_root, store);
         store.Files[("T-9999", "A-gone")] = "gone"u8.ToArray();
         store.Files[("T-9999", "A-keep")] = "keep"u8.ToArray();
         store.VanishingFiles.Add(("T-9999", "A-gone"));
@@ -744,7 +744,7 @@ public sealed class AttachmentTests : IDisposable
     public void CleanupAttachmentsRemovesStaleTemporaryFiles()
     {
         var store = new RecordingAttachmentStore();
-        var board = FleetBoard.Open(_root, store);
+        var board = TestBoards.Open(_root, store);
         _ = board.AddAttachment(Request("data"u8.ToArray()));
         store.StaleTemporaryFiles.Add(".A-one.abc.tmp");
 
@@ -773,7 +773,7 @@ public sealed class AttachmentTests : IDisposable
     {
         var attachment = _board.AddAttachment(Request("persist"u8.ToArray(), fileName: "persist.txt"));
 
-        var reopened = FleetBoard.Open(_root);
+        var reopened = TestBoards.Open(_root);
 
         var listed = Assert.Single(reopened.ListAttachments(_task.Id));
         Assert.Equal(attachment.Id, listed.Id);
@@ -786,7 +786,7 @@ public sealed class AttachmentTests : IDisposable
         var bytes = "persist bytes"u8.ToArray();
         var attachment = _board.AddAttachment(Request(bytes, fileName: "persist.txt"));
 
-        var reopened = FleetBoard.Open(_root);
+        var reopened = TestBoards.Open(_root);
 
         Assert.Equal(bytes, reopened.OpenAttachment(_task.Id, attachment.Id));
     }
@@ -797,7 +797,7 @@ public sealed class AttachmentTests : IDisposable
         var attachment = _board.AddAttachment(Request("temporary"u8.ToArray()));
         _board.RemoveAttachment(_task.Id, attachment.Id);
 
-        var reopened = FleetBoard.Open(_root);
+        var reopened = TestBoards.Open(_root);
 
         Assert.Empty(reopened.ListAttachments(_task.Id));
     }
@@ -806,7 +806,7 @@ public sealed class AttachmentTests : IDisposable
     public void AddingToALegacyBoardUpgradesTheSchemaAndListsTheAttachment()
     {
         DropAttachmentSchema();
-        var upgraded = FleetBoard.Open(_root);
+        var upgraded = TestBoards.Open(_root);
 
         var attachment = upgraded.AddAttachment(Request("legacy"u8.ToArray(), fileName: "legacy.txt"));
 
@@ -819,7 +819,7 @@ public sealed class AttachmentTests : IDisposable
     public void OpeningBytesFromALegacyBoardRoundTripsTheContent()
     {
         DropAttachmentSchema();
-        var upgraded = FleetBoard.Open(_root);
+        var upgraded = TestBoards.Open(_root);
         var attachment = upgraded.AddAttachment(Request("legacy bytes"u8.ToArray(), fileName: "legacy.txt"));
 
         var content = upgraded.OpenAttachment(_task.Id, attachment.Id);
@@ -831,7 +831,7 @@ public sealed class AttachmentTests : IDisposable
     public void RemovingFromALegacyBoardDeletesTheRecord()
     {
         DropAttachmentSchema();
-        var upgraded = FleetBoard.Open(_root);
+        var upgraded = TestBoards.Open(_root);
         var attachment = upgraded.AddAttachment(Request("legacy remove"u8.ToArray(), fileName: "legacy.txt"));
 
         upgraded.RemoveAttachment(_task.Id, attachment.Id);
@@ -843,9 +843,9 @@ public sealed class AttachmentTests : IDisposable
     public void OpeningALegacyBoardTwiceIsIdempotent()
     {
         DropAttachmentSchema();
-        _ = FleetBoard.Open(_root);
+        _ = TestBoards.Open(_root);
 
-        _ = FleetBoard.Open(_root);
+        _ = TestBoards.Open(_root);
 
         using var database = new FleetDbContextFactory(_root).Create();
         Assert.True(database.Database.CanConnect());

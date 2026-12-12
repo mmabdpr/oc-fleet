@@ -12,7 +12,7 @@ public sealed class BoardReviewAndArchiveTests
 
         Assert.False(reviews.Status().Due);
 
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var task = board.AddTask(new AddTaskRequest
         {
             Title = "work",
@@ -51,7 +51,7 @@ public sealed class BoardReviewAndArchiveTests
     public void CancelledTaskCanBeArchivedAndRestored()
     {
         using var repo = new TestRepo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var task = board.AddTask(new AddTaskRequest
         {
             Title = "obsolete",
@@ -80,7 +80,7 @@ public sealed class BoardReviewAndArchiveTests
     public void ActiveTasksCannotBeArchived()
     {
         using var repo = new TestRepo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var task = board.AddTask(new AddTaskRequest
         {
             Title = "active",

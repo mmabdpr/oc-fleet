@@ -15,12 +15,29 @@ public static class FleetInitializer
         bool force = false) =>
         Initialize(root, baseBranch, wipDoing, force, new SystemGitProbe());
 
+    public static InitResult Initialize(
+        string root,
+        string? baseBranch,
+        int? wipDoing,
+        bool force,
+        IBoardStoreFactory stores) =>
+        Initialize(root, baseBranch, wipDoing, force, new SystemGitProbe(), stores);
+
     internal static InitResult Initialize(
         string root,
         string? baseBranch,
         int? wipDoing,
         bool force,
-        IGitProbe git)
+        IGitProbe git) =>
+        Initialize(root, baseBranch, wipDoing, force, git, new SqliteBoardStoreFactory());
+
+    internal static InitResult Initialize(
+        string root,
+        string? baseBranch,
+        int? wipDoing,
+        bool force,
+        IGitProbe git,
+        IBoardStoreFactory stores)
     {
         if (!git.IsInsideWorkTree(root))
         {
@@ -55,9 +72,9 @@ public static class FleetInitializer
         config.Save(mainRoot);
         AddExcludeEntry(mainRoot, git);
 
-        var factory = new FleetDbContextFactory(mainRoot, create: true);
-        factory.EnsureCreated();
-        using (var database = factory.Create())
+        var store = stores.Create(mainRoot);
+        store.EnsureCreated();
+        using (var database = store.Create())
         using (var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable))
         {
             database.SetMeta("schema", SchemaVersion.ToString(CultureInfo.InvariantCulture));

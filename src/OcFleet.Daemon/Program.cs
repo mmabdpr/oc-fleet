@@ -12,36 +12,7 @@ namespace OcFleet.Daemon;
 
 internal static class Program
 {
-    internal static int Main(string[] args) => CreateHost().Run(args);
-
-    /// <summary>
-    /// Composition root. Wires the real adapters around the process
-    /// boundaries; contains no command logic.
-    /// </summary>
-    internal static DaemonHost CreateHost()
-    {
-        var fileSystem = new SystemFileSystem();
-        var clock = new SystemClock();
-        var stop = new StopRequestState();
-        var store = new DaemonStore(fileSystem, clock);
-        var roots = new FleetRootLocator();
-        var boards = new FleetBoardStatusSource();
-        var configs = new FleetConfigLoader();
-        var processes = new SystemProcessPort();
-        return new DaemonHost(
-            new SystemConsole(),
-            new SystemEnvironment(),
-            roots,
-            fileSystem,
-            processes,
-            clock,
-            stop,
-            new SystemSignalSource(),
-            configs,
-            boards,
-            new DaemonTickRunner(fileSystem, processes, clock, stop, boards, configs, store),
-            store);
-    }
+    internal static int Main(string[] args) => Composition.CreateHost().Run(args);
 }
 
 /// <summary>Parses arguments and dispatches the daemon commands.</summary>
@@ -973,11 +944,16 @@ internal interface IBoardStatusSource
     BoardStatus Status(string root);
 }
 
-internal sealed class FleetBoardStatusSource : IBoardStatusSource
+internal sealed class FleetBoardStatusSource(OcFleet.Core.IBoardSource boards) : IBoardStatusSource
 {
+    public FleetBoardStatusSource()
+        : this(new SqliteBoardSource())
+    {
+    }
+
     public BoardStatus Status(string root)
     {
-        var status = FleetBoard.Open(root).StatusSummary();
+        var status = boards.Open(root).StatusSummary();
         var pause = new FleetLoop(root).PauseState();
         if (!pause.Paused)
         {

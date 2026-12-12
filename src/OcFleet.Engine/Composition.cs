@@ -1,0 +1,37 @@
+using OcFleet.Core;
+
+namespace OcFleet.Engine;
+
+internal static class Composition
+{
+    /// <summary>
+    /// Composition root. Wires the real adapters around the process
+    /// boundaries; contains no command logic.
+    /// </summary>
+    internal static EngineHost CreateHost()
+    {
+        var console = new SystemEngineConsole();
+        var environment = new SystemEngineEnvironment();
+        var paths = new FleetRootPaths();
+        var git = new FleetGitRunner();
+        var processes = new SystemEngineProcesses();
+        var capacity = new FleetCapacityProbe();
+        var configs = new FleetConfigLoader();
+        var clock = new SystemEngineClock();
+        return new EngineHost(
+            console,
+            environment,
+            paths,
+            new FleetEngineFactory(
+                paths,
+                git,
+                processes,
+                environment,
+                capacity,
+                configs,
+                clock,
+                new SqliteBoardSource(),
+                new SqliteBoardStoreFactory(),
+                new SqliteBoardProbe()));
+    }
+}

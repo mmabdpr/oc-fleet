@@ -1,0 +1,36 @@
+using OcFleet.Core;
+
+namespace OcFleet.Daemon;
+
+internal static class Composition
+{
+    /// <summary>
+    /// Composition root. Wires the real adapters around the process
+    /// boundaries; contains no command logic.
+    /// </summary>
+    internal static DaemonHost CreateHost()
+    {
+        var fileSystem = new SystemFileSystem();
+        var clock = new SystemClock();
+        var stop = new StopRequestState();
+        var store = new DaemonStore(fileSystem, clock);
+        var roots = new FleetRootLocator();
+        var boardSource = new SqliteBoardSource();
+        var boards = new FleetBoardStatusSource(boardSource);
+        var configs = new FleetConfigLoader();
+        var processes = new SystemProcessPort();
+        return new DaemonHost(
+            new SystemConsole(),
+            new SystemEnvironment(),
+            roots,
+            fileSystem,
+            processes,
+            clock,
+            stop,
+            new SystemSignalSource(),
+            configs,
+            boards,
+            new DaemonTickRunner(fileSystem, processes, clock, stop, boards, configs, store),
+            store);
+    }
+}

@@ -16,7 +16,7 @@ public sealed partial class FleetBoard
         var content = request.Content
                       ?? throw new FleetException("attachment content is required", "invalid_attachment_content");
         AttachmentRules.ValidateSize(content.LongLength);
-        using (var database = Contexts.Create())
+        using (var database = _store.Create())
         {
             _ = RequireTask(database, taskId);
         }
@@ -33,7 +33,7 @@ public sealed partial class FleetBoard
         // the attachment silently.
         WriteWithRetry(() =>
         {
-            using var database = Contexts.Create();
+            using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
             database.Attachments.Add(new AttachmentEntity
             {
@@ -72,7 +72,7 @@ public sealed partial class FleetBoard
         {
             WriteWithRetry(() =>
             {
-                using var database = Contexts.Create();
+                using var database = _store.Create();
                 using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
                 var attachment = RequireAttachment(database, taskId, attachmentId);
                 database.Attachments.Remove(attachment);
@@ -90,7 +90,7 @@ public sealed partial class FleetBoard
     public IReadOnlyList<FleetAttachment> ListAttachments(string taskId)
     {
         var id = AttachmentRules.ValidateSegment(taskId, "task id");
-        using var database = Contexts.Create();
+        using var database = _store.Create();
         _ = RequireTask(database, id);
         return database.Attachments
             .AsNoTracking()
@@ -116,7 +116,7 @@ public sealed partial class FleetBoard
     {
         var task = AttachmentRules.ValidateSegment(taskId, "task id");
         var id = AttachmentRules.ValidateSegment(attachmentId, "attachment id");
-        using var database = Contexts.Create();
+        using var database = _store.Create();
         _ = RequireTask(database, task);
         var attachment = RequireAttachment(database, task, id);
         EnsureStoredPath(attachment);
@@ -137,7 +137,7 @@ public sealed partial class FleetBoard
         var task = AttachmentRules.ValidateSegment(taskId, "task id");
         var id = AttachmentRules.ValidateSegment(attachmentId, "attachment id");
         bool storedPathIsExpected;
-        using (var database = Contexts.Create())
+        using (var database = _store.Create())
         {
             _ = RequireTask(database, task);
             var attachment = RequireAttachment(database, task, id);
@@ -152,7 +152,7 @@ public sealed partial class FleetBoard
         // bytes are gone and whose later removal is rejected.
         WriteWithRetry(() =>
         {
-            using var database = Contexts.Create();
+            using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
             var attachment = RequireAttachment(database, task, id);
             database.Attachments.Remove(attachment);
@@ -185,7 +185,7 @@ public sealed partial class FleetBoard
     {
         List<AttachmentKey> records;
         HashSet<string> taskIds;
-        using (var database = Contexts.Create())
+        using (var database = _store.Create())
         {
             taskIds = database.Tasks
                 .AsNoTracking()
@@ -206,7 +206,7 @@ public sealed partial class FleetBoard
             ? 0
             : WriteWithRetry(() =>
             {
-                using var database = Contexts.Create();
+                using var database = _store.Create();
                 using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
                 var ids = orphanRecords.Select(static record => record.AttachmentId).ToArray();
                 var rows = database.Attachments
@@ -282,14 +282,14 @@ public sealed partial class FleetBoard
     {
         var task = AttachmentRules.ValidateSegment(taskId, "task id");
         var id = AttachmentRules.ValidateSegment(attachmentId, "attachment id");
-        using var database = Contexts.Create();
+        using var database = _store.Create();
         _ = RequireTask(database, task);
         return AttachmentMapping.ToDomain(RequireAttachment(database, task, id));
     }
 
     private bool HasAttachmentRecord(string taskId, string attachmentId)
     {
-        using var database = Contexts.Create();
+        using var database = _store.Create();
         return database.Attachments.AsNoTracking().Any(
             attachment => attachment.Id == attachmentId && attachment.TaskId == taskId);
     }
