@@ -77,6 +77,15 @@ Make sure the plugin is configured in the global `opencode.json(c)`:
 Reload OpenCode after installing. The plugin appears as `oc-fleet` in the
 plugin list and provides the board panel, commands, agents, and tools.
 
+`install.sh` links each prompt in `agents/*.md` into
+`${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/agents/`,
+so the installed copy is the checkout's file. A `git pull` that changes a
+prompt is visible through the link; re-run `./install.sh` after moving the
+checkout or to repair a missing link, then reload OpenCode. The installed
+`fleet.md` and `fleet-loop.md` root agents are coordinator-only: they keep the
+board moving, dispatch work, review, integrate, and delegate every
+investigation, fix, test, and root-cause analysis to workers and scouts.
+
 ### Model configuration
 
 Model selection is local. Public agents intentionally omit `model:` frontmatter
