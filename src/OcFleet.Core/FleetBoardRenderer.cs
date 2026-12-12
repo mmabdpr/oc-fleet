@@ -17,6 +17,13 @@ public static class FleetBoardRenderer
     public static string Render(FleetBoard board, string format = "text") =>
         Render(board.StatusSummary(), board.Root, board.BoardTasks(), format);
 
+    public static string Render(
+        BoardStatusReadModel status,
+        string root,
+        BoardTasksReadModel tasks,
+        string format = "text") =>
+        Render(status.Status, root, tasks.Tasks, format);
+
     internal static string Render(
         BoardStatus status,
         string root,
