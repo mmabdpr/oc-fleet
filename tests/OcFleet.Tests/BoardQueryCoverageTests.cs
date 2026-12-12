@@ -247,6 +247,191 @@ public sealed class BoardQueryCoverageTests
         Assert.Equal("T-0001", cards[0].Id);
     }
 
+    // ------------------------------------------------------------------
+    // Collaboration: the CLI and engine read paths must delegate to the
+    // injected query handler, never to the writable board directly.
+    // ------------------------------------------------------------------
+
+    [Fact]
+    public void CliAdapterStatusDelegatesToInjectedQueryHandler()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var port = new FakeReadPort();
+        var adapter = new OcFleet.Cli.FleetBoardAdapter(
+            TestBoards.Open(repo.Root),
+            new BoardQueryHandler(port));
+
+        // Act
+        var status = adapter.StatusSummary();
+
+        // Assert
+        Assert.Same(port.Status, status);
+        Assert.Equal(["ReadStatus"], port.Calls);
+    }
+
+    [Fact]
+    public void CliAdapterListDelegatesToInjectedQueryHandler()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var port = new FakeReadPort { Tasks = [FleetTaskFor("T-0007")] };
+        var adapter = new OcFleet.Cli.FleetBoardAdapter(
+            TestBoards.Open(repo.Root),
+            new BoardQueryHandler(port));
+
+        // Act
+        var tasks = adapter.ListTasks(TaskStatus.Ready, ready: true, limit: 1);
+
+        // Assert
+        Assert.Same(port.Tasks, tasks);
+        Assert.Equal(["ReadTasks"], port.Calls);
+        Assert.Equal(TaskStatus.Ready, port.StatusFilter);
+        Assert.True(port.ReadyOnly);
+        Assert.Equal(1, port.Limit);
+    }
+
+    [Fact]
+    public void CliAdapterShowDelegatesToInjectedQueryHandler()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var port = new FakeReadPort();
+        var adapter = new OcFleet.Cli.FleetBoardAdapter(
+            TestBoards.Open(repo.Root),
+            new BoardQueryHandler(port));
+
+        // Act
+        var task = adapter.GetTask("T-0009", includeReviews: true);
+
+        // Assert
+        Assert.Same(port.Task, task);
+        Assert.Equal(["ReadTask"], port.Calls);
+        Assert.Equal("T-0009", port.TaskId);
+        Assert.True(port.IncludeReviews);
+    }
+
+    [Fact]
+    public void CliAdapterRenderDelegatesToInjectedQueryHandler()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var port = new FakeReadPort();
+        var adapter = new OcFleet.Cli.FleetBoardAdapter(
+            TestBoards.Open(repo.Root),
+            new BoardQueryHandler(port));
+
+        // Act
+        var output = adapter.Render("text");
+
+        // Assert
+        Assert.Contains(repo.Root, output, StringComparison.Ordinal);
+        Assert.Equal(["ReadStatus", "ReadBoardCards"], port.Calls);
+    }
+
+    [Fact]
+    public void EngineAdapterStatusDelegatesToInjectedQueryHandler()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var port = new FakeReadPort();
+        var adapter = new OcFleet.Engine.FleetBoardAdapter(
+            TestBoards.Open(repo.Root),
+            new BoardQueryHandler(port));
+
+        // Act
+        var status = adapter.StatusSummary();
+
+        // Assert
+        Assert.Same(port.Status, status);
+        Assert.Equal(["ReadStatus"], port.Calls);
+    }
+
+    [Fact]
+    public void EngineAdapterListDelegatesToInjectedQueryHandler()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var port = new FakeReadPort { Tasks = [FleetTaskFor("T-0007")] };
+        var adapter = new OcFleet.Engine.FleetBoardAdapter(
+            TestBoards.Open(repo.Root),
+            new BoardQueryHandler(port));
+
+        // Act
+        var tasks = adapter.ListTasks(
+            TaskStatus.Ready,
+            ready: true,
+            limit: 1,
+            includeArchived: true,
+            offset: 2);
+
+        // Assert
+        Assert.Same(port.Tasks, tasks);
+        Assert.Equal(["ReadTasks"], port.Calls);
+        Assert.Equal(TaskStatus.Ready, port.StatusFilter);
+        Assert.True(port.ReadyOnly);
+        Assert.Equal(1, port.Limit);
+        Assert.True(port.IncludeArchived);
+        Assert.Equal(2, port.Offset);
+    }
+
+    [Fact]
+    public void EngineAdapterShowDelegatesToInjectedQueryHandler()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var port = new FakeReadPort();
+        var adapter = new OcFleet.Engine.FleetBoardAdapter(
+            TestBoards.Open(repo.Root),
+            new BoardQueryHandler(port));
+
+        // Act
+        var task = adapter.GetTask("T-0009", includeReviews: true, includeAttachments: true);
+
+        // Assert
+        Assert.Same(port.Task, task);
+        Assert.Equal(["ReadTask"], port.Calls);
+        Assert.Equal("T-0009", port.TaskId);
+        Assert.True(port.IncludeReviews);
+        Assert.True(port.IncludeAttachments);
+    }
+
+    [Fact]
+    public void EngineAdapterBoardCardsDelegateToInjectedQueryHandler()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var port = new FakeReadPort();
+        var adapter = new OcFleet.Engine.FleetBoardAdapter(
+            TestBoards.Open(repo.Root),
+            new BoardQueryHandler(port));
+
+        // Act
+        var cards = adapter.BoardTasks();
+
+        // Assert
+        Assert.Same(port.Cards, cards);
+        Assert.Equal(["ReadBoardCards"], port.Calls);
+    }
+
+    [Fact]
+    public void EngineAdapterRenderDelegatesToInjectedQueryHandler()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var port = new FakeReadPort();
+        var adapter = new OcFleet.Engine.FleetBoardAdapter(
+            TestBoards.Open(repo.Root),
+            new BoardQueryHandler(port));
+
+        // Act
+        var output = adapter.Render("text");
+
+        // Assert
+        Assert.Contains(repo.Root, output, StringComparison.Ordinal);
+        Assert.Equal(["ReadStatus", "ReadBoardCards"], port.Calls);
+    }
+
     private static FleetTask FleetTaskFor(string id) => new()
     {
         Id = id,
@@ -295,6 +480,8 @@ public sealed class BoardQueryCoverageTests
 
         public IReadOnlyList<BoardTask> Cards { get; init; } = [];
 
+        public List<string> Calls { get; } = [];
+
         public TaskStatus? StatusFilter { get; private set; }
 
         public bool ReadyOnly { get; private set; }
@@ -311,7 +498,11 @@ public sealed class BoardQueryCoverageTests
 
         public bool IncludeAttachments { get; private set; }
 
-        public BoardStatus ReadStatus() => Status;
+        public BoardStatus ReadStatus()
+        {
+            Calls.Add("ReadStatus");
+            return Status;
+        }
 
         public IReadOnlyList<FleetTask> ReadTasks(
             TaskStatus? status,
@@ -320,6 +511,7 @@ public sealed class BoardQueryCoverageTests
             bool includeArchived,
             int? offset)
         {
+            Calls.Add("ReadTasks");
             StatusFilter = status;
             ReadyOnly = readyOnly;
             Limit = limit;
@@ -330,13 +522,18 @@ public sealed class BoardQueryCoverageTests
 
         public FleetTask ReadTask(string taskId, bool includeReviews, bool includeAttachments)
         {
+            Calls.Add("ReadTask");
             TaskId = taskId;
             IncludeReviews = includeReviews;
             IncludeAttachments = includeAttachments;
             return Task;
         }
 
-        public IReadOnlyList<BoardTask> ReadBoardCards() => Cards;
+        public IReadOnlyList<BoardTask> ReadBoardCards()
+        {
+            Calls.Add("ReadBoardCards");
+            return Cards;
+        }
     }
 
     private sealed class TempRepo : IDisposable

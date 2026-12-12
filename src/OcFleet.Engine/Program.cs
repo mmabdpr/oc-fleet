@@ -1830,8 +1830,17 @@ internal sealed class FleetBoardSource : IEngineBoardSource
         _boards = boards;
     }
 
-    public IEngineBoard? Open(string root) =>
-        _paths.HasBoard(root) ? new FleetBoardAdapter(_boards.Open(root)) : null;
+    public IEngineBoard? Open(string root)
+    {
+        if (!_paths.HasBoard(root))
+        {
+            return null;
+        }
+
+        var board = _boards.Open(root);
+        var queries = new BoardQueryHandler(new FleetBoardReadAdapter(board));
+        return new FleetBoardAdapter(board, queries);
+    }
 }
 
 internal interface IEngineBoard
@@ -1938,10 +1947,8 @@ internal interface IEngineBoard
     string Render(string format);
 }
 
-internal sealed class FleetBoardAdapter(FleetBoard board) : IEngineBoard
+internal sealed class FleetBoardAdapter(FleetBoard board, BoardQueryHandler queries) : IEngineBoard
 {
-    private readonly BoardQueryHandler _queries = new(new FleetBoardReadAdapter(board));
-
     public FleetTask AddTask(AddTaskRequest request) => board.AddTask(request);
 
     public FleetTask Refine(string id, bool ready, string actor, UpdateTaskRequest changes) =>
@@ -1955,14 +1962,14 @@ internal sealed class FleetBoardAdapter(FleetBoard board) : IEngineBoard
         int? limit,
         bool includeArchived,
         int? offset) =>
-        _queries.List(status, ready, limit, includeArchived, offset).Tasks;
+        queries.List(status, ready, limit, includeArchived, offset).Tasks;
 
     public FleetTask GetTask(string id, bool includeReviews, bool includeAttachments) =>
-        _queries.Show(id, includeReviews, includeAttachments).Task;
+        queries.Show(id, includeReviews, includeAttachments).Task;
 
-    public BoardStatus StatusSummary() => _queries.Status().Status;
+    public BoardStatus StatusSummary() => queries.Status().Status;
 
-    public IReadOnlyList<BoardTask> BoardTasks() => _queries.BoardCards().Tasks;
+    public IReadOnlyList<BoardTask> BoardTasks() => queries.BoardCards().Tasks;
 
     public FleetTask? ClaimNext(string owner, string? session, int? leaseMinutes) =>
         board.ClaimNext(owner, session, leaseMinutes);
@@ -2069,7 +2076,7 @@ internal sealed class FleetBoardAdapter(FleetBoard board) : IEngineBoard
     public StatsResult Stats() => board.Stats();
 
     public string Render(string format) =>
-        FleetBoardRenderer.Render(_queries.Status(), board.Root, _queries.BoardCards(), format);
+        FleetBoardRenderer.Render(queries.Status(), board.Root, queries.BoardCards(), format);
 }
 
 internal interface IEngineRulesPort

@@ -887,8 +887,12 @@ internal sealed class FleetBoardSource(IRootLocator roots, OcFleet.Core.IBoardSo
     {
     }
 
-    public IBoard Open(string? explicitRoot) =>
-        new FleetBoardAdapter(boards.Open(roots.Find(explicitRoot)));
+    public IBoard Open(string? explicitRoot)
+    {
+        var board = boards.Open(roots.Find(explicitRoot));
+        var queries = new BoardQueryHandler(new FleetBoardReadAdapter(board));
+        return new FleetBoardAdapter(board, queries);
+    }
 }
 
 internal interface IFleetInitializerPort
@@ -1023,10 +1027,8 @@ internal interface IBoard
     string Render(string format);
 }
 
-internal sealed class FleetBoardAdapter(FleetBoard board) : IBoard
+internal sealed class FleetBoardAdapter(FleetBoard board, BoardQueryHandler queries) : IBoard
 {
-    private readonly BoardQueryHandler _queries = new(new FleetBoardReadAdapter(board));
-
     public string Root => board.Root;
 
     public FleetTask AddTask(AddTaskRequest request) => board.AddTask(request);
@@ -1037,12 +1039,12 @@ internal sealed class FleetBoardAdapter(FleetBoard board) : IBoard
     public FleetTask AddDependency(string id, string dependsOn) => board.AddDependency(id, dependsOn);
 
     public IReadOnlyList<FleetTask> ListTasks(TaskStatus? status, bool ready, int? limit) =>
-        _queries.List(status, ready, limit).Tasks;
+        queries.List(status, ready, limit).Tasks;
 
     public FleetTask GetTask(string id, bool includeReviews) =>
-        _queries.Show(id, includeReviews).Task;
+        queries.Show(id, includeReviews).Task;
 
-    public BoardStatus StatusSummary() => _queries.Status().Status;
+    public BoardStatus StatusSummary() => queries.Status().Status;
 
     public FleetTask? ClaimNext(string owner, string? session, int? leaseMinutes) =>
         board.ClaimNext(owner, session, leaseMinutes);
@@ -1104,5 +1106,5 @@ internal sealed class FleetBoardAdapter(FleetBoard board) : IBoard
     public StatsResult Stats() => board.Stats();
 
     public string Render(string format) =>
-        FleetBoardRenderer.Render(_queries.Status(), board.Root, _queries.BoardCards(), format);
+        FleetBoardRenderer.Render(queries.Status(), board.Root, queries.BoardCards(), format);
 }
