@@ -47,7 +47,7 @@ namespace OcFleet.Tests;
 ///   guard enforces the observable half: no unsealed hand-written class. An
 ///   inheritance relationship that still needs to be extracted can be probed in
 ///   an abstract class without tripping this guard.
-/// - The service-locator and direct-construction checks are textual line
+/// - The service-locator and direct-construction checks are textual source
 ///   scans. They skip bin/obj and pin the file set with a non-empty assertion,
 ///   but they cannot distinguish code from a comment or string literal, follow
 ///   aliases or target-typed <c>new()</c>, see factories or reflection, or read
@@ -256,6 +256,9 @@ public sealed class ArchitectureTests
         Assert.Empty(violations);
     }
 
+    // Boundary kind (R-0003): state-based unit test. It reads production
+    // source text as an input and asserts the pinned construction counts; no
+    // collaborator or external boundary is involved.
     [Fact]
     public void CoreDoesNotConstructExternalEffectAdaptersDirectly()
     {
@@ -274,14 +277,15 @@ public sealed class ArchitectureTests
         var sourceFiles = ProductionSourceFiles("OcFleet.Core").ToArray();
 
         // Act
+        // Count occurrences per file rather than per matching line, so two
+        // constructions of the same adapter on one line still count as two.
         var actual = sourceFiles
-            .SelectMany(path => File.ReadLines(path)
-                .SelectMany(line => adapters
-                    .Where(adapter => line.Contains($"new {adapter}(", StringComparison.Ordinal))
-                    .Select(adapter =>
-                        $"{RelativePath(path).Replace(Path.DirectorySeparatorChar, '/')}:{adapter}")))
-            .GroupBy(construction => construction, StringComparer.Ordinal)
-            .Select(group => $"{group.Key}={group.Count()}")
+            .SelectMany(path => adapters
+                .Select(adapter => (
+                    Construction: $"{RelativePath(path).Replace(Path.DirectorySeparatorChar, '/')}:{adapter}",
+                    Count: File.ReadLines(path).Sum(line => CountOccurrences(line, $"new {adapter}("))))
+                .Where(entry => entry.Count > 0)
+                .Select(entry => $"{entry.Construction}={entry.Count}"))
             .Order(StringComparer.Ordinal)
             .ToArray();
 
@@ -330,6 +334,11 @@ public sealed class ArchitectureTests
     {
         var segments = path.Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries);
         return segments.Contains("bin", StringComparer.Ordinal) || segments.Contains("obj", StringComparer.Ordinal);
+    }
+
+    private static int CountOccurrences(string line, string token)
+    {
+        return line.Split(token, StringSplitOptions.None).Length - 1;
     }
 
     private static string RelativePath(string path)

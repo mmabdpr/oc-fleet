@@ -172,17 +172,25 @@ jobs:
           TEST_OUTPUT: ${{ runner.temp }}/plugin-tests.log
         run: |
           set -o pipefail
-          npm test | tee "$TEST_OUTPUT"
+          # The zero-test guard below reads the structured TAP protocol, so ask
+          # for the TAP reporter explicitly instead of letting Node pick a
+          # human-readable format that changes between TTY and CI.
+          node --experimental-strip-types --test --test-reporter=tap test/*.test.ts | tee "$TEST_OUTPUT"
           total=$(node --input-type=module -e '
           import { readFileSync } from "node:fs"
-          const output = readFileSync(process.env.TEST_OUTPUT, "utf8").replace(/\x1b\[[0-9;]*m/g, "")
-          const summaries = [...output.matchAll(/^(?:# |ℹ )tests (\d+)$/gm)].map((match) => Number(match[1]))
-          const total = summaries.length === 0 ? 0 : Math.max(...summaries)
-          if (total === 0) {
-            console.error("No plugin tests executed; the test runner matched zero tests")
+          const output = readFileSync(process.env.TEST_OUTPUT, "utf8")
+          const plans = [...output.matchAll(/^1\.\.(\d+)$/gm)].map((match) => Number(match[1]))
+          const planned = plans.length === 0 ? 0 : Math.max(...plans)
+          const results = [...output.matchAll(/^(?:not )?ok (\d+)(?: |$)/gm)]
+          if (planned === 0) {
+            console.error("No plugin tests executed; the TAP plan announced zero tests")
             process.exit(1)
           }
-          console.log(total)
+          if (results.length < planned) {
+            console.error(`TAP plan announced ${planned} tests but reported ${results.length} results`)
+            process.exit(1)
+          }
+          console.log(planned)
           ')
           echo "Plugin tests executed: $total"
 
