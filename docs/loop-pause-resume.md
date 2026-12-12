@@ -54,6 +54,46 @@ Every tick producer and every loop entry point reads the same marker:
 with the reason and render the tick line as suppressed rather than as idle
 work. Waiting for a user form or a busy session does not hide the pause.
 
+## Context maintenance while paused
+
+Compaction is maintenance, not a tick. The pause marker stops board work, not
+context bounding.
+
+- The plugin checks the loop session's context on every 15-second ticker poll.
+  While running, the normal admission path measures context and asks the engine
+  for a decision. While paused, the engine denies the ticker claim, so the
+  plugin runs the same context check through a paused-maintenance path instead.
+- The threshold is the engine's `ContextLimit` (350,000 tokens, measured from
+  the last assistant message's input, cache-read, output, and reasoning
+  tokens). At or above it, an idle session is compacted in place and continues
+  in the same session.
+- A working, waiting-for-user, or queued-tick session is not compacted
+  mid-turn; the next idle poll compacts it. A failed compaction is logged and
+  retried on a later poll; rotation stays an admission decision.
+- The paused-maintenance path never creates a loop session, prompts the loop,
+  or performs board work. Automatic ticks stay suppressed until resume.
+
+Because the poll path does the work, there is no separate `fleet_compact` tool
+or operator command: the engine owns the threshold and the plugin applies it in
+every workspace.
+
+This is shared behavior: it lives in the plugin and engine that every workspace
+loads, not in a workspace's `.fleet/config.json` or board state. Installing or
+upgrading the plugin/engine applies the same bound to every workspace.
+
+### Rollout
+
+After updating a checkout, rebuild and reload the shared pieces:
+
+```sh
+./install.sh
+```
+
+`install.sh` publishes the engine to `artifacts/engine` and builds the plugin
+GUI. Reload OpenCode (or restart the service process) so the new plugin source
+and engine process are loaded. The next 15-second poll applies the bound in
+every open workspace; no per-workspace configuration is required.
+
 ## Tick protocol
 
 Every automatic tick is exactly the prompt `fleet tick`; an explicit operator
@@ -125,4 +165,9 @@ plugin, the `fleet_tick` paused acknowledgement, resume admitting exactly one
 tick, background timer suppression, `fleet_pause`/`fleet_resume` tools, the
 legacy `fleetd` producer's pause suppression, forced prompt, and resume, plus the
 TUI/GUI pause lines and tick-only inbox clearing. No test relies on a real timer
-or a long-lived session.
+or a long-lived session. Paused context maintenance is covered for the generic
+workspace path: compaction at the limit, no session, another project's session,
+a non-paused engine, missing or non-positive limits, below-limit usage, failed
+status/context/decision reads, non-compact decisions, paused tick admission,
+and disposal. The engine decision is covered for paused idle, below-limit, and
+working sessions.
