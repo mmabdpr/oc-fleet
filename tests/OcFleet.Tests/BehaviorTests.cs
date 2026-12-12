@@ -367,7 +367,7 @@ public sealed class BehaviorTests
     public void ClaimedTasksExposeStartedAtInListAndDetail()
     {
         using var repo = new TestRepo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var task = AddReady(board, "start clock", "src/start.cs");
 
         var claimed = board.ClaimTask(task.Id);
@@ -383,7 +383,7 @@ public sealed class BehaviorTests
     public void UnclaimedTasksHaveNoStartedAt()
     {
         using var repo = new TestRepo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var task = AddReady(board, "waiting", "src/wait.cs");
 
         var listed = board.ListTasks().Single(item => item.Id == task.Id);

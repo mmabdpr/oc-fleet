@@ -2272,7 +2272,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = FleetBoard.Open(repo.Root);
+        var board = TestBoards.Open(repo.Root);
         var created = board.AddTask(new AddTaskRequest
         {
             Title = "Timestamped",
