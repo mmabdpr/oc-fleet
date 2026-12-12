@@ -8,6 +8,7 @@ import {
     LOOP_PARENT_KEY,
     LOOP_SESSION_KEY,
     LOOP_TITLE,
+    TICK_PROMPT,
     ensureLoopSession,
     isLoopParentEligible,
     loopParentKey,
@@ -88,15 +89,6 @@ type SessionForm = {
     title?: string | null
 }
 
-type SessionInboxItem = {
-    id: string
-}
-
-type SessionInboxPort = {
-    list(input: { sessionID: string }): Promise<SessionInboxItem[]>
-    cancel(input: { sessionID: string; inboxID: string }): Promise<unknown>
-}
-
 /** Narrow session/storage/RPC/tool ports the server depends on at the OpenCode boundary. */
 export type FleetServerHost = {
     location: {
@@ -121,7 +113,6 @@ export type FleetServerHost = {
         create(input: { title: string; agent: string; parentID: string }): Promise<SessionInfo>
         interrupt(input: { sessionID: string }): Promise<void>
         prompt(input: { sessionID: string; text: string; delivery: "queue" }): Promise<unknown>
-        inbox?: SessionInboxPort
     }
     rpc: {
         register(definition: unknown, handlers: FleetServerRpcHandlers): Promise<unknown>
@@ -552,8 +543,21 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             return fail(decision?.reason ?? "loop decision failed")
         }
 
+        let latest: { initialized?: boolean; paused?: boolean; paused_reason?: string | null } | undefined
+        try {
+            latest = await tickEngine.call("loop_preflight", {}, projectRoot)
+        } catch (error) {
+            return fail(message(error))
+        }
+        if (latest?.initialized === false) {
+            return fail("fleet board is not initialized")
+        }
+        if (latest?.paused && !force) {
+            return fail(pausedMessage(latest.paused_reason))
+        }
+
         const started = await ctx.session
-            .prompt({ sessionID: sessionID, text: "fleet tick", delivery: "queue" })
+            .prompt({ sessionID: sessionID, text: TICK_PROMPT, delivery: "queue" })
             .then(() => true)
             .catch(async (error: unknown) => {
                 tickRunningByRoot.set(projectRoot, false)
@@ -713,26 +717,21 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             }
             return result
         } catch {
-            return {
-                paused: false,
-                running: tickRunningByRoot.get(projectRoot) === true,
-                ticks: 0,
+            let status: { paused?: boolean; paused_reason?: string | null; ticks?: number } | undefined
+            try {
+                status = await deps.engine(projectRoot).call("loop_status", {}, projectRoot)
+            } catch {
+                status = undefined
             }
-        }
-    }
-
-    const clearQueuedPrompts = async (sessionID: string): Promise<boolean> => {
-        const inbox = ctx.session.inbox
-        if (!inbox) {
-            return false
-        }
-        try {
-            const queued = await inbox.list({ sessionID })
-            await Promise.all(queued.map((item) => inbox.cancel({ sessionID, inboxID: item.id })))
-            return true
-        } catch (error) {
-            deps.console.error(`[oc-fleet] pause queue clear failed: ${message(error)}`)
-            return false
+            const result: Record<string, unknown> = {
+                paused: status?.paused ?? false,
+                running: tickRunningByRoot.get(projectRoot) === true,
+                ticks: status?.ticks ?? 0,
+            }
+            if (typeof status?.paused_reason === "string") {
+                result.paused_reason = status.paused_reason
+            }
+            return result
         }
     }
 
@@ -757,13 +756,14 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         const info = await loopInfo(projectRoot)
         const session = typeof info.session === "string" ? info.session : undefined
         if (session) {
-            const cleared = await clearQueuedPrompts(session)
+            // The server plugin has no inbox access: OpenCode exposes queue
+            // cancellation only to the TUI/GUI clients, which clear fleet tick
+            // prompts themselves. End the current loop turn instead; any tick
+            // that was already queued resolves through the fleet_tick protocol.
             if (session === requesterSession) {
-                if (!cleared) {
-                    deps.defer(() => {
-                        void interruptLoop(session)
-                    })
-                }
+                deps.defer(() => {
+                    void interruptLoop(session)
+                })
             } else {
                 await interruptLoop(session)
             }
@@ -1033,6 +1033,29 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 })
                 return { content }
             }
+            if (name === "fleet_tick") {
+                const preflight = await deps.engine(projectRoot).call<{
+                    initialized?: boolean
+                    paused?: boolean
+                    paused_reason?: string | null
+                }>("loop_preflight", {}, projectRoot)
+                const paused = preflight?.paused === true
+                const content = JSON.stringify({
+                    action: paused ? "paused" : "proceed",
+                    paused,
+                    ...(paused && typeof preflight?.paused_reason === "string"
+                        ? { reason: preflight.paused_reason }
+                        : {}),
+                })
+                loading(projectRoot, "tool_end", {
+                    method: name,
+                    session,
+                    ok: true,
+                    duration_ms: deps.now() - started,
+                    content_chars: content.length,
+                })
+                return { content }
+            }
             const result = await deps.engine(projectRoot).call<{ content?: string }>(
                 "tool",
                 {
@@ -1099,6 +1122,14 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             description: "Read fleet counts, capacity, in-flight work, reviews, and whether a tick is needed.",
             input: schema({}),
             execute: runTool("fleet_status"),
+        })
+
+        editor.add({
+            name: "fleet_tick",
+            description:
+                "Resolve the current fleet tick before any board work. Returns action proceed or action paused with the pause reason; a paused tick is acknowledged once and the turn ends without work.",
+            input: schema({}),
+            execute: runTool("fleet_tick"),
         })
 
         editor.add({

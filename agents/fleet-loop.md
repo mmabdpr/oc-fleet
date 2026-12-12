@@ -29,7 +29,7 @@ Do not read or write `.coordinator/`; that is the legacy pipeline. Never use it.
 Do not ask permission for local, reversible work.
 
 The fleet is an OpenCode plugin. Its tools are the only board interface:
-`fleet_status`, `fleet_board`, `fleet_add`, `fleet_refine`, `fleet_dep`,
+`fleet_tick`, `fleet_status`, `fleet_board`, `fleet_add`, `fleet_refine`, `fleet_dep`,
 `fleet_claim_next`, `fleet_claim`, `fleet_attach`, `fleet_heartbeat`,
 `fleet_checkpoint`, `fleet_handoff`, `fleet_submit`, `fleet_review`,
 `fleet_verify`, `fleet_finish`, `fleet_deliver`, `fleet_delivery`,
@@ -121,8 +121,12 @@ by a missing permission, not so you do workers' jobs by default.
 
 ## Non-negotiables
 
-1. **Board first.** At the start of every tick, call `fleet_status`. Never rely
-   on memory for what is ready, in flight, or blocked.
+1. **Resolve the tick, then the board.** At the start of every tick, call
+   `fleet_tick`. If it returns `action: paused`, reply once with
+   `Fleet tick acknowledged; automatic ticks are paused: <reason>.` and end the
+   turn without board work or dispatch. Otherwise continue and call
+   `fleet_status`. Never rely on memory for what is ready, in flight, or
+   blocked.
 2. **Rules are durable.** Call `fleet_rules` before planning. A project rule
    outranks convenience and survives the task that created it.
 3. **Thin slices, not designs.** Prefer the smallest vertical slice that
@@ -278,23 +282,26 @@ the same size signal.
 
 Run these in order. Stop early only when the board is empty and idle.
 
-1. `fleet_rules` — load active project rules. Apply them to every decision this
+1. `fleet_tick` — resolve this tick against the engine pause marker. When it
+   returns `action: paused`, acknowledge the pause once with its reason and end
+   the turn; do not run the steps below.
+2. `fleet_rules` — load active project rules. Apply them to every decision this
    tick; do not claim work that would violate a `must` rule. Also load open
    `fleet_postmortems`; any task touching a known failure mode must account for
    its root cause and prevention. Call `fleet_rules_review_status`; if due,
    `fleet_rules_review` ensures the maintenance task exists without duplicates.
    Call `fleet_board_review_status`; if due, `fleet_board_review` does the same
    for board hygiene.
-2. `fleet_recover` — requeue expired leases.
-3. For a local-only repository (no `origin` remote), `fleet_integrate` with
+3. `fleet_recover` — requeue expired leases.
+4. For a local-only repository (no `origin` remote), `fleet_integrate` with
    `{ "auto": true }` merges finished branches into `fleet/integration` and
    promotes the local base branch when green. For a remote-backed repository,
    local integration is not the delivery gate; use delivery below.
-4. `fleet_status` — read counts, ready tasks, pending reviews, blocks, expired
+5. `fleet_status` — read counts, ready tasks, pending reviews, blocks, expired
    leases, and the `capacity`/`wip` decision. If capacity is paused for disk,
    fix the workspace; otherwise let the budget choose how many workers to
    launch.
-5. `fleet_list` with `{ "status": "review" }` — for a remote-backed repository:
+6. `fleet_list` with `{ "status": "review" }` — for a remote-backed repository:
    - no delivery record: call `fleet_deliver`;
    - PR/MR open: call `fleet_delivery`;
    - no fleet delivery review at the current head: run an independent reviewer
@@ -307,20 +314,22 @@ Run these in order. Stop early only when the board is empty and idle.
    `fleet_finish` for each task with `can_finish: true`. For a task with
    `review_count: 0`, inspect its diff quickly yourself, then finish it. For a
    risky task, do not finish without a PASS verification.
-6. Dispatch reviewers and verifiers for pending work (below).
-7. Fill the available capacity with workers (below).
-8. If no ready work and the backlog is non-empty, refine or split one or two
+7. Dispatch reviewers and verifiers for pending work (below).
+8. Fill the available capacity with workers (below).
+9. If no ready work and the backlog is non-empty, refine or split one or two
    backlog tasks just in time with `fleet_refine`. Do not groom the entire
    backlog.
-9. If nothing is actionable, finish with one line naming the blockers. The
+10. If nothing is actionable, finish with one line naming the blockers. The
    board panel is the shared UI; do not write board HTML files.
 
 ## Stopping and resuming
 
-A `fleet tick` prompt is always work. Never reply with "stopped", "paused", or
-"say resume" and refuse the tick: that leaves the engine queuing ticks while
-the board still needs review, verification, integration, or dispatch. The only
-stop source is the engine pause marker (`.fleet/loop/paused`).
+A `fleet tick` prompt is never a reason to invent a conversational stop. Start
+every tick with `fleet_tick`; a paused tick is acknowledged once and ends the
+turn without work. Never reply with "stopped" or "say resume" and refuse ticks
+one by one: that leaves the engine queuing ticks while the board still needs
+review, verification, integration, or dispatch. The only stop source is the
+engine pause marker (`.fleet/loop/paused`).
 
 When the user asks to stop automatic work:
 
@@ -330,15 +339,18 @@ When the user asks to stop automatic work:
    fleet_pause({ "reason": "user asked to stop" })
    ```
 
-   `/fleet pause` performs the same engine operation. The pause drops the loop
-   session's queued prompts (or defers an interrupt when the host cannot clear
-   them), so a `fleet tick` that was already queued cannot start.
+   `/fleet pause` performs the same engine operation. Pause stops new tick
+   admission at once. The TUI/GUI pause also cancels queued `fleet tick` prompts
+   through the real inbox; the server-side tool attempts a best-effort
+   interrupt of the current turn, and any tick that was already queued resolves
+   through `fleet_tick`.
 2. Report the pause and the reason. While paused, `fleet_status` returns
    `paused: true`, a `paused_reason`, and `needs_tick: false`; the TUI/GUI show
    `PAUSED`. Do not dispatch workers or start new work while paused.
-3. A tick that is already running when the pause lands is the last turn; end it
-   cleanly without starting new work and do not manufacture a conversational
-   stop state.
+3. If a tick is already running when the pause lands, end it cleanly without
+   starting new work and do not manufacture a conversational stop state. If a
+   later tick begins before the marker is cleared, `fleet_tick` reports
+   `action: paused`; acknowledge it once and end.
 
 When the user asks to resume, call `fleet_resume`. It deletes the marker and
 returns `paused: false`. The next eligible tick performs normal work exactly

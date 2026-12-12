@@ -378,21 +378,12 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
     {
         _ = parameters;
         var pause = ReadPauseState();
-        var status = EffectiveStatus(pause) with
+        return EffectiveStatus(pause) with
         {
             Quota = StatusQuota(),
             EngineVersion = EngineVersion,
             EngineProtocol = EngineProtocol,
         };
-        var pausedReason = PauseReasonValue(pause);
-        if (pausedReason is null)
-        {
-            return status;
-        }
-
-        var node = JsonSerializer.SerializeToNode(status, FleetJson.Options)!.AsObject();
-        node["paused_reason"] = pausedReason;
-        return node;
     }
 
     private QuotaPlan StatusQuota()
@@ -455,6 +446,7 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
         return status with
         {
             Paused = true,
+            PausedReason = reason,
             NeedsTick = false,
             Reasons = reason is null ? ["paused"] : ["paused", $"pause reason: {reason}"],
         };

@@ -180,6 +180,7 @@ public sealed class FleetLoop
             status = status with
             {
                 Paused = true,
+                PausedReason = pause.Reason,
                 NeedsTick = force && status.NeedsTick,
                 Reasons = force ? status.Reasons : PauseReasons(pause),
             };

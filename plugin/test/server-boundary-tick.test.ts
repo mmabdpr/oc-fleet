@@ -51,6 +51,72 @@ test("tick fails fast when preflight rejects or the board is not initialized", a
     }
 })
 
+test("tick re-reads the pause marker after the decision and does not prompt", async () => {
+    // Arrange
+    const h = await harness()
+    let preflights = 0
+    h.setEngine("loop_preflight", () => {
+        preflights += 1
+        return preflights === 1
+            ? { initialized: true }
+            : { initialized: true, paused: true, paused_reason: "maintenance" }
+    })
+
+    try {
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.deepEqual(result, { started: false, reason: "fleet auto-ticks are paused: maintenance" })
+        assert.equal(h.sessionCalls.prompt.length, 0)
+        assert.equal(h.engineCalls.filter((call) => call.method === "loop_decision").length, 1)
+        assert.equal(h.engineCalls.filter((call) => call.method === "loop_preflight").length, 2)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("tick refuses after the decision when the board disappears", async () => {
+    // Arrange
+    const h = await harness()
+    let preflights = 0
+    h.setEngine("loop_preflight", () => {
+        preflights += 1
+        return preflights === 1 ? { initialized: true } : { initialized: false }
+    })
+    try {
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.deepEqual(result, { started: false, reason: "fleet board is not initialized" })
+        assert.equal(h.sessionCalls.prompt.length, 0)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("tick fails when the second preflight rejects", async () => {
+    // Arrange
+    const h = await harness()
+    let preflights = 0
+    h.setEngine("loop_preflight", () => {
+        preflights += 1
+        if (preflights === 1) return { initialized: true }
+        throw new Error("preflight offline")
+    })
+    try {
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.deepEqual(result, { started: false, reason: "preflight offline" })
+        assert.equal(h.sessionCalls.prompt.length, 0)
+    } finally {
+        h.runCleanup()
+    }
+})
+
 test("tick fails when no loop parent exists or the session cannot be created", async () => {
     const h = await harness()
     try {
@@ -809,5 +875,23 @@ test("background timer does not prompt while the engine is paused", async () => 
         )
     } finally {
         h.runCleanup()
+    }
+})
+
+test("resume admits exactly one normal tick after the pause is cleared", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("loop_preflight", () => ({ initialized: true, paused: false }))
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.started, true)
+        assert.deepEqual(h.sessionCalls.prompt, [{ sessionID: "ses_created", text: "fleet tick", delivery: "queue" }])
+    } finally {
+        h.runCleanup()
+        await flush()
     }
 })

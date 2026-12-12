@@ -299,6 +299,32 @@ test("loop returns status defaults without a live session and degrades on inspec
     }
 })
 
+test("loop falls back to a paused status when a tracked session vanishes", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.storage.values.set(loopSessionKey(ROOT), "ses_vanishing")
+        let reads = 0
+        h.behavior.get = async (sessionID) => {
+            reads += 1
+            if (reads > 1) throw new Error("session vanished")
+            return sessionInfo(sessionID)
+        }
+        h.setEngine("loop_status", () => ({ paused: true, paused_reason: "maintenance", ticks: 4 }))
+
+        // Act
+        const result = (await h.handlers().loop({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.session, undefined)
+        assert.equal(result.paused, true)
+        assert.equal(result.paused_reason, "maintenance")
+        assert.equal(result.ticks, 4)
+    } finally {
+        h.runCleanup()
+    }
+})
+
 test("loop ignores a session that names itself as its parent", async () => {
     const h = await harness()
     try {

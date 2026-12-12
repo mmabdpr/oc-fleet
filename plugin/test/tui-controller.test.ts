@@ -167,7 +167,7 @@ type ActionOptions = {
     resume?: () => Promise<unknown>
     currentSession?: () => string | undefined
     focusResult?: boolean
-    inboxList?: (sessionID: string) => Promise<Array<{ id: string }>>
+    inboxList?: (sessionID: string) => Promise<Array<{ id: string; text?: string }>>
     inboxCancel?: (sessionID: string, inboxID: string) => Promise<unknown>
 }
 
@@ -672,38 +672,82 @@ test("fleet actions init and run path the engine results", async () => {
     assert.equal(tickFailure.rec.toasts[0].message, "tick failed")
 })
 
-test("fleet actions pause, resume, and clear queued inbox items", async () => {
+test("pause clears only queued fleet tick prompts", async () => {
+    // Arrange
     const paused = actionPorts({
         pause: async () => ({ paused: true, session: "loop" }),
-        inboxList: async () => [{ id: "i1" }, { id: "i2" }],
+        inboxList: async () => [
+            { id: "i1", text: "fleet tick" },
+            { id: "i2", text: "a user question" },
+        ],
     })
+
+    // Act
     await createFleetActions(paused.ports).pause()
-    assert.deepEqual(paused.rec.inbox, ["list:loop", "cancel:loop:i1", "cancel:loop:i2"])
+
+    // Assert
+    assert.deepEqual(paused.rec.inbox, ["list:loop", "cancel:loop:i1"])
     assert.equal(paused.rec.toasts[0].message, "Fleet auto-ticks paused. Queued ticks cleared.")
     assert.ok(paused.rec.calls.some((item) => item.method === "status"))
+})
 
+test("pause without a loop session skips the inbox", async () => {
+    // Arrange
     const noSession = actionPorts({ pause: async () => ({ paused: true }) })
-    await createFleetActions(noSession.ports).pause()
-    assert.deepEqual(noSession.rec.inbox, [])
 
+    // Act
+    await createFleetActions(noSession.ports).pause()
+
+    // Assert
+    assert.deepEqual(noSession.rec.inbox, [])
+})
+
+test("pause logs an inbox failure and still reports the pause", async () => {
+    // Arrange
     const inboxFailure = actionPorts({
         pause: async () => ({ paused: true, session: "loop" }),
         inboxList: async () => Promise.reject(new Error("inbox down")),
     })
+
+    // Act
     await createFleetActions(inboxFailure.ports).pause()
+
+    // Assert
     assert.match(inboxFailure.rec.logs[0], /cannot clear paused loop inbox: inbox down/)
+    assert.equal(inboxFailure.rec.toasts[0].message, "Fleet auto-ticks paused. Queued ticks cleared.")
+})
 
+test("pause reports a pause failure", async () => {
+    // Arrange
     const pauseFailure = actionPorts({ pause: async () => Promise.reject(new Error("pause down")) })
-    await createFleetActions(pauseFailure.ports).pause()
-    assert.equal(pauseFailure.rec.toasts[0].message, "pause down")
 
+    // Act
+    await createFleetActions(pauseFailure.ports).pause()
+
+    // Assert
+    assert.equal(pauseFailure.rec.toasts[0].message, "pause down")
+})
+
+test("resume clears the marker and refreshes status", async () => {
+    // Arrange
     const resumed = actionPorts()
+
+    // Act
     await createFleetActions(resumed.ports).resume()
+
+    // Assert
     assert.equal(resumed.rec.toasts[0].message, "Fleet auto-ticks resumed.")
     assert.ok(resumed.rec.calls.some((item) => item.method === "status"))
+})
 
+test("resume reports a resume failure", async () => {
+    // Arrange
     const resumeFailure = actionPorts({ resume: async () => Promise.reject(new Error("resume down")) })
+
+    // Act
     await createFleetActions(resumeFailure.ports).resume()
+
+    // Assert
     assert.equal(resumeFailure.rec.toasts[0].message, "resume down")
 })
 

@@ -1,9 +1,10 @@
 # Loop pause and resume
 
 Pause is engine state, not a conversation state. The only supported way to stop
-automatic fleet ticks is the engine pause marker. A loop agent that receives a
-`fleet tick` prompt must treat it as work; it must never reply with a
-conversational "stopped" message and refuse ticks one by one.
+automatic fleet ticks is the engine pause marker. The loop never keeps a private
+stop flag and never refuses ticks one by one: a tick that begins while the
+marker is set resolves once through the tick protocol, acknowledges the pause,
+and ends without board work.
 
 ## The marker
 
@@ -44,6 +45,21 @@ Every tick producer and every loop entry point reads the same marker:
 with the reason and render the tick line as suppressed rather than as idle
 work. Waiting for a user form or a busy session does not hide the pause.
 
+## Tick protocol
+
+Every automatic tick is exactly the prompt `fleet tick`. The loop begins every
+tick by calling the read-only `fleet_tick` tool, which reads the same pause
+marker through `loop_preflight`:
+
+- `{ "action": "proceed", "paused": false }`: continue with normal board work.
+- `{ "action": "paused", "paused": true, "reason": "..." }`: reply once with
+  `Fleet tick acknowledged; automatic ticks are paused: <reason>.`, do no board
+  work, and end the turn.
+
+A tick that was already queued when the pause landed therefore resolves to one
+acknowledgement. It is not a refusal, it does not create a conversational stop
+state, and no further tick is admitted while the marker exists.
+
 ## Pausing
 
 Use the `fleet_pause` tool from an agent:
@@ -55,10 +71,15 @@ fleet_pause({ "reason": "maintenance window" })
 Or use `/fleet pause` from the command palette. The pause path:
 
 - writes the marker with the reason (default `user requested`);
-- drops the loop session's queued prompts through the host inbox, so a
-  `fleet tick` that was already queued cannot start after the pause; if the
-  host cannot clear the inbox, the plugin defers an interrupt until the pause
-  tool result returns and ends the turn instead;
+- stops new tick admission immediately at the engine, the plugin guard, and the
+  periodic timer;
+- from the TUI or GUI, cancels queued `fleet tick` prompts through the real
+  OpenCode inbox API; only prompts whose text is exactly `fleet tick` are
+  cancelled, never a user message;
+- from the server-side `fleet_pause` tool, attempts to end the current loop turn
+  with a best-effort interrupt; the pause marker remains authoritative, so a
+  tick that is already queued at that moment resolves through the tick protocol.
+  OpenCode exposes inbox cancellation only to the TUI/GUI clients;
 - leaves the loop session and worktrees in place.
 
 The loop agent, the root fleet agent, and the user all use the same mechanism.
@@ -83,5 +104,7 @@ not clear the marker. Automatic ticks stay suppressed until resume.
 
 Focused tests cover the marker format, legacy and corrupt markers, pause
 reason propagation, paused status and forced status, tick admission in the
-plugin, background timer suppression, `fleet_pause`/`fleet_resume` tools, and
-the TUI/GUI pause lines. No test relies on a real timer or a long-lived session.
+plugin, the `fleet_tick` paused acknowledgement, resume admitting exactly one
+tick, background timer suppression, `fleet_pause`/`fleet_resume` tools, and the
+TUI/GUI pause lines and tick-only inbox clearing. No test relies on a real timer
+or a long-lived session.

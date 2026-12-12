@@ -130,33 +130,9 @@ test("fleet_pause records the reason and interrupts the loop session", async () 
     }
 })
 
-test("fleet_pause from the loop session clears its queued tick without interrupting itself", async () => {
+test("fleet_pause from the loop session defers an interrupt without creating a session", async () => {
     // Arrange
     const h = await harness()
-    try {
-        h.storage.values.set(LOOP_SESSION_KEY, "ses_loop")
-        h.setEngine("loop_pause", () => ({ paused: true, paused_reason: "user requested" }))
-        h.behavior.inboxList = async () => [{ id: "inbox_tick" }]
-
-        // Act
-        await h.tool("fleet_pause").execute({}, { sessionID: "ses_loop" })
-
-        // Assert
-        assert.deepEqual(h.sessionCalls.inbox, [
-            { op: "list", sessionID: "ses_loop" },
-            { op: "cancel", sessionID: "ses_loop", inboxID: "inbox_tick" },
-        ])
-        assert.deepEqual(h.sessionCalls.interrupt, [])
-        assert.deepEqual(h.sessionCalls.create, [])
-    } finally {
-        h.runCleanup()
-        await flush()
-    }
-})
-
-test("fleet_pause from the loop session defers an interrupt when the host cannot clear its inbox", async () => {
-    // Arrange
-    const h = await harness({ inbox: false })
     try {
         h.storage.values.set(LOOP_SESSION_KEY, "ses_loop")
         h.setEngine("loop_pause", () => ({ paused: true, paused_reason: "user requested" }))
@@ -169,31 +145,93 @@ test("fleet_pause from the loop session defers an interrupt when the host cannot
         // Assert
         assert.deepEqual(h.sessionCalls.interrupt, ["ses_loop"])
         assert.deepEqual(h.sessionCalls.create, [])
+        assert.deepEqual(h.sessionCalls.prompt, [])
     } finally {
         h.runCleanup()
         await flush()
     }
 })
 
-test("fleet_pause from the loop session defers an interrupt when queue clearing fails", async () => {
+test("fleet_tick resolves a paused tick to a single acknowledgement", async () => {
     // Arrange
     const h = await harness()
     try {
-        h.storage.values.set(LOOP_SESSION_KEY, "ses_loop")
-        h.setEngine("loop_pause", () => ({ paused: true, paused_reason: "user requested" }))
-        h.behavior.inboxList = async () => {
-            throw new Error("inbox offline")
-        }
+        h.setEngine("loop_preflight", () => ({
+            initialized: true,
+            paused: true,
+            paused_reason: "maintenance",
+        }))
 
         // Act
-        await h.tool("fleet_pause").execute({}, { sessionID: "ses_loop" })
-        h.runDeferred()
-        await flush()
+        const result = await h.tool("fleet_tick").execute({}, { sessionID: "ses_root" })
 
         // Assert
-        assert.ok(h.logs.error.includes("[oc-fleet] pause queue clear failed: inbox offline"))
-        assert.deepEqual(h.sessionCalls.interrupt, ["ses_loop"])
+        assert.deepEqual(JSON.parse(result.content), {
+            action: "paused",
+            paused: true,
+            reason: "maintenance",
+        })
+        assert.equal(
+            h.engineCalls.some((call) => call.method === "tool"),
+            false,
+        )
+        assert.deepEqual(h.sessionCalls.prompt, [])
         assert.deepEqual(h.sessionCalls.create, [])
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("fleet_tick acknowledges a paused tick without a reason", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("loop_preflight", () => ({ initialized: true, paused: true, paused_reason: null }))
+
+        // Act
+        const result = await h.tool("fleet_tick").execute({}, { sessionID: "ses_root" })
+
+        // Assert
+        assert.deepEqual(JSON.parse(result.content), { action: "paused", paused: true })
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("fleet_tick proceeds when preflight has no pause state", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("loop_preflight", () => undefined)
+
+        // Act
+        const result = await h.tool("fleet_tick").execute({}, { sessionID: "ses_root" })
+
+        // Assert
+        assert.deepEqual(JSON.parse(result.content), { action: "proceed", paused: false })
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("fleet_tick admits normal work after resume", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("loop_preflight", () => ({ initialized: true, paused: false }))
+
+        // Act
+        const result = await h.tool("fleet_tick").execute({}, { sessionID: "ses_root" })
+
+        // Assert
+        assert.deepEqual(JSON.parse(result.content), { action: "proceed", paused: false })
+        assert.equal(
+            h.engineCalls.some((call) => call.method === "tool"),
+            false,
+        )
     } finally {
         h.runCleanup()
         await flush()

@@ -69,7 +69,6 @@ export type HarnessOptions = {
     canonical?: string | null
     hook?: HookMode
     ensureCompatible?: () => Promise<void>
-    inbox?: boolean
 }
 
 export function createHarness(options: HarnessOptions = {}) {
@@ -94,7 +93,6 @@ export function createHarness(options: HarnessOptions = {}) {
         create: [] as Array<{ title: string; agent: string; parentID: string }>,
         interrupt: [] as string[],
         prompt: [] as Array<{ sessionID: string; text: string; delivery: "queue" }>,
-        inbox: [] as Array<{ op: "list" | "cancel"; sessionID: string; inboxID?: string }>,
     }
     const engineCalls: Array<{ method: string; params: Record<string, unknown>; root: string | undefined }> = []
     const engineRoots: string[] = []
@@ -152,8 +150,6 @@ export function createHarness(options: HarnessOptions = {}) {
             loopInfo("ses_created", { parentID: input.parentID, agent: input.agent, title: input.title }),
         interrupt: async (_sessionID: string): Promise<void> => undefined,
         prompt: async (_input: { sessionID: string; text: string; delivery: "queue" }): Promise<unknown> => undefined,
-        inboxList: async (_sessionID: string): Promise<Array<{ id: string }>> => [],
-        inboxCancel: async (_input: { sessionID: string; inboxID: string }): Promise<unknown> => undefined,
         storageGet: async (key: string): Promise<unknown> => storageValues.get(key),
         storageSet: async (key: string, value: string): Promise<void> => {
             storageSets.push([key, value])
@@ -279,19 +275,6 @@ export function createHarness(options: HarnessOptions = {}) {
                 })
             },
         },
-    }
-
-    if (options.inbox !== false) {
-        host.session.inbox = {
-            list: async ({ sessionID }) => {
-                sessionCalls.inbox.push({ op: "list", sessionID })
-                return await behavior.inboxList(sessionID)
-            },
-            cancel: async ({ sessionID, inboxID }) => {
-                sessionCalls.inbox.push({ op: "cancel", sessionID, inboxID })
-                return await behavior.inboxCancel({ sessionID, inboxID })
-            },
-        }
     }
 
     if (options.hook !== "missing") {

@@ -1,4 +1,5 @@
 import { isFleetMissingError, isFleetUninitialized } from "./fleet-state.ts"
+import { TICK_PROMPT } from "./loop-session.ts"
 import { filterTasks, LANES, type LaneId } from "./tui-format.ts"
 import type { BoardStatus, BoardTask, LoopInfo, LoopState, QuotaPlan, Stats, SyncStatus } from "./tui-types.ts"
 import type { ActionApi, SelectOption } from "./ui-actions.ts"
@@ -319,7 +320,7 @@ export type FleetActionPorts = {
     tick(input: { force: boolean; parent?: string }): Promise<TickResult>
     pause(): Promise<PauseResult>
     resume(): Promise<unknown>
-    inboxList(sessionID: string): Promise<Array<{ id: string }>>
+    inboxList(sessionID: string): Promise<Array<{ id: string; text?: string }>>
     inboxCancel(sessionID: string, inboxID: string): Promise<unknown>
 }
 
@@ -431,7 +432,11 @@ export function createFleetActions(ports: FleetActionPorts): FleetActions {
 
     const clearInbox = async (sessionID: string) => {
         const inbox = await ports.inboxList(sessionID)
-        await Promise.all(inbox.map((item) => ports.inboxCancel(sessionID, item.id)))
+        await Promise.all(
+            inbox
+                .filter((item) => item.text?.trim() === TICK_PROMPT)
+                .map((item) => ports.inboxCancel(sessionID, item.id)),
+        )
     }
 
     const pause = async () => {
