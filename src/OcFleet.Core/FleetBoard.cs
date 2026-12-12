@@ -327,7 +327,7 @@ public sealed partial class FleetBoard
         var task = GetTask(database, taskId, includeReviews);
         var archived = new FleetArchives(Root).Find(taskId);
         var delivery = new FleetDeliveries(Root).Get(taskId);
-        var canFinish = task.CanFinish && (!HasRemote || delivery?.Merged == true);
+        var canFinish = CanFinishTask(task, delivery);
         var result = task with
         {
             Delivery = delivery,
@@ -348,6 +348,16 @@ public sealed partial class FleetBoard
             AttachmentCount = attachments.Count,
         };
     }
+
+    /// <summary>
+    /// The single finish-readiness predicate shared by task detail, task lists,
+    /// and the finish command. A remote-backed task may finish only when its
+    /// delivery merged or its branch carries no commits ahead of the delivery
+    /// base. <see cref="NoDiffBase"/> is the one no-diff proof.
+    /// </summary>
+    private bool CanFinishTask(FleetTask task, DeliveryRecord? delivery) =>
+        task.CanFinish
+        && (!HasRemote || delivery?.Merged == true || NoDiffBase(task, delivery) is not null);
 
     private string? LoadSyncReference(string taskId)
     {
@@ -372,13 +382,13 @@ public sealed partial class FleetBoard
         int? offset = null)
     {
         using var database = _contexts.Create();
-        var tasks = ListTasks(
+        var tasks = HydrateFinishReadiness(ListTasks(
             database,
             status,
             readyOnly,
             limit,
             includeArchived ? null : ArchivedIds(),
-            offset);
+            offset));
         if (!includeArchived || tasks.Count == 0)
         {
             return tasks;
@@ -389,6 +399,27 @@ public sealed partial class FleetBoard
             .Select(task => archives.Find(task.Id) is { } record
                 ? task with { ArchivedAt = record.ArchivedAt }
                 : task)
+            .ToArray();
+    }
+
+    /// <summary>
+    /// Re-applies the finish-readiness predicate to list results so list and
+    /// detail reads agree about remote deliveries and no-diff branches.
+    /// </summary>
+    private IReadOnlyList<FleetTask> HydrateFinishReadiness(IReadOnlyList<FleetTask> tasks)
+    {
+        if (!HasRemote)
+        {
+            return tasks;
+        }
+
+        var deliveries = new FleetDeliveries(Root).All()
+            .ToDictionary(static delivery => delivery.TaskId, StringComparer.Ordinal);
+        return tasks
+            .Select(task => task with
+            {
+                CanFinish = CanFinishTask(task, deliveries.GetValueOrDefault(task.Id)),
+            })
             .ToArray();
     }
 
