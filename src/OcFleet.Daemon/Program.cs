@@ -413,6 +413,9 @@ internal sealed class DaemonTickRunner(
     IConfigLoader configs,
     DaemonStore store) : ITickRunner
 {
+    private const string AutomaticTickPrompt = "fleet tick";
+    private const string ForcedTickPrompt = "fleet tick (forced)";
+
     private static readonly Regex SessionPatternValue = new(
         @"\bses_[A-Za-z0-9]+\b",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
@@ -647,7 +650,8 @@ internal sealed class DaemonTickRunner(
             command.Add("Fleet loop");
         }
 
-        command.Add(options.Prompt ?? "fleet tick");
+        command.Add(options.Prompt
+            ?? (options.Force ? ForcedTickPrompt : AutomaticTickPrompt));
         return command;
     }
 }
