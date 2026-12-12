@@ -53,36 +53,69 @@ public sealed partial class FleetBoard
             throw new FleetException("worktree has uncommitted changes", "dirty_worktree");
         }
 
-        var head = _deliveryProcess.GitOutput(worktree, ["rev-parse", "HEAD"])
-                   ?? throw new FleetException("cannot read task HEAD", "git_failed");
+        var deliveries = new FleetDeliveries(Root);
+        var previous = deliveries.Get(task.Id);
+        var head = Head(worktree);
         if (!string.IsNullOrWhiteSpace(task.HeadSha)
-            && !string.Equals(head, task.HeadSha, StringComparison.Ordinal))
+            && !string.Equals(head, task.HeadSha, StringComparison.Ordinal)
+            && !string.Equals(head, previous?.HeadSha, StringComparison.Ordinal))
         {
             throw new FleetException(
                 $"worktree HEAD {head} does not match reviewed HEAD {task.HeadSha}",
                 "candidate_moved");
         }
-        var push = _deliveryProcess.Git(worktree, ["push", "-u", "origin", branch]);
+
+        var plan = ResolveDeliveryPlan(task, deliveries, previous);
+        var retarget = ShouldRetarget(previous, plan);
+        if (retarget)
+        {
+            head = RetargetStackedBranch(task, previous!, plan, deliveries, worktree);
+        }
+
+        var pushArguments = retarget
+            ? new[] { "push", "--force-with-lease", "-u", "origin", branch }
+            : new[] { "push", "-u", "origin", branch };
+        var push = _deliveryProcess.Git(worktree, pushArguments);
         if (push.ExitCode != 0)
         {
             throw new FleetException($"cannot push {branch}: {push.Detail}", "delivery_push_failed");
         }
 
-        var baseBranch = BaseBranch();
+        if (retarget)
+        {
+            RecordRetargetedHead(task.Id, head, actor);
+        }
+
         var existing = provider == "github"
             ? FindGithubPullRequest(branch)
             : FindGitlabMergeRequest(branch);
+        if (existing is not null)
+        {
+            // Providers that omit the base in their list output fall back to
+            // the base recorded by the previous delivery, so a rerun compares
+            // against what the fleet last targeted instead of retargeting.
+            existing = existing with
+            {
+                BaseBranch = string.IsNullOrWhiteSpace(existing.BaseBranch)
+                    ? previous?.BaseBranch
+                    : existing.BaseBranch,
+            };
+        }
+
         var record = existing is not null
-            ? ReconcileExistingDelivery(provider, existing, publicText)
+            ? ReconcileExistingDelivery(provider, existing, publicText, plan.BaseBranch)
             : (provider == "github"
-                ? CreateGithubPullRequest(task, branch, baseBranch, publicText)
-                : CreateGitlabMergeRequest(task, branch, baseBranch, publicText));
+                ? CreateGithubPullRequest(task, branch, plan.BaseBranch, publicText)
+                : CreateGitlabMergeRequest(task, branch, plan.BaseBranch, publicText));
 
         record = record with
         {
             TaskId = task.Id,
             Provider = provider,
-            BaseBranch = baseBranch,
+            BaseBranch = plan.BaseBranch,
+            BaseBranchOverride = plan.BaseBranchOverride,
+            StackParentId = plan.StackParentId,
+            StackOrder = plan.StackOrder,
             Branch = branch,
             HeadSha = head,
             PushedAt = record.PushedAt ?? FleetTime.UtcNow(),
@@ -204,7 +237,9 @@ public sealed partial class FleetBoard
         var record = RefreshDeliveryCore(taskId, actor, requireOpen: true);
         if (record.Merged)
         {
-            return Finish(taskId, "remote delivery already merged", actor: actor);
+            var alreadyMerged = Finish(taskId, "remote delivery already merged", actor: actor);
+            RetargetStackedDependents(taskId, actor);
+            return alreadyMerged;
         }
 
         if (!string.Equals(record.ChecksState, "success", StringComparison.Ordinal))
@@ -263,7 +298,9 @@ public sealed partial class FleetBoard
                 "delivery_not_merged");
         }
 
-        return Finish(taskId, "remote delivery merged", actor: actor);
+        var finished = Finish(taskId, "remote delivery merged", actor: actor);
+        RetargetStackedDependents(taskId, actor);
+        return finished;
     }
 
     private DeliveryRecord DiscoverDelivery(string taskId)
@@ -330,14 +367,184 @@ public sealed partial class FleetBoard
     }
 
     /// <summary>
+    /// Resolve the requested base from the board's task graph and the task's
+    /// persisted delivery state. The state supplies the explicit override and
+    /// the previous stack parent, both of which must survive a rerun.
+    /// </summary>
+    private DeliveryStackPlan ResolveDeliveryPlan(
+        FleetTask task,
+        FleetDeliveries deliveries,
+        DeliveryRecord? previous)
+    {
+        var records = deliveries.All()
+            .ToDictionary(record => record.TaskId, StringComparer.Ordinal);
+        var tasks = ListTasks(includeArchived: true)
+            .Select(candidate => records.TryGetValue(candidate.Id, out var record)
+                ? candidate with { Delivery = record }
+                : candidate)
+            .ToDictionary(candidate => candidate.Id, StringComparer.Ordinal);
+        return DeliveryStackPlanner.Resolve(
+            task,
+            tasks,
+            BaseBranch(),
+            previous?.BaseBranchOverride);
+    }
+
+    /// <summary>
+    /// A recorded stack becomes a retarget only when the derived base moved
+    /// off that parent. Rerunning with the same resolved base never retargets
+    /// again, which keeps delivery idempotent.
+    /// </summary>
+    private static bool ShouldRetarget(DeliveryRecord? previous, DeliveryStackPlan plan) =>
+        previous is { StackParentId: not null }
+        && plan.StackParentId is null
+        && !string.Equals(previous.BaseBranch, plan.BaseBranch, StringComparison.Ordinal);
+
+    /// <summary>
+    /// Rebase a stacked child so only its own commits remain. The parent's
+    /// recorded branch head is the cut point, and the parent must have merged;
+    /// a cancelled parent or a deleted parent branch fails before any write.
+    /// </summary>
+    private string RetargetStackedBranch(
+        FleetTask task,
+        DeliveryRecord previous,
+        DeliveryStackPlan plan,
+        FleetDeliveries deliveries,
+        string worktree)
+    {
+        var parentId = previous.StackParentId!;
+        var parent = deliveries.Get(parentId)
+                     ?? throw new FleetException(
+                         $"stack parent {parentId} of {task.Id} has no delivery state",
+                         "delivery_parent_unknown");
+        if (!parent.Merged)
+        {
+            throw new FleetException(
+                $"stack parent {parentId} of {task.Id} is not merged; refusing to retarget",
+                "delivery_parent_closed");
+        }
+
+        if (string.IsNullOrWhiteSpace(parent.HeadSha))
+        {
+            throw new FleetException(
+                $"stack parent {parentId} of {task.Id} has no recorded head to rebase from",
+                "delivery_parent_unknown");
+        }
+
+        return RebaseOntoBase(worktree, plan.BaseBranch, parent.HeadSha);
+    }
+
+    /// <summary>
+    /// Fetch the new base and replay the child commits that sit above the old
+    /// parent head. The ancestry probe makes a repeated retarget a no-op, so a
+    /// rerun never rewrites the branch or duplicates commits.
+    /// </summary>
+    private string RebaseOntoBase(string worktree, string baseBranch, string parentHead)
+    {
+        var fetch = _deliveryProcess.Git(worktree, ["fetch", "origin", baseBranch]);
+        if (fetch.ExitCode != 0)
+        {
+            throw new FleetException(
+                $"cannot fetch {baseBranch}: {fetch.Detail}",
+                "delivery_rebase_failed");
+        }
+
+        var ancestor = _deliveryProcess.Git(
+            worktree,
+            ["merge-base", "--is-ancestor", parentHead, "HEAD"]);
+        if (ancestor.ExitCode == 1)
+        {
+            return Head(worktree);
+        }
+
+        if (ancestor.ExitCode != 0)
+        {
+            throw new FleetException(
+                $"cannot compare {parentHead} with HEAD: {ancestor.Detail}",
+                "delivery_rebase_failed");
+        }
+
+        var rebase = _deliveryProcess.Git(
+            worktree,
+            ["rebase", "--onto", "origin/" + baseBranch, parentHead]);
+        if (rebase.ExitCode != 0)
+        {
+            _ = _deliveryProcess.Git(worktree, ["rebase", "--abort"]);
+            throw new FleetException(
+                $"cannot rebase onto {baseBranch}: {rebase.Detail}",
+                "delivery_rebase_failed");
+        }
+
+        return Head(worktree);
+    }
+
+    private string Head(string worktree) =>
+        _deliveryProcess.GitOutput(worktree, ["rev-parse", "HEAD"])
+        ?? throw new FleetException("cannot read task HEAD", "git_failed");
+
+    /// <summary>
+    /// A retarget rewrites the child branch, so the board records the new head
+    /// as the one under review. Reviews and verifications read against the old
+    /// head stop counting, which is what keeps the retargeted diff reviewable.
+    /// </summary>
+    private void RecordRetargetedHead(string taskId, string head, string actor) =>
+        WriteWithRetry(() =>
+        {
+            using var database = _contexts.Create();
+            using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+            var entity = database.Tasks.Single(task => task.Id == taskId);
+            entity.HeadSha = head;
+            entity.UpdatedAt = FleetTime.UtcNow();
+            database.LogEvent(taskId, "delivery_retargeted", actor, new { head });
+            database.SaveChanges();
+            transaction.Commit();
+            return true;
+        });
+
+    /// <summary>
+    /// Rerun delivery for each still-open child of a merged parent. The child
+    /// resolves the configured base once the parent's delivery is merged,
+    /// rebases only its own commits, and moves its request; a child that
+    /// cannot be retargeted records the error on its own delivery instead of
+    /// failing the already-merged parent.
+    /// </summary>
+    private void RetargetStackedDependents(string parentId, string actor)
+    {
+        var deliveries = new FleetDeliveries(Root);
+        var children = deliveries.All()
+            .Where(record => string.Equals(record.StackParentId, parentId, StringComparison.Ordinal)
+                             && !record.Merged
+                             && record.PullRequestNumber is not null)
+            .Select(record => record.TaskId)
+            .ToArray();
+        foreach (var childId in children)
+        {
+            try
+            {
+                _ = Deliver(childId, actor);
+            }
+            catch (FleetException exception)
+            {
+                _ = deliveries.Update(childId, record => record with
+                {
+                    LastError = exception.Message,
+                    UpdatedAt = FleetTime.UtcNow(),
+                });
+            }
+        }
+    }
+
+    /// <summary>
     /// Reused requests are rewritten with freshly composed public text so a
     /// title or body left by an earlier delivery can never keep publishing an
-    /// internal value. Missing numbers or failed updates fail closed.
+    /// internal value. A retarget also moves the request base in the same
+    /// command. Missing numbers or failed updates fail closed.
     /// </summary>
     private DeliveryRecord ReconcileExistingDelivery(
         string provider,
         DeliveryRecord existing,
-        PublicDeliveryText publicText)
+        PublicDeliveryText publicText,
+        string? targetBase = null)
     {
         if (existing.PullRequestNumber is not { } number)
         {
@@ -347,9 +554,30 @@ public sealed partial class FleetBoard
         }
 
         var id = number.ToString(CultureInfo.InvariantCulture);
+        var arguments = provider == "github"
+            ? new List<string>
+            {
+                "pr", "edit", id,
+                "--title", publicText.Title,
+                "--body", publicText.Body,
+            }
+            : new List<string>
+            {
+                "mr", "update", id,
+                "--title", publicText.Title,
+                "--description", publicText.Body,
+            };
+        if (!string.IsNullOrWhiteSpace(targetBase)
+            && !string.Equals(existing.BaseBranch, targetBase, StringComparison.Ordinal))
+        {
+            arguments.AddRange(provider == "github"
+                ? ["--base", targetBase]
+                : ["--target-branch", targetBase]);
+        }
+
         var edit = provider == "github"
-            ? Provider("gh", Root, "pr", "edit", id, "--title", publicText.Title, "--body", publicText.Body)
-            : Provider("glab", Root, "mr", "update", id, "--title", publicText.Title, "--description", publicText.Body);
+            ? Provider("gh", Root, [.. arguments])
+            : Provider("glab", Root, [.. arguments]);
         if (edit.ExitCode != 0)
         {
             throw new FleetException(
@@ -434,7 +662,7 @@ public sealed partial class FleetBoard
             "pr", "list",
             "--head", branch,
             "--state", "all",
-            "--json", "number,url,headRefOid,state",
+            "--json", "number,url,headRefOid,state,baseRefName",
             "--limit", "100");
         if (result.ExitCode != 0)
         {
@@ -463,6 +691,7 @@ public sealed partial class FleetBoard
             TaskId = string.Empty,
             Branch = branch,
             Provider = "github",
+            BaseBranch = Text(item, "baseRefName"),
             PullRequestNumber = Int(item, "number"),
             Url = Text(item, "url"),
             HeadSha = Text(item, "headRefOid"),
@@ -497,7 +726,7 @@ public sealed partial class FleetBoard
             var existing = FindGithubPullRequest(branch);
             if (existing is not null)
             {
-                return ReconcileExistingDelivery("github", existing, publicText);
+                return ReconcileExistingDelivery("github", existing, publicText, baseBranch);
             }
 
             throw new FleetException($"gh pr create failed: {result.Combined}", "delivery_create_failed");
@@ -510,7 +739,7 @@ public sealed partial class FleetBoard
             var existing = FindGithubPullRequest(branch);
             if (existing is not null)
             {
-                return ReconcileExistingDelivery("github", existing, publicText);
+                return ReconcileExistingDelivery("github", existing, publicText, baseBranch);
             }
 
             throw new FleetException("gh pr create did not return a pull request URL", "delivery_create_failed");
@@ -717,6 +946,7 @@ public sealed partial class FleetBoard
             TaskId = string.Empty,
             Branch = branch,
             Provider = "gitlab",
+            BaseBranch = Text(item, "target_branch"),
             PullRequestNumber = Int(item, "iid"),
             Url = Text(item, "web_url"),
             HeadSha = Text(item, "sha"),
@@ -751,7 +981,7 @@ public sealed partial class FleetBoard
             var existing = FindGitlabMergeRequest(branch);
             if (existing is not null)
             {
-                return ReconcileExistingDelivery("gitlab", existing, publicText);
+                return ReconcileExistingDelivery("gitlab", existing, publicText, baseBranch);
             }
 
             throw new FleetException($"glab mr create failed: {result.Combined}", "delivery_create_failed");
@@ -764,7 +994,7 @@ public sealed partial class FleetBoard
             var existing = FindGitlabMergeRequest(branch);
             if (existing is not null)
             {
-                return ReconcileExistingDelivery("gitlab", existing, publicText);
+                return ReconcileExistingDelivery("gitlab", existing, publicText, baseBranch);
             }
 
             throw new FleetException("glab mr create did not return a merge request URL", "delivery_create_failed");
