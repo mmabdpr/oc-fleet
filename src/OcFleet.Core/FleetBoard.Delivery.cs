@@ -137,7 +137,11 @@ public sealed partial class FleetBoard
     public DeliveryRecord RefreshDelivery(string taskId, string actor = "fleet") =>
         RefreshDeliveryCore(taskId, actor, requireOpen: false);
 
-    private DeliveryRecord RefreshDeliveryCore(string taskId, string actor, bool requireOpen)
+    private DeliveryRecord RefreshDeliveryCore(
+        string taskId,
+        string actor,
+        bool requireOpen,
+        bool failOnProviderError = false)
     {
         var record = new FleetDeliveries(Root).Get(taskId) ?? DiscoverDelivery(taskId);
         if (string.IsNullOrWhiteSpace(record.BaseBranch))
@@ -151,8 +155,8 @@ public sealed partial class FleetBoard
         }
 
         var updated = record.Provider == "gitlab"
-            ? RefreshGitlab(record, requireOpen)
-            : RefreshGithub(record, requireOpen);
+            ? RefreshGitlab(record, requireOpen, failOnProviderError)
+            : RefreshGithub(record, requireOpen, failOnProviderError);
         updated = updated with
         {
             TaskId = taskId,
@@ -294,6 +298,10 @@ public sealed partial class FleetBoard
             ? record.BaseBranch
             : record.BaseBranchOverride;
         record = ReconcileExistingDelivery(record.Provider, record, publicText, targetBase);
+        // The provider now serves the reconciled base, so persist it before the
+        // merge and the post-merge refresh read the same target.
+        record = new FleetDeliveries(Root).Save(
+            record with { UpdatedAt = FleetTime.UtcNow() });
         var subject = publicText.Title;
         var merge = record.Provider == "gitlab"
             ? Provider("glab", Root, "mr", "merge", number.ToString(CultureInfo.InvariantCulture),
@@ -459,10 +467,10 @@ public sealed partial class FleetBoard
 
     /// <summary>
     /// Refresh the recorded stack parent so the merge guard sees a request
-    /// closed outside the fleet. The refresh is best-effort only in the sense
-    /// that a parent without a delivery record has nothing remote to read; a
-    /// recorded parent that no longer refreshes leaves the stored state in place
-    /// and the guard decides.
+    /// closed outside the fleet. A parent without a delivery record has nothing
+    /// remote to read; a recorded parent that cannot be read fails the merge
+    /// attempt before the guard, because the stored state may be stale and a
+    /// fail-open guard could merge the child into an unusable base.
     /// </summary>
     private void RefreshStackParentForMerge(DeliveryRecord child, string actor)
     {
@@ -480,7 +488,7 @@ public sealed partial class FleetBoard
 
         if (new FleetDeliveries(Root).Get(parentId) is not null)
         {
-            _ = RefreshDeliveryCore(parentId, actor, requireOpen: false);
+            _ = RefreshDeliveryCore(parentId, actor, requireOpen: false, failOnProviderError: true);
         }
     }
 
@@ -759,9 +767,9 @@ public sealed partial class FleetBoard
             .Where(record => string.Equals(record.StackParentId, parentId, StringComparison.Ordinal)
                              && !record.Merged
                              && record.PullRequestNumber is not null)
-            .Select(record => record.TaskId)
+            .Select(record => (record.TaskId, record.Provider))
             .ToArray();
-        foreach (var childId in children)
+        foreach (var (childId, provider) in children)
         {
             try
             {
@@ -786,6 +794,7 @@ public sealed partial class FleetBoard
                         {
                             TaskId = childId,
                             Branch = string.Empty,
+                            Provider = provider,
                             LastError = exception.Message,
                         });
                 }
@@ -864,7 +873,9 @@ public sealed partial class FleetBoard
                 "delivery_unsafe");
         }
 
-        return existing;
+        // The provider now serves the edited base, so callers must not keep
+        // merging against the stale recorded base.
+        return existing with { BaseBranch = targetBase };
     }
 
     /// <summary>
@@ -1038,7 +1049,7 @@ public sealed partial class FleetBoard
         };
     }
 
-    private DeliveryRecord RefreshGithub(DeliveryRecord record, bool requireOpen)
+    private DeliveryRecord RefreshGithub(DeliveryRecord record, bool requireOpen, bool failOnProviderError)
     {
         var number = DeliveryNumber(record);
         var args = new List<string>
@@ -1055,6 +1066,13 @@ public sealed partial class FleetBoard
                 throw new FleetException(
                     $"cannot confirm the pull request is open: {result.Combined}",
                     "delivery_unsafe");
+            }
+
+            if (failOnProviderError)
+            {
+                throw new FleetException(
+                    $"cannot refresh pull request state for {record.TaskId}: {result.Combined}",
+                    "delivery_refresh_failed");
             }
 
             return record with
@@ -1117,7 +1135,7 @@ public sealed partial class FleetBoard
         }, record);
     }
 
-    private DeliveryRecord RefreshGitlab(DeliveryRecord record, bool requireOpen)
+    private DeliveryRecord RefreshGitlab(DeliveryRecord record, bool requireOpen, bool failOnProviderError)
     {
         var result = Provider(
             "glab",
@@ -1131,6 +1149,13 @@ public sealed partial class FleetBoard
                 throw new FleetException(
                     $"cannot confirm the merge request is open: {result.Combined}",
                     "delivery_unsafe");
+            }
+
+            if (failOnProviderError)
+            {
+                throw new FleetException(
+                    $"cannot refresh merge request state for {record.TaskId}: {result.Combined}",
+                    "delivery_refresh_failed");
             }
 
             return record with

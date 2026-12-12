@@ -1146,6 +1146,7 @@ public sealed class DeliveryCoverageTests
         Assert.Equal(
             "child delivery exploded",
             data.RootElement.GetProperty("error").GetString());
+        Assert.Equal("github", data.RootElement.GetProperty("provider").GetString());
         Assert.False(data.RootElement.GetProperty("merged").GetBoolean());
     }
 
@@ -1277,6 +1278,63 @@ public sealed class DeliveryCoverageTests
     }
 
     [Fact]
+    public void MergeDeliveryFailsWhenTheStackParentRefreshFails()
+    {
+        using var harness = new Harness();
+        var parent = harness.NewTask(harness.Worktree, headSha: null, title: "parent");
+        var child = harness.NewTask(harness.Worktree, headSha: null, title: "child", parentId: parent);
+        _ = new FleetDeliveries(harness.Root).Save(Delivery(parent, head: "parent-head"));
+        _ = new FleetDeliveries(harness.Root).Save(StackedDelivery(child, parent));
+        Script(
+            harness.Process,
+            Ok(GithubView(
+                statusCheckRollup: new object[] { Check("SUCCESS") },
+                reviewDecision: "APPROVED")),
+            Fail("gh: could not resolve to a pull request"));
+
+        var error = Assert.Throws<FleetException>(() => harness.Board.MergeDelivery(child));
+
+        Assert.Equal("delivery_refresh_failed", error.Code);
+        Assert.Contains(parent, error.Message, StringComparison.Ordinal);
+        Assert.Equal(2, harness.Process.ProviderCalls.Count);
+        Assert.Contains("gh pr view 9", harness.Process.ProviderCalls[0], StringComparison.Ordinal);
+        Assert.Contains("gh pr view 7", harness.Process.ProviderCalls[1], StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            harness.Process.ProviderCalls,
+            call => call.Contains("gh pr merge", StringComparison.Ordinal));
+        Assert.Equal(TaskStatus.Review, harness.Board.GetTask(child).Status);
+    }
+
+    [Fact]
+    public void MergeDeliveryFailsWhenTheGitlabStackParentRefreshFails()
+    {
+        using var harness = new Harness(remoteUrl: GitlabRemote);
+        var parent = harness.NewTask(harness.Worktree, headSha: null, title: "parent");
+        var child = harness.NewTask(harness.Worktree, headSha: null, title: "child", parentId: parent);
+        _ = new FleetDeliveries(harness.Root).Save(
+            Delivery(parent, provider: "gitlab", head: "parent-head"));
+        _ = new FleetDeliveries(harness.Root).Save(
+            StackedDelivery(child, parent, provider: "gitlab"));
+        Script(
+            harness.Process,
+            Ok(GitlabView(
+                headPipeline: new { status = "success" },
+                approvedBy: new object[] { new { username = "reviewer" } })),
+            Fail("glab: could not resolve the merge request"));
+
+        var error = Assert.Throws<FleetException>(() => harness.Board.MergeDelivery(child));
+
+        Assert.Equal("delivery_refresh_failed", error.Code);
+        Assert.Equal(2, harness.Process.ProviderCalls.Count);
+        Assert.Contains("glab mr view 9", harness.Process.ProviderCalls[0], StringComparison.Ordinal);
+        Assert.Contains("glab mr view 7", harness.Process.ProviderCalls[1], StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            harness.Process.ProviderCalls,
+            call => call.Contains("glab mr merge", StringComparison.Ordinal));
+        Assert.Equal(TaskStatus.Review, harness.Board.GetTask(child).Status);
+    }
+
+    [Fact]
     public void MergeDeliveryReconcilesADirectlySetBaseOverrideBeforeMerging()
     {
         using var harness = new Harness();
@@ -1301,6 +1359,7 @@ public sealed class DeliveryCoverageTests
             harness.Process.ProviderCalls,
             call => call.Contains("gh pr edit 9", StringComparison.Ordinal)
                     && call.Contains("--base release", StringComparison.Ordinal));
+        Assert.Equal("release", new FleetDeliveries(harness.Root).Get(child)!.BaseBranch);
     }
 
     [Fact]
