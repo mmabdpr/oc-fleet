@@ -442,7 +442,11 @@ function BoardPanel(props: {
     // a border on each side as well. Every summary line is fitted to this width
     // so a long value cannot overprint the next row or cell.
     const contentWidth = () => Math.max(1, props.outerWidth - (props.viewMode === "popup" ? 4 : 2))
-    const line = (value: string) => fitLine(value, contentWidth())
+    const line = (value: string, width = contentWidth()) => fitLine(value, width)
+    // The error text shares a row with the retry affordance, so it gets the
+    // columns the action and the flex gap leave behind. The row also wraps as
+    // a backstop for panes narrower than the action itself.
+    const errorWidth = () => Math.max(1, contentWidth() - "[ retry ]".length - 1)
     const tickColor = () => {
         const tone = needsTickTone(board().status)
         return tone === "success" ? successColor : tone === "warning" ? warningColor : muted
@@ -490,7 +494,8 @@ function BoardPanel(props: {
                 <box flexDirection="column" gap={1} paddingTop={1}>
                     <text fg={text}>{line("No Fleet board in this workspace")}</text>
                     <text fg={muted}>{line(root())}</text>
-                    <text fg={muted}>{line("Fleet is not initialized here. Run /fleet init to create a board.")}</text>
+                    <text fg={muted}>{line("Fleet is not initialized here.")}</text>
+                    <text fg={muted}>{line("Run /fleet init to create a board.")}</text>
                     <text fg={accent} onMouseDown={() => void controller.ensureAndRefresh()}>
                         [ check again ]
                     </text>
@@ -528,8 +533,8 @@ function BoardPanel(props: {
 
                 <Show when={board().error}>
                     {(error) => (
-                        <box flexDirection="row" gap={1}>
-                            <text fg={errorColor}>{line(error())}</text>
+                        <box flexDirection="row" gap={1} flexWrap="wrap">
+                            <text fg={errorColor}>{line(error(), errorWidth())}</text>
                             <text fg={accent} onMouseDown={() => void controller.ensureAndRefresh()}>
                                 [ retry ]
                             </text>
@@ -541,11 +546,14 @@ function BoardPanel(props: {
                     <box flexDirection="column" gap={1} flexGrow={1} minHeight={0}>
                         <DetailView
                             task={board().detail as BoardTask & AttachmentTask}
+                            width={contentWidth()}
                             onOpen={(id) => void controller.openTask({ id })}
                             onScrollRef={setDetailScroller}
                             onAttachment={attachmentHandler}
                         />
-                        <text fg={muted}>esc / backspace / b back · ↑↓ scroll · a actions · wheel scroll</text>
+                        <text fg={muted}>
+                            {line("esc / backspace / b back · ↑↓ scroll · a actions · wheel scroll")}
+                        </text>
                     </box>
                 </Show>
 
@@ -638,14 +646,11 @@ function BoardPanel(props: {
                     />
 
                     <box flexDirection="row" gap={2} flexWrap="wrap">
-                        <text fg={muted}>
-                            {line(
-                                "↑↓ task · ←→ lane · enter open · a actions · r refresh · / filter · v view · esc close",
-                            )}
-                        </text>
-                        <text fg={muted}>
-                            {line("click also works · wheel scrolls · /fleet maintenance · /fleet boardsync")}
-                        </text>
+                        <text fg={muted}>{line("↑↓ task · ←→ lane · enter open")}</text>
+                        <text fg={muted}>{line("a actions · r refresh · / filter")}</text>
+                        <text fg={muted}>{line("v view · esc close")}</text>
+                        <text fg={muted}>{line("click also works · wheel scrolls")}</text>
+                        <text fg={muted}>{line("/fleet maintenance · /fleet boardsync")}</text>
                         <Show when={board().hasMore}>
                             <text fg={accent} onMouseDown={() => void controller.loadMore()}>
                                 {line(
@@ -777,6 +782,7 @@ function BoardColumns(props: {
 
 export function DetailView(props: {
     task: BoardTask & AttachmentTask
+    width?: number
     onOpen: (id: string) => void
     onScrollRef?: (element: ScrollBoxRenderable) => void
     onAttachment?: (action: "add" | "open" | "remove", attachment?: AttachmentMetadata) => Promise<void> | void
@@ -788,6 +794,16 @@ export function DetailView(props: {
     const heading = ctx.theme.text.feedback?.info?.base ?? text
     const accent = ctx.theme.text.feedback?.info?.base ?? text
     const errorColor = ctx.theme.text.feedback?.error?.base ?? text
+    // Detail rows are single display lines. Fit them to the panel width so a
+    // long title, path, or URL cannot overprint the scrollbox edge.
+    const fit = (value: string) => fitLine(value, props.width ?? Number(ctx.renderer.width))
+    // The blocked reason keeps its authored line breaks but each row is
+    // bounded, so its intentional multi-line rendering cannot overflow.
+    const fitMultiline = (value: string) =>
+        value
+            .split(/\r?\n/)
+            .map((part) => fit(part))
+            .join("\n")
     const section = (id: (typeof TASK_DETAIL_SECTIONS)[number]["id"]) =>
         TASK_DETAIL_SECTIONS.find((item) => item.id === id)?.title
     const has = (id: (typeof TASK_DETAIL_SECTIONS)[number]["id"]) => detailSectionIds(task()).includes(id)
@@ -810,19 +826,19 @@ export function DetailView(props: {
                 ref={(element) => props.onScrollRef?.(element)}
             >
                 <box flexDirection="column" gap={1}>
-                    <text fg={text}>{detailHeader(task())}</text>
-                    <text fg={muted}>{detailStatusLine(task())}</text>
+                    <text fg={text}>{fit(detailHeader(task()))}</text>
+                    <text fg={muted}>{fit(detailStatusLine(task()))}</text>
 
                     <Show when={has("metadata")}>
                         <text fg={heading}>{section("metadata")}</text>
                         <For each={detailMeta(task())}>
-                            {([label, value]) => <text fg={muted}>{metadataRow(label, value)}</text>}
+                            {([label, value]) => <text fg={muted}>{fit(metadataRow(label, value))}</text>}
                         </For>
-                        <text fg={muted}>{headRow(task())}</text>
-                        <text fg={muted}>{touchesRow(task())}</text>
+                        <text fg={muted}>{fit(headRow(task()))}</text>
+                        <text fg={muted}>{fit(touchesRow(task()))}</text>
                         <Show when={task().parent_id}>
                             <text fg={accent} onMouseDown={() => props.onOpen(task().parent_id as string)}>
-                                {`  parent ${task().parent_id} [ open ]`}
+                                {fit(`  parent ${task().parent_id} [ open ]`)}
                             </text>
                         </Show>
                     </Show>
@@ -832,8 +848,8 @@ export function DetailView(props: {
                         <For each={attachments()}>
                             {(attachment) => (
                                 <box flexDirection="column">
-                                    <text fg={muted}>{attachmentLine(attachment)}</text>
-                                    <text fg={muted}>{`  ${attachment.storage_path}`}</text>
+                                    <text fg={muted}>{fit(attachmentLine(attachment))}</text>
+                                    <text fg={muted}>{fit(`  ${attachment.storage_path}`)}</text>
                                     <box flexDirection="row" gap={1}>
                                         <text
                                             fg={accent}
@@ -858,7 +874,7 @@ export function DetailView(props: {
 
                     <Show when={has("blocked")}>
                         <text fg={heading}>{section("blocked")}</text>
-                        <text fg={errorColor}>{`  ${task().blocked_reason}`}</text>
+                        <text fg={errorColor}>{fitMultiline(`  ${task().blocked_reason}`)}</text>
                     </Show>
 
                     <Show when={has("acceptance")}>
@@ -879,7 +895,7 @@ export function DetailView(props: {
                         <For each={task().deps}>
                             {(id) => (
                                 <text fg={accent} onMouseDown={() => props.onOpen(id)}>
-                                    {`  ${id} [ open ]`}
+                                    {fit(`  ${id} [ open ]`)}
                                 </text>
                             )}
                         </For>
@@ -890,7 +906,7 @@ export function DetailView(props: {
                         <For each={children()}>
                             {(child) => (
                                 <text fg={accent} onMouseDown={() => props.onOpen(child.id)}>
-                                    {childLine(child)}
+                                    {fit(childLine(child))}
                                 </text>
                             )}
                         </For>
@@ -898,34 +914,36 @@ export function DetailView(props: {
 
                     <Show when={reviews().length > 0}>
                         <text fg={heading}>{section("reviews")}</text>
-                        <For each={reviews()}>{(item) => <text fg={muted}>{reviewLine(item)}</text>}</For>
+                        <For each={reviews()}>{(item) => <text fg={muted}>{fit(reviewLine(item))}</text>}</For>
                     </Show>
 
                     <Show when={verifications().length > 0}>
                         <text fg={heading}>{section("verification")}</text>
-                        <For each={verifications()}>{(item) => <text fg={muted}>{verificationLine(item)}</text>}</For>
+                        <For each={verifications()}>
+                            {(item) => <text fg={muted}>{fit(verificationLine(item))}</text>}
+                        </For>
                     </Show>
 
                     <Show when={has("delivery")}>
                         <text fg={heading}>{section("delivery")}</text>
-                        <text fg={muted}>{`  ${delivery()?.summary}`}</text>
-                        <text fg={muted}>{`  ${delivery()?.bar}  ${delivery()?.url}`}</text>
+                        <text fg={muted}>{fit(`  ${delivery()?.summary}`)}</text>
+                        <text fg={muted}>{fit(`  ${delivery()?.bar}  ${delivery()?.url}`)}</text>
                         <text fg={muted}>
-                            {`  ${delivery()?.checks} · review ${delivery()?.review} · merge ${delivery()?.merge}`}
+                            {fit(`  ${delivery()?.checks} · review ${delivery()?.review} · merge ${delivery()?.merge}`)}
                         </text>
                         <Show when={deliveryStack(task().delivery)}>
-                            <text fg={muted}>{`  ${deliveryStack(task().delivery)}`}</text>
+                            <text fg={muted}>{fit(`  ${deliveryStack(task().delivery)}`)}</text>
                         </Show>
                     </Show>
 
                     <Show when={has("sync")}>
                         <text fg={heading}>{section("sync")}</text>
-                        <text fg={muted}>{`  ${task().sync_reference}`}</text>
+                        <text fg={muted}>{fit(`  ${task().sync_reference}`)}</text>
                     </Show>
 
                     <Show when={events().length > 0}>
                         <text fg={heading}>{section("events")}</text>
-                        <For each={events().slice(-12)}>{(item) => <text fg={muted}>{eventLine(item)}</text>}</For>
+                        <For each={events().slice(-12)}>{(item) => <text fg={muted}>{fit(eventLine(item))}</text>}</For>
                     </Show>
                 </box>
             </scrollbox>
