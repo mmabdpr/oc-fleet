@@ -1,3 +1,4 @@
+using System.Runtime.Versioning;
 using OcFleet.Core;
 using TaskStatus = OcFleet.Core.TaskStatus;
 
@@ -278,20 +279,19 @@ public sealed class BehaviorTests
     [Fact]
     public void QuotaFallsBackToTheFallbackRoleAndNeverThrows()
     {
-        using var repo = new TestRepo();
-        var script = Path.Combine(repo.Root, "probe.sh");
-        File.WriteAllText(
-            script,
-            "#!/bin/sh\nprintf '%s' '{\"models\":{\"primary\":{\"status\":\"exhausted\"},\"secondary\":{\"status\":\"ok\"}}}'\n");
-        if (!OperatingSystem.IsWindows())
+        // The probe fixture is a POSIX shell script.
+        if (OperatingSystem.IsWindows())
         {
-            File.SetUnixFileMode(
-                script,
-                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            return;
         }
 
+        using var repo = new TestRepo();
+        var script = WriteProbeScript(
+            repo.Root,
+            "printf '%s' '{\"models\":{\"primary\":{\"status\":\"exhausted\"},\"secondary\":{\"status\":\"ok\"}}}'");
+
         var config = FleetConfig.Load(repo.Root);
-        config.QuotaProbe = [script];
+        config.QuotaProbe = ["/bin/sh", script];
         config.ReviewModels = new ReviewModels
         {
             Primary = "primary-model",
@@ -301,7 +301,7 @@ public sealed class BehaviorTests
         config.Save(repo.Root);
 
         var plan = FleetQuota.Probe(repo.Root, TestProcesses.Runner(), refresh: true);
-        Assert.True(plan.ProbeOk);
+        Assert.True(plan.ProbeOk, plan.ProbeError);
         Assert.False(plan.Degraded);
         var selected = FleetQuota.PickReviewers(plan, 2);
         Assert.Contains(selected, item => item.Family == "secondary");
@@ -312,21 +312,20 @@ public sealed class BehaviorTests
     [Fact]
     public void CachedQuotaReadsDiskWithoutRunningTheProbe()
     {
-        using var repo = new TestRepo();
-        var marker = Path.Combine(repo.Root, "probe-ran");
-        var script = Path.Combine(repo.Root, "probe.sh");
-        File.WriteAllText(
-            script,
-            $"#!/bin/sh\ntouch \"{marker}\"\nprintf '%s' '{{\"models\":{{\"primary\":{{\"status\":\"ok\"}}}}}}'\n");
-        if (!OperatingSystem.IsWindows())
+        // The probe fixture is a POSIX shell script.
+        if (OperatingSystem.IsWindows())
         {
-            File.SetUnixFileMode(
-                script,
-                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            return;
         }
 
+        using var repo = new TestRepo();
+        var marker = Path.Combine(repo.Root, "probe-ran");
+        var script = WriteProbeScript(
+            repo.Root,
+            $"touch \"{marker}\"\nprintf '%s' '{{\"models\":{{\"primary\":{{\"status\":\"ok\"}}}}}}'");
+
         var config = FleetConfig.Load(repo.Root);
-        config.QuotaProbe = [script];
+        config.QuotaProbe = ["/bin/sh", script];
         config.ReviewModels = new ReviewModels
         {
             Primary = "primary-model",
@@ -341,7 +340,7 @@ public sealed class BehaviorTests
         Assert.Equal("quota has not been probed yet", unprobed.Reason);
 
         var fresh = FleetQuota.Probe(repo.Root, TestProcesses.Runner(), refresh: true);
-        Assert.True(fresh.ProbeOk);
+        Assert.True(fresh.ProbeOk, fresh.ProbeError);
         Assert.True(File.Exists(marker));
         File.Delete(marker);
 
@@ -349,6 +348,34 @@ public sealed class BehaviorTests
         Assert.True(cached.Cached);
         Assert.True(cached.ProbeOk);
         Assert.False(File.Exists(marker));
+    }
+
+    [Fact]
+    public void QuotaProbeRunsANonExecutableScriptThroughItsInterpreter()
+    {
+        // The probe fixture is a POSIX shell script.
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        using var repo = new TestRepo();
+        var script = WriteProbeScript(repo.Root, "printf '%s' '{\"models\":{\"primary\":{\"status\":\"ok\"}}}'");
+
+        var config = FleetConfig.Load(repo.Root);
+        config.QuotaProbe = ["/bin/sh", script];
+        config.ReviewModels = new ReviewModels
+        {
+            Primary = "primary-model",
+            Fallback = "fallback-model",
+        };
+        config.Save(repo.Root);
+
+        var plan = FleetQuota.Probe(repo.Root, TestProcesses.Runner(), refresh: true);
+
+        Assert.True(plan.ProbeOk, plan.ProbeError);
+        Assert.Equal(["primary"], plan.Healthy.Select(item => item.Family));
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(script));
     }
 
     [Fact]
@@ -419,6 +446,19 @@ public sealed class BehaviorTests
         GitRunner.Ensure(worktree, "add", ".");
         GitRunner.Ensure(worktree, "-c", "commit.gpgsign=false", "commit", "-q", "-m", name);
         return GitRunner.Out(worktree, ["rev-parse", "HEAD"]);
+    }
+
+    // The quota probe is invoked through an interpreter and the script is left
+    // non-executable on purpose: executing a script directly depends on the
+    // executable bit and on the temp mount allowing execution, neither of which
+    // is portable across CI hosts.
+    [UnsupportedOSPlatform("windows")]
+    private static string WriteProbeScript(string root, string body)
+    {
+        var script = Path.Combine(root, "probe.sh");
+        File.WriteAllText(script, "#!/bin/sh\n" + body + "\n");
+        File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        return script;
     }
 
     private sealed class TestRepo : IDisposable
