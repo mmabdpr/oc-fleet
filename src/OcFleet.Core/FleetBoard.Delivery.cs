@@ -73,10 +73,7 @@ public sealed partial class FleetBoard
             head = RetargetStackedBranch(task, previous!, plan, deliveries, worktree);
         }
 
-        var pushArguments = retarget
-            ? new[] { "push", "--force-with-lease", "-u", "origin", branch }
-            : new[] { "push", "-u", "origin", branch };
-        var push = _deliveryProcess.Git(worktree, pushArguments);
+        var push = _deliveryProcess.Git(worktree, PushArguments(worktree, branch, retarget));
         if (push.ExitCode != 0)
         {
             throw new FleetException($"cannot push {branch}: {push.Detail}", "delivery_push_failed");
@@ -131,6 +128,59 @@ public sealed partial class FleetBoard
         record = new FleetDeliveries(Root).Save(record);
         LogDelivery(task.Id, "delivery_started", actor, record);
         return record;
+    }
+
+    /// <summary>
+    /// A retargeted stacked child always rewrites its branch, so it keeps the
+    /// plain lease push. Any other push must also force when the remote branch
+    /// already exists at a commit the local head does not descend from, which
+    /// is what a branch rebased after review looks like: a plain push would be
+    /// rejected as non-fast-forward. A brand-new remote branch keeps the plain
+    /// upstream push.
+    /// </summary>
+    private string[] PushArguments(string worktree, string branch, bool retarget)
+    {
+        if (retarget)
+        {
+            return ["push", "--force-with-lease", "-u", "origin", branch];
+        }
+
+        var remoteHead = RemoteBranchHead(worktree, branch);
+        if (remoteHead is null)
+        {
+            return ["push", "-u", "origin", branch];
+        }
+
+        var ancestor = _deliveryProcess.Git(
+            worktree,
+            ["merge-base", "--is-ancestor", remoteHead, "HEAD"]);
+        if (ancestor.ExitCode == 0)
+        {
+            return ["push", "-u", "origin", branch];
+        }
+
+        // Lease against the exact remote head that was just read, so a remote
+        // branch that moved in between still rejects the force push.
+        return ["push", $"--force-with-lease=refs/heads/{branch}:{remoteHead}", "-u", "origin", branch];
+    }
+
+    /// <summary>
+    /// The current head of the remote branch, or null when the branch does not
+    /// exist yet. Reading it from the remote (rather than the local
+    /// remote-tracking ref) keeps the force decision correct when the tracking
+    /// ref is stale or was never fetched.
+    /// </summary>
+    private string? RemoteBranchHead(string worktree, string branch)
+    {
+        var listing = _deliveryProcess.GitOutput(
+            worktree,
+            ["ls-remote", "--heads", "origin", branch]);
+        if (string.IsNullOrWhiteSpace(listing))
+        {
+            return null;
+        }
+
+        return listing.Trim().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)[0];
     }
 
     /// <summary>Refresh CI, review, mergeability, and merge state from the remote.</summary>
