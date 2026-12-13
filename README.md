@@ -604,7 +604,7 @@ it can be done:
   request: it rebases only the child's own commits onto the configured base,
   force-pushes the child branch with a lease, and edits the request base. A
   merged or closed child request, or a worktree head that is neither the
-  submitted nor the delivered head, is left untouched.
+  submitted nor the delivered head, is refused without a push.
 - `fleet_merge_pr` requires green checks, an approving review with no changes
   requested, and a mergeable request; it merges, records the remote merge SHA,
   and marks the task done.

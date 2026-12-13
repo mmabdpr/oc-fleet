@@ -1431,7 +1431,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         editor.add({
             name: "fleet_delivery",
             description:
-                "Refresh the task's PR/MR CI, review, and mergeability state; retarget a stacked child after its parent merges.",
+                "Refresh the task's PR/MR CI, review, and mergeability state. For a stacked child whose parent merged, also rebase the child's own commits onto the configured base, force-push its branch with a lease, and edit the request base; a merged or closed request or an unreviewed worktree head is refused without a push.",
             input: schema({ id: { type: "string" } }, ["id"]),
             execute: runTool("fleet_delivery"),
         })
