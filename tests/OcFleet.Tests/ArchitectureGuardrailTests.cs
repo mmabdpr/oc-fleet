@@ -1,5 +1,4 @@
 using System.Reflection;
-using System.Runtime.CompilerServices;
 using OcFleet.Core;
 using CliTaskCommandPort = OcFleet.Cli.IBoardTaskCommandPort;
 using EngineTaskCommandPort = OcFleet.Engine.IBoardTaskCommandPort;
@@ -15,16 +14,21 @@ namespace OcFleet.Tests;
 /// - a command handler must depend on at least one command port and may add only
 ///   command ports or coordination ports, so it cannot bypass its write port
 ///   through a read port or a concrete store;
-/// - the handler set is pinned to the handlers the composition roots wire, so a
-///   new handler cannot be added without being classified here;
-/// - every catalog port is implemented by production code, so the catalog
-///   cannot drift into a list of dead types.
+/// - the handler set and the coordination-port consumers are pinned to the
+///   composition-root wiring: a production type is guardrail-relevant when its
+///   name declares a handler role or when its constructor takes a query,
+///   command, or coordination port, so a new handler cannot be added without
+///   being classified here;
+/// - every catalog port is implemented by a concrete production type, so the
+///   catalog cannot drift into a list of dead types.
 ///
 /// The rule is behavior-based: it inspects the constructor dependency graph of
 /// the actual production types, and the deliberate probe types at the bottom of
 /// this file run through the same rule functions to prove that a query-to-write
-/// dependency and a command bypass both fail. Naming is used only to label the
-/// violation message; it is not the check.
+/// dependency, a command bypass, an unimplemented catalog port, and an
+/// unclassified handler shape all fail. Naming is used only to label the
+/// violation message and to recognize a handler role; it is not the dependency
+/// check.
 ///
 /// The catalog is intentionally narrow and explicit. Adding a handler or a port
 /// is a design decision that must be reflected here and in docs/CQRS.md; the
@@ -32,20 +36,6 @@ namespace OcFleet.Tests;
 /// </summary>
 public sealed class ArchitectureGuardrailTests
 {
-    private static readonly Assembly[] ProductionAssemblies =
-    [
-        typeof(FleetBoard).Assembly,
-        Assembly.Load("fleetctl"),
-        Assembly.Load("fleetd"),
-        Assembly.Load("oc-fleet-engine"),
-    ];
-
-    private static readonly string[] ExcludedTypePrefixes =
-    [
-        "Coverlet.Core.Instrumentation",
-        "OcFleet.Core.CompiledModels",
-    ];
-
     // Read-side ports. Query handlers may depend on these and nothing else.
     private static readonly Type[] QueryPorts =
     [
@@ -79,8 +69,16 @@ public sealed class ArchitectureGuardrailTests
         typeof(ISyncLock),
     ];
 
+    private static readonly Type[] CatalogPorts =
+    [
+        .. QueryPorts,
+        .. CommandPorts,
+        .. CoordinationPorts,
+    ];
+
     // Pinned to the composition-root wiring. Discovery below compares this set
-    // against every production type whose constructor takes a catalog port.
+    // against every production type whose constructor takes a catalog port or
+    // whose name declares a handler role.
     private static readonly Type[] QueryHandlers =
     [
         typeof(BoardQueryHandler),
@@ -98,6 +96,16 @@ public sealed class ArchitectureGuardrailTests
         typeof(SyncCommandHandler),
         typeof(OcFleet.Cli.BoardTaskCommandHandler),
         typeof(OcFleet.Engine.BoardTaskCommandHandler),
+    ];
+
+    // Non-handler production types that take a coordination port. They are
+    // classified here instead of being left invisible to the pinned set: the
+    // sync facade owns the lock handshake and the GitHub provider owns its
+    // clock, and neither may quietly grow a query or command dependency.
+    private static readonly Type[] CoordinationConsumers =
+    [
+        typeof(FleetSyncService),
+        typeof(GithubKanbanProvider),
     ];
 
     // Boundary kind (R-0003): state-based unit test. It reads the production
@@ -136,19 +144,19 @@ public sealed class ArchitectureGuardrailTests
     // Boundary kind (R-0003): state-based unit test. The pinned set is the
     // review gate for new handlers; dependency inspection is the rule.
     [Fact]
-    public void CqrsHandlerSetIsPinnedToTheCompositionRootWiring()
+    public void CqrsHandlerAndCoordinationSetIsPinnedToTheCompositionRoots()
     {
         // Arrange
         var expected = QueryHandlers
             .Concat(CommandHandlers)
+            .Concat(CoordinationConsumers)
             .Select(type => type.FullName)
             .Order(StringComparer.Ordinal)
             .ToArray();
 
         // Act
-        var discovered = ProductionTypes()
-            .Where(type => ConstructorDependencies(type)
-                .Any(dependency => QueryPorts.Contains(dependency) || CommandPorts.Contains(dependency)))
+        var discovered = ProductionCode.Types()
+            .Where(IsGuardrailRelevant)
             .Select(type => type.FullName)
             .Order(StringComparer.Ordinal)
             .ToArray();
@@ -159,20 +167,14 @@ public sealed class ArchitectureGuardrailTests
 
     // Boundary kind (R-0003): state-based unit test.
     [Fact]
-    public void EveryCatalogPortIsImplementedByProductionCode()
+    public void EveryCatalogPortIsImplementedByConcreteProductionCode()
     {
         // Arrange
-        var ports = QueryPorts
-            .Concat(CommandPorts)
-            .Concat(CoordinationPorts)
-            .ToArray();
-        var productionTypes = ProductionTypes().ToArray();
+        var ports = CatalogPorts;
+        var productionTypes = ProductionCode.Types().ToArray();
 
         // Act
-        var unimplemented = ports
-            .Where(port => !productionTypes.Any(type => port.IsAssignableFrom(type)))
-            .Select(port => port.Name)
-            .ToArray();
+        var unimplemented = UnimplementedPorts(ports, productionTypes);
 
         // Assert
         Assert.Empty(unimplemented);
@@ -248,6 +250,40 @@ public sealed class ArchitectureGuardrailTests
         Assert.Empty(violations);
     }
 
+    // Boundary kind (R-0003): state-based unit test. Mutation-style probe: the
+    // port itself is not a concrete implementer, so a catalog entry with no
+    // implementer must be reported instead of passing through
+    // Type.IsAssignableFrom.
+    [Fact]
+    public void GuardrailRejectsACatalogPortWithNoConcreteImplementer()
+    {
+        // Arrange
+        var port = typeof(IDeliberateUnimplementedPort);
+        var candidates = new[] { port };
+
+        // Act
+        var unimplemented = UnimplementedPorts([port], candidates);
+
+        // Assert
+        Assert.Equal([port.Name], unimplemented);
+    }
+
+    // Boundary kind (R-0003): state-based unit test. Mutation-style probe: a
+    // handler-shaped type whose constructor takes a concrete store instead of a
+    // catalog port must still be discovered and reported as unclassified.
+    [Fact]
+    public void GuardrailRejectsAnUnclassifiedHandlerShape()
+    {
+        // Arrange
+        var probe = typeof(DeliberateUndiscoveredCommandHandler);
+
+        // Act
+        var unclassified = UnclassifiedGuardrailTypes([probe]);
+
+        // Assert
+        Assert.Equal([probe.FullName!], unclassified);
+    }
+
     private static string[] QueryHandlerViolations(Type handler)
     {
         return ConstructorDependencies(handler)
@@ -277,6 +313,46 @@ public sealed class ArchitectureGuardrailTests
         return violations.ToArray();
     }
 
+    private static string[] UnclassifiedGuardrailTypes(IEnumerable<Type> types)
+    {
+        var classified = QueryHandlers
+            .Concat(CommandHandlers)
+            .Concat(CoordinationConsumers)
+            .ToHashSet();
+
+        return types
+            .Where(IsGuardrailRelevant)
+            .Where(type => !classified.Contains(type))
+            .Select(type => type.FullName ?? type.Name)
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+    }
+
+    // A type is guardrail-relevant when its name declares a handler role or its
+    // constructor takes a catalog port. Both shapes must be classified.
+    private static bool IsGuardrailRelevant(Type type)
+    {
+        return type.Name.EndsWith("CommandHandler", StringComparison.Ordinal)
+            || type.Name.EndsWith("QueryHandler", StringComparison.Ordinal)
+            || ConstructorDependencies(type).Any(CatalogPorts.Contains);
+    }
+
+    private static string[] UnimplementedPorts(
+        IEnumerable<Type> ports,
+        IEnumerable<Type> productionTypes)
+    {
+        var types = productionTypes.ToArray();
+        return ports
+            .Where(port => !types.Any(type =>
+                type != port &&
+                !type.IsInterface &&
+                !type.IsAbstract &&
+                port.IsAssignableFrom(type)))
+            .Select(port => port.Name)
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+    }
+
     private static Type[] ConstructorDependencies(Type type)
     {
         return type
@@ -285,16 +361,6 @@ public sealed class ArchitectureGuardrailTests
             .Select(parameter => parameter.ParameterType)
             .Distinct()
             .ToArray();
-    }
-
-    private static IEnumerable<Type> ProductionTypes()
-    {
-        return ProductionAssemblies
-            .SelectMany(assembly => assembly.GetTypes())
-            .Where(type => !type.IsDefined(typeof(CompilerGeneratedAttribute), inherit: false))
-            .Where(type => type.FullName is null ||
-                !ExcludedTypePrefixes.Any(prefix =>
-                    type.FullName.StartsWith(prefix, StringComparison.Ordinal)));
     }
 
     private sealed class DeliberateQueryWithWritePort(IBoardWritePort write)
@@ -313,6 +379,15 @@ public sealed class ArchitectureGuardrailTests
     }
 
     private sealed class DeliberateCommandWithConcreteStore(FleetBoard board)
+    {
+        public FleetTask Add(AddTaskRequest request) => board.AddTask(request);
+    }
+
+    private interface IDeliberateUnimplementedPort
+    {
+    }
+
+    private sealed class DeliberateUndiscoveredCommandHandler(FleetBoard board)
     {
         public FleetTask Add(AddTaskRequest request) => board.AddTask(request);
     }

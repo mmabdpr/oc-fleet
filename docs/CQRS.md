@@ -53,11 +53,20 @@ handler cannot acquire a write path by injection.
 
 ### Ports and shared stores
 
-The persistence adapters (`FleetBoard`, `FleetDeliveries`, `FleetSyncStore`,
-`SyncStoreAccess`, `SyncBoardAccess`) implement both a read and a write port.
-That is intentional: one adapter owns one storage mechanism, and each handler
-sees only the narrow half it needs. Handlers never receive the concrete adapter
-or an interface that exposes both halves.
+Some adapters expose both halves of one storage mechanism, so each handler sees
+only the narrow half it needs:
+
+- `FleetDeliveries` implements `IDeliveryReadPort` and `IDeliveryWritePort`.
+- `SyncStoreAccess` wraps `FleetSyncStore` and implements `ISyncCommandStore`,
+  which extends `ISyncQueryStore`.
+- `SyncBoardAccess` wraps the board source (`FleetBoard`) and implements
+  `ISyncBoardWriter`, which extends `ISyncBoardReader`.
+
+The concrete stores do not expose a combined port by themselves: `FleetBoard`
+implements only `IDeliveryCommandPort`, and `FleetSyncStore` implements no port
+at all. The read, write, task, metrics, and detail adapters used by the CLI and
+engine wrap `FleetBoard` the same way. Handlers never receive the concrete
+adapter or an interface that exposes both halves.
 
 The one deliberate exception is a write port that includes read members for
 validation, such as `ISyncCommandStore`. It is still a write port because it
@@ -123,19 +132,27 @@ production assemblies:
 1. Every query handler's constructor dependencies must be query ports.
 2. Every command handler must have at least one command port and may add only
    command or coordination ports.
-3. The handler set is pinned. Any production type whose constructor takes a
-   catalog port must be one of the classified handlers, so a new handler cannot
-   enter the codebase without being classified.
-4. Every catalog port must be implemented by production code, so the catalog
+3. The handler set and the coordination-port consumers are pinned. A production
+   type is guardrail-relevant when its name ends in `CommandHandler` or
+   `QueryHandler`, or when its constructor takes a query, command, or
+   coordination port. Every relevant type must be one of the classified
+   handlers, or one of the pinned coordination consumers (`FleetSyncService`,
+   `GithubKanbanProvider`), so a new handler cannot enter the codebase without
+   being classified.
+4. Every catalog port must be implemented by a concrete production type: the
+   port interface itself and an abstract class do not count, so the catalog
    cannot become a list of dead types.
 
-The guard is behavior-based, not a naming convention. It inspects the actual
-constructor dependency graph, and two deliberate probe types run through the
-same rule functions: a query handler that depends on `IBoardWritePort` fails,
-and a command handler that depends on `FleetBoard` instead of a write port
-fails. Negative controls show that a query handler over a read port and a
-command handler over a write port pass. If the guard is ever weakened, those
-probes fail first.
+The dependency rule is behavior-based, not a naming convention. It inspects the
+actual constructor dependency graph, and the deliberate probe types run through
+the same rule functions: a query handler that depends on `IBoardWritePort`
+fails, a command handler that depends on `FleetBoard` instead of a write port
+fails, a catalog port with no concrete implementer fails, and a handler-shaped
+type whose constructor takes a concrete store fails the pinned-set check.
+Negative controls show that a query handler over a read port and a command
+handler over a write port pass. Names are used only to recognize a handler role
+for the pinned-set gate; the pass/fail dependency check reads the constructor
+graph. If the guard is ever weakened, those probes fail first.
 
 The guard has a deliberate limit: it sees constructor wiring, not method
 bodies, fields set outside the constructor, reflection, or a service locator.
