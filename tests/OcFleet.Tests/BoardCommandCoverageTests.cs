@@ -663,7 +663,9 @@ public sealed class BoardCommandCoverageTests
         return new(
             board,
             new BoardQueryHandler(new FleetBoardReadAdapter(board)),
-            new BoardCommandHandler(port));
+            new BoardCommandHandler(port),
+            new DeliveryCommandHandler(board),
+            new DeliveryQueryHandler(new FleetDeliveries(board.Root)));
     }
 
     private sealed class FakeWritePort : IBoardWritePort

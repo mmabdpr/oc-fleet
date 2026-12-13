@@ -289,6 +289,153 @@ public sealed class DeliveryQueryCoverageTests
         }
     }
 
+    [Fact]
+    public void EngineAdapterDeliverDelegatesToCommandHandler()
+    {
+        // Arrange
+        using var temp = new TempDir();
+        _ = FleetInitializer.Initialize(temp.Root);
+        var board = TestBoards.Open(temp.Root);
+        var port = new FakeCommandPort();
+        var adapter = EngineAdapter(board, port, new FakeReadPort());
+
+        // Act
+        var record = adapter.Deliver("T-0001", "worker");
+
+        // Assert
+        Assert.Same(port.Delivered, record);
+        Assert.Equal(("T-0001", "worker"), port.DeliverCall);
+    }
+
+    [Fact]
+    public void EngineAdapterRefreshDeliveryDelegatesToCommandHandler()
+    {
+        // Arrange
+        using var temp = new TempDir();
+        _ = FleetInitializer.Initialize(temp.Root);
+        var board = TestBoards.Open(temp.Root);
+        var port = new FakeCommandPort();
+        var adapter = EngineAdapter(board, port, new FakeReadPort());
+
+        // Act
+        var record = adapter.RefreshDelivery("T-0002", "worker");
+
+        // Assert
+        Assert.Same(port.Refreshed, record);
+        Assert.Equal(("T-0002", "worker"), port.RefreshCall);
+    }
+
+    [Fact]
+    public void EngineAdapterRecordDeliveryReviewDelegatesToCommandHandler()
+    {
+        // Arrange
+        using var temp = new TempDir();
+        _ = FleetInitializer.Initialize(temp.Root);
+        var board = TestBoards.Open(temp.Root);
+        var port = new FakeCommandPort();
+        var adapter = EngineAdapter(board, port, new FakeReadPort());
+
+        // Act
+        var record = adapter.RecordDeliveryReview(
+            "T-0003",
+            ReviewVerdict.Block,
+            "reviewer",
+            "notes",
+            "worker");
+
+        // Assert
+        Assert.Same(port.Reviewed, record);
+        Assert.Equal(
+            ("T-0003", ReviewVerdict.Block, "reviewer", "notes", "worker"),
+            port.ReviewCall);
+    }
+
+    [Fact]
+    public void EngineAdapterMergeDeliveryDelegatesToCommandHandler()
+    {
+        // Arrange
+        using var temp = new TempDir();
+        _ = FleetInitializer.Initialize(temp.Root);
+        var board = TestBoards.Open(temp.Root);
+        var port = new FakeCommandPort();
+        var adapter = EngineAdapter(board, port, new FakeReadPort());
+
+        // Act
+        var task = adapter.MergeDelivery("T-0004", "worker");
+
+        // Assert
+        Assert.Same(port.Merged, task);
+        Assert.Equal(("T-0004", "worker"), port.MergeCall);
+    }
+
+    [Fact]
+    public void EngineAdapterDeliveryStatusDelegatesToQueryHandler()
+    {
+        // Arrange
+        using var temp = new TempDir();
+        _ = FleetInitializer.Initialize(temp.Root);
+        var board = TestBoards.Open(temp.Root);
+        var record = DeliveryRecordFor("T-0001");
+        var reads = new FakeReadPort { Delivery = record };
+        var adapter = EngineAdapter(board, new FakeCommandPort(), reads);
+
+        // Act
+        var model = adapter.DeliveryStatus("T-0001");
+
+        // Assert
+        Assert.Same(record, model.Delivery);
+        Assert.Equal("T-0001", reads.TaskId);
+    }
+
+    [Fact]
+    public void EngineAdapterDeliveryListDelegatesToQueryHandler()
+    {
+        // Arrange
+        using var temp = new TempDir();
+        _ = FleetInitializer.Initialize(temp.Root);
+        var board = TestBoards.Open(temp.Root);
+        var records = new[] { DeliveryRecordFor("T-0001"), DeliveryRecordFor("T-0002") };
+        var reads = new FakeReadPort { Deliveries = records };
+        var adapter = EngineAdapter(board, new FakeCommandPort(), reads);
+
+        // Act
+        var model = adapter.DeliveryList();
+
+        // Assert
+        Assert.Same(records, model.Deliveries);
+    }
+
+    [Fact]
+    public void BoardUsesInjectedDeliveryQueryHandler()
+    {
+        // Arrange
+        using var temp = new TempDir();
+        _ = FleetInitializer.Initialize(temp.Root);
+        var board = TestBoards.Open(temp.Root);
+        var task = board.AddTask(new AddTaskRequest { Title = "injected delivery" });
+        var record = DeliveryRecordFor(task.Id);
+        board.UseDeliveryHandlers(
+            new DeliveryQueryHandler(new FakeReadPort { Delivery = record }),
+            new DeliveryStateCommandHandler(new FakeWritePort()));
+
+        // Act
+        var loaded = board.GetTask(task.Id);
+
+        // Assert
+        Assert.Same(record, loaded.Delivery);
+    }
+
+    private static OcFleet.Engine.FleetBoardAdapter EngineAdapter(
+        FleetBoard board,
+        IDeliveryCommandPort commands,
+        IDeliveryReadPort reads) =>
+        new(
+            board,
+            new BoardQueryHandler(new FleetBoardReadAdapter(board)),
+            new BoardCommandHandler(new FleetBoardWriteAdapter(board)),
+            new DeliveryCommandHandler(commands),
+            new DeliveryQueryHandler(reads));
+
     private sealed class FakeCommandPort : IDeliveryCommandPort
     {
         public DeliveryRecord Delivered { get; } = DeliveryRecordFor("T-0001");
@@ -347,6 +494,13 @@ public sealed class DeliveryQueryCoverageTests
                 Path.GetTempPath(),
                 "oc-fleet-delivery-query-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(Root);
+            GitRunner.Ensure(Root, "init", "-q", "--initial-branch=main");
+            GitRunner.Ensure(Root, "config", "user.email", "fleet@example.test");
+            GitRunner.Ensure(Root, "config", "user.name", "Fleet Test");
+            GitRunner.Ensure(Root, "config", "commit.gpgsign", "false");
+            File.WriteAllText(Path.Combine(Root, "README.md"), "test\n");
+            GitRunner.Ensure(Root, "add", "README.md");
+            GitRunner.Ensure(Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
         }
 
         public string Root { get; }
