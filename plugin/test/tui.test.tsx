@@ -7,7 +7,8 @@ import { PluginContextProvider } from "@opencode/plugin/tui"
 import plugin from "../src/tui.tsx"
 import type { BoardStatus, BoardTask, LoopInfo, LoopState, QuotaPlan, Stats, SyncStatus } from "../src/tui-types.ts"
 import { createFleetActions, type DialogPort, type FleetActionPorts } from "../src/tui-controller.ts"
-import type { SortKey } from "../src/ui-model.ts"
+import { displayWidth } from "../src/tui-view.ts"
+import type { AttachmentMetadata, SortKey } from "../src/ui-model.ts"
 
 const directEngine = vi.hoisted(() => {
     const calls: Array<{ method: string; params?: Record<string, unknown>; root: string }> = []
@@ -650,13 +651,33 @@ function wireLongPanelLines(harness: Harness) {
     harness.engine.on("stats", () => ({ ...fullStats, blocked_reasons: { [longBlockedReason]: 3 } }))
 }
 
+// jsdom has no terminal renderer, so each <text> node's textContent is the
+// closest observable of what OpenTUI paints; styling lives in props rather
+// than ANSI bytes. Measuring with displayWidth keeps the assertion honest for
+// CJK/emoji and catches a regression back to UTF-16 code-unit truncation.
 function fittedLines(container: ParentNode, width: number): string[] {
     const lines = [...container.querySelectorAll("text")].map((node) => node.textContent ?? "")
     for (const line of lines) {
         expect(line).not.toContain("\n")
-        expect(line.length).toBeLessThanOrEqual(width)
+        expect(displayWidth(line)).toBeLessThanOrEqual(width)
     }
     return lines
+}
+
+// A split surrogate pair is invisible to displayWidth but paints a broken
+// glyph, so rendered lines must also be well formed.
+function hasLoneSurrogate(value: string): boolean {
+    for (let index = 0; index < value.length; index += 1) {
+        const unit = value.charCodeAt(index)
+        if (unit >= 0xd800 && unit <= 0xdbff) {
+            const next = value.charCodeAt(index + 1)
+            if (next < 0xdc00 || next > 0xdfff) return true
+            index += 1
+        } else if (unit >= 0xdc00 && unit <= 0xdfff) {
+            return true
+        }
+    }
+    return false
 }
 
 afterEach(() => {
@@ -1957,6 +1978,180 @@ describe("TUI board panel width fitting (state-based render tests)", () => {
             expect(paused).toBe(`PAUSED · ${flattened}  /repo`)
             const blocked = lines.find((line) => line.includes("Parked for touch overlap"))
             expect(blocked).toBe(`  ████████ 3  ${longBlockedReason.slice(0, 79)}…`)
+        } finally {
+            mounted.dispose()
+        }
+    })
+})
+
+describe("TUI board panel display-width hardening (state-based render tests)", () => {
+    const longEngineError =
+        "engine unavailable: 日本語のワークスペース /workspaces/🚀-project is locked while the coordinator finishes its atomicity pass. ".repeat(
+            2,
+        )
+    const wideRoot = "/workspaces/日本語のとても長いプロジェクト/🚀-project"
+    const wideBlockedReason = "待機中: 二つの競合するエージェントが同じファイルを同時に変更しています 🚀"
+
+    const panelWidths = [
+        { label: "narrow", width: 40, content: 38, truncated: true },
+        { label: "standard", width: 100, content: 98, truncated: false },
+        { label: "wide", width: 160, content: 158, truncated: false },
+    ]
+
+    for (const { label, width, content, truncated } of panelWidths) {
+        it(`fits a non-ASCII path and blocked reason into a ${label} panel`, async () => {
+            // Arrange
+            const harness = createHarness({ width, height: 40 })
+            wireFullBoard(harness, {
+                status: makeStatus({
+                    paused: true,
+                    needs_tick: true,
+                    reasons: [],
+                    paused_reason: "待機",
+                    root: wideRoot,
+                }),
+            })
+            harness.engine.on("stats", () => ({ ...fullStats, blocked_reasons: { [wideBlockedReason]: 3 } }))
+
+            // Act
+            const mounted = await mount(harness)
+
+            // Assert
+            try {
+                const lines = fittedLines(mounted.container, content)
+                const header = lines.find((line) => line.includes("/workspaces/日本語"))
+                const blocked = lines.find((line) => line.includes("待機中"))
+                expect(header).toBeDefined()
+                expect(blocked).toBeDefined()
+                expect(hasLoneSurrogate(header!)).toBe(false)
+                expect(hasLoneSurrogate(blocked!)).toBe(false)
+                if (truncated) {
+                    expect(header!.endsWith("…")).toBe(true)
+                    expect(blocked!.endsWith("…")).toBe(true)
+                    expect(text(mounted.container)).not.toContain(wideRoot)
+                    expect(text(mounted.container)).not.toContain(wideBlockedReason)
+                } else {
+                    expect(header!.endsWith(wideRoot)).toBe(true)
+                    expect(blocked!.endsWith(wideBlockedReason)).toBe(true)
+                }
+                expect(lines).toContain("/fleet maintenance · /fleet boardsync")
+            } finally {
+                mounted.dispose()
+            }
+        })
+
+        it(`fits a long non-ASCII error beside the retry action in a ${label} panel`, async () => {
+            // Arrange
+            const harness = createHarness({ width, height: 40 })
+            harness.engine.on("list", () => {
+                throw new Error(longEngineError)
+            })
+            harness.engine.on("status", () => {
+                throw new Error(longEngineError)
+            })
+            harness.engine.on("loop", () => {
+                throw new Error(longEngineError)
+            })
+
+            // Act
+            const mounted = await mount(harness)
+
+            // Assert
+            try {
+                const lines = [...mounted.container.querySelectorAll("text")].map((node) => node.textContent ?? "")
+                const errorLine = lines.find((line) => line.startsWith("engine unavailable"))
+                const retry = lines.find((line) => line === "[ retry ]")
+                expect(errorLine).toBeDefined()
+                expect(retry).toBeDefined()
+                expect(hasLoneSurrogate(errorLine!)).toBe(false)
+                expect(displayWidth(errorLine!)).toBeLessThanOrEqual(content - "[ retry ]".length - 1)
+                expect(displayWidth(errorLine!) + 1 + displayWidth(retry!)).toBeLessThanOrEqual(content)
+                expect(errorLine!.endsWith("…")).toBe(true)
+            } finally {
+                mounted.dispose()
+            }
+        })
+    }
+
+    it("keeps the /fleet init guidance actionable in a 40-column panel", async () => {
+        // Arrange
+        const harness = createHarness({ width: 40, height: 40, withLocation: false })
+        harness.engine.on("list", () => {
+            throw new Error("fleet is not initialized")
+        })
+        harness.engine.on("status", () => makeStatus())
+        harness.engine.on("loop", () => fullLoop)
+
+        // Act
+        const mounted = await mount(harness)
+
+        // Assert
+        try {
+            const lines = [...mounted.container.querySelectorAll("text")].map((node) => node.textContent ?? "")
+            const guidance = lines.find((line) => line.startsWith("Run /fleet init"))
+            expect(guidance).toBe("Run /fleet init to create a board.")
+            expect(displayWidth(guidance!)).toBeLessThanOrEqual(38)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("bounds long non-ASCII detail fields while keeping the blocked reason multi-line", async () => {
+        // Arrange
+        const attachment: AttachmentMetadata = {
+            id: "a-1",
+            task_id: "T-0200",
+            original_file_name: "レポート.png",
+            display_name: "レポート.png",
+            media_type: "image/png",
+            byte_size: 2048,
+            sha256: "abc",
+            created_at: "2026-01-01T00:00:00Z",
+            storage_path: "/very/long/日本語/ストレージ/🚀/レポート.png",
+        }
+        const detailTask = {
+            ...makeTask({
+                id: "T-0200",
+                title: "日本語のとても長いタイトルを持つタスクの詳細ビュー",
+                status: "blocked",
+                blocked_reason:
+                    "待機中: 二つの競合するエージェントが同じファイルを同時に変更しています\n🚀 二番目の行もとても長いので切り詰められます",
+            }),
+            attachments: [attachment],
+            attachment_count: 1,
+        }
+        const harness = createHarness({ width: 40, height: 40 })
+        wireFullBoard(harness, { tasks: [detailTask] })
+        const mounted = await mount(harness)
+
+        try {
+            // Act
+            await command(harness, "oc-fleet.board.open").run()
+            await settle()
+
+            // Assert
+            const lines = [...mounted.container.querySelectorAll("text")].map((node) => node.textContent ?? "")
+            const header = lines.find((line) => line.startsWith("T-0200 · "))
+            const storage = lines.find((line) => line.includes("ストレージ"))
+            const blocked = lines.find((line) => line.includes("待機中"))
+            const footer = lines.find((line) => line.startsWith("esc / backspace"))
+            expect(header).toBeDefined()
+            expect(storage).toBeDefined()
+            expect(blocked).toBeDefined()
+            expect(footer).toBeDefined()
+            expect(header!.endsWith("…")).toBe(true)
+            expect(displayWidth(header!)).toBeLessThanOrEqual(38)
+            expect(storage!.endsWith("…")).toBe(true)
+            expect(displayWidth(storage!)).toBeLessThanOrEqual(38)
+            expect(footer!.endsWith("…")).toBe(true)
+            expect(displayWidth(footer!)).toBeLessThanOrEqual(38)
+            const blockedRows = blocked!.split("\n")
+            expect(blockedRows).toHaveLength(2)
+            for (const row of blockedRows) {
+                expect(row.endsWith("…")).toBe(true)
+                expect(displayWidth(row)).toBeLessThanOrEqual(38)
+            }
+            for (const line of lines) expect(hasLoneSurrogate(line)).toBe(false)
         } finally {
             mounted.dispose()
         }

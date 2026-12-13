@@ -9,6 +9,7 @@ import {
     columnScrollLeft,
     detailHeader,
     detailStatusLine,
+    displayWidth,
     distributionLine,
     eventLine,
     fitLine,
@@ -151,6 +152,90 @@ test("a one-cell pane keeps only an ellipsis", () => {
 
     // Assert
     assert.equal(line, "…")
+})
+
+test("a wide-character line truncates by terminal columns, not UTF-16 units", () => {
+    // Arrange
+    const value = "日本語のワークスペース"
+
+    // Act
+    const line = fitLine(value, 10)
+
+    // Assert
+    assert.equal(line, "日本語の…")
+    assert.equal(displayWidth(line), 9)
+    assert.ok(displayWidth(line) <= 10)
+})
+
+test("a wide-character line that exactly fits is unchanged", () => {
+    // Arrange
+    const value = "日本語"
+
+    // Act
+    const line = fitLine(value, 6)
+
+    // Assert
+    assert.equal(line, value)
+})
+
+test("truncation never splits a surrogate pair", () => {
+    // Arrange
+    const value = "🚀🚀"
+
+    // Act
+    const line = fitLine(value, 3)
+
+    // Assert
+    assert.equal(line, "🚀…")
+    assert.deepEqual(Array.from(line), ["🚀", "…"])
+    assert.equal(displayWidth(line), 3)
+})
+
+test("combining marks take no display columns", () => {
+    // Arrange
+    const value = "e\u0301clair"
+
+    // Act
+    const line = fitLine(value, 5)
+
+    // Assert
+    assert.equal(displayWidth("e\u0301"), 1)
+    assert.equal(line, "e\u0301cla…")
+    assert.equal(displayWidth(line), 5)
+})
+
+test("a zero-width joiner adds no display columns", () => {
+    // Arrange
+    const value = "👩\u200d💻"
+
+    // Act
+    const width = displayWidth(value)
+
+    // Assert
+    assert.equal(width, 4)
+})
+
+test("tabs become single spaces before width measurement", () => {
+    // Arrange
+    const value = "a\tb"
+
+    // Act
+    const line = fitLine(value, 10)
+
+    // Assert
+    assert.equal(line, "a b")
+})
+
+test("an empty value has zero display width", () => {
+    // Arrange
+    const value = ""
+
+    // Act
+    const width = displayWidth(value)
+
+    // Assert
+    assert.equal(width, 0)
+    assert.equal(fitLine(value, 4), "")
 })
 
 test("an idle board reports no pending tick", () => {
