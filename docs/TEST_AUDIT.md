@@ -6,12 +6,12 @@ and `plugin/test`, classifies each by the boundary kinds defined in
 that are integrated in the sense used there: a test whose result depends on more
 than one non-trivial behavior of our own code.
 
-- Baseline: `dev` at `59536fb`, the merged tree measured for this revision.
-- Scope: 61 .NET test files, including the four shared board-port contract
+- Baseline: `dev` at `994ab0b`, the merged tree measured for this revision.
+- Scope: 62 .NET test files, including the four shared board-port contract
   suites under `tests/OcFleet.Tests/Contracts`, and 34 plugin test files, plus
   the three plugin shared contract groups and setup/support files.
 - Verification: measured on this revision. `dotnet test --list-tests` lists
-  1,911 cases; the plugin node suite runs 1,004 cases and the JSX suite 169
+  1,923 cases; the plugin node suite runs 1,004 cases and the JSX suite 169
   cases. .NET inventory counts are declaration counts (`[Fact]` plus
   `[Theory]`); plugin inventory counts are run cases, with the imported
   contract cases counted on the contract rows.
@@ -47,7 +47,7 @@ listed once and its groups are named in the group column.
 
 | Area | Files | Cases | Dominant kinds | Integrated clusters |
 | --- | --- | --- | --- | --- |
-| .NET tests | 61 | 1,911 | unit, collaboration, contract, thin boundary | 11 |
+| .NET tests | 62 | 1,923 | unit, collaboration, contract, thin boundary | 11 |
 | Plugin tests | 34 | 1,173 (1,004 node + 169 JSX) | unit, collaboration, contract, thin boundary | 2 |
 
 The .NET integrated-cluster figure counts the open register: A1–A10 and A12.
@@ -115,16 +115,16 @@ for their own slice.
 
 | Item | Prerequisite | State |
 | --- | --- | --- |
-| A1–A10 | *Complete the git port and remove static git access*; *Extract board store port and move board construction to composition roots*; *Add a process port for quota, delivery, and sync*; *Add a filesystem port for file-backed Core state*; *Unify the clock port and remove remaining singleton defaults* | git, store, and process ports landed; filesystem port in progress; clock port pending |
+| A1–A10 | *Complete the git port and remove static git access*; *Extract board store port and move board construction to composition roots*; *Add a process port for quota, delivery, and sync*; *Add a filesystem port for file-backed Core state*; *Unify the clock port and remove remaining singleton defaults* | git, store, process, and filesystem ports landed; clock port in progress |
 | A12 | *Extract board read models and query handlers* | landed; migration remaining |
 | A18, A20 | *Extract plugin engine process, clock, and environment ports*; *Extract plugin filesystem ports for loading log and version lookup*; *Extract plugin server, session-state, and loop ports* | landed; migration remaining |
 
-The port chain runs in order: the git, store, and process ports are landed; then
-*Add a filesystem port for file-backed Core state*, then *Unify the clock port
-and remove remaining singleton defaults*. The filesystem and clock ports depend
-on the process port; the filesystem slice is in progress. The umbrella migration
-stays open: ten items still wait on the remaining C# port slices, and the other
-three have their seams and need their own slice.
+The port chain runs in order: the git, store, and process ports are landed;
+*Add a filesystem port for file-backed Core state* is landed; *Unify the clock
+port and remove remaining singleton defaults* is in progress. The filesystem and
+clock ports depend on the process port. The umbrella migration stays open: ten
+items still wait on the remaining C# port slices, and the other three have their
+seams and need their own slice.
 
 ### A1 — `BoardSmokeTests.CanInitializeClaimSubmitReviewAndFinish`
 
@@ -140,8 +140,8 @@ three have their seams and need their own slice.
   and git port. Keep one initialize-to-status customer smoke.
 - Owner: *Migrate remaining integrated tests to unit, collaboration, and
   contract tests*; prerequisite: *Add a process port for quota, delivery, and
-  sync* (landed), with the filesystem port in progress and the clock port
-  pending; see the register table.
+  sync* (landed), with the filesystem port landed and the clock port in
+  progress; see the register table.
 
 ### A2 — remaining `BoardSmokeTests`
 
@@ -176,8 +176,8 @@ three have their seams and need their own slice.
   messages through injected ports. Keep one real-git claim adapter test.
 - Owner: *Migrate remaining integrated tests to unit, collaboration, and
   contract tests*; prerequisite: *Add a process port for quota, delivery, and
-  sync* — the git, store, and process ports have landed, and the filesystem and
-  clock ports depend on the process port.
+  sync* — the git, store, process, and filesystem ports have landed, and the
+  clock port depends on the process port.
 
 ### A4 — `LifecycleCoverageTests` submit cluster (`Submit*`)
 
@@ -387,7 +387,7 @@ verification, archive)
 
 Counts are `[Fact]` plus `[Theory]` declarations per file, measured with
 `rg -c '^\s*\[(Fact|Theory)'`; `dotnet test --list-tests` expands the theories
-and contract subclasses into the 1,911 cases in the summary.
+and contract subclasses into the 1,923 cases in the summary.
 
 | File | Group / class | Count | Kind(s) | Note |
 | --- | --- | --- | --- | --- |
@@ -419,6 +419,7 @@ and contract subclasses into the 1,911 cases in the summary.
 | `EngineCqrsCoverageTests.cs` | engine dispatch read/write split | 4 | Collaboration / Contract | Recording query and command ports plus the real composition root. |
 | `EngineTests.cs` | host, dispatch, adapters | 322 | Unit / Collaboration / Contract / Boundary | `Host_*` 19, `Dispatch_*` 191, `BoardAdapter_*` 39, the thin attachment and detail adapters 5, `ProgramMain*` 3, and 65 remaining adapter contract and boundary cases. |
 | `EngineVisibilityTests.cs` | engine field visibility | 2 | Unit | Fields omitted until populated. |
+| `FileSystemPortTests.cs` | filesystem port slice: adapter, collaborators, and guard | 12 | Contract / Collaboration / Unit | Eight real-filesystem adapter contract cases for `SystemFleetFileSystem`; three collaboration cases drive the ticker, the loop, and a board query through `RecordingFileSystem`; one state-based unit guard pins the file-backed stores that must not bypass the port. |
 | `FleetBoardCoverageTests.cs` | board write/read | 34 | Unit | Add/update/refine/dependencies/list/get on a real SQLite fixture. |
 | `FleetCapacityTests.cs` | capacity decisions; real OS facts | 35 | Unit / Boundary | Thirty-four pure decisions plus `DetectMapsRealMemoryAndDriveFreeSpace`. |
 | `FleetConfigTests.cs` | config load/defaults/round-trip | 2 | Unit | No model identifiers. |
@@ -508,8 +509,8 @@ Only the open items remain here.
 
 1. A1–A10: claim, submit, finish, worktree recovery, delivery, and GC units
    plus collaboration tests through the ported seams; keep two or three
-   real-git adapter tests. The git, store, and process ports are in place; the
-   filesystem port is in progress and the clock port follows it.
+   real-git adapter tests. The git, store, process, and filesystem ports are in
+   place; the clock port follows them.
 2. A12: sync conflict and baseline units; one collaboration test per `Now`
    mode.
 
@@ -527,9 +528,9 @@ Only the open items remain here.
 
 ### Sequencing constraints
 
-- The C# port slices have landed the git, store, and process ports. The
-  filesystem port is in progress and the clock port remains; both depend on the
-  process port, and A1–A10 wait on that chain.
+- The C# port slices have landed the git, store, process, and filesystem ports.
+  The clock port remains; it depends on the process port, and A1–A10 wait on
+  that chain.
 - The three plugin port slices have landed, so A18 and A20 have their seams.
 - The contract-suite task has landed, so A8 and A13 have contract-backed
   doubles.
@@ -585,8 +586,8 @@ each claimed behavior also has its own assertion.
 | *Complete the git port and remove static git access* | Provides the injectable git seam needed by P0. | Landed. |
 | *Extract board store port and move board construction to composition roots* | Provides the board store seam and composition roots needed by P0. | Landed. |
 | *Add a process port for quota, delivery, and sync* | Provides the process seam needed by P0. | Landed. |
-| *Add a filesystem port for file-backed Core state* | Provides the file-backed Core seam needed by P0. | In progress. |
-| *Unify the clock port and remove remaining singleton defaults* | Provides the clock seam needed by P0. | Pending. |
+| *Add a filesystem port for file-backed Core state* | Provides the file-backed Core seam needed by P0. | Landed. |
+| *Unify the clock port and remove remaining singleton defaults* | Provides the clock seam needed by P0. | In progress. |
 | *Extract plugin engine process, clock, and environment ports* | Provides the injectable plugin process and environment seams needed by P1. | Landed. |
 | *Extract plugin filesystem ports for loading log and version lookup* | Provides the injectable plugin filesystem seam needed by P1. | Landed. |
 | *Extract plugin server, session-state, and loop ports* | Provides the injectable plugin session and loop seams needed by P1. | Landed. |
@@ -594,9 +595,8 @@ each claimed behavior also has its own assertion.
 | *Add DIP and test-boundary architecture guardrails* | Prevents new integrated tests from entering CI. | Landed. |
 | *Extract board read models and query handlers* | Supplies the read-side projections used by A12. | Landed. |
 
-The remaining rows unblock in order: *Add a filesystem port for file-backed Core
-state*, in progress, then *Unify the clock port and remove remaining singleton
-defaults*; both depend on the landed process port.
+One row remains: *Unify the clock port and remove remaining singleton defaults*,
+in progress, and it depends on the landed process port.
 
 The board holds the dependency edges and identifiers for these owners. They are
 omitted here deliberately so that this tracked file stays free of board
