@@ -407,6 +407,7 @@ public sealed class NullableConfigurationTests
             </Project>
             """);
         fixture.Write("src/App/Program.cs", "#pragma warning disable CS8600");
+        fixture.Write("src/App/Bare.cs", "#pragma warning disable /* bare */");
         fixture.Write("src/.editorconfig", """
             [*.cs]
             dotnet_diagnostic.CS8602.severity = suggestion
@@ -420,6 +421,8 @@ public sealed class NullableConfigurationTests
             violation.StartsWith("src/App/App.csproj:", StringComparison.Ordinal));
         Assert.Contains(violations, violation =>
             violation.StartsWith("src/App/Program.cs:", StringComparison.Ordinal));
+        Assert.Contains(violations, violation =>
+            violation.StartsWith("src/App/Bare.cs:", StringComparison.Ordinal));
         Assert.Contains(violations, violation =>
             violation.StartsWith("src/.editorconfig:", StringComparison.Ordinal));
     }
@@ -679,6 +682,22 @@ public sealed class NullableConfigurationTests
 
         // Assert
         Assert.Equal(expected, normalized);
+    }
+
+    [Theory]
+    [InlineData(@"src\App\App.cs", "src/App/App.cs")]
+    [InlineData("src/App/App.cs", "src/App/App.cs")]
+    public void RelativePathNormalizesSeparatorsForViolationLabels(string suffix, string expected)
+    {
+        // Arrange
+        using var fixture = new BuildFileFixture();
+        var path = Path.Combine(fixture.Root, suffix);
+
+        // Act
+        var relativePath = RelativePath(fixture.Root, path);
+
+        // Assert
+        Assert.Equal(expected, relativePath);
     }
 
     [Theory]
