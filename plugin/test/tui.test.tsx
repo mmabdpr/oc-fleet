@@ -655,13 +655,8 @@ function wireLongPanelLines(harness: Harness) {
 // closest observable of what OpenTUI paints; styling lives in props rather
 // than ANSI bytes. Measuring with displayWidth keeps the assertion honest for
 // CJK/emoji and catches a regression back to UTF-16 code-unit truncation.
-function fittedLines(container: ParentNode, width: number): string[] {
-    const lines = [...container.querySelectorAll("text")].map((node) => node.textContent ?? "")
-    for (const line of lines) {
-        expect(line).not.toContain("\n")
-        expect(displayWidth(line)).toBeLessThanOrEqual(width)
-    }
-    return lines
+function textLines(container: ParentNode): string[] {
+    return [...container.querySelectorAll("text")].map((node) => node.textContent ?? "")
 }
 
 // A split surrogate pair is invisible to displayWidth but paints a broken
@@ -671,7 +666,7 @@ function hasLoneSurrogate(value: string): boolean {
         const unit = value.charCodeAt(index)
         if (unit >= 0xd800 && unit <= 0xdbff) {
             const next = value.charCodeAt(index + 1)
-            if (next < 0xdc00 || next > 0xdfff) return true
+            if (!(next >= 0xdc00 && next <= 0xdfff)) return true
             index += 1
         } else if (unit >= 0xdc00 && unit <= 0xdfff) {
             return true
@@ -1924,7 +1919,9 @@ describe("TUI board panel width fitting (state-based render tests)", () => {
 
         // Assert
         try {
-            const lines = fittedLines(mounted.container, 38)
+            const lines = textLines(mounted.container)
+            expect(lines.every((line) => !line.includes("\n"))).toBe(true)
+            expect(lines.every((line) => displayWidth(line) <= 38)).toBe(true)
             const paused = lines.find((line) => line.startsWith("PAUSED · "))
             expect(paused).toHaveLength(38)
             expect(paused?.startsWith("PAUSED · Idle tick churn")).toBe(true)
@@ -1948,7 +1945,9 @@ describe("TUI board panel width fitting (state-based render tests)", () => {
 
         // Assert
         try {
-            const lines = fittedLines(mounted.container, 98)
+            const lines = textLines(mounted.container)
+            expect(lines.every((line) => !line.includes("\n"))).toBe(true)
+            expect(lines.every((line) => displayWidth(line) <= 98)).toBe(true)
             const paused = lines.find((line) => line.startsWith("PAUSED · "))
             expect(paused).toHaveLength(98)
             expect(paused?.endsWith("…")).toBe(true)
@@ -1972,7 +1971,9 @@ describe("TUI board panel width fitting (state-based render tests)", () => {
 
         // Assert
         try {
-            const lines = fittedLines(mounted.container, 158)
+            const lines = textLines(mounted.container)
+            expect(lines.every((line) => !line.includes("\n"))).toBe(true)
+            expect(lines.every((line) => displayWidth(line) <= 158)).toBe(true)
             const flattened = longPauseReason.replace(/\s+/g, " ").trim()
             const paused = lines.find((line) => line.startsWith("PAUSED · "))
             expect(paused).toBe(`PAUSED · ${flattened}  /repo`)
@@ -2018,11 +2019,13 @@ describe("TUI board panel display-width hardening (state-based render tests)", (
 
             // Assert
             try {
-                const lines = fittedLines(mounted.container, content)
+                const lines = textLines(mounted.container)
                 const header = lines.find((line) => line.includes("/workspaces/日本語"))
                 const blocked = lines.find((line) => line.includes("待機中"))
                 expect(header).toBeDefined()
                 expect(blocked).toBeDefined()
+                expect(lines.every((line) => !line.includes("\n"))).toBe(true)
+                expect(lines.every((line) => displayWidth(line) <= content)).toBe(true)
                 expect(hasLoneSurrogate(header!)).toBe(false)
                 expect(hasLoneSurrogate(blocked!)).toBe(false)
                 if (truncated) {
@@ -2034,7 +2037,6 @@ describe("TUI board panel display-width hardening (state-based render tests)", (
                     expect(header!.endsWith(wideRoot)).toBe(true)
                     expect(blocked!.endsWith(wideBlockedReason)).toBe(true)
                 }
-                expect(lines).toContain("/fleet maintenance · /fleet boardsync")
             } finally {
                 mounted.dispose()
             }
@@ -2064,7 +2066,7 @@ describe("TUI board panel display-width hardening (state-based render tests)", (
                 expect(errorLine).toBeDefined()
                 expect(retry).toBeDefined()
                 expect(hasLoneSurrogate(errorLine!)).toBe(false)
-                expect(displayWidth(errorLine!)).toBeLessThanOrEqual(content - "[ retry ]".length - 1)
+                expect(displayWidth(errorLine!)).toBeLessThanOrEqual(content - displayWidth("[ retry ]") - 1)
                 expect(displayWidth(errorLine!) + 1 + displayWidth(retry!)).toBeLessThanOrEqual(content)
                 expect(errorLine!.endsWith("…")).toBe(true)
             } finally {
@@ -2072,6 +2074,35 @@ describe("TUI board panel display-width hardening (state-based render tests)", (
             }
         })
     }
+
+    it("renders the maintenance guidance footer in a narrow panel", async () => {
+        // Arrange
+        const harness = createHarness({ width: 40, height: 40 })
+        wireFullBoard(harness)
+
+        // Act
+        const mounted = await mount(harness)
+
+        // Assert
+        try {
+            const footer = textLines(mounted.container).find((line) => line === "/fleet maintenance · /fleet boardsync")
+            expect(footer).toBeDefined()
+            expect(displayWidth(footer!)).toBeLessThanOrEqual(38)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("detects a lone high surrogate at the end of a line", () => {
+        // Arrange
+        const value = "ok\uD83D"
+
+        // Act
+        const lone = hasLoneSurrogate(value)
+
+        // Assert
+        expect(lone).toBe(true)
+    })
 
     it("keeps the /fleet init guidance actionable in a 40-column panel", async () => {
         // Arrange
@@ -2087,8 +2118,7 @@ describe("TUI board panel display-width hardening (state-based render tests)", (
 
         // Assert
         try {
-            const lines = [...mounted.container.querySelectorAll("text")].map((node) => node.textContent ?? "")
-            const guidance = lines.find((line) => line.startsWith("Run /fleet init"))
+            const guidance = textLines(mounted.container).find((line) => line.startsWith("Run /fleet init"))
             expect(guidance).toBe("Run /fleet init to create a board.")
             expect(displayWidth(guidance!)).toBeLessThanOrEqual(38)
         } finally {
@@ -2096,8 +2126,7 @@ describe("TUI board panel display-width hardening (state-based render tests)", (
         }
     })
 
-    it("bounds long non-ASCII detail fields while keeping the blocked reason multi-line", async () => {
-        // Arrange
+    async function mountDetailFixture() {
         const attachment: AttachmentMetadata = {
             id: "a-1",
             task_id: "T-0200",
@@ -2123,6 +2152,12 @@ describe("TUI board panel display-width hardening (state-based render tests)", (
         const harness = createHarness({ width: 40, height: 40 })
         wireFullBoard(harness, { tasks: [detailTask] })
         const mounted = await mount(harness)
+        return { harness, mounted }
+    }
+
+    it("fits the detail header inside the scrollbar gutter", async () => {
+        // Arrange
+        const { harness, mounted } = await mountDetailFixture()
 
         try {
             // Act
@@ -2130,28 +2165,88 @@ describe("TUI board panel display-width hardening (state-based render tests)", (
             await settle()
 
             // Assert
-            const lines = [...mounted.container.querySelectorAll("text")].map((node) => node.textContent ?? "")
-            const header = lines.find((line) => line.startsWith("T-0200 · "))
-            const storage = lines.find((line) => line.includes("ストレージ"))
-            const blocked = lines.find((line) => line.includes("待機中"))
-            const footer = lines.find((line) => line.startsWith("esc / backspace"))
+            const header = textLines(mounted.container).find((line) => line.startsWith("T-0200 · "))
             expect(header).toBeDefined()
-            expect(storage).toBeDefined()
-            expect(blocked).toBeDefined()
-            expect(footer).toBeDefined()
             expect(header!.endsWith("…")).toBe(true)
-            expect(displayWidth(header!)).toBeLessThanOrEqual(38)
+            expect(displayWidth(header!)).toBeLessThanOrEqual(37)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("fits the attachment storage path inside the scrollbar gutter", async () => {
+        // Arrange
+        const { harness, mounted } = await mountDetailFixture()
+
+        try {
+            // Act
+            await command(harness, "oc-fleet.board.open").run()
+            await settle()
+
+            // Assert
+            const storage = textLines(mounted.container).find((line) => line.includes("ストレージ"))
+            expect(storage).toBeDefined()
             expect(storage!.endsWith("…")).toBe(true)
-            expect(displayWidth(storage!)).toBeLessThanOrEqual(38)
+            expect(displayWidth(storage!)).toBeLessThanOrEqual(37)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("fits the detail footer to the panel content width", async () => {
+        // Arrange
+        const { harness, mounted } = await mountDetailFixture()
+
+        try {
+            // Act
+            await command(harness, "oc-fleet.board.open").run()
+            await settle()
+
+            // Assert
+            const footer = textLines(mounted.container).find((line) => line.startsWith("esc / backspace"))
+            expect(footer).toBeDefined()
             expect(footer!.endsWith("…")).toBe(true)
             expect(displayWidth(footer!)).toBeLessThanOrEqual(38)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("keeps the blocked reason multi-line and bounds each row to the gutter", async () => {
+        // Arrange
+        const { harness, mounted } = await mountDetailFixture()
+
+        try {
+            // Act
+            await command(harness, "oc-fleet.board.open").run()
+            await settle()
+
+            // Assert
+            const blocked = textLines(mounted.container).find((line) => line.includes("待機中"))
+            expect(blocked).toBeDefined()
             const blockedRows = blocked!.split("\n")
             expect(blockedRows).toHaveLength(2)
             for (const row of blockedRows) {
                 expect(row.endsWith("…")).toBe(true)
-                expect(displayWidth(row)).toBeLessThanOrEqual(38)
+                expect(displayWidth(row)).toBeLessThanOrEqual(37)
             }
-            for (const line of lines) expect(hasLoneSurrogate(line)).toBe(false)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("renders the detail view without lone surrogates", async () => {
+        // Arrange
+        const { harness, mounted } = await mountDetailFixture()
+
+        try {
+            // Act
+            await command(harness, "oc-fleet.board.open").run()
+            await settle()
+
+            // Assert
+            const lines = textLines(mounted.container)
+            expect(lines.every((line) => !hasLoneSurrogate(line))).toBe(true)
         } finally {
             mounted.dispose()
         }

@@ -9,6 +9,8 @@ import type {
 import { attachmentSize, type AttachmentMetadata } from "./ui-model.ts"
 import { bar, formatWhen, sparkline, taskFlags, truncate, type MarkdownBlock } from "./tui-format.ts"
 
+export { displayWidth } from "./tui-format.ts"
+
 export type WipFields = {
     doing?: number
     max?: number
@@ -39,73 +41,6 @@ export function pausedHeader(status: BoardStatus | null): string {
     return status.paused_reason ? `PAUSED · ${status.paused_reason}  ` : "PAUSED  "
 }
 
-/** East Asian wide/fullwidth and emoji presentation ranges, in code points. */
-const WIDE_RANGES: ReadonlyArray<readonly [number, number]> = [
-    [0x1100, 0x115f],
-    [0x2e80, 0x303e],
-    [0x3041, 0x33ff],
-    [0x3400, 0x4dbf],
-    [0x4e00, 0x9fff],
-    [0xa000, 0xa4cf],
-    [0xa960, 0xa97f],
-    [0xac00, 0xd7a3],
-    [0xf900, 0xfaff],
-    [0xfe10, 0xfe19],
-    [0xfe30, 0xfe6f],
-    [0xff00, 0xff60],
-    [0xffe0, 0xffe6],
-    [0x1f004, 0x1f004],
-    [0x1f0cf, 0x1f0cf],
-    [0x1f300, 0x1f64f],
-    [0x1f680, 0x1f6ff],
-    [0x1f900, 0x1f9ff],
-    [0x1fa70, 0x1faff],
-    [0x20000, 0x3fffd],
-]
-
-/** Combining marks and format characters (joiners, variation selectors) take no cell. */
-const ZERO_WIDTH = /[\p{M}\p{Cf}]/u
-
-function isWide(codePoint: number): boolean {
-    return WIDE_RANGES.some(([start, end]) => codePoint >= start && codePoint <= end)
-}
-
-function charWidth(char: string): number {
-    if (ZERO_WIDTH.test(char)) return 0
-    return isWide(char.codePointAt(0)!) ? 2 : 1
-}
-
-/**
- * Terminal display columns occupied by a string. Iterating with `for…of`
- * walks code points, so surrogate pairs count as one wide glyph instead of
- * two UTF-16 units; combining marks and joiners add no columns.
- */
-export function displayWidth(value: string): number {
-    let width = 0
-    for (const char of value) width += charWidth(char)
-    return width
-}
-
-/**
- * Truncate to a display-column budget. The ellipsis occupies one column, so a
- * wide glyph that would cross the budget is dropped whole and a surrogate
- * pair is never split.
- */
-function truncateDisplay(value: string, width: number): string {
-    const size = Math.max(1, Math.floor(width))
-    if (displayWidth(value) <= size) return value
-    if (size <= 1) return "…"
-    let result = ""
-    let used = 0
-    for (const char of value) {
-        const next = charWidth(char)
-        if (used + next > size - 1) break
-        result += char
-        used += next
-    }
-    return `${result}…`
-}
-
 /**
  * Compose a dynamic value into exactly one display line no wider than the
  * pane. Line breaks are flattened to spaces so a multi-line reason cannot add
@@ -117,7 +52,7 @@ function truncateDisplay(value: string, width: number): string {
  * so color spans are never measured or cut.
  */
 export function fitLine(value: string, width: number): string {
-    return truncateDisplay(
+    return truncate(
         value
             .replace(/\s*[\r\n]+\s*/g, " ")
             .replace(/\t/g, " ")
