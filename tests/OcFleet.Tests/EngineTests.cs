@@ -26,7 +26,10 @@ public sealed class EngineTests
     /// engine composition root does so adapter tests construct the real graph.
     /// </summary>
     private static FleetBoardAdapter BoardAdapter(FleetBoard board) =>
-        new(board, new BoardQueryHandler(new FleetBoardReadAdapter(board)));
+        new(
+            board,
+            new BoardQueryHandler(new FleetBoardReadAdapter(board)),
+            new BoardCommandHandler(new FleetBoardWriteAdapter(board)));
 
     // ------------------------------------------------------------------
     // Engine host: argument parsing and the request/response loop
