@@ -1220,15 +1220,9 @@ internal sealed class FleetBoardAdapter(
     FleetBoard board,
     BoardQueryHandler queries,
     BoardCommandHandler commands,
-    BoardTaskCommandHandler? taskCommands = null,
-    BoardMetricsQueryHandler? metrics = null) : IBoard
+    BoardTaskCommandHandler taskCommands,
+    BoardMetricsQueryHandler metrics) : IBoard
 {
-    private readonly BoardTaskCommandHandler _taskCommands =
-        taskCommands ?? new BoardTaskCommandHandler(new FleetBoardTaskCommandAdapter(board));
-
-    private readonly BoardMetricsQueryHandler _metrics =
-        metrics ?? new BoardMetricsQueryHandler(new FleetBoardMetricsReadAdapter(board));
-
     public string Root => board.Root;
 
     public FleetTask AddTask(AddTaskRequest request) => commands.Add(request);
@@ -1236,7 +1230,7 @@ internal sealed class FleetBoardAdapter(
     public FleetTask Refine(string id, bool ready, UpdateTaskRequest changes) =>
         commands.Refine(id, ready, changes);
 
-    public FleetTask AddDependency(string id, string dependsOn) => _taskCommands.AddDependency(id, dependsOn);
+    public FleetTask AddDependency(string id, string dependsOn) => taskCommands.AddDependency(id, dependsOn);
 
     public IReadOnlyList<FleetTask> ListTasks(TaskStatus? status, bool ready, int? limit) =>
         queries.List(status, ready, limit).Tasks;
@@ -1252,14 +1246,14 @@ internal sealed class FleetBoardAdapter(
     public FleetTask ClaimTask(string id, string owner, string? session, int? leaseMinutes) =>
         commands.Claim(id, owner, session, leaseMinutes);
 
-    public FleetTask AttachSession(string id, string session) => _taskCommands.AttachSession(id, session);
+    public FleetTask AttachSession(string id, string session) => taskCommands.AttachSession(id, session);
 
-    public FleetTask Heartbeat(string id, int? minutes) => _taskCommands.Heartbeat(id, minutes);
+    public FleetTask Heartbeat(string id, int? minutes) => taskCommands.Heartbeat(id, minutes);
 
     public FleetTask Checkpoint(string id, string note, string next, bool extendLease) =>
-        _taskCommands.Checkpoint(id, note, next, extendLease);
+        taskCommands.Checkpoint(id, note, next, extendLease);
 
-    public FleetTask Handoff(string id, string note, string next) => _taskCommands.Handoff(id, note, next);
+    public FleetTask Handoff(string id, string note, string next) => taskCommands.Handoff(id, note, next);
 
     public FleetTask Submit(string id, string summary, string? head, string evidence, string[] tests) =>
         commands.Submit(id, summary, head, evidence, tests);
@@ -1272,10 +1266,10 @@ internal sealed class FleetBoardAdapter(
         string summary,
         string findings,
         string? session) =>
-        _taskCommands.RecordReview(id, family, verdict, model, summary, findings, session);
+        taskCommands.RecordReview(id, family, verdict, model, summary, findings, session);
 
     public FleetTask RecordVerification(string id, VerificationStatus status, string evidence, string? session) =>
-        _taskCommands.RecordVerification(id, status, evidence, session);
+        taskCommands.RecordVerification(id, status, evidence, session);
 
     public FleetTask Finish(string id, string summary, string? degradedReview, bool force) =>
         commands.Finish(id, summary, degradedReview, force);
@@ -1286,24 +1280,24 @@ internal sealed class FleetBoardAdapter(
         string? test,
         bool? promote,
         bool createConflictTasks) =>
-        _taskCommands.Integrate(tasks, auto, test, promote, createConflictTasks);
+        taskCommands.Integrate(tasks, auto, test, promote, createConflictTasks);
 
-    public GcResult GarbageCollect(bool force, bool dryRun) => _taskCommands.GarbageCollect(force, dryRun);
+    public GcResult GarbageCollect(bool force, bool dryRun) => taskCommands.GarbageCollect(force, dryRun);
 
     public FleetTask BlockTask(string id, string reason) => commands.Block(id, reason);
 
-    public FleetTask Unblock(string id) => _taskCommands.Unblock(id);
+    public FleetTask Unblock(string id) => taskCommands.Unblock(id);
 
-    public FleetTask Retry(string id) => _taskCommands.Retry(id);
+    public FleetTask Retry(string id) => taskCommands.Retry(id);
 
-    public IReadOnlyList<RecoveredTask> Recover() => _taskCommands.Recover();
+    public IReadOnlyList<RecoveredTask> Recover() => taskCommands.Recover();
 
-    public IReadOnlyList<AssumptionRecord> ListAssumptions() => _metrics.Assumptions();
+    public IReadOnlyList<AssumptionRecord> ListAssumptions() => metrics.Assumptions();
 
     public AssumptionRecord AddAssumption(string text, string why, string? taskId, bool reversible) =>
-        _taskCommands.AddAssumption(text, why, taskId, reversible);
+        taskCommands.AddAssumption(text, why, taskId, reversible);
 
-    public StatsResult Stats() => _metrics.Stats();
+    public StatsResult Stats() => metrics.Stats();
 
     public string Render(string format) =>
         FleetBoardRenderer.Render(queries.Status(), board.Root, queries.BoardCards(), format);

@@ -439,7 +439,9 @@ public sealed class DeliveryQueryCoverageTests
             new BoardQueryHandler(new FleetBoardReadAdapter(board)),
             new BoardCommandHandler(new FleetBoardWriteAdapter(board)),
             new DeliveryCommandHandler(commands),
-            new DeliveryQueryHandler(reads));
+            new DeliveryQueryHandler(reads),
+            new OcFleet.Engine.BoardTaskCommandHandler(new OcFleet.Engine.FleetBoardTaskCommandAdapter(board)),
+            new OcFleet.Engine.BoardDetailQueryHandler(new OcFleet.Engine.FleetBoardDetailReadAdapter(board)));
 
     private sealed class FakeCommandPort : IDeliveryCommandPort
     {

@@ -944,12 +944,24 @@ internal interface IBoardStatusSource
     BoardStatus Status(string root);
 }
 
-internal sealed class FleetBoardStatusSource(OcFleet.Core.IBoardSource boards) : IBoardStatusSource
+internal interface IBoardStatusReadPort
+{
+    BoardStatusReadModel ReadStatus(string root);
+}
+
+internal sealed class FleetBoardStatusReadPort(OcFleet.Core.IBoardSource boards) : IBoardStatusReadPort
+{
+    public BoardStatusReadModel ReadStatus(string root) =>
+        new BoardQueryHandler(new FleetBoardReadAdapter(boards.Open(root))).Status();
+}
+
+internal sealed class FleetBoardStatusSource(
+    OcFleet.Core.IBoardSource boards,
+    IBoardStatusReadPort statusRead) : IBoardStatusSource
 {
     public BoardStatus Status(string root)
     {
-        var board = boards.Open(root);
-        var status = new BoardQueryHandler(new FleetBoardReadAdapter(board)).Status().Status;
+        var status = statusRead.ReadStatus(root).Status;
         var pause = new FleetLoop(root, boards, new SqliteBoardProbe()).PauseState();
         if (!pause.Paused)
         {

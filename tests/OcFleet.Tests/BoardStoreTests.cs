@@ -164,7 +164,9 @@ public sealed class BoardStoreTests : IDisposable
     {
         CreateBoard(_root);
         var source = new CountingSource(new SqliteBoardSource(new SystemGitProbe()));
-        var daemon = new OcFleet.Daemon.FleetBoardStatusSource(source);
+        var daemon = new OcFleet.Daemon.FleetBoardStatusSource(
+            source,
+            new OcFleet.Daemon.FleetBoardStatusReadPort(source));
 
         _ = daemon.Status(_root);
 
