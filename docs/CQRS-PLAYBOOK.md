@@ -456,6 +456,16 @@ The plugin's executable boundary checks for this slice are:
 - The guard's probe tests still pass; the pinned set still matches the
   composition roots.
 
+### Reference skeleton
+
+A runnable reference skeleton for both stacks lives in
+`docs/examples/cqrs-skeleton/` ([README](examples/cqrs-skeleton/README.md)). The
+C# fixture and the TypeScript fixture each contain a command handler over a
+narrow write port, a query handler returning a read model, an in-memory adapter
+shared at the composition root, and an architecture guard with negative probes.
+Both fixtures run their own build, typecheck, test, and 100% coverage commands;
+they are not part of the product solution or its coverage denominator.
+
 ## 9. When a separate read store is justified
 
 The default is an in-process projection. A separate read store (a denormalized
