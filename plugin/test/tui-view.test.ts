@@ -11,6 +11,7 @@ import {
     detailStatusLine,
     distributionLine,
     eventLine,
+    fitLine,
     headRow,
     laneRow,
     loopLine,
@@ -94,6 +95,62 @@ test("a pause without a reason still shows a paused header", () => {
     const header = pausedHeader(status({ paused: true, paused_reason: null }))
 
     assert.equal(header, "PAUSED  ")
+})
+
+test("a line that fits the pane width is unchanged", () => {
+    // Arrange
+    const value = "PAUSED · maintenance"
+
+    // Act
+    const line = fitLine(value, 30)
+
+    // Assert
+    assert.equal(line, "PAUSED · maintenance")
+})
+
+test("a long line is truncated to the pane width with an ellipsis", () => {
+    // Arrange
+    const value = "Idle tick churn while the atomicity pass runs"
+
+    // Act
+    const line = fitLine(value, 20)
+
+    // Assert
+    assert.equal(line, "Idle tick churn whi…")
+    assert.equal(line.length, 20)
+})
+
+test("a multi-line value collapses onto one line", () => {
+    // Arrange
+    const value = "workers resume\n\tafter the merge  "
+
+    // Act
+    const line = fitLine(value, 60)
+
+    // Assert
+    assert.equal(line, "workers resume after the merge")
+})
+
+test("a multi-line value wider than the pane is flattened then truncated", () => {
+    // Arrange
+    const value = "first line\nsecond line"
+
+    // Act
+    const line = fitLine(value, 12)
+
+    // Assert
+    assert.equal(line, "first line …")
+})
+
+test("a one-cell pane keeps only an ellipsis", () => {
+    // Arrange
+    const value = "blocked"
+
+    // Act
+    const line = fitLine(value, 1)
+
+    // Assert
+    assert.equal(line, "…")
 })
 
 test("an idle board reports no pending tick", () => {
