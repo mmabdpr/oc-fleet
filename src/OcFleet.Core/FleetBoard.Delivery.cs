@@ -13,6 +13,27 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
 
     private Func<string, string?> _readConfig = ReadConfigFile;
 
+    private DeliveryQueryHandler _deliveryQueries = null!;
+    private DeliveryStateCommandHandler _deliveryStateCommands = null!;
+
+    private DeliveryQueryHandler DeliveryQueries => _deliveryQueries;
+
+    private DeliveryStateCommandHandler DeliveryStateCommands => _deliveryStateCommands;
+
+    /// <summary>
+    /// Entry points inject the delivery query and state handlers here so the
+    /// board's delivery reads and writes dispatch through the same handlers the
+    /// composition root wires. Board construction supplies defaults for callers
+    /// that do not replace them.
+    /// </summary>
+    public void UseDeliveryHandlers(
+        DeliveryQueryHandler queries,
+        DeliveryStateCommandHandler commands)
+    {
+        _deliveryQueries = queries;
+        _deliveryStateCommands = commands;
+    }
+
     internal FleetBoard(
         string root,
         IBoardStore store,
@@ -53,8 +74,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             throw new FleetException("worktree has uncommitted changes", "dirty_worktree");
         }
 
-        var deliveries = new FleetDeliveries(Root);
-        var previous = deliveries.Get(task.Id);
+        var previous = DeliveryQueries.Status(task.Id).Delivery;
         var head = Head(worktree);
         if (!string.IsNullOrWhiteSpace(task.HeadSha)
             && !string.Equals(head, task.HeadSha, StringComparison.Ordinal)
@@ -65,12 +85,12 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
                 "candidate_moved");
         }
 
-        var plan = ResolveDeliveryPlan(task, deliveries, previous);
-        EnsureStackParentAvailable(task, previous, deliveries, plan);
+        var plan = ResolveDeliveryPlan(task, previous);
+        EnsureStackParentAvailable(task, previous, plan);
         var retarget = ShouldRetarget(previous, plan);
         if (retarget)
         {
-            head = RetargetStackedBranch(task, previous!, plan, deliveries, worktree);
+            head = RetargetStackedBranch(task, previous!, plan, worktree);
         }
 
         var push = _deliveryProcess.Git(worktree, PushArguments(worktree, branch, retarget));
@@ -87,7 +107,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             PersistRetargetedState(task.Id, plan, head, actor);
         }
 
-        var stackBaseSha = ResolveStackBaseSha(plan, previous, deliveries, worktree);
+        var stackBaseSha = ResolveStackBaseSha(plan, previous, worktree);
         var existing = provider == "github"
             ? FindGithubPullRequest(branch)
             : FindGitlabMergeRequest(branch);
@@ -125,7 +145,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             UpdatedAt = FleetTime.UtcNow(),
             LastError = null,
         };
-        record = new FleetDeliveries(Root).Save(record);
+        record = DeliveryStateCommands.Save(record);
         LogDelivery(task.Id, "delivery_started", actor, record);
         return record;
     }
@@ -226,7 +246,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         bool requireOpen,
         bool failOnProviderError = false)
     {
-        var record = new FleetDeliveries(Root).Get(taskId) ?? DiscoverDelivery(taskId);
+        var record = DeliveryQueries.Status(taskId).Delivery ?? DiscoverDelivery(taskId);
         if (string.IsNullOrWhiteSpace(record.BaseBranch))
         {
             record = record with { BaseBranch = BaseBranch() };
@@ -246,7 +266,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             UpdatedAt = FleetTime.UtcNow(),
             LastError = null,
         };
-        updated = new FleetDeliveries(Root).Save(updated);
+        updated = DeliveryStateCommands.Save(updated);
         LogDelivery(taskId, "delivery_checked", actor, updated);
         return updated;
     }
@@ -276,8 +296,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
                 "invalid_state");
         }
 
-        var deliveries = new FleetDeliveries(Root);
-        var record = deliveries.Get(taskId) ?? RefreshDelivery(taskId, actor);
+        var record = DeliveryQueries.Status(taskId).Delivery ?? RefreshDelivery(taskId, actor);
         if (record.Merged)
         {
             return record;
@@ -311,7 +330,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             UpdatedAt = stamp,
             LastError = null,
         };
-        updated = new FleetDeliveries(Root).Save(updated);
+        updated = DeliveryStateCommands.Save(updated);
         LogDelivery(taskId, "delivery_reviewed", actor, updated);
         return updated;
     }
@@ -342,7 +361,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         // request closed outside the fleet is seen on the child's first merge
         // attempt, then run the guard before any rewrite or merge command.
         RefreshStackParentForMerge(record, actor);
-        EnsureStackParentAvailable(task, record, new FleetDeliveries(Root));
+        EnsureStackParentAvailable(task, record);
 
         if (!string.Equals(record.ChecksState, "success", StringComparison.Ordinal))
         {
@@ -383,7 +402,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         record = ReconcileExistingDelivery(record.Provider, record, publicText, targetBase);
         // The provider now serves the reconciled base, so persist it before the
         // merge and the post-merge refresh read the same target.
-        record = new FleetDeliveries(Root).Save(
+        record = DeliveryStateCommands.Save(
             record with { UpdatedAt = FleetTime.UtcNow() });
         var subject = publicText.Title;
         var merge = record.Provider == "gitlab"
@@ -398,7 +417,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
                 LastError = merge.Combined,
                 UpdatedAt = FleetTime.UtcNow(),
             };
-            _ = new FleetDeliveries(Root).Save(failed);
+            _ = DeliveryStateCommands.Save(failed);
             throw new FleetException($"cannot merge {taskId}: {merge.Combined}", "delivery_merge_failed");
         }
 
@@ -446,7 +465,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             UpdatedAt = FleetTime.UtcNow(),
             LastError = null,
         };
-        record = new FleetDeliveries(Root).Save(record);
+        record = DeliveryStateCommands.Save(record);
         LogDelivery(task.Id, "delivery_discovered", "fleet", record);
         return record;
     }
@@ -485,10 +504,9 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
     /// </summary>
     private DeliveryStackPlan ResolveDeliveryPlan(
         FleetTask task,
-        FleetDeliveries deliveries,
         DeliveryRecord? previous)
     {
-        var records = deliveries.All()
+        var records = DeliveryQueries.List().Deliveries
             .ToDictionary(record => record.TaskId, StringComparer.Ordinal);
         var tasks = ListTasks(includeArchived: true)
             .Select(candidate => records.TryGetValue(candidate.Id, out var record)
@@ -523,7 +541,6 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
     private string? ResolveStackBaseSha(
         DeliveryStackPlan plan,
         DeliveryRecord? previous,
-        FleetDeliveries deliveries,
         string worktree)
     {
         if (plan.StackParentId is null)
@@ -538,7 +555,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             return recorded;
         }
 
-        var parentHead = deliveries.Get(plan.StackParentId)?.HeadSha;
+        var parentHead = DeliveryQueries.Status(plan.StackParentId).Delivery?.HeadSha;
         if (string.IsNullOrWhiteSpace(parentHead))
         {
             return null;
@@ -569,7 +586,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             return;
         }
 
-        if (new FleetDeliveries(Root).Get(parentId) is not null)
+        if (DeliveryQueries.Status(parentId).Delivery is not null)
         {
             _ = RefreshDeliveryCore(parentId, actor, requireOpen: false, failOnProviderError: true);
         }
@@ -589,7 +606,6 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
     private void EnsureStackParentAvailable(
         FleetTask task,
         DeliveryRecord? previous,
-        FleetDeliveries deliveries,
         DeliveryStackPlan? plan = null)
     {
         if (previous?.StackParentId is not { } parentId)
@@ -613,7 +629,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
 
         var parentTask = ListTasks(includeArchived: true)
             .FirstOrDefault(candidate => string.Equals(candidate.Id, parentId, StringComparison.Ordinal));
-        var parent = deliveries.Get(parentId);
+        var parent = DeliveryQueries.Status(parentId).Delivery;
         var parentBranch = parentTask?.Branch;
         if (string.IsNullOrWhiteSpace(parentBranch))
         {
@@ -681,11 +697,10 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         FleetTask task,
         DeliveryRecord previous,
         DeliveryStackPlan plan,
-        FleetDeliveries deliveries,
         string worktree)
     {
         var parentId = previous.StackParentId!;
-        var parent = deliveries.Get(parentId)
+        var parent = DeliveryQueries.Status(parentId).Delivery
                      ?? throw new FleetException(
                          $"stack parent {parentId} of {task.Id} has no delivery state",
                          "delivery_parent_unknown");
@@ -802,7 +817,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         string actor)
     {
         var stamp = FleetTime.UtcNow();
-        _ = new FleetDeliveries(Root).Update(taskId, record => record with
+        _ = DeliveryStateCommands.Update(taskId, record => record with
         {
             BaseBranch = plan.BaseBranch,
             BaseBranchOverride = plan.BaseBranchOverride,
@@ -845,8 +860,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
     /// </summary>
     private void RetargetStackedDependents(string parentId, string actor)
     {
-        var deliveries = new FleetDeliveries(Root);
-        var children = deliveries.All()
+        var children = DeliveryQueries.List().Deliveries
             .Where(record => string.Equals(record.StackParentId, parentId, StringComparison.Ordinal)
                              && !record.Merged
                              && record.PullRequestNumber is not null)
@@ -865,7 +879,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
                 // still isolates the already-merged parent. Recording the
                 // failure is best effort: the parent already merged, so a
                 // failed write must not surface as a parent delivery failure.
-                if (!TryRecordChildFailure(deliveries, childId, exception))
+                if (!TryRecordChildFailure(childId, exception))
                 {
                     // The child record could not be updated. Surface the lost
                     // failure on the board event log instead of dropping it.
@@ -908,14 +922,13 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         }
     }
 
-    private static bool TryRecordChildFailure(
-        FleetDeliveries deliveries,
+    private bool TryRecordChildFailure(
         string childId,
         Exception exception)
     {
         try
         {
-            _ = deliveries.Update(childId, record => record with
+            _ = DeliveryStateCommands.Update(childId, record => record with
             {
                 LastError = exception.Message,
                 UpdatedAt = FleetTime.UtcNow(),

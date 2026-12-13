@@ -29,7 +29,9 @@ public sealed class EngineTests
         new(
             board,
             new BoardQueryHandler(new FleetBoardReadAdapter(board)),
-            new BoardCommandHandler(new FleetBoardWriteAdapter(board)));
+            new BoardCommandHandler(new FleetBoardWriteAdapter(board)),
+            new DeliveryCommandHandler(board),
+            new DeliveryQueryHandler(new FleetDeliveries(board.Root)));
 
     // ------------------------------------------------------------------
     // Engine host: argument parsing and the request/response loop
@@ -4091,6 +4093,37 @@ public sealed class EngineTests
     }
 
     [Fact]
+    public void Dispatch_DeliveryStatus_ForwardsTaskId()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var result = harness.Dispatch("delivery_status", Parse("{\"id\":\"T-0001\"}"));
+
+        // Assert
+        var model = Assert.IsType<DeliveryStatusReadModel>(result);
+        Assert.Equal("T-0001", model.Delivery?.TaskId);
+        Assert.Contains("delivery_status", harness.Board.Calls);
+        Assert.Equal("T-0001", harness.Board.LastId);
+    }
+
+    [Fact]
+    public void Dispatch_DeliveryList_ReturnsDeliveryList()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var result = harness.Dispatch("delivery_list", Parse("{}"));
+
+        // Assert
+        var model = Assert.IsType<DeliveryListReadModel>(result);
+        Assert.Single(model.Deliveries);
+        Assert.Contains("delivery_list", harness.Board.Calls);
+    }
+
+    [Fact]
     public void Dispatch_DeliveryReview_ForwardsFields()
     {
         // Arrange
@@ -6121,6 +6154,19 @@ public sealed class EngineTests
             LastId = id;
             LastActor = actor;
             return MakeDelivery();
+        }
+
+        public DeliveryStatusReadModel DeliveryStatus(string id)
+        {
+            Calls.Add("delivery_status");
+            LastId = id;
+            return new DeliveryStatusReadModel(MakeDelivery());
+        }
+
+        public DeliveryListReadModel DeliveryList()
+        {
+            Calls.Add("delivery_list");
+            return new DeliveryListReadModel([MakeDelivery()]);
         }
 
         public DeliveryRecord RecordDeliveryReview(
