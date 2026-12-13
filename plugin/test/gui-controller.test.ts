@@ -195,54 +195,143 @@ test("coordinator helpers pick a parent outside the current session", () => {
     )
 })
 
-test("counts, load, and tick lines mirror the board header text", () => {
-    assert.equal(countsLine(status()), "1 ready · 2 doing · 3 review · 4 blocked · 5 done")
-    assert.equal(countsLine(status({ paused: true })), "PAUSED · 1 ready · 2 doing · 3 review · 4 blocked · 5 done")
-    const sparse = { ...status(), counts: {} }
-    assert.equal(countsLine(sparse), "0 ready · 0 doing · 0 review · 0 blocked · 0 done")
+// Boundary kind: state-based unit tests for each pure header-line helper.
 
-    assert.equal(loadLine(status()), "load 2/4 (auto) · ")
+test("countsLine renders counts, the paused marker, and zero defaults", () => {
+    // Arrange
+    const cases: Array<{ status: Status; expected: string }> = [
+        { status: status(), expected: "1 ready · 2 doing · 3 review · 4 blocked · 5 done" },
+        {
+            status: status({ paused: true }),
+            expected: "PAUSED · 1 ready · 2 doing · 3 review · 4 blocked · 5 done",
+        },
+        {
+            status: { ...status(), counts: {} },
+            expected: "0 ready · 0 doing · 0 review · 0 blocked · 0 done",
+        },
+    ]
+
+    // Act
+    const lines = cases.map((item) => countsLine(item.status))
+
+    // Assert
+    assert.deepEqual(
+        lines,
+        cases.map((item) => item.expected),
+    )
+})
+
+test("loadLine renders load, mode, and the capacity reason", () => {
+    // Arrange
     const partial = {
         ...status(),
         wip: { doing: 0, max: 0 } as Status["wip"],
         capacity: { reason: "all good" },
     } as Status
-    assert.equal(loadLine(partial), "load 0/0 (auto) · all good")
+    const cases: Array<{ status: Status; expected: string }> = [
+        { status: status(), expected: "load 2/4 (auto) · " },
+        { status: partial, expected: "load 0/0 (auto) · all good" },
+    ]
 
-    assert.equal(
-        tickLine(status(), loopInfo({ session: "S-1", running: true })),
-        "needs tick: yes · alpha; beta · loop running",
+    // Act
+    const lines = cases.map((item) => loadLine(item.status))
+
+    // Assert
+    assert.deepEqual(
+        lines,
+        cases.map((item) => item.expected),
     )
-    assert.equal(tickLine(status({ needs_tick: false, reasons: [] }), null), "needs tick: no")
-    assert.equal(
-        tickLine(status({ paused: true }), loopInfo({ session: "S-1", running: false })),
-        "needs tick: suppressed (paused) · alpha; beta · loop idle",
-    )
-    assert.equal(tickLine(status({ paused: true, reasons: [] }), null), "needs tick: suppressed (paused)")
 })
 
-test("detailMetaRows appends delivery fields with graceful fallbacks", () => {
-    const withoutDelivery = detailMetaRows(taskDetail())
-    assert.deepEqual(withoutDelivery.slice(-4), [
+test("tickLine renders tick state, reasons, and loop status", () => {
+    // Arrange
+    const cases: Array<{ status: Status; loop: LoopInfo | null; expected: string }> = [
+        {
+            status: status(),
+            loop: loopInfo({ session: "S-1", running: true }),
+            expected: "needs tick: yes · alpha; beta · loop running",
+        },
+        { status: status({ needs_tick: false, reasons: [] }), loop: null, expected: "needs tick: no" },
+        {
+            status: status({ paused: true }),
+            loop: loopInfo({ session: "S-1", running: false }),
+            expected: "needs tick: suppressed (paused) · alpha; beta · loop idle",
+        },
+        {
+            status: status({ paused: true, reasons: [] }),
+            loop: null,
+            expected: "needs tick: suppressed (paused)",
+        },
+    ]
+
+    // Act
+    const lines = cases.map((item) => tickLine(item.status, item.loop))
+
+    // Assert
+    assert.deepEqual(
+        lines,
+        cases.map((item) => item.expected),
+    )
+})
+
+// Boundary kind: state-based unit tests for the detail metadata rows, split by
+// delivery field group.
+
+test("detailMetaRows falls back to dashes when delivery is missing", () => {
+    // Arrange
+    const detail = taskDetail()
+
+    // Act
+    const rows = detailMetaRows(detail)
+
+    // Assert
+    assert.deepEqual(rows.slice(-4), [
         ["PR/MR", "—"],
         ["CI", "—"],
         ["PR review", "—"],
         ["Merged", "—"],
     ])
-    const withDelivery = detailMetaRows(
-        taskDetail({
-            delivery: {
-                url: "https://example.test/pr/1",
-                checks_total: 2,
-                checks_passing: 2,
-                review_state: "approved",
-                merged: true,
-            },
-        }),
-    )
-    assert.deepEqual(withDelivery.slice(-4), [
+})
+
+test("detailMetaRows renders the PR/MR link and CI counts from delivery", () => {
+    // Arrange
+    const detail = taskDetail({
+        delivery: {
+            url: "https://example.test/pr/1",
+            checks_total: 2,
+            checks_passing: 2,
+            review_state: "approved",
+            merged: true,
+        },
+    })
+
+    // Act
+    const rows = detailMetaRows(detail)
+
+    // Assert
+    assert.deepEqual(rows.slice(-4, -2), [
         ["PR/MR", "https://example.test/pr/1"],
         ["CI", "2/2 passing · 0 pending · 0 failing"],
+    ])
+})
+
+test("detailMetaRows renders the PR review state and merged marker from delivery", () => {
+    // Arrange
+    const detail = taskDetail({
+        delivery: {
+            url: "https://example.test/pr/1",
+            checks_total: 2,
+            checks_passing: 2,
+            review_state: "approved",
+            merged: true,
+        },
+    })
+
+    // Act
+    const rows = detailMetaRows(detail)
+
+    // Assert
+    assert.deepEqual(rows.slice(-2), [
         ["PR review", "approved"],
         ["Merged", "merged"],
     ])

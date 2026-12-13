@@ -545,90 +545,218 @@ test("runTaskAction renders rules and calls refresh only after a completed actio
     assert.deepEqual(show.calls, [])
 })
 
-test("runTaskAction refine covers every selectable field and abort path", async () => {
-    const size = fakeApi({ selects: ["size", "L"] })
-    await runTaskAction(size.api, task({ size: "S" }), "refine")
-    assert.deepEqual(size.calls, [{ method: "refine", params: { id: "T-0010", ready: false, size: "L" } }])
-    assert.equal(size.selectRecords[1].current, "S")
+// Boundary kind: state-based unit tests for refine. The field list is asserted
+// once because the list itself is the behavior; every field and abort path is
+// then driven separately through the fake ActionApi.
 
-    const sizeAbort = fakeApi({ selects: ["size", undefined] })
-    await runTaskAction(sizeAbort.api, task(), "refine")
-    assert.deepEqual(sizeAbort.calls, [])
+test("runTaskAction refine offers every editable field and defaults to priority", async () => {
+    // Arrange
+    const fake = fakeApi({ selects: [undefined] })
 
-    const risk = fakeApi({ selects: ["risk", "risky"] })
-    await runTaskAction(risk.api, task({ risk: "standard" }), "refine")
-    assert.deepEqual(risk.calls, [{ method: "refine", params: { id: "T-0010", ready: false, risk: "risky" } }])
-    assert.equal(risk.selectRecords[1].current, "standard")
+    // Act
+    await runTaskAction(fake.api, task(), "refine")
 
-    const riskAbort = fakeApi({ selects: ["risk", undefined] })
-    await runTaskAction(riskAbort.api, task(), "refine")
-    assert.deepEqual(riskAbort.calls, [])
-
-    const verifyRequired = fakeApi({ selects: ["verify_required"] })
-    await runTaskAction(verifyRequired.api, task({ verify_required: false }), "refine")
-    assert.deepEqual(verifyRequired.calls, [
-        { method: "refine", params: { id: "T-0010", ready: false, verify_required: true } },
+    // Assert
+    assert.deepEqual(fake.selectRecords[0].values, [
+        "title",
+        "body",
+        "acceptance",
+        "touches",
+        "size",
+        "risk",
+        "priority",
+        "review_count",
+        "verify_required",
     ])
+    assert.equal(fake.selectRecords[0].current, "priority")
+    assert.deepEqual(fake.calls, [])
+})
 
-    const verifyRequiredOff = fakeApi({ selects: ["verify_required"] })
-    await runTaskAction(verifyRequiredOff.api, task({ verify_required: true }), "refine")
-    assert.deepEqual(verifyRequiredOff.calls, [
-        { method: "refine", params: { id: "T-0010", ready: false, verify_required: false } },
-    ])
+test("runTaskAction refine updates the size", async () => {
+    // Arrange
+    const fake = fakeApi({ selects: ["size", "L"] })
 
-    const touches = fakeApi({ selects: ["touches"], prompts: [" a, b, "] })
-    await runTaskAction(touches.api, task({ touches: ["old"] }), "refine")
-    assert.deepEqual(touches.calls, [{ method: "refine", params: { id: "T-0010", ready: false, touches: ["a", "b"] } }])
-    assert.equal(touches.prompts[0].options?.value, "old")
+    // Act
+    await runTaskAction(fake.api, task({ size: "S" }), "refine")
 
-    const touchesAbort = fakeApi({ selects: ["touches"], prompts: [undefined] })
-    await runTaskAction(touchesAbort.api, task({ touches: [] }), "refine")
-    assert.deepEqual(touchesAbort.calls, [])
+    // Assert
+    assert.deepEqual(fake.calls, [{ method: "refine", params: { id: "T-0010", ready: false, size: "L" } }])
+    assert.equal(fake.selectRecords[1].current, "S")
+})
 
-    const title = fakeApi({ selects: ["title"], prompts: [" New title "] })
-    await runTaskAction(title.api, task({ title: "Old title" }), "refine")
-    assert.deepEqual(title.calls, [{ method: "refine", params: { id: "T-0010", ready: false, title: "New title" } }])
-    assert.equal(title.prompts[0].options?.value, "Old title")
+test("runTaskAction refine aborts when the size selection is dismissed", async () => {
+    // Arrange
+    const fake = fakeApi({ selects: ["size", undefined] })
 
-    const titleAbort = fakeApi({ selects: ["title"], prompts: [undefined] })
-    await runTaskAction(titleAbort.api, task(), "refine")
-    assert.deepEqual(titleAbort.calls, [])
+    // Act
+    await runTaskAction(fake.api, task(), "refine")
 
-    const body = fakeApi({ selects: ["body"], prompts: [" Body "] })
-    await runTaskAction(body.api, task(), "refine")
-    assert.deepEqual(body.calls, [{ method: "refine", params: { id: "T-0010", ready: false, body: "Body" } }])
-    assert.equal(body.prompts[0].options?.value, "")
+    // Assert
+    assert.deepEqual(fake.calls, [])
+})
 
-    const priority = fakeApi({ selects: ["priority"], prompts: [" 75 "] })
-    await runTaskAction(priority.api, task({ priority: 60 }), "refine")
-    assert.deepEqual(priority.calls, [{ method: "refine", params: { id: "T-0010", ready: false, priority: 75 } }])
-    assert.equal(priority.prompts[0].options?.value, "60")
+test("runTaskAction refine updates the risk", async () => {
+    // Arrange
+    const fake = fakeApi({ selects: ["risk", "risky"] })
 
-    const invalidPriority = fakeApi({ selects: ["priority"], prompts: ["high"] })
-    await runTaskAction(invalidPriority.api, task(), "refine")
-    assert.deepEqual(invalidPriority.calls, [])
+    // Act
+    await runTaskAction(fake.api, task({ risk: "standard" }), "refine")
 
-    const reviewCount = fakeApi({ selects: ["review_count"], prompts: ["3"] })
-    await runTaskAction(reviewCount.api, task({ review_count: 1 }), "refine")
-    assert.deepEqual(reviewCount.calls, [{ method: "refine", params: { id: "T-0010", ready: false, review_count: 3 } }])
-    assert.equal(reviewCount.prompts[0].options?.value, "1")
+    // Assert
+    assert.deepEqual(fake.calls, [{ method: "refine", params: { id: "T-0010", ready: false, risk: "risky" } }])
+    assert.equal(fake.selectRecords[1].current, "standard")
+})
 
-    const acceptance = fakeApi({ selects: ["acceptance"], prompts: ["Acceptance text"] })
-    await runTaskAction(acceptance.api, task({ acceptance: "Old" }), "refine")
-    assert.deepEqual(acceptance.calls, [
+test("runTaskAction refine aborts when the risk selection is dismissed", async () => {
+    // Arrange
+    const fake = fakeApi({ selects: ["risk", undefined] })
+
+    // Act
+    await runTaskAction(fake.api, task(), "refine")
+
+    // Assert
+    assert.deepEqual(fake.calls, [])
+})
+
+test("runTaskAction refine turns verify_required on", async () => {
+    // Arrange
+    const fake = fakeApi({ selects: ["verify_required"] })
+
+    // Act
+    await runTaskAction(fake.api, task({ verify_required: false }), "refine")
+
+    // Assert
+    assert.deepEqual(fake.calls, [{ method: "refine", params: { id: "T-0010", ready: false, verify_required: true } }])
+})
+
+test("runTaskAction refine turns verify_required off", async () => {
+    // Arrange
+    const fake = fakeApi({ selects: ["verify_required"] })
+
+    // Act
+    await runTaskAction(fake.api, task({ verify_required: true }), "refine")
+
+    // Assert
+    assert.deepEqual(fake.calls, [{ method: "refine", params: { id: "T-0010", ready: false, verify_required: false } }])
+})
+
+test("runTaskAction refine updates touches from the comma-separated prompt", async () => {
+    // Arrange
+    const fake = fakeApi({ selects: ["touches"], prompts: [" a, b, "] })
+
+    // Act
+    await runTaskAction(fake.api, task({ touches: ["old"] }), "refine")
+
+    // Assert
+    assert.deepEqual(fake.calls, [{ method: "refine", params: { id: "T-0010", ready: false, touches: ["a", "b"] } }])
+    assert.equal(fake.prompts[0].options?.value, "old")
+})
+
+test("runTaskAction refine aborts when the touches prompt is dismissed", async () => {
+    // Arrange
+    const fake = fakeApi({ selects: ["touches"], prompts: [undefined] })
+
+    // Act
+    await runTaskAction(fake.api, task({ touches: [] }), "refine")
+
+    // Assert
+    assert.deepEqual(fake.calls, [])
+})
+
+test("runTaskAction refine updates the title", async () => {
+    // Arrange
+    const fake = fakeApi({ selects: ["title"], prompts: [" New title "] })
+
+    // Act
+    await runTaskAction(fake.api, task({ title: "Old title" }), "refine")
+
+    // Assert
+    assert.deepEqual(fake.calls, [{ method: "refine", params: { id: "T-0010", ready: false, title: "New title" } }])
+    assert.equal(fake.prompts[0].options?.value, "Old title")
+})
+
+test("runTaskAction refine aborts when the title prompt is dismissed", async () => {
+    // Arrange
+    const fake = fakeApi({ selects: ["title"], prompts: [undefined] })
+
+    // Act
+    await runTaskAction(fake.api, task(), "refine")
+
+    // Assert
+    assert.deepEqual(fake.calls, [])
+})
+
+test("runTaskAction refine updates the body", async () => {
+    // Arrange
+    const fake = fakeApi({ selects: ["body"], prompts: [" Body "] })
+
+    // Act
+    await runTaskAction(fake.api, task(), "refine")
+
+    // Assert
+    assert.deepEqual(fake.calls, [{ method: "refine", params: { id: "T-0010", ready: false, body: "Body" } }])
+    assert.equal(fake.prompts[0].options?.value, "")
+})
+
+test("runTaskAction refine updates the priority", async () => {
+    // Arrange
+    const fake = fakeApi({ selects: ["priority"], prompts: [" 75 "] })
+
+    // Act
+    await runTaskAction(fake.api, task({ priority: 60 }), "refine")
+
+    // Assert
+    assert.deepEqual(fake.calls, [{ method: "refine", params: { id: "T-0010", ready: false, priority: 75 } }])
+    assert.equal(fake.prompts[0].options?.value, "60")
+})
+
+test("runTaskAction refine aborts when the priority is not a number", async () => {
+    // Arrange
+    const fake = fakeApi({ selects: ["priority"], prompts: ["high"] })
+
+    // Act
+    await runTaskAction(fake.api, task(), "refine")
+
+    // Assert
+    assert.deepEqual(fake.calls, [])
+})
+
+test("runTaskAction refine updates the review count", async () => {
+    // Arrange
+    const fake = fakeApi({ selects: ["review_count"], prompts: ["3"] })
+
+    // Act
+    await runTaskAction(fake.api, task({ review_count: 1 }), "refine")
+
+    // Assert
+    assert.deepEqual(fake.calls, [{ method: "refine", params: { id: "T-0010", ready: false, review_count: 3 } }])
+    assert.equal(fake.prompts[0].options?.value, "1")
+})
+
+test("runTaskAction refine updates the acceptance", async () => {
+    // Arrange
+    const fake = fakeApi({ selects: ["acceptance"], prompts: ["Acceptance text"] })
+
+    // Act
+    await runTaskAction(fake.api, task({ acceptance: "Old" }), "refine")
+
+    // Assert
+    assert.deepEqual(fake.calls, [
         { method: "refine", params: { id: "T-0010", ready: false, acceptance: "Acceptance text" } },
     ])
+})
 
-    const booleanField = fakeApi({
-        selects: ["custom_flag"],
-        prompts: ["flag"],
-    })
+test("runTaskAction refine renders a boolean field as its editable value", async () => {
+    // Arrange
+    const fake = fakeApi({ selects: ["custom_flag"], prompts: ["flag"] })
     const booleanTask = { ...task(), custom_flag: true } as BoardTask
-    await runTaskAction(booleanField.api, booleanTask, "refine")
-    assert.deepEqual(booleanField.calls, [
-        { method: "refine", params: { id: "T-0010", ready: false, custom_flag: "flag" } },
-    ])
-    assert.equal(booleanField.prompts[0].options?.value, "true")
+
+    // Act
+    await runTaskAction(fake.api, booleanTask, "refine")
+
+    // Assert
+    assert.deepEqual(fake.calls, [{ method: "refine", params: { id: "T-0010", ready: false, custom_flag: "flag" } }])
+    assert.equal(fake.prompts[0].options?.value, "true")
 })
 
 test("runTaskAction adds dependencies and reports errors with and without Error instances", async () => {
