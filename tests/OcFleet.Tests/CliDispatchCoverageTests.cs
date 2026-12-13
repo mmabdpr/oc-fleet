@@ -118,9 +118,10 @@ public sealed class CliDispatchCoverageTests
     {
         // Arrange
         using var repo = new TempRepo();
+        var git = new SystemGitProbe();
         var board = new OcFleet.Cli.FleetBoardSource(
-            new FleetRootLocator(),
-            new SqliteBoardSource()).Open(repo.Root);
+            new FleetRootLocator(git),
+            new SqliteBoardSource(git)).Open(repo.Root);
 
         // Act
         var created = board.AddTask(new AddTaskRequest
@@ -140,9 +141,10 @@ public sealed class CliDispatchCoverageTests
     {
         // Arrange
         using var repo = new TempRepo();
+        var git = new SystemGitProbe();
         var board = new OcFleet.Cli.FleetBoardSource(
-            new FleetRootLocator(),
-            new SqliteBoardSource()).Open(repo.Root);
+            new FleetRootLocator(git),
+            new SqliteBoardSource(git)).Open(repo.Root);
 
         // Act
         var status = board.StatusSummary();
@@ -533,7 +535,7 @@ public sealed class CliDispatchCoverageTests
             File.WriteAllText(Path.Combine(Root, "README.md"), "test\n");
             GitRunner.Ensure(Root, "add", "README.md");
             GitRunner.Ensure(Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
-            _ = FleetInitializer.Initialize(Root);
+            _ = FleetInitializer.Initialize(Root, new SystemGitProbe());
         }
 
         public string Root { get; }

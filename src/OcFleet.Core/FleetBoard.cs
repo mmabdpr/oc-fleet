@@ -9,6 +9,7 @@ public sealed partial class FleetBoard
 {
     private readonly IBoardStore _store;
     private readonly FleetConfig _config;
+    private readonly IGit _git;
     private readonly IAttachmentFileReader _attachmentReader;
     private readonly IAttachmentFileWriter _attachmentWriter;
     private readonly DeliveryQueryHandler _deliveryQueries;
@@ -23,7 +24,8 @@ public sealed partial class FleetBoard
         FleetConfig config,
         IAttachmentFileStore attachments,
         DeliveryQueryHandler deliveryQueries,
-        DeliveryStateCommandHandler deliveryStateCommands)
+        DeliveryStateCommandHandler deliveryStateCommands,
+        IGit git)
         : this(
             root,
             store,
@@ -31,7 +33,8 @@ public sealed partial class FleetBoard
             attachments,
             attachments,
             deliveryQueries,
-            deliveryStateCommands)
+            deliveryStateCommands,
+            git)
     {
     }
 
@@ -42,11 +45,13 @@ public sealed partial class FleetBoard
         IAttachmentFileReader attachmentReader,
         IAttachmentFileWriter attachmentWriter,
         DeliveryQueryHandler deliveryQueries,
-        DeliveryStateCommandHandler deliveryStateCommands)
+        DeliveryStateCommandHandler deliveryStateCommands,
+        IGit git)
     {
         Root = root;
         _store = store;
         _config = config;
+        _git = git;
         _attachmentReader = attachmentReader;
         _attachmentWriter = attachmentWriter;
         _deliveryQueries = deliveryQueries;
@@ -57,14 +62,14 @@ public sealed partial class FleetBoard
     public FleetConfig Config => _config;
     public string DatabasePath => _store.DatabasePath;
     public bool HasRemote => _hasRemote ??=
-        !string.IsNullOrWhiteSpace(GitRunner.Out(Root, ["remote", "get-url", "origin"]));
+        !string.IsNullOrWhiteSpace(_git.Out(Root, ["remote", "get-url", "origin"]));
 
     private CapacitySnapshot DetectCapacity()
     {
         var now = DateTimeOffset.UtcNow;
         if (_capacitySnapshot is null || now - _capacitySnapshotAt > TimeSpan.FromSeconds(30))
         {
-            _capacitySnapshot = CapacitySnapshot.Detect(Root);
+            _capacitySnapshot = CapacitySnapshot.Detect(Root, _git);
             _capacitySnapshotAt = now;
         }
 

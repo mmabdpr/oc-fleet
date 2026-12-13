@@ -50,7 +50,7 @@ public sealed class DaemonDispatchCoverageTests
         using var repo = new TempRepo();
         var board = TestBoards.Open(repo.Root);
         var before = board.ListTasks(null, false, null).Count;
-        var source = new FleetBoardStatusSource(new SqliteBoardSource());
+        var source = new FleetBoardStatusSource(new SqliteBoardSource(new SystemGitProbe()));
 
         // Act
         var status = source.Status(repo.Root);
@@ -65,9 +65,9 @@ public sealed class DaemonDispatchCoverageTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var loop = new FleetLoop(repo.Root);
+        var loop = new FleetLoop(repo.Root, new SystemGitProbe());
         _ = loop.Pause("maintenance");
-        var source = new FleetBoardStatusSource(new SqliteBoardSource());
+        var source = new FleetBoardStatusSource(new SqliteBoardSource(new SystemGitProbe()));
 
         // Act
         var status = source.Status(repo.Root);
@@ -273,7 +273,7 @@ public sealed class DaemonDispatchCoverageTests
             File.WriteAllText(Path.Combine(Root, "README.md"), "test\n");
             GitRunner.Ensure(Root, "add", "README.md");
             GitRunner.Ensure(Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
-            _ = FleetInitializer.Initialize(Root);
+            _ = FleetInitializer.Initialize(Root, new SystemGitProbe());
         }
 
         public string Root { get; }

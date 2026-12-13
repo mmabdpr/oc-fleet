@@ -6,11 +6,11 @@ namespace OcFleet.Core;
 
 public static class KanbanProviders
 {
-    public static IKanbanProvider Create(string root, string provider) =>
+    public static IKanbanProvider Create(string root, string provider, IGit git) =>
         provider.Trim().ToLowerInvariant() switch
         {
             "github" => new GithubKanbanProvider(root),
-            "gitlab" => new GitlabKanbanProvider(root),
+            "gitlab" => new GitlabKanbanProvider(root, git),
             _ => throw new FleetException(
                 $"unsupported kanban provider '{provider}'; expected github or gitlab",
                 "sync_unsupported"),
@@ -847,8 +847,8 @@ public sealed class GitlabKanbanProvider : IKanbanProvider
     private readonly SyncCli _cli;
     private readonly IGit _git;
 
-    public GitlabKanbanProvider(string root)
-        : this(root, SyncCli.Instance, GitRunnerAdapter.Instance)
+    public GitlabKanbanProvider(string root, IGit git)
+        : this(root, SyncCli.Instance, git)
     {
     }
 

@@ -25,12 +25,12 @@ public static class FleetRoot
     public const string SyncStateName = "state.json";
     public const string SyncLockName = "sync.lock";
 
-    public static string Find(string? explicitRoot = null) =>
+    public static string Find(string? explicitRoot, IGitProbe git) =>
         Find(
             explicitRoot,
             Environment.GetEnvironmentVariable("FLEET_ROOT"),
             Environment.CurrentDirectory,
-            new SystemGitProbe());
+            git);
 
     internal static string Find(
         string? explicitRoot,
@@ -92,9 +92,7 @@ public static class FleetRoot
             ? Path.GetFullPath(Environment.CurrentDirectory)
             : Path.GetFullPath(ExpandHome(root));
 
-    public static string CanonicalRoot(string start) => CanonicalRoot(start, new SystemGitProbe());
-
-    internal static string CanonicalRoot(string start, IGitProbe git)
+    public static string CanonicalRoot(string start, IGitProbe git)
     {
         var current = Path.GetFullPath(start);
         var common = git.Out(current, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
@@ -174,7 +172,7 @@ public static class FleetRoot
     }
 }
 
-internal interface IGitProbe
+public interface IGitProbe
 {
     string? Out(string root, IReadOnlyList<string> arguments);
 
@@ -183,11 +181,29 @@ internal interface IGitProbe
     string? CurrentBranch(string root);
 }
 
-internal sealed class SystemGitProbe : IGitProbe
+/// <summary>
+/// System git adapter. Composition roots own one instance and inject it into
+/// the board, capacity, sync, and initialization graphs; Core has no default
+/// adapter.
+/// </summary>
+public sealed class SystemGitProbe : IGit, IGitProbe
 {
-    public string? Out(string root, IReadOnlyList<string> arguments) => GitRunner.Out(root, arguments);
+    public GitResult Run(string root, params string[] arguments) => GitRunner.Run(root, arguments);
 
-    public bool IsInsideWorkTree(string root) => GitRunner.IsInsideWorkTree(root);
+    public string? Out(string root, IReadOnlyList<string> arguments, string? fallback = null) =>
+        GitRunner.Out(root, arguments, fallback);
+
+    string? IGitProbe.Out(string root, IReadOnlyList<string> arguments) =>
+        GitRunner.Out(root, arguments);
+
+    public bool BranchExists(string root, string branch) => GitRunner.BranchExists(root, branch);
+
+    public bool RefExists(string root, string reference) => GitRunner.RefExists(root, reference);
 
     public string? CurrentBranch(string root) => GitRunner.CurrentBranch(root);
+
+    public PathListing ListPaths(string root, int sampleLimit = 0, int timeoutMilliseconds = 60_000) =>
+        GitRunner.ListPaths(root, sampleLimit, timeoutMilliseconds);
+
+    public bool IsInsideWorkTree(string root) => GitRunner.IsInsideWorkTree(root);
 }

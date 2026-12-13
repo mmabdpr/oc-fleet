@@ -294,7 +294,7 @@ public sealed class DeliveryQueryCoverageTests
     {
         // Arrange
         using var temp = new TempDir();
-        _ = FleetInitializer.Initialize(temp.Root);
+        _ = FleetInitializer.Initialize(temp.Root, new SystemGitProbe());
         var board = TestBoards.Open(temp.Root);
         var port = new FakeCommandPort();
         var adapter = EngineAdapter(board, port, new FakeReadPort());
@@ -312,7 +312,7 @@ public sealed class DeliveryQueryCoverageTests
     {
         // Arrange
         using var temp = new TempDir();
-        _ = FleetInitializer.Initialize(temp.Root);
+        _ = FleetInitializer.Initialize(temp.Root, new SystemGitProbe());
         var board = TestBoards.Open(temp.Root);
         var port = new FakeCommandPort();
         var adapter = EngineAdapter(board, port, new FakeReadPort());
@@ -330,7 +330,7 @@ public sealed class DeliveryQueryCoverageTests
     {
         // Arrange
         using var temp = new TempDir();
-        _ = FleetInitializer.Initialize(temp.Root);
+        _ = FleetInitializer.Initialize(temp.Root, new SystemGitProbe());
         var board = TestBoards.Open(temp.Root);
         var port = new FakeCommandPort();
         var adapter = EngineAdapter(board, port, new FakeReadPort());
@@ -355,7 +355,7 @@ public sealed class DeliveryQueryCoverageTests
     {
         // Arrange
         using var temp = new TempDir();
-        _ = FleetInitializer.Initialize(temp.Root);
+        _ = FleetInitializer.Initialize(temp.Root, new SystemGitProbe());
         var board = TestBoards.Open(temp.Root);
         var port = new FakeCommandPort();
         var adapter = EngineAdapter(board, port, new FakeReadPort());
@@ -373,7 +373,7 @@ public sealed class DeliveryQueryCoverageTests
     {
         // Arrange
         using var temp = new TempDir();
-        _ = FleetInitializer.Initialize(temp.Root);
+        _ = FleetInitializer.Initialize(temp.Root, new SystemGitProbe());
         var board = TestBoards.Open(temp.Root);
         var record = DeliveryRecordFor("T-0001");
         var reads = new FakeReadPort { Delivery = record };
@@ -392,7 +392,7 @@ public sealed class DeliveryQueryCoverageTests
     {
         // Arrange
         using var temp = new TempDir();
-        _ = FleetInitializer.Initialize(temp.Root);
+        _ = FleetInitializer.Initialize(temp.Root, new SystemGitProbe());
         var board = TestBoards.Open(temp.Root);
         var records = new[] { DeliveryRecordFor("T-0001"), DeliveryRecordFor("T-0002") };
         var reads = new FakeReadPort { Deliveries = records };
@@ -410,7 +410,7 @@ public sealed class DeliveryQueryCoverageTests
     {
         // Arrange
         using var temp = new TempDir();
-        _ = FleetInitializer.Initialize(temp.Root);
+        _ = FleetInitializer.Initialize(temp.Root, new SystemGitProbe());
         var record = DeliveryRecordFor("T-0001");
         var read = new FakeReadPort { Delivery = record };
         var board = new FleetBoard(
@@ -419,7 +419,8 @@ public sealed class DeliveryQueryCoverageTests
             FleetConfig.Load(temp.Root),
             new FileSystemAttachmentStore(temp.Root),
             new DeliveryQueryHandler(read),
-            new DeliveryStateCommandHandler(new FakeWritePort()));
+            new DeliveryStateCommandHandler(new FakeWritePort()),
+            new SystemGitProbe());
         var task = board.AddTask(new AddTaskRequest { Title = "injected delivery" });
 
         // Act

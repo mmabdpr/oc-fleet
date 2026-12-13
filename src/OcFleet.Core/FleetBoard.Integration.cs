@@ -11,8 +11,6 @@ internal union MergeOutcome(MergedTask, MergeConflictOutcome, MergeSkipped);
 
 public sealed partial class FleetBoard
 {
-    private readonly IGit _git = GitRunnerAdapter.Instance;
-
     internal FleetBoard(
         string root,
         IBoardStore store,
@@ -26,9 +24,9 @@ public sealed partial class FleetBoard
             config,
             new FileSystemAttachmentStore(root),
             deliveryQueries,
-            deliveryStateCommands)
+            deliveryStateCommands,
+            git)
     {
-        _git = git;
     }
 
     public IntegrationResult Integrate(

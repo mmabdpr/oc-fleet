@@ -223,7 +223,7 @@ public sealed partial class FleetBoard
             // Remote-backed tasks branch from the remote base, not local
             // integration commits that have not been pushed yet.
             var remoteBase = $"origin/{BaseBranch()}";
-            if (GitRunner.RefExists(Root, remoteBase))
+            if (_git.RefExists(Root, remoteBase))
             {
                 return remoteBase;
             }
@@ -241,7 +241,7 @@ public sealed partial class FleetBoard
 
         foreach (var candidate in candidates)
         {
-            if (!string.IsNullOrWhiteSpace(candidate) && GitRunner.RefExists(Root, candidate))
+            if (!string.IsNullOrWhiteSpace(candidate) && _git.RefExists(Root, candidate))
             {
                 return candidate;
             }
@@ -275,9 +275,9 @@ public sealed partial class FleetBoard
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var branch = BranchName(taskId);
         var baseRef = ResolveBaseRef();
-        var result = GitRunner.BranchExists(Root, branch)
-            ? GitRunner.Run(Root, "worktree", "add", path, branch)
-            : GitRunner.Run(Root, "worktree", "add", "-b", branch, path, baseRef);
+        var result = _git.BranchExists(Root, branch)
+            ? _git.Run(Root, "worktree", "add", path, branch)
+            : _git.Run(Root, "worktree", "add", "-b", branch, path, baseRef);
         if (result.ExitCode != 0)
         {
             RemoveWorktreePath(path);
@@ -295,8 +295,8 @@ public sealed partial class FleetBoard
         // A locked or damaged registration survives `worktree remove` and
         // keeps the branch checked out; unlock it first, then fall back to
         // deleting the directory and pruning the registration below.
-        _ = GitRunner.Run(Root, "worktree", "unlock", path);
-        _ = GitRunner.Run(Root, "worktree", "remove", "--force", path);
+        _ = _git.Run(Root, "worktree", "unlock", path);
+        _ = _git.Run(Root, "worktree", "remove", "--force", path);
         try
         {
             if (Directory.Exists(path))
@@ -315,7 +315,7 @@ public sealed partial class FleetBoard
                 "worktree_error");
         }
 
-        _ = GitRunner.Run(Root, "worktree", "prune");
+        _ = _git.Run(Root, "worktree", "prune");
     }
 
     private string ManagedWorktreePath(string path)
@@ -459,7 +459,7 @@ public sealed partial class FleetBoard
                 throw new FleetException($"worktree {task.Worktree} is missing", "worktree_error");
             }
 
-            var status = GitRunner.Run(task.Worktree, "status", "--porcelain");
+            var status = _git.Run(task.Worktree, "status", "--porcelain");
             if (status.ExitCode != 0)
             {
                 throw new FleetException($"cannot inspect worktree {task.Worktree}", "git_failed");
@@ -472,7 +472,7 @@ public sealed partial class FleetBoard
                     "dirty_worktree");
             }
 
-            var actualHead = GitRunner.Out(task.Worktree, ["rev-parse", "HEAD"]) ?? string.Empty;
+            var actualHead = _git.Out(task.Worktree, ["rev-parse", "HEAD"]) ?? string.Empty;
             if (!string.IsNullOrWhiteSpace(head)
                 && actualHead.Length > 0
                 && !string.Equals(head.Trim(), actualHead.Trim(), StringComparison.Ordinal))
@@ -687,13 +687,13 @@ public sealed partial class FleetBoard
 
         if (!string.IsNullOrWhiteSpace(task.Worktree) && Directory.Exists(task.Worktree))
         {
-            var status = GitRunner.Run(task.Worktree, "status", "--porcelain");
+            var status = _git.Run(task.Worktree, "status", "--porcelain");
             if (!string.IsNullOrWhiteSpace(status.StdOut))
             {
                 throw new FleetException("worktree has uncommitted changes", "dirty_worktree");
             }
 
-            var actual = GitRunner.Out(task.Worktree, ["rev-parse", "HEAD"]) ?? string.Empty;
+            var actual = _git.Out(task.Worktree, ["rev-parse", "HEAD"]) ?? string.Empty;
             if (!string.IsNullOrWhiteSpace(task.HeadSha)
                 && actual.Length > 0
                 && !string.Equals(actual, task.HeadSha, StringComparison.Ordinal))
@@ -784,7 +784,7 @@ public sealed partial class FleetBoard
         // Comparing with the local base would let a branch whose commits were
         // merged only locally finish as no-diff with no remote delivery.
         var baseRef = $"origin/{baseBranch}";
-        if (!GitRunner.RefExists(task.Worktree, baseRef))
+        if (!_git.RefExists(task.Worktree, baseRef))
         {
             incompleteDetail = $"{baseRef} cannot be resolved";
             return null;
@@ -793,7 +793,7 @@ public sealed partial class FleetBoard
         // Count the task branch, not the worktree HEAD: a detached or
         // other-ref worktree must not let the task branch's commits hide.
         var branchRef = $"refs/heads/{task.Branch}";
-        var ahead = GitRunner.Out(task.Worktree, ["rev-list", "--count", $"{baseRef}..{branchRef}"]);
+        var ahead = _git.Out(task.Worktree, ["rev-list", "--count", $"{baseRef}..{branchRef}"]);
         if (ahead is null)
         {
             // git exits non-zero when the branch ref cannot be resolved, so the
@@ -810,7 +810,7 @@ public sealed partial class FleetBoard
         }
 
         incompleteDetail = null;
-        var headSha = GitRunner.Out(task.Worktree, ["rev-parse", baseRef])!;
+        var headSha = _git.Out(task.Worktree, ["rev-parse", baseRef])!;
         return new NoDiffFinish(baseRef, headSha);
     }
 

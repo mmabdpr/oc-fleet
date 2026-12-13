@@ -288,28 +288,28 @@ public sealed class EngineCoverageTests
             File.WriteAllText(Path.Combine(Root, "README.md"), "base\n");
             GitRunner.Ensure(Root, "add", "README.md");
             GitRunner.Ensure(Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
-            _ = FleetInitializer.Initialize(Root);
-            Loop = new FleetLoop(Root);
+            _ = FleetInitializer.Initialize(Root, new SystemGitProbe());
+            Loop = new FleetLoop(Root, new SystemGitProbe());
             var paths = new FleetRootPaths();
             _engine = new FleetEngine(
                 Root,
                 new EnginePorts(
-                    new FleetBoardSource(paths),
+                    new FleetBoardSource(paths, new SystemGitProbe()),
                     paths,
                     new SystemEngineEnvironment(),
-                    new FleetGitRunner(),
+                    new FleetGitRunner(new SystemGitProbe()),
                     new SystemEngineProcesses(),
-                    new FleetCapacityProbe(),
+                    new FleetCapacityProbe(new SystemGitProbe()),
                     new FleetConfigLoader(),
                     new SystemEngineClock(),
-                    new FleetLoopPort(Root),
+                    new FleetLoopPort(Root, new SystemGitProbe()),
                     new FleetTickerPort(Root),
-                    new FleetSyncPort(Root),
+                    new FleetSyncPort(Root, new SystemGitProbe()),
                     new FleetRulesPort(Root),
                     new FleetPostmortemsPort(Root),
                     new FleetRuleReviewsPort(Root),
-                    new FleetBoardReviewsPort(Root),
-                    new FleetInitializerPort(),
+                    new FleetBoardReviewsPort(Root, new SystemGitProbe()),
+                    new FleetInitializerPort(new SystemGitProbe()),
                     new FleetQuotaPort()));
         }
 
