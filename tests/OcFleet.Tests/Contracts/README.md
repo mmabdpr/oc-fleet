@@ -1,0 +1,80 @@
+# .NET contract suites
+
+These files hold the reusable contract suites for the shared board ports. They
+are ordinary xUnit test classes under the test project, so the SDK glob includes
+them automatically and `dotnet test` runs them in CI. The plugin equivalents
+live in `plugin/test/contracts`.
+
+## The abstract-suite pattern
+
+Each port has an abstract base class with `[Fact]` methods that state the
+semantic behavior clients rely on. A concrete subclass supplies the factory for
+one implementation. xUnit runs the inherited facts once per concrete subclass,
+so every implementation passes through the exact same assertions.
+
+| Port | Production adapters | Fakes and doubles | Contract suite |
+| --- | --- | --- | --- |
+| `IBoardStore` | `SqliteBoardStore`, `FleetDbContextFactory` | none in this directory | `BoardStoreContract.cs` |
+| `IBoardStoreFactory` | `SqliteBoardStoreFactory` | `RecordingBoardStoreFactory` spy; `CrashBoardStoreFactory` double | `BoardStoreFactoryContract.cs` |
+| `IBoardProbe` | `SqliteBoardProbe` | `MemoryBoardProbe` | `BoardProbeContract.cs` |
+| `IBoardSource` | `SqliteBoardSource` | `RecordingBoardSource` spy; `CrashBoardSource` double | `BoardSourceContract.cs` |
+
+The concrete suites arrange the same state in the way their implementation can
+observe it: the SQLite suites create real database files in a temporary root;
+the in-memory probe suite records initialized roots. The contract assertions do
+not change between implementations.
+
+The real SQLite suites are thin true external-boundary checks. They prove the
+adapter and our understanding of SQLite; the port semantics they assert are the
+same ones the fakes run.
+
+## Crash-test doubles
+
+A crash-test double raises the errors the real supplier can raise. It is not a
+working fake with one method overridden: each double exists only for a failure
+path, and the set covers the contract collectively.
+
+| Double | Failure response | Contract case it mirrors |
+| --- | --- | --- |
+| `CrashBoardSource` | `FleetException` with code `not_initialized` | `BoardSourceContract.RejectsAMissingBoard` |
+| `CrashBoardStoreFactory` | `IOException` when storage cannot be created | `BoardStoreFactoryContract.CreateRaisesTheStorageFailureWhenTheRootIsBlocked` |
+
+The crash doubles have their own contract tests asserting the same failure
+class or code the real adapter produces. A collaboration test may therefore
+use them without contradicting the supplier.
+
+## Collaboration/contract correspondence
+
+Collaboration tests and contract tests check each other:
+
+- A **stub** in a collaboration test is a claim about a contract **result**.
+  When a collaboration test stubs a probe to report no board, the probe contract
+  states that result for a missing board.
+- An **expectation** in a collaboration test is a claim about a contract
+  **action**. When a collaboration test expects a source to be opened, the
+  source contract describes what happens when `Open` receives an initialized
+  root.
+
+If a stub or expectation has no matching contract case, the assumption is
+unverified: write the case or record the risk. Do not let doubles drift.
+
+## What runs in CI
+
+The test project includes `tests/OcFleet.Tests/**/*.cs` by default, so these
+suites run with every `dotnet test` invocation, including the coverage run and
+the architecture-guardrail filter. They exercise production code that already
+has 100% line, branch, and method coverage, so they raise behavior coverage
+without changing the metric floor.
+
+## Known gaps
+
+- The private fakes in `BoardStoreTests.cs` (`RecordingProbe`, `CountingSource`)
+  cannot be reused here without changing that existing test file. The spy
+  implementations above are the shared versions for new collaboration tests.
+- There is no faithful in-memory `IBoardStore`: a full fake would have to model
+  the EF Core query surface, which is outside this directory's scope. The store
+  contract runs against both production adapters instead.
+- `SqliteBoardStore` rejects a missing board in its constructor while
+  `FleetDbContextFactory` does not. That difference is construction behavior,
+  not `IBoardStore` behavior, so the shared suite does not assert it; the
+  adapter-specific test keeps it visible.
