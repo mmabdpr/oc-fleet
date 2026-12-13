@@ -1,0 +1,102 @@
+using System.Text;
+using OcFleet.Core;
+
+namespace OcFleet.Tests;
+
+/// <summary>
+/// Collaboration double for <see cref="IFleetFileSystem"/>. It delegates to a
+/// real adapter over a temporary directory and records every call so a test can
+/// assert the store-to-port interaction it relies on.
+/// </summary>
+internal sealed class RecordingFileSystem : IFleetFileSystem
+{
+    private readonly IFleetFileSystem _inner;
+
+    public RecordingFileSystem(IFleetFileSystem? inner = null)
+    {
+        _inner = inner ?? new SystemFleetFileSystem();
+    }
+
+    public List<string> Calls { get; } = [];
+
+    /// <summary>Runs before the read is delegated, to simulate a racing delete.</summary>
+    public Action<string>? BeforeReadAllText { get; init; }
+
+    public bool FileExists(string path)
+    {
+        Calls.Add($"exists:{path}");
+        return _inner.FileExists(path);
+    }
+
+    public bool DirectoryExists(string path)
+    {
+        Calls.Add($"directory-exists:{path}");
+        return _inner.DirectoryExists(path);
+    }
+
+    public string ReadAllText(string path)
+    {
+        Calls.Add($"read:{path}");
+        BeforeReadAllText?.Invoke(path);
+        return _inner.ReadAllText(path);
+    }
+
+    public string ReadAllText(string path, Encoding encoding)
+    {
+        Calls.Add($"read:{path}");
+        BeforeReadAllText?.Invoke(path);
+        return _inner.ReadAllText(path, encoding);
+    }
+
+    public void WriteAllText(string path, string contents)
+    {
+        Calls.Add($"write:{path}");
+        _inner.WriteAllText(path, contents);
+    }
+
+    public void WriteAllText(string path, string contents, Encoding encoding)
+    {
+        Calls.Add($"write:{path}");
+        _inner.WriteAllText(path, contents, encoding);
+    }
+
+    public void AppendAllText(string path, string contents, Encoding encoding)
+    {
+        Calls.Add($"append:{path}");
+        _inner.AppendAllText(path, contents, encoding);
+    }
+
+    public void Move(string source, string destination)
+    {
+        Calls.Add($"move:{source}->{destination}");
+        _inner.Move(source, destination);
+    }
+
+    public void DeleteFile(string path)
+    {
+        Calls.Add($"delete:{path}");
+        _inner.DeleteFile(path);
+    }
+
+    public void DeleteDirectory(string path, bool recursive)
+    {
+        Calls.Add($"delete-directory:{path}");
+        _inner.DeleteDirectory(path, recursive);
+    }
+
+    public void CreateDirectory(string path)
+    {
+        Calls.Add($"create-directory:{path}");
+        _inner.CreateDirectory(path);
+    }
+
+    public Stream OpenExclusive(string path)
+    {
+        Calls.Add($"lock:{path}");
+        return _inner.OpenExclusive(path);
+    }
+
+    public int ProcessId => _inner.ProcessId;
+
+    public string NewLine => _inner.NewLine;
+}

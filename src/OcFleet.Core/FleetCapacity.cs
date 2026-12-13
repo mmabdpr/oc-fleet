@@ -17,9 +17,14 @@ public sealed record CapacitySnapshot
     public required long FreeDiskBytes { get; init; }
     public required int TrackedFiles { get; init; }
 
-    public static CapacitySnapshot Detect(string root, IGit git) => Detect(root, git, new SystemCapacityHost());
+    public static CapacitySnapshot Detect(string root, IGit git, IFleetFileSystem files) =>
+        Detect(root, git, files, new SystemCapacityHost());
 
-    internal static CapacitySnapshot Detect(string root, IGit git, ICapacityHost host)
+    internal static CapacitySnapshot Detect(
+        string root,
+        IGit git,
+        IFleetFileSystem files,
+        ICapacityHost host)
     {
         var memory = host.TotalAvailableMemoryBytes;
         return new CapacitySnapshot
@@ -27,15 +32,15 @@ public sealed record CapacitySnapshot
             ProcessorCount = Math.Max(1, Environment.ProcessorCount),
             MemoryBytes = memory > 0 ? memory : -1,
             FreeDiskBytes = DetectFreeDisk(root, host),
-            TrackedFiles = TryDetectTrackedFiles(root, git),
+            TrackedFiles = TryDetectTrackedFiles(root, git, files),
         };
     }
 
-    private static int TryDetectTrackedFiles(string root, IGit git)
+    private static int TryDetectTrackedFiles(string root, IGit git, IFleetFileSystem files)
     {
         try
         {
-            return DetectTrackedFiles(root, git);
+            return DetectTrackedFiles(root, git, files);
         }
         catch (FleetException)
         {
@@ -84,37 +89,40 @@ public sealed record CapacitySnapshot
         }
     }
 
-    private static int DetectTrackedFiles(string root, IGit git)
+    private static int DetectTrackedFiles(string root, IGit git, IFleetFileSystem files)
     {
         var cachePath = Path.Combine(root, FleetRoot.FleetDir, "cache", "repo-scale.json");
         var head = git.Out(root, ["rev-parse", "HEAD"]);
-        var cached = ReadCache(cachePath, head);
+        var cached = ReadCache(cachePath, head, files);
         if (cached is not null)
         {
             return cached.Value;
         }
 
         var result = git.ListPaths(root, 0, 60_000);
-        var files = result.Count;
-        WriteCache(cachePath, new RepoScaleCache
-        {
-            Head = head,
-            Files = files,
-            CheckedAt = FleetTime.UtcNow(),
-        });
-        return files;
+        var trackedFiles = result.Count;
+        WriteCache(
+            cachePath,
+            new RepoScaleCache
+            {
+                Head = head,
+                Files = trackedFiles,
+                CheckedAt = FleetTime.UtcNow(),
+            },
+            files);
+        return trackedFiles;
     }
 
-    private static int? ReadCache(string path, string? head)
+    private static int? ReadCache(string path, string? head, IFleetFileSystem fileSystem)
     {
-        if (!File.Exists(path))
+        if (!fileSystem.FileExists(path))
         {
             return null;
         }
 
         try
         {
-            var cache = JsonSerializer.Deserialize<RepoScaleCache>(File.ReadAllText(path));
+            var cache = JsonSerializer.Deserialize<RepoScaleCache>(fileSystem.ReadAllText(path));
             if (cache is null
                 || !string.Equals(cache.Head, head, StringComparison.Ordinal)
                 || FleetTime.Parse(cache.CheckedAt) is not { } checkedAt
@@ -131,12 +139,12 @@ public sealed record CapacitySnapshot
         }
     }
 
-    private static void WriteCache(string path, RepoScaleCache cache)
+    private static void WriteCache(string path, RepoScaleCache cache, IFleetFileSystem files)
     {
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.WriteAllText(path, JsonSerializer.Serialize(cache) + Environment.NewLine);
+            files.CreateDirectory(Path.GetDirectoryName(path)!);
+            files.WriteAllText(path, JsonSerializer.Serialize(cache) + files.NewLine);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {

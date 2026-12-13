@@ -20,7 +20,10 @@ public sealed record SyncEvent
 /// Callers take <see cref="AcquireLock"/> around mutation sequences; read-only
 /// paths can rely on the atomic rename instead.
 /// </summary>
-public sealed class FleetSyncStore(string root, Action<string>? deleteFile = null)
+public sealed class FleetSyncStore(
+    string root,
+    IFleetFileSystem files,
+    Action<string>? deleteFile = null)
 {
     private static readonly JsonSerializerOptions LineOptions = new(FleetJson.Options)
     {
@@ -33,7 +36,8 @@ public sealed class FleetSyncStore(string root, Action<string>? deleteFile = nul
     private readonly string _eventsPath = FleetRoot.SyncEventsPath(root);
     private readonly string _statePath = FleetRoot.SyncStatePath(root);
     private readonly string _lockPath = FleetRoot.SyncLockPath(root);
-    private readonly Action<string> _deleteFile = deleteFile ?? File.Delete;
+    private readonly IFleetFileSystem _files = files;
+    private readonly Action<string> _deleteFile = deleteFile ?? files.DeleteFile;
 
     public string ConfigPath => _configPath;
 
@@ -43,7 +47,7 @@ public sealed class FleetSyncStore(string root, Action<string>? deleteFile = nul
 
     public string StatePath => _statePath;
 
-    public bool HasConfig => File.Exists(_configPath);
+    public bool HasConfig => _files.FileExists(_configPath);
 
     public FleetSyncConfig LoadConfig()
     {
@@ -107,24 +111,20 @@ public sealed class FleetSyncStore(string root, Action<string>? deleteFile = nul
     /// <summary>Append one audit event. Callers should hold the sync lock.</summary>
     public void AppendEvent(SyncEvent syncEvent)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(_eventsPath)!);
+        _files.CreateDirectory(Path.GetDirectoryName(_eventsPath)!);
         var line = JsonSerializer.Serialize(syncEvent, LineOptions);
-        File.AppendAllText(_eventsPath, line + Environment.NewLine, Utf8NoBom);
+        _files.AppendAllText(_eventsPath, line + _files.NewLine, Utf8NoBom);
     }
 
-    public FileStream AcquireLock()
+    public Stream AcquireLock()
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(_lockPath)!);
+        _files.CreateDirectory(Path.GetDirectoryName(_lockPath)!);
         var deadline = DateTime.UtcNow.AddSeconds(5);
         while (true)
         {
             try
             {
-                return new FileStream(
-                    _lockPath,
-                    FileMode.OpenOrCreate,
-                    FileAccess.ReadWrite,
-                    FileShare.None);
+                return _files.OpenExclusive(_lockPath);
             }
             catch (IOException) when (DateTime.UtcNow < deadline)
             {
@@ -194,17 +194,17 @@ public sealed class FleetSyncStore(string root, Action<string>? deleteFile = nul
     private static bool IsDigits(string value) =>
         value.Length > 0 && value.All(char.IsAsciiDigit);
 
-    private static T? Read<T>(string path, string label)
+    private T? Read<T>(string path, string label)
         where T : class
     {
-        if (!File.Exists(path))
+        if (!_files.FileExists(path))
         {
             return null;
         }
 
         try
         {
-            return JsonSerializer.Deserialize<T>(File.ReadAllText(path), FleetJson.ConfigOptions);
+            return JsonSerializer.Deserialize<T>(_files.ReadAllText(path), FleetJson.ConfigOptions);
         }
         catch (JsonException exception)
         {
@@ -222,16 +222,16 @@ public sealed class FleetSyncStore(string root, Action<string>? deleteFile = nul
 
     private void Write<T>(string path, T value)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        var temporary = $"{path}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
+        _files.CreateDirectory(Path.GetDirectoryName(path)!);
+        var temporary = $"{path}.{_files.ProcessId}.{Guid.NewGuid():N}.tmp";
         try
         {
-            File.WriteAllText(temporary, JsonSerializer.Serialize(value, FleetJson.Options));
-            File.Move(temporary, path, overwrite: true);
+            _files.WriteAllText(temporary, JsonSerializer.Serialize(value, FleetJson.Options));
+            _files.Move(temporary, path);
         }
         finally
         {
-            if (File.Exists(temporary))
+            if (_files.FileExists(temporary))
             {
                 try
                 {

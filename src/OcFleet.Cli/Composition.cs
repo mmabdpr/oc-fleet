@@ -13,17 +13,18 @@ internal static class Composition
         var console = new SystemConsole();
         var environment = new SystemEnvironment();
         var git = new SystemGitProbe();
+        var fileSystem = new SystemFleetFileSystem();
         var processes = new SystemProcessRunner();
         var delivery = new SystemDeliveryProcess(processes, git);
         var roots = new FleetRootLocator(git);
-        var boards = new SqliteBoardSource(git, processes, delivery);
+        var boards = new SqliteBoardSource(git, processes, delivery, fileSystem);
         return new CliHost(
             console,
             environment,
             roots,
             new FleetBoardSource(roots, boards),
-            new FleetInitializerAdapter(git),
+            new FleetInitializerAdapter(git, fileSystem),
             new FleetQuotaProbe(processes),
-            new SystemDoctorProbe(git));
+            new SystemDoctorProbe(git, fileSystem));
     }
 }

@@ -141,8 +141,8 @@ public sealed class EngineCoverageTests
             File.WriteAllText(Path.Combine(Root, "README.md"), "base\n");
             GitRunner.Ensure(Root, "add", "README.md");
             GitRunner.Ensure(Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
-            _ = FleetInitializer.Initialize(Root, new SystemGitProbe());
-            Loop = new FleetLoop(Root, TestBoards.Source(new SystemGitProbe()));
+            _ = FleetInitializer.Initialize(Root, new SystemGitProbe(), TestFiles.FileSystem);
+            Loop = new FleetLoop(Root, TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
             var paths = new FleetRootPaths();
             _engine = new FleetEngine(
                 Root,
@@ -152,17 +152,17 @@ public sealed class EngineCoverageTests
                     new SystemEngineEnvironment(),
                     new FleetGitRunner(new SystemGitProbe()),
                     new SystemEngineProcesses(TestProcesses.Runner()),
-                    new FleetCapacityProbe(new SystemGitProbe()),
+                    new FleetCapacityProbe(new SystemGitProbe(), TestFiles.FileSystem),
                     new FleetConfigLoader(),
                     new SystemEngineClock(),
-                    new FleetLoopPort(Root, TestBoards.Source(new SystemGitProbe())),
-                    new FleetTickerPort(Root),
-                    new FleetSyncPort(Root, TestBoards.Source(new SystemGitProbe()), new SystemGitProbe(), TestProcesses.Runner()),
-                    new FleetRulesPort(Root),
-                    new FleetPostmortemsPort(Root),
-                    new FleetRuleReviewsPort(Root),
-                    new FleetBoardReviewsPort(Root, TestBoards.Source(new SystemGitProbe())),
-                    new FleetInitializerPort(new SystemGitProbe()),
+                    new FleetLoopPort(Root, TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem),
+                    new FleetTickerPort(Root, TestFiles.FileSystem),
+                    new FleetSyncPort(Root, TestBoards.Source(new SystemGitProbe()), new SystemGitProbe(), TestProcesses.Runner(), TestFiles.FileSystem),
+                    new FleetRulesPort(Root, TestFiles.FileSystem),
+                    new FleetPostmortemsPort(Root, TestFiles.FileSystem),
+                    new FleetRuleReviewsPort(Root, TestFiles.FileSystem),
+                    new FleetBoardReviewsPort(Root, TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem),
+                    new FleetInitializerPort(new SystemGitProbe(), TestFiles.FileSystem),
                     new FleetQuotaPort(TestProcesses.Runner())));
         }
 

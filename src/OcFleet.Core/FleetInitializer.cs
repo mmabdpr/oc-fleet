@@ -11,19 +11,21 @@ public static class FleetInitializer
     public static InitResult Initialize(
         string root,
         IGitProbe git,
+        IFleetFileSystem files,
         string? baseBranch = null,
         int? wipDoing = null,
         bool force = false) =>
-        Initialize(root, baseBranch, wipDoing, force, git, new SqliteBoardStoreFactory());
+        Initialize(root, baseBranch, wipDoing, force, git, new SqliteBoardStoreFactory(), files);
 
     public static InitResult Initialize(
         string root,
         IGitProbe git,
+        IFleetFileSystem files,
         string? baseBranch,
         int? wipDoing,
         bool force,
         IBoardStoreFactory stores) =>
-        Initialize(root, baseBranch, wipDoing, force, git, stores);
+        Initialize(root, baseBranch, wipDoing, force, git, stores, files);
 
     internal static InitResult Initialize(
         string root,
@@ -31,7 +33,8 @@ public static class FleetInitializer
         int? wipDoing,
         bool force,
         IGitProbe git,
-        IBoardStoreFactory stores)
+        IBoardStoreFactory stores,
+        IFleetFileSystem files)
     {
         if (!git.IsInsideWorkTree(root))
         {
@@ -40,19 +43,19 @@ public static class FleetInitializer
 
         var mainRoot = FleetRoot.CanonicalRoot(root, git);
         var boardPath = FleetRoot.BoardPath(mainRoot);
-        if (File.Exists(boardPath) && !force)
+        if (files.FileExists(boardPath) && !force)
         {
             throw new FleetException($"fleet already initialized at {mainRoot}", "already_initialized");
         }
 
         var fleetDirectory = Path.Combine(mainRoot, FleetRoot.FleetDir);
-        Directory.CreateDirectory(fleetDirectory);
+        files.CreateDirectory(fleetDirectory);
         foreach (var child in new[] { "worktrees", "cache", "loop", "artifacts" })
         {
-            Directory.CreateDirectory(Path.Combine(fleetDirectory, child));
+            files.CreateDirectory(Path.Combine(fleetDirectory, child));
         }
 
-        File.WriteAllText(Path.Combine(fleetDirectory, ".gitignore"), "*\n");
+        files.WriteAllText(Path.Combine(fleetDirectory, ".gitignore"), "*\n");
 
         var config = FleetConfig.Load(mainRoot);
         var current = git.CurrentBranch(mainRoot) ?? string.Empty;
@@ -64,7 +67,7 @@ public static class FleetInitializer
         }
 
         config.Save(mainRoot);
-        AddExcludeEntry(mainRoot, git);
+        AddExcludeEntry(mainRoot, git, files);
 
         var store = stores.Create(mainRoot);
         store.EnsureCreated();
@@ -102,7 +105,7 @@ public static class FleetInitializer
         };
     }
 
-    private static void AddExcludeEntry(string mainRoot, IGitProbe git)
+    private static void AddExcludeEntry(string mainRoot, IGitProbe git, IFleetFileSystem files)
     {
         var common = git.Out(mainRoot, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
         if (string.IsNullOrWhiteSpace(common))
@@ -111,9 +114,9 @@ public static class FleetInitializer
         }
 
         var infoDirectory = Path.Combine(common, "info");
-        Directory.CreateDirectory(infoDirectory);
+        files.CreateDirectory(infoDirectory);
         var excludePath = Path.Combine(infoDirectory, "exclude");
-        var existing = File.Exists(excludePath) ? File.ReadAllText(excludePath) : string.Empty;
+        var existing = files.FileExists(excludePath) ? files.ReadAllText(excludePath) : string.Empty;
         if (existing.Split('\n').Any(static line => line.Trim() == ".fleet/"))
         {
             return;
@@ -122,6 +125,6 @@ public static class FleetInitializer
         var prefix = existing.Length == 0 || existing.EndsWith('\n', StringComparison.Ordinal)
             ? string.Empty
             : "\n";
-        File.WriteAllText(excludePath, existing + prefix + ".fleet/\n");
+        files.WriteAllText(excludePath, existing + prefix + ".fleet/\n");
     }
 }

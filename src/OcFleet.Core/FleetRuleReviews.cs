@@ -26,29 +26,32 @@ public sealed class FleetRuleReviews
     private readonly string _path;
     private readonly string _lockPath;
     private readonly IClock _clock;
+    private readonly IFleetFileSystem _files;
 
-    public FleetRuleReviews(string root) : this(root, new SystemClock())
+    public FleetRuleReviews(string root, IFleetFileSystem files)
+        : this(root, new SystemClock(), files)
     {
     }
 
-    internal FleetRuleReviews(string root, IClock clock)
+    internal FleetRuleReviews(string root, IClock clock, IFleetFileSystem files)
     {
         _root = root;
         _path = FleetRoot.RuleReviewsPath(root);
         _lockPath = Path.Combine(root, FleetRoot.FleetDir, "rules-review.lock");
         _clock = clock;
+        _files = files;
     }
 
     public RuleReviewState Load()
     {
-        if (!File.Exists(_path))
+        if (!_files.FileExists(_path))
         {
             return new RuleReviewState();
         }
 
         try
         {
-            return JsonSerializer.Deserialize<RuleReviewState>(File.ReadAllText(_path), FleetJson.Options)
+            return JsonSerializer.Deserialize<RuleReviewState>(_files.ReadAllText(_path), FleetJson.Options)
                 ?? new RuleReviewState();
         }
         catch (JsonException)
@@ -61,7 +64,7 @@ public sealed class FleetRuleReviews
     {
         var state = Load();
         var interval = state.IntervalDays <= 0 ? 30 : state.IntervalDays;
-        var hasRules = new FleetRules(_root).List(includeInactive: true).Count > 0;
+        var hasRules = new FleetRules(_root, _files).List(includeInactive: true).Count > 0;
         if (!hasRules)
         {
             return new RuleReviewStatus { Due = false, IntervalDays = interval, TaskId = state.TaskId };
@@ -108,23 +111,23 @@ public sealed class FleetRuleReviews
 
     private RuleReviewStatus Update(Func<RuleReviewState, RuleReviewState> change)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+        _files.CreateDirectory(Path.GetDirectoryName(_path)!);
         using var guard = Acquire();
         var next = change(Load());
-        var temp = $"{_path}.{Environment.ProcessId}.tmp";
-        File.WriteAllText(temp, JsonSerializer.Serialize(next, FleetJson.Options));
-        File.Move(temp, _path, overwrite: true);
+        var temp = $"{_path}.{_files.ProcessId}.tmp";
+        _files.WriteAllText(temp, JsonSerializer.Serialize(next, FleetJson.Options));
+        _files.Move(temp, _path);
         return Status();
     }
 
-    private FileStream Acquire()
+    private Stream Acquire()
     {
         var deadline = _clock.UtcNow.AddSeconds(3);
         while (true)
         {
             try
             {
-                return new FileStream(_lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                return _files.OpenExclusive(_lockPath);
             }
             catch (IOException) when (_clock.UtcNow < deadline)
             {

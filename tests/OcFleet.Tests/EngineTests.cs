@@ -597,7 +597,7 @@ public sealed class EngineTests
         // Arrange
         using var repo = new TempRepo(initialize: false);
         var paths = new FleetRootPaths();
-        _ = FleetInitializer.Initialize(repo.Root, new SystemGitProbe());
+        _ = FleetInitializer.Initialize(repo.Root, new SystemGitProbe(), TestFiles.FileSystem);
 
         // Act
         var hasBoard = paths.HasBoard(repo.Root);
@@ -757,7 +757,7 @@ public sealed class EngineTests
         // Arrange
         using var repo = new TempRepo(initialize: false);
         var source = new FleetBoardSource(new FleetRootPaths(), TestBoards.Source(new SystemGitProbe()));
-        _ = FleetInitializer.Initialize(repo.Root, new SystemGitProbe());
+        _ = FleetInitializer.Initialize(repo.Root, new SystemGitProbe(), TestFiles.FileSystem);
 
         // Act
         var board = source.Open(repo.Root);
@@ -1505,7 +1505,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
-        var rules = new FleetRulesPort(repo.Root);
+        var rules = new FleetRulesPort(repo.Root, TestFiles.FileSystem);
 
         // Act
         var list = rules.List(includeInactive: false, touches: null);
@@ -1519,7 +1519,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
-        var rules = new FleetRulesPort(repo.Root);
+        var rules = new FleetRulesPort(repo.Root, TestFiles.FileSystem);
 
         // Act
         var markdown = rules.RenderMarkdown([]);
@@ -1533,7 +1533,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
-        var rules = new FleetRulesPort(repo.Root);
+        var rules = new FleetRulesPort(repo.Root, TestFiles.FileSystem);
 
         // Act
         var added = rules.Add(
@@ -1557,7 +1557,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
-        var rules = new FleetRulesPort(repo.Root);
+        var rules = new FleetRulesPort(repo.Root, TestFiles.FileSystem);
         _ = rules.Add(
             "Rule",
             "Text",
@@ -1582,7 +1582,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
-        var rules = new FleetRulesPort(repo.Root);
+        var rules = new FleetRulesPort(repo.Root, TestFiles.FileSystem);
         _ = rules.Add(
             "Rule",
             "Text",
@@ -1607,7 +1607,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
-        var rules = new FleetRulesPort(repo.Root);
+        var rules = new FleetRulesPort(repo.Root, TestFiles.FileSystem);
         _ = rules.Add(
             "Rule",
             "Text",
@@ -1632,7 +1632,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
-        var rules = new FleetRulesPort(repo.Root);
+        var rules = new FleetRulesPort(repo.Root, TestFiles.FileSystem);
         _ = rules.Add(
             "Rule",
             "Text",
@@ -1657,7 +1657,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
-        var postmortems = new FleetPostmortemsPort(repo.Root);
+        var postmortems = new FleetPostmortemsPort(repo.Root, TestFiles.FileSystem);
 
         // Act
         var list = postmortems.List(includeClosed: false);
@@ -1671,7 +1671,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
-        var postmortems = new FleetPostmortemsPort(repo.Root);
+        var postmortems = new FleetPostmortemsPort(repo.Root, TestFiles.FileSystem);
 
         // Act
         var added = postmortems.Add(new PostmortemInput
@@ -1690,7 +1690,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
-        var postmortems = new FleetPostmortemsPort(repo.Root);
+        var postmortems = new FleetPostmortemsPort(repo.Root, TestFiles.FileSystem);
         _ = postmortems.Add(new PostmortemInput
         {
             Title = "Outage",
@@ -1710,7 +1710,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
-        var postmortems = new FleetPostmortemsPort(repo.Root);
+        var postmortems = new FleetPostmortemsPort(repo.Root, TestFiles.FileSystem);
         _ = postmortems.Add(new PostmortemInput
         {
             Title = "Outage",
@@ -1730,7 +1730,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
-        var postmortems = new FleetPostmortemsPort(repo.Root);
+        var postmortems = new FleetPostmortemsPort(repo.Root, TestFiles.FileSystem);
         var added = postmortems.Add(new PostmortemInput
         {
             Title = "Outage",
@@ -1750,7 +1750,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
-        var postmortems = new FleetPostmortemsPort(repo.Root);
+        var postmortems = new FleetPostmortemsPort(repo.Root, TestFiles.FileSystem);
         _ = postmortems.Add(new PostmortemInput
         {
             Title = "Outage",
@@ -1770,7 +1770,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
-        var reviews = new FleetRuleReviewsPort(repo.Root);
+        var reviews = new FleetRuleReviewsPort(repo.Root, TestFiles.FileSystem);
 
         // Act
         var status = reviews.Status();
@@ -1784,7 +1784,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
-        var reviews = new FleetRuleReviewsPort(repo.Root);
+        var reviews = new FleetRuleReviewsPort(repo.Root, TestFiles.FileSystem);
 
         // Act
         var status = reviews.SetTask("T-0001");
@@ -1798,7 +1798,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
-        var reviews = new FleetRuleReviewsPort(repo.Root);
+        var reviews = new FleetRuleReviewsPort(repo.Root, TestFiles.FileSystem);
         _ = reviews.SetTask("T-0001");
 
         // Act
@@ -1813,7 +1813,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
-        var reviews = new FleetBoardReviewsPort(repo.Root, TestBoards.Source(new SystemGitProbe()));
+        var reviews = new FleetBoardReviewsPort(repo.Root, TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
 
         // Act
         var status = reviews.Status();
@@ -1827,7 +1827,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
-        var reviews = new FleetBoardReviewsPort(repo.Root, TestBoards.Source(new SystemGitProbe()));
+        var reviews = new FleetBoardReviewsPort(repo.Root, TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
 
         // Act
         var status = reviews.SetTask("T-0002");
@@ -1841,7 +1841,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
-        var reviews = new FleetBoardReviewsPort(repo.Root, TestBoards.Source(new SystemGitProbe()));
+        var reviews = new FleetBoardReviewsPort(repo.Root, TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
         _ = reviews.SetTask("T-0002");
 
         // Act
@@ -1856,7 +1856,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var loop = new FleetLoopPort(repo.Root, TestBoards.Source(new SystemGitProbe()));
+        var loop = new FleetLoopPort(repo.Root, TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
 
         // Act
         var paused = loop.Paused();
@@ -1870,7 +1870,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var loop = new FleetLoopPort(repo.Root, TestBoards.Source(new SystemGitProbe()));
+        var loop = new FleetLoopPort(repo.Root, TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
 
         // Act
         var paused = loop.Pause();
@@ -1884,7 +1884,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var loop = new FleetLoopPort(repo.Root, TestBoards.Source(new SystemGitProbe()));
+        var loop = new FleetLoopPort(repo.Root, TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
 
         // Act
         var status = loop.Status(force: false);
@@ -1898,7 +1898,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var loop = new FleetLoopPort(repo.Root, TestBoards.Source(new SystemGitProbe()));
+        var loop = new FleetLoopPort(repo.Root, TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
 
         // Act
         var decision = loop.Decide(new LoopObservation());
@@ -1912,7 +1912,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var loop = new FleetLoopPort(repo.Root, TestBoards.Source(new SystemGitProbe()));
+        var loop = new FleetLoopPort(repo.Root, TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
 
         // Act
         var info = loop.RecordTick(success: true, waitingForUser: false, contextError: false, error: null);
@@ -1926,7 +1926,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var loop = new FleetLoopPort(repo.Root, TestBoards.Source(new SystemGitProbe()));
+        var loop = new FleetLoopPort(repo.Root, TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
 
         // Act
         var info = loop.StatusInfo(new LoopObservation());
@@ -1940,7 +1940,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var loop = new FleetLoopPort(repo.Root, TestBoards.Source(new SystemGitProbe()));
+        var loop = new FleetLoopPort(repo.Root, TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
 
         // Act
         var info = loop.Reset();
@@ -1954,7 +1954,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var loop = new FleetLoopPort(repo.Root, TestBoards.Source(new SystemGitProbe()));
+        var loop = new FleetLoopPort(repo.Root, TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
         _ = loop.Pause();
 
         // Act
@@ -1969,7 +1969,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var ticker = new FleetTickerPort(repo.Root);
+        var ticker = new FleetTickerPort(repo.Root, TestFiles.FileSystem);
 
         // Act
         var claimed = ticker.Claim("worker", 123);
@@ -1983,7 +1983,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var ticker = new FleetTickerPort(repo.Root);
+        var ticker = new FleetTickerPort(repo.Root, TestFiles.FileSystem);
         _ = ticker.Claim("worker", 123);
 
         // Act
@@ -1998,7 +1998,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var sync = new FleetSyncPort(repo.Root, TestBoards.Source(new SystemGitProbe()), new SystemGitProbe(), TestProcesses.Runner());
+        var sync = new FleetSyncPort(repo.Root, TestBoards.Source(new SystemGitProbe()), new SystemGitProbe(), TestProcesses.Runner(), TestFiles.FileSystem);
 
         // Act
         var plan = sync.Plan(null);
@@ -2012,7 +2012,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var sync = new FleetSyncPort(repo.Root, TestBoards.Source(new SystemGitProbe()), new SystemGitProbe(), TestProcesses.Runner());
+        var sync = new FleetSyncPort(repo.Root, TestBoards.Source(new SystemGitProbe()), new SystemGitProbe(), TestProcesses.Runner(), TestFiles.FileSystem);
 
         // Act
         var status = sync.Status();
@@ -2026,7 +2026,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var sync = new FleetSyncPort(repo.Root, TestBoards.Source(new SystemGitProbe()), new SystemGitProbe(), TestProcesses.Runner());
+        var sync = new FleetSyncPort(repo.Root, TestBoards.Source(new SystemGitProbe()), new SystemGitProbe(), TestProcesses.Runner(), TestFiles.FileSystem);
 
         // Act
         var status = sync.Enable(new FleetSyncConfig { Provider = "github", Mode = "plan" }, confirmed: true);
@@ -2040,7 +2040,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var sync = new FleetSyncPort(repo.Root, TestBoards.Source(new SystemGitProbe()), new SystemGitProbe(), TestProcesses.Runner());
+        var sync = new FleetSyncPort(repo.Root, TestBoards.Source(new SystemGitProbe()), new SystemGitProbe(), TestProcesses.Runner(), TestFiles.FileSystem);
         _ = sync.Enable(new FleetSyncConfig { Provider = "github", Mode = "plan" }, confirmed: true);
 
         // Act
@@ -2055,7 +2055,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var sync = new FleetSyncPort(repo.Root, TestBoards.Source(new SystemGitProbe()), new SystemGitProbe(), TestProcesses.Runner());
+        var sync = new FleetSyncPort(repo.Root, TestBoards.Source(new SystemGitProbe()), new SystemGitProbe(), TestProcesses.Runner(), TestFiles.FileSystem);
 
         // Act
         var exception = Record.Exception(() => sync.Now(dryRun: true));
@@ -2070,7 +2070,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
-        var initializer = new FleetInitializerPort(new SystemGitProbe());
+        var initializer = new FleetInitializerPort(new SystemGitProbe(), TestFiles.FileSystem);
 
         // Act
         var result = initializer.Initialize(repo.Root, "main", 1, force: false);
@@ -2084,7 +2084,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var capacity = new FleetCapacityProbe(new SystemGitProbe());
+        var capacity = new FleetCapacityProbe(new SystemGitProbe(), TestFiles.FileSystem);
 
         // Act
         var plan = capacity.Plan(repo.Root, new FleetConfig());
@@ -2211,13 +2211,14 @@ public sealed class EngineTests
             new FleetGitRunner(git),
             new SystemEngineProcesses(runner),
             new SystemEngineEnvironment(),
-            new FleetCapacityProbe(git),
+            new FleetCapacityProbe(git, TestFiles.FileSystem),
             new FleetConfigLoader(),
             new SystemEngineClock(),
             runner,
             new SystemDeliveryProcess(runner, git),
             git,
-            git);
+            git,
+            TestFiles.FileSystem);
         var engine = factory.Create(repo.Root);
 
         // Act
@@ -2564,13 +2565,14 @@ public sealed class EngineTests
             new FleetGitRunner(git),
             new SystemEngineProcesses(runner),
             new SystemEngineEnvironment(),
-            new FleetCapacityProbe(git),
+            new FleetCapacityProbe(git, TestFiles.FileSystem),
             new FleetConfigLoader(),
             new SystemEngineClock(),
             runner,
             new SystemDeliveryProcess(runner, git),
             git,
-            git);
+            git,
+            TestFiles.FileSystem);
         var engine = factory.Create(repo.Root);
 
         // Act
@@ -7188,7 +7190,7 @@ public sealed class EngineTests
             GitRunner.Ensure(Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
             if (initialize)
             {
-                _ = FleetInitializer.Initialize(Root, new SystemGitProbe());
+                _ = FleetInitializer.Initialize(Root, new SystemGitProbe(), TestFiles.FileSystem);
             }
         }
 

@@ -5,7 +5,7 @@ namespace OcFleet.Core;
 
 public sealed partial class FleetBoard
 {
-    private IReadOnlySet<string> ArchivedIds() => new FleetArchives(Root).Ids();
+    private IReadOnlySet<string> ArchivedIds() => new FleetArchives(Root, _fileSystem).Ids();
 
     public FleetTask ArchiveTask(string taskId, string reason, string actor = "fleet")
     {
@@ -29,7 +29,7 @@ public sealed partial class FleetBoard
                 "invalid_archive");
         }
 
-        var record = new FleetArchives(Root).Archive(taskId, task.Status, reason, actor);
+        var record = new FleetArchives(Root, _fileSystem).Archive(taskId, task.Status, reason, actor);
         WriteWithRetry(() =>
         {
             using var database = _store.Create();
@@ -48,7 +48,7 @@ public sealed partial class FleetBoard
 
     public FleetTask RestoreTask(string taskId, string actor = "fleet")
     {
-        var restored = new FleetArchives(Root).Restore(taskId);
+        var restored = new FleetArchives(Root, _fileSystem).Restore(taskId);
         if (restored)
         {
             WriteWithRetry(() =>

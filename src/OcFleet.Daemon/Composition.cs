@@ -11,6 +11,7 @@ internal static class Composition
     internal static DaemonHost CreateHost()
     {
         var fileSystem = new SystemFileSystem();
+        var fleetFiles = new SystemFleetFileSystem();
         var clock = new SystemClock();
         var stop = new StopRequestState();
         var store = new DaemonStore(fileSystem, clock);
@@ -20,9 +21,10 @@ internal static class Composition
         var boardSource = new SqliteBoardSource(
             git,
             processRunner,
-            new SystemDeliveryProcess(processRunner, git));
+            new SystemDeliveryProcess(processRunner, git),
+            fleetFiles);
         var boardReads = new FleetBoardStatusReadPort(boardSource);
-        var boards = new FleetBoardStatusSource(boardSource, boardReads);
+        var boards = new FleetBoardStatusSource(boardSource, boardReads, fleetFiles);
         var configs = new FleetConfigLoader();
         var processes = new SystemProcessPort();
         return new DaemonHost(
