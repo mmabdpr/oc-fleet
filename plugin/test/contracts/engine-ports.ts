@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { existsSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { dirname, join, resolve } from "node:path"
+import { dirname, join } from "node:path"
 import test, { type TestContext } from "node:test"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import {
@@ -816,63 +816,16 @@ function defineSpawnContracts(): void {
 // ---------------------------------------------------------------------------
 
 function defineEnginePortCompositionContract(): void {
-    test("engine ports contract: nodeEnginePorts wires the real adapters", () => {
+    test("engine ports contract: nodeEnginePorts wires every real adapter and nothing else", () => {
         // Act
         const ports = nodeEnginePorts
 
         // Assert
+        assert.deepEqual(Object.keys(ports).sort(), ["clock", "environment", "filesystem", "spawn"])
         assert.equal(ports.spawn, nodeSpawn)
         assert.equal(ports.clock, nodeClock)
         assert.equal(ports.environment, nodeEnvironment)
         assert.equal(ports.filesystem, nodeFilesystem)
-    })
-
-    test("engine ports contract: the composed clock reports a timestamp", () => {
-        // Act
-        const value = nodeEnginePorts.clock.now()
-
-        // Assert
-        assert.equal(Number.isInteger(value), true)
-        assert.ok(value >= 0)
-    })
-
-    test("engine ports contract: the composed environment reports a home directory", () => {
-        // Act
-        const home = nodeEnginePorts.environment.home()
-
-        // Assert
-        assert.equal(typeof home, "string")
-        assert.ok(home.length > 0)
-    })
-
-    test("engine ports contract: the composed filesystem resolves a path", () => {
-        // Arrange
-        const segments = [tmpdir(), "oc-fleet-composed", "loading.jsonl"]
-
-        // Act
-        const path = nodeEnginePorts.filesystem.resolve(...segments)
-
-        // Assert
-        assert.equal(path, resolve(...segments))
-    })
-
-    test("engine ports contract: the composed spawn delivers child output", async (t) => {
-        // Arrange
-        const child = nodeEnginePorts.spawn(
-            process.execPath,
-            ["-e", "process.stdout.write('composed')"],
-            spawnOptions(),
-        )
-        t.after(() => {
-            child.kill("SIGTERM")
-        })
-
-        // Act
-        const result = await withTimeout(collect(child), "composed child exit")
-
-        // Assert
-        assert.equal(result.stdout, "composed")
-        assert.equal(result.code, 0)
     })
 }
 
