@@ -1,0 +1,649 @@
+# Boundary testing and dependency-inversion playbook
+
+This is the portable playbook for systems the fleet designs, implements, or
+modifies. It is language-agnostic: the vocabulary and the decisions apply to
+C#, TypeScript, and any other stack. The examples are taken from this
+repository so every excerpt can be checked against current code; the file paths
+are repository-relative. Fixture values inside the excerpts, such as `/repo` or
+`file:///tmp/pkg/package.json`, are the literal strings the tests use as data,
+not locations in this checkout.
+
+The oc-fleet implementation of the same program is described in
+[TESTING.md](TESTING.md), and the read/write separation is described in
+[CQRS.md](CQRS.md). The portable companion is
+[CQRS-PLAYBOOK.md](CQRS-PLAYBOOK.md), which applies the same dependency
+direction to read and write paths. This playbook is the portable form: use it
+to set up a new system, to review an existing one, or to explain a decision to
+a team that does not work in this repository.
+
+## 1. Purpose: confidence without the integrated-tests scam
+
+Write **programmer tests** for programmer confidence and design feedback. Write
+**customer tests** for customer confidence. Do not ask one suite to do both.
+Programmer tests are microtests, collaboration tests, and contract tests.
+Customer tests may run end to end because their job is acceptance, not proof
+that our own components are basically correct.
+
+Do not use **integrated tests** to check our own components' correctness. An
+integrated test is a test whose result depends on more than one non-trivial
+behavior of our own code. It hides design problems, duplicates setup, makes a
+failure hard to localize, and produces a slow suite that still misses behavior.
+An **integration test** is different: it exercises one real external boundary.
+Keep true integration tests thin, and add unit, collaboration, or contract
+coverage first.
+
+The working rule is simple:
+
+- If the test result changes when two of our own components change, it is an
+  integrated test. Split it until each behavior has its own focused test.
+- If the test depends on an unowned API, move that API behind a narrow port and
+  test the adapter at the real boundary.
+
+## 2. The four test kinds
+
+Every new or changed test is classified as exactly one of these kinds. A test
+file may contain several kinds, but each test has one purpose. Record the kind
+in the test name, the file header, or the review evidence.
+
+| Kind | Subject | Collaborators | Use it for |
+| --- | --- | --- | --- |
+| State-based unit (microtest) | One behavior of one subject through its public interface | None, or deterministic doubles whose behavior is irrelevant | Calculations, decisions, parsing, validation, state transitions, error mapping |
+| Collaboration | How a client talks to its collaborators | Stubs, expectations, spies, or lightweight fakes | The client's side of a conversation and its reaction to results |
+| Contract | The semantic behavior clients rely on from a supplier | Every implementation clients can receive | Port semantics, including fakes and crash-test doubles |
+| True external-boundary integration | One real third-party or system boundary | The production adapter and the real boundary | Proving the adapter and our understanding of the external system |
+
+### 2.1 State-based unit test (microtest)
+
+A microtest drives one behavior through a public interface and asserts on an
+observable outcome: a returned value, a state transition, or a mapped error. It
+asserts on outcomes, not on which internal methods were called. This is the
+default kind.
+
+```csharp
+// tests/OcFleet.Tests/BoardCommandCoverageTests.cs
+[Fact]
+public void CommandHandlerConstructorDependsOnlyOnWritePort()
+{
+    // Arrange
+    var constructor = typeof(BoardCommandHandler).GetConstructors().Single();
+
+    // Act
+    var parameterTypes = constructor.GetParameters()
+        .Select(parameter => parameter.ParameterType)
+        .ToArray();
+
+    // Assert
+    Assert.Equal([typeof(IBoardWritePort)], parameterTypes);
+}
+```
+
+```ts
+// plugin/test/plugin-version.test.ts
+test("pluginVersion returns a valid version string", () => {
+    // Arrange
+    const source = new URL("file:///tmp/pkg/package.json")
+
+    // Act
+    const version = pluginVersion({ version: "1.2.3" }, source)
+
+    // Assert
+    assert.equal(version, "1.2.3")
+})
+```
+
+A microtest must not reach across a boundary to prove a business rule. If it
+needs a database, a network call, or a process to answer a question about our
+own decision, the production code is coupled to a detail; inject a port
+instead.
+
+### 2.2 Collaboration test
+
+A collaboration test exercises how a client talks to its collaborators. The
+subject is the client; its neighbors are replaced. The test documents the
+client's side of the conversation: which messages it sends, with which inputs,
+and how it reacts to the results it receives.
+
+```csharp
+// tests/OcFleet.Tests/BoardCommandCoverageTests.cs
+[Fact]
+public void HandlerAddDelegatesToWritePort()
+{
+    // Arrange
+    var port = new FakeWritePort();
+    var handler = new BoardCommandHandler(port);
+    var request = new AddTaskRequest { Title = "New task", Actor = "worker" };
+
+    // Act
+    var task = handler.Add(request);
+
+    // Assert
+    Assert.Same(port.Result, task);
+    Assert.Equal(["AddTask:New task"], port.Calls);
+}
+```
+
+```ts
+// plugin/test/gui-ipc.test.ts (excerpt)
+test("callServer posts the input to the sidecar RPC and unwraps output", async () => {
+    const { http, calls } = fakeHttp(() => Response.json({ output: { ok: true, root: "/repo" } }))
+    const result = await callServer(
+        context(() => endpoint()),
+        "/repo",
+        "call",
+        {
+            method: "fleet_status",
+            params: { ready: true },
+        },
+        http,
+    )
+
+    assert.deepEqual(result, { ok: true, root: "/repo" })
+    assert.equal(calls.length, 1)
+    // ... assertions on the recorded URL, method, headers, and JSON body
+})
+```
+
+The setup and the `fakeHttp` collaborator are Arrange, the single `callServer`
+call is Act, and the assertions on the returned value and the recorded request
+are Assert.
+
+A collaboration test does not prove that the supplier behaves as assumed. A
+stub is a claim about a contract result; an expectation is a claim about a
+contract action. Both claims must be backed by a contract test for that port.
+
+### 2.3 Contract test
+
+A contract test documents the **semantic** behavior clients rely on from a
+supplier. Syntax (names, parameter and return types, declared errors) is often
+checked by the compiler. The contract test checks semantics: how inputs map to
+outputs, which side effects are permitted, and when errors are raised. A test
+that only checks that a method exists is not a contract test.
+
+Run the same contract against every implementation clients can receive: the
+production adapter and every fake used by collaboration tests. A crash-test
+double either runs through the same suite or has its own contract test that
+pins the failure class it mirrors (see section 5). A test that passes for only
+one implementation is an implementation test, not a contract test.
+
+```csharp
+// tests/OcFleet.Tests/Contracts/BoardSourceContract.cs
+[Fact]
+public void OpensTheInitializedBoard()
+{
+    // Arrange
+    ArrangeInitializedBoard(Root);
+    var source = CreateSource();
+
+    // Act
+    var board = source.Open(Root);
+
+    // Assert
+    Assert.Equal(Root, board.Root);
+    Assert.Equal(FleetRoot.BoardPath(Root), board.DatabasePath);
+}
+```
+
+The abstract suite is the contract; each concrete subclass supplies one
+implementation and its fixture:
+
+```csharp
+// tests/OcFleet.Tests/Contracts/BoardSourceContract.cs
+public sealed class SqliteBoardSourceContract : BoardSourceContract
+{
+    protected override IBoardSource CreateSource() =>
+        new SqliteBoardSource(new SystemGitProbe());
+
+    protected override void ArrangeInitializedBoard(string root) =>
+        new SqliteBoardStore(root, create: true).EnsureCreated();
+
+    protected override void ArrangeMissingBoard(string root)
+    {
+        // No file is created; absence is the state under test.
+    }
+}
+```
+
+The TypeScript suites use the same idea with a factory function. The suite
+infrastructure registers one case per implementation:
+
+```ts
+// plugin/test/contracts/contract-suite.ts
+export function defineContractSuite<T>(
+    port: string,
+    implementations: readonly ContractImplementation<T>[],
+    cases: readonly ContractCase<T>[],
+): void {
+    for (const implementation of implementations) {
+        for (const contractCase of cases) {
+            test(`${port} contract [${implementation.name}]: ${contractCase.name}`, async (t) => {
+                const subject = implementation.create(t)
+                await contractCase.run(t, subject)
+            })
+        }
+    }
+}
+```
+
+```ts
+// plugin/test/contracts/filesystem.ts
+{
+    name: "mkdir creates the directory and its missing parents",
+    run(_t, subject) {
+        // Arrange
+        const directory = subject.filesystem.join(subject.root, "nested", "logs")
+
+        // Act
+        subject.filesystem.mkdir(directory)
+
+        // Assert
+        assert.equal(subject.filesystem.exists(directory), true)
+    },
+}
+```
+
+The contract is the understanding, not a legal weapon. When the understanding
+changes, update the contract suite and the collaboration tests together.
+
+### 2.4 True external-boundary integration test
+
+An integration test exercises one real third-party or system boundary: a
+database driver, an HTTP client, a filesystem API, a process boundary, a
+message broker, or a platform SDK. It is thin. Its purpose is to prove that the
+adapter and our understanding of the external system are correct, not to prove
+our business logic.
+
+The C# contract suite above is also the integration test when the concrete
+implementation is the real adapter. The SQLite subclass arranges a real
+database file:
+
+```csharp
+// tests/OcFleet.Tests/Contracts/BoardSourceContract.cs
+protected override IBoardSource CreateSource() =>
+    new SqliteBoardSource(new SystemGitProbe());
+
+protected override void ArrangeInitializedBoard(string root) =>
+    new SqliteBoardStore(root, create: true).EnsureCreated();
+```
+
+The TypeScript package-version test is a thin check of the real filesystem
+adapter and the manifest the plugin ships with:
+
+```ts
+// plugin/test/plugin-version.test.ts
+test("plugin version comes from the real package metadata", () => {
+    // Arrange
+    const filesystem = nodeFilesystem
+
+    // Act
+    const version = loadPluginVersion(filesystem)
+
+    // Assert
+    assert.equal(version, pkg.version)
+    assert.match(version, /^\d+\.\d+\.\d+$/)
+})
+```
+
+Every retained integration test documents **why it is a true boundary** in its
+file header or review evidence. "It was easier" and "it raised coverage" are
+not reasons. If the test depends on more than one of our own non-trivial
+behaviors, it is an integrated test and must be split.
+
+## 3. Ports and adapters: wrap what we do not own
+
+Do not mock types we do not own. Third-party interfaces are wide, internally
+inconsistent, and free to change. Mocking them couples our tests to their
+implementation and produces brittle failures unrelated to our behavior. Instead:
+
+1. Define a narrow port that expresses only the behavior our code needs.
+2. Implement the port in an adapter that calls the third-party API.
+3. Test the adapter with a thin integration test at the real boundary.
+4. Test the rest of the system against the port with microtests, collaboration
+   tests, and contract tests.
+
+The port belongs to us even when the implementation is third-party. Keep it
+small enough that the contract suite can describe its semantics completely. Do
+not expose a wide SDK, a raw connection, or an implementation type through the
+port.
+
+```csharp
+// src/OcFleet.Core/BoardStore.cs
+public interface IBoardSource
+{
+    FleetBoard Open(string root);
+}
+```
+
+```ts
+// plugin/src/ports.ts
+export type PluginFilesystem = {
+    resolve(...segments: string[]): string
+    join(...segments: string[]): string
+    dirname(path: string): string
+    exists(path: string): boolean
+    stat(path: string): { size: number; mtimeMs: number }
+    read(path: string | URL): string
+    append(path: string, data: string): void
+    writeNew(path: string, data: string): void
+    mkdir(path: string): void
+    rename(from: string, to: string): void
+    link(from: string, to: string): void
+    unlink(path: string): void
+    remove(path: string): void
+}
+```
+
+The adapter is the only place that knows the third-party API. In this
+repository the SQLite adapter is `SqliteBoardSource` in
+`src/OcFleet.Core/BoardStore.cs` and the Node adapter is `nodeFilesystem` in
+`plugin/src/ports.ts`. The corresponding contract suites live under
+`tests/OcFleet.Tests/Contracts/` and `plugin/test/contracts/`.
+
+Avoid a wide port that exposes both reading and writing when clients need only
+one half. Split it. The CQRS section below makes that concrete.
+
+## 4. Composition roots and injection
+
+An entry point is a **composition root**. It wires the object graph, chooses
+implementations, and contains no business logic. Everything below the entry
+point receives collaborators through an interface. It does not construct
+services, look them up, or reach for global state.
+
+Push `new` up the call stack until the implementation choices collect at the
+entry point. This makes duplication visible, keeps dependencies explicit, and
+leaves a loose network of narrow abstractions with understood contracts.
+
+```csharp
+// src/OcFleet.Cli/Composition.cs
+internal static class Composition
+{
+    /// <summary>
+    /// Composition root. Wires the real adapters around the process
+    /// boundaries; contains no command logic.
+    /// </summary>
+    internal static CliHost CreateHost()
+    {
+        var console = new SystemConsole();
+        var environment = new SystemEnvironment();
+        var git = new SystemGitProbe();
+        var roots = new FleetRootLocator(git);
+        var boards = new SqliteBoardSource(git);
+        return new CliHost(
+            console,
+            environment,
+            roots,
+            new FleetBoardSource(roots, boards),
+            new FleetInitializerAdapter(git),
+            new FleetQuotaProbe(),
+            new SystemDoctorProbe(git));
+    }
+}
+```
+
+```ts
+// plugin/src/server.ts (excerpt)
+const pluginVersion = loadPluginVersion(nodeEnginePorts.filesystem)
+const loadingLog = createLoadingLog(nodeEnginePorts.filesystem)
+
+const serverDeps: FleetServerDeps = {
+    engine: (projectRoot) => engineFor(projectRoot, { ports: nodeEnginePorts }),
+    loading: loadingLog.append,
+    loadingLogPath: loadingLog.path,
+    maintenanceLease: createFileMaintenanceLease(nodeEnginePorts.filesystem, nodeClock, (line) => console.warn(line)),
+    ids: nodeIds,
+    clock: nodeClock,
+    pid: process.pid,
+    setInterval,
+    clearInterval,
+    defer: setTimeout,
+    console,
+}
+```
+
+The process boundary ports are collected in one object and passed to
+`setupFleetServer`, so the server never reaches for `console`, timers, or the
+filesystem itself. Only the fields a test needs are shown.
+
+The composition root may be tested as a state-based unit test over the real
+wiring, but it should not grow business rules. If a decision appears in the
+root, move it down into a subject that can be tested without the whole graph.
+
+### Injection order
+
+When deciding where a dependency enters, use the smallest commitment first:
+
+1. **Method parameter** when in doubt.
+2. **Constructor parameter** when several methods of the same class use it.
+3. **Split the class** when the constructor becomes uncomfortable or the class
+   uses groups of dependencies at different times. Do not create a grab-bag
+   context object to avoid the split.
+
+Setter injection is a transient refactoring step, not a destination. A
+dependency injection container is an optional artifact of deduplicating the
+entry point; production code must never call it. Hand-written composition is a
+healthy default.
+
+## 5. Contract suites and crash-test doubles
+
+A contract suite is shared infrastructure, not a copy-pasted test. It has two
+parts:
+
+- **Implementations** that clients can receive, each with a fixture.
+- **Semantic cases** that every implementation must satisfy.
+
+The .NET suites use an abstract base class with `[Fact]` methods and a concrete
+subclass per implementation. The plugin suites use `defineContractSuite` and a
+factory per implementation. Both patterns make the fake run the same cases as
+the adapter, so the fake cannot drift.
+
+### Crash-test doubles
+
+A **crash-test double** is a test double whose only job is to raise the errors
+the real supplier can raise. It is not a working fake with one method
+overridden to throw. Failure paths matter because an in-memory fake usually
+cannot fail the way a network, filesystem, or database supplier can.
+
+Rules for crash doubles:
+
+- One double per failure class, not one double for every method.
+- No single double must implement the whole contract; the set covers it
+  collectively.
+- Happy-path and failure-path doubles are disjoint and must not contradict
+  each other.
+- Every crash double runs through the same contract suite, or has its own
+  contract test that pins the failure class it mirrors.
+- A collaboration test may use a crash double only when a contract case states
+  the same failure response.
+
+| Language | Port | Working fake | Crash-test doubles | Contract suite |
+| --- | --- | --- | --- | --- |
+| C# | `IBoardSource` | `RecordingBoardSource` spy | `CrashBoardSource` | `tests/OcFleet.Tests/Contracts/BoardSourceContract.cs` |
+| C# | `IBoardStoreFactory` | `RecordingBoardStoreFactory` spy | `CrashBoardStoreFactory` | `tests/OcFleet.Tests/Contracts/BoardStoreFactoryContract.cs` |
+| TypeScript | `PluginFilesystem` | `memoryFilesystem` | `missingFileFilesystem`, `existingLeaseFilesystem`, `readOnlyFilesystem` | `plugin/test/contracts/filesystem.ts` |
+| TypeScript | `SessionQuery` / `SessionCommand` | `memorySessionClient` | `deniedSessionHost` | `plugin/test/contracts/session-client.ts` |
+
+The repository-level rationale and the known gaps are recorded under
+`tests/OcFleet.Tests/Contracts/README.md` and
+`plugin/test/contracts/README.md`. Read them before adding a double; a private
+fixture that disagrees with a contract case is a fixture defect, not a missing
+implementation.
+
+### Collaboration/contract correspondence
+
+Maintain the correspondence by hand:
+
+- A **stub** corresponds to a contract test's **asserted result**. When a
+  collaboration test stubs a supplier to return a value, a contract test states
+  that value for the same class of input.
+- An **expectation** corresponds to a contract test's **action**. When a
+  collaboration test expects a supplier to receive a message, a contract test
+  describes what happens when the supplier receives it.
+
+If a stub or expectation has no matching contract case, the assumption is
+unverified. Write the case or record the risk. Do not let doubles drift.
+
+## 6. Arrange-Act-Assert
+
+Every test follows Arrange-Act-Assert:
+
+- **Arrange** builds the fixture and inputs.
+- **Act** performs exactly one behavior under test.
+- **Assert** checks the observable outcome.
+
+Rules:
+
+- One behavior per test and one Act.
+- No logic in the arrange or assert phases. A loop that computes an expected
+  value, an `if` that chooses the assertion, or a conditional in the arrange
+  is a sign the test is doing too much.
+- Multiple assertions are acceptable only when they check one tightly related
+  outcome. If they cannot all move to the bottom after the Act, the test has
+  more than one Act; split it.
+- An exception assertion is still one Act: capture the attempt, then assert on
+  the error type or code.
+
+The existing suites in this repository label the phases explicitly. Two
+concrete patterns to copy:
+
+- `BoardSourceContract.OpensTheInitializedBoard` in
+  `tests/OcFleet.Tests/Contracts/BoardSourceContract.cs` (quoted in section
+  2.3): one Arrange block, one `Open` Act, assertions that read the outcome.
+- The `mkdir creates the directory and its missing parents` case in
+  `plugin/test/contracts/filesystem.ts` (quoted in section 2.3): the directory
+  path is arranged, `mkdir` is the only Act, and the assertion checks the
+  observable result.
+
+Follow that style for new tests.
+
+## 7. Commands, queries, and shared boundary types
+
+Every system the fleet writes separates read paths from write paths (CQRS in
+the narrow, in-process sense). This is not a second architecture beside the
+testing program; it is the same dependency direction applied to reads and
+writes.
+
+- **Commands** mutate state through narrow command handlers and write ports.
+  A command handler does not receive a query port or a concrete store.
+- **Queries** return read models through separate query handlers and read
+  ports. A query handler has no write path at all.
+- Do not share a mutable read/write model where separation is practical. A
+  read model is an immutable projection; it may carry a domain snapshot, but it
+  must not expose the write API, a mutable store, or a connection.
+- Command and query handlers are injected at composition roots.
+- A shared type crossing the boundary is classified deliberately. If the same
+  type is a write request and a read model, split it or state why the shared
+  shape is safe.
+
+The board slice shows the shape. `IBoardReadPort` in
+`src/OcFleet.Core/FleetReadModels.cs` exposes only read members;
+`IBoardWritePort` in `src/OcFleet.Core/FleetCommands.cs` exposes only mutating
+members. Each composition root constructs its handlers over the matching
+adapters. For the CLI, `FleetBoardSource.Open` in
+`src/OcFleet.Cli/Program.cs` (lines 890-897) creates `BoardQueryHandler` over
+`FleetBoardReadAdapter` and `BoardCommandHandler` over
+`FleetBoardWriteAdapter`; the engine's `FleetBoardSource.Open` in
+`src/OcFleet.Engine/Program.cs` (lines 1859-1860) does the same, and the
+daemon's `FleetBoardStatusReadPort.ReadStatus` in
+`src/OcFleet.Daemon/Program.cs` (line 955) uses the read handler alone.
+
+The narrow-port wiring does not live in `src/OcFleet.Cli/Composition.cs` or
+`src/OcFleet.Core/BoardStore.cs`. `Composition.CreateHost` wires only the
+process-level adapters — console, environment, git probe, root locator, and the
+SQLite board source — and contains no command logic. `SqliteBoardSource.Open`
+in `src/OcFleet.Core/BoardStore.cs` implements the storage adapter and
+constructs the delivery handlers it opens with; it never chooses an
+`IBoardReadPort` or `IBoardWritePort` implementation. The port wiring lives in
+the `*Source` classes at each entry point.
+
+Test each side with its own port double:
+
+- `tests/OcFleet.Tests/BoardQueryCoverageTests.cs` uses a fake read port and
+  asserts the read model returned by each query.
+- `tests/OcFleet.Tests/BoardCommandCoverageTests.cs` uses a recording write
+  port and asserts each write is forwarded exactly once.
+- `QueryHandlersDependOnlyOnQueryPorts` and
+  `GuardrailRejectsAQueryHandlerThatDependsOnAWritePort` in
+  `tests/OcFleet.Tests/ArchitectureGuardrailTests.cs` pin that a query handler
+  can reach only read ports and a command handler only write ports.
+
+For the full rule and the guardrail, see [CQRS.md](CQRS.md); the portable
+form is [CQRS-PLAYBOOK.md](CQRS-PLAYBOOK.md).
+
+## 8. Coverage is a floor, not behavior coverage
+
+Metric coverage is enforced at 100% for every metric on hand-written product
+code: line, branch, and method for the .NET projects; statements, branches,
+functions, and lines for the plugin. The exact commands, exclusions, and
+negative proof live in [COVERAGE.md](COVERAGE.md).
+
+Coverage proves that a line or branch executed. It does not prove that the
+behavior is correct, meaningful, or protected. A suite can reach 100% while
+asserting almost nothing.
+
+Therefore:
+
+- Write tests for behavior first; use coverage to find gaps, not to define the
+  test list.
+- Never lower a threshold, add an exclusion for hand-written code, or skip a
+  test to reach the floor.
+- Never add an integrated test solely to raise a number.
+- Prefer refactoring toward an injected collaborator or a narrow port over
+  hiding the hard-to-test code behind an exclusion.
+- Generated-code exclusions are limited to documented generated code and
+  unavoidable platform shims.
+
+## 9. Anti-patterns and the replacement
+
+| Anti-pattern | Why it fails | Replace with |
+| --- | --- | --- |
+| Integrated test used as our safety net | Couples several of our behaviors; failure does not localize | Microtests, collaboration tests, contract tests; keep integration thin |
+| Mocking a type we do not own | Couples tests to a third-party implementation | Narrow owned port plus an adapter tested at the real boundary |
+| Service locator | Hides dependencies and makes behavior depend on ambient state | Constructor or method injection from the composition root |
+| Singleton or static mutable state | Hides lifetime and coupling; makes tests order-dependent | One instance created at the composition root and injected |
+| Test-only singleton setter | Works around hidden coupling instead of fixing it | Inject the collaborator; at most a transient refactoring step |
+| Inheritance-based reuse | Couples the subclass to the superclass implementation | Composition and delegation; use inheritance only as a temporary design probe |
+| Signature-only contract test | Proves a method exists, not what clients rely on | Assert semantic results, side effects, and error classes |
+| Coverage-driven test | Exercises code without stating behavior | Write the behavior first and let coverage report gaps |
+| Wide port exposing the whole SDK | Makes the boundary hard to fake and hard to describe | Narrow port with only the behavior clients need |
+| Business logic in the entry point | Cannot be tested without the whole graph | Move the decision down to an injected subject |
+| Shared mutable read/write model | A query can accidentally mutate and hide coupling | Separate read models and write requests |
+| Private double that drifts from the adapter | Collaboration tests pass while production fails | Run the double through the shared contract suite |
+
+## 10. Rule map
+
+| Rule | What the playbook requires | Where this document covers it |
+| --- | --- | --- |
+| R-0001 | 100% line, branch, and method coverage for .NET and 100% statements, branches, functions, and lines for the plugin; never lower thresholds, add hand-written exclusions, or skip tests | Section 8; the commands and exclusions stay in [COVERAGE.md](COVERAGE.md) |
+| R-0003 | Classify every test as state-based unit, collaboration, contract, or true external-boundary integration; do not use integrated tests for our own correctness; document why each integration test is a true boundary; contract tests check semantics; do not mock unowned types | Sections 1, 2, 3, and 5; the four-kind table in section 2 and the contract/crash-double rules in section 5 |
+| R-0004 | Depend on narrow abstractions at boundaries; push implementation choices to composition roots; inject collaborators; no service locators, singletons, static mutable state, or inheritance-based reuse; wrap third-party APIs in adapters and test the adapter at the real boundary; no mocking unowned types | Sections 3, 4, and 9 |
+| R-0010 | Arrange-Act-Assert, one behavior per test, no logic in the arrange or assert phases | Section 6; concrete evidence: `BoardSourceContract.OpensTheInitializedBoard` in `tests/OcFleet.Tests/Contracts/BoardSourceContract.cs` and the `mkdir creates the directory and its missing parents` case in `plugin/test/contracts/filesystem.ts` |
+| R-0011 | Commands write through narrow command handlers and write ports; queries read through separate query ports and never mutate; handlers injected at composition roots; shared boundary types classified deliberately | Section 7; the full guardrail is in [CQRS.md](CQRS.md) |
+
+## 11. Adoption checklist
+
+Use this list when starting a system or reviewing one that already exists.
+
+1. List every unowned boundary: database, network, filesystem, process,
+   platform SDK, clock, identity source.
+2. Define one narrow owned port per boundary. Keep read and write halves
+   separate.
+3. Implement each port in an adapter and give the adapter one thin true
+   external-boundary integration test with a stated reason.
+4. Create the composition root. Wire all adapters there; keep business logic
+   out of it.
+5. Add a contract suite per port. Run it against the production adapter and
+   every exported fake.
+6. Add crash-test doubles for the failure classes clients rely on, and pin each
+   one with the matching contract case.
+7. Classify every test. Delete or split any test that depends on more than one
+   of our own non-trivial behaviors.
+8. Make every test follow Arrange-Act-Assert with one Act.
+9. Split commands and queries. Test each side with its own port double.
+10. Turn on the coverage floor. Fix behavior gaps by writing behavior tests or
+    refactoring; never by excluding hand-written code.
+
+## Primary sources
+
+The boundary-testing and Dependency Inversion Principle vocabulary in this
+playbook follows J.B. Rainsberger's series on
+[The Code Whisperer](https://blog.thecodewhisperer.com/). The primary-source
+links are collected at the end of [TESTING.md](TESTING.md).
