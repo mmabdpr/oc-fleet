@@ -243,6 +243,12 @@ This is board coordination, not a reason to add a new engine feature.
   review state in the body.
 - Put the changed paths you can establish in `touches`; leave unknown paths out
   rather than guessing.
+- When the item adds or changes a read path, a write path, or persistence in an
+  external system, require a `CQRS:` declaration in the task body: read/write
+  impact, command/query boundary, read-model plan, and guardrail. Docs-only or
+  read-only items record `CQRS: not applicable — <one-line reason>`. Keep it
+  risk-based; do not add the declaration to tasks that change no state. The
+  portable checklist and a worked example are in `docs/CQRS.md`.
 - Deduplicate against the board by title/URL before adding. Do not import
   closed or already-merged work as active tasks.
 - If the CLI is missing or unauthenticated, report the exact error and continue
@@ -462,9 +468,12 @@ work, not ordinary tasks.
 
 Reviewer brief: task id, worktree, branch, head SHA, acceptance criteria,
 applicable project rules (quote every `must` rule verbatim), the diff base
-(`fleet/integration`), and the commit messages for authorship, Conventional
-Commit, and internal-metadata checks. The reviewer inspects, does not edit, and
-returns a verdict. Record it with `fleet_review`:
+(`fleet/integration`), the task's `CQRS:` declaration when it has one, and the
+commit messages for authorship, Conventional Commit, and internal-metadata
+checks. The reviewer inspects, does not edit, and returns a verdict. Reject a
+query-to-write dependency and a command handler that bypasses its write port as
+S1. A declared write path with no guardrail is S1 unless the task records why no
+automated check is practical. Record it with `fleet_review`:
 
 ```text
 fleet_review({
@@ -483,8 +492,10 @@ loss, security, a violated acceptance criterion, or a violated project `must`
 rule. Do not block on style or speculative improvements.
 
 Verifier brief: exact acceptance commands, applicable project `must` rules,
-and worktree. It only runs checks and reports PASS/FAIL with command output.
-Record with:
+worktree, the task's `CQRS:` declaration when it has one, and the guardrail
+command it names. For a declared read/write path, confirm the guardrail test is
+present and green; a missing or skipped guardrail is FAIL. It only runs checks
+and reports PASS/FAIL with command output. Record with:
 
 ```text
 fleet_verify({
@@ -508,9 +519,12 @@ branch. The task stays in review.
 
 After delivery, ask an **independent reviewer model** to review the PR/MR diff
 at the delivered head. Do not reuse the implementer's reasoning and do not
-simply wait for a platform approval that no one will submit. Record the
-reviewer's verdict with `fleet_delivery_review` (reviewer, verdict, summary).
-A `BLOCK` or `INSUFFICIENT` sends the task back for changes; do not merge.
+simply wait for a platform approval that no one will submit. Give that reviewer
+the task's `CQRS:` declaration when it has one and require it to reject a
+query-to-write dependency or a command handler that bypasses its write port.
+Record the reviewer's verdict with `fleet_delivery_review` (reviewer, verdict,
+summary). A `BLOCK` or `INSUFFICIENT` sends the task back for changes; do not
+merge.
 
 `fleet_delivery` refreshes CI checks, remote review state, mergeability, and
 merge state. `fleet_merge_pr` is the only way to finish a remote-backed task:
@@ -592,6 +606,9 @@ A task is done only when:
 
 - its acceptance commands ran in the task worktree with exact evidence;
 - every applicable project `must` rule was respected and checked;
+- an external-system task that changes a read path, a write path, or
+  persistence has its `CQRS:` declaration satisfied, and its guardrail ran or
+  the task records why no automated check is practical;
 - its required risk-based reviews are recorded;
 - a risky task has a PASS verification;
 - the worktree is clean and its HEAD did not move after review;
@@ -623,6 +640,7 @@ TASK: <id> — <title>
 ROOT: <absolute project root>
 WORKTREE: <absolute worktree>
 BRANCH: <fleet/id>
+CQRS: <the task's declaration, or "none">
 BOARD TOOLS: fleet_* (use the plugin tools; never run fleetctl/fleetd)
 
 First call: fleet_show({ "id": "<id>" })
@@ -633,6 +651,11 @@ Acceptance criteria and touches are in the task. Implement only that slice.
 Rules:
 - Work only in WORKTREE. Never touch the main checkout or another worktree.
 - A project must rule outranks convenience. Never introduce a known violation.
+- If this task declares `CQRS:`, implement to that boundary: queries never
+  write, commands reach state only through their write port, and the named
+  guardrail test exists. If the declaration is missing for a task that changes
+  an external read/write path or persistence, stop and report `BLOCKED`; do not
+  invent a boundary. A task that changes no state needs no declaration.
 - If this task fixes a bug, note the reusable prevention in your submit evidence
   so the orchestrator can record a prevention rule or gate.
 - Commit logical checkpoints. Do not push, create PRs, or run gh/glab.
@@ -672,12 +695,22 @@ BRANCH: <branch>   HEAD: <sha>
 DIFF BASE: fleet/integration (or the branch recorded in the task)
 ACCEPTANCE: <verbatim>
 PROJECT RULES: <every applicable must rule, verbatim; include rule IDs>
+CQRS: <the task's declaration, or "not applicable — <reason>"; "none" when the
+  task changes no state>
 
 Call fleet_show({ "id": "<id>" }) (reviews false) and fleet_rules({ "touches":
 [...] }). Inspect the actual diff with
 `git -C WORKTREE diff fleet/integration...HEAD` and the files it touches.
 Check correctness, security, data integrity, failure handling, and whether the
 acceptance criteria and applicable project must rules are actually met.
+
+For a task with a CQRS declaration, check it against the diff: a query handler
+may not depend on a write port, repository, or store write; a command handler
+must reach state only through its named write port; the read model must not
+expose mutation; and the named guardrail must exist and cover the split. A
+query-to-write dependency or a bypassed write port is S1. If the task changes an
+external read/write path and has no declaration, that is S1 too. Do not demand a
+declaration from a task that changes no state.
 
 Return exactly:
 VERDICT: APPROVE | APPROVE_WITH_NOTES | BLOCK | INSUFFICIENT
@@ -704,10 +737,13 @@ WORKTREE: <absolute path>
 HEAD: <sha>
 ACCEPTANCE COMMANDS: <verbatim>
 PROJECT MUST RULES: <every applicable rule, verbatim; include rule IDs>
+CQRS GUARDRAIL: <the guardrail command from the task's declaration, or "none">
 EXPECTED: <what success looks like>
 
 Call fleet_rules({ "touches": [...] }) before running checks. Apply every
-applicable must rule as an additional check. Report PASS or FAIL with the exact
+applicable must rule as an additional check. When the task declares a write
+path, run the named CQRS guardrail and confirm it covers the read/write split;
+a missing or skipped guardrail is FAIL. Report PASS or FAIL with the exact
 commands, exit codes, and concise output. If a must rule is violated, FAIL and
 cite the rule ID.
 Use fleet_verify({ "id": "<id>", "status": "PASS|FAIL", "evidence": "..." }).

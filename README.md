@@ -211,7 +211,9 @@ policy, and the board remains the durable record if it is retired.
 
 ## The loop
 
-1. **Refine** a small task: acceptance command, touches, size, risk.
+1. **Refine** a small task: acceptance command, touches, size, risk. When the
+   task changes a read path, a write path, or persistence in an external system,
+   add the `CQRS:` declaration described below.
 2. **Claim** it. `fleet_claim_next` tries the ready queue, promotes an
    actionable backlog task when no ready task is claimable, atomically checks
    dependencies, the automatic capacity budget, retry limits, and file-touch
@@ -324,6 +326,27 @@ task to `ready` with the finding in its checkpoint. If only one reviewer role
 is available, `fleet_finish` with a `degraded_review` reason records the
 compromise instead of silently lowering the bar. Verification must pass on the
 current commit; approvals for an old commit do not count after rework.
+
+## Command/query declarations
+
+Work that touches an external system or its persistence separates reads from
+writes. The task body carries a short, risk-based declaration:
+
+```text
+CQRS:
+Read/write impact: <state read; state mutated; external calls that read vs write>
+Command/query boundary: <commands and their write port; queries and their read port>
+Read-model plan: <projection shape and source; freshness; separate read store? no, or its own task>
+Guardrail: <test or check that proves queries cannot write and commands use the write port>
+```
+
+A docs-only or read-only task records `CQRS: not applicable — <reason>` instead;
+the declaration is not ceremony for every card. Reviewers reject a query that
+depends on a write path and a command that bypasses its write port. Verifiers
+run the named guardrail and fail when it is missing or skipped. The fields work
+the same in any language: a module boundary, interface, trait, or protocol
+counts as a port. See [`docs/CQRS.md`](docs/CQRS.md) for the checklist, a sample
+external task, and a worked review.
 
 ## Autonomy policy
 

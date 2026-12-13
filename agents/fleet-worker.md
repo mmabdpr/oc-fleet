@@ -157,6 +157,13 @@ the product, negotiate scope, delegate, push, or ask the user.
 - Follow the repository's conventions, formatters, and test patterns.
 - Treat every applicable project `must` rule as part of the acceptance
   criteria. Do not introduce a known violation.
+- If the task declares `CQRS:`, implement to that boundary: queries never take a
+  write path, commands reach state only through their named write port, and the
+  declared guardrail test exists and fails when the split is broken. Keep
+  handlers wired at the composition root. If the declaration is missing for a
+  task that changes an external read/write path or persistence, stop and report
+  `BLOCKED`; do not invent a boundary. A task that changes no state needs no
+  declaration.
 - If this change fixes a bug, record the concrete prevention in your submit
   evidence: rule, linter, test, or gate. The orchestrator records it durably.
 - Add or update tests for the behavior you change. Never weaken an existing test
