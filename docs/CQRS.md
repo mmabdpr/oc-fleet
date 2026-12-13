@@ -9,8 +9,9 @@ eroding. It is normative for new and changed code, together with
 CQRS here means a narrow, in-process split, not an event-sourced system and not
 a second architecture layered beside the testing program. Commands mutate state
 through command handlers and write ports. Queries return read models through
-query handlers and read ports. A query handler has no write path at all, and a
-command handler cannot reach a read model or a shared store.
+query handlers and read ports. A query handler has no write path at all. A
+command handler reaches state only through a narrow write port; the deliberate
+sync exception is described under "Ports and shared stores".
 
 ## The two paths
 
@@ -25,14 +26,15 @@ it:
 | `BoardCommandHandler` | `IBoardWritePort` | add, update, refine, claim, submit, finish, archive, block |
 | `DeliveryStateCommandHandler` | `IDeliveryWritePort` | save and update persisted delivery state |
 | `DeliveryCommandHandler` | `IDeliveryCommandPort` | deliver, refresh, record review, merge |
-| `BoardTaskCommandHandler` (CLI) | `IBoardTaskCommandPort` | dependency, session, lease, review, verification, integration, recovery |
+| `BoardTaskCommandHandler` (CLI) | `IBoardTaskCommandPort` | dependency, session, lease, review, verification, integration, recovery, garbage collection, unblock, retry, assumptions |
 | `BoardTaskCommandHandler` (engine) | `IBoardTaskCommandPort` | the CLI set plus attachments, cancel, restore |
 | `SyncCommandHandler` | `ISyncCommandStore`, `ISyncWriterFactory`, `ISyncBoardWriter` | sync enable/disable/now, remote and local writes |
 
 A command handler must have at least one command port. It may also receive a
 coordination port (`ISyncClock`, `ISyncLock`) that neither reads a read model
-nor exposes a write path. It must not receive a query port, a concrete board,
-or any other type that mixes reads and writes.
+nor exposes a write path. It must not receive a query port or a concrete board,
+and no command port may extend a query port, except for the deliberate sync
+ports described under "Ports and shared stores".
 
 ### Queries
 
@@ -59,20 +61,23 @@ only the narrow half it needs:
 - `FleetDeliveries` implements `IDeliveryReadPort` and `IDeliveryWritePort`.
 - `SyncStoreAccess` wraps `FleetSyncStore` and implements `ISyncCommandStore`,
   which extends `ISyncQueryStore`.
-- `SyncBoardAccess` wraps the board source (`FleetBoard`) and implements
-  `ISyncBoardWriter`, which extends `ISyncBoardReader`.
+- `SyncBoardAccess` wraps the board source (`IBoardSource`) and implements
+  `ISyncBoardWriter`, which extends `ISyncBoardReader`; it opens the concrete
+  `FleetBoard` lazily on first use.
 
 The concrete stores do not expose a combined port by themselves: `FleetBoard`
 implements only `IDeliveryCommandPort`, and `FleetSyncStore` implements no port
 at all. The read, write, task, metrics, and detail adapters used by the CLI and
-engine wrap `FleetBoard` the same way. Handlers never receive the concrete
-adapter or an interface that exposes both halves.
+engine wrap `FleetBoard` the same way. Outside the sync command path, handlers
+never receive the concrete adapter or an interface that exposes both halves.
 
-The one deliberate exception is a write port that includes read members for
-validation, such as `ISyncCommandStore`. It is still a write port because it
-exposes mutation; a query handler may not depend on it. Read members on a write
-port exist so a command can validate its change without a second dependency,
-not so a query can reuse the command side.
+The one deliberate exception is the sync command path. `ISyncCommandStore`,
+`ISyncWriterFactory`, and `ISyncBoardWriter` are write ports that extend
+`ISyncQueryStore`, `ISyncReaderFactory`, and `ISyncBoardReader` respectively,
+and `SyncCommandHandler` is the only handler that receives any of them. They are
+still write ports because they expose mutation; a query handler may not depend
+on them. The read members exist so the command can validate or discover its own
+change without a second dependency, not so a query can reuse the command side.
 
 ## Read-model rules
 
@@ -114,10 +119,11 @@ business logic.
 - `src/OcFleet.Daemon/Program.cs` — the daemon's status read goes through
   `BoardQueryHandler` over `FleetBoardReadAdapter`; it has no board write path.
 - `src/OcFleet.Core/FleetSync.cs` — `FleetSyncService` is the sync composition
-  point: it builds `SyncStoreAccess`, a provider factory, `SyncBoardAccess`,
-  the clock, and the lock, then constructs `SyncQueryHandler` and
-  `SyncCommandHandler`. Entry points may construct the handlers directly; the
-  facade exists only to preserve the older service API.
+  point: it creates `SyncStoreAccess`, a provider factory, and `SyncBoardAccess`,
+  supplies the system clock (`SystemSyncClock.Instance`) and the lock, then
+  constructs `SyncQueryHandler` and `SyncCommandHandler`. Entry points may
+  construct the handlers directly; the facade exists only to preserve the older
+  service API.
 
 The dispatch facades (`FleetBoardAdapter` in the CLI and engine) are not
 handlers. They map each public operation to exactly one handler and keep reads
@@ -137,9 +143,13 @@ production assemblies:
    `QueryHandler`, or when its constructor takes a query, command, or
    coordination port. Every relevant type must be one of the classified
    handlers, or one of the pinned coordination consumers (`FleetSyncService`,
-   `GithubKanbanProvider`), so a new handler cannot enter the codebase without
-   being classified. A pinned coordination consumer may take coordination ports
-   but not query or command ports.
+   `GithubKanbanProvider`). A type that declares its role by name suffix is
+   discovered even when it takes only concrete stores, so a new
+   `*CommandHandler` or `*QueryHandler` cannot enter unclassified. A type with
+   neither shape, such as `FooHandler` taking only `FleetBoard`, is outside this
+   check; the guard does not infer a handler role from method shapes. A pinned
+   coordination consumer may take coordination ports but not query or command
+   ports.
 4. Every catalog port must be implemented by a concrete production type: the
    port interface itself and an abstract class do not count, so the catalog
    cannot become a list of dead types.
@@ -148,12 +158,13 @@ The dependency rule is behavior-based, not a naming convention. It inspects the
 actual constructor dependency graph, and the deliberate probe types run through
 the same rule functions: a query handler that depends on `IBoardWritePort`
 fails, a command handler that depends on `FleetBoard` instead of a write port
-fails, a catalog port with no concrete implementer fails, and a handler-shaped
-type whose constructor takes a concrete store fails the pinned-set check.
-Negative controls show that a query handler over a read port and a command
-handler over a write port pass. Names are used only to recognize a handler role
-for the pinned-set gate; the pass/fail dependency check reads the constructor
-graph. If the guard is ever weakened, those probes fail first.
+fails, a pinned coordination consumer that depends on a query or command port
+fails, a catalog port with no concrete implementer fails, and a type named
+`*CommandHandler` whose constructor takes only a concrete store fails the
+pinned-set check. Negative controls show that a query handler over a read port
+and a command handler over a write port pass. Names are used only to recognize a
+handler role for the pinned-set gate; the pass/fail dependency check reads the
+constructor graph. If the guard is ever weakened, those probes fail first.
 
 The guard has a deliberate limit: it sees constructor wiring, not method
 bodies, fields set outside the constructor, reflection, or a service locator.
