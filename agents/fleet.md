@@ -544,11 +544,15 @@ declares a boundary. Record the reviewer's verdict with `fleet_delivery_review`
 for changes; do not merge.
 
 `fleet_delivery` refreshes CI checks, remote review state, mergeability, and
-merge state. `fleet_merge_pr` is the only way to finish a remote-backed task:
-it requires green checks, an approving fleet delivery review or remote review
-with no changes requested, and `MERGEABLE`, then merges, records the remote
-merge SHA, and marks the task Done. Workers still do not push, create PRs, or
-run `gh`/`glab`; the orchestrator may.
+merge state. For a stacked child whose parent has merged it also retargets the
+request: it rebases only the child's own commits onto the configured base,
+force-pushes the child branch with a lease, and edits the request base. A merged
+or closed child request, or a worktree head that is neither the submitted nor
+the delivered head, is left untouched. `fleet_merge_pr` is the only way to
+finish a remote-backed task: it requires green checks, an approving fleet
+delivery review or remote review with no changes requested, and `MERGEABLE`,
+then merges, records the remote merge SHA, and marks the task Done. Workers
+still do not push, create PRs, or run `gh`/`glab`; the orchestrator may.
 
 `fleet_integrate` with `{ "auto": true }` remains for local-only repositories
 with no `origin` remote. It merges finished branches into `fleet/integration`,

@@ -238,7 +238,8 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
     /// <summary>
     /// Refresh CI, review, mergeability, and merge state from the remote. A
     /// stacked child whose parent has merged is retargeted here as well, so an
-    /// out-of-band parent merge cannot leave the request on a stale base.
+    /// out-of-band parent merge cannot leave the request on a stale base. An
+    /// out-of-band merged or closed child request is left alone.
     /// </summary>
     public DeliveryRecord RefreshDelivery(string taskId, string actor = "fleet") =>
         RefreshDeliveryCore(taskId, actor, requireOpen: false);
@@ -261,14 +262,20 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             throw new FleetException($"delivery for {taskId} has no PR/MR number", "delivery_incomplete");
         }
 
+        // A stacked retarget reads the child request before it writes, so the
+        // refreshed record it returns is already current. Every other refresh
+        // still reads the request once after the stack handling.
+        var skipRefresh = false;
         if (retargetStack)
         {
-            record = RetargetRefreshedStack(taskId, record, actor);
+            (record, skipRefresh) = RetargetRefreshedStack(taskId, record, actor);
         }
 
-        var updated = record.Provider == "gitlab"
-            ? RefreshGitlab(record, requireOpen, failOnProviderError)
-            : RefreshGithub(record, requireOpen, failOnProviderError);
+        var updated = skipRefresh
+            ? record
+            : record.Provider == "gitlab"
+                ? RefreshGitlab(record, requireOpen, failOnProviderError)
+                : RefreshGithub(record, requireOpen, failOnProviderError);
         updated = updated with
         {
             TaskId = taskId,
@@ -286,27 +293,43 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
     /// its stack state is cleared. The parent is refreshed first so a request
     /// merged outside the fleet is seen, and the same guards as a delivery run
     /// block an unusable parent before anything is rewritten. A child request
-    /// that already merged or closed, or one with an explicit base override,
-    /// is left alone. A parent that is still live leaves the record untouched,
-    /// so an ordinary refresh stays a read.
+    /// with an explicit base override, or a parent that is still live, leaves
+    /// the record untouched, so an ordinary refresh stays a read. Once a
+    /// retarget is due the child request is read again strictly before any
+    /// write: an out-of-band merged or closed request is returned fresh and
+    /// never rebased, pushed, or base-edited.
     /// </summary>
-    private DeliveryRecord RetargetRefreshedStack(string taskId, DeliveryRecord record, string actor)
+    private (DeliveryRecord Record, bool SkipRefresh) RetargetRefreshedStack(
+        string taskId,
+        DeliveryRecord record,
+        string actor)
     {
         if (record.StackParentId is null
             || record.Merged
             || record.Closed
             || !string.IsNullOrWhiteSpace(record.BaseBranchOverride))
         {
-            return record;
+            return (record, false);
         }
 
         var task = GetTask(taskId);
         RefreshStackParent(record, actor);
         var plan = ResolveDeliveryPlan(task, record);
         EnsureStackParentAvailable(task, record, plan);
-        return ShouldRetarget(record, plan)
-            ? RetargetRefreshedDelivery(task, record, plan, actor)
-            : record;
+        if (!ShouldRetarget(record, plan))
+        {
+            return (record, false);
+        }
+
+        var current = record.Provider == "gitlab"
+            ? RefreshGitlab(record, requireOpen: false, failOnProviderError: true)
+            : RefreshGithub(record, requireOpen: false, failOnProviderError: true);
+        if (current.Merged || current.Closed)
+        {
+            return (current, true);
+        }
+
+        return (RetargetRefreshedDelivery(task, current, plan, actor), false);
     }
 
     /// <summary>
@@ -333,8 +356,22 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             throw new FleetException("worktree has uncommitted changes", "dirty_worktree");
         }
 
+        // The rebase rewrites the branch and the retarget records the result as
+        // the reviewed head, so the worktree must still be the delivered or
+        // submitted head. Anything else is unreviewed work that must never be
+        // force-pushed under the request.
+        var head = Head(worktree);
+        if (!string.IsNullOrWhiteSpace(task.HeadSha)
+            && !string.Equals(head, task.HeadSha, StringComparison.Ordinal)
+            && !string.Equals(head, previous.HeadSha, StringComparison.Ordinal))
+        {
+            throw new FleetException(
+                $"worktree HEAD {head} does not match reviewed HEAD {task.HeadSha}",
+                "candidate_moved");
+        }
+
         var branch = previous.Branch;
-        var head = RetargetStackedBranch(task, previous, plan, worktree);
+        head = RetargetStackedBranch(task, previous, plan, worktree);
         var push = _deliveryProcess.Git(worktree, PushArguments(worktree, branch, retarget: true));
         if (push.ExitCode != 0)
         {
@@ -452,7 +489,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         // request closed outside the fleet is seen on the child's first merge
         // attempt, then run the guard before any rewrite or merge command.
         RefreshStackParent(record, actor);
-        EnsureStackParentAvailable(task, record);
+        EnsureStackParentAvailable(task, record, requireRetargetableParent: true);
 
         if (!string.Equals(record.ChecksState, "success", StringComparison.Ordinal))
         {
@@ -701,12 +738,16 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
     /// base, so the parent's availability is irrelevant and the merge reconcile
     /// moves the request onto that base before merging. When the resolved plan
     /// moves the child onto a different parent the recorded parent no longer
-    /// gates the delivery.
+    /// gates the delivery. The merge path also requires the parent task to
+    /// exist and stay uncancelled after it merged: that path opts out of the
+    /// refresh retarget, so it must ask the operator to refresh the child
+    /// rather than merge onto a base that is gone.
     /// </summary>
     private void EnsureStackParentAvailable(
         FleetTask task,
         DeliveryRecord? previous,
-        DeliveryStackPlan? plan = null)
+        DeliveryStackPlan? plan = null,
+        bool requireRetargetableParent = false)
     {
         if (previous?.StackParentId is not { } parentId)
         {
@@ -731,14 +772,6 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             .FirstOrDefault(candidate => string.Equals(candidate.Id, parentId, StringComparison.Ordinal));
         var parent = DeliveryQueries.Status(parentId).Delivery;
 
-        // A merged request is already in the configured base even when the
-        // parent task was archived, cancelled, or lost its branch after the
-        // merge. The child can therefore retarget without the branch.
-        if (parent is { Merged: true })
-        {
-            return;
-        }
-
         var parentBranch = parentTask?.Branch;
         if (string.IsNullOrWhiteSpace(parentBranch))
         {
@@ -751,6 +784,27 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         }
 
         var branch = parentBranch ?? "unknown branch";
+
+        // The merge path opts out of the refresh retarget, so a parent task
+        // deleted or cancelled after it merged would otherwise merge the child
+        // onto a stale base. Require a refresh retarget instead.
+        if (requireRetargetableParent && parentTask is null)
+        {
+            throw ParentUnavailable(task.Id, parentId, branch, "has been deleted from the board");
+        }
+
+        if (requireRetargetableParent && parentTask is { Status: TaskStatus.Cancelled })
+        {
+            throw ParentUnavailable(task.Id, parentId, branch, "was cancelled");
+        }
+
+        // A merged request is already in the configured base even when the
+        // parent task was archived or lost its branch after the merge. The
+        // child can therefore retarget without the branch.
+        if (parent is { Merged: true })
+        {
+            return;
+        }
 
         if (parentTask is null)
         {
