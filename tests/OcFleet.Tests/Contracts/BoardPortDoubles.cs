@@ -38,6 +38,15 @@ public sealed class MemoryBoardProbe : IBoardProbe
 
     public void MarkInitialized(string root) => _states[root] = MemoryBoardState.Initialized;
 
+    /// <summary>
+    /// The state recorded for <paramref name="root"/>, or <see langword="null"/>
+    /// when no arrangement recorded one. Clients only see <see cref="HasBoard(string)"/>,
+    /// so the shared probe contract asserts this state to prove each arrangement
+    /// is explicit rather than a no-op.
+    /// </summary>
+    public MemoryBoardState? State(string root) =>
+        _states.TryGetValue(root, out var state) ? state : null;
+
     public bool HasBoard(string root)
     {
         Roots.Add(root);

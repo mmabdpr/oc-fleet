@@ -62,18 +62,12 @@ export type SessionContractSubject = {
     client: SessionClient
     calls: SessionCall[]
     created: SessionRecord
-    listed: readonly SessionRecord[]
     messages: readonly SessionMessage[]
     forms: readonly SessionForm[]
 }
 
-export type SessionHostFixture = {
+export type SessionHostFixture = Omit<SessionContractSubject, "client"> & {
     host: SessionHost
-    calls: SessionCall[]
-    created: SessionRecord
-    listed: readonly SessionRecord[]
-    messages: readonly SessionMessage[]
-    forms: readonly SessionForm[]
 }
 
 function sessionRecord(id: string, overrides: Partial<SessionRecord> = {}): SessionRecord {
@@ -88,31 +82,122 @@ function sessionRecord(id: string, overrides: Partial<SessionRecord> = {}): Sess
     }
 }
 
-const LISTED_SESSION = sessionRecord("ses_listed")
+const ROOT_SESSION = sessionRecord("ses_root", { time: { updated: 10 } })
+const CHILD_SESSION = sessionRecord("ses_child", { parentID: ROOT_SESSION.id, time: { updated: 20 } })
+const ARCHIVED_SESSION = sessionRecord("ses_archived", { time: { archived: 5 } })
+const OTHER_DIRECTORY_SESSION = sessionRecord("ses_other", { location: { directory: "/other" } })
+const LOOP_SESSION = sessionRecord("ses_loop", {
+    parentID: ROOT_SESSION.id,
+    agent: "fleet-loop",
+    title: "Fleet loop",
+})
+const CREATE_INPUT = { title: "Fleet loop", agent: "fleet-loop", parentID: "ses_parent" } as const
+const CREATED_SESSION = sessionRecord("ses_created", CREATE_INPUT)
+const SEEDED_SESSIONS = [ROOT_SESSION, CHILD_SESSION, ARCHIVED_SESSION, OTHER_DIRECTORY_SESSION, LOOP_SESSION]
 const CONTEXT_MESSAGES: readonly SessionMessage[] = [{ type: "assistant", text: "working", tokens: { input: 7 } }]
 const FORM_LIST: readonly SessionForm[] = [{ title: "Approval" }]
 
-/** Happy-path host fake: records the calls the adapter forwards. */
+type SessionListInput = Parameters<SessionClient["list"]>[0]
+
+type SessionStore = {
+    get(sessionID: string): SessionRecord
+    list(input: SessionListInput): SessionRecord[]
+    switchAgent(sessionID: string, agent: string): void
+    update(sessionID: string, changes: { title?: string; archived?: boolean }): void
+    remove(sessionID: string): void
+    create(input: { title: string; agent: string; parentID: string }): SessionRecord
+}
+
+/**
+ * In-memory session store shared by the host fixture and the exported memory
+ * client. It is a faithful store rather than a call recorder: `list` applies
+ * every filter, commands mutate stored state, and reads observe earlier writes.
+ */
+function memorySessionStore(): SessionStore {
+    const sessions = new Map<string, SessionRecord>(SEEDED_SESSIONS.map((record) => [record.id, record]))
+    let archiveClock = 0
+
+    const require = (sessionID: string): SessionRecord => {
+        const record = sessions.get(sessionID)
+        if (!record) {
+            throw new Error(`unknown session: ${sessionID}`)
+        }
+        return record
+    }
+
+    return {
+        get: require,
+        list: (input) =>
+            [...sessions.values()].filter((record) => {
+                if (record.location?.directory !== input.directory) {
+                    return false
+                }
+                if (input.parentID !== undefined && (record.parentID ?? null) !== input.parentID) {
+                    return false
+                }
+                if (input.archived !== undefined && (record.time.archived !== undefined) !== input.archived) {
+                    return false
+                }
+                return true
+            }),
+        switchAgent: (sessionID, agent) => {
+            sessions.set(sessionID, { ...require(sessionID), agent })
+        },
+        update: (sessionID, changes) => {
+            const record = require(sessionID)
+            if (changes.archived !== undefined) {
+                archiveClock += 1
+            }
+            sessions.set(sessionID, {
+                ...record,
+                title: changes.title ?? record.title,
+                time: {
+                    ...record.time,
+                    archived:
+                        changes.archived === undefined
+                            ? record.time.archived
+                            : changes.archived
+                              ? archiveClock
+                              : undefined,
+                },
+            })
+        },
+        remove: (sessionID) => {
+            require(sessionID)
+            sessions.delete(sessionID)
+        },
+        create: (input) => {
+            const record = sessionRecord(CREATED_SESSION.id, input)
+            sessions.set(record.id, record)
+            return record
+        },
+    }
+}
+
+/** Happy-path host fake: records forwarded calls and keeps faithful session state. */
 export function sessionHostFixture(): SessionHostFixture {
     const calls: SessionCall[] = []
-    const created = sessionRecord("ses_created", { parentID: "ses_parent" })
+    const store = memorySessionStore()
     const host: SessionHost = {
         get: async (input) => {
             calls.push({ method: "get", input })
-            return sessionRecord(input.sessionID)
+            return store.get(input.sessionID)
         },
         list: async (input) => {
             calls.push({ method: "list", input })
-            return { data: [LISTED_SESSION] }
+            return { data: store.list(input) }
         },
         switchAgent: async (input) => {
             calls.push({ method: "switchAgent", input })
+            store.switchAgent(input.sessionID, input.agent)
         },
         update: async (input) => {
             calls.push({ method: "update", input })
+            store.update(input.sessionID, { title: input.title, archived: input.archived })
         },
         remove: async (input) => {
             calls.push({ method: "remove", input })
+            store.remove(input.sessionID)
         },
         context: async (input) => {
             calls.push({ method: "context", input })
@@ -133,7 +218,7 @@ export function sessionHostFixture(): SessionHostFixture {
         },
         create: async (input) => {
             calls.push({ method: "create", input })
-            return created
+            return store.create(input)
         },
         interrupt: async (input) => {
             calls.push({ method: "interrupt", input })
@@ -146,8 +231,7 @@ export function sessionHostFixture(): SessionHostFixture {
     return {
         host,
         calls,
-        created,
-        listed: [LISTED_SESSION],
+        created: CREATED_SESSION,
         messages: CONTEXT_MESSAGES,
         forms: FORM_LIST,
     }
@@ -160,28 +244,27 @@ export function sessionClientSubject(): SessionContractSubject {
         client: createSessionClient(fixture.host),
         calls: fixture.calls,
         created: fixture.created,
-        listed: fixture.listed,
         messages: fixture.messages,
         forms: fixture.forms,
     }
 }
 
 /**
- * In-memory fake of the session port for collaboration tests. It records the
- * same call shapes as the host fixture, so the shared cases cannot tell which
- * implementation they are exercising.
+ * In-memory client for collaboration tests. It records the same call shapes as
+ * the host fixture and runs the same store, so the shared cases cannot tell
+ * which implementation they are exercising.
  */
 export function memorySessionClient(): SessionContractSubject {
     const calls: SessionCall[] = []
-    const created = sessionRecord("ses_created", { parentID: "ses_parent" })
+    const store = memorySessionStore()
     const client: SessionClient = {
         get: async (sessionID) => {
             calls.push({ method: "get", input: { sessionID } })
-            return sessionRecord(sessionID)
+            return store.get(sessionID)
         },
         list: async (input) => {
             calls.push({ method: "list", input })
-            return [LISTED_SESSION]
+            return store.list(input)
         },
         context: async (sessionID) => {
             calls.push({ method: "context", input: { sessionID } })
@@ -193,12 +276,15 @@ export function memorySessionClient(): SessionContractSubject {
         },
         switchAgent: async (sessionID, agent) => {
             calls.push({ method: "switchAgent", input: { sessionID, agent } })
+            store.switchAgent(sessionID, agent)
         },
         update: async (sessionID, changes) => {
             calls.push({ method: "update", input: { sessionID, ...changes } })
+            store.update(sessionID, changes)
         },
         remove: async (sessionID) => {
             calls.push({ method: "remove", input: { sessionID } })
+            store.remove(sessionID)
         },
         compact: async (sessionID) => {
             calls.push({ method: "compact", input: { sessionID } })
@@ -208,7 +294,7 @@ export function memorySessionClient(): SessionContractSubject {
         },
         create: async (input) => {
             calls.push({ method: "create", input })
-            return created
+            return store.create(input)
         },
         interrupt: async (sessionID) => {
             calls.push({ method: "interrupt", input: { sessionID } })
@@ -220,8 +306,7 @@ export function memorySessionClient(): SessionContractSubject {
     return {
         client,
         calls,
-        created,
-        listed: [LISTED_SESSION],
+        created: CREATED_SESSION,
         messages: CONTEXT_MESSAGES,
         forms: FORM_LIST,
     }
@@ -252,39 +337,81 @@ export function deniedSessionHost(): SessionHost {
     }
 }
 
+function sessionIDs(records: readonly SessionRecord[]): string[] {
+    return records.map((record) => record.id).sort()
+}
+
 const queryCases: readonly ContractCase<SessionContractSubject>[] = [
     {
-        name: "get forwards the id and returns the record",
+        name: "get returns the stored record",
         async run(_t, subject) {
             // Act
-            const record = await subject.client.get("ses_one")
+            const record = await subject.client.get(ROOT_SESSION.id)
 
             // Assert
-            assert.deepEqual(subject.calls, [{ method: "get", input: { sessionID: "ses_one" } }])
-            assert.equal(record.id, "ses_one")
+            assert.deepEqual(subject.calls, [{ method: "get", input: { sessionID: ROOT_SESSION.id } }])
+            assert.deepEqual(record, ROOT_SESSION)
         },
     },
     {
-        name: "list forwards filters and unwraps the data array",
+        name: "get rejects an unknown session",
         async run(_t, subject) {
             // Act
-            const records = await subject.client.list({ directory: "/repo", parentID: null, archived: false })
+            const attempt = subject.client.get("ses_unknown")
 
             // Assert
-            assert.deepEqual(subject.calls, [
-                { method: "list", input: { directory: "/repo", parentID: null, archived: false } },
-            ])
-            assert.deepEqual(records, subject.listed)
+            await assert.rejects(attempt, /unknown session/)
+        },
+    },
+    {
+        name: "list applies the directory filter",
+        async run(_t, subject) {
+            // Act
+            const records = await subject.client.list({ directory: "/repo" })
+
+            // Assert
+            assert.deepEqual(subject.calls, [{ method: "list", input: { directory: "/repo" } }])
+            assert.deepEqual(sessionIDs(records), ["ses_archived", "ses_child", "ses_loop", "ses_root"])
+        },
+    },
+    {
+        name: "list applies the root-parent filter",
+        async run(_t, subject) {
+            // Act
+            const records = await subject.client.list({ directory: "/repo", parentID: null })
+
+            // Assert
+            assert.deepEqual(sessionIDs(records), ["ses_archived", "ses_root"])
+        },
+    },
+    {
+        name: "list excludes archived sessions when archived is false",
+        async run(_t, subject) {
+            // Act
+            const records = await subject.client.list({ directory: "/repo", archived: false })
+
+            // Assert
+            assert.deepEqual(sessionIDs(records), ["ses_child", "ses_loop", "ses_root"])
+        },
+    },
+    {
+        name: "list returns only archived sessions when archived is true",
+        async run(_t, subject) {
+            // Act
+            const records = await subject.client.list({ directory: "/repo", archived: true })
+
+            // Assert
+            assert.deepEqual(sessionIDs(records), ["ses_archived"])
         },
     },
     {
         name: "context returns the message list",
         async run(_t, subject) {
             // Act
-            const messages = await subject.client.context("ses_loop")
+            const messages = await subject.client.context(LOOP_SESSION.id)
 
             // Assert
-            assert.deepEqual(subject.calls, [{ method: "context", input: { sessionID: "ses_loop" } }])
+            assert.deepEqual(subject.calls, [{ method: "context", input: { sessionID: LOOP_SESSION.id } }])
             assert.deepEqual(messages, subject.messages)
         },
     },
@@ -292,10 +419,10 @@ const queryCases: readonly ContractCase<SessionContractSubject>[] = [
         name: "forms reads the nested form list",
         async run(_t, subject) {
             // Act
-            const forms = await subject.client.forms("ses_loop")
+            const forms = await subject.client.forms(LOOP_SESSION.id)
 
             // Assert
-            assert.deepEqual(subject.calls, [{ method: "forms", input: { sessionID: "ses_loop" } }])
+            assert.deepEqual(subject.calls, [{ method: "forms", input: { sessionID: LOOP_SESSION.id } }])
             assert.deepEqual(forms, subject.forms)
         },
     },
@@ -306,68 +433,132 @@ const commandCases: readonly ContractCase<SessionContractSubject>[] = [
         name: "switchAgent forwards the session and agent",
         async run(_t, subject) {
             // Act
-            await subject.client.switchAgent("ses_loop", "fleet-loop")
+            await subject.client.switchAgent(LOOP_SESSION.id, "fleet-loop")
 
             // Assert
             assert.deepEqual(subject.calls, [
-                { method: "switchAgent", input: { sessionID: "ses_loop", agent: "fleet-loop" } },
+                { method: "switchAgent", input: { sessionID: LOOP_SESSION.id, agent: "fleet-loop" } },
             ])
+        },
+    },
+    {
+        name: "switchAgent stores the new agent",
+        async run(_t, subject) {
+            // Act
+            await subject.client.switchAgent(LOOP_SESSION.id, "fleet-reviewer")
+
+            // Assert
+            assert.equal((await subject.client.get(LOOP_SESSION.id)).agent, "fleet-reviewer")
         },
     },
     {
         name: "update merges title and archived changes",
         async run(_t, subject) {
             // Act
-            await subject.client.update("ses_loop", { title: "Fleet loop", archived: true })
+            await subject.client.update(LOOP_SESSION.id, { title: "Fleet loop", archived: true })
 
             // Assert
             assert.deepEqual(subject.calls, [
-                { method: "update", input: { sessionID: "ses_loop", title: "Fleet loop", archived: true } },
+                { method: "update", input: { sessionID: LOOP_SESSION.id, title: "Fleet loop", archived: true } },
             ])
+        },
+    },
+    {
+        name: "update stores the title change",
+        async run(_t, subject) {
+            // Act
+            await subject.client.update(LOOP_SESSION.id, { title: "Renamed loop" })
+
+            // Assert
+            assert.equal((await subject.client.get(LOOP_SESSION.id)).title, "Renamed loop")
+        },
+    },
+    {
+        name: "update archives the session",
+        async run(_t, subject) {
+            // Act
+            await subject.client.update(LOOP_SESSION.id, { archived: true })
+
+            // Assert
+            assert.equal(typeof (await subject.client.get(LOOP_SESSION.id)).time.archived, "number")
+        },
+    },
+    {
+        name: "update unarchives the session",
+        async run(_t, subject) {
+            // Arrange
+            await subject.client.update(LOOP_SESSION.id, { archived: true })
+
+            // Act
+            await subject.client.update(LOOP_SESSION.id, { archived: false })
+
+            // Assert
+            assert.equal((await subject.client.get(LOOP_SESSION.id)).time.archived, undefined)
         },
     },
     {
         name: "remove forwards the session id",
         async run(_t, subject) {
             // Act
-            await subject.client.remove("ses_loop")
+            await subject.client.remove(LOOP_SESSION.id)
 
             // Assert
-            assert.deepEqual(subject.calls, [{ method: "remove", input: { sessionID: "ses_loop" } }])
+            assert.deepEqual(subject.calls, [{ method: "remove", input: { sessionID: LOOP_SESSION.id } }])
+        },
+    },
+    {
+        name: "remove deletes the session",
+        async run(_t, subject) {
+            // Act
+            await subject.client.remove(LOOP_SESSION.id)
+
+            // Assert
+            await assert.rejects(subject.client.get(LOOP_SESSION.id), /unknown session/)
         },
     },
     {
         name: "compact forwards the session id",
         async run(_t, subject) {
             // Act
-            await subject.client.compact("ses_loop")
+            await subject.client.compact(LOOP_SESSION.id)
 
             // Assert
-            assert.deepEqual(subject.calls, [{ method: "compact", input: { sessionID: "ses_loop" } }])
+            assert.deepEqual(subject.calls, [{ method: "compact", input: { sessionID: LOOP_SESSION.id } }])
         },
     },
     {
         name: "wait forwards the session id and resolves",
         async run(_t, subject) {
             // Act
-            const result = await subject.client.wait("ses_loop")
+            const result = await subject.client.wait(LOOP_SESSION.id)
 
             // Assert
-            assert.deepEqual(subject.calls, [{ method: "wait", input: { sessionID: "ses_loop" } }])
+            assert.deepEqual(subject.calls, [{ method: "wait", input: { sessionID: LOOP_SESSION.id } }])
             assert.equal(result, undefined)
         },
     },
     {
         name: "create forwards the loop input and returns the session",
         async run(_t, subject) {
-            // Arrange
-            const input = { title: "Fleet loop", agent: "fleet-loop", parentID: "ses_parent" }
-
             // Act
-            const record = await subject.client.create(input)
+            const record = await subject.client.create(CREATE_INPUT)
 
             // Assert
-            assert.deepEqual(subject.calls, [{ method: "create", input }])
+            assert.deepEqual(subject.calls, [{ method: "create", input: CREATE_INPUT }])
+            assert.deepEqual(record, subject.created)
+        },
+    },
+    {
+        name: "get returns the session created earlier",
+        async run(_t, subject) {
+            // Arrange
+            const created = await subject.client.create(CREATE_INPUT)
+            subject.calls.length = 0
+
+            // Act
+            const record = await subject.client.get(created.id)
+
+            // Assert
             assert.deepEqual(record, subject.created)
         },
     },
@@ -375,17 +566,17 @@ const commandCases: readonly ContractCase<SessionContractSubject>[] = [
         name: "interrupt forwards the session id",
         async run(_t, subject) {
             // Act
-            await subject.client.interrupt("ses_loop")
+            await subject.client.interrupt(LOOP_SESSION.id)
 
             // Assert
-            assert.deepEqual(subject.calls, [{ method: "interrupt", input: { sessionID: "ses_loop" } }])
+            assert.deepEqual(subject.calls, [{ method: "interrupt", input: { sessionID: LOOP_SESSION.id } }])
         },
     },
     {
         name: "prompt forwards the queued tick prompt",
         async run(_t, subject) {
             // Arrange
-            const input = { sessionID: "ses_loop", text: "fleet tick", delivery: "queue" as const }
+            const input = { sessionID: LOOP_SESSION.id, text: "fleet tick", delivery: "queue" as const }
 
             // Act
             const result = await subject.client.prompt(input)
@@ -403,23 +594,23 @@ type FailureInvocation = {
 }
 
 const failureInvocations: readonly FailureInvocation[] = [
-    { name: "get", run: (client) => client.get("ses_loop") },
+    { name: "get", run: (client) => client.get(LOOP_SESSION.id) },
     { name: "list", run: (client) => client.list({ directory: "/repo" }) },
-    { name: "context", run: (client) => client.context("ses_loop") },
-    { name: "forms", run: (client) => client.forms("ses_loop") },
-    { name: "switchAgent", run: (client) => client.switchAgent("ses_loop", "fleet-loop") },
-    { name: "update", run: (client) => client.update("ses_loop", { archived: true }) },
-    { name: "remove", run: (client) => client.remove("ses_loop") },
-    { name: "compact", run: (client) => client.compact("ses_loop") },
-    { name: "wait", run: (client) => client.wait("ses_loop") },
+    { name: "context", run: (client) => client.context(LOOP_SESSION.id) },
+    { name: "forms", run: (client) => client.forms(LOOP_SESSION.id) },
+    { name: "switchAgent", run: (client) => client.switchAgent(LOOP_SESSION.id, "fleet-loop") },
+    { name: "update", run: (client) => client.update(LOOP_SESSION.id, { archived: true }) },
+    { name: "remove", run: (client) => client.remove(LOOP_SESSION.id) },
+    { name: "compact", run: (client) => client.compact(LOOP_SESSION.id) },
+    { name: "wait", run: (client) => client.wait(LOOP_SESSION.id) },
     {
         name: "create",
-        run: (client) => client.create({ title: "Fleet loop", agent: "fleet-loop", parentID: "ses_parent" }),
+        run: (client) => client.create(CREATE_INPUT),
     },
-    { name: "interrupt", run: (client) => client.interrupt("ses_loop") },
+    { name: "interrupt", run: (client) => client.interrupt(LOOP_SESSION.id) },
     {
         name: "prompt",
-        run: (client) => client.prompt({ sessionID: "ses_loop", text: "fleet tick", delivery: "queue" }),
+        run: (client) => client.prompt({ sessionID: LOOP_SESSION.id, text: "fleet tick", delivery: "queue" }),
     },
 ]
 

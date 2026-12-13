@@ -22,7 +22,9 @@ so every implementation passes through the exact same assertions.
 The concrete suites arrange the same state in the way their implementation can
 observe it: the SQLite suites create real database files in a temporary root;
 the in-memory probe suite records the missing, empty, corrupt, or initialized
-state explicitly. The contract assertions do not change between implementations.
+state explicitly. The shared probe facts assert both the boolean probe result
+and the observed arranged state, so the memory arrangements cannot become
+no-ops. The contract assertions do not change between implementations.
 
 The spies are contract subjects, not collaboration helpers: no collaboration
 test consumes them yet. Running them through the shared suite proves that
@@ -64,22 +66,30 @@ unverified: write the case or record the risk. Do not let doubles drift.
 
 ## What runs in CI
 
+The .NET CI job runs `dotnet restore OcFleet.slnx --locked-mode`,
+`dotnet format OcFleet.slnx --verify-no-changes --no-restore`,
+`dotnet build OcFleet.slnx -c Release --no-restore`, an architecture-guardrail
+`dotnet test` filtered to
+`FullyQualifiedName~OcFleet.Tests.ArchitectureTests`, the full coverage run
+`dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-build
+--collect:"XPlat Code Coverage" --results-directory artifacts/coverage`, and
+`python3 scripts/check_dotnet_coverage.py artifacts/coverage`.
+
 The test project includes `tests/OcFleet.Tests/**/*.cs` by default, so these
-suites run with every full `dotnet test` invocation, including the coverage job.
-The architecture-guardrail CI step filters on
-`FullyQualifiedName~OcFleet.Tests.ArchitectureTests`; that filter does not match
-`OcFleet.Tests.Contracts`, so the contract suites run in the full test/coverage
-job, not in the architecture-guardrail step. They exercise production code that
-already has 100% line, branch, and method coverage, so they raise behavior
-coverage without changing the metric floor.
+suites run with the full coverage run above. The architecture filter does not
+match `OcFleet.Tests.Contracts`, so the contract suites are not part of the
+architecture-guardrail step. They exercise production code that already has
+100% line, branch, and method coverage, so they raise behavior coverage without
+changing the metric floor.
 
 ## Known gaps
 
 - The private fakes in `BoardStoreTests.cs` (`RecordingProbe`, `CountingSource`)
   cannot be reused here without changing that existing test file. They are
-  collaboration fixtures, not port implementations. The shared contract subjects
-  in this directory are `MemoryBoardProbe`, `RecordingBoardSource`, and
-  `RecordingBoardStoreFactory`; new collaboration tests should use those.
+  private collaboration fixtures, not shared contract subjects. The shared
+  contract subjects in this directory are `MemoryBoardProbe`,
+  `RecordingBoardSource`, and `RecordingBoardStoreFactory`; new collaboration
+  tests should use those.
 - There is no faithful in-memory `IBoardStore`. `IBoardStore.Create` returns the
   concrete EF Core `FleetDbContext`, and the shared contract also asserts the
   file-backed `FleetRoot.HasBoard` state. A fake would have to replace EF Core

@@ -24,6 +24,13 @@ public abstract class BoardProbeContract : IDisposable
 
     protected abstract void ArrangeInitializedBoard(string root);
 
+    /// <summary>
+    /// The state the concrete fixture can observe for <paramref name="root"/>
+    /// after arranging it. The SQLite suite classifies the file it created; the
+    /// memory suite returns the state the fake recorded.
+    /// </summary>
+    protected abstract MemoryBoardState? ObservedState(string root);
+
     [Fact]
     public void ReportsAMissingBoardAsAbsent()
     {
@@ -36,6 +43,7 @@ public abstract class BoardProbeContract : IDisposable
 
         // Assert
         Assert.False(present);
+        Assert.Equal(MemoryBoardState.Missing, ObservedState(Root));
     }
 
     [Fact]
@@ -50,6 +58,7 @@ public abstract class BoardProbeContract : IDisposable
 
         // Assert
         Assert.False(present);
+        Assert.Equal(MemoryBoardState.Empty, ObservedState(Root));
     }
 
     [Fact]
@@ -64,6 +73,7 @@ public abstract class BoardProbeContract : IDisposable
 
         // Assert
         Assert.False(present);
+        Assert.Equal(MemoryBoardState.Corrupt, ObservedState(Root));
     }
 
     [Fact]
@@ -78,6 +88,7 @@ public abstract class BoardProbeContract : IDisposable
 
         // Assert
         Assert.True(present);
+        Assert.Equal(MemoryBoardState.Initialized, ObservedState(Root));
     }
 
     public void Dispose()
@@ -115,11 +126,27 @@ public sealed class SqliteBoardProbeContract : BoardProbeContract
 
     protected override void ArrangeInitializedBoard(string root) =>
         new SqliteBoardStore(root, create: true).EnsureCreated();
+
+    protected override MemoryBoardState? ObservedState(string root)
+    {
+        var path = FleetRoot.BoardPath(root);
+        if (!File.Exists(path))
+        {
+            return MemoryBoardState.Missing;
+        }
+        if (new FileInfo(path).Length == 0)
+        {
+            return MemoryBoardState.Empty;
+        }
+        return FleetRoot.HasBoard(root) ? MemoryBoardState.Initialized : MemoryBoardState.Corrupt;
+    }
 }
 
 /// <summary>
 /// In-memory probe fake. Missing, empty, and corrupt all mean "not initialized"
-/// to clients, so the fake models them with the same observable result.
+/// to clients, so <see cref="MemoryBoardProbe.HasBoard"/> returns false for all
+/// three; the fake records which state was arranged so the shared contract can
+/// assert the distinction directly.
 /// </summary>
 public sealed class MemoryBoardProbeContract : BoardProbeContract
 {
@@ -134,4 +161,6 @@ public sealed class MemoryBoardProbeContract : BoardProbeContract
     protected override void ArrangeCorruptBoard(string root) => _probe.MarkCorrupt(root);
 
     protected override void ArrangeInitializedBoard(string root) => _probe.MarkInitialized(root);
+
+    protected override MemoryBoardState? ObservedState(string root) => _probe.State(root);
 }
