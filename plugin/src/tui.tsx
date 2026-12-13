@@ -10,16 +10,7 @@ import { engineFor } from "./engine"
 import { nodeEnginePorts } from "./ports"
 import { versionLabel } from "./version-label"
 import type { BoardTask, LoopInfo } from "./tui-types"
-import {
-    LANES,
-    deliveryBar,
-    filterTasks,
-    laneCounts,
-    parseMarkdown,
-    statusTone,
-    truncate,
-    type LaneId,
-} from "./tui-format"
+import { LANES, deliveryBar, laneCounts, parseMarkdown, statusTone, truncate, type LaneId } from "./tui-format"
 import {
     chooseFleetCommand,
     chooseTaskAction,
@@ -44,7 +35,6 @@ import {
     sortChoiceOptions,
     sortDirectionOptions,
     sortKeyShort,
-    sortTasks,
     statsView,
     syncView,
     toggledColumnSorts,
@@ -59,6 +49,7 @@ import {
     createBoardController,
     createDialogTracker,
     createFleetActions,
+    laneTasksFor,
     referenceFor,
     selectedTaskFor,
     type EnsureResult,
@@ -286,6 +277,9 @@ function BoardPanel(props: {
     const dialog = dialogTracker.wrap(ctx.ui.dialog)
     const api = () => createActionApi({ root, call, dialog, toast })
 
+    const [sortStore, setSortStore] = ctx.storage.store<ColumnSorts>("oc-fleet-tui-sort", { initial: {} })
+    const [sorts, setSorts] = createSignal<ColumnSorts>({ ...sortStore })
+
     const controller = createBoardController({
         call,
         ensure: async () => (await rpc().ensure({ root: root() }, { location: location() })) as EnsureResult,
@@ -300,13 +294,12 @@ function BoardPanel(props: {
             const route = ctx.ui.router.current()
             return route.type === "session" ? String(route.sessionID) : undefined
         },
+        sorts: () => sorts(),
     })
     const [board, setBoard] = createSignal(controller.state())
     const unsubscribe = controller.subscribe((next) => setBoard(next))
     onCleanup(unsubscribe)
 
-    const [sortStore, setSortStore] = ctx.storage.store<ColumnSorts>("oc-fleet-tui-sort", { initial: {} })
-    const [sorts, setSorts] = createSignal<ColumnSorts>({ ...sortStore })
     const persistSort = (column: string, sort?: ColumnSort) => {
         setSorts(withColumnSort(sorts(), column, sort))
         void setSortStore((draft) => {
@@ -417,7 +410,7 @@ function BoardPanel(props: {
 
     const counts = () => board().status!.counts
     const laneCount = () => laneCounts(board().tasks)
-    const selectedTask = () => selectedTaskFor(board().tasks, board().query, board().selectedId)
+    const selectedTask = () => selectedTaskFor(board().tasks, board().query, board().selectedId, sorts())
     const currentTask = () => selectedTask()
     const wip = () => board().status?.wip
     const deliveryPending = () => board().status?.delivery_pending
@@ -693,8 +686,7 @@ function BoardColumns(props: {
                 <For each={BOARD_LANES}>
                     {(lane) => {
                         const sort = () => columnSort(props.sorts, lane.id)
-                        const items = () =>
-                            sortTasks(filterTasks(props.tasks, lane.id, props.query, lane.id === "archived"), sort())
+                        const items = () => laneTasksFor(props.tasks, lane.id, props.query, props.sorts)
                         const color = () => (lane.id === "archived" ? muted : statusTone(lane.id))
                         return (
                             <box
