@@ -186,10 +186,66 @@ public static class DeliveryStackPlanner
 }
 
 /// <summary>
+/// Read model for one task's persisted delivery state.
+/// </summary>
+public sealed record DeliveryStatusReadModel(DeliveryRecord? Delivery);
+
+/// <summary>
+/// Read model for the persisted delivery list.
+/// </summary>
+public sealed record DeliveryListReadModel(IReadOnlyList<DeliveryRecord> Deliveries);
+
+/// <summary>
+/// Read-only delivery port. Every member reads persisted delivery state and
+/// none of them write it.
+/// </summary>
+public interface IDeliveryReadPort
+{
+    DeliveryRecord? ReadDelivery(string taskId);
+
+    IReadOnlyList<DeliveryRecord> ReadDeliveries();
+}
+
+/// <summary>
+/// Narrow write port for persisted delivery state. Reads stay out of this port
+/// so a command handler cannot accidentally depend on the query side.
+/// </summary>
+public interface IDeliveryWritePort
+{
+    DeliveryRecord SaveDelivery(DeliveryRecord record);
+
+    DeliveryRecord UpdateDelivery(string taskId, Func<DeliveryRecord, DeliveryRecord> change);
+}
+
+/// <summary>
+/// Query handler for delivery status and list. It depends only on the
+/// read-only port, so it cannot mutate delivery state.
+/// </summary>
+public sealed class DeliveryQueryHandler(IDeliveryReadPort read)
+{
+    public DeliveryStatusReadModel Status(string taskId) => new(read.ReadDelivery(taskId));
+
+    public DeliveryListReadModel List() => new(read.ReadDeliveries());
+}
+
+/// <summary>
+/// Command handler for persisted delivery state writes.
+/// </summary>
+public sealed class DeliveryStateCommandHandler(IDeliveryWritePort write)
+{
+    public DeliveryRecord Save(DeliveryRecord record) => write.SaveDelivery(record);
+
+    public DeliveryRecord Update(string taskId, Func<DeliveryRecord, DeliveryRecord> change) =>
+        write.UpdateDelivery(taskId, change);
+}
+
+/// <summary>
 /// Remote delivery state kept beside the board. It is deliberately a file
 /// instead of a database column so existing boards do not need a migration.
+/// The class is the adapter for both delivery ports; query handlers receive
+/// only <see cref="IDeliveryReadPort"/>.
 /// </summary>
-public sealed class FleetDeliveries
+public sealed class FleetDeliveries : IDeliveryReadPort, IDeliveryWritePort
 {
     private readonly string _path;
     private readonly string _lockPath;
@@ -207,12 +263,18 @@ public sealed class FleetDeliveries
         _lockPath = FleetRoot.DeliveriesLockPath(root);
     }
 
-    public DeliveryRecord? Get(string taskId) =>
+    public DeliveryRecord? Get(string taskId) => ReadDelivery(taskId);
+
+    public IReadOnlyList<DeliveryRecord> All() => ReadDeliveries();
+
+    public DeliveryRecord? ReadDelivery(string taskId) =>
         Load().Tasks.FirstOrDefault(task => string.Equals(task.TaskId, taskId, StringComparison.Ordinal));
 
-    public IReadOnlyList<DeliveryRecord> All() => Load().Tasks;
+    public IReadOnlyList<DeliveryRecord> ReadDeliveries() => Load().Tasks;
 
-    public DeliveryRecord Save(DeliveryRecord record)
+    public DeliveryRecord Save(DeliveryRecord record) => SaveDelivery(record);
+
+    public DeliveryRecord SaveDelivery(DeliveryRecord record)
     {
         if (string.IsNullOrWhiteSpace(record.TaskId))
         {
@@ -236,11 +298,14 @@ public sealed class FleetDeliveries
         return record;
     }
 
-    public DeliveryRecord Update(string taskId, Func<DeliveryRecord, DeliveryRecord> change)
+    public DeliveryRecord Update(string taskId, Func<DeliveryRecord, DeliveryRecord> change) =>
+        UpdateDelivery(taskId, change);
+
+    public DeliveryRecord UpdateDelivery(string taskId, Func<DeliveryRecord, DeliveryRecord> change)
     {
-        var existing = Get(taskId)
+        var existing = ReadDelivery(taskId)
                        ?? throw new FleetException($"no delivery for {taskId}", "delivery_missing");
-        return Save(change(existing));
+        return SaveDelivery(change(existing));
     }
 
     private DeliveryBook Load()

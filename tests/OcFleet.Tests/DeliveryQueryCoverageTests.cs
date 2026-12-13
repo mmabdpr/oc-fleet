@@ -1,0 +1,370 @@
+using OcFleet.Core;
+using TaskStatus = OcFleet.Core.TaskStatus;
+
+namespace OcFleet.Tests;
+
+/// <summary>
+/// Boundary kinds for the delivery CQRS slice:
+/// - state-based unit tests pin the read-only shape of the delivery read port;
+/// - collaboration tests use recording ports to prove each handler forwards to
+///   exactly one side of the split;
+/// - a contract test exercises the real <see cref="FleetDeliveries"/> adapter so
+///   delivery status and list return the persisted values clients rely on.
+/// </summary>
+public sealed class DeliveryQueryCoverageTests
+{
+    [Fact]
+    public void StatusReturnsReadModelAndForwardsTaskId()
+    {
+        // Arrange
+        var record = DeliveryRecordFor("T-0001");
+        var port = new FakeReadPort { Delivery = record };
+        var handler = new DeliveryQueryHandler(port);
+
+        // Act
+        var model = handler.Status("T-0001");
+
+        // Assert
+        Assert.Same(record, model.Delivery);
+        Assert.Equal("T-0001", port.TaskId);
+    }
+
+    [Fact]
+    public void ListReturnsEveryPersistedDelivery()
+    {
+        // Arrange
+        var records = new[] { DeliveryRecordFor("T-0001"), DeliveryRecordFor("T-0002") };
+        var port = new FakeReadPort { Deliveries = records };
+        var handler = new DeliveryQueryHandler(port);
+
+        // Act
+        var model = handler.List();
+
+        // Assert
+        Assert.Same(records, model.Deliveries);
+    }
+
+    [Fact]
+    public void StatusQueryDoesNotCreateDeliveryState()
+    {
+        // Arrange
+        using var temp = new TempDir();
+        var handler = new DeliveryQueryHandler(new FleetDeliveries(temp.Root));
+
+        // Act
+        var model = handler.Status("T-0001");
+
+        // Assert
+        Assert.Null(model.Delivery);
+        Assert.False(File.Exists(FleetRoot.DeliveriesPath(temp.Root)));
+    }
+
+    [Fact]
+    public void ReadPortExposesOnlyReadOperations()
+    {
+        // Arrange
+        var methods = typeof(IDeliveryReadPort).GetMethods();
+
+        // Act
+        var nonReadMethods = methods
+            .Where(method => !method.Name.StartsWith("Read", StringComparison.Ordinal))
+            .ToArray();
+
+        // Assert
+        Assert.NotEmpty(methods);
+        Assert.Empty(nonReadMethods);
+    }
+
+    [Fact]
+    public void QueryHandlerDependsOnlyOnReadPort()
+    {
+        // Arrange
+        var constructor = typeof(DeliveryQueryHandler).GetConstructors().Single();
+
+        // Act
+        var parameterTypes = constructor.GetParameters()
+            .Select(parameter => parameter.ParameterType)
+            .ToArray();
+
+        // Assert
+        Assert.Equal([typeof(IDeliveryReadPort)], parameterTypes);
+    }
+
+    [Fact]
+    public void StateCommandHandlerSaveDelegatesToWritePort()
+    {
+        // Arrange
+        var record = DeliveryRecordFor("T-0004");
+        var port = new FakeWritePort();
+        var handler = new DeliveryStateCommandHandler(port);
+
+        // Act
+        var saved = handler.Save(record);
+
+        // Assert
+        Assert.Same(record, saved);
+        Assert.Same(record, port.Saved);
+    }
+
+    [Fact]
+    public void StateCommandHandlerUpdateDelegatesTheChange()
+    {
+        // Arrange
+        var port = new FakeWritePort();
+        var handler = new DeliveryStateCommandHandler(port);
+
+        // Act
+        var updated = handler.Update("T-0005", record => record with { Branch = "renamed" });
+
+        // Assert
+        Assert.Equal("T-0005", port.UpdatedTaskId);
+        Assert.Equal("renamed", updated.Branch);
+    }
+
+    [Fact]
+    public void RealStoreServesStatusAndListThroughTheQueryHandler()
+    {
+        // Arrange
+        using var temp = new TempDir();
+        var store = new FleetDeliveries(temp.Root);
+        var record = DeliveryRecordFor("T-0006");
+        _ = store.Save(record);
+        var handler = new DeliveryQueryHandler(store);
+
+        // Act
+        var status = handler.Status("T-0006");
+        var list = handler.List();
+
+        // Assert
+        Assert.Equal(record, status.Delivery);
+        Assert.Single(list.Deliveries);
+        Assert.Equal("T-0006", list.Deliveries[0].TaskId);
+    }
+
+    [Fact]
+    public void DeliveryCommandHandlerDeliverDelegatesToCommandPort()
+    {
+        // Arrange
+        var port = new FakeCommandPort();
+        var handler = new DeliveryCommandHandler(port);
+
+        // Act
+        var record = handler.Deliver("T-0001", "worker");
+
+        // Assert
+        Assert.Same(port.Delivered, record);
+        Assert.Equal(("T-0001", "worker"), port.DeliverCall);
+    }
+
+    [Fact]
+    public void DeliveryCommandHandlerRefreshDelegatesToCommandPort()
+    {
+        // Arrange
+        var port = new FakeCommandPort();
+        var handler = new DeliveryCommandHandler(port);
+
+        // Act
+        var record = handler.RefreshDelivery("T-0002", "worker");
+
+        // Assert
+        Assert.Same(port.Refreshed, record);
+        Assert.Equal(("T-0002", "worker"), port.RefreshCall);
+    }
+
+    [Fact]
+    public void DeliveryCommandHandlerRecordReviewDelegatesToCommandPort()
+    {
+        // Arrange
+        var port = new FakeCommandPort();
+        var handler = new DeliveryCommandHandler(port);
+
+        // Act
+        var record = handler.RecordDeliveryReview(
+            "T-0003",
+            ReviewVerdict.Approve,
+            "reviewer",
+            "looks good",
+            "worker");
+
+        // Assert
+        Assert.Same(port.Reviewed, record);
+        Assert.Equal("T-0003", port.ReviewCall.TaskId);
+        Assert.Equal(ReviewVerdict.Approve, port.ReviewCall.Verdict);
+        Assert.Equal("reviewer", port.ReviewCall.Reviewer);
+        Assert.Equal("looks good", port.ReviewCall.Summary);
+        Assert.Equal("worker", port.ReviewCall.Actor);
+    }
+
+    [Fact]
+    public void DeliveryCommandHandlerMergeDelegatesToCommandPort()
+    {
+        // Arrange
+        var port = new FakeCommandPort();
+        var handler = new DeliveryCommandHandler(port);
+
+        // Act
+        var task = handler.MergeDelivery("T-0004", "worker");
+
+        // Assert
+        Assert.Same(port.Merged, task);
+        Assert.Equal(("T-0004", "worker"), port.MergeCall);
+    }
+
+    [Fact]
+    public void CommandHandlerDependsOnlyOnCommandPort()
+    {
+        // Arrange
+        var constructor = typeof(DeliveryCommandHandler).GetConstructors().Single();
+
+        // Act
+        var parameterTypes = constructor.GetParameters()
+            .Select(parameter => parameter.ParameterType)
+            .ToArray();
+
+        // Assert
+        Assert.Equal([typeof(IDeliveryCommandPort)], parameterTypes);
+    }
+
+    private static DeliveryRecord DeliveryRecordFor(string taskId) => new()
+    {
+        TaskId = taskId,
+        Branch = $"fleet/{taskId}",
+        HeadSha = "head",
+        UpdatedAt = "2026-01-01T00:00:00Z",
+    };
+
+    private static FleetTask TaskFor(string taskId) => new()
+    {
+        Id = taskId,
+        Title = taskId,
+        Status = TaskStatus.Done,
+        Priority = 50,
+        Size = TaskSize.S,
+        Risk = TaskRisk.Standard,
+        ReviewCount = 1,
+        VerifyRequired = false,
+        Iteration = 1,
+        Acceptance = "done",
+        Touches = [],
+        CreatedAt = "2026-01-01T00:00:00Z",
+        UpdatedAt = "2026-01-01T00:00:00Z",
+    };
+
+    private sealed class FakeReadPort : IDeliveryReadPort
+    {
+        public DeliveryRecord? Delivery { get; init; }
+
+        public IReadOnlyList<DeliveryRecord> Deliveries { get; init; } = [];
+
+        public string? TaskId { get; private set; }
+
+        public DeliveryRecord? ReadDelivery(string taskId)
+        {
+            TaskId = taskId;
+            return Delivery;
+        }
+
+        public IReadOnlyList<DeliveryRecord> ReadDeliveries() => Deliveries;
+    }
+
+    private sealed class FakeWritePort : IDeliveryWritePort
+    {
+        public DeliveryRecord? Saved { get; private set; }
+
+        public string? UpdatedTaskId { get; private set; }
+
+        public DeliveryRecord SaveDelivery(DeliveryRecord record)
+        {
+            Saved = record;
+            return record;
+        }
+
+        public DeliveryRecord UpdateDelivery(
+            string taskId,
+            Func<DeliveryRecord, DeliveryRecord> change)
+        {
+            UpdatedTaskId = taskId;
+            Saved = change(DeliveryRecordFor(taskId));
+            return Saved;
+        }
+    }
+
+    private sealed class FakeCommandPort : IDeliveryCommandPort
+    {
+        public DeliveryRecord Delivered { get; } = DeliveryRecordFor("T-0001");
+
+        public DeliveryRecord Refreshed { get; } = DeliveryRecordFor("T-0002");
+
+        public DeliveryRecord Reviewed { get; } = DeliveryRecordFor("T-0003");
+
+        public FleetTask Merged { get; } = TaskFor("T-0004");
+
+        public (string TaskId, string Actor) DeliverCall { get; private set; }
+
+        public (string TaskId, string Actor) RefreshCall { get; private set; }
+
+        public (string TaskId, ReviewVerdict Verdict, string Reviewer, string Summary, string Actor)
+            ReviewCall
+        { get; private set; }
+
+        public (string TaskId, string Actor) MergeCall { get; private set; }
+
+        public DeliveryRecord Deliver(string taskId, string actor)
+        {
+            DeliverCall = (taskId, actor);
+            return Delivered;
+        }
+
+        public DeliveryRecord RefreshDelivery(string taskId, string actor)
+        {
+            RefreshCall = (taskId, actor);
+            return Refreshed;
+        }
+
+        public DeliveryRecord RecordDeliveryReview(
+            string taskId,
+            ReviewVerdict verdict,
+            string reviewer,
+            string summary,
+            string actor)
+        {
+            ReviewCall = (taskId, verdict, reviewer, summary, actor);
+            return Reviewed;
+        }
+
+        public FleetTask MergeDelivery(string taskId, string actor)
+        {
+            MergeCall = (taskId, actor);
+            return Merged;
+        }
+    }
+
+    private sealed class TempDir : IDisposable
+    {
+        public TempDir()
+        {
+            Root = Path.Combine(
+                Path.GetTempPath(),
+                "oc-fleet-delivery-query-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(Root);
+        }
+
+        public string Root { get; }
+
+        public void Dispose()
+        {
+            try
+            {
+                Directory.Delete(Root, recursive: true);
+            }
+            catch (IOException)
+            {
+                // A leftover temporary directory is harmless.
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // A leftover temporary directory is harmless.
+            }
+        }
+    }
+}
