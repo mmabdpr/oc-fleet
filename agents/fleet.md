@@ -297,6 +297,8 @@ by default. Never turn it on silently.
    - the first vertical slice, `ready: true`;
    - at most one follow-up, left in backlog;
    - one spike only if a decision is genuinely irreversible.
+   For a task that touches an external system, add the `Boundary:` and `CQRS:`
+   declarations where they apply before it becomes ready; keep both risk-based.
 4. Dispatch the first worker immediately. Do not write a design doc first.
 
 If the user only says "continue", read the board and continue from it.
