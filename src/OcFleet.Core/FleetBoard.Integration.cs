@@ -13,8 +13,20 @@ public sealed partial class FleetBoard
 {
     private readonly IGit _git = GitRunnerAdapter.Instance;
 
-    internal FleetBoard(string root, IBoardStore store, FleetConfig config, IGit git)
-        : this(root, store, config)
+    internal FleetBoard(
+        string root,
+        IBoardStore store,
+        FleetConfig config,
+        IGit git,
+        DeliveryQueryHandler deliveryQueries,
+        DeliveryStateCommandHandler deliveryStateCommands)
+        : this(
+            root,
+            store,
+            config,
+            new FileSystemAttachmentStore(root),
+            deliveryQueries,
+            deliveryStateCommands)
     {
         _git = git;
     }

@@ -3089,6 +3089,28 @@ public sealed class DeliveryCoverageTests
         Assert.Equal("still wrong", record.ReviewSummary);
     }
 
+    [Fact]
+    public void RecordDeliveryReviewWritesThroughTheInjectedDeliveryWritePort()
+    {
+        // Arrange
+        var read = new RecordingDeliveryReadPort();
+        var write = new RecordingDeliveryWritePort();
+        using var harness = new Harness(deliveryRead: read, deliveryWrite: write);
+        var id = harness.NewTask(harness.Worktree);
+        read.Delivery = Delivery(id);
+
+        // Act
+        var record = harness.Board.RecordDeliveryReview(id, ReviewVerdict.Approve, "primary");
+
+        // Assert
+        Assert.NotNull(write.Saved);
+        Assert.Equal(id, write.Saved!.TaskId);
+        Assert.Equal("fleet_approved", write.Saved.ReviewState);
+        Assert.Equal("primary", write.Saved.Reviewer);
+        Assert.Equal(Head, write.Saved.ReviewHeadSha);
+        Assert.Equal("fleet_approved", record.ReviewState);
+    }
+
     // -------------------------------------------------------------- merge
 
     [Fact]
@@ -3640,7 +3662,9 @@ public sealed class DeliveryCoverageTests
         public Harness(
             string remoteUrl = GithubRemote,
             bool recordRemote = true,
-            Func<string, string?>? readConfig = null)
+            Func<string, string?>? readConfig = null,
+            IDeliveryReadPort? deliveryRead = null,
+            IDeliveryWritePort? deliveryWrite = null)
         {
             _repo = new RepoFixture();
             if (recordRemote)
@@ -3658,11 +3682,14 @@ public sealed class DeliveryCoverageTests
                     _ => null,
                 },
             };
+            var deliveries = new FleetDeliveries(_repo.Root);
             Board = new FleetBoard(
                 _repo.Root,
                 new FleetDbContextFactory(_repo.Root),
                 Config,
                 Process,
+                new DeliveryQueryHandler(deliveryRead ?? deliveries),
+                new DeliveryStateCommandHandler(deliveryWrite ?? deliveries),
                 readConfig);
         }
 
@@ -3728,6 +3755,37 @@ public sealed class DeliveryCoverageTests
         }
 
         public void Dispose() => _repo.Dispose();
+    }
+
+    private sealed class RecordingDeliveryReadPort : IDeliveryReadPort
+    {
+        public DeliveryRecord? Delivery { get; set; }
+
+        public IReadOnlyList<DeliveryRecord> Deliveries { get; set; } = [];
+
+        public DeliveryRecord? ReadDelivery(string taskId) => Delivery;
+
+        public IReadOnlyList<DeliveryRecord> ReadDeliveries() => Deliveries;
+    }
+
+    private sealed class RecordingDeliveryWritePort : IDeliveryWritePort
+    {
+        public DeliveryRecord? Saved { get; private set; }
+
+        public DeliveryRecord SaveDelivery(DeliveryRecord record)
+        {
+            Saved = record;
+            return record;
+        }
+
+        public DeliveryRecord UpdateDelivery(
+            string taskId,
+            Func<DeliveryRecord, DeliveryRecord> change)
+        {
+            var existing = Saved ?? new DeliveryRecord { TaskId = taskId, Branch = "fleet/" + taskId };
+            Saved = change(existing);
+            return Saved;
+        }
     }
 
     private sealed class FakeDeliveryProcess : IDeliveryProcess

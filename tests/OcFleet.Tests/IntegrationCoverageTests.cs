@@ -822,7 +822,14 @@ public sealed class IntegrationCoverageTests
             }
 
             Git = new FakeGit();
-            Board = new FleetBoard(Root, _factory, Config, Git);
+            var deliveries = new FleetDeliveries(Root);
+            Board = new FleetBoard(
+                Root,
+                _factory,
+                Config,
+                Git,
+                new DeliveryQueryHandler(deliveries),
+                new DeliveryStateCommandHandler(deliveries));
         }
 
         public string Root { get; }

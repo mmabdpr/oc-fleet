@@ -221,8 +221,7 @@ public sealed class SyncCommandCoverageTests
 
     private static bool IsWriteMember(MemberInfo member)
     {
-        if (member is MethodInfo method
-            && method.ReturnType == typeof(ISyncRemoteReader))
+        if (member is MethodInfo { Name: "CreateReader" })
         {
             return false;
         }
