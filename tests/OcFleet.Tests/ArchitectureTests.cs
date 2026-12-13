@@ -22,10 +22,6 @@ namespace OcFleet.Tests;
 ///   root; Core has no default <c>SystemGitProbe</c> construction.
 ///
 /// Deferred with rationale:
-/// - The remaining read-only <c>Instance</c> singleton on the delivery file
-///   adapter (<c>SystemDeliveryFileSystem</c>) remains. Removing it is part of
-///   the filesystem-port work. The singleton allowlist below makes the remaining
-///   exception explicit and rejects new ones, so the debt can only shrink.
 /// - Generated <c>OcFleet.Core.CompiledModels</c> types are excluded from the
 ///   static-state and sealing checks. They are EF Core generated code, matching
 ///   the generated-code exclusion already documented in docs/COVERAGE.md;
@@ -185,10 +181,7 @@ public sealed class ArchitectureTests
     public void BoundarySingletonsAreImmutableAndAllowlisted()
     {
         // Arrange
-        var allowed = new[]
-        {
-            "OcFleet.Core.SystemDeliveryFileSystem.Instance",
-        };
+        var allowed = Array.Empty<string>();
 
         // Act
         var actual = ProductionCode.Types()
@@ -295,7 +288,6 @@ public sealed class ArchitectureTests
             "GithubKanbanProvider",
             "GitlabKanbanProvider",
             "SyncCli",
-            "SystemDeliveryFileSystem",
             "SystemDeliveryProcess",
             "SystemGitProbe",
         };

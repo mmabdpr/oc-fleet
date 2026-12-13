@@ -168,9 +168,9 @@ public sealed class EngineCqrsCoverageTests
         // Arrange
         using var repo = new TempRepo();
         var board = new OcFleet.Engine.FleetBoardSource(
-            new FleetRootPaths(),
+            new FleetRootPaths(TestFiles.FileSystem),
             TestBoards.Source(new SystemGitProbe()),
-            TestClocks.Real()).Open(repo.Root);
+            TestClocks.Real(), TestFiles.FileSystem).Open(repo.Root);
 
         // Act
         var created = board!.AddTask(new AddTaskRequest
@@ -191,9 +191,9 @@ public sealed class EngineCqrsCoverageTests
         // Arrange
         using var repo = new TempRepo();
         var board = new OcFleet.Engine.FleetBoardSource(
-            new FleetRootPaths(),
+            new FleetRootPaths(TestFiles.FileSystem),
             TestBoards.Source(new SystemGitProbe()),
-            TestClocks.Real()).Open(repo.Root);
+            TestClocks.Real(), TestFiles.FileSystem).Open(repo.Root);
 
         // Act
         var status = board!.StatusSummary();

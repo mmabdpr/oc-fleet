@@ -822,7 +822,7 @@ public sealed class SyncCoverageTests
     }
 
     private static void SaveMergedDelivery(string root, string taskId) =>
-        new FleetDeliveries(root, TestClocks.Real()).Save(new DeliveryRecord
+        new FleetDeliveries(root, TestClocks.Real(), TestFiles.FileSystem).Save(new DeliveryRecord
         {
             TaskId = taskId,
             Branch = "fleet/" + taskId,

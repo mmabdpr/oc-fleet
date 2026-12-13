@@ -127,7 +127,7 @@ public sealed class CliDispatchCoverageTests
         using var repo = new TempRepo();
         var git = new SystemGitProbe();
         var board = new OcFleet.Cli.FleetBoardSource(
-            new FleetRootLocator(git),
+            new FleetRootLocator(git, TestFiles.FileSystem),
             TestBoards.Source(git)).Open(repo.Root);
 
         // Act
@@ -150,7 +150,7 @@ public sealed class CliDispatchCoverageTests
         using var repo = new TempRepo();
         var git = new SystemGitProbe();
         var board = new OcFleet.Cli.FleetBoardSource(
-            new FleetRootLocator(git),
+            new FleetRootLocator(git, TestFiles.FileSystem),
             TestBoards.Source(git)).Open(repo.Root);
 
         // Act

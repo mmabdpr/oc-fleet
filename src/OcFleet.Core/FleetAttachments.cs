@@ -382,7 +382,7 @@ public sealed class FileSystemAttachmentStore : IAttachmentFileStore
         return EnumerateDirectoriesOrEmpty(_root, _files)
             .Where(path => !_files.IsDirectorySymbolicLink(path)
                            && AttachmentRules.IsSafeSegment(Path.GetFileName(path)))
-            .Select(path => Path.GetFileName(path)!)
+            .Select(path => Path.GetFileName(path))
             .Order(StringComparer.Ordinal)
             .ToArray();
     }

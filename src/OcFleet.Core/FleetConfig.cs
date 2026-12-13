@@ -23,36 +23,36 @@ public sealed class FleetConfig
     public string WorktreeDir { get; set; } = ".fleet/worktrees";
     public string IntegrationDir { get; set; } = ".fleet/integration";
     public int QuotaCacheSeconds { get; set; } = 300;
-    public List<string> QuotaProbe { get; set; } = DefaultQuotaProbe();
+    public List<string> QuotaProbe { get; set; } = [];
     public QuotaStatusKeys QuotaStatusKeys { get; set; } = new();
     public ReviewModels ReviewModels { get; set; } = new();
     public AgentModels AgentModels { get; set; } = new();
     public string OpencodeBin { get; set; } = "opencode";
     public string AgentName { get; set; } = "fleet";
 
-    public static FleetConfig Load(string root) =>
-        Load(root, new SystemConfigFile(new SystemFleetFileSystem()));
-
-    internal static FleetConfig Load(string root, IFleetFileSystem files) =>
-        Load(root, new SystemConfigFile(files));
-
-    internal static FleetConfig Load(string root, IConfigFile file)
+    public static FleetConfig Load(string root, IFleetFileSystem files)
     {
         var path = Path.Combine(root, FleetRoot.FleetDir, FleetRoot.ConfigName);
-        if (!file.Exists(path))
+        if (!files.FileExists(path))
         {
-            return new FleetConfig();
+            return new FleetConfig { QuotaProbe = DefaultQuotaProbe(files) };
         }
 
         try
         {
-            var config = JsonSerializer.Deserialize<FleetConfig>(file.ReadAllText(path), FleetJson.ConfigOptions)
+            var json = files.ReadAllText(path);
+            var config = JsonSerializer.Deserialize<FleetConfig>(json, FleetJson.ConfigOptions)
                          ?? new FleetConfig();
             config.Wip ??= new WipConfig();
             config.QuotaStatusKeys ??= new QuotaStatusKeys();
             config.ReviewModels ??= new ReviewModels();
             config.AgentModels ??= new AgentModels();
             config.QuotaProbe ??= [];
+            if (!HasQuotaProbeProperty(json))
+            {
+                config.QuotaProbe = DefaultQuotaProbe(files);
+            }
+
             return config;
         }
         catch (Exception exception) when (exception is IOException or JsonException)
@@ -61,23 +61,43 @@ public sealed class FleetConfig
         }
     }
 
-    public void Save(string root) => Save(root, new SystemFleetFileSystem());
-
-    internal void Save(string root, IFleetFileSystem files)
+    public void Save(string root, IFleetFileSystem files)
     {
         var path = Path.Combine(root, FleetRoot.FleetDir, FleetRoot.ConfigName);
         files.CreateDirectory(Path.GetDirectoryName(path)!);
         files.WriteAllText(path, JsonSerializer.Serialize(this, FleetJson.ConfigOptions) + files.NewLine);
     }
 
-    private static List<string> DefaultQuotaProbe()
+    private static bool HasQuotaProbeProperty(string json)
     {
-        var files = new SystemFleetFileSystem();
-        return DefaultQuotaProbe(
+        using var document = JsonDocument.Parse(
+            json,
+            new JsonDocumentOptions
+            {
+                CommentHandling = JsonCommentHandling.Skip,
+                AllowTrailingCommas = true,
+            });
+        if (document.RootElement.ValueKind != JsonValueKind.Object)
+        {
+            return false;
+        }
+
+        foreach (var property in document.RootElement.EnumerateObject())
+        {
+            if (string.Equals(property.Name, "quota_probe", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static List<string> DefaultQuotaProbe(IFleetFileSystem files) =>
+        DefaultQuotaProbe(
             Environment.GetEnvironmentVariable("FLEET_PYTHON"),
             files.HomeDirectory,
             files.FileExists);
-    }
 
     internal static List<string> DefaultQuotaProbe(string? python, string home, Func<string, bool> fileExists)
     {

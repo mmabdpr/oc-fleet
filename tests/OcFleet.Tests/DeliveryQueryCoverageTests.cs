@@ -49,7 +49,7 @@ public sealed class DeliveryQueryCoverageTests
     {
         // Arrange
         using var temp = new TempDir();
-        var handler = new DeliveryQueryHandler(new FleetDeliveries(temp.Root, TestClocks.Real()));
+        var handler = new DeliveryQueryHandler(new FleetDeliveries(temp.Root, TestClocks.Real(), TestFiles.FileSystem));
 
         // Act
         var model = handler.Status("T-0001");
@@ -126,7 +126,7 @@ public sealed class DeliveryQueryCoverageTests
     {
         // Arrange
         using var temp = new TempDir();
-        var store = new FleetDeliveries(temp.Root, TestClocks.Real());
+        var store = new FleetDeliveries(temp.Root, TestClocks.Real(), TestFiles.FileSystem);
         var record = DeliveryRecordFor("T-0006");
         _ = store.Save(record);
         var handler = new DeliveryQueryHandler(store);
@@ -417,7 +417,7 @@ public sealed class DeliveryQueryCoverageTests
             temp.Root,
             new SqliteBoardStore(temp.Root),
             TestClocks.Real(),
-            FleetConfig.Load(temp.Root),
+            FleetConfig.Load(temp.Root, TestFiles.FileSystem),
             new FileSystemAttachmentStore(temp.Root),
             new SystemDeliveryProcess(TestProcesses.Runner(), new SystemGitProbe()),
             TestProcesses.Runner(),
