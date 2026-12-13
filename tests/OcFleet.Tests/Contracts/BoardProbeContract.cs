@@ -127,20 +127,11 @@ public sealed class MemoryBoardProbeContract : BoardProbeContract
 
     protected override IBoardProbe CreateProbe() => _probe;
 
-    protected override void ArrangeMissingBoard(string root)
-    {
-        // The fake starts with no initialized roots.
-    }
+    protected override void ArrangeMissingBoard(string root) => _probe.MarkMissing(root);
 
-    protected override void ArrangeEmptyBoard(string root)
-    {
-        // An empty file is indistinguishable from a missing board to clients.
-    }
+    protected override void ArrangeEmptyBoard(string root) => _probe.MarkEmpty(root);
 
-    protected override void ArrangeCorruptBoard(string root)
-    {
-        // A corrupt file is indistinguishable from a missing board to clients.
-    }
+    protected override void ArrangeCorruptBoard(string root) => _probe.MarkCorrupt(root);
 
     protected override void ArrangeInitializedBoard(string root) => _probe.MarkInitialized(root);
 }
