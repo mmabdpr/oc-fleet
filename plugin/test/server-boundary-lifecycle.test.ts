@@ -2,8 +2,9 @@
 // receives the fake host through the same ctx-as-host cast used by the
 // production composition root; the fake implements the narrow FleetServerHost
 // contract instead of mocking unowned host types. Every registered surface has
-// its own collaboration test, and tick admission, cleanup, and unload are
-// separate tests so no test couples registration, ticking, and cleanup.
+// its own collaboration test. Tick admission is its own test; the unload test
+// seeds a live loop session with one tick so its no-archive assertion is not
+// vacuous.
 import assert from "node:assert/strict"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -158,6 +159,7 @@ test("admits a tick for the root", async () => {
         assert.ok(methods.includes("loop_tick"))
         assert.equal(h.sessionCalls.prompt[0]?.delivery, "queue")
         assert.deepEqual(h.sessionCalls.wait, ["ses_created"])
+        assert.equal(h.logs.error.length, 0)
     } finally {
         h.runCleanup()
         await flush()
@@ -168,18 +170,23 @@ test("admits a tick for the root", async () => {
 // Cleanup and unload
 // ---------------------------------------------------------------------------
 
-test("cleans up the ticker and loop session on unload", async () => {
-    // Arrange
+test("unload stops the ticker without archiving the live loop session", async () => {
+    // Arrange: one tick seeds the live loop session unload must leave alone.
     const h = await harness()
+    const tick = (await h.handlers().tick({ root: ROOT })) as { started: boolean; session: string }
+    assert.equal(tick.started, true, "the arrange tick seeded a live loop session")
+    await flush()
     try {
         // Act
         h.runCleanup()
 
         // Assert
-        assert.equal(h.engineRoots.filter((root) => root === ROOT).length > 0, true)
         assert.deepEqual(h.clearIntervalCalls, [1 as unknown as ReturnType<typeof setInterval>])
         assert.equal(h.logs.error.length, 0)
-        assert.deepEqual(h.sessionCalls.update.filter((entry) => entry.archived).length, 0)
+        assert.deepEqual(
+            h.sessionCalls.update.filter((entry) => entry.sessionID === tick.session && entry.archived === true),
+            [],
+        )
     } finally {
         await flush()
     }
