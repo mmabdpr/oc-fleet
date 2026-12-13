@@ -195,6 +195,11 @@ Read the actual diff and the files it touches. Check:
 
 - correctness against the acceptance criteria;
 - every applicable project `must` rule;
+- for a task with a `CQRS:` declaration: whether the diff matches it. A query
+  handler that depends on a write port, repository, or store write is S1; so is
+  a command handler that writes through a concrete store, ORM session, or
+  third-party client instead of its write port. A declared write path with no
+  guardrail is S1 unless the task records why no automated check is practical;
 - security, data integrity, and failure handling;
 - concurrency and resource ownership;
 - compatibility and maintainability;
@@ -204,6 +209,8 @@ Only these are **S1** and justify `BLOCK`:
 
 - wrong behavior or a violated acceptance criterion;
 - a violated project `must` rule;
+- a query-to-write dependency, or a command handler that bypasses its write
+  port, when the task declares a `CQRS:` boundary;
 - a fabricated co-author, sign-off, or other invented identity in the commit
   history;
 - a commit message that is not a Conventional Commit, or that contains a fleet

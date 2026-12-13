@@ -202,6 +202,116 @@ reference skeleton, and pilot so the same boundaries are applied outside this
 repository; the two tracks share the vocabulary and the four test kinds, not
 just this one implementation.
 
+## External-system tasks
+
+The fleet also designs and modifies systems outside this repository. The same
+separation applies there, but the vocabulary and the tools differ per language
+and framework. The requirement is a short, risk-based declaration in the task
+itself, not a document per change.
+
+### When the declaration is required
+
+A task declares CQRS when it adds or changes a write path, a read path, or
+persistent state in an external system. That includes a new endpoint that
+persists, a background job that repairs data, a migration, a cache, a queue
+consumer, and a report that reads stored state.
+
+A task records `CQRS: not applicable — <reason>` when it touches no external
+system and no persistence: docs, copy, styling, build metadata, a read-only
+investigation, or a pure refactor that moves no state. The reason is one line;
+it is not a checklist. Do not add a declaration to every task, and do not treat
+"not applicable" as a judgment call that needs a reviewer debate when the diff
+plainly changes no state.
+
+### The declaration
+
+Put this block in the task body, next to acceptance. Keep it to one line per
+field. Use the repository's own words for handlers and ports; C# is not
+required.
+
+```text
+CQRS:
+Read/write impact: <state read; state mutated; external calls that read vs write>
+Command/query boundary: <commands and their write port; queries and their read port>
+Read-model plan: <projection shape and source; freshness; separate read store? no, or its own task>
+Guardrail: <test or check that proves queries cannot write and commands use the write port>
+```
+
+- **Read/write impact** names the state, not the framework: the table, file,
+  service, or queue that is read and the one that is mutated. "The dashboard
+  reads order status" and "the checkout writes an order row" are enough.
+- **Command/query boundary** names each command and the narrow write port it
+  goes through, and each query and the read port it goes through. A module-level
+  function, interface, trait, or protocol counts as a port when it is the only
+  way the handler reaches the store. Queries may compose several read ports;
+  they may not hold a write dependency.
+- **Read-model plan** states the projection returned by the query, where it is
+  built from, and whether it is fresh or derived. An in-process projection is
+  the default. A separate read store, cache, or out-of-process projection is its
+  own task with its own consistency and migration decisions; it is never added
+  as a detail of a handler.
+- **Guardrail** names the check that keeps the split from eroding. In a
+  repository with architecture tests, that is the existing guardrail test plus
+  any new assertion. In a repository without one, it is the smallest
+  task-specific test that fails if a query gains a write dependency or a
+  command bypasses its write port. A manual review is accepted only when no
+  automatable check is practical, and the reviewer records why.
+
+Risk decides depth. A single read-only endpoint needs the boundary and
+read-model lines and can say "no write path". A migration or a multi-writer
+service needs all four lines and a real guardrail.
+
+### Sample task (documented example, not a board item)
+
+A TypeScript storefront service adds an order-status endpoint and a cancellation
+command. The task body carries:
+
+```text
+CQRS:
+Read/write impact: reads the order row and the fulfilment events; writes the
+  order status and an audit row; the payment provider call is a write when
+  cancelling.
+Command/query boundary: CancelOrderCommand -> OrderWritePort (cancel, append
+  audit); GetOrderStatusQuery -> OrderReadPort (order row, fulfilment events).
+  The query handler takes only OrderReadPort.
+Read-model plan: OrderStatusView { id, status, updatedAt, history } built from
+  the order row and fulfilment events on demand; no separate read store.
+Guardrail: tests/architecture/order-ports.test.ts fails if a query handler
+  imports a write module, and the cancellation test asserts the write port is
+  the only mutation path.
+```
+
+The same shape works in Go (`OrderWritePort` interface), Python (a protocol), or
+Rust (a trait): the declaration names the boundary, not a framework.
+
+### Review exercise
+
+A reviewer reads the declaration against the diff and records one of:
+
+- **Accept**: the diff matches the declared boundary, the query path has no
+  write dependency, the command path reaches state only through its write port,
+  and the named guardrail exists and covers the split.
+- **Block (S1)**: a query handler imports or injects a write port, repository,
+  or store write method; a command handler writes through a concrete store,
+  ORM session, or third-party client without its write port; the read model
+  exposes mutation; or an external-system task with a write path has no
+  guardrail and no recorded reason.
+
+Worked example. A pull request declares `GetOrderStatusQuery ->
+OrderReadPort`, but the diff imports `orderRepository.save` inside the query
+handler to backfill a missing status. That is a query-to-write dependency. The
+reviewer blocks with the file and line, asks for the backfill to move to a
+command (or to a migration), and does not accept "it only writes on a cache
+miss" as an exception: a query that must write is a command with a different
+name. A second example: a command handler is declared over `OrderWritePort`, but
+the diff opens its own database client. The write port is bypassed, so the
+reviewer blocks and points at the composition root where the port is wired.
+
+The verifier does not re-review the design. It runs the declared guardrail
+command and confirms the architecture test or task-specific test is present and
+green, then reports the exact command and exit code. A missing or skipped
+guardrail on a task that declares a write path is a FAIL, not a note.
+
 ## Changing a slice
 
 When a new read or write operation is needed:
