@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import type { BoardStatus, BoardTask, LoopInfo } from "../src/tui-types.ts"
+import type { ColumnSorts } from "../src/ui-model.ts"
 import type {
     DialogPort,
     EnsureResult,
@@ -266,6 +267,7 @@ type BoardOptions = {
     resume?: () => Promise<unknown>
     focusResult?: boolean
     currentSession?: () => string | undefined
+    sorts?: () => ColumnSorts
 }
 
 function boardPorts(options: BoardOptions = {}) {
@@ -303,6 +305,7 @@ function boardPorts(options: BoardOptions = {}) {
             rec.navigate.push(sessionID)
         },
         currentSession: options.currentSession ?? (() => undefined),
+        sorts: options.sorts,
     }
     return { ports, rec }
 }
@@ -1092,6 +1095,140 @@ test("pure board helpers select, merge, and navigate without host state", () => 
         ready,
     ])
     assert.deepEqual(openedTaskState({ lane: "ready", selectedId: "R", detail: ready, trail: [] }, ready).trail, [])
+})
+
+test("focusLaneState selects the visually first card under a column sort", () => {
+    // Arrange
+    const engineFirst = task({ id: "T-1", status: "ready", priority: 30 })
+    const engineSecond = task({ id: "T-2", status: "ready", priority: 10 })
+    const tasks = [engineFirst, engineSecond]
+    const sorts: ColumnSorts = { ready: { key: "priority", direction: "asc" } }
+
+    // Act
+    const focused = focusLaneState(tasks, "ready", "", null, sorts)
+
+    // Assert
+    assert.deepEqual(focused, { lane: "ready", selectedId: "T-2" })
+})
+
+test("moveTaskTarget follows the displayed column order", () => {
+    // Arrange
+    const engineFirst = task({ id: "T-1", status: "ready", priority: 30 })
+    const engineSecond = task({ id: "T-2", status: "ready", priority: 10 })
+    const tasks = [engineFirst, engineSecond]
+    const sorts: ColumnSorts = { ready: { key: "priority", direction: "asc" } }
+
+    // Act
+    const target = moveTaskTarget(tasks, "ready", "", "T-2", 1, sorts)
+
+    // Assert
+    assert.deepEqual(target, { lane: "ready", selectedId: "T-1" })
+})
+
+test("moveTaskTarget follows sorted lanes in the all view", () => {
+    // Arrange
+    const engineFirst = task({ id: "T-1", status: "ready", priority: 30 })
+    const engineSecond = task({ id: "T-2", status: "ready", priority: 10 })
+    const tasks = [engineFirst, engineSecond]
+    const sorts: ColumnSorts = { ready: { key: "priority", direction: "asc" } }
+
+    // Act
+    const target = moveTaskTarget(tasks, "all", "", null, 1, sorts)
+
+    // Assert
+    assert.deepEqual(target, { lane: "ready", selectedId: "T-2" })
+})
+
+test("visibleTasks orders tasks by the active column sorts when provided", () => {
+    // Arrange
+    const engineFirst = task({ id: "T-1", status: "ready", priority: 30 })
+    const engineSecond = task({ id: "T-2", status: "ready", priority: 10 })
+    const tasks = [engineFirst, engineSecond]
+    const sorts: ColumnSorts = { ready: { key: "priority", direction: "asc" } }
+
+    // Act
+    const visible = visibleTasks(tasks, "", sorts)
+
+    // Assert
+    assert.deepEqual(
+        visible.map((item) => item.id),
+        ["T-2", "T-1"],
+    )
+})
+
+test("currentTaskFor falls back to the visually first sorted task", () => {
+    // Arrange
+    const engineFirst = task({ id: "T-1", status: "ready", priority: 30 })
+    const engineSecond = task({ id: "T-2", status: "ready", priority: 10 })
+    const tasks = [engineFirst, engineSecond]
+    const sorts: ColumnSorts = { ready: { key: "priority", direction: "asc" } }
+
+    // Act
+    const current = currentTaskFor(tasks, "", "missing", sorts)
+
+    // Assert
+    assert.equal(current?.id, "T-2")
+})
+
+test("boardTaskFor resolves the visually first sorted card in a lane", () => {
+    // Arrange
+    const engineFirst = task({ id: "T-1", status: "ready", priority: 30 })
+    const engineSecond = task({ id: "T-2", status: "ready", priority: 10 })
+    const tasks = [engineFirst, engineSecond]
+    const sorts: ColumnSorts = { ready: { key: "priority", direction: "asc" } }
+
+    // Act
+    const current = boardTaskFor(tasks, "ready", "", null, sorts)
+
+    // Assert
+    assert.equal(current?.id, "T-2")
+})
+
+test("nextSelectedAfterRefresh picks the visually first sorted card", () => {
+    // Arrange
+    const engineFirst = task({ id: "T-1", status: "ready", priority: 30 })
+    const engineSecond = task({ id: "T-2", status: "ready", priority: 10 })
+    const tasks = [engineFirst, engineSecond]
+    const sorts: ColumnSorts = { ready: { key: "priority", direction: "asc" } }
+
+    // Act
+    const selected = nextSelectedAfterRefresh(tasks, "ready", "", "missing", sorts)
+
+    // Assert
+    assert.equal(selected, "T-2")
+})
+
+test("filteredSelection picks the visually first sorted card", () => {
+    // Arrange
+    const engineFirst = task({ id: "T-1", status: "ready", priority: 30 })
+    const engineSecond = task({ id: "T-2", status: "ready", priority: 10 })
+    const tasks = [engineFirst, engineSecond]
+    const sorts: ColumnSorts = { ready: { key: "priority", direction: "asc" } }
+
+    // Act
+    const selected = filteredSelection(tasks, "all", "", "missing", sorts)
+
+    // Assert
+    assert.equal(selected, "T-2")
+})
+
+test("board controller navigation follows the active column sorts", async () => {
+    // Arrange
+    const engineFirst = task({ id: "T-1", status: "ready", priority: 30 })
+    const engineSecond = task({ id: "T-2", status: "ready", priority: 10 })
+    const { ports } = boardPorts({
+        call: async (method) => (method === "list" ? [engineFirst, engineSecond] : method === "status" ? status() : {}),
+        sorts: () => ({ ready: { key: "priority", direction: "asc" } }),
+    })
+    const controller = createBoardController(ports)
+    await controller.refresh()
+    controller.selectTask(null)
+
+    // Act
+    controller.moveTask(1)
+
+    // Assert
+    assert.equal(controller.state().selectedId, "T-2")
 })
 
 test("board controller starts empty and notifies subscribers", async () => {

@@ -1725,6 +1725,52 @@ describe("TUI board column sorting (state-based render tests)", () => {
         }
     })
 
+    it("focuses a sorted lane on its visually first card", async () => {
+        // Arrange
+        const backlog = makeTask({ id: "T-1000", title: "Backlog", status: "backlog", priority: 1 })
+        const harness = createHarness({ sort: { ready: { key: "priority", direction: "asc" } } })
+        wireFullBoard(harness, { tasks: [backlog, ...sortableTasks] })
+        const mounted = await mount(harness)
+        try {
+            // Act
+            pressExact(mounted.container, "Ready")
+            await settle()
+            await command(harness, "oc-fleet.board.open").run()
+            await settle()
+
+            // Assert
+            expect(
+                harness.engine.calls.filter((call) => call.method === "show").map((call) => call.params?.id),
+            ).toEqual(["T-1002"])
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("navigates the displayed sorted order with the keyboard", async () => {
+        // Arrange
+        const harness = createHarness({ sort: { ready: { key: "priority", direction: "asc" } } })
+        wireFullBoard(harness, { tasks: sortableTasks })
+        const mounted = await mount(harness)
+        try {
+            pressExact(mounted.container, "Ready")
+            await settle()
+
+            // Act
+            await command(harness, "oc-fleet.board.down").run()
+            await settle()
+
+            // Assert
+            await command(harness, "oc-fleet.board.open").run()
+            await settle()
+            expect(
+                harness.engine.calls.filter((call) => call.method === "show").map((call) => call.params?.id),
+            ).toEqual(["T-1003"])
+        } finally {
+            mounted.dispose()
+        }
+    })
+
     it("toggles a column sort direction", async () => {
         // Arrange
         const harness = createHarness({ sort: { ready: { key: "priority", direction: "asc" } } })

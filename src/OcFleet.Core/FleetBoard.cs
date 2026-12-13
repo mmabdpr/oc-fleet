@@ -827,17 +827,7 @@ public sealed partial class FleetBoard
         }
 
         var ids = rows.Select(static row => row.Id).ToArray();
-        var startedRows = database.Events
-            .AsNoTracking()
-            .Where(item => item.TaskId != null && ids.Contains(item.TaskId) && item.Kind == "claimed")
-            .Select(item => new { item.TaskId, item.At })
-            .ToArray();
-        var startedByTask = startedRows
-            .GroupBy(static row => row.TaskId!, StringComparer.Ordinal)
-            .ToDictionary(
-                static group => group.Key,
-                static group => group.Select(static row => row.At).Min(StringComparer.Ordinal)!,
-                StringComparer.Ordinal);
+        var startedByTask = ReadStartedAtByTask(database, ids);
         var dependencies = database.Dependencies
             .AsNoTracking()
             .Where(dependency => ids.Contains(dependency.TaskId))
@@ -1003,17 +993,7 @@ public sealed partial class FleetBoard
                 static group => group.Key,
                 static group => group.Select(static verification => verification.HeadSha).ToArray(),
                 StringComparer.Ordinal);
-        var startedRows = database.Events
-            .AsNoTracking()
-            .Where(item => item.TaskId != null && ids.Contains(item.TaskId) && item.Kind == "claimed")
-            .Select(item => new { item.TaskId, item.At })
-            .ToArray();
-        var startedByTask = startedRows
-            .GroupBy(static row => row.TaskId!, StringComparer.Ordinal)
-            .ToDictionary(
-                static group => group.Key,
-                static group => group.Select(static row => row.At).Min(StringComparer.Ordinal)!,
-                StringComparer.Ordinal);
+        var startedByTask = ReadStartedAtByTask(database, ids);
 
         var now = DateTimeOffset.UtcNow;
         var hydrated = new FleetTask[entities.Count];
@@ -1077,12 +1057,7 @@ public sealed partial class FleetBoard
                        || DependenciesSatisfied(depIds, ReadDependencyStatuses(database, depIds));
         var stats = ReadReviewStats(database, task.Id, task.HeadSha);
         var verified = ReadVerified(database, task.Id, task.HeadSha);
-        var startedAt = database.Events
-            .AsNoTracking()
-            .Where(item => item.TaskId == task.Id && item.Kind == "claimed")
-            .OrderBy(item => item.At)
-            .Select(item => item.At)
-            .FirstOrDefault();
+        var startedAt = ReadStartedAtByTask(database, [task.Id]).GetValueOrDefault(task.Id);
         var leaseExpired = FleetTime.Parse(task.LeaseUntil) is { } lease
                            && lease < DateTimeOffset.UtcNow;
         var hydrated = task with
@@ -1114,6 +1089,25 @@ public sealed partial class FleetBoard
             Verifications = ReadVerifications(database, task.Id),
             Events = ReadEvents(database, task.Id),
         };
+    }
+
+    /// <summary>
+    /// Earliest `claimed` event per task, shared by the list, board, and detail
+    /// read models so the started timestamp cannot drift between them.
+    /// </summary>
+    private static Dictionary<string, string> ReadStartedAtByTask(FleetDbContext database, string[] ids)
+    {
+        var rows = database.Events
+            .AsNoTracking()
+            .Where(item => item.TaskId != null && ids.Contains(item.TaskId) && item.Kind == "claimed")
+            .Select(item => new { item.TaskId, item.At })
+            .ToArray();
+        return rows
+            .GroupBy(static row => row.TaskId!, StringComparer.Ordinal)
+            .ToDictionary(
+                static group => group.Key,
+                static group => group.Select(static row => row.At).Min(StringComparer.Ordinal)!,
+                StringComparer.Ordinal);
     }
 
     /// <summary>
