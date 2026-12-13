@@ -1,7 +1,5 @@
 using System.Reflection;
-using System.Runtime.CompilerServices;
 using System.Xml.Linq;
-using OcFleet.Core;
 
 namespace OcFleet.Tests;
 
@@ -63,20 +61,6 @@ namespace OcFleet.Tests;
 /// </summary>
 public sealed class ArchitectureTests
 {
-    private static readonly Assembly[] ProductionAssemblies =
-    [
-        typeof(FleetBoard).Assembly,
-        Assembly.Load("fleetctl"),
-        Assembly.Load("fleetd"),
-        Assembly.Load("oc-fleet-engine"),
-    ];
-
-    private static readonly string[] ExcludedTypePrefixes =
-    [
-        "Coverlet.Core.Instrumentation",
-        "OcFleet.Core.CompiledModels",
-    ];
-
     // KanbanProviders.Create is Core's documented composition point for sync
     // providers. The two providers hold effectful gh/glab ports, but moving
     // their construction to an entry point is a production refactor outside
@@ -162,7 +146,7 @@ public sealed class ArchitectureTests
         };
 
         // Act
-        var violations = ProductionAssemblies
+        var violations = ProductionCode.Assemblies
             .SelectMany(assembly => assembly.GetReferencedAssemblies()
                 .Where(reference => reference.Name is not null &&
                     forbiddenPrefixes.Any(prefix =>
@@ -178,12 +162,12 @@ public sealed class ArchitectureTests
     public void ProductionCodeHasNoStaticMutableState()
     {
         // Arrange
-        var staticFields = ProductionTypes()
+        var staticFields = ProductionCode.Types()
             .SelectMany(type => type.GetFields(
                     BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly)
                 .Where(field => !field.IsLiteral && !field.IsInitOnly)
                 .Select(field => $"{type.FullName}.{field.Name} is a mutable static field"));
-        var staticProperties = ProductionTypes()
+        var staticProperties = ProductionCode.Types()
             .SelectMany(type => type.GetProperties(
                     BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly)
                 .Where(property => property.GetSetMethod(nonPublic: true) is not null)
@@ -210,7 +194,7 @@ public sealed class ArchitectureTests
         };
 
         // Act
-        var actual = ProductionTypes()
+        var actual = ProductionCode.Types()
             .SelectMany(type => type.GetProperties(
                     BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly)
                 .Where(property => property.Name == "Instance" && property.GetSetMethod(nonPublic: true) is null)
@@ -226,7 +210,7 @@ public sealed class ArchitectureTests
     public void HandWrittenProductionClassesAreSealed()
     {
         // Arrange
-        var unsealed = ProductionTypes()
+        var unsealed = ProductionCode.Types()
             .Where(type => type.IsClass && !type.IsAbstract && !type.IsSealed);
 
         // Act
@@ -308,16 +292,6 @@ public sealed class ArchitectureTests
             .OfType<string>()
             .Select(include => Path.GetFileName(include.Replace('\\', '/')))
             .ToArray();
-    }
-
-    private static IEnumerable<Type> ProductionTypes()
-    {
-        return ProductionAssemblies
-            .SelectMany(assembly => assembly.GetTypes())
-            .Where(type => !type.IsDefined(typeof(CompilerGeneratedAttribute), inherit: false))
-            .Where(type => type.FullName is null ||
-                !ExcludedTypePrefixes.Any(prefix =>
-                    type.FullName.StartsWith(prefix, StringComparison.Ordinal)));
     }
 
     private static IEnumerable<string> ProductionSourceFiles(string project = "src")
