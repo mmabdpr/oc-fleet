@@ -60,7 +60,7 @@ public static class FleetInitializer
 
         files.WriteAllText(Path.Combine(fleetDirectory, ".gitignore"), "*\n");
 
-        var config = FleetConfig.Load(mainRoot);
+        var config = FleetConfig.Load(mainRoot, files);
         var current = git.CurrentBranch(mainRoot) ?? string.Empty;
         var chosenBase = baseBranch ?? config.BaseBranch ?? (current.Length > 0 ? current : "main");
         config.BaseBranch = chosenBase;
@@ -69,7 +69,7 @@ public static class FleetInitializer
             config.Wip.Doing = Math.Max(0, wipDoing.Value);
         }
 
-        config.Save(mainRoot);
+        config.Save(mainRoot, files);
         AddExcludeEntry(mainRoot, git, files);
 
         var store = stores.Create(mainRoot);

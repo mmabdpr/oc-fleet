@@ -107,7 +107,7 @@ public sealed class DeliveryTests
     public void DeliveryStateRoundTrips()
     {
         using var repo = new TestRepo();
-        var deliveries = new FleetDeliveries(repo.Root, TestClocks.Real());
+        var deliveries = new FleetDeliveries(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
         var record = new DeliveryRecord
         {
             TaskId = "T-0001",
@@ -453,7 +453,7 @@ public sealed class DeliveryTests
     public void DeliveryStateRoundTripsStackMetadata()
     {
         using var repo = new TestRepo();
-        var deliveries = new FleetDeliveries(repo.Root, TestClocks.Real());
+        var deliveries = new FleetDeliveries(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
         var record = new DeliveryRecord
         {
             TaskId = "T-0002",
@@ -498,7 +498,7 @@ public sealed class DeliveryTests
             }
             """);
 
-        var loaded = new FleetDeliveries(repo.Root, TestClocks.Real()).Get("T-0001");
+        var loaded = new FleetDeliveries(repo.Root, TestClocks.Real(), TestFiles.FileSystem).Get("T-0001");
 
         Assert.NotNull(loaded);
         Assert.Equal("main", loaded!.BaseBranch);
@@ -531,7 +531,7 @@ public sealed class DeliveryTests
         var rejected = Assert.Throws<FleetException>(() => board.Finish(claimed.Id));
         Assert.Equal("delivery_incomplete", rejected.Code);
 
-        _ = new FleetDeliveries(repo.Root, TestClocks.Real()).Save(new DeliveryRecord
+        _ = new FleetDeliveries(repo.Root, TestClocks.Real(), TestFiles.FileSystem).Save(new DeliveryRecord
         {
             TaskId = claimed.Id,
             Branch = claimed.Branch!,
@@ -576,7 +576,7 @@ public sealed class DeliveryTests
         _ = board.Submit(claimed.Id, "ready", head);
         _ = board.RecordReview(claimed.Id, "primary", ReviewVerdict.Approve, summary: "local ok");
 
-        _ = new FleetDeliveries(repo.Root, TestClocks.Real()).Save(new DeliveryRecord
+        _ = new FleetDeliveries(repo.Root, TestClocks.Real(), TestFiles.FileSystem).Save(new DeliveryRecord
         {
             TaskId = claimed.Id,
             Branch = claimed.Branch!,

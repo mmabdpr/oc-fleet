@@ -260,12 +260,12 @@ public sealed class FileSystemPortTests
         var files = new RecordingFileSystem();
         var processes = TestProcesses.Runner();
         var git = new SystemGitProbe();
-        var deliveries = new FleetDeliveries(temp.Root, TestClocks.Real());
+        var deliveries = new FleetDeliveries(temp.Root, TestClocks.Real(), TestFiles.FileSystem);
         var board = new FleetBoard(
             temp.Root,
             new SqliteBoardStore(temp.Root),
             TestClocks.Real(),
-            FleetConfig.Load(temp.Root),
+            FleetConfig.Load(temp.Root, TestFiles.FileSystem),
             new FileSystemAttachmentStore(temp.Root),
             new SystemDeliveryProcess(processes, git),
             processes,
@@ -301,7 +301,7 @@ public sealed class FileSystemPortTests
             Ready = true,
         });
         var integration = Path.GetFullPath(
-            Path.Combine(temp.Root, FleetConfig.Load(temp.Root).IntegrationDir));
+            Path.Combine(temp.Root, FleetConfig.Load(temp.Root, TestFiles.FileSystem).IntegrationDir));
         var gitDirectory = Path.Combine(integration, ".git");
 
         // Act
@@ -343,7 +343,7 @@ public sealed class FileSystemPortTests
     {
         // Arrange
         using var temp = new TempDirectory();
-        new FleetConfig { ReviewModels = new ReviewModels { Primary = "primary" } }.Save(temp.Root);
+        new FleetConfig { ReviewModels = new ReviewModels { Primary = "primary" } }.Save(temp.Root, TestFiles.FileSystem);
         var files = new RecordingFileSystem();
         var path = Path.Combine(temp.Root, FleetRoot.FleetDir, FleetRoot.ConfigName);
 
@@ -368,7 +368,7 @@ public sealed class FileSystemPortTests
         {
             ReviewModels = new ReviewModels { Primary = "primary" },
             QuotaProbe = [],
-        }.Save(temp.Root);
+        }.Save(temp.Root, TestFiles.FileSystem);
         var configPath = Path.Combine(temp.Root, FleetRoot.FleetDir, FleetRoot.ConfigName);
         var cachePath = Path.Combine(temp.Root, FleetRoot.FleetDir, "cache", "quota.json");
 
@@ -458,7 +458,7 @@ public sealed class FileSystemPortTests
     {
         // Arrange
         using var temp = new TempDirectory();
-        var files = new RecordingDeliveryFileSystem();
+        var files = new RecordingFileSystem();
         var store = new FleetDeliveries(temp.Root, TestClocks.Real(), files);
 
         // Act
@@ -494,19 +494,6 @@ public sealed class FileSystemPortTests
             "FleetSyncStore.cs",
             "FleetTicker.cs",
         };
-        var tokens = new[]
-        {
-            "File.",
-            "Directory.",
-            "FileStream",
-            "FileInfo",
-            "DirectoryInfo",
-            "Path.GetTempPath",
-            "Environment.ProcessId",
-            "Environment.NewLine",
-            "Environment.GetFolderPath",
-            "Environment.CurrentDirectory",
-        };
         var root = RepositoryRoot();
         var core = Path.Combine(root, "src", "OcFleet.Core");
         var files = Directory
@@ -516,18 +503,58 @@ public sealed class FileSystemPortTests
             .ToArray();
 
         // Act
-        var violations = files
-            .SelectMany(path => File.ReadLines(path)
-                .Select((line, index) => (Line: line, Number: index + 1))
-                .SelectMany(entry => tokens
-                    .SelectMany(token => Occurrences(entry.Line, token)
-                        .Select(_ => $"{Path.GetFileName(path)}:{entry.Number}"))))
-            .ToArray();
+        var violations = FileSystemViolations(
+            files.Select(path => (Path.GetFileName(path), File.ReadLines(path))));
 
         // Assert
         Assert.All(files, path => Assert.True(File.Exists(path), path));
         Assert.Empty(violations);
     }
+
+    // Boundary kind (R-0003): state-based unit test. It feeds fixture source
+    // lines to the guard so a direct call is proven to fail, not only that the
+    // current tree happens to be clean.
+    [Fact]
+    public void FileSystemGuardRejectsDirectFileAndDirectoryCallsInAFixture()
+    {
+        // Arrange
+        (string FileName, IEnumerable<string> Lines)[] sources =
+        [
+            (
+                FileName: "FleetQuota.cs",
+                Lines: new[] { "var exists = File.Exists(path);", "Directory.CreateDirectory(path);" }),
+        ];
+
+        // Act
+        var violations = FileSystemViolations(sources);
+
+        // Assert
+        Assert.Equal(["FleetQuota.cs:1", "FleetQuota.cs:2"], violations);
+    }
+
+    private static string[] FileSystemViolations(
+        IEnumerable<(string FileName, IEnumerable<string> Lines)> sources) =>
+        sources
+            .SelectMany(source => source.Lines
+                .Select((line, index) => (Line: line, Number: index + 1))
+                .SelectMany(entry => FileSystemTokens
+                    .SelectMany(token => Occurrences(entry.Line, token)
+                        .Select(_ => $"{source.FileName}:{entry.Number}"))))
+            .ToArray();
+
+    private static readonly string[] FileSystemTokens =
+    [
+        "File.",
+        "Directory.",
+        "FileStream",
+        "FileInfo",
+        "DirectoryInfo",
+        "Path.GetTempPath",
+        "Environment.ProcessId",
+        "Environment.NewLine",
+        "Environment.GetFolderPath",
+        "Environment.CurrentDirectory",
+    ];
 
     private sealed class RecordingAttachmentFileSystem : IAttachmentFileSystem
     {
@@ -626,57 +653,6 @@ public sealed class FileSystemPortTests
         }
     }
 
-    private sealed class RecordingDeliveryFileSystem : IDeliveryFileSystem
-    {
-        private readonly SystemDeliveryFileSystem _inner = SystemDeliveryFileSystem.Instance;
-
-        public List<string> Calls { get; } = [];
-
-        public bool Exists(string path)
-        {
-            Calls.Add($"exists:{path}");
-            return _inner.Exists(path);
-        }
-
-        public string ReadAllText(string path)
-        {
-            Calls.Add($"read:{path}");
-            return _inner.ReadAllText(path);
-        }
-
-        public void CreateDirectory(string directory)
-        {
-            Calls.Add($"create-directory:{directory}");
-            _inner.CreateDirectory(directory);
-        }
-
-        public void WriteAllText(string path, string contents)
-        {
-            Calls.Add($"write:{path}");
-            _inner.WriteAllText(path, contents);
-        }
-
-        public void Move(string source, string destination)
-        {
-            Calls.Add($"move:{source}->{destination}");
-            _inner.Move(source, destination);
-        }
-
-        public Stream OpenExclusive(string path)
-        {
-            Calls.Add($"lock:{path}");
-            return _inner.OpenExclusive(path);
-        }
-
-        public int ProcessId
-        {
-            get
-            {
-                Calls.Add("process-id");
-                return 4242;
-            }
-        }
-    }
 
     private static IEnumerable<int> Occurrences(string line, string token)
     {

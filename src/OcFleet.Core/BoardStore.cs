@@ -58,11 +58,6 @@ public interface IBoardProbe
 
 public sealed class SqliteBoardProbe(IFleetFileSystem files) : IBoardProbe
 {
-    public SqliteBoardProbe()
-        : this(new SystemFleetFileSystem())
-    {
-    }
-
     public bool HasBoard(string root)
     {
         var path = FleetRoot.BoardPath(root);
@@ -119,12 +114,12 @@ public sealed class SqliteBoardSource : IBoardSource
 
     public FleetBoard Open(string root)
     {
-        var deliveries = new FleetDeliveries(root, _clock);
+        var deliveries = new FleetDeliveries(root, _clock, _fileSystem);
         return new(
             root,
             new SqliteBoardStore(root),
             _clock,
-            FleetConfig.Load(root),
+            FleetConfig.Load(root, _fileSystem),
             new FileSystemAttachmentStore(root),
             _deliveryProcess,
             _processes,

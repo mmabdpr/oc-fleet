@@ -841,7 +841,7 @@ public sealed class IntegrationCoverageTests
             }
 
             Git = new FakeGit();
-            var deliveries = new FleetDeliveries(Root, TestClocks.Real());
+            var deliveries = new FleetDeliveries(Root, TestClocks.Real(), TestFiles.FileSystem);
             Board = new FleetBoard(
                 Root,
                 _factory,

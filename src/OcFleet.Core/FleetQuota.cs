@@ -22,14 +22,6 @@ public static class FleetQuota
         string root,
         IClock clock,
         IProcessRunner processes,
-        bool refresh = false,
-        int? maxAgeSeconds = null) =>
-        Probe(root, clock, processes, new SystemFleetFileSystem(), refresh, maxAgeSeconds);
-
-    public static QuotaPlan Probe(
-        string root,
-        IClock clock,
-        IProcessRunner processes,
         IFleetFileSystem files,
         bool refresh = false,
         int? maxAgeSeconds = null)
@@ -97,9 +89,6 @@ public static class FleetQuota
         WriteCache(cachePath, plan, files);
         return plan;
     }
-
-    public static QuotaPlan Cached(string root, IClock clock) =>
-        Cached(root, clock, new SystemFleetFileSystem());
 
     public static QuotaPlan Cached(string root, IClock clock, IFleetFileSystem files)
     {

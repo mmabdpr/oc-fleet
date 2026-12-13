@@ -144,17 +144,17 @@ public sealed class EngineCoverageTests
             _ = FleetInitializer.Initialize(Root, new SystemClock(), new SystemGitProbe(), TestFiles.FileSystem);
             var clock = new SystemClock();
             Loop = new FleetLoop(Root, clock, TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
-            var paths = new FleetRootPaths();
+            var paths = new FleetRootPaths(TestFiles.FileSystem);
             _engine = new FleetEngine(
                 Root,
                 new EnginePorts(
-                    new FleetBoardSource(paths, TestBoards.Source(new SystemGitProbe()), clock),
+                    new FleetBoardSource(paths, TestBoards.Source(new SystemGitProbe()), clock, TestFiles.FileSystem),
                     paths,
                     new SystemEngineEnvironment(),
                     new FleetGitRunner(new SystemGitProbe()),
                     new SystemEngineProcesses(TestProcesses.Runner()),
                     new FleetCapacityProbe(new SystemGitProbe(), TestFiles.FileSystem, clock),
-                    new FleetConfigLoader(),
+                    new FleetConfigLoader(TestFiles.FileSystem),
                     clock,
                     new FleetLoopPort(Root, clock, TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem),
                     new FleetTickerPort(Root, clock, TestFiles.FileSystem),
@@ -174,7 +174,7 @@ public sealed class EngineCoverageTests
                         TestBoards.Source(new SystemGitProbe()),
                         TestFiles.FileSystem),
                     new FleetInitializerPort(new SystemGitProbe(), TestFiles.FileSystem, clock),
-                    new FleetQuotaPort(TestProcesses.Runner(), clock)));
+                    new FleetQuotaPort(TestProcesses.Runner(), clock, TestFiles.FileSystem)));
         }
 
         public string Root { get; }

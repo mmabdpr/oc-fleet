@@ -57,12 +57,12 @@ internal static class TestBoards
         IFleetFileSystem fileSystem)
     {
         var clock = TestClocks.Real();
-        var deliveries = new FleetDeliveries(root, clock);
+        var deliveries = new FleetDeliveries(root, clock, fileSystem);
         return new(
             root,
             new SqliteBoardStore(root),
             clock,
-            FleetConfig.Load(root),
+            FleetConfig.Load(root, fileSystem),
             attachments,
             deliveryProcess,
             processes,

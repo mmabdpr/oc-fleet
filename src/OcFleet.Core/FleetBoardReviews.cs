@@ -35,7 +35,7 @@ public sealed class FleetBoardReviews
         IClock clock,
         IBoardSource boards,
         IFleetFileSystem files)
-        : this(root, clock, boards, new SqliteBoardProbe(), files)
+        : this(root, clock, boards, new SqliteBoardProbe(files), files)
     {
     }
 
