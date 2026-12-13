@@ -141,10 +141,21 @@ You can also ask the `fleet` agent directly, for example:
 Use the fleet to add a health endpoint with acceptance criteria, then start it.
 ```
 
-The board opens in a session's side panel by default. Use **Fleet: Toggle board
+The board opens in a session's side panel by default. In layouts that route a
+session without a shell tab, such as **Inbox**, the plugin opens the board in a
+centered pop-up instead. OpenCode keys the side region by shell tab and drops
+side-region writes for those sessions (upstream issue
+[anomalyco/opencode#67681](https://github.com/anomalyco/opencode/issues/67681);
+fix PR [#67716](https://github.com/anomalyco/opencode/pull/67716)). The pop-up
+fallback works without changing the Interface layout or editing
+`drafts.sqlite`, and does not depend on that fix landing.
+
+Use **Fleet: Toggle board
 view** or the board's **Side panel** / **Popup** button to switch between the
-side panel and a centered pop-up; the choice is remembered. It is also
-available from the command palette (**Fleet: Open board**). The GUI plugin
+side panel and a centered pop-up; the choice is remembered. When a layout cannot
+show a side region, the toggle keeps the pop-up instead of storing an unusable
+side preference. The board is also available from the command palette
+(**Fleet: Open board**). The GUI plugin
 renders a full kanban
 with columns for backlog, ready, doing, review, blocked, done, and cancelled.
 Clicking a card opens a centered task-detail pop-up with its acceptance criteria,
