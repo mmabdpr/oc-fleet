@@ -74,7 +74,7 @@ public sealed class DeliveryTests
     public void SyncStoreReferenceComesFromActiveLinkAndPreservesProviderSyntax()
     {
         using var repo = new TestRepo();
-        var store = new FleetSyncStore(repo.Root);
+        var store = new FleetSyncStore(repo.Root, TestFiles.FileSystem);
         store.SaveLinks(new SyncLinkBook
         {
             Links =
@@ -661,7 +661,7 @@ public sealed class DeliveryTests
             File.WriteAllText(Path.Combine(Root, "README.md"), "test\n");
             GitRunner.Ensure(Root, "add", "README.md");
             GitRunner.Ensure(Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
-            _ = FleetInitializer.Initialize(Root, new SystemGitProbe());
+            _ = FleetInitializer.Initialize(Root, new SystemGitProbe(), TestFiles.FileSystem);
         }
 
         public string Root { get; }

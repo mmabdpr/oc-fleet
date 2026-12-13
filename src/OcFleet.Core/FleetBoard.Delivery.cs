@@ -11,7 +11,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
 {
     private readonly IDeliveryProcess _deliveryProcess;
 
-    private Func<string, string?> _readConfig = ReadConfigFile;
+    private Func<string, string?> _readConfig;
 
     private DeliveryQueryHandler DeliveryQueries => _deliveryQueries;
 
@@ -26,6 +26,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         DeliveryQueryHandler deliveryQueries,
         DeliveryStateCommandHandler deliveryStateCommands,
         IGit git,
+        IFleetFileSystem fileSystem,
         Func<string, string?>? readConfig = null)
         : this(
             root,
@@ -36,7 +37,8 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             processes,
             deliveryQueries,
             deliveryStateCommands,
-            git)
+            git,
+            fileSystem)
     {
         if (readConfig is not null)
         {
@@ -57,7 +59,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         var publicText = PublicDelivery.Compose(task, _config, DeliveryConfigText());
         var (provider, _) = RemoteProvider();
         var branch = string.IsNullOrWhiteSpace(task.Branch) ? BranchName(task.Id) : task.Branch;
-        if (string.IsNullOrWhiteSpace(task.Worktree) || !Directory.Exists(task.Worktree))
+        if (string.IsNullOrWhiteSpace(task.Worktree) || !_fileSystem.DirectoryExists(task.Worktree))
         {
             throw new FleetException($"task {task.Id} has no worktree to deliver", "no_worktree");
         }
@@ -1012,11 +1014,11 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         }
     }
 
-    internal static string? ReadConfigFile(string path)
+    internal static string? ReadConfigFile(string path, IFleetFileSystem fileSystem)
     {
         try
         {
-            return File.ReadAllText(path);
+            return fileSystem.ReadAllText(path);
         }
         catch (FileNotFoundException)
         {

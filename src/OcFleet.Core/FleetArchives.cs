@@ -27,16 +27,19 @@ public sealed class FleetArchives
     private readonly string _path;
     private readonly string _lockPath;
     private readonly IClock _clock;
+    private readonly IFleetFileSystem _files;
 
-    public FleetArchives(string root) : this(root, new SystemClock())
+    public FleetArchives(string root, IFleetFileSystem files)
+        : this(root, new SystemClock(), files)
     {
     }
 
-    internal FleetArchives(string root, IClock clock)
+    internal FleetArchives(string root, IClock clock, IFleetFileSystem files)
     {
         _path = FleetRoot.ArchivesPath(root);
         _lockPath = Path.Combine(root, FleetRoot.FleetDir, "archives.lock");
         _clock = clock;
+        _files = files;
     }
 
     public IReadOnlySet<string> Ids() =>
@@ -95,14 +98,14 @@ public sealed class FleetArchives
 
     private ArchiveBook Load()
     {
-        if (!File.Exists(_path))
+        if (!_files.FileExists(_path))
         {
             return new ArchiveBook();
         }
 
         try
         {
-            return JsonSerializer.Deserialize<ArchiveBook>(File.ReadAllText(_path), FleetJson.Options)
+            return JsonSerializer.Deserialize<ArchiveBook>(_files.ReadAllText(_path), FleetJson.Options)
                    ?? new ArchiveBook();
         }
         catch (JsonException)
@@ -113,25 +116,21 @@ public sealed class FleetArchives
 
     private void Save(ArchiveBook book)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-        var temporary = $"{_path}.{Environment.ProcessId}.tmp";
-        File.WriteAllText(temporary, JsonSerializer.Serialize(book, FleetJson.Options));
-        File.Move(temporary, _path, overwrite: true);
+        _files.CreateDirectory(Path.GetDirectoryName(_path)!);
+        var temporary = $"{_path}.{_files.ProcessId}.tmp";
+        _files.WriteAllText(temporary, JsonSerializer.Serialize(book, FleetJson.Options));
+        _files.Move(temporary, _path);
     }
 
-    private FileStream Acquire()
+    private Stream Acquire()
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(_lockPath)!);
+        _files.CreateDirectory(Path.GetDirectoryName(_lockPath)!);
         var deadline = _clock.UtcNow.AddSeconds(3);
         while (true)
         {
             try
             {
-                return new FileStream(
-                    _lockPath,
-                    FileMode.OpenOrCreate,
-                    FileAccess.ReadWrite,
-                    FileShare.None);
+                return _files.OpenExclusive(_lockPath);
             }
             catch (IOException) when (_clock.UtcNow < deadline)
             {

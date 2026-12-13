@@ -63,26 +63,27 @@ public sealed record PostmortemUpdate
     public IReadOnlyList<string>? GateTaskIds { get; init; }
 }
 
-public sealed class FleetPostmortems(string root)
+public sealed class FleetPostmortems(string root, IFleetFileSystem files)
 {
     private static readonly string[] Severities = ["major", "critical"];
     private static readonly string[] Statuses = ["open", "closed"];
 
     private readonly string _root = root;
+    private readonly IFleetFileSystem _files = files;
     private readonly string _path = FleetRoot.PostmortemsPath(root);
     private readonly string _markdownPath = FleetRoot.PostmortemsMarkdownPath(root);
     private readonly string _lockPath = Path.Combine(root, FleetRoot.FleetDir, "postmortems.lock");
 
     public PostmortemBook Load()
     {
-        if (!File.Exists(_path))
+        if (!_files.FileExists(_path))
         {
             return new PostmortemBook();
         }
 
         try
         {
-            var json = File.ReadAllText(_path, Encoding.UTF8);
+            var json = _files.ReadAllText(_path, Encoding.UTF8);
             var book = JsonSerializer.Deserialize<PostmortemBook>(json, FleetJson.Options) ?? new PostmortemBook();
             var next = book.NextId < 1 ? 1 : book.NextId;
             foreach (var item in book.Postmortems)
@@ -232,17 +233,17 @@ public sealed class FleetPostmortems(string root)
 
     private void Save(PostmortemBook book)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+        _files.CreateDirectory(Path.GetDirectoryName(_path)!);
         for (var attempt = 0; ; attempt++)
         {
             try
             {
-                using var lockFile = new FileStream(_lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                using var lockFile = _files.OpenExclusive(_lockPath);
                 var json = JsonSerializer.Serialize(book, FleetJson.Options);
                 var temp = _path + ".tmp";
-                File.WriteAllText(temp, json, Encoding.UTF8);
-                File.Move(temp, _path, true);
-                File.WriteAllText(_markdownPath, RenderMarkdown(book.Postmortems), Encoding.UTF8);
+                _files.WriteAllText(temp, json, Encoding.UTF8);
+                _files.Move(temp, _path);
+                _files.WriteAllText(_markdownPath, RenderMarkdown(book.Postmortems), Encoding.UTF8);
                 return;
             }
             catch (IOException) when (attempt < 59)

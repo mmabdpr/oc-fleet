@@ -12,7 +12,7 @@ public sealed class FleetRulesCoverageTests : IDisposable
     [Fact]
     public void GetNormalizesIdsAndRejectsMissingRules()
     {
-        var rules = new FleetRules(_root);
+        var rules = new FleetRules(_root, TestFiles.FileSystem);
         var rule = rules.Add("Keep tests deterministic", "Tests must not depend on wall-clock time.");
 
         Assert.Equal(rule.Id, rules.Get(rule.Id).Id);
@@ -48,18 +48,18 @@ public sealed class FleetRulesCoverageTests : IDisposable
             }
             """);
 
-        var added = new FleetRules(_root).Add("Eight", "eight");
+        var added = new FleetRules(_root, TestFiles.FileSystem).Add("Eight", "eight");
         Assert.Equal("R-0008", added.Id);
 
         File.WriteAllText(path, "null");
-        var empty = Assert.Throws<FleetException>(() => new FleetRules(_root).Load());
+        var empty = Assert.Throws<FleetException>(() => new FleetRules(_root, TestFiles.FileSystem).Load());
         Assert.Equal("invalid_rules", empty.Code);
     }
 
     [Fact]
     public void AddAppliesDefaultsAndBlankNormalization()
     {
-        var rules = new FleetRules(_root);
+        var rules = new FleetRules(_root, TestFiles.FileSystem);
         var rule = rules.Add(
             "  Trim me  ",
             "  Body  ",
@@ -103,7 +103,7 @@ public sealed class FleetRulesCoverageTests : IDisposable
     [Fact]
     public void AddRejectsInvalidFields()
     {
-        var rules = new FleetRules(_root);
+        var rules = new FleetRules(_root, TestFiles.FileSystem);
 
         AssertValidation(() => rules.Add(" ", "text"));
         AssertValidation(() => rules.Add("title", " "));
@@ -116,7 +116,7 @@ public sealed class FleetRulesCoverageTests : IDisposable
     [Fact]
     public void UpdatePatchesEveryFieldAndCanClearOptionalValues()
     {
-        var rules = new FleetRules(_root);
+        var rules = new FleetRules(_root, TestFiles.FileSystem);
         var rule = rules.Add("Original", "Original text");
 
         var updated = rules.Update(
@@ -171,7 +171,7 @@ public sealed class FleetRulesCoverageTests : IDisposable
     [Fact]
     public void UpdateRejectsInvalidFieldsAndMissingRules()
     {
-        var rules = new FleetRules(_root);
+        var rules = new FleetRules(_root, TestFiles.FileSystem);
         var rule = rules.Add("Original", "Original text");
 
         AssertValidation(() => rules.Update(rule.Id, new RuleUpdate { Title = " " }));
@@ -187,7 +187,7 @@ public sealed class FleetRulesCoverageTests : IDisposable
     [Fact]
     public void ListFiltersArchivedRulesAndScope()
     {
-        var rules = new FleetRules(_root);
+        var rules = new FleetRules(_root, TestFiles.FileSystem);
         var scoped = rules.Add("Scoped", "Scoped text", scope: ["src/**"]);
         var global = rules.Add("Global", "Global text");
         var archived = rules.Add("Archived", "Archived text");
@@ -208,7 +208,7 @@ public sealed class FleetRulesCoverageTests : IDisposable
     [Fact]
     public void RenderMarkdownCoversEveryOptionalSection()
     {
-        var rules = new FleetRules(_root);
+        var rules = new FleetRules(_root, TestFiles.FileSystem);
         Assert.Contains("_No project rules yet._", rules.RenderMarkdown([]), StringComparison.Ordinal);
 
         var scoped = rules.Add(
@@ -248,7 +248,7 @@ public sealed class FleetRulesCoverageTests : IDisposable
     [Fact]
     public void ConcurrentSaveFailsWithIOExceptionInsteadOfCorruptingRules()
     {
-        var rules = new FleetRules(_root);
+        var rules = new FleetRules(_root, TestFiles.FileSystem);
         var lockPath = Path.Combine(_root, FleetRoot.FleetDir, "rules.lock");
         Directory.CreateDirectory(Path.GetDirectoryName(lockPath)!);
 

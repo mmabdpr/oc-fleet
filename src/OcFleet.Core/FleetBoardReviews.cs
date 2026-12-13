@@ -28,19 +28,19 @@ public sealed class FleetBoardReviews
     private readonly IClock _clock;
     private readonly IBoardSource _boards;
     private readonly IBoardProbe _probe;
+    private readonly IFleetFileSystem _files;
 
-    public FleetBoardReviews(string root, IBoardSource boards)
-        : this(root, new SystemClock(), boards)
+    public FleetBoardReviews(string root, IBoardSource boards, IFleetFileSystem files)
+        : this(root, new SystemClock(), boards, new SqliteBoardProbe(), files)
     {
     }
 
-    public FleetBoardReviews(string root, IBoardSource boards, IBoardProbe probe)
-        : this(root, new SystemClock(), boards, probe)
-    {
-    }
-
-    internal FleetBoardReviews(string root, IClock clock, IBoardSource boards)
-        : this(root, clock, boards, new SqliteBoardProbe())
+    public FleetBoardReviews(
+        string root,
+        IBoardSource boards,
+        IBoardProbe probe,
+        IFleetFileSystem files)
+        : this(root, new SystemClock(), boards, probe, files)
     {
     }
 
@@ -48,7 +48,17 @@ public sealed class FleetBoardReviews
         string root,
         IClock clock,
         IBoardSource boards,
-        IBoardProbe probe)
+        IFleetFileSystem files)
+        : this(root, clock, boards, new SqliteBoardProbe(), files)
+    {
+    }
+
+    internal FleetBoardReviews(
+        string root,
+        IClock clock,
+        IBoardSource boards,
+        IBoardProbe probe,
+        IFleetFileSystem files)
     {
         _root = root;
         _path = FleetRoot.BoardReviewsPath(root);
@@ -56,18 +66,19 @@ public sealed class FleetBoardReviews
         _clock = clock;
         _boards = boards;
         _probe = probe;
+        _files = files;
     }
 
     public BoardReviewState Load()
     {
-        if (!File.Exists(_path))
+        if (!_files.FileExists(_path))
         {
             return new BoardReviewState();
         }
 
         try
         {
-            return JsonSerializer.Deserialize<BoardReviewState>(File.ReadAllText(_path), FleetJson.Options)
+            return JsonSerializer.Deserialize<BoardReviewState>(_files.ReadAllText(_path), FleetJson.Options)
                    ?? new BoardReviewState();
         }
         catch (JsonException)
@@ -128,23 +139,23 @@ public sealed class FleetBoardReviews
 
     private BoardReviewStatus Update(Func<BoardReviewState, BoardReviewState> change)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+        _files.CreateDirectory(Path.GetDirectoryName(_path)!);
         using var guard = Acquire();
         var next = change(Load());
-        var temp = $"{_path}.{Environment.ProcessId}.tmp";
-        File.WriteAllText(temp, JsonSerializer.Serialize(next, FleetJson.Options));
-        File.Move(temp, _path, overwrite: true);
+        var temp = $"{_path}.{_files.ProcessId}.tmp";
+        _files.WriteAllText(temp, JsonSerializer.Serialize(next, FleetJson.Options));
+        _files.Move(temp, _path);
         return Status();
     }
 
-    private FileStream Acquire()
+    private Stream Acquire()
     {
         var deadline = _clock.UtcNow.AddSeconds(3);
         while (true)
         {
             try
             {
-                return new FileStream(_lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                return _files.OpenExclusive(_lockPath);
             }
             catch (IOException) when (_clock.UtcNow < deadline)
             {

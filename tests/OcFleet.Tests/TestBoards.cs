@@ -45,7 +45,8 @@ internal static class TestBoards
             processes,
             new DeliveryQueryHandler(deliveries),
             new DeliveryStateCommandHandler(deliveries),
-            git);
+            git,
+            TestFiles.FileSystem);
     }
 
     public static SqliteBoardSource Source(IGit git)
@@ -54,7 +55,7 @@ internal static class TestBoards
         return new SqliteBoardSource(
             git,
             processes,
-            new SystemDeliveryProcess(processes, git));
+            new SystemDeliveryProcess(processes, git), TestFiles.FileSystem);
     }
 
     public static FleetSyncService SyncService(
@@ -68,6 +69,7 @@ internal static class TestBoards
             git,
             processes,
             new SystemDeliveryProcess(processes, git),
+            TestFiles.FileSystem,
             provider);
     }
 
@@ -84,7 +86,8 @@ internal static class TestBoards
             syncLock,
             git,
             processes,
-            new SystemDeliveryProcess(processes, git));
+            new SystemDeliveryProcess(processes, git),
+            TestFiles.FileSystem);
     }
 }
 

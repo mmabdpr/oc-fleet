@@ -120,7 +120,7 @@ public sealed class MetricsCoverageTests : IDisposable
         SetRisk("T-0005", TaskRisk.Trivial);
         SetRisk("T-0007", TaskRisk.Trivial);
 
-        new FleetArchives(_root).Archive("T-0011", TaskStatus.Done, "cleanup", "tester");
+        new FleetArchives(_root, TestFiles.FileSystem).Archive("T-0011", TaskStatus.Done, "cleanup", "tester");
 
         var board = TestBoards.Open(_root);
         _ = board.AddAssumption("linked assumption", taskId: "T-0001");

@@ -201,7 +201,7 @@ public sealed class SyncCommandCoverageTests
     {
         // Arrange
         using var temp = new TempDir();
-        var access = new SyncStoreAccess(new FleetSyncStore(temp.Root));
+        var access = new SyncStoreAccess(new FleetSyncStore(temp.Root, TestFiles.FileSystem));
 
         // Act
         using (access.AcquireLock())

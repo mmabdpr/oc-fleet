@@ -90,46 +90,45 @@ public sealed class FleetLoop
     private static readonly long BackoffMs = NoProgressBackoffSeconds * 1_000L;
     private readonly string _root;
     private readonly IFleetClock _clock;
-    private readonly Func<string, string> _readAllText;
+    private readonly IFleetFileSystem _files;
     private readonly IBoardSource _boards;
     private readonly IBoardProbe _probe;
     private readonly string _path;
     private readonly string _lockPath;
 
-    public FleetLoop(string root, IBoardSource boards)
-        : this(root, new SystemFleetClock(), boards)
+    public FleetLoop(string root, IBoardSource boards, IFleetFileSystem files)
+        : this(root, new SystemFleetClock(), boards, files)
     {
     }
 
-    public FleetLoop(string root, IBoardSource boards, IBoardProbe probe)
-        : this(root, new SystemFleetClock(), File.ReadAllText, boards, probe)
-    {
-    }
-
-    internal FleetLoop(string root, IFleetClock clock, IBoardSource boards)
-        : this(root, clock, File.ReadAllText, boards)
-    {
-    }
-
-    internal FleetLoop(
+    public FleetLoop(
         string root,
-        IFleetClock clock,
-        Func<string, string> readAllText,
-        IBoardSource boards)
-        : this(root, clock, readAllText, boards, new SqliteBoardProbe())
-    {
-    }
-
-    internal FleetLoop(
-        string root,
-        IFleetClock clock,
-        Func<string, string> readAllText,
         IBoardSource boards,
-        IBoardProbe probe)
+        IBoardProbe probe,
+        IFleetFileSystem files)
+        : this(root, new SystemFleetClock(), boards, probe, files)
+    {
+    }
+
+    internal FleetLoop(
+        string root,
+        IFleetClock clock,
+        IBoardSource boards,
+        IFleetFileSystem files)
+        : this(root, clock, boards, new SqliteBoardProbe(), files)
+    {
+    }
+
+    internal FleetLoop(
+        string root,
+        IFleetClock clock,
+        IBoardSource boards,
+        IBoardProbe probe,
+        IFleetFileSystem files)
     {
         _root = root;
         _clock = clock;
-        _readAllText = readAllText;
+        _files = files;
         _boards = boards;
         _probe = probe;
         _path = FleetRoot.LoopStatePath(root);
@@ -148,7 +147,7 @@ public sealed class FleetLoop
         try
         {
             var state = JsonSerializer.Deserialize<LoopPauseState>(
-                _readAllText(path),
+                _files.ReadAllText(path),
                 FleetJson.Options);
             return state is null
                 ? new LoopPauseState { Paused = true }
@@ -176,20 +175,20 @@ public sealed class FleetLoop
     public bool Pause(string? reason = null)
     {
         var path = FleetRoot.PausePath(_root);
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        _files.CreateDirectory(Path.GetDirectoryName(path)!);
         var state = new LoopPauseState
         {
             Paused = true,
             Reason = string.IsNullOrWhiteSpace(reason) ? "user requested" : reason.Trim(),
             PausedAt = _clock.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture),
         };
-        File.WriteAllText(path, JsonSerializer.Serialize(state, FleetJson.Options));
+        _files.WriteAllText(path, JsonSerializer.Serialize(state, FleetJson.Options));
         return true;
     }
 
     public bool Resume()
     {
-        File.Delete(FleetRoot.PausePath(_root));
+        _files.DeleteFile(FleetRoot.PausePath(_root));
         return true;
     }
 
@@ -210,7 +209,7 @@ public sealed class FleetLoop
         }
 
         var allowed = force || !paused;
-        if (allowed && new FleetRuleReviews(_root).Status().Due)
+        if (allowed && new FleetRuleReviews(_root, _files).Status().Due)
         {
             status = status with
             {
@@ -219,7 +218,7 @@ public sealed class FleetLoop
             };
         }
 
-        if (allowed && new FleetBoardReviews(_root, _boards, _probe).Status().Due)
+        if (allowed && new FleetBoardReviews(_root, _boards, _probe, _files).Status().Due)
         {
             status = status with
             {
@@ -549,14 +548,14 @@ public sealed class FleetLoop
 
     private LoopState Load()
     {
-        if (!File.Exists(_path))
+        if (!_files.FileExists(_path))
         {
             return new LoopState();
         }
 
         try
         {
-            return JsonSerializer.Deserialize<LoopState>(File.ReadAllText(_path), FleetJson.Options)
+            return JsonSerializer.Deserialize<LoopState>(_files.ReadAllText(_path), FleetJson.Options)
                 ?? new LoopState();
         }
         catch (JsonException)
@@ -567,21 +566,21 @@ public sealed class FleetLoop
 
     private void Save(LoopState state)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+        _files.CreateDirectory(Path.GetDirectoryName(_path)!);
         using var guard = Acquire();
-        var temporary = $"{_path}.{Environment.ProcessId}.tmp";
-        File.WriteAllText(temporary, JsonSerializer.Serialize(state, FleetJson.Options));
-        File.Move(temporary, _path, overwrite: true);
+        var temporary = $"{_path}.{_files.ProcessId}.tmp";
+        _files.WriteAllText(temporary, JsonSerializer.Serialize(state, FleetJson.Options));
+        _files.Move(temporary, _path);
     }
 
-    private FileStream Acquire()
+    private Stream Acquire()
     {
         var deadline = _clock.UtcNow.AddSeconds(3);
         while (true)
         {
             try
             {
-                return new FileStream(_lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                return _files.OpenExclusive(_lockPath);
             }
             catch (IOException) when (_clock.UtcNow < deadline)
             {

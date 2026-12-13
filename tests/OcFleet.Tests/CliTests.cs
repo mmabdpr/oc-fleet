@@ -1388,7 +1388,7 @@ public sealed class CliTests
         var root = NewTempDirectory();
         try
         {
-            var doctor = new SystemDoctorProbe(new SystemGitProbe());
+            var doctor = new SystemDoctorProbe(new SystemGitProbe(), TestFiles.FileSystem);
             var config = new FleetConfig();
 
             var file = Path.Combine(root, "file.txt");
@@ -1413,7 +1413,7 @@ public sealed class CliTests
     {
         using var repo = new TempRepo();
 
-        var result = new FleetInitializerAdapter(new SystemGitProbe()).Initialize(repo.Root, "main", 1, false);
+        var result = new FleetInitializerAdapter(new SystemGitProbe(), TestFiles.FileSystem).Initialize(repo.Root, "main", 1, false);
 
         Assert.True(File.Exists(result.Board));
         Assert.Equal("main", result.BaseBranch);
@@ -1424,7 +1424,7 @@ public sealed class CliTests
     public void BoardAdapters_OpenAndForwardEveryPortMember()
     {
         using var repo = new TempRepo();
-        _ = new FleetInitializerAdapter(new SystemGitProbe()).Initialize(repo.Root, "main", null, false);
+        _ = new FleetInitializerAdapter(new SystemGitProbe(), TestFiles.FileSystem).Initialize(repo.Root, "main", null, false);
         var board = new FleetBoardSource(new FleetRootLocator(new SystemGitProbe()), TestBoards.Source(new SystemGitProbe())).Open(repo.Root);
 
         Assert.Equal(repo.Root, board.Root);

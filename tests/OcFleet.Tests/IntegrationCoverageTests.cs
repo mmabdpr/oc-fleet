@@ -850,7 +850,8 @@ public sealed class IntegrationCoverageTests
                 new SystemDeliveryProcess(TestProcesses.Runner(), new SystemGitProbe()),
                 processes ?? TestProcesses.Runner(),
                 new DeliveryQueryHandler(deliveries),
-                new DeliveryStateCommandHandler(deliveries));
+                new DeliveryStateCommandHandler(deliveries),
+                TestFiles.FileSystem);
         }
 
         public string Root { get; }
