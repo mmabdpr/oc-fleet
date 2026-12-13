@@ -145,7 +145,7 @@ public sealed partial class FleetBoard
         foreach (var task in rows)
         {
             var path = task.Worktree!;
-            if (!Directory.Exists(path))
+            if (!_fileSystem.DirectoryExists(path))
             {
                 ClearWorktree(task.Id);
                 continue;
@@ -329,7 +329,7 @@ public sealed partial class FleetBoard
         var path = Path.GetFullPath(Path.Combine(Root, _config.IntegrationDir));
         const string branch = "fleet/integration";
         var gitDirectory = Path.Combine(path, ".git");
-        if (Directory.Exists(gitDirectory) || File.Exists(gitDirectory))
+        if (_fileSystem.DirectoryExists(gitDirectory) || _fileSystem.FileExists(gitDirectory))
         {
             if (!_git.BranchExists(Root, branch))
             {
@@ -341,14 +341,14 @@ public sealed partial class FleetBoard
             return (path, branch);
         }
 
-        if (Directory.Exists(path) || File.Exists(path))
+        if (_fileSystem.DirectoryExists(path) || _fileSystem.FileExists(path))
         {
             throw new FleetException(
                 $"integration path {path} exists but is not a worktree",
                 "integration_error");
         }
 
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        _fileSystem.CreateDirectory(Path.GetDirectoryName(path)!);
         GitResult result;
         if (_git.BranchExists(Root, branch))
         {
