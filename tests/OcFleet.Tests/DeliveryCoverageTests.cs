@@ -1531,6 +1531,7 @@ public sealed class DeliveryCoverageTests
             Ok(GithubView()));
         _ = harness.Board.RefreshDelivery(child);
 
+        // The first refresh is fixture setup; the second call is the assertion subject.
         var second = harness.Board.RefreshDelivery(child);
 
         Assert.Equal("main", second.BaseBranch);
@@ -1745,6 +1746,86 @@ public sealed class DeliveryCoverageTests
         Assert.Contains("remote rejected", error.Message, StringComparison.Ordinal);
         Assert.Equal(2, harness.Process.ProviderCalls.Count);
         Assert.Equal(0, RetargetEvents(harness, child));
+    }
+
+    [Fact]
+    public void RefreshDeliveryRecordsTheRebasedHeadWhenTheRetargetPushFails()
+    {
+        using var harness = new Harness();
+        var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Doing, title: "parent");
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real(), TestFiles.FileSystem).Save(Delivery(parent, head: "parent-head", merged: true));
+        var child = harness.NewTask(harness.Worktree, branch: null, title: "child");
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real(), TestFiles.FileSystem).Save(StackedDelivery(child, parent));
+        var head = Head;
+        harness.Process.GitOutputHandler = (_, arguments) => arguments[0] switch
+        {
+            "remote" => GithubRemote,
+            "rev-parse" => head,
+            _ => null,
+        };
+        harness.Process.GitHandler = (_, arguments) =>
+        {
+            if (arguments[0] == "rebase")
+            {
+                head = "rebased-head";
+            }
+
+            return arguments[0] == "push"
+                ? new GitResult(1, string.Empty, "remote rejected")
+                : new GitResult(0, string.Empty, string.Empty);
+        };
+        Script(
+            harness.Process,
+            Ok(GithubView(state: "MERGED", headRefOid: "parent-head")),
+            Ok(GithubView()));
+
+        var error = Assert.Throws<FleetException>(() => harness.Board.RefreshDelivery(child));
+
+        Assert.Equal("delivery_push_failed", error.Code);
+        var saved = new FleetDeliveries(harness.Root, TestClocks.Real(), TestFiles.FileSystem).Get(child)!;
+        Assert.Equal("rebased-head", saved.PendingRetargetHeadSha);
+        Assert.Equal(Head, saved.HeadSha);
+        Assert.Equal(parent, saved.StackParentId);
+        Assert.Equal(0, RetargetEvents(harness, child));
+    }
+
+    [Fact]
+    public void RefreshDeliveryResumesAnInterruptedRetargetFromItsRebasedHead()
+    {
+        using var harness = new Harness();
+        var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Doing, title: "parent");
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real(), TestFiles.FileSystem).Save(Delivery(parent, head: "parent-head", merged: true));
+        var child = harness.NewTask(harness.Worktree, branch: null, title: "child");
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real(), TestFiles.FileSystem).Save(
+            StackedDelivery(child, parent) with { PendingRetargetHeadSha = "rebased-head" });
+        harness.Process.GitOutputHandler = (_, arguments) => arguments[0] switch
+        {
+            "remote" => GithubRemote,
+            "rev-parse" => "rebased-head",
+            _ => null,
+        };
+        Script(
+            harness.Process,
+            Ok(GithubView(state: "MERGED", headRefOid: "parent-head")),
+            Ok(GithubView()),
+            Ok(),
+            Ok(GithubView(headRefOid: "rebased-head")));
+
+        var record = harness.Board.RefreshDelivery(child);
+
+        Assert.Equal("main", record.BaseBranch);
+        Assert.Null(record.StackParentId);
+        Assert.Null(record.PendingRetargetHeadSha);
+        Assert.Equal("rebased-head", record.HeadSha);
+        Assert.Equal("rebased-head", harness.Board.GetTask(child).HeadSha);
+        Assert.DoesNotContain(
+            harness.Process.GitCalls,
+            call => call.StartsWith("fetch", StringComparison.Ordinal)
+                    || call.StartsWith("rebase", StringComparison.Ordinal));
+        Assert.Equal(
+            1,
+            harness.Process.GitCalls.Count(call => call.StartsWith("push", StringComparison.Ordinal)));
+        Assert.Equal(1, RetargetEvents(harness, child));
     }
 
     [Fact]
@@ -2075,6 +2156,11 @@ public sealed class DeliveryCoverageTests
 
         Assert.Equal("delivery_parent_unavailable", error.Code);
         Assert.Contains("has been deleted", error.Message, StringComparison.Ordinal);
+        Assert.Contains(
+            "refresh the child so the retarget moves it onto the configured base",
+            error.Message,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain("restore or reopen", error.Message, StringComparison.Ordinal);
         Assert.Equal(2, harness.Process.ProviderCalls.Count);
         Assert.Contains("gh pr view 9", harness.Process.ProviderCalls[0], StringComparison.Ordinal);
         Assert.Contains("gh pr view 7", harness.Process.ProviderCalls[1], StringComparison.Ordinal);
@@ -2109,6 +2195,11 @@ public sealed class DeliveryCoverageTests
 
         Assert.Equal("delivery_parent_unavailable", error.Code);
         Assert.Contains("was cancelled", error.Message, StringComparison.Ordinal);
+        Assert.Contains(
+            "refresh the child so the retarget moves it onto the configured base",
+            error.Message,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain("restore or reopen", error.Message, StringComparison.Ordinal);
         Assert.Equal(2, harness.Process.ProviderCalls.Count);
         Assert.Contains("gh pr view 9", harness.Process.ProviderCalls[0], StringComparison.Ordinal);
         Assert.Contains("gh pr view 7", harness.Process.ProviderCalls[1], StringComparison.Ordinal);

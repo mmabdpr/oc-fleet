@@ -336,8 +336,9 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
     /// Retarget a child found by a refresh. The rebase and lease push move only
     /// the child branch, exactly like a delivery-time retarget, and the
     /// provider edit moves the request base before the cleared stack state is
-    /// persisted. A failure before the persist leaves the stack intact, so the
-    /// next refresh retries the same retarget instead of losing the marker.
+    /// persisted. The rebased head is recorded before the push, so a failed
+    /// push or provider edit leaves enough state for the next refresh to resume
+    /// the retarget instead of refusing the fleet's own head as unreviewed.
     /// </summary>
     private DeliveryRecord RetargetRefreshedDelivery(
         FleetTask task,
@@ -358,12 +359,15 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
 
         // The rebase rewrites the branch and the retarget records the result as
         // the reviewed head, so the worktree must still be the delivered or
-        // submitted head. Anything else is unreviewed work that must never be
+        // submitted head, or the head a previous attempt rebased before its
+        // push failed. Anything else is unreviewed work that must never be
         // force-pushed under the request.
+        var pending = previous.PendingRetargetHeadSha;
         var head = Head(worktree);
         if (!string.IsNullOrWhiteSpace(task.HeadSha)
             && !string.Equals(head, task.HeadSha, StringComparison.Ordinal)
-            && !string.Equals(head, previous.HeadSha, StringComparison.Ordinal))
+            && !string.Equals(head, previous.HeadSha, StringComparison.Ordinal)
+            && !string.Equals(head, pending, StringComparison.Ordinal))
         {
             throw new FleetException(
                 $"worktree HEAD {head} does not match reviewed HEAD {task.HeadSha}",
@@ -371,7 +375,14 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         }
 
         var branch = previous.Branch;
-        head = RetargetStackedBranch(task, previous, plan, worktree);
+        // An interrupted attempt already rebased this head, so resume at the
+        // push instead of replaying the rebase.
+        if (!string.Equals(head, pending, StringComparison.Ordinal))
+        {
+            head = RetargetStackedBranch(task, previous, plan, worktree);
+            PersistPendingRetargetHead(task.Id, head);
+        }
+
         var push = _deliveryProcess.Git(worktree, PushArguments(worktree, branch, retarget: true));
         if (push.ExitCode != 0)
         {
@@ -390,6 +401,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             StackParentId = plan.StackParentId,
             StackOrder = plan.StackOrder,
             StackBaseSha = null,
+            PendingRetargetHeadSha = null,
             HeadSha = head,
             PushedAt = FleetTime.Format(_clock.UtcNow),
             UpdatedAt = FleetTime.Format(_clock.UtcNow),
@@ -790,12 +802,22 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         // onto a stale base. Require a refresh retarget instead.
         if (requireRetargetableParent && parentTask is null)
         {
-            throw ParentUnavailable(task.Id, parentId, branch, "has been deleted from the board");
+            throw ParentUnavailable(
+                task.Id,
+                parentId,
+                branch,
+                "has been deleted from the board",
+                parent);
         }
 
         if (requireRetargetableParent && parentTask is { Status: TaskStatus.Cancelled })
         {
-            throw ParentUnavailable(task.Id, parentId, branch, "was cancelled");
+            throw ParentUnavailable(
+                task.Id,
+                parentId,
+                branch,
+                "was cancelled",
+                parent);
         }
 
         // A merged request is already in the configured base even when the
@@ -808,24 +830,44 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
 
         if (parentTask is null)
         {
-            throw ParentUnavailable(task.Id, parentId, branch, "has been deleted from the board");
+            throw ParentUnavailable(
+                task.Id,
+                parentId,
+                branch,
+                "has been deleted from the board",
+                parent);
         }
 
         if (parentTask.Status == TaskStatus.Cancelled)
         {
-            throw ParentUnavailable(task.Id, parentId, branch, "was cancelled");
+            throw ParentUnavailable(
+                task.Id,
+                parentId,
+                branch,
+                "was cancelled",
+                parent);
         }
 
         if (string.IsNullOrWhiteSpace(parentTask.Branch))
         {
-            throw ParentUnavailable(task.Id, parentId, branch, "has no branch left");
+            throw ParentUnavailable(
+                task.Id,
+                parentId,
+                branch,
+                "has no branch left",
+                parent);
         }
 
         if (parent is null)
         {
             if (parentTask.Status is TaskStatus.Done or TaskStatus.Blocked)
             {
-                throw ParentUnavailable(task.Id, parentId, branch, "has no delivery state");
+                throw ParentUnavailable(
+                    task.Id,
+                    parentId,
+                    branch,
+                    "has no delivery state",
+                    parent);
             }
 
             return;
@@ -837,7 +879,8 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
                 task.Id,
                 parentId,
                 branch,
-                "has a closed pull/merge request that never merged");
+                "has a closed pull/merge request that never merged",
+                parent);
         }
 
         if (!parent.Merged && parentTask.Status is TaskStatus.Done or TaskStatus.Blocked)
@@ -846,7 +889,8 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
                 task.Id,
                 parentId,
                 branch,
-                $"has no merged pull/merge request (parent status {parentTask.Status.ToDb()})");
+                $"has no merged pull/merge request (parent status {parentTask.Status.ToDb()})",
+                parent);
         }
     }
 
@@ -895,16 +939,22 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
     /// <summary>
     /// A stacked child cannot retarget when its parent is closed or gone. The
     /// failure names the parent and branch and tells the operator exactly how to
-    /// unblock the child without rewriting the parent.
+    /// unblock the child without rewriting the parent. A parent request that
+    /// already merged cannot be restored or reopened, so that case points at
+    /// refreshing the child instead: the refresh retarget moves it onto the
+    /// configured base.
     /// </summary>
     private static FleetException ParentUnavailable(
         string taskId,
         string parentId,
         string parentBranch,
-        string detail) =>
+        string detail,
+        DeliveryRecord? parent) =>
         new(
             $"stack parent {parentId} ({parentBranch}) of {taskId} {detail}; "
-            + "restore or reopen the parent and merge it, or set an explicit base branch override on the child and rerun",
+            + (parent is { Merged: true }
+                ? "refresh the child so the retarget moves it onto the configured base"
+                : "restore or reopen the parent and merge it, or set an explicit base branch override on the child and rerun"),
             "delivery_parent_unavailable");
 
     /// <summary>
@@ -968,6 +1018,20 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         ?? throw new FleetException("cannot read task HEAD", "git_failed");
 
     /// <summary>
+    /// Record the head produced by the retarget rebase before the lease push
+    /// runs. If the push or the provider edit then fails, the next refresh
+    /// recognizes the worktree as the fleet's own rebased head, skips the
+    /// rebase, and retries only the push and the base edit; without the marker
+    /// that head would look like unreviewed work and be refused.
+    /// </summary>
+    private void PersistPendingRetargetHead(string taskId, string head) =>
+        _ = DeliveryStateCommands.Update(taskId, record => record with
+        {
+            PendingRetargetHeadSha = head,
+            UpdatedAt = FleetTime.Format(_clock.UtcNow),
+        });
+
+    /// <summary>
     /// Persist the retargeted base and head before the provider edit runs. The
     /// delivery file is the idempotency marker: if the remote edit fails, a
     /// retry sees that the child is no longer stacked and neither rebases it
@@ -987,6 +1051,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             StackParentId = plan.StackParentId,
             StackOrder = plan.StackOrder,
             StackBaseSha = null,
+            PendingRetargetHeadSha = null,
             HeadSha = head,
             PushedAt = stamp,
             UpdatedAt = stamp,

@@ -40,6 +40,14 @@ public sealed record DeliveryRecord
     /// </summary>
     public string? StackBaseSha { get; init; }
 
+    /// <summary>
+    /// Head produced by a retarget rebase before its lease push was observed to
+    /// succeed. Persisting it lets a refresh interrupted after the rebase
+    /// recognize the fleet's own rewritten head instead of refusing it as
+    /// unreviewed work. Cleared when the retarget completes.
+    /// </summary>
+    public string? PendingRetargetHeadSha { get; init; }
+
     public int? PullRequestNumber { get; init; }
     public string? Url { get; init; }
     public string? HeadSha { get; init; }
