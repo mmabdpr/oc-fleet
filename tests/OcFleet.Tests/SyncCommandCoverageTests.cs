@@ -185,7 +185,7 @@ public sealed class SyncCommandCoverageTests
     {
         // Arrange
         using var temp = new TempDir();
-        var factory = new SyncProviderFactory(temp.Root, new SystemGitProbe());
+        var factory = new SyncProviderFactory(temp.Root, new SystemGitProbe(), TestProcesses.Runner());
 
         // Act
         var reader = factory.CreateReader("github");

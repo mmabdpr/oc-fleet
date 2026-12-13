@@ -6,40 +6,19 @@ namespace OcFleet.Core;
 
 public static class KanbanProviders
 {
-    public static IKanbanProvider Create(string root, string provider, IGit git) =>
+    public static IKanbanProvider Create(
+        string root,
+        string provider,
+        IGit git,
+        IProcessRunner processes) =>
         provider.Trim().ToLowerInvariant() switch
         {
-            "github" => new GithubKanbanProvider(root),
-            "gitlab" => new GitlabKanbanProvider(root, git),
+            "github" => new GithubKanbanProvider(root, processes),
+            "gitlab" => new GitlabKanbanProvider(root, git, processes),
             _ => throw new FleetException(
                 $"unsupported kanban provider '{provider}'; expected github or gitlab",
                 "sync_unsupported"),
         };
-}
-
-/// <summary>
-/// Narrow port over the CLI process boundary so provider flows can be tested
-/// with a collaborating fake instead of spawning gh or glab.
-/// </summary>
-internal interface ISyncProcess
-{
-    string? Which(string command);
-
-    ProcessResult Run(string executable, IReadOnlyList<string> arguments, string workingDirectory);
-}
-
-internal sealed class SystemSyncProcess : ISyncProcess
-{
-    public static SystemSyncProcess Instance { get; } = new();
-
-    private SystemSyncProcess()
-    {
-    }
-
-    public string? Which(string command) => ProcessRunner.Which(command);
-
-    public ProcessResult Run(string executable, IReadOnlyList<string> arguments, string workingDirectory) =>
-        ProcessRunner.Run(executable, arguments, workingDirectory);
 }
 
 /// <summary>Narrow clock port so provider timestamps are deterministic in tests.</summary>
@@ -59,10 +38,8 @@ internal sealed class SystemSyncClock : ISyncClock
     public string UtcNow() => FleetTime.UtcNow();
 }
 
-internal sealed class SyncCli(ISyncProcess process)
+internal sealed class SyncCli(IProcessRunner processes)
 {
-    public static SyncCli Instance { get; } = new(SystemSyncProcess.Instance);
-
     private static readonly Regex SecretPattern = new(
         @"(?i)\b(?:gh[pousr]_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_\-]{20,}|bearer\s+[A-Za-z0-9._\-]{12,})",
         RegexOptions.CultureInvariant);
@@ -73,7 +50,7 @@ internal sealed class SyncCli(ISyncProcess process)
 
     public string Require(string cli)
     {
-        var path = process.Which(cli);
+        var path = processes.Which(cli);
         return path ?? throw new FleetException(
             $"{cli} CLI was not found on PATH; install and authenticate it before enabling board sync",
             "sync_cli_missing");
@@ -81,7 +58,7 @@ internal sealed class SyncCli(ISyncProcess process)
 
     public ProcessResult Run(string root, string cli, IReadOnlyList<string> arguments)
     {
-        var result = process.Run(Require(cli), arguments, root);
+        var result = processes.Run(Require(cli), arguments, root);
         if (result.TimedOut)
         {
             throw new FleetException($"{cli} command timed out", "sync_cli_failed");
@@ -234,8 +211,8 @@ public sealed class GithubKanbanProvider : IKanbanProvider
     private readonly SyncCli _cli;
     private readonly ISyncClock _clock;
 
-    public GithubKanbanProvider(string root)
-        : this(root, SyncCli.Instance, SystemSyncClock.Instance)
+    public GithubKanbanProvider(string root, IProcessRunner processes)
+        : this(root, new SyncCli(processes), SystemSyncClock.Instance)
     {
     }
 
@@ -847,8 +824,8 @@ public sealed class GitlabKanbanProvider : IKanbanProvider
     private readonly SyncCli _cli;
     private readonly IGit _git;
 
-    public GitlabKanbanProvider(string root, IGit git)
-        : this(root, SyncCli.Instance, git)
+    public GitlabKanbanProvider(string root, IGit git, IProcessRunner processes)
+        : this(root, new SyncCli(processes), git)
     {
     }
 

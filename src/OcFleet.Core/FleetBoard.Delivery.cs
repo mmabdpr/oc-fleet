@@ -9,7 +9,7 @@ namespace OcFleet.Core;
 
 public sealed partial class FleetBoard : IDeliveryCommandPort
 {
-    private IDeliveryProcess _deliveryProcess = SystemDeliveryProcess.Instance;
+    private readonly IDeliveryProcess _deliveryProcess;
 
     private Func<string, string?> _readConfig = ReadConfigFile;
 
@@ -22,6 +22,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         IBoardStore store,
         FleetConfig config,
         IDeliveryProcess deliveryProcess,
+        IProcessRunner processes,
         DeliveryQueryHandler deliveryQueries,
         DeliveryStateCommandHandler deliveryStateCommands,
         IGit git,
@@ -31,11 +32,12 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             store,
             config,
             new FileSystemAttachmentStore(root),
+            deliveryProcess,
+            processes,
             deliveryQueries,
             deliveryStateCommands,
             git)
     {
-        _deliveryProcess = deliveryProcess;
         if (readConfig is not null)
         {
             _readConfig = readConfig;
@@ -1690,7 +1692,12 @@ public sealed class DeliveryCommandHandler(IDeliveryCommandPort commands)
         commands.MergeDelivery(taskId, actor);
 }
 
-internal interface IDeliveryProcess
+/// <summary>
+/// Narrow port over the delivery-side process effects: git reads and the
+/// gh/glab provider commands. It is built from the injected process and git
+/// ports so delivery tests can collaborate instead of spawning tools.
+/// </summary>
+public interface IDeliveryProcess
 {
     GitResult Git(string root, IReadOnlyList<string> arguments);
 
@@ -1701,7 +1708,7 @@ internal interface IDeliveryProcess
     bool HasCommand(string command);
 }
 
-internal sealed class SystemDeliveryProcess : IDeliveryProcess
+public sealed class SystemDeliveryProcess(IProcessRunner processes, IGit git) : IDeliveryProcess
 {
     private static readonly IReadOnlyDictionary<string, string?> Environment =
         new Dictionary<string, string?>
@@ -1710,21 +1717,19 @@ internal sealed class SystemDeliveryProcess : IDeliveryProcess
             ["GH_PROMPT_DISABLED"] = "1",
         };
 
-    public static SystemDeliveryProcess Instance { get; } = new();
-
     public GitResult Git(string root, IReadOnlyList<string> arguments) =>
-        GitRunner.Run(root, arguments);
+        git.Run(root, [.. arguments]);
 
     public string? GitOutput(string root, IReadOnlyList<string> arguments) =>
-        GitRunner.Out(root, arguments);
+        git.Out(root, arguments);
 
     public ProcessResult Provider(string command, string root, IReadOnlyList<string> arguments) =>
-        ProcessRunner.Run(
+        processes.Run(
             command,
             arguments,
             root,
             timeoutMilliseconds: 120_000,
             environment: Environment);
 
-    public bool HasCommand(string command) => ProcessRunner.Which(command) is not null;
+    public bool HasCommand(string command) => processes.Which(command) is not null;
 }

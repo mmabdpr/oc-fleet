@@ -142,28 +142,28 @@ public sealed class EngineCoverageTests
             GitRunner.Ensure(Root, "add", "README.md");
             GitRunner.Ensure(Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
             _ = FleetInitializer.Initialize(Root, new SystemGitProbe());
-            Loop = new FleetLoop(Root, new SystemGitProbe());
+            Loop = new FleetLoop(Root, TestBoards.Source(new SystemGitProbe()));
             var paths = new FleetRootPaths();
             _engine = new FleetEngine(
                 Root,
                 new EnginePorts(
-                    new FleetBoardSource(paths, new SystemGitProbe()),
+                    new FleetBoardSource(paths, TestBoards.Source(new SystemGitProbe())),
                     paths,
                     new SystemEngineEnvironment(),
                     new FleetGitRunner(new SystemGitProbe()),
-                    new SystemEngineProcesses(),
+                    new SystemEngineProcesses(TestProcesses.Runner()),
                     new FleetCapacityProbe(new SystemGitProbe()),
                     new FleetConfigLoader(),
                     new SystemEngineClock(),
-                    new FleetLoopPort(Root, new SystemGitProbe()),
+                    new FleetLoopPort(Root, TestBoards.Source(new SystemGitProbe())),
                     new FleetTickerPort(Root),
-                    new FleetSyncPort(Root, new SystemGitProbe()),
+                    new FleetSyncPort(Root, TestBoards.Source(new SystemGitProbe()), new SystemGitProbe(), TestProcesses.Runner()),
                     new FleetRulesPort(Root),
                     new FleetPostmortemsPort(Root),
                     new FleetRuleReviewsPort(Root),
-                    new FleetBoardReviewsPort(Root, new SystemGitProbe()),
+                    new FleetBoardReviewsPort(Root, TestBoards.Source(new SystemGitProbe())),
                     new FleetInitializerPort(new SystemGitProbe()),
-                    new FleetQuotaPort()));
+                    new FleetQuotaPort(TestProcesses.Runner())));
         }
 
         public string Root { get; }

@@ -90,13 +90,13 @@ internal interface ISyncWriterFactory : ISyncReaderFactory
     ISyncRemoteWriter CreateWriter(string provider);
 }
 
-internal sealed class SyncProviderFactory(string root, IGit git) : ISyncWriterFactory
+internal sealed class SyncProviderFactory(string root, IGit git, IProcessRunner processes) : ISyncWriterFactory
 {
     public ISyncRemoteReader CreateReader(string provider) =>
-        new KanbanReader(KanbanProviders.Create(root, provider, git));
+        new KanbanReader(KanbanProviders.Create(root, provider, git, processes));
 
     public ISyncRemoteWriter CreateWriter(string provider) =>
-        new KanbanWriter(KanbanProviders.Create(root, provider, git));
+        new KanbanWriter(KanbanProviders.Create(root, provider, git, processes));
 }
 
 internal sealed class FixedSyncProviderFactory(IKanbanProvider provider) : ISyncWriterFactory
@@ -1235,18 +1235,40 @@ public sealed class FleetSyncService
     private readonly SyncQueryHandler _queries;
     private readonly SyncCommandHandler _commands;
 
-    public FleetSyncService(string root, IGit git, IKanbanProvider? provider = null)
-        : this(root, provider, (ISyncLock?)null, git)
+    public FleetSyncService(
+        string root,
+        IGit git,
+        IProcessRunner processes,
+        IDeliveryProcess deliveryProcess,
+        IKanbanProvider? provider = null)
+        : this(root, provider, (ISyncLock?)null, git, processes, deliveryProcess)
     {
     }
 
-    public FleetSyncService(string root, IGit git, IKanbanProvider? provider, IBoardSource boards)
-        : this(root, provider, null, boards, git)
+    public FleetSyncService(
+        string root,
+        IGit git,
+        IProcessRunner processes,
+        IKanbanProvider? provider,
+        IBoardSource boards)
+        : this(root, provider, null, boards, git, processes)
     {
     }
 
-    internal FleetSyncService(string root, IKanbanProvider? provider, ISyncLock? syncLock, IGit git)
-        : this(root, provider, syncLock, new SqliteBoardSource(git), git)
+    internal FleetSyncService(
+        string root,
+        IKanbanProvider? provider,
+        ISyncLock? syncLock,
+        IGit git,
+        IProcessRunner processes,
+        IDeliveryProcess deliveryProcess)
+        : this(
+            root,
+            provider,
+            syncLock,
+            new SqliteBoardSource(git, processes, deliveryProcess),
+            git,
+            processes)
     {
     }
 
@@ -1255,12 +1277,13 @@ public sealed class FleetSyncService
         IKanbanProvider? provider,
         ISyncLock? syncLock,
         IBoardSource boards,
-        IGit git)
+        IGit git,
+        IProcessRunner processes)
     {
         var store = new FleetSyncStore(root);
         var stores = new SyncStoreAccess(store);
         ISyncWriterFactory providers = provider is null
-            ? new SyncProviderFactory(root, git)
+            ? new SyncProviderFactory(root, git, processes)
             : new FixedSyncProviderFactory(provider);
         var board = new SyncBoardAccess(root, boards);
         _queries = new SyncQueryHandler(stores, providers, board);

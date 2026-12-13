@@ -326,6 +326,25 @@ public sealed class IntegrationCoverageTests
     }
 
     [Fact]
+    public void IntegrateRunsTheTestThroughTheInjectedProcessPort()
+    {
+        var process = new RecordingProcessRunner(new ProcessResult(7, "out", "err"));
+        using var harness = new BoardHarness(processes: process);
+        harness.CreateExistingIntegrationWorktree();
+        harness.SeedTask("T-0001", branch: "fleet/T-0001");
+        harness.Git.RunHandler = MergeSuccess;
+
+        var result = harness.Board.Integrate(["T-0001"], runTest: "dotnet test");
+
+        Assert.NotNull(result.Test);
+        Assert.Equal(7, result.Test!.ExitCode);
+        var call = Assert.Single(process.ShellCalls);
+        Assert.Equal("dotnet test", call.Command);
+        Assert.Equal(harness.IntegrationPath, call.WorkingDirectory);
+        Assert.Equal(120_000, call.TimeoutMilliseconds);
+    }
+
+    [Fact]
     public void IntegrateRunsExplicitTestAndTruncatesLongOutput()
     {
         using var harness = new BoardHarness(config => config.MaxOutputChars = 5);
@@ -799,7 +818,7 @@ public sealed class IntegrationCoverageTests
     {
         private readonly FleetDbContextFactory _factory;
 
-        public BoardHarness(Action<FleetConfig>? configure = null)
+        public BoardHarness(Action<FleetConfig>? configure = null, IProcessRunner? processes = null)
         {
             Root = Path.Combine(
                 Path.GetTempPath(),
@@ -828,6 +847,8 @@ public sealed class IntegrationCoverageTests
                 _factory,
                 Config,
                 Git,
+                new SystemDeliveryProcess(TestProcesses.Runner(), new SystemGitProbe()),
+                processes ?? TestProcesses.Runner(),
                 new DeliveryQueryHandler(deliveries),
                 new DeliveryStateCommandHandler(deliveries));
         }
