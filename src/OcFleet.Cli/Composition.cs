@@ -12,16 +12,16 @@ internal static class Composition
     {
         var console = new SystemConsole();
         var environment = new SystemEnvironment();
-        var roots = new FleetRootLocator();
-        var boards = new SqliteBoardSource();
-        var stores = new SqliteBoardStoreFactory();
+        var git = new SystemGitProbe();
+        var roots = new FleetRootLocator(git);
+        var boards = new SqliteBoardSource(git);
         return new CliHost(
             console,
             environment,
             roots,
             new FleetBoardSource(roots, boards),
-            new FleetInitializerAdapter(stores),
+            new FleetInitializerAdapter(git),
             new FleetQuotaProbe(),
-            new SystemDoctorProbe());
+            new SystemDoctorProbe(git));
     }
 }

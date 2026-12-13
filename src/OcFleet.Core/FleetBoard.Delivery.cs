@@ -24,6 +24,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         IDeliveryProcess deliveryProcess,
         DeliveryQueryHandler deliveryQueries,
         DeliveryStateCommandHandler deliveryStateCommands,
+        IGit git,
         Func<string, string?>? readConfig = null)
         : this(
             root,
@@ -31,7 +32,8 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             config,
             new FileSystemAttachmentStore(root),
             deliveryQueries,
-            deliveryStateCommands)
+            deliveryStateCommands,
+            git)
     {
         _deliveryProcess = deliveryProcess;
         if (readConfig is not null)

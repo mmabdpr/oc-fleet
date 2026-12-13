@@ -870,9 +870,9 @@ internal interface IRootLocator
     string Find(string? explicitRoot);
 }
 
-internal sealed class FleetRootLocator : IRootLocator
+internal sealed class FleetRootLocator(IGitProbe git) : IRootLocator
 {
-    public string Find(string? explicitRoot) => FleetRoot.Find(explicitRoot);
+    public string Find(string? explicitRoot) => FleetRoot.Find(explicitRoot, git);
 }
 
 internal interface IBoardSource
@@ -882,8 +882,8 @@ internal interface IBoardSource
 
 internal sealed class FleetBoardSource(IRootLocator roots, OcFleet.Core.IBoardSource boards) : IBoardSource
 {
-    public FleetBoardSource(IRootLocator roots)
-        : this(roots, new SqliteBoardSource())
+    public FleetBoardSource(IRootLocator roots, IGit git)
+        : this(roots, new SqliteBoardSource(git))
     {
     }
 
@@ -903,15 +903,15 @@ internal interface IFleetInitializerPort
     InitResult Initialize(string root, string? baseBranch, int? wipDoing, bool force);
 }
 
-internal sealed class FleetInitializerAdapter(IBoardStoreFactory stores) : IFleetInitializerPort
+internal sealed class FleetInitializerAdapter(IBoardStoreFactory stores, IGitProbe git) : IFleetInitializerPort
 {
-    public FleetInitializerAdapter()
-        : this(new SqliteBoardStoreFactory())
+    public FleetInitializerAdapter(IGitProbe git)
+        : this(new SqliteBoardStoreFactory(), git)
     {
     }
 
     public InitResult Initialize(string root, string? baseBranch, int? wipDoing, bool force) =>
-        FleetInitializer.Initialize(root, baseBranch, wipDoing, force, stores);
+        FleetInitializer.Initialize(root, git, baseBranch, wipDoing, force, stores);
 }
 
 internal interface IQuotaPort
@@ -945,9 +945,9 @@ internal interface IDoctorPort
     CapacityPlan PlanCapacity(string root, FleetConfig config);
 }
 
-internal sealed class SystemDoctorProbe : IDoctorPort
+internal sealed class SystemDoctorProbe(IGit git) : IDoctorPort
 {
-    public bool IsGitWorkTree(string root) => GitRunner.IsInsideWorkTree(root);
+    public bool IsGitWorkTree(string root) => git.IsInsideWorkTree(root);
 
     public bool HasBoard(string root) => FleetRoot.HasBoard(root);
 
@@ -958,7 +958,7 @@ internal sealed class SystemDoctorProbe : IDoctorPort
     public FleetConfig LoadConfig(string root) => FleetConfig.Load(root);
 
     public CapacityPlan PlanCapacity(string root, FleetConfig config) =>
-        FleetCapacity.Plan(config, CapacitySnapshot.Detect(root), []);
+        FleetCapacity.Plan(config, CapacitySnapshot.Detect(root, git), []);
 }
 
 internal interface IBoard

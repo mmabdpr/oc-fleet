@@ -24,7 +24,7 @@ public sealed class BoardSmokeTests : IDisposable
     [Fact]
     public void CanInitializeClaimSubmitReviewAndFinish()
     {
-        var init = FleetInitializer.Initialize(_root);
+        var init = FleetInitializer.Initialize(_root, new SystemGitProbe());
         Assert.True(File.Exists(init.Board));
 
         var board = TestBoards.Open(_root);
@@ -65,7 +65,7 @@ public sealed class BoardSmokeTests : IDisposable
     [Fact]
     public void DependencyAndReviewReworkAreEnforced()
     {
-        _ = FleetInitializer.Initialize(_root);
+        _ = FleetInitializer.Initialize(_root, new SystemGitProbe());
         var board = TestBoards.Open(_root);
         var first = board.AddTask(new AddTaskRequest
         {
@@ -98,7 +98,7 @@ public sealed class BoardSmokeTests : IDisposable
     [Fact]
     public void FixedCapacityCapsConcurrentClaims()
     {
-        _ = FleetInitializer.Initialize(_root, wipDoing: 1);
+        _ = FleetInitializer.Initialize(_root, new SystemGitProbe(), wipDoing: 1);
         var board = TestBoards.Open(_root);
         _ = board.AddTask(new AddTaskRequest
         {
@@ -127,7 +127,7 @@ public sealed class BoardSmokeTests : IDisposable
     [Fact]
     public void BacklogWithAcceptanceIsActionable()
     {
-        _ = FleetInitializer.Initialize(_root);
+        _ = FleetInitializer.Initialize(_root, new SystemGitProbe());
         var board = TestBoards.Open(_root);
         _ = board.AddTask(new AddTaskRequest
         {
@@ -153,7 +153,7 @@ public sealed class BoardSmokeTests : IDisposable
     [Fact]
     public void BacklogWithoutAcceptanceReasonsAboutRefinement()
     {
-        _ = FleetInitializer.Initialize(_root);
+        _ = FleetInitializer.Initialize(_root, new SystemGitProbe());
         var board = TestBoards.Open(_root);
         _ = board.AddTask(new AddTaskRequest
         {
@@ -170,7 +170,7 @@ public sealed class BoardSmokeTests : IDisposable
     [Fact]
     public void DetailIncludesDirectChildren()
     {
-        _ = FleetInitializer.Initialize(_root);
+        _ = FleetInitializer.Initialize(_root, new SystemGitProbe());
         var board = TestBoards.Open(_root);
         var parent = board.AddTask(new AddTaskRequest { Title = "Parent task" });
         var first = board.AddTask(new AddTaskRequest { Title = "First child", ParentId = parent.Id });

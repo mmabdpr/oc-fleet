@@ -19,17 +19,18 @@ namespace OcFleet.Tests;
 /// - hand-written production classes are sealed; abstract classes remain the
 ///   only intentional inheritance point;
 /// - production source does not reach for a service locator;
-/// - Core does not construct the external effect adapters directly.
+/// - Core does not construct the external effect adapters directly. Git is a
+///   narrow port (<c>IGit</c>/<c>IGitProbe</c>) wired once by each composition
+///   root; Core has no default <c>SystemGitProbe</c> construction.
 ///
 /// Deferred with rationale:
-/// - The existing read-only <c>Instance</c> singletons on boundary adapters
+/// - The remaining read-only <c>Instance</c> singletons on boundary adapters
 ///   (<c>SystemSyncProcess</c>, <c>SystemSyncClock</c>, <c>SyncCli</c>,
-///   <c>GitRunnerAdapter</c>, <c>SystemDeliveryFileSystem</c>, and
-///   <c>SystemDeliveryProcess</c>) remain. Removing them requires constructor
-///   injection at every entry-point adapter, which is a production refactor
-///   outside this guardrail task. The singleton allowlist
-///   below makes each remaining exception explicit and rejects new ones, so the
-///   debt can only shrink.
+///   <c>SystemDeliveryFileSystem</c>, and <c>SystemDeliveryProcess</c>) remain.
+///   Removing them requires constructor injection at every entry-point adapter,
+///   which is a production refactor outside this guardrail task. The singleton
+///   allowlist below makes each remaining exception explicit and rejects new
+///   ones, so the debt can only shrink.
 /// - Generated <c>OcFleet.Core.CompiledModels</c> types are excluded from the
 ///   static-state and sealing checks. They are EF Core generated code, matching
 ///   the generated-code exclusion already documented in docs/COVERAGE.md;
@@ -201,7 +202,6 @@ public sealed class ArchitectureTests
         // Arrange
         var allowed = new[]
         {
-            "OcFleet.Core.GitRunnerAdapter.Instance",
             "OcFleet.Core.SyncCli.Instance",
             "OcFleet.Core.SystemDeliveryFileSystem.Instance",
             "OcFleet.Core.SystemDeliveryProcess.Instance",
@@ -265,12 +265,12 @@ public sealed class ArchitectureTests
         // Arrange
         var adapters = new[]
         {
-            "GitRunnerAdapter",
             "GithubKanbanProvider",
             "GitlabKanbanProvider",
             "SyncCli",
             "SystemDeliveryFileSystem",
             "SystemDeliveryProcess",
+            "SystemGitProbe",
             "SystemSyncClock",
             "SystemSyncProcess",
         };

@@ -8,7 +8,7 @@ public sealed class BoardReviewAndArchiveTests
     public void BoardReviewIsDueWhenTheBoardHasWorkAndCanBeScheduled()
     {
         using var repo = new TestRepo();
-        var reviews = new FleetBoardReviews(repo.Root);
+        var reviews = new FleetBoardReviews(repo.Root, new SystemGitProbe());
 
         Assert.False(reviews.Status().Due);
 
@@ -42,7 +42,7 @@ public sealed class BoardReviewAndArchiveTests
         var path = FleetRoot.BoardReviewsPath(repo.Root);
         File.WriteAllText(path, "{broken");
 
-        var error = Assert.Throws<FleetException>(() => new FleetBoardReviews(repo.Root).Status());
+        var error = Assert.Throws<FleetException>(() => new FleetBoardReviews(repo.Root, new SystemGitProbe()).Status());
         Assert.Equal("invalid_board_reviews", error.Code);
         Assert.Equal("{broken", File.ReadAllText(path));
     }
@@ -106,7 +106,7 @@ public sealed class BoardReviewAndArchiveTests
             File.WriteAllText(Path.Combine(Root, "README.md"), "test\n");
             GitRunner.Ensure(Root, "add", "README.md");
             GitRunner.Ensure(Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
-            _ = FleetInitializer.Initialize(Root);
+            _ = FleetInitializer.Initialize(Root, new SystemGitProbe());
         }
 
         public string Root { get; }

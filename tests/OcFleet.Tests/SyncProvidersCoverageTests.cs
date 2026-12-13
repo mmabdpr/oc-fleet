@@ -19,10 +19,10 @@ public sealed class SyncProvidersCoverageTests
     [Fact]
     public void CreateSelectsProviderCaseInsensitivelyAndRejectsUnknown()
     {
-        Assert.IsType<GithubKanbanProvider>(KanbanProviders.Create(Root, "  GitHub "));
-        Assert.IsType<GitlabKanbanProvider>(KanbanProviders.Create(Root, "GITLAB"));
+        Assert.IsType<GithubKanbanProvider>(KanbanProviders.Create(Root, "  GitHub ", new SystemGitProbe()));
+        Assert.IsType<GitlabKanbanProvider>(KanbanProviders.Create(Root, "GITLAB", new SystemGitProbe()));
 
-        var exception = Assert.Throws<FleetException>(() => KanbanProviders.Create(Root, "jira"));
+        var exception = Assert.Throws<FleetException>(() => KanbanProviders.Create(Root, "jira", new SystemGitProbe()));
         Assert.Equal("sync_unsupported", exception.Code);
         Assert.Contains("jira", exception.Message, StringComparison.Ordinal);
     }
@@ -1688,6 +1688,11 @@ public sealed class SyncProvidersCoverageTests
         public bool RefExists(string root, string reference) => false;
 
         public string? CurrentBranch(string root) => null;
+
+        public bool IsInsideWorkTree(string root) => false;
+
+        public PathListing ListPaths(string root, int sampleLimit = 0, int timeoutMilliseconds = 60_000) =>
+            new(0, []);
     }
 
     private sealed class FixedClock(string value) : ISyncClock

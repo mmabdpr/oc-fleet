@@ -164,7 +164,7 @@ public sealed class EngineCqrsCoverageTests
         using var repo = new TempRepo();
         var board = new OcFleet.Engine.FleetBoardSource(
             new FleetRootPaths(),
-            new SqliteBoardSource()).Open(repo.Root);
+            new SqliteBoardSource(new SystemGitProbe())).Open(repo.Root);
 
         // Act
         var created = board!.AddTask(new AddTaskRequest
@@ -186,7 +186,7 @@ public sealed class EngineCqrsCoverageTests
         using var repo = new TempRepo();
         var board = new OcFleet.Engine.FleetBoardSource(
             new FleetRootPaths(),
-            new SqliteBoardSource()).Open(repo.Root);
+            new SqliteBoardSource(new SystemGitProbe())).Open(repo.Root);
 
         // Act
         var status = board!.StatusSummary();
@@ -768,7 +768,7 @@ public sealed class EngineCqrsCoverageTests
             File.WriteAllText(Path.Combine(Root, "README.md"), "test\n");
             GitRunner.Ensure(Root, "add", "README.md");
             GitRunner.Ensure(Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
-            _ = FleetInitializer.Initialize(Root);
+            _ = FleetInitializer.Initialize(Root, new SystemGitProbe());
         }
 
         public string Root { get; }

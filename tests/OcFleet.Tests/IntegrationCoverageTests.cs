@@ -972,6 +972,11 @@ public sealed class IntegrationCoverageTests
         public bool RefExists(string root, string reference) => RefExistsHandler(root, reference);
 
         public string? CurrentBranch(string root) => CurrentBranchHandler(root);
+
+        public bool IsInsideWorkTree(string root) => true;
+
+        public PathListing ListPaths(string root, int sampleLimit = 0, int timeoutMilliseconds = 60_000) =>
+            new(0, []);
     }
 
     private sealed record GitCall(string Root, IReadOnlyList<string> Arguments);

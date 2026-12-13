@@ -92,6 +92,13 @@ public interface IBoardSource
 
 public sealed class SqliteBoardSource : IBoardSource
 {
+    private readonly IGit _git;
+
+    public SqliteBoardSource(IGit git)
+    {
+        _git = git;
+    }
+
     public FleetBoard Open(string root)
     {
         var deliveries = new FleetDeliveries(root);
@@ -101,6 +108,7 @@ public sealed class SqliteBoardSource : IBoardSource
             FleetConfig.Load(root),
             new FileSystemAttachmentStore(root),
             new DeliveryQueryHandler(deliveries),
-            new DeliveryStateCommandHandler(deliveries));
+            new DeliveryStateCommandHandler(deliveries),
+            _git);
     }
 }

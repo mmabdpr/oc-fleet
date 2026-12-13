@@ -96,8 +96,8 @@ public sealed class FleetLoop
     private readonly string _path;
     private readonly string _lockPath;
 
-    public FleetLoop(string root)
-        : this(root, new SystemFleetClock())
+    public FleetLoop(string root, IGit git)
+        : this(root, new SystemFleetClock(), git)
     {
     }
 
@@ -106,13 +106,13 @@ public sealed class FleetLoop
     {
     }
 
-    internal FleetLoop(string root, IFleetClock clock)
-        : this(root, clock, File.ReadAllText)
+    internal FleetLoop(string root, IFleetClock clock, IGit git)
+        : this(root, clock, File.ReadAllText, git)
     {
     }
 
-    internal FleetLoop(string root, IFleetClock clock, Func<string, string> readAllText)
-        : this(root, clock, readAllText, new SqliteBoardSource(), new SqliteBoardProbe())
+    internal FleetLoop(string root, IFleetClock clock, Func<string, string> readAllText, IGit git)
+        : this(root, clock, readAllText, new SqliteBoardSource(git), new SqliteBoardProbe())
     {
     }
 
