@@ -600,7 +600,11 @@ it can be done:
 
 - `fleet_deliver` pushes the reviewed branch and opens or reuses the PR/MR.
 - `fleet_delivery` refreshes CI checks, remote reviews, mergeability, and merge
-  state.
+  state. For a stacked child whose parent has merged it also retargets the
+  request: it rebases only the child's own commits onto the configured base,
+  force-pushes the child branch with a lease, and edits the request base. A
+  merged or closed child request, or a worktree head that is neither the
+  submitted nor the delivered head, is left untouched.
 - `fleet_merge_pr` requires green checks, an approving review with no changes
   requested, and a mergeable request; it merges, records the remote merge SHA,
   and marks the task done.

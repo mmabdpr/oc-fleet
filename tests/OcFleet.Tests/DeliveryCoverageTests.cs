@@ -1191,6 +1191,7 @@ public sealed class DeliveryCoverageTests
         Script(
             harness.Process,
             Ok(GithubView(state: "MERGED", headRefOid: "parent-head")),
+            Ok(GithubView()),
             Ok(),
             Ok(GithubView()));
 
@@ -1207,9 +1208,10 @@ public sealed class DeliveryCoverageTests
         Assert.Null(saved.StackOrder);
         Assert.Null(saved.StackBaseSha);
         Assert.Contains("gh pr view 7", harness.Process.ProviderCalls[0], StringComparison.Ordinal);
-        Assert.Contains("gh pr edit 9", harness.Process.ProviderCalls[1], StringComparison.Ordinal);
-        Assert.Contains("--base main", harness.Process.ProviderCalls[1], StringComparison.Ordinal);
-        Assert.Contains("gh pr view 9", harness.Process.ProviderCalls[2], StringComparison.Ordinal);
+        Assert.Contains("gh pr view 9", harness.Process.ProviderCalls[1], StringComparison.Ordinal);
+        Assert.Contains("gh pr edit 9", harness.Process.ProviderCalls[2], StringComparison.Ordinal);
+        Assert.Contains("--base main", harness.Process.ProviderCalls[2], StringComparison.Ordinal);
+        Assert.Contains("gh pr view 9", harness.Process.ProviderCalls[3], StringComparison.Ordinal);
         Assert.Contains("fetch origin main", harness.Process.GitCalls);
         Assert.Contains("merge-base --is-ancestor parent-head HEAD", harness.Process.GitCalls);
         Assert.Contains("rebase --onto origin/main parent-head", harness.Process.GitCalls);
@@ -1237,6 +1239,7 @@ public sealed class DeliveryCoverageTests
         Script(
             harness.Process,
             Ok(GitlabView(state: "merged", sha: "parent-head")),
+            Ok(GitlabView()),
             Ok(),
             Ok(GitlabView()));
 
@@ -1245,8 +1248,9 @@ public sealed class DeliveryCoverageTests
         Assert.Equal("main", record.BaseBranch);
         Assert.Null(record.StackParentId);
         Assert.Contains("glab mr view 7", harness.Process.ProviderCalls[0], StringComparison.Ordinal);
-        Assert.Contains("glab mr update 9", harness.Process.ProviderCalls[1], StringComparison.Ordinal);
-        Assert.Contains("--target-branch main", harness.Process.ProviderCalls[1], StringComparison.Ordinal);
+        Assert.Contains("glab mr view 9", harness.Process.ProviderCalls[1], StringComparison.Ordinal);
+        Assert.Contains("glab mr update 9", harness.Process.ProviderCalls[2], StringComparison.Ordinal);
+        Assert.Contains("--target-branch main", harness.Process.ProviderCalls[2], StringComparison.Ordinal);
         Assert.Equal(1, RetargetEvents(harness, child));
     }
 
@@ -1383,6 +1387,7 @@ public sealed class DeliveryCoverageTests
         Script(
             harness.Process,
             Ok(GithubView(state: "MERGED", headRefOid: "parent-head")),
+            Ok(GithubView()),
             Ok(),
             Ok(GithubView()));
 
@@ -1390,8 +1395,8 @@ public sealed class DeliveryCoverageTests
 
         Assert.Equal("main", record.BaseBranch);
         Assert.Null(record.StackParentId);
-        Assert.Contains("gh pr edit 9", harness.Process.ProviderCalls[1], StringComparison.Ordinal);
-        Assert.Contains("--base main", harness.Process.ProviderCalls[1], StringComparison.Ordinal);
+        Assert.Contains("gh pr edit 9", harness.Process.ProviderCalls[2], StringComparison.Ordinal);
+        Assert.Contains("--base main", harness.Process.ProviderCalls[2], StringComparison.Ordinal);
         Assert.Contains("rebase --onto origin/main parent-head", harness.Process.GitCalls);
         Assert.Equal(1, RetargetEvents(harness, child));
     }
@@ -1437,6 +1442,193 @@ public sealed class DeliveryCoverageTests
     }
 
     [Fact]
+    public void RefreshDeliveryLeavesAnOutOfBandMergedChildRequestAlone()
+    {
+        using var harness = new Harness();
+        var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Doing, title: "parent");
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(parent, head: "parent-head", merged: true));
+        var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(StackedDelivery(child, parent));
+        Script(
+            harness.Process,
+            Ok(GithubView(state: "MERGED", headRefOid: "parent-head")),
+            Ok(GithubView(state: "MERGED", headRefOid: Head)));
+
+        var record = harness.Board.RefreshDelivery(child);
+
+        Assert.True(record.Merged);
+        Assert.Equal("fleet/" + parent, record.BaseBranch);
+        Assert.Equal(parent, record.StackParentId);
+        Assert.Equal(Head, harness.Board.GetTask(child).HeadSha);
+        Assert.Equal(2, harness.Process.ProviderCalls.Count);
+        AssertNoRetargetWrite(harness);
+        Assert.Equal(0, RetargetEvents(harness, child));
+    }
+
+    [Fact]
+    public void RefreshDeliveryLeavesAnOutOfBandClosedChildRequestAlone()
+    {
+        using var harness = new Harness();
+        var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Doing, title: "parent");
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(parent, head: "parent-head", merged: true));
+        var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(StackedDelivery(child, parent));
+        Script(
+            harness.Process,
+            Ok(GithubView(state: "MERGED", headRefOid: "parent-head")),
+            Ok(GithubView(state: "CLOSED")));
+
+        var record = harness.Board.RefreshDelivery(child);
+
+        Assert.True(record.Closed);
+        Assert.False(record.Merged);
+        Assert.Equal("fleet/" + parent, record.BaseBranch);
+        Assert.Equal(parent, record.StackParentId);
+        Assert.Equal(2, harness.Process.ProviderCalls.Count);
+        AssertNoRetargetWrite(harness);
+        Assert.Equal(0, RetargetEvents(harness, child));
+    }
+
+    [Fact]
+    public void RefreshDeliveryRetargetsFromTheRecordedStackBaseSha()
+    {
+        using var harness = new Harness();
+        var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Doing, title: "parent");
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(parent, head: "parent-head", merged: true));
+        var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(
+            StackedDelivery(child, parent) with { StackBaseSha = "cut-point" });
+        Script(
+            harness.Process,
+            Ok(GithubView(state: "MERGED", headRefOid: "parent-head")),
+            Ok(GithubView()),
+            Ok(),
+            Ok(GithubView()));
+
+        var record = harness.Board.RefreshDelivery(child);
+
+        Assert.Equal("main", record.BaseBranch);
+        Assert.Contains("merge-base --is-ancestor cut-point HEAD", harness.Process.GitCalls);
+        Assert.Contains("rebase --onto origin/main cut-point", harness.Process.GitCalls);
+        Assert.DoesNotContain("rebase --onto origin/main parent-head", harness.Process.GitCalls);
+        Assert.Equal(1, RetargetEvents(harness, child));
+    }
+
+    [Fact]
+    public void RefreshDeliveryIsIdempotentAcrossTwoConsecutiveRetargets()
+    {
+        using var harness = new Harness();
+        var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Doing, title: "parent");
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(parent, head: "parent-head", merged: true));
+        var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(StackedDelivery(child, parent));
+        Script(
+            harness.Process,
+            Ok(GithubView(state: "MERGED", headRefOid: "parent-head")),
+            Ok(GithubView()),
+            Ok(),
+            Ok(GithubView()),
+            Ok(GithubView()));
+        _ = harness.Board.RefreshDelivery(child);
+
+        var second = harness.Board.RefreshDelivery(child);
+
+        Assert.Equal("main", second.BaseBranch);
+        Assert.Null(second.StackParentId);
+        Assert.Equal(1, harness.Process.GitCalls.Count(call => call.StartsWith("fetch", StringComparison.Ordinal)));
+        Assert.Equal(1, harness.Process.GitCalls.Count(call => call.StartsWith("rebase", StringComparison.Ordinal)));
+        Assert.Equal(1, harness.Process.GitCalls.Count(call => call.StartsWith("push", StringComparison.Ordinal)));
+        Assert.Equal(5, harness.Process.ProviderCalls.Count);
+        Assert.Contains("gh pr view 9", harness.Process.ProviderCalls[4], StringComparison.Ordinal);
+        Assert.Equal(
+            1,
+            harness.Process.ProviderCalls.Count(call => call.Contains("gh pr edit", StringComparison.Ordinal)));
+        Assert.Equal(1, RetargetEvents(harness, child));
+    }
+
+    [Fact]
+    public void RefreshDeliveryRefusesAnUnreviewedWorktreeHeadBeforeWriting()
+    {
+        using var harness = new Harness();
+        var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Doing, title: "parent");
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(parent, head: "parent-head", merged: true));
+        var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(StackedDelivery(child, parent));
+        var defaultOutput = harness.Process.GitOutputHandler;
+        harness.Process.GitOutputHandler = (root, arguments) =>
+            arguments[0] == "rev-parse" ? "unreviewed-head" : defaultOutput(root, arguments);
+        Script(
+            harness.Process,
+            Ok(GithubView(state: "MERGED", headRefOid: "parent-head")),
+            Ok(GithubView()));
+
+        var error = Assert.Throws<FleetException>(() => harness.Board.RefreshDelivery(child));
+
+        Assert.Equal("candidate_moved", error.Code);
+        Assert.Equal(Head, harness.Board.GetTask(child).HeadSha);
+        var saved = new FleetDeliveries(harness.Root, TestClocks.Real()).Get(child)!;
+        Assert.Equal(Head, saved.HeadSha);
+        Assert.Equal(parent, saved.StackParentId);
+        Assert.Equal(0, RetargetEvents(harness, child));
+        Assert.Equal(2, harness.Process.ProviderCalls.Count);
+        AssertNoRetargetWrite(harness);
+    }
+
+    [Fact]
+    public void RefreshDeliveryRetargetsWhenTheWorktreeMatchesTheDeliveredHead()
+    {
+        using var harness = new Harness();
+        var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Doing, title: "parent");
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(parent, head: "parent-head", merged: true));
+        var child = harness.NewTask(
+            harness.Worktree,
+            branch: null,
+            headSha: "old-reviewed-head",
+            title: "child",
+            parentId: parent);
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(StackedDelivery(child, parent));
+        Script(
+            harness.Process,
+            Ok(GithubView(state: "MERGED", headRefOid: "parent-head")),
+            Ok(GithubView()),
+            Ok(),
+            Ok(GithubView()));
+
+        var record = harness.Board.RefreshDelivery(child);
+
+        Assert.Equal("main", record.BaseBranch);
+        Assert.Null(record.StackParentId);
+        Assert.Equal(1, RetargetEvents(harness, child));
+    }
+
+    [Fact]
+    public void RefreshDeliveryRetargetsAChildWithoutAReviewedHead()
+    {
+        using var harness = new Harness();
+        var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Doing, title: "parent");
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(parent, head: "parent-head", merged: true));
+        var child = harness.NewTask(
+            harness.Worktree,
+            branch: null,
+            headSha: null,
+            title: "child",
+            parentId: parent);
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(StackedDelivery(child, parent));
+        Script(
+            harness.Process,
+            Ok(GithubView(state: "MERGED", headRefOid: "parent-head")),
+            Ok(GithubView()),
+            Ok(),
+            Ok(GithubView()));
+
+        var record = harness.Board.RefreshDelivery(child);
+
+        Assert.Equal("main", record.BaseBranch);
+        Assert.Null(record.StackParentId);
+        Assert.Equal(1, RetargetEvents(harness, child));
+    }
+
+    [Fact]
     public void RefreshDeliveryDoesNotRetargetAChildWithAnExplicitBaseOverride()
     {
         using var harness = new Harness();
@@ -1467,13 +1659,16 @@ public sealed class DeliveryCoverageTests
         _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(parent, head: "parent-head", merged: true));
         var child = harness.NewTask(null, branch: null, title: "child");
         _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(StackedDelivery(child, parent));
-        Script(harness.Process, Ok(GithubView(state: "MERGED", headRefOid: "parent-head")));
+        Script(
+            harness.Process,
+            Ok(GithubView(state: "MERGED", headRefOid: "parent-head")),
+            Ok(GithubView()));
 
         var error = Assert.Throws<FleetException>(() => harness.Board.RefreshDelivery(child));
 
         Assert.Equal("no_worktree", error.Code);
         Assert.Empty(harness.Process.GitCalls);
-        Assert.Single(harness.Process.ProviderCalls);
+        Assert.Equal(2, harness.Process.ProviderCalls.Count);
     }
 
     [Fact]
@@ -1487,7 +1682,10 @@ public sealed class DeliveryCoverageTests
             branch: null,
             title: "child");
         _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(StackedDelivery(child, parent));
-        Script(harness.Process, Ok(GithubView(state: "MERGED", headRefOid: "parent-head")));
+        Script(
+            harness.Process,
+            Ok(GithubView(state: "MERGED", headRefOid: "parent-head")),
+            Ok(GithubView()));
 
         var error = Assert.Throws<FleetException>(() => harness.Board.RefreshDelivery(child));
 
@@ -1507,7 +1705,10 @@ public sealed class DeliveryCoverageTests
             arguments[0] == "status"
                 ? new GitResult(0, " M src/file.cs", string.Empty)
                 : new GitResult(0, string.Empty, string.Empty);
-        Script(harness.Process, Ok(GithubView(state: "MERGED", headRefOid: "parent-head")));
+        Script(
+            harness.Process,
+            Ok(GithubView(state: "MERGED", headRefOid: "parent-head")),
+            Ok(GithubView()));
 
         var error = Assert.Throws<FleetException>(() => harness.Board.RefreshDelivery(child));
 
@@ -1518,7 +1719,7 @@ public sealed class DeliveryCoverageTests
             call => call.StartsWith("fetch", StringComparison.Ordinal)
                     || call.StartsWith("rebase", StringComparison.Ordinal)
                     || call.StartsWith("push", StringComparison.Ordinal));
-        Assert.Single(harness.Process.ProviderCalls);
+        Assert.Equal(2, harness.Process.ProviderCalls.Count);
     }
 
     [Fact]
@@ -1533,13 +1734,16 @@ public sealed class DeliveryCoverageTests
             arguments[0] == "push"
                 ? new GitResult(1, string.Empty, "remote rejected")
                 : new GitResult(0, string.Empty, string.Empty);
-        Script(harness.Process, Ok(GithubView(state: "MERGED", headRefOid: "parent-head")));
+        Script(
+            harness.Process,
+            Ok(GithubView(state: "MERGED", headRefOid: "parent-head")),
+            Ok(GithubView()));
 
         var error = Assert.Throws<FleetException>(() => harness.Board.RefreshDelivery(child));
 
         Assert.Equal("delivery_push_failed", error.Code);
         Assert.Contains("remote rejected", error.Message, StringComparison.Ordinal);
-        Assert.Single(harness.Process.ProviderCalls);
+        Assert.Equal(2, harness.Process.ProviderCalls.Count);
         Assert.Equal(0, RetargetEvents(harness, child));
     }
 
@@ -1551,7 +1755,11 @@ public sealed class DeliveryCoverageTests
         _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(parent, head: "parent-head", merged: true));
         var child = harness.NewTask(harness.Worktree, branch: null, title: "child");
         _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(StackedDelivery(child, parent));
-        Script(harness.Process, Ok(GithubView(state: "MERGED", headRefOid: "parent-head")), Fail("edit failed"));
+        Script(
+            harness.Process,
+            Ok(GithubView(state: "MERGED", headRefOid: "parent-head")),
+            Ok(GithubView()),
+            Fail("edit failed"));
 
         var error = Assert.Throws<FleetException>(() => harness.Board.RefreshDelivery(child));
 
@@ -1845,6 +2053,68 @@ public sealed class DeliveryCoverageTests
             Assert.Contains("gh pr view 7", harness.Process.ProviderCalls[1], StringComparison.Ordinal);
         }
 
+        Assert.Equal(TaskStatus.Review, harness.Board.GetTask(child).Status);
+    }
+
+    [Fact]
+    public void MergeDeliveryFailsWhenAMergedStackParentTaskWasDeleted()
+    {
+        using var harness = new Harness();
+        var child = harness.NewTask(harness.Worktree, headSha: null, title: "child");
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(StackedDelivery(child, "T-9999"));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(
+            Delivery("T-9999", head: "parent-head", merged: true));
+        Script(
+            harness.Process,
+            Ok(GithubView(
+                statusCheckRollup: new object[] { Check("SUCCESS") },
+                reviewDecision: "APPROVED")),
+            Ok(GithubView(state: "MERGED", headRefOid: "parent-head")));
+
+        var error = Assert.Throws<FleetException>(() => harness.Board.MergeDelivery(child));
+
+        Assert.Equal("delivery_parent_unavailable", error.Code);
+        Assert.Contains("has been deleted", error.Message, StringComparison.Ordinal);
+        Assert.Equal(2, harness.Process.ProviderCalls.Count);
+        Assert.Contains("gh pr view 9", harness.Process.ProviderCalls[0], StringComparison.Ordinal);
+        Assert.Contains("gh pr view 7", harness.Process.ProviderCalls[1], StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            harness.Process.ProviderCalls,
+            call => call.Contains("gh pr merge", StringComparison.Ordinal));
+        Assert.Equal(TaskStatus.Review, harness.Board.GetTask(child).Status);
+    }
+
+    [Fact]
+    public void MergeDeliveryFailsWhenAMergedStackParentTaskWasCancelled()
+    {
+        using var harness = new Harness();
+        var parent = harness.NewTask(
+            harness.Worktree,
+            status: TaskStatus.Ready,
+            headSha: null,
+            title: "parent");
+        var child = harness.NewTask(harness.Worktree, headSha: null, title: "child", parentId: parent);
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(
+            Delivery(parent, head: "parent-head", merged: true));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(StackedDelivery(child, parent));
+        _ = harness.Board.CancelTask(parent, "parent is obsolete");
+        Script(
+            harness.Process,
+            Ok(GithubView(
+                statusCheckRollup: new object[] { Check("SUCCESS") },
+                reviewDecision: "APPROVED")),
+            Ok(GithubView(state: "MERGED", headRefOid: "parent-head")));
+
+        var error = Assert.Throws<FleetException>(() => harness.Board.MergeDelivery(child));
+
+        Assert.Equal("delivery_parent_unavailable", error.Code);
+        Assert.Contains("was cancelled", error.Message, StringComparison.Ordinal);
+        Assert.Equal(2, harness.Process.ProviderCalls.Count);
+        Assert.Contains("gh pr view 9", harness.Process.ProviderCalls[0], StringComparison.Ordinal);
+        Assert.Contains("gh pr view 7", harness.Process.ProviderCalls[1], StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            harness.Process.ProviderCalls,
+            call => call.Contains("gh pr merge", StringComparison.Ordinal));
         Assert.Equal(TaskStatus.Review, harness.Board.GetTask(child).Status);
     }
 
