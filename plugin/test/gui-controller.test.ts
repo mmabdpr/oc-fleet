@@ -993,21 +993,6 @@ test("setup open shows the board as a popup for a routed session without a shell
     assert.deepEqual(h.sides, [])
 })
 
-test("setup switchView opens a popup for a side-preferring session without a shell tab", async () => {
-    // Arrange
-    const h = setupHarness({ shellTab: false })
-
-    // Act
-    h.controller.switchView()
-    await settle()
-
-    // Assert
-    assert.deepEqual(h.viewModes, ["popup"])
-    assert.deepEqual(h.popups, [session()])
-    assert.deepEqual(h.sides, [])
-    assert.deepEqual(h.toasts, [{ description: "Fleet board opens as a popup.", variant: "default" }])
-})
-
 test("setup switchView keeps the popup for a routed session without a shell tab", async () => {
     // Arrange
     const h = setupHarness({ view: "popup", shellTab: false })

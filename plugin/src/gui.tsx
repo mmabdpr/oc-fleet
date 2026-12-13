@@ -246,7 +246,8 @@ export default Plugin.define({
             // Inbox and other layouts route a session without a shell tab. The
             // host keys the side region by tab and drops side-region writes for
             // those sessions, so the setup controller falls back to the popup.
-            // The fallback does not depend on a host fix landing upstream.
+            // Upstream issue anomalyco/opencode#67681, fix PR #67716; the
+            // fallback does not depend on that host fix landing.
             hasShellTab: (current) =>
                 ctx.tabs
                     .list()
