@@ -50,7 +50,7 @@ in the test name, the file header, or the review evidence.
 | State-based unit (microtest) | One behavior of one subject through its public interface | None, or deterministic doubles whose behavior is irrelevant | Calculations, decisions, parsing, validation, state transitions, error mapping |
 | Collaboration | How a client talks to its collaborators | Stubs, expectations, spies, or lightweight fakes | The client's side of a conversation and its reaction to results |
 | Contract | The semantic behavior clients rely on from a supplier | Every implementation clients can receive | Port semantics, including fakes and crash-test doubles |
-| True external-boundary integration | One real third-party or system boundary | The production adapter and the real boundary | Proving the adapter and our understanding of the external system |
+| True external-boundary integration | One real third-party or system boundary reached through the production wiring | The production wiring and the real boundary | Proving the wiring reaches the adapter and our understanding of the external system |
 
 ### 2.1 State-based unit test (microtest)
 
@@ -249,21 +249,38 @@ changes, update the contract suite and the collaboration tests together.
 An integration test exercises one real third-party or system boundary: a
 database driver, an HTTP client, a filesystem API, a process boundary, a
 message broker, or a platform SDK. It is thin. Its purpose is to prove that the
-adapter and our understanding of the external system are correct, not to prove
-our business logic.
+production wiring reaches the external system and that our understanding of
+that system is correct, not to prove our business logic.
 
-The C# contract suite above is also the integration test when the concrete
-implementation is the real adapter. The SQLite subclass arranges a real
-database file:
+Running the contract suite against the real adapter does not make that run an
+integration test. It stays a Contract test: it proves the adapter honors the
+port's semantics, but it does not prove that the composition root chooses that
+adapter. Keep one thin true-boundary case at the composition root, where the
+production adapter is wired and driven against the real system:
 
 ```csharp
-// tests/OcFleet.Tests/Contracts/BoardSourceContract.cs
-protected override IBoardSource CreateSource() =>
-    new SqliteBoardSource(new SystemGitProbe());
+// tests/Example.Tests/CompositionRootTests.cs
+[Fact]
+public void WiresTheFileRateSourceIntoTheConverter()
+{
+    // Arrange
+    var path = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.json");
+    File.WriteAllText(path, """{"USD":1.25}""");
+    var converter = CompositionRoot.Create(path);
 
-protected override void ArrangeInitializedBoard(string root) =>
-    new SqliteBoardStore(root, create: true).EnsureCreated();
+    // Act
+    var result = converter.ConvertToBase(4m, "USD");
+
+    // Assert
+    Assert.Equal(5m, result);
+}
 ```
+
+The shared contract suite still runs against every implementation clients can
+receive, including the real adapter; that run is classified as Contract
+(section 2.3). The composition-root test is the single true external-boundary
+integration for the slice: it covers the real filesystem and JSON boundary
+together with the wiring, which the port double cannot exercise.
 
 The TypeScript package-version test is a thin check of the real filesystem
 adapter and the manifest the plugin ships with:
@@ -296,7 +313,8 @@ implementation and produces brittle failures unrelated to our behavior. Instead:
 
 1. Define a narrow port that expresses only the behavior our code needs.
 2. Implement the port in an adapter that calls the third-party API.
-3. Test the adapter with a thin integration test at the real boundary.
+3. Test the adapter at the real boundary by running the shared contract suite
+   against it (section 5).
 4. Test the rest of the system against the port with microtests, collaboration
    tests, and contract tests.
 
@@ -403,9 +421,11 @@ The process boundary ports are collected in one object and passed to
 `setupFleetServer`, so the server never reaches for `console`, timers, or the
 filesystem itself. Only the fields a test needs are shown.
 
-The composition root may be tested as a state-based unit test over the real
-wiring, but it should not grow business rules. If a decision appears in the
-root, move it down into a subject that can be tested without the whole graph.
+The composition root may be covered by a state-based unit test over fakes. When
+it wires a production adapter against a real system, cover that slice with the
+single thin true-boundary integration case (section 2.4). It should not grow
+business rules: if a decision appears in the root, move it down into a subject
+that can be tested without the whole graph.
 
 ### Injection order
 
@@ -626,10 +646,11 @@ Use this list when starting a system or reviewing one that already exists.
    platform SDK, clock, identity source.
 2. Define one narrow owned port per boundary. Keep read and write halves
    separate.
-3. Implement each port in an adapter and give the adapter one thin true
-   external-boundary integration test with a stated reason.
+3. Implement each port in an adapter and run the shared contract suite against
+   it at the real boundary (section 5).
 4. Create the composition root. Wire all adapters there; keep business logic
-   out of it.
+   out of it, and add one thin true external-boundary integration test with a
+   stated reason.
 5. Add a contract suite per port. Run it against the production adapter and
    every exported fake.
 6. Add crash-test doubles for the failure classes clients rely on, and pin each
@@ -791,6 +812,11 @@ boundary, a shared contract suite, and an architecture guard with negative
 probes for unowned-type doubles and static mutable state. Both fixtures run
 their own build, typecheck, test, and 100% coverage commands; they are not part
 of the product solution or its coverage denominator.
+
+The fixtures follow section 2.4 literally: the shared contract suite is
+classified as Contract in both stacks, including the run against the real file
+adapter, and the composition-root test is the single true external-boundary
+integration for the slice.
 
 ## Primary sources
 

@@ -4,7 +4,8 @@
     The skeleton is a standalone fixture. It deliberately does not import the
     repository's Directory.Build.props: copying this directory into another
     repository must keep working without oc-fleet. Keep the C# settings in step
-    with the fleet stack (net11.0, C# 15, nullable enabled, warnings as errors).
+    with the repository's C# stack (net11.0, C# 15, nullable enabled, warnings
+    as errors).
   -->
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
