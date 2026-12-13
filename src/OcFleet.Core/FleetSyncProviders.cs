@@ -848,7 +848,7 @@ public sealed class GitlabKanbanProvider : IKanbanProvider
     private readonly IGit _git;
 
     public GitlabKanbanProvider(string root)
-        : this(root, SyncCli.Instance, GitRunnerAdapter.Instance)
+        : this(root, SyncCli.Instance, new SystemGitProbe())
     {
     }
 

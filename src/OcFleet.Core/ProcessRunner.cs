@@ -381,7 +381,7 @@ public readonly record struct GitResult(int ExitCode, string StdOut, string StdE
 /// Narrow port over the git CLI so board operations can be exercised with a
 /// collaborating fake at the git/worktree boundary instead of spawning git.
 /// </summary>
-internal interface IGit
+public interface IGit
 {
     GitResult Run(string root, params string[] arguments);
 
@@ -392,26 +392,8 @@ internal interface IGit
     bool RefExists(string root, string reference);
 
     string? CurrentBranch(string root);
-}
 
-internal sealed class GitRunnerAdapter : IGit
-{
-    public static GitRunnerAdapter Instance { get; } = new();
-
-    private GitRunnerAdapter()
-    {
-    }
-
-    public GitResult Run(string root, params string[] arguments) => GitRunner.Run(root, arguments);
-
-    public string? Out(string root, IReadOnlyList<string> arguments, string? fallback = null) =>
-        GitRunner.Out(root, arguments, fallback);
-
-    public bool BranchExists(string root, string branch) => GitRunner.BranchExists(root, branch);
-
-    public bool RefExists(string root, string reference) => GitRunner.RefExists(root, reference);
-
-    public string? CurrentBranch(string root) => GitRunner.CurrentBranch(root);
+    PathListing ListPaths(string root, int sampleLimit = 0, int timeoutMilliseconds = 60_000);
 }
 
 public readonly record struct PathListing(int Count, string[] Sample);

@@ -1154,7 +1154,7 @@ file sealed class FakeGitProbe : IGitProbe
 
     public string? Branch { get; init; } = "main";
 
-    public string? Out(string root, IReadOnlyList<string> arguments) => CommonDir;
+    public string? Out(string root, IReadOnlyList<string> arguments, string? fallback = null) => CommonDir;
 
     public bool IsInsideWorkTree(string root) => InsideWorkTree;
 

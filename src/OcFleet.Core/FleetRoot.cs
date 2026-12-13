@@ -174,20 +174,35 @@ public static class FleetRoot
     }
 }
 
-internal interface IGitProbe
+public interface IGitProbe
 {
-    string? Out(string root, IReadOnlyList<string> arguments);
+    string? Out(string root, IReadOnlyList<string> arguments, string? fallback = null);
 
     bool IsInsideWorkTree(string root);
 
     string? CurrentBranch(string root);
 }
 
-internal sealed class SystemGitProbe : IGitProbe
+/// <summary>
+/// System git adapter. Entry points wire one instance into the board, capacity,
+/// and sync graphs; the parameterless Core overloads keep a default for callers
+/// that do not own the object graph.
+/// </summary>
+public sealed class SystemGitProbe : IGit, IGitProbe
 {
-    public string? Out(string root, IReadOnlyList<string> arguments) => GitRunner.Out(root, arguments);
+    public GitResult Run(string root, params string[] arguments) => GitRunner.Run(root, arguments);
 
-    public bool IsInsideWorkTree(string root) => GitRunner.IsInsideWorkTree(root);
+    public string? Out(string root, IReadOnlyList<string> arguments, string? fallback = null) =>
+        GitRunner.Out(root, arguments, fallback);
+
+    public bool BranchExists(string root, string branch) => GitRunner.BranchExists(root, branch);
+
+    public bool RefExists(string root, string reference) => GitRunner.RefExists(root, reference);
 
     public string? CurrentBranch(string root) => GitRunner.CurrentBranch(root);
+
+    public PathListing ListPaths(string root, int sampleLimit = 0, int timeoutMilliseconds = 60_000) =>
+        GitRunner.ListPaths(root, sampleLimit, timeoutMilliseconds);
+
+    public bool IsInsideWorkTree(string root) => GitRunner.IsInsideWorkTree(root);
 }

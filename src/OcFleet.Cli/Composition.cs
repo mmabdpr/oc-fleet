@@ -13,7 +13,8 @@ internal static class Composition
         var console = new SystemConsole();
         var environment = new SystemEnvironment();
         var roots = new FleetRootLocator();
-        var boards = new SqliteBoardSource();
+        var git = new SystemGitProbe();
+        var boards = new SqliteBoardSource(git);
         var stores = new SqliteBoardStoreFactory();
         return new CliHost(
             console,

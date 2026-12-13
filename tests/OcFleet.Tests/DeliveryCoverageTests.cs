@@ -3690,6 +3690,7 @@ public sealed class DeliveryCoverageTests
                 Process,
                 new DeliveryQueryHandler(deliveryRead ?? deliveries),
                 new DeliveryStateCommandHandler(deliveryWrite ?? deliveries),
+                new SystemGitProbe(),
                 readConfig);
         }
 

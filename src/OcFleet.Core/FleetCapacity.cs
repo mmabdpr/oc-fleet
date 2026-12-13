@@ -17,9 +17,14 @@ public sealed record CapacitySnapshot
     public required long FreeDiskBytes { get; init; }
     public required int TrackedFiles { get; init; }
 
-    public static CapacitySnapshot Detect(string root) => Detect(root, new SystemCapacityHost());
+    public static CapacitySnapshot Detect(string root) => Detect(root, new SystemGitProbe(), new SystemCapacityHost());
 
-    internal static CapacitySnapshot Detect(string root, ICapacityHost host)
+    internal static CapacitySnapshot Detect(string root, ICapacityHost host) =>
+        Detect(root, new SystemGitProbe(), host);
+
+    public static CapacitySnapshot Detect(string root, IGit git) => Detect(root, git, new SystemCapacityHost());
+
+    internal static CapacitySnapshot Detect(string root, IGit git, ICapacityHost host)
     {
         var memory = host.TotalAvailableMemoryBytes;
         return new CapacitySnapshot
@@ -27,15 +32,15 @@ public sealed record CapacitySnapshot
             ProcessorCount = Math.Max(1, Environment.ProcessorCount),
             MemoryBytes = memory > 0 ? memory : -1,
             FreeDiskBytes = DetectFreeDisk(root, host),
-            TrackedFiles = TryDetectTrackedFiles(root),
+            TrackedFiles = TryDetectTrackedFiles(root, git),
         };
     }
 
-    private static int TryDetectTrackedFiles(string root)
+    private static int TryDetectTrackedFiles(string root, IGit git)
     {
         try
         {
-            return DetectTrackedFiles(root);
+            return DetectTrackedFiles(root, git);
         }
         catch (FleetException)
         {
@@ -84,17 +89,17 @@ public sealed record CapacitySnapshot
         }
     }
 
-    private static int DetectTrackedFiles(string root)
+    private static int DetectTrackedFiles(string root, IGit git)
     {
         var cachePath = Path.Combine(root, FleetRoot.FleetDir, "cache", "repo-scale.json");
-        var head = GitRunner.Out(root, ["rev-parse", "HEAD"]);
+        var head = git.Out(root, ["rev-parse", "HEAD"]);
         var cached = ReadCache(cachePath, head);
         if (cached is not null)
         {
             return cached.Value;
         }
 
-        var result = GitRunner.ListPaths(root, 0, 60_000);
+        var result = git.ListPaths(root, 0, 60_000);
         var files = result.Count;
         WriteCache(cachePath, new RepoScaleCache
         {
