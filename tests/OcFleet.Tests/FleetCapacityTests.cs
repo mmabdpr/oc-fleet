@@ -159,7 +159,7 @@ public sealed class FleetCapacityTests : IDisposable
     {
         File.WriteAllText(Path.Combine(_root, ".git"), "not a git directory\n");
 
-        var snapshot = CapacitySnapshot.Detect(_root, new SystemGitProbe());
+        var snapshot = CapacitySnapshot.Detect(_root, new SystemGitProbe(), TestFiles.FileSystem);
 
         Assert.Equal(Math.Max(1, Environment.ProcessorCount), snapshot.ProcessorCount);
         Assert.NotEqual(0, snapshot.MemoryBytes);
@@ -182,7 +182,7 @@ public sealed class FleetCapacityTests : IDisposable
         var drive = LongestMatchingDrive(_root);
         var freeBefore = drive.AvailableFreeSpace;
 
-        var snapshot = CapacitySnapshot.Detect(_root, new SystemGitProbe());
+        var snapshot = CapacitySnapshot.Detect(_root, new SystemGitProbe(), TestFiles.FileSystem);
 
         var freeAfter = drive.AvailableFreeSpace;
         Assert.True(
@@ -202,7 +202,7 @@ public sealed class FleetCapacityTests : IDisposable
     [Fact]
     public void DetectReturnsMinusOneWhenTheRootIsInvalid()
     {
-        var snapshot = CapacitySnapshot.Detect("bad\0root", new SystemGitProbe());
+        var snapshot = CapacitySnapshot.Detect("bad\0root", new SystemGitProbe(), TestFiles.FileSystem);
 
         Assert.Equal(-1, snapshot.FreeDiskBytes);
         Assert.Equal(-1, snapshot.TrackedFiles);
@@ -213,7 +213,7 @@ public sealed class FleetCapacityTests : IDisposable
     {
         var cachePath = WriteCache(Head: null, files: 42, checkedAt: FleetTime.UtcNow());
 
-        var snapshot = CapacitySnapshot.Detect(_root, new SystemGitProbe());
+        var snapshot = CapacitySnapshot.Detect(_root, new SystemGitProbe(), TestFiles.FileSystem);
 
         Assert.Equal(42, snapshot.TrackedFiles);
         Assert.True(File.Exists(cachePath));
@@ -223,19 +223,19 @@ public sealed class FleetCapacityTests : IDisposable
     public void DetectIgnoresCachesWithMismatchedHeadStaleTimeOrBadJson()
     {
         _ = WriteCache(Head: "deadbeef", files: 42, checkedAt: FleetTime.UtcNow());
-        Assert.Equal(-1, CapacitySnapshot.Detect(_root, new SystemGitProbe()).TrackedFiles);
+        Assert.Equal(-1, CapacitySnapshot.Detect(_root, new SystemGitProbe(), TestFiles.FileSystem).TrackedFiles);
 
         _ = WriteCache(Head: null, files: 42, checkedAt: "2000-01-01T00:00:00Z");
-        Assert.Equal(-1, CapacitySnapshot.Detect(_root, new SystemGitProbe()).TrackedFiles);
+        Assert.Equal(-1, CapacitySnapshot.Detect(_root, new SystemGitProbe(), TestFiles.FileSystem).TrackedFiles);
 
         _ = WriteCache(Head: null, files: 42, checkedAt: "not-a-date");
-        Assert.Equal(-1, CapacitySnapshot.Detect(_root, new SystemGitProbe()).TrackedFiles);
+        Assert.Equal(-1, CapacitySnapshot.Detect(_root, new SystemGitProbe(), TestFiles.FileSystem).TrackedFiles);
 
         File.WriteAllText(CachePath(), "{not-json");
-        Assert.Equal(-1, CapacitySnapshot.Detect(_root, new SystemGitProbe()).TrackedFiles);
+        Assert.Equal(-1, CapacitySnapshot.Detect(_root, new SystemGitProbe(), TestFiles.FileSystem).TrackedFiles);
 
         File.WriteAllText(CachePath(), "null");
-        Assert.Equal(-1, CapacitySnapshot.Detect(_root, new SystemGitProbe()).TrackedFiles);
+        Assert.Equal(-1, CapacitySnapshot.Detect(_root, new SystemGitProbe(), TestFiles.FileSystem).TrackedFiles);
     }
 
     /// <summary>
@@ -253,7 +253,7 @@ public sealed class FleetCapacityTests : IDisposable
         GitRunner.Ensure(_root, "add", "tracked.txt");
         GitRunner.Ensure(_root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
 
-        var first = CapacitySnapshot.Detect(_root, new SystemGitProbe());
+        var first = CapacitySnapshot.Detect(_root, new SystemGitProbe(), TestFiles.FileSystem);
         Assert.Equal(1, first.TrackedFiles);
         Assert.True(File.Exists(CachePath()));
 
@@ -262,7 +262,7 @@ public sealed class FleetCapacityTests : IDisposable
         Assert.False(string.IsNullOrWhiteSpace(document.RootElement.GetProperty("Head").GetString()));
 
         File.Delete(Path.Combine(_root, "tracked.txt"));
-        var second = CapacitySnapshot.Detect(_root, new SystemGitProbe());
+        var second = CapacitySnapshot.Detect(_root, new SystemGitProbe(), TestFiles.FileSystem);
         Assert.Equal(1, second.TrackedFiles);
     }
 
@@ -278,7 +278,7 @@ public sealed class FleetCapacityTests : IDisposable
         GitRunner.Ensure(_root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
         File.WriteAllText(Path.Combine(_root, FleetRoot.FleetDir), "not a directory\n");
 
-        var snapshot = CapacitySnapshot.Detect(_root, new SystemGitProbe());
+        var snapshot = CapacitySnapshot.Detect(_root, new SystemGitProbe(), TestFiles.FileSystem);
 
         Assert.Equal(1, snapshot.TrackedFiles);
         Assert.False(Directory.Exists(Path.Combine(_root, FleetRoot.FleetDir)));
@@ -334,7 +334,7 @@ public sealed class FleetCapacityTests : IDisposable
         using var root = new TempDirectory();
         var driveRoot = Path.GetPathRoot(root.Root)!;
 
-        var unknown = CapacitySnapshot.Detect(root.Root, new SystemGitProbe(), new FakeCapacityHost
+        var unknown = CapacitySnapshot.Detect(root.Root, new SystemGitProbe(), TestFiles.FileSystem, new FakeCapacityHost
         {
             TotalAvailableMemoryBytes = 0,
             Drives = [new FakeCapacityDrive(isReady: true, driveRoot, 10 * Gigabyte)],
@@ -343,7 +343,7 @@ public sealed class FleetCapacityTests : IDisposable
         Assert.Equal(10 * Gigabyte, unknown.FreeDiskBytes);
         Assert.Equal(-1, unknown.TrackedFiles);
 
-        var known = CapacitySnapshot.Detect(root.Root, new SystemGitProbe(), new FakeCapacityHost
+        var known = CapacitySnapshot.Detect(root.Root, new SystemGitProbe(), TestFiles.FileSystem, new FakeCapacityHost
         {
             TotalAvailableMemoryBytes = 12 * Gigabyte,
             Drives = [new FakeCapacityDrive(isReady: true, driveRoot, 20 * Gigabyte)],
@@ -466,7 +466,7 @@ public sealed class FleetCapacityTests : IDisposable
         using var repo = new CapacityRepo();
         repo.WriteCache(CapacityRepo.CacheJson(repo.Head, 999, FleetTime.UtcNow()));
 
-        var snapshot = CapacitySnapshot.Detect(repo.Root, new SystemGitProbe(), HostFor(repo.Root));
+        var snapshot = CapacitySnapshot.Detect(repo.Root, new SystemGitProbe(), TestFiles.FileSystem, HostFor(repo.Root));
 
         Assert.Equal(999, snapshot.TrackedFiles);
     }
@@ -478,7 +478,7 @@ public sealed class FleetCapacityTests : IDisposable
         using var repo = new CapacityRepo();
         repo.WriteCache(CapacityRepo.CacheJson("0000000", 999, FleetTime.UtcNow()));
 
-        Assert.Equal(1, CapacitySnapshot.Detect(repo.Root, new SystemGitProbe(), HostFor(repo.Root)).TrackedFiles);
+        Assert.Equal(1, CapacitySnapshot.Detect(repo.Root, new SystemGitProbe(), TestFiles.FileSystem, HostFor(repo.Root)).TrackedFiles);
     }
 
     // External-boundary integration test: an unparsable timestamp is ignored.
@@ -488,7 +488,7 @@ public sealed class FleetCapacityTests : IDisposable
         using var repo = new CapacityRepo();
         repo.WriteCache(CapacityRepo.CacheJson(repo.Head, 999, "not-a-timestamp"));
 
-        Assert.Equal(1, CapacitySnapshot.Detect(repo.Root, new SystemGitProbe(), HostFor(repo.Root)).TrackedFiles);
+        Assert.Equal(1, CapacitySnapshot.Detect(repo.Root, new SystemGitProbe(), TestFiles.FileSystem, HostFor(repo.Root)).TrackedFiles);
     }
 
     // External-boundary integration test: a stale cache is ignored.
@@ -499,7 +499,7 @@ public sealed class FleetCapacityTests : IDisposable
         var stale = FleetTime.Format(DateTimeOffset.UtcNow.AddMinutes(-11));
         repo.WriteCache(CapacityRepo.CacheJson(repo.Head, 999, stale));
 
-        Assert.Equal(1, CapacitySnapshot.Detect(repo.Root, new SystemGitProbe(), HostFor(repo.Root)).TrackedFiles);
+        Assert.Equal(1, CapacitySnapshot.Detect(repo.Root, new SystemGitProbe(), TestFiles.FileSystem, HostFor(repo.Root)).TrackedFiles);
     }
 
     // External-boundary integration test: a JSON null cache is ignored.
@@ -509,7 +509,7 @@ public sealed class FleetCapacityTests : IDisposable
         using var repo = new CapacityRepo();
         repo.WriteCache("null");
 
-        Assert.Equal(1, CapacitySnapshot.Detect(repo.Root, new SystemGitProbe(), HostFor(repo.Root)).TrackedFiles);
+        Assert.Equal(1, CapacitySnapshot.Detect(repo.Root, new SystemGitProbe(), TestFiles.FileSystem, HostFor(repo.Root)).TrackedFiles);
     }
 
     // External-boundary integration test: malformed cache JSON is ignored.
@@ -519,7 +519,7 @@ public sealed class FleetCapacityTests : IDisposable
         using var repo = new CapacityRepo();
         repo.WriteCache("{");
 
-        Assert.Equal(1, CapacitySnapshot.Detect(repo.Root, new SystemGitProbe(), HostFor(repo.Root)).TrackedFiles);
+        Assert.Equal(1, CapacitySnapshot.Detect(repo.Root, new SystemGitProbe(), TestFiles.FileSystem, HostFor(repo.Root)).TrackedFiles);
     }
 
     // External-boundary integration test: an unreadable cache falls back to git.
@@ -530,7 +530,7 @@ public sealed class FleetCapacityTests : IDisposable
         repo.WriteCache(CapacityRepo.CacheJson(repo.Head, 999, FleetTime.UtcNow()));
         using var holder = new FileStream(repo.CachePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
 
-        Assert.Equal(1, CapacitySnapshot.Detect(repo.Root, new SystemGitProbe(), HostFor(repo.Root)).TrackedFiles);
+        Assert.Equal(1, CapacitySnapshot.Detect(repo.Root, new SystemGitProbe(), TestFiles.FileSystem, HostFor(repo.Root)).TrackedFiles);
     }
 
     // External-boundary integration test: a cache directory blocked by a file is tolerated.
@@ -541,7 +541,7 @@ public sealed class FleetCapacityTests : IDisposable
         Directory.CreateDirectory(Path.Combine(repo.Root, FleetRoot.FleetDir));
         File.WriteAllText(Path.Combine(repo.Root, FleetRoot.FleetDir, "cache"), "blocking file");
 
-        Assert.Equal(1, CapacitySnapshot.Detect(repo.Root, new SystemGitProbe(), HostFor(repo.Root)).TrackedFiles);
+        Assert.Equal(1, CapacitySnapshot.Detect(repo.Root, new SystemGitProbe(), TestFiles.FileSystem, HostFor(repo.Root)).TrackedFiles);
     }
 
     // External-boundary integration test: a read-only cache file is tolerated.
@@ -553,7 +553,7 @@ public sealed class FleetCapacityTests : IDisposable
         File.SetAttributes(repo.CachePath, FileAttributes.ReadOnly);
         try
         {
-            Assert.Equal(1, CapacitySnapshot.Detect(repo.Root, new SystemGitProbe(), HostFor(repo.Root)).TrackedFiles);
+            Assert.Equal(1, CapacitySnapshot.Detect(repo.Root, new SystemGitProbe(), TestFiles.FileSystem, HostFor(repo.Root)).TrackedFiles);
         }
         finally
         {

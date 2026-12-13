@@ -259,12 +259,12 @@ public sealed partial class FleetBoard
     {
         var path = ManagedWorktreePath(WorktreePath(taskId));
         var gitDirectory = Path.Combine(path, ".git");
-        if (Directory.Exists(gitDirectory) || File.Exists(gitDirectory))
+        if (_fileSystem.DirectoryExists(gitDirectory) || _fileSystem.FileExists(gitDirectory))
         {
             return path;
         }
 
-        if (Directory.Exists(path) || File.Exists(path))
+        if (_fileSystem.DirectoryExists(path) || _fileSystem.FileExists(path))
         {
             // An interrupted or failed `git worktree add` can leave a partial
             // checkout behind. The path is fleet-managed, so discard it
@@ -272,7 +272,7 @@ public sealed partial class FleetBoard
             RemoveWorktreePath(path);
         }
 
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        _fileSystem.CreateDirectory(Path.GetDirectoryName(path)!);
         var branch = BranchName(taskId);
         var baseRef = ResolveBaseRef();
         var result = _git.BranchExists(Root, branch)
@@ -299,13 +299,13 @@ public sealed partial class FleetBoard
         _ = _git.Run(Root, "worktree", "remove", "--force", path);
         try
         {
-            if (Directory.Exists(path))
+            if (_fileSystem.DirectoryExists(path))
             {
-                Directory.Delete(path, recursive: true);
+                _fileSystem.DeleteDirectory(path, recursive: true);
             }
-            else if (File.Exists(path))
+            else if (_fileSystem.FileExists(path))
             {
-                File.Delete(path);
+                _fileSystem.DeleteFile(path);
             }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
@@ -454,7 +454,7 @@ public sealed partial class FleetBoard
 
         if (task.Worktree is not null)
         {
-            if (!Directory.Exists(task.Worktree))
+            if (!_fileSystem.DirectoryExists(task.Worktree))
             {
                 throw new FleetException($"worktree {task.Worktree} is missing", "worktree_error");
             }
@@ -685,7 +685,7 @@ public sealed partial class FleetBoard
             throw new FleetException("--force is only allowed on trivial-risk tasks", "invalid_force");
         }
 
-        if (!string.IsNullOrWhiteSpace(task.Worktree) && Directory.Exists(task.Worktree))
+        if (!string.IsNullOrWhiteSpace(task.Worktree) && _fileSystem.DirectoryExists(task.Worktree))
         {
             var status = _git.Run(task.Worktree, "status", "--porcelain");
             if (!string.IsNullOrWhiteSpace(status.StdOut))
@@ -769,7 +769,7 @@ public sealed partial class FleetBoard
         out string? incompleteDetail)
     {
         incompleteDetail = "the task worktree is missing";
-        if (string.IsNullOrWhiteSpace(task.Worktree) || !Directory.Exists(task.Worktree))
+        if (string.IsNullOrWhiteSpace(task.Worktree) || !_fileSystem.DirectoryExists(task.Worktree))
         {
             return null;
         }

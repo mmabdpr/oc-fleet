@@ -1577,7 +1577,7 @@ public sealed class DaemonTests
     public void FleetRootLocator_FindsAnInitializedRoot()
     {
         using var repo = new TempRepo();
-        _ = FleetInitializer.Initialize(repo.Root, new SystemGitProbe(), "main", null, false);
+        _ = FleetInitializer.Initialize(repo.Root, new SystemGitProbe(), TestFiles.FileSystem, "main", null, false);
 
         Assert.Equal(repo.Root, new FleetRootLocator(new SystemGitProbe()).Find(repo.Root));
     }
@@ -1600,11 +1600,11 @@ public sealed class DaemonTests
     public void FleetBoardStatusSource_ReadsAnInitializedBoard()
     {
         using var repo = new TempRepo();
-        _ = FleetInitializer.Initialize(repo.Root, new SystemGitProbe(), "main", null, false);
+        _ = FleetInitializer.Initialize(repo.Root, new SystemGitProbe(), TestFiles.FileSystem, "main", null, false);
 
         var status = new FleetBoardStatusSource(
             TestBoards.Source(new SystemGitProbe()),
-            new FleetBoardStatusReadPort(TestBoards.Source(new SystemGitProbe()))).Status(repo.Root);
+            new FleetBoardStatusReadPort(TestBoards.Source(new SystemGitProbe())), TestFiles.FileSystem).Status(repo.Root);
 
         Assert.Equal(repo.Root, status.Root);
         Assert.Empty(status.Reasons);

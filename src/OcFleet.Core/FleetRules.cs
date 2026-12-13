@@ -53,21 +53,26 @@ public sealed class FleetRules
     private static readonly string[] Sources = ["user", "agent", "bug"];
 
     private readonly string _root;
+    private readonly IFleetFileSystem _files;
     private readonly object _gate = new();
 
-    public FleetRules(string root) => _root = root;
+    public FleetRules(string root, IFleetFileSystem files)
+    {
+        _root = root;
+        _files = files;
+    }
 
     public RuleBook Load()
     {
         var path = FleetRoot.RulesPath(_root);
-        if (!File.Exists(path))
+        if (!_files.FileExists(path))
         {
             return new RuleBook();
         }
 
         try
         {
-            var book = JsonSerializer.Deserialize<RuleBook>(File.ReadAllText(path), FleetJson.ConfigOptions)
+            var book = JsonSerializer.Deserialize<RuleBook>(_files.ReadAllText(path), FleetJson.ConfigOptions)
                 ?? throw new FleetException("rules.json is empty", "invalid_rules");
             return book with { NextId = Math.Max(book.NextId, NextNumber(book.Rules)) };
         }
@@ -231,23 +236,23 @@ public sealed class FleetRules
     private void Save(RuleBook book)
     {
         var directory = Path.Combine(_root, FleetRoot.FleetDir);
-        Directory.CreateDirectory(directory);
+        _files.CreateDirectory(directory);
         var path = FleetRoot.RulesPath(_root);
         var lockPath = Path.Combine(directory, "rules.lock");
         using var lockFile = AcquireLock(lockPath);
-        var temp = $"{path}.tmp-{Environment.ProcessId}";
-        File.WriteAllText(temp, JsonSerializer.Serialize(book, FleetJson.Options));
-        File.Move(temp, path, overwrite: true);
-        File.WriteAllText(FleetRoot.RulesMarkdownPath(_root), RenderMarkdown(book.Rules));
+        var temp = $"{path}.tmp-{_files.ProcessId}";
+        _files.WriteAllText(temp, JsonSerializer.Serialize(book, FleetJson.Options));
+        _files.Move(temp, path);
+        _files.WriteAllText(FleetRoot.RulesMarkdownPath(_root), RenderMarkdown(book.Rules));
     }
 
-    private static FileStream AcquireLock(string path)
+    private Stream AcquireLock(string path)
     {
         for (var attempt = 0; ; attempt++)
         {
             try
             {
-                return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                return _files.OpenExclusive(path);
             }
             catch (IOException) when (attempt < 59)
             {

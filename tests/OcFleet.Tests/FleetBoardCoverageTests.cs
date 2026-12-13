@@ -1352,7 +1352,7 @@ public sealed class FleetBoardCoverageTests
 
         public void Archive(string taskId, TaskStatus previousStatus)
         {
-            _ = new FleetArchives(Root).Archive(taskId, previousStatus, "cleanup", "tester");
+            _ = new FleetArchives(Root, TestFiles.FileSystem).Archive(taskId, previousStatus, "cleanup", "tester");
         }
 
         public void Dispose()

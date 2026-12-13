@@ -957,12 +957,13 @@ internal sealed class FleetBoardStatusReadPort(OcFleet.Core.IBoardSource boards)
 
 internal sealed class FleetBoardStatusSource(
     OcFleet.Core.IBoardSource boards,
-    IBoardStatusReadPort statusRead) : IBoardStatusSource
+    IBoardStatusReadPort statusRead,
+    IFleetFileSystem files) : IBoardStatusSource
 {
     public BoardStatus Status(string root)
     {
         var status = statusRead.ReadStatus(root).Status;
-        var pause = new FleetLoop(root, boards, new SqliteBoardProbe()).PauseState();
+        var pause = new FleetLoop(root, boards, new SqliteBoardProbe(), files).PauseState();
         if (!pause.Paused)
         {
             return status;

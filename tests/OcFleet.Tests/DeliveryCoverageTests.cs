@@ -1800,7 +1800,7 @@ public sealed class DeliveryCoverageTests
             "oc-fleet-config-" + Guid.NewGuid().ToString("N"),
             FleetRoot.ConfigName);
 
-        var text = FleetBoard.ReadConfigFile(path);
+        var text = FleetBoard.ReadConfigFile(path, TestFiles.FileSystem);
 
         Assert.Null(text);
     }
@@ -3725,6 +3725,7 @@ public sealed class DeliveryCoverageTests
                 new DeliveryQueryHandler(deliveryRead ?? deliveries),
                 new DeliveryStateCommandHandler(deliveryWrite ?? deliveries),
                 new SystemGitProbe(),
+                TestFiles.FileSystem,
                 readConfig);
         }
 
@@ -3895,7 +3896,7 @@ public sealed class DeliveryCoverageTests
             File.WriteAllText(Path.Combine(Root, "README.md"), "test\n");
             GitRunner.Ensure(Root, "add", "README.md");
             GitRunner.Ensure(Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
-            _ = FleetInitializer.Initialize(Root, new SystemGitProbe());
+            _ = FleetInitializer.Initialize(Root, new SystemGitProbe(), TestFiles.FileSystem);
             Worktree = Path.Combine(Root, "worktree");
             Directory.CreateDirectory(Worktree);
         }

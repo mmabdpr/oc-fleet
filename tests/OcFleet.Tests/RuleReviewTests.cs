@@ -14,9 +14,9 @@ public sealed class RuleReviewTests : IDisposable
     [Fact]
     public void ReviewBecomesDueAndCanBeMarkedReviewed()
     {
-        var rules = new FleetRules(_root);
+        var rules = new FleetRules(_root, TestFiles.FileSystem);
         rules.Add("Memory discipline", "Do not introduce unnecessary allocations.");
-        var reviews = new FleetRuleReviews(_root);
+        var reviews = new FleetRuleReviews(_root, TestFiles.FileSystem);
 
         var initial = reviews.Status();
         Assert.True(initial.Due);
@@ -31,7 +31,7 @@ public sealed class RuleReviewTests : IDisposable
         Assert.NotNull(reviewed.LastReviewedAt);
         Assert.Null(reviewed.TaskId);
 
-        var reloaded = new FleetRuleReviews(_root).Status();
+        var reloaded = new FleetRuleReviews(_root, TestFiles.FileSystem).Status();
         Assert.False(reloaded.Due);
         Assert.Equal(reviewed.NextReviewAt, reloaded.NextReviewAt);
     }
@@ -43,7 +43,7 @@ public sealed class RuleReviewTests : IDisposable
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, "{broken");
 
-        var error = Assert.Throws<FleetException>(() => new FleetRuleReviews(_root).Status());
+        var error = Assert.Throws<FleetException>(() => new FleetRuleReviews(_root, TestFiles.FileSystem).Status());
         Assert.Equal("invalid_rule_reviews", error.Code);
         Assert.Equal("{broken", File.ReadAllText(path));
     }

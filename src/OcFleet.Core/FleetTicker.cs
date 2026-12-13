@@ -20,17 +20,19 @@ public sealed class FleetTicker
     public const int LeaseMs = 45_000;
 
     private readonly IFleetClock _clock;
+    private readonly IFleetFileSystem _files;
     private readonly string _path;
     private readonly string _lockPath;
 
-    public FleetTicker(string root)
-        : this(root, new SystemFleetClock())
+    public FleetTicker(string root, IFleetFileSystem files)
+        : this(root, new SystemFleetClock(), files)
     {
     }
 
-    internal FleetTicker(string root, IFleetClock clock)
+    internal FleetTicker(string root, IFleetClock clock, IFleetFileSystem files)
     {
         _clock = clock;
+        _files = files;
         _path = FleetRoot.TickerPath(root);
         _lockPath = FleetRoot.TickerLockPath(root);
     }
@@ -55,7 +57,7 @@ public sealed class FleetTicker
             return false;
         }
 
-        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+        _files.CreateDirectory(Path.GetDirectoryName(_path)!);
         var next = new TickerLease
         {
             Owner = owner,
@@ -64,9 +66,9 @@ public sealed class FleetTicker
                 "yyyy-MM-ddTHH:mm:ssZ",
                 CultureInfo.InvariantCulture),
         };
-        var temporary = $"{_path}.{Environment.ProcessId}.tmp";
-        File.WriteAllText(temporary, JsonSerializer.Serialize(next, FleetJson.Options));
-        File.Move(temporary, _path, overwrite: true);
+        var temporary = $"{_path}.{_files.ProcessId}.tmp";
+        _files.WriteAllText(temporary, JsonSerializer.Serialize(next, FleetJson.Options));
+        _files.Move(temporary, _path);
         return true;
     }
 
@@ -80,7 +82,7 @@ public sealed class FleetTicker
             return false;
         }
 
-        File.Delete(_path);
+        _files.DeleteFile(_path);
         return true;
     }
 
@@ -96,7 +98,7 @@ public sealed class FleetTicker
 
     private TickerLease? Load()
     {
-        if (!File.Exists(_path))
+        if (!_files.FileExists(_path))
         {
             return null;
         }
@@ -104,7 +106,7 @@ public sealed class FleetTicker
         try
         {
             var lease = JsonSerializer.Deserialize<TickerLease>(
-                File.ReadAllText(_path),
+                _files.ReadAllText(_path),
                 FleetJson.Options);
             return lease is not null
                    && !string.IsNullOrWhiteSpace(lease.Owner)
@@ -118,19 +120,15 @@ public sealed class FleetTicker
         }
     }
 
-    private FileStream Acquire()
+    private Stream Acquire()
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(_lockPath)!);
+        _files.CreateDirectory(Path.GetDirectoryName(_lockPath)!);
         var deadline = _clock.UtcNow.AddSeconds(3);
         while (true)
         {
             try
             {
-                return new FileStream(
-                    _lockPath,
-                    FileMode.OpenOrCreate,
-                    FileAccess.ReadWrite,
-                    FileShare.None);
+                return _files.OpenExclusive(_lockPath);
             }
             catch (IOException) when (_clock.UtcNow < deadline)
             {
