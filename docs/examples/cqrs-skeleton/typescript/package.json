@@ -1,0 +1,16 @@
+{
+  "name": "cqrs-skeleton-typescript",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Standalone CQRS reference skeleton and architecture guard for TypeScript",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --experimental-test-coverage --test-coverage-lines=100 --test-coverage-functions=100 --test-coverage-branches=100 --test-coverage-exclude='test/**' --test test/*.test.ts",
+    "check": "npm run typecheck && npm test"
+  },
+  "devDependencies": {
+    "@types/node": "^25.0.0",
+    "typescript": "^6.0.0"
+  }
+}
