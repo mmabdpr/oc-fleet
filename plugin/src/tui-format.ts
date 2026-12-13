@@ -47,11 +47,146 @@ export function formatMinutes(minutes?: number): string {
     return rest === 0 ? `${hours}h` : `${hours}h ${rest}m`
 }
 
+/**
+ * Code points that occupy two terminal cells. Generated from the Unicode
+ * 17.0.0 EastAsianWidth.txt W/F ranges and emoji-data.txt Emoji_Presentation
+ * ranges, plus the emoji and symbol blocks terminals commonly paint
+ * double-width where East_Asian_Width is Neutral or Ambiguous. The table is
+ * checked in so width measurement never touches the network; regenerate it
+ * from the UCD when the Unicode version changes.
+ */
+const WIDE_RANGES: ReadonlyArray<readonly [number, number]> = [
+    [0x1100, 0x115f],
+    [0x231a, 0x231b],
+    [0x2329, 0x232a],
+    [0x23e9, 0x23ec],
+    [0x23f0, 0x23f0],
+    [0x23f3, 0x23f3],
+    [0x25fd, 0x25fe],
+    [0x2614, 0x2615],
+    [0x2630, 0x2637],
+    [0x2648, 0x2653],
+    [0x267f, 0x267f],
+    [0x268a, 0x268f],
+    [0x2693, 0x2693],
+    [0x26a1, 0x26a1],
+    [0x26aa, 0x26ab],
+    [0x26bd, 0x26be],
+    [0x26c4, 0x26c5],
+    [0x26ce, 0x26ce],
+    [0x26d4, 0x26d4],
+    [0x26ea, 0x26ea],
+    [0x26f2, 0x26f3],
+    [0x26f5, 0x26f5],
+    [0x26fa, 0x26fa],
+    [0x26fd, 0x26fd],
+    [0x2705, 0x2705],
+    [0x270a, 0x270b],
+    [0x2728, 0x2728],
+    [0x274c, 0x274c],
+    [0x274e, 0x274e],
+    [0x2753, 0x2755],
+    [0x2757, 0x2757],
+    [0x2795, 0x2797],
+    [0x27b0, 0x27b0],
+    [0x27bf, 0x27bf],
+    [0x2b1b, 0x2b1c],
+    [0x2b50, 0x2b50],
+    [0x2b55, 0x2b55],
+    [0x2e80, 0x2e99],
+    [0x2e9b, 0x2ef3],
+    [0x2f00, 0x2fd5],
+    [0x2ff0, 0x303e],
+    [0x3041, 0x3096],
+    [0x3099, 0x30ff],
+    [0x3105, 0x312f],
+    [0x3131, 0x318e],
+    [0x3190, 0x31e5],
+    [0x31ef, 0x321e],
+    [0x3220, 0x3247],
+    [0x3250, 0xa48c],
+    [0xa490, 0xa4c6],
+    [0xa960, 0xa97c],
+    [0xac00, 0xd7a3],
+    [0xf900, 0xfaff],
+    [0xfe10, 0xfe19],
+    [0xfe30, 0xfe52],
+    [0xfe54, 0xfe66],
+    [0xfe68, 0xfe6b],
+    [0xff01, 0xff60],
+    [0xffe0, 0xffe6],
+    [0x16fe0, 0x16fe4],
+    [0x16ff0, 0x16ff6],
+    [0x17000, 0x18cd5],
+    [0x18cff, 0x18d1e],
+    [0x18d80, 0x18df2],
+    [0x1aff0, 0x1aff3],
+    [0x1aff5, 0x1affb],
+    [0x1affd, 0x1affe],
+    [0x1b000, 0x1b122],
+    [0x1b132, 0x1b132],
+    [0x1b150, 0x1b152],
+    [0x1b155, 0x1b155],
+    [0x1b164, 0x1b167],
+    [0x1b170, 0x1b2fb],
+    [0x1d300, 0x1d356],
+    [0x1d360, 0x1d376],
+    [0x1f000, 0x1f64f],
+    [0x1f680, 0x1f6ff],
+    [0x1f7e0, 0x1f7eb],
+    [0x1f7f0, 0x1f7f0],
+    [0x1f900, 0x1f9ff],
+    [0x1fa70, 0x1faff],
+    [0x20000, 0x2fffd],
+    [0x30000, 0x3fffd],
+]
+
+/** Combining marks and format characters (joiners, variation selectors) take no cell. */
+const ZERO_WIDTH = /[\p{M}\p{Cf}]/u
+
+function isWide(codePoint: number): boolean {
+    return WIDE_RANGES.some(([start, end]) => codePoint >= start && codePoint <= end)
+}
+
+function charWidth(char: string): number {
+    if (ZERO_WIDTH.test(char)) return 0
+    return isWide(char.codePointAt(0)!) ? 2 : 1
+}
+
+/**
+ * Terminal display columns occupied by a string. Iterating with `for…of`
+ * walks code points, so surrogate pairs count as one wide glyph instead of
+ * two UTF-16 units; combining marks and joiners add no columns.
+ */
+export function displayWidth(value: string): number {
+    let width = 0
+    for (const char of value) width += charWidth(char)
+    return width
+}
+
+/**
+ * Truncate to a display-column budget. The ellipsis occupies one column, so a
+ * wide glyph that would cross the budget is dropped whole and a surrogate
+ * pair is never split. A trailing zero-width mark or joiner is dropped too,
+ * because an ellipsis directly after a dangling joiner paints a broken glyph
+ * in some terminals. Non-finite widths collapse to one column instead of
+ * letting NaN comparisons return the untruncated value.
+ */
 export function truncate(value: string, width: number): string {
-    const size = Math.max(1, Math.floor(width))
-    if (value.length <= size) return value
+    const size = Number.isFinite(width) ? Math.max(1, Math.floor(width)) : 1
+    if (displayWidth(value) <= size) return value
     if (size <= 1) return "…"
-    return `${value.slice(0, size - 1)}…`
+    let result = ""
+    let used = 0
+    for (const char of value) {
+        const next = charWidth(char)
+        if (used + next > size - 1) break
+        result += char
+        used += next
+    }
+    const kept = Array.from(result)
+    while (kept.length > 0 && charWidth(kept[kept.length - 1]) === 0) kept.pop()
+    return `${kept.join("")}…`
 }
 
 export function formatWhen(value?: string): string {
