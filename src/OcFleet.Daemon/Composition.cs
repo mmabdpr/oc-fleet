@@ -15,8 +15,12 @@ internal static class Composition
         var stop = new StopRequestState();
         var store = new DaemonStore(fileSystem, clock);
         var git = new SystemGitProbe();
+        var processRunner = new SystemProcessRunner();
         var roots = new FleetRootLocator(git);
-        var boardSource = new SqliteBoardSource(git);
+        var boardSource = new SqliteBoardSource(
+            git,
+            processRunner,
+            new SystemDeliveryProcess(processRunner, git));
         var boardReads = new FleetBoardStatusReadPort(boardSource);
         var boards = new FleetBoardStatusSource(boardSource, boardReads);
         var configs = new FleetConfigLoader();

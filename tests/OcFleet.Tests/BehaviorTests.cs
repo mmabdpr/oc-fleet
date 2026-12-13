@@ -300,7 +300,7 @@ public sealed class BehaviorTests
         };
         config.Save(repo.Root);
 
-        var plan = FleetQuota.Probe(repo.Root, refresh: true);
+        var plan = FleetQuota.Probe(repo.Root, TestProcesses.Runner(), refresh: true);
         Assert.True(plan.ProbeOk);
         Assert.False(plan.Degraded);
         var selected = FleetQuota.PickReviewers(plan, 2);
@@ -340,7 +340,7 @@ public sealed class BehaviorTests
         Assert.False(unprobed.Cached);
         Assert.Equal("quota has not been probed yet", unprobed.Reason);
 
-        var fresh = FleetQuota.Probe(repo.Root, refresh: true);
+        var fresh = FleetQuota.Probe(repo.Root, TestProcesses.Runner(), refresh: true);
         Assert.True(fresh.ProbeOk);
         Assert.True(File.Exists(marker));
         File.Delete(marker);

@@ -15,7 +15,7 @@ public sealed class FleetQuotaCoverageTests : IDisposable
         var config = new FleetConfig { QuotaProbe = [] };
         config.Save(_root);
 
-        var plan = FleetQuota.Probe(_root, refresh: true);
+        var plan = FleetQuota.Probe(_root, TestProcesses.Runner(), refresh: true);
 
         Assert.False(plan.ProbeOk);
         Assert.Equal(
@@ -39,7 +39,7 @@ public sealed class FleetQuotaCoverageTests : IDisposable
     {
         SaveConfig();
 
-        var plan = FleetQuota.Probe(_root);
+        var plan = FleetQuota.Probe(_root, TestProcesses.Runner());
 
         Assert.False(plan.ProbeOk);
         Assert.Equal("no quota probe configured", plan.ProbeError);
@@ -51,13 +51,30 @@ public sealed class FleetQuotaCoverageTests : IDisposable
         Assert.False(plan.Cached);
         Assert.True(File.Exists(CachePath()));
 
-        var cached = FleetQuota.Probe(_root);
+        var cached = FleetQuota.Probe(_root, TestProcesses.Runner());
         Assert.True(cached.Cached);
         Assert.Equal("no quota probe configured", cached.ProbeError);
 
         var read = FleetQuota.Cached(_root);
         Assert.True(read.Cached);
         Assert.Equal("no quota probe configured", read.ProbeError);
+    }
+
+    [Fact]
+    public void ProbeRunsTheConfiguredCommandThroughTheInjectedProcessPort()
+    {
+        SaveConfig(["oc-fleet-quota", "--json"]);
+        var process = new RecordingProcessRunner(
+            new ProcessResult(0, """{"models":{"primary":{"status":"ok"}}}""", string.Empty));
+
+        var plan = FleetQuota.Probe(_root, process, refresh: true);
+
+        Assert.True(plan.ProbeOk);
+        var call = Assert.Single(process.RunCalls);
+        Assert.Equal("oc-fleet-quota", call.FileName);
+        Assert.Equal(["--json"], call.Arguments);
+        Assert.Equal(_root, call.WorkingDirectory);
+        Assert.Equal(45_000, call.TimeoutMilliseconds);
     }
 
     [Fact]
@@ -79,7 +96,7 @@ public sealed class FleetQuotaCoverageTests : IDisposable
     {
         SaveConfig(Shell("""printf '%s' '{"models":{"primary":{"status":"ok"},"secondary":{"status":"low"}}}'"""));
 
-        var plan = FleetQuota.Probe(_root);
+        var plan = FleetQuota.Probe(_root, TestProcesses.Runner());
 
         Assert.True(plan.ProbeOk);
         Assert.Null(plan.ProbeError);
@@ -92,11 +109,11 @@ public sealed class FleetQuotaCoverageTests : IDisposable
         Assert.Equal("fallback", plan.Fallback?.Status);
         Assert.NotNull(FleetTime.Parse(plan.GeneratedAt));
 
-        var cached = FleetQuota.Probe(_root);
+        var cached = FleetQuota.Probe(_root, TestProcesses.Runner());
         Assert.True(cached.Cached);
         Assert.Equal(2, cached.Smart.Count);
 
-        var refreshed = FleetQuota.Probe(_root, refresh: true);
+        var refreshed = FleetQuota.Probe(_root, TestProcesses.Runner(), refresh: true);
         Assert.False(refreshed.Cached);
         Assert.True(refreshed.ProbeOk);
     }
@@ -107,7 +124,7 @@ public sealed class FleetQuotaCoverageTests : IDisposable
         SaveConfig(Shell(
             """printf 'noise {"models":{"primary":{"status":"unknown"},"secondary":{"status":"weird"}}} tail'"""));
 
-        var plan = FleetQuota.Probe(_root);
+        var plan = FleetQuota.Probe(_root, TestProcesses.Runner());
 
         Assert.True(plan.ProbeOk);
         Assert.Equal(2, plan.Smart.Count);
@@ -123,32 +140,32 @@ public sealed class FleetQuotaCoverageTests : IDisposable
     public void ProbeReportsExitCodesAndMissingJson()
     {
         SaveConfig(Shell("""printf '%s' '{"models":{}}'; exit 4"""));
-        var exitedWithJson = FleetQuota.Probe(_root, refresh: true);
+        var exitedWithJson = FleetQuota.Probe(_root, TestProcesses.Runner(), refresh: true);
         Assert.Equal("quota probe exited 4", exitedWithJson.ProbeError);
         Assert.Equal("quota probe exited 4", exitedWithJson.Reason);
         Assert.False(exitedWithJson.ProbeOk);
         Assert.Equal(2, exitedWithJson.Smart.Count);
 
         SaveConfig(Shell("printf 'plain text'; exit 3"));
-        var exitedWithoutJson = FleetQuota.Probe(_root, refresh: true);
+        var exitedWithoutJson = FleetQuota.Probe(_root, TestProcesses.Runner(), refresh: true);
         Assert.Equal("quota probe exited 3", exitedWithoutJson.ProbeError);
         Assert.False(exitedWithoutJson.ProbeOk);
 
         SaveConfig(Shell("printf 'no braces'"));
-        var noJson = FleetQuota.Probe(_root, refresh: true);
+        var noJson = FleetQuota.Probe(_root, TestProcesses.Runner(), refresh: true);
         Assert.Equal("quota probe returned no JSON", noJson.ProbeError);
         Assert.False(noJson.ProbeOk);
 
         SaveConfig(Shell("printf 'prefix {not-json} suffix'"));
-        var invalidSlice = FleetQuota.Probe(_root, refresh: true);
+        var invalidSlice = FleetQuota.Probe(_root, TestProcesses.Runner(), refresh: true);
         Assert.Equal("quota probe returned no JSON", invalidSlice.ProbeError);
 
         SaveConfig(Shell("printf '%s' '}{'"));
-        var backwards = FleetQuota.Probe(_root, refresh: true);
+        var backwards = FleetQuota.Probe(_root, TestProcesses.Runner(), refresh: true);
         Assert.Equal("quota probe returned no JSON", backwards.ProbeError);
 
         SaveConfig(Shell("printf '   '"));
-        var empty = FleetQuota.Probe(_root, refresh: true);
+        var empty = FleetQuota.Probe(_root, TestProcesses.Runner(), refresh: true);
         Assert.Equal("quota probe returned no JSON", empty.ProbeError);
     }
 
@@ -157,7 +174,7 @@ public sealed class FleetQuotaCoverageTests : IDisposable
     {
         SaveConfig(["definitely-not-a-real-command-for-fleet-tests"]);
 
-        var plan = FleetQuota.Probe(_root);
+        var plan = FleetQuota.Probe(_root, TestProcesses.Runner());
 
         Assert.False(plan.ProbeOk);
         Assert.NotNull(plan.ProbeError);
@@ -169,7 +186,7 @@ public sealed class FleetQuotaCoverageTests : IDisposable
     public void ProbeCoversExhaustedMissingAndUnknownModelStatuses()
     {
         var config = SaveConfig(Shell("""printf '%s' '{"models":{"primary":{"status":"exhausted"},"secondary":{"status":"exhausted"}}}'"""));
-        var exhausted = FleetQuota.Probe(_root, refresh: true);
+        var exhausted = FleetQuota.Probe(_root, TestProcesses.Runner(), refresh: true);
         Assert.Empty(exhausted.Smart);
         Assert.True(exhausted.Degraded);
         Assert.Equal("no smart reviewer is usable", exhausted.Reason);
@@ -179,13 +196,13 @@ public sealed class FleetQuotaCoverageTests : IDisposable
         config.ReviewModels.Secondary = "secondary-model";
         config.QuotaProbe = Shell("""printf '%s' '{"models":{"primary":{"status":"ok"},"secondary":{"status":"ok"}}}'""");
         config.Save(_root);
-        var skippedModel = FleetQuota.Probe(_root, refresh: true);
+        var skippedModel = FleetQuota.Probe(_root, TestProcesses.Runner(), refresh: true);
         Assert.Equal(["secondary"], skippedModel.Smart.Select(item => item.Family));
         Assert.Equal("secondary-model", skippedModel.Smart[0].Model);
 
         config.QuotaProbe = Shell("""printf '%s' '{"models":{"primary":{},"secondary":{"status":5}}}'""");
         config.Save(_root);
-        var missingStatus = FleetQuota.Probe(_root, refresh: true);
+        var missingStatus = FleetQuota.Probe(_root, TestProcesses.Runner(), refresh: true);
         Assert.Equal(["secondary"], missingStatus.Smart.Select(item => item.Family));
         Assert.Equal("unknown", missingStatus.Smart[0].Status);
         Assert.Equal(1, missingStatus.Smart[0].Rank);
@@ -193,7 +210,7 @@ public sealed class FleetQuotaCoverageTests : IDisposable
         config.ReviewModels.Primary = "primary-model";
         config.QuotaProbe = Shell("""printf '%s' '{"other":{}}'""");
         config.Save(_root);
-        var missingModels = FleetQuota.Probe(_root, refresh: true);
+        var missingModels = FleetQuota.Probe(_root, TestProcesses.Runner(), refresh: true);
         Assert.Equal(2, missingModels.Smart.Count);
         Assert.All(missingModels.Smart, item => Assert.Equal("unknown", item.Status));
         Assert.Equal(
@@ -206,7 +223,7 @@ public sealed class FleetQuotaCoverageTests : IDisposable
     {
         var config = SaveConfig(Shell("""printf '%s' '{"models":{"primary":{"status":"exhausted"},"secondary":{"status":"low"}}}'"""));
 
-        var plan = FleetQuota.Probe(_root, refresh: true);
+        var plan = FleetQuota.Probe(_root, TestProcesses.Runner(), refresh: true);
 
         Assert.Equal(["secondary"], plan.Smart.Select(item => item.Family));
         Assert.Equal(["secondary"], plan.Healthy.Select(item => item.Family));
@@ -215,7 +232,7 @@ public sealed class FleetQuotaCoverageTests : IDisposable
 
         config.QuotaProbe = Shell("""printf '%s' '{"models":{"primary":{"status":"ok"},"secondary":{"status":"exhausted"}}}'""");
         config.Save(_root);
-        var reversed = FleetQuota.Probe(_root, refresh: true);
+        var reversed = FleetQuota.Probe(_root, TestProcesses.Runner(), refresh: true);
 
         Assert.Equal(["primary"], reversed.Smart.Select(item => item.Family));
         Assert.Equal(["primary"], reversed.Healthy.Select(item => item.Family));
@@ -229,22 +246,22 @@ public sealed class FleetQuotaCoverageTests : IDisposable
         SaveConfig();
         WriteCache(new QuotaPlan { GeneratedAt = FleetTime.UtcNow(), Reason = "from cache" });
 
-        var fresh = FleetQuota.Probe(_root);
+        var fresh = FleetQuota.Probe(_root, TestProcesses.Runner());
         Assert.True(fresh.Cached);
         Assert.Equal("from cache", fresh.Reason);
         Assert.Null(fresh.ProbeError);
 
-        var zeroAge = FleetQuota.Probe(_root, maxAgeSeconds: 0);
+        var zeroAge = FleetQuota.Probe(_root, TestProcesses.Runner(), maxAgeSeconds: 0);
         Assert.False(zeroAge.Cached);
         Assert.Equal("no quota probe configured", zeroAge.ProbeError);
 
         WriteCache(new QuotaPlan { GeneratedAt = "2000-01-01T00:00:00Z", Reason = "stale" });
-        var stale = FleetQuota.Probe(_root);
+        var stale = FleetQuota.Probe(_root, TestProcesses.Runner());
         Assert.False(stale.Cached);
         Assert.Equal("no quota probe configured", stale.ProbeError);
 
         WriteCache(new QuotaPlan { GeneratedAt = "not-a-date", Reason = "invalid" });
-        var invalidDate = FleetQuota.Probe(_root);
+        var invalidDate = FleetQuota.Probe(_root, TestProcesses.Runner());
         Assert.False(invalidDate.Cached);
         Assert.Equal("no quota probe configured", invalidDate.ProbeError);
 
@@ -268,7 +285,7 @@ public sealed class FleetQuotaCoverageTests : IDisposable
         config.QuotaStatusKeys.Secondary = "probe-secondary";
         config.Save(_root);
 
-        var mapped = FleetQuota.Probe(_root, refresh: true);
+        var mapped = FleetQuota.Probe(_root, TestProcesses.Runner(), refresh: true);
 
         Assert.Equal(["primary", "secondary"], mapped.Smart.Select(item => item.Family));
         Assert.Equal([0, 0], mapped.Smart.Select(item => item.Rank));
@@ -279,7 +296,7 @@ public sealed class FleetQuotaCoverageTests : IDisposable
             Shell("""printf '%s' '{"models":{"primary":{"status":"low"},"secondary":{"status":"ok"}}}'""");
         config.Save(_root);
 
-        var roleNames = FleetQuota.Probe(_root, refresh: true);
+        var roleNames = FleetQuota.Probe(_root, TestProcesses.Runner(), refresh: true);
 
         Assert.Equal(["primary", "secondary"], roleNames.Smart.Select(item => item.Family));
         Assert.Equal([0, 0], roleNames.Smart.Select(item => item.Rank));
@@ -293,7 +310,7 @@ public sealed class FleetQuotaCoverageTests : IDisposable
         config.ReviewModels.Fallback = null;
         config.Save(_root);
 
-        var plan = FleetQuota.Probe(_root, refresh: true);
+        var plan = FleetQuota.Probe(_root, TestProcesses.Runner(), refresh: true);
 
         Assert.Null(plan.Fallback);
         Assert.Equal(["primary", "secondary"], plan.Smart.Select(item => item.Family));
@@ -310,7 +327,7 @@ public sealed class FleetQuotaCoverageTests : IDisposable
         };
         config.Save(_root);
 
-        var plan = FleetQuota.Probe(_root, refresh: true);
+        var plan = FleetQuota.Probe(_root, TestProcesses.Runner(), refresh: true);
 
         Assert.Empty(plan.Smart);
         Assert.Empty(plan.Healthy);

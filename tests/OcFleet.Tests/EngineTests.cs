@@ -742,7 +742,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var plain = new TempRepo(initialize: false);
-        var source = new FleetBoardSource(new FleetRootPaths(), new SystemGitProbe());
+        var source = new FleetBoardSource(new FleetRootPaths(), TestBoards.Source(new SystemGitProbe()));
 
         // Act
         var board = source.Open(plain.Root);
@@ -756,7 +756,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
-        var source = new FleetBoardSource(new FleetRootPaths(), new SystemGitProbe());
+        var source = new FleetBoardSource(new FleetRootPaths(), TestBoards.Source(new SystemGitProbe()));
         _ = FleetInitializer.Initialize(repo.Root, new SystemGitProbe());
 
         // Act
@@ -1813,7 +1813,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
-        var reviews = new FleetBoardReviewsPort(repo.Root, new SystemGitProbe());
+        var reviews = new FleetBoardReviewsPort(repo.Root, TestBoards.Source(new SystemGitProbe()));
 
         // Act
         var status = reviews.Status();
@@ -1827,7 +1827,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
-        var reviews = new FleetBoardReviewsPort(repo.Root, new SystemGitProbe());
+        var reviews = new FleetBoardReviewsPort(repo.Root, TestBoards.Source(new SystemGitProbe()));
 
         // Act
         var status = reviews.SetTask("T-0002");
@@ -1841,7 +1841,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
-        var reviews = new FleetBoardReviewsPort(repo.Root, new SystemGitProbe());
+        var reviews = new FleetBoardReviewsPort(repo.Root, TestBoards.Source(new SystemGitProbe()));
         _ = reviews.SetTask("T-0002");
 
         // Act
@@ -1856,7 +1856,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var loop = new FleetLoopPort(repo.Root, new SystemGitProbe());
+        var loop = new FleetLoopPort(repo.Root, TestBoards.Source(new SystemGitProbe()));
 
         // Act
         var paused = loop.Paused();
@@ -1870,7 +1870,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var loop = new FleetLoopPort(repo.Root, new SystemGitProbe());
+        var loop = new FleetLoopPort(repo.Root, TestBoards.Source(new SystemGitProbe()));
 
         // Act
         var paused = loop.Pause();
@@ -1884,7 +1884,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var loop = new FleetLoopPort(repo.Root, new SystemGitProbe());
+        var loop = new FleetLoopPort(repo.Root, TestBoards.Source(new SystemGitProbe()));
 
         // Act
         var status = loop.Status(force: false);
@@ -1898,7 +1898,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var loop = new FleetLoopPort(repo.Root, new SystemGitProbe());
+        var loop = new FleetLoopPort(repo.Root, TestBoards.Source(new SystemGitProbe()));
 
         // Act
         var decision = loop.Decide(new LoopObservation());
@@ -1912,7 +1912,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var loop = new FleetLoopPort(repo.Root, new SystemGitProbe());
+        var loop = new FleetLoopPort(repo.Root, TestBoards.Source(new SystemGitProbe()));
 
         // Act
         var info = loop.RecordTick(success: true, waitingForUser: false, contextError: false, error: null);
@@ -1926,7 +1926,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var loop = new FleetLoopPort(repo.Root, new SystemGitProbe());
+        var loop = new FleetLoopPort(repo.Root, TestBoards.Source(new SystemGitProbe()));
 
         // Act
         var info = loop.StatusInfo(new LoopObservation());
@@ -1940,7 +1940,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var loop = new FleetLoopPort(repo.Root, new SystemGitProbe());
+        var loop = new FleetLoopPort(repo.Root, TestBoards.Source(new SystemGitProbe()));
 
         // Act
         var info = loop.Reset();
@@ -1954,7 +1954,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var loop = new FleetLoopPort(repo.Root, new SystemGitProbe());
+        var loop = new FleetLoopPort(repo.Root, TestBoards.Source(new SystemGitProbe()));
         _ = loop.Pause();
 
         // Act
@@ -1998,7 +1998,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var sync = new FleetSyncPort(repo.Root, new SystemGitProbe());
+        var sync = new FleetSyncPort(repo.Root, TestBoards.Source(new SystemGitProbe()), new SystemGitProbe(), TestProcesses.Runner());
 
         // Act
         var plan = sync.Plan(null);
@@ -2012,7 +2012,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var sync = new FleetSyncPort(repo.Root, new SystemGitProbe());
+        var sync = new FleetSyncPort(repo.Root, TestBoards.Source(new SystemGitProbe()), new SystemGitProbe(), TestProcesses.Runner());
 
         // Act
         var status = sync.Status();
@@ -2026,7 +2026,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var sync = new FleetSyncPort(repo.Root, new SystemGitProbe());
+        var sync = new FleetSyncPort(repo.Root, TestBoards.Source(new SystemGitProbe()), new SystemGitProbe(), TestProcesses.Runner());
 
         // Act
         var status = sync.Enable(new FleetSyncConfig { Provider = "github", Mode = "plan" }, confirmed: true);
@@ -2040,7 +2040,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var sync = new FleetSyncPort(repo.Root, new SystemGitProbe());
+        var sync = new FleetSyncPort(repo.Root, TestBoards.Source(new SystemGitProbe()), new SystemGitProbe(), TestProcesses.Runner());
         _ = sync.Enable(new FleetSyncConfig { Provider = "github", Mode = "plan" }, confirmed: true);
 
         // Act
@@ -2055,7 +2055,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var sync = new FleetSyncPort(repo.Root, new SystemGitProbe());
+        var sync = new FleetSyncPort(repo.Root, TestBoards.Source(new SystemGitProbe()), new SystemGitProbe(), TestProcesses.Runner());
 
         // Act
         var exception = Record.Exception(() => sync.Now(dryRun: true));
@@ -2127,7 +2127,7 @@ public sealed class EngineTests
         var plain = NewTempDirectory();
         try
         {
-            var quota = new FleetQuotaPort();
+            var quota = new FleetQuotaPort(TestProcesses.Runner());
 
             // Act
             var plan = quota.Probe(plain, refresh: false, maxAgeSeconds: null);
@@ -2148,7 +2148,7 @@ public sealed class EngineTests
         var plain = NewTempDirectory();
         try
         {
-            var quota = new FleetQuotaPort();
+            var quota = new FleetQuotaPort(TestProcesses.Runner());
 
             // Act
             var plan = quota.Cached(plain);
@@ -2169,7 +2169,7 @@ public sealed class EngineTests
         var plain = NewTempDirectory();
         try
         {
-            var quota = new FleetQuotaPort();
+            var quota = new FleetQuotaPort(TestProcesses.Runner());
             var plan = quota.Probe(plain, refresh: false, maxAgeSeconds: null);
 
             // Act
@@ -2189,7 +2189,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var processes = new SystemEngineProcesses();
+        var processes = new SystemEngineProcesses(TestProcesses.Runner());
 
         // Act
         var result = processes.Run("git", ["--version"], repo.Root, 30_000);
@@ -2205,14 +2205,17 @@ public sealed class EngineTests
         // Arrange
         using var repo = new TempRepo();
         var git = new SystemGitProbe();
+        var runner = TestProcesses.Runner();
         var factory = new FleetEngineFactory(
             new FleetRootPaths(),
             new FleetGitRunner(git),
-            new SystemEngineProcesses(),
+            new SystemEngineProcesses(runner),
             new SystemEngineEnvironment(),
             new FleetCapacityProbe(git),
             new FleetConfigLoader(),
             new SystemEngineClock(),
+            runner,
+            new SystemDeliveryProcess(runner, git),
             git,
             git);
         var engine = factory.Create(repo.Root);
@@ -2555,14 +2558,17 @@ public sealed class EngineTests
         // Arrange
         using var repo = new TempRepo();
         var git = new SystemGitProbe();
+        var runner = TestProcesses.Runner();
         var factory = new FleetEngineFactory(
             new FleetRootPaths(),
             new FleetGitRunner(git),
-            new SystemEngineProcesses(),
+            new SystemEngineProcesses(runner),
             new SystemEngineEnvironment(),
             new FleetCapacityProbe(git),
             new FleetConfigLoader(),
             new SystemEngineClock(),
+            runner,
+            new SystemDeliveryProcess(runner, git),
             git,
             git);
         var engine = factory.Create(repo.Root);

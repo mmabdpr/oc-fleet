@@ -1603,8 +1603,8 @@ public sealed class DaemonTests
         _ = FleetInitializer.Initialize(repo.Root, new SystemGitProbe(), "main", null, false);
 
         var status = new FleetBoardStatusSource(
-            new SqliteBoardSource(new SystemGitProbe()),
-            new FleetBoardStatusReadPort(new SqliteBoardSource(new SystemGitProbe()))).Status(repo.Root);
+            TestBoards.Source(new SystemGitProbe()),
+            new FleetBoardStatusReadPort(TestBoards.Source(new SystemGitProbe()))).Status(repo.Root);
 
         Assert.Equal(repo.Root, status.Root);
         Assert.Empty(status.Reasons);

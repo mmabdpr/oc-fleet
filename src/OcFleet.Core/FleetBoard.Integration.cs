@@ -11,11 +11,15 @@ internal union MergeOutcome(MergedTask, MergeConflictOutcome, MergeSkipped);
 
 public sealed partial class FleetBoard
 {
+    private readonly IProcessRunner _processes;
+
     internal FleetBoard(
         string root,
         IBoardStore store,
         FleetConfig config,
         IGit git,
+        IDeliveryProcess deliveryProcess,
+        IProcessRunner processes,
         DeliveryQueryHandler deliveryQueries,
         DeliveryStateCommandHandler deliveryStateCommands)
         : this(
@@ -23,6 +27,8 @@ public sealed partial class FleetBoard
             store,
             config,
             new FileSystemAttachmentStore(root),
+            deliveryProcess,
+            processes,
             deliveryQueries,
             deliveryStateCommands,
             git)
@@ -382,7 +388,7 @@ public sealed partial class FleetBoard
             return null;
         }
 
-        var result = ProcessRunner.RunShell(command, integrationPath, 120_000);
+        var result = _processes.RunShell(command, integrationPath, 120_000);
         var output = result.StdOut + result.StdErr;
         if (output.Length > _config.MaxOutputChars)
         {

@@ -18,7 +18,11 @@ public static class FleetQuota
         ("secondary", static models => models.Secondary, static keys => keys.Secondary),
     ];
 
-    public static QuotaPlan Probe(string root, bool refresh = false, int? maxAgeSeconds = null)
+    public static QuotaPlan Probe(
+        string root,
+        IProcessRunner processes,
+        bool refresh = false,
+        int? maxAgeSeconds = null)
     {
         var config = FleetConfig.Load(root);
         if (!config.ReviewModels.IsConfigured)
@@ -50,7 +54,7 @@ public static class FleetQuota
         {
             try
             {
-                var result = ProcessRunner.Run(command[0], command.Skip(1), root, 45_000);
+                var result = processes.Run(command[0], command.Skip(1), root, 45_000);
                 if (result.ExitCode != 0)
                 {
                     error = $"quota probe exited {result.ExitCode}";

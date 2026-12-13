@@ -88,11 +88,14 @@ public sealed class DeliveryCoverageTests
 
     // ------------------------------------------------------- real adapters
 
+    // External-boundary contract test: it is retained because it exercises the
+    // real process adapter against the actual git executable; the fake-port
+    // collaboration tests above cover the same branches without spawning.
     [Fact]
     public void SystemDeliveryProcessAdaptsGitAndProviderCommands()
     {
         using var repo = new RepoFixture();
-        var process = SystemDeliveryProcess.Instance;
+        var process = new SystemDeliveryProcess(TestProcesses.Runner(), new SystemGitProbe());
 
         Assert.True(process.HasCommand("git"));
         Assert.False(process.HasCommand("oc-fleet-delivery-missing-command"));
@@ -107,6 +110,36 @@ public sealed class DeliveryCoverageTests
         var provider = process.Provider("git", repo.Root, ["rev-parse", "HEAD"]);
         Assert.Equal(0, provider.ExitCode);
         Assert.False(string.IsNullOrWhiteSpace(provider.StdOut));
+    }
+
+    [Fact]
+    public void SystemDeliveryProcessForwardsProviderEffectsThroughTheInjectedProcessPort()
+    {
+        var process = new RecordingProcessRunner(new ProcessResult(0, "ok", string.Empty));
+        var delivery = new SystemDeliveryProcess(process, new SystemGitProbe());
+
+        var result = delivery.Provider("gh", "/work/repo", ["pr", "create"]);
+
+        Assert.Equal("ok", result.StdOut);
+        var call = Assert.Single(process.RunCalls);
+        Assert.Equal("gh", call.FileName);
+        Assert.Equal(["pr", "create"], call.Arguments);
+        Assert.Equal("/work/repo", call.WorkingDirectory);
+        Assert.Equal(120_000, call.TimeoutMilliseconds);
+        Assert.Equal("0", call.Environment!["GIT_TERMINAL_PROMPT"]);
+        Assert.Equal("1", call.Environment["GH_PROMPT_DISABLED"]);
+    }
+
+    [Fact]
+    public void SystemDeliveryProcessAsksTheInjectedProcessPortForCommands()
+    {
+        var process = new RecordingProcessRunner()
+            .Resolves("gh", "/fake/gh")
+            .Missing("glab");
+        var delivery = new SystemDeliveryProcess(process, new SystemGitProbe());
+
+        Assert.True(delivery.HasCommand("gh"));
+        Assert.False(delivery.HasCommand("glab"));
     }
 
     // ------------------------------------------------------------- deliver
@@ -3688,6 +3721,7 @@ public sealed class DeliveryCoverageTests
                 new FleetDbContextFactory(_repo.Root),
                 Config,
                 Process,
+                TestProcesses.Runner(),
                 new DeliveryQueryHandler(deliveryRead ?? deliveries),
                 new DeliveryStateCommandHandler(deliveryWrite ?? deliveries),
                 new SystemGitProbe(),

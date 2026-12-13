@@ -19,10 +19,10 @@ public sealed class SyncProvidersCoverageTests
     [Fact]
     public void CreateSelectsProviderCaseInsensitivelyAndRejectsUnknown()
     {
-        Assert.IsType<GithubKanbanProvider>(KanbanProviders.Create(Root, "  GitHub ", new SystemGitProbe()));
-        Assert.IsType<GitlabKanbanProvider>(KanbanProviders.Create(Root, "GITLAB", new SystemGitProbe()));
+        Assert.IsType<GithubKanbanProvider>(KanbanProviders.Create(Root, "  GitHub ", new SystemGitProbe(), new FakeProcess()));
+        Assert.IsType<GitlabKanbanProvider>(KanbanProviders.Create(Root, "GITLAB", new SystemGitProbe(), new FakeProcess()));
 
-        var exception = Assert.Throws<FleetException>(() => KanbanProviders.Create(Root, "jira", new SystemGitProbe()));
+        var exception = Assert.Throws<FleetException>(() => KanbanProviders.Create(Root, "jira", new SystemGitProbe(), new FakeProcess()));
         Assert.Equal("sync_unsupported", exception.Code);
         Assert.Contains("jira", exception.Message, StringComparison.Ordinal);
     }
@@ -63,18 +63,21 @@ public sealed class SyncProvidersCoverageTests
     }
 
     [Fact]
-    public void SystemPortsDelegateToRealProcesses()
+    public void SystemProcessRunnerDelegatesAtTheRealBoundary()
     {
-        Assert.Null(SystemSyncProcess.Instance.Which("oc-fleet-missing-tool"));
+        // Contract test: this is the one place the real process adapter is
+        // exercised; it documents why spawning git is a true boundary.
+        var processes = new SystemProcessRunner();
+        Assert.Null(processes.Which("oc-fleet-missing-tool"));
 
-        var git = ProcessRunner.Which("git");
+        var git = processes.Which("git");
         Assert.False(string.IsNullOrWhiteSpace(git));
-        var version = SystemSyncProcess.Instance.Run(git!, ["--version"], Environment.CurrentDirectory);
+        var version = processes.Run(git!, ["--version"], Environment.CurrentDirectory);
         Assert.Equal(0, version.ExitCode);
         Assert.Contains("git version", version.StdOut, StringComparison.Ordinal);
 
         Assert.NotNull(FleetTime.Parse(SystemSyncClock.Instance.UtcNow()));
-        Assert.Equal(git, SyncCli.Instance.Require("git"));
+        Assert.Equal(git, new SyncCli(processes).Require("git"));
     }
 
     [Fact]
@@ -1637,7 +1640,7 @@ public sealed class SyncProvidersCoverageTests
         public GitlabKanbanProvider Provider { get; }
     }
 
-    private sealed class FakeProcess : ISyncProcess
+    private sealed class FakeProcess : IProcessRunner
     {
         public List<ProcessCall> Calls { get; } = [];
 
@@ -1647,11 +1650,24 @@ public sealed class SyncProvidersCoverageTests
 
         public string? Which(string command) => Missing.Contains(command) ? null : "/fake/" + command;
 
-        public ProcessResult Run(string executable, IReadOnlyList<string> arguments, string workingDirectory)
+        public ProcessResult Run(
+            string fileName,
+            IEnumerable<string> arguments,
+            string workingDirectory,
+            int timeoutMilliseconds = 120_000,
+            IReadOnlyDictionary<string, string?>? environment = null,
+            int maxOutputChars = 2_000_000)
         {
-            Calls.Add(new ProcessCall(executable, [.. arguments], workingDirectory));
+            Calls.Add(new ProcessCall(fileName, [.. arguments], workingDirectory));
             return Responses.Count > 0 ? Responses.Dequeue() : new ProcessResult(0, "{}", string.Empty);
         }
+
+        public ProcessResult RunShell(
+            string command,
+            string workingDirectory,
+            int timeoutMilliseconds = 120_000,
+            IReadOnlyDictionary<string, string?>? environment = null) =>
+            throw new NotSupportedException();
 
         public FakeProcess Respond(ProcessResult result)
         {

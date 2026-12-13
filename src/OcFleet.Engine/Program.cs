@@ -210,6 +210,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
     private readonly IBoardProbe _probe;
     private readonly IGit _boardGit;
     private readonly IGitProbe _boardGitProbe;
+    private readonly IProcessRunner _processRunner;
 
     public FleetEngineFactory(
         IEnginePaths paths,
@@ -219,6 +220,8 @@ internal sealed class FleetEngineFactory : IEngineFactory
         IEngineCapacityPort capacity,
         IEngineConfigPort configs,
         IEngineClockPort clock,
+        IProcessRunner processRunner,
+        IDeliveryProcess deliveryProcess,
         IGit boardGit,
         IGitProbe boardGitProbe)
         : this(
@@ -229,11 +232,12 @@ internal sealed class FleetEngineFactory : IEngineFactory
             capacity,
             configs,
             clock,
-            new SqliteBoardSource(boardGit),
+            new SqliteBoardSource(boardGit, processRunner, deliveryProcess),
             new SqliteBoardStoreFactory(),
             new SqliteBoardProbe(),
             boardGit,
-            boardGitProbe)
+            boardGitProbe,
+            processRunner)
     {
     }
 
@@ -249,7 +253,8 @@ internal sealed class FleetEngineFactory : IEngineFactory
         IBoardStoreFactory stores,
         IBoardProbe probe,
         IGit boardGit,
-        IGitProbe boardGitProbe)
+        IGitProbe boardGitProbe,
+        IProcessRunner processRunner)
     {
         _paths = paths;
         _git = git;
@@ -263,6 +268,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
         _probe = probe;
         _boardGit = boardGit;
         _boardGitProbe = boardGitProbe;
+        _processRunner = processRunner;
     }
 
     public IEngine Create(string root) => new FleetEngine(
@@ -278,13 +284,13 @@ internal sealed class FleetEngineFactory : IEngineFactory
             _clock,
             new FleetLoopPort(root, _boards, _probe),
             new FleetTickerPort(root),
-            new FleetSyncPort(root, _boards, _boardGit),
+            new FleetSyncPort(root, _boards, _boardGit, _processRunner),
             new FleetRulesPort(root),
             new FleetPostmortemsPort(root),
             new FleetRuleReviewsPort(root),
             new FleetBoardReviewsPort(root, _boards, _probe),
             new FleetInitializerPort(_stores, _boardGitProbe),
-            new FleetQuotaPort()));
+            new FleetQuotaPort(_processRunner)));
 }
 
 internal sealed record EnginePorts(
@@ -1785,14 +1791,14 @@ internal interface IEngineProcessPort
     ProcessResult Run(string fileName, string[] arguments, string workingDirectory, int timeoutMilliseconds);
 }
 
-internal sealed class SystemEngineProcesses : IEngineProcessPort
+internal sealed class SystemEngineProcesses(IProcessRunner processes) : IEngineProcessPort
 {
     public ProcessResult Run(
         string fileName,
         string[] arguments,
         string workingDirectory,
         int timeoutMilliseconds) =>
-        ProcessRunner.Run(fileName, arguments, workingDirectory, timeoutMilliseconds);
+        processes.Run(fileName, arguments, workingDirectory, timeoutMilliseconds);
 }
 
 internal interface IEngineCapacityPort
@@ -1835,11 +1841,6 @@ internal sealed class FleetBoardSource : IEngineBoardSource
 {
     private readonly IEnginePaths _paths;
     private readonly IBoardSource _boards;
-
-    public FleetBoardSource(IEnginePaths paths, IGit git)
-        : this(paths, new SqliteBoardSource(git))
-    {
-    }
 
     public FleetBoardSource(IEnginePaths paths, IBoardSource boards)
     {
@@ -2505,8 +2506,8 @@ internal sealed class FleetBoardReviewsPort : IEngineBoardReviewsPort
     private readonly IBoardSource _boards;
     private readonly IBoardProbe _probe;
 
-    public FleetBoardReviewsPort(string root, IGit git)
-        : this(root, new SqliteBoardSource(git), new SqliteBoardProbe())
+    public FleetBoardReviewsPort(string root, IBoardSource boards)
+        : this(root, boards, new SqliteBoardProbe())
     {
     }
 
@@ -2557,8 +2558,8 @@ internal sealed class FleetLoopPort : IEngineLoopPort
     private readonly IBoardSource _boards;
     private readonly IBoardProbe _probe;
 
-    public FleetLoopPort(string root, IGit git)
-        : this(root, new SqliteBoardSource(git), new SqliteBoardProbe())
+    public FleetLoopPort(string root, IBoardSource boards)
+        : this(root, boards, new SqliteBoardProbe())
     {
     }
 
@@ -2625,30 +2626,32 @@ internal sealed class FleetSyncPort : IEngineSyncPort
     private readonly string _root;
     private readonly IBoardSource _boards;
     private readonly IGit _git;
+    private readonly IProcessRunner _processes;
 
-    public FleetSyncPort(string root, IGit git)
-        : this(root, new SqliteBoardSource(git), git)
-    {
-    }
-
-    public FleetSyncPort(string root, IBoardSource boards, IGit git)
+    public FleetSyncPort(
+        string root,
+        IBoardSource boards,
+        IGit git,
+        IProcessRunner processes)
     {
         _root = root;
         _boards = boards;
         _git = git;
+        _processes = processes;
     }
 
     public SyncPlan Plan(FleetSyncConfig? config) =>
-        new FleetSyncService(_root, _git, null, _boards).Plan(config);
+        new FleetSyncService(_root, _git, _processes, null, _boards).Plan(config);
 
     public SyncStatus Enable(FleetSyncConfig config, bool confirmed) =>
-        new FleetSyncService(_root, _git, null, _boards).Enable(config, confirmed);
+        new FleetSyncService(_root, _git, _processes, null, _boards).Enable(config, confirmed);
 
-    public SyncStatus Status() => new FleetSyncService(_root, _git, null, _boards).Status();
+    public SyncStatus Status() => new FleetSyncService(_root, _git, _processes, null, _boards).Status();
 
-    public SyncRunResult Now(bool dryRun) => new FleetSyncService(_root, _git, null, _boards).Now(dryRun);
+    public SyncRunResult Now(bool dryRun) =>
+        new FleetSyncService(_root, _git, _processes, null, _boards).Now(dryRun);
 
-    public SyncStatus Disable() => new FleetSyncService(_root, _git, null, _boards).Disable();
+    public SyncStatus Disable() => new FleetSyncService(_root, _git, _processes, null, _boards).Disable();
 }
 
 internal interface IEngineInitializerPort
@@ -2685,10 +2688,10 @@ internal interface IEngineQuotaPort
     IReadOnlyList<ReviewerChoice> PickReviewers(QuotaPlan plan, int count);
 }
 
-internal sealed class FleetQuotaPort : IEngineQuotaPort
+internal sealed class FleetQuotaPort(IProcessRunner processes) : IEngineQuotaPort
 {
     public QuotaPlan Probe(string root, bool refresh, int? maxAgeSeconds) =>
-        FleetQuota.Probe(root, refresh, maxAgeSeconds);
+        FleetQuota.Probe(root, processes, refresh, maxAgeSeconds);
 
     public QuotaPlan Cached(string root) => FleetQuota.Cached(root);
 

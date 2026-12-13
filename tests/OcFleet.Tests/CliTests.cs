@@ -1368,7 +1368,7 @@ public sealed class CliTests
         var root = NewTempDirectory();
         try
         {
-            var quota = new FleetQuotaProbe();
+            var quota = new FleetQuotaProbe(TestProcesses.Runner());
 
             var plan = quota.Probe(root, refresh: false, maxAgeSeconds: null);
             var picked = quota.PickReviewers(plan, 1);
@@ -1425,7 +1425,7 @@ public sealed class CliTests
     {
         using var repo = new TempRepo();
         _ = new FleetInitializerAdapter(new SystemGitProbe()).Initialize(repo.Root, "main", null, false);
-        var board = new FleetBoardSource(new FleetRootLocator(new SystemGitProbe()), new SystemGitProbe()).Open(repo.Root);
+        var board = new FleetBoardSource(new FleetRootLocator(new SystemGitProbe()), TestBoards.Source(new SystemGitProbe())).Open(repo.Root);
 
         Assert.Equal(repo.Root, board.Root);
         var added = board.AddTask(new AddTaskRequest { Title = "First" });

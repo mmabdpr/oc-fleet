@@ -128,7 +128,7 @@ public sealed class CliDispatchCoverageTests
         var git = new SystemGitProbe();
         var board = new OcFleet.Cli.FleetBoardSource(
             new FleetRootLocator(git),
-            new SqliteBoardSource(git)).Open(repo.Root);
+            TestBoards.Source(git)).Open(repo.Root);
 
         // Act
         var created = board.AddTask(new AddTaskRequest
@@ -151,7 +151,7 @@ public sealed class CliDispatchCoverageTests
         var git = new SystemGitProbe();
         var board = new OcFleet.Cli.FleetBoardSource(
             new FleetRootLocator(git),
-            new SqliteBoardSource(git)).Open(repo.Root);
+            TestBoards.Source(git)).Open(repo.Root);
 
         // Act
         var status = board.StatusSummary();
