@@ -30,7 +30,11 @@ public sealed class FleetConfig
     public string OpencodeBin { get; set; } = "opencode";
     public string AgentName { get; set; } = "fleet";
 
-    public static FleetConfig Load(string root) => Load(root, new SystemConfigFile());
+    public static FleetConfig Load(string root) =>
+        Load(root, new SystemConfigFile(new SystemFleetFileSystem()));
+
+    internal static FleetConfig Load(string root, IFleetFileSystem files) =>
+        Load(root, new SystemConfigFile(files));
 
     internal static FleetConfig Load(string root, IConfigFile file)
     {
@@ -57,18 +61,23 @@ public sealed class FleetConfig
         }
     }
 
-    public void Save(string root)
+    public void Save(string root) => Save(root, new SystemFleetFileSystem());
+
+    internal void Save(string root, IFleetFileSystem files)
     {
         var path = Path.Combine(root, FleetRoot.FleetDir, FleetRoot.ConfigName);
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllText(path, JsonSerializer.Serialize(this, FleetJson.ConfigOptions) + Environment.NewLine);
+        files.CreateDirectory(Path.GetDirectoryName(path)!);
+        files.WriteAllText(path, JsonSerializer.Serialize(this, FleetJson.ConfigOptions) + files.NewLine);
     }
 
-    private static List<string> DefaultQuotaProbe() =>
-        DefaultQuotaProbe(
+    private static List<string> DefaultQuotaProbe()
+    {
+        var files = new SystemFleetFileSystem();
+        return DefaultQuotaProbe(
             Environment.GetEnvironmentVariable("FLEET_PYTHON"),
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            File.Exists);
+            files.HomeDirectory,
+            files.FileExists);
+    }
 
     internal static List<string> DefaultQuotaProbe(string? python, string home, Func<string, bool> fileExists)
     {
@@ -83,20 +92,6 @@ public sealed class FleetConfig
         List<string> probe = [with(capacity: 8), python, script, "--gate", "intermediate", "--diagnostic", "--json"];
         return probe;
     }
-}
-
-internal interface IConfigFile
-{
-    bool Exists(string path);
-
-    string ReadAllText(string path);
-}
-
-internal sealed class SystemConfigFile : IConfigFile
-{
-    public bool Exists(string path) => File.Exists(path);
-
-    public string ReadAllText(string path) => File.ReadAllText(path);
 }
 
 public sealed class WipConfig

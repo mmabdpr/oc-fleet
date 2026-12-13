@@ -56,14 +56,19 @@ public interface IBoardProbe
     bool HasBoard(string root);
 }
 
-public sealed class SqliteBoardProbe : IBoardProbe
+public sealed class SqliteBoardProbe(IFleetFileSystem files) : IBoardProbe
 {
+    public SqliteBoardProbe()
+        : this(new SystemFleetFileSystem())
+    {
+    }
+
     public bool HasBoard(string root)
     {
         var path = FleetRoot.BoardPath(root);
         try
         {
-            if (!File.Exists(path) || new FileInfo(path).Length == 0) return false;
+            if (!files.FileExists(path) || files.GetFileLength(path) == 0) return false;
             var connectionString = new SqliteConnectionStringBuilder
             {
                 DataSource = path,

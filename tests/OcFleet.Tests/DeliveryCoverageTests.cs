@@ -3879,6 +3879,8 @@ public sealed class DeliveryCoverageTests
         public void Move(string source, string destination) => throw new InvalidOperationException();
 
         public Stream OpenExclusive(string path) => throw new IOException("locked");
+
+        public int ProcessId => Environment.ProcessId;
     }
 
     private static DeliveryRecord Record(string taskId, int number) => new()
