@@ -6,7 +6,7 @@ and `plugin/test`, classifies each by the boundary kinds defined in
 that are integrated in the sense used there: a test whose result depends on more
 than one non-trivial behavior of our own code.
 
-- Baseline: `dev` at `994ab0b`, the merged tree measured for this revision.
+- Baseline: `dev` at `eb3892d`, the merged tree measured for this revision.
 - Scope: 62 .NET test files — files that declare at least one `[Fact]` or
   `[Theory]`; the raw directory count of 69 includes seven declaration-free
   support files — including the four shared board-port contract suites under
@@ -14,7 +14,7 @@ than one non-trivial behavior of our own code.
   three shared contract modules whose contract cases are included in the 1,173
   plugin cases, plus setup/support files.
 - Verification: measured on this revision. `dotnet test --list-tests` lists
-  1,923 cases; the plugin node suite runs 1,004 cases and the JSX suite 169
+  1,925 cases; the plugin node suite runs 1,004 cases and the JSX suite 169
   cases. .NET inventory counts are declaration counts (`[Fact]` plus
   `[Theory]`); plugin inventory counts are run cases, with shared contract
   registrations counted on the contract rows and one-off contract-module cases
@@ -51,7 +51,7 @@ listed once and its groups are named in the group column.
 
 | Area | Files | Cases | Dominant kinds | Integrated clusters |
 | --- | --- | --- | --- | --- |
-| .NET tests | 62 | 1,923 | unit, collaboration, contract, thin boundary | 11 |
+| .NET tests | 62 | 1,925 | unit, collaboration, contract, thin boundary | 11 |
 | Plugin tests | 34 | 1,173 (1,004 node + 169 JSX) | unit, collaboration, contract, thin boundary | 2 |
 
 The .NET integrated-cluster figure counts the open register: A1–A10 and A12.
@@ -391,7 +391,7 @@ verification, archive)
 
 Counts are `[Fact]` plus `[Theory]` declarations per file, measured with
 `rg -c '^\s*\[(Fact|Theory)'`; `dotnet test --list-tests` expands the theories
-and contract subclasses into the 1,923 cases in the summary.
+and contract subclasses into the 1,925 cases in the summary.
 
 | File | Group / class | Count | Kind(s) | Note |
 | --- | --- | --- | --- | --- |
@@ -423,7 +423,7 @@ and contract subclasses into the 1,923 cases in the summary.
 | `EngineCqrsCoverageTests.cs` | engine dispatch read/write split | 4 | Collaboration / Contract | Recording query and command ports plus the real composition root. |
 | `EngineTests.cs` | host, dispatch, adapters | 322 | Unit / Collaboration / Contract / Boundary | `Host_*` 19, `Dispatch_*` 191, `BoardAdapter_*` 39, the thin attachment and detail adapters 5, `ProgramMain*` 3, and 65 remaining adapter contract and boundary cases. |
 | `EngineVisibilityTests.cs` | engine field visibility | 2 | Unit | Fields omitted until populated. |
-| `FileSystemPortTests.cs` | filesystem port slice: adapter, collaborators, and guard | 12 | Contract / Collaboration / Unit | Eight real-filesystem adapter contract cases for `SystemFleetFileSystem`; three collaboration cases drive the ticker, the loop, and a board query through `RecordingFileSystem`; one state-based unit guard pins the file-backed stores that must not bypass the port. |
+| `FileSystemPortTests.cs` | filesystem port slice: adapter, collaborators, and guard | 13 | Contract / Collaboration / Unit | Eight real-filesystem adapter contract cases for `SystemFleetFileSystem`; four collaboration cases drive the ticker, the loop, a board query, and the board integration path through `RecordingFileSystem`; one state-based unit guard pins the file-backed stores that must not bypass the port. |
 | `FleetBoardCoverageTests.cs` | board write/read | 34 | Unit | Add/update/refine/dependencies/list/get on a real SQLite fixture. |
 | `FleetCapacityTests.cs` | capacity decisions; real OS facts | 35 | Unit / Boundary | Thirty-four pure decisions plus `DetectMapsRealMemoryAndDriveFreeSpace`. |
 | `FleetConfigTests.cs` | config load/defaults/round-trip | 2 | Unit | No model identifiers. |
