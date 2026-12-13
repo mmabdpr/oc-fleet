@@ -89,8 +89,8 @@ public sealed class SqliteBoardSourceContract : BoardSourceContract
 }
 
 /// <summary>
-/// Spy source used by collaboration tests; it must satisfy the same contract as
-/// the adapter it wraps.
+/// Spy source contract subject; it must satisfy the same contract as the
+/// adapter it wraps.
 /// </summary>
 public sealed class RecordingBoardSourceContract : BoardSourceContract
 {

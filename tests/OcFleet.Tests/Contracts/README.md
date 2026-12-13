@@ -15,14 +15,18 @@ so every implementation passes through the exact same assertions.
 | Port | Production adapters | Fakes and doubles | Contract suite |
 | --- | --- | --- | --- |
 | `IBoardStore` | `SqliteBoardStore`, `FleetDbContextFactory` | none in this directory | `BoardStoreContract.cs` |
-| `IBoardStoreFactory` | `SqliteBoardStoreFactory` | `RecordingBoardStoreFactory` spy; `CrashBoardStoreFactory` double | `BoardStoreFactoryContract.cs` |
+| `IBoardStoreFactory` | `SqliteBoardStoreFactory` | `RecordingBoardStoreFactory` spy (contract subject); `CrashBoardStoreFactory` double | `BoardStoreFactoryContract.cs` |
 | `IBoardProbe` | `SqliteBoardProbe` | `MemoryBoardProbe` | `BoardProbeContract.cs` |
-| `IBoardSource` | `SqliteBoardSource` | `RecordingBoardSource` spy; `CrashBoardSource` double | `BoardSourceContract.cs` |
+| `IBoardSource` | `SqliteBoardSource` | `RecordingBoardSource` spy (contract subject); `CrashBoardSource` double | `BoardSourceContract.cs` |
 
 The concrete suites arrange the same state in the way their implementation can
 observe it: the SQLite suites create real database files in a temporary root;
-the in-memory probe suite records initialized roots. The contract assertions do
-not change between implementations.
+the in-memory probe suite records the missing, empty, corrupt, or initialized
+state explicitly. The contract assertions do not change between implementations.
+
+The spies are contract subjects, not collaboration helpers: no collaboration
+test consumes them yet. Running them through the shared suite proves that
+delegating to a real adapter preserves the port contract.
 
 The real SQLite suites are thin true external-boundary checks. They prove the
 adapter and our understanding of SQLite; the port semantics they assert are the
@@ -61,19 +65,27 @@ unverified: write the case or record the risk. Do not let doubles drift.
 ## What runs in CI
 
 The test project includes `tests/OcFleet.Tests/**/*.cs` by default, so these
-suites run with every `dotnet test` invocation, including the coverage run and
-the architecture-guardrail filter. They exercise production code that already
-has 100% line, branch, and method coverage, so they raise behavior coverage
-without changing the metric floor.
+suites run with every full `dotnet test` invocation, including the coverage job.
+The architecture-guardrail CI step filters on
+`FullyQualifiedName~OcFleet.Tests.ArchitectureTests`; that filter does not match
+`OcFleet.Tests.Contracts`, so the contract suites run in the full test/coverage
+job, not in the architecture-guardrail step. They exercise production code that
+already has 100% line, branch, and method coverage, so they raise behavior
+coverage without changing the metric floor.
 
 ## Known gaps
 
 - The private fakes in `BoardStoreTests.cs` (`RecordingProbe`, `CountingSource`)
-  cannot be reused here without changing that existing test file. The spy
-  implementations above are the shared versions for new collaboration tests.
-- There is no faithful in-memory `IBoardStore`: a full fake would have to model
-  the EF Core query surface, which is outside this directory's scope. The store
-  contract runs against both production adapters instead.
+  cannot be reused here without changing that existing test file. They are
+  collaboration fixtures, not port implementations. The shared contract subjects
+  in this directory are `MemoryBoardProbe`, `RecordingBoardSource`, and
+  `RecordingBoardStoreFactory`; new collaboration tests should use those.
+- There is no faithful in-memory `IBoardStore`. `IBoardStore.Create` returns the
+  concrete EF Core `FleetDbContext`, and the shared contract also asserts the
+  file-backed `FleetRoot.HasBoard` state. A fake would have to replace EF Core
+  or the store port itself, which is a product change outside this directory.
+  The store contract therefore runs against both production adapters
+  (`SqliteBoardStore` and `FleetDbContextFactory`).
 - `SqliteBoardStore` rejects a missing board in its constructor while
   `FleetDbContextFactory` does not. That difference is construction behavior,
   not `IBoardStore` behavior, so the shared suite does not assert it; the
