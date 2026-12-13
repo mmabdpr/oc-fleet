@@ -418,6 +418,8 @@ public sealed class DeliveryQueryCoverageTests
             new SqliteBoardStore(temp.Root),
             FleetConfig.Load(temp.Root),
             new FileSystemAttachmentStore(temp.Root),
+            new SystemDeliveryProcess(TestProcesses.Runner(), new SystemGitProbe()),
+            TestProcesses.Runner(),
             new DeliveryQueryHandler(read),
             new DeliveryStateCommandHandler(new FakeWritePort()),
             new SystemGitProbe());

@@ -8,7 +8,7 @@ public sealed class BoardReviewAndArchiveTests
     public void BoardReviewIsDueWhenTheBoardHasWorkAndCanBeScheduled()
     {
         using var repo = new TestRepo();
-        var reviews = new FleetBoardReviews(repo.Root, new SystemGitProbe());
+        var reviews = new FleetBoardReviews(repo.Root, TestBoards.Source(new SystemGitProbe()));
 
         Assert.False(reviews.Status().Due);
 
@@ -42,7 +42,7 @@ public sealed class BoardReviewAndArchiveTests
         var path = FleetRoot.BoardReviewsPath(repo.Root);
         File.WriteAllText(path, "{broken");
 
-        var error = Assert.Throws<FleetException>(() => new FleetBoardReviews(repo.Root, new SystemGitProbe()).Status());
+        var error = Assert.Throws<FleetException>(() => new FleetBoardReviews(repo.Root, TestBoards.Source(new SystemGitProbe())).Status());
         Assert.Equal("invalid_board_reviews", error.Code);
         Assert.Equal("{broken", File.ReadAllText(path));
     }

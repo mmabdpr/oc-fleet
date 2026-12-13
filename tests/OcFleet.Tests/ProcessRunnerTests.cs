@@ -139,6 +139,18 @@ public sealed class ProcessRunnerTests
     }
 
     [Fact]
+    public void SystemProcessRunnerForwardsShellCommandsAtTheRealBoundary()
+    {
+        // Contract test: the adapter's only behavior is delegation to the real
+        // shell runner, which is a true external boundary.
+        var runner = new SystemProcessRunner();
+
+        var result = runner.RunShell("exit 0", Path.GetTempPath());
+
+        Assert.Equal(0, result.ExitCode);
+    }
+
+    [Fact]
     public void WhichRejectsBlankCommands()
     {
         Assert.Null(ProcessRunner.Which(string.Empty));

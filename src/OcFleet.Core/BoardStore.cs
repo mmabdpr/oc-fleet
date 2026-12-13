@@ -93,10 +93,14 @@ public interface IBoardSource
 public sealed class SqliteBoardSource : IBoardSource
 {
     private readonly IGit _git;
+    private readonly IProcessRunner _processes;
+    private readonly IDeliveryProcess _deliveryProcess;
 
-    public SqliteBoardSource(IGit git)
+    public SqliteBoardSource(IGit git, IProcessRunner processes, IDeliveryProcess deliveryProcess)
     {
         _git = git;
+        _processes = processes;
+        _deliveryProcess = deliveryProcess;
     }
 
     public FleetBoard Open(string root)
@@ -107,6 +111,8 @@ public sealed class SqliteBoardSource : IBoardSource
             new SqliteBoardStore(root),
             FleetConfig.Load(root),
             new FileSystemAttachmentStore(root),
+            _deliveryProcess,
+            _processes,
             new DeliveryQueryHandler(deliveries),
             new DeliveryStateCommandHandler(deliveries),
             _git);

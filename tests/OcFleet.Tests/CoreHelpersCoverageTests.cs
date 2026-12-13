@@ -739,7 +739,7 @@ public sealed class FleetBoardReviewsCoverageTests
     public void StatusIsNotDueWithoutBoard()
     {
         using var temp = new TempDirectory();
-        var reviews = new FleetBoardReviews(temp.Root, new FakeClock(Now), new SystemGitProbe());
+        var reviews = new FleetBoardReviews(temp.Root, new FakeClock(Now), TestBoards.Source(new SystemGitProbe()));
 
         var status = reviews.Status();
 
@@ -757,7 +757,7 @@ public sealed class FleetBoardReviewsCoverageTests
             FleetRoot.BoardReviewsPath(temp.Root),
             new BoardReviewState { TaskId = "T-0001" });
 
-        var status = new FleetBoardReviews(temp.Root, new FakeClock(Now), new SystemGitProbe()).Status();
+        var status = new FleetBoardReviews(temp.Root, new FakeClock(Now), TestBoards.Source(new SystemGitProbe())).Status();
 
         Assert.False(status.Due);
         Assert.Equal("T-0001", status.TaskId);
@@ -769,7 +769,7 @@ public sealed class FleetBoardReviewsCoverageTests
         using var temp = new TempDirectory();
         CoreTestHelpers.CreateBoard(temp.Root);
 
-        var status = new FleetBoardReviews(temp.Root, new FakeClock(Now), new SystemGitProbe()).Status();
+        var status = new FleetBoardReviews(temp.Root, new FakeClock(Now), TestBoards.Source(new SystemGitProbe())).Status();
 
         Assert.False(status.Due);
         Assert.Null(status.NextReviewAt);
@@ -782,7 +782,7 @@ public sealed class FleetBoardReviewsCoverageTests
         CoreTestHelpers.CreateBoard(temp.Root);
         _ = CoreTestHelpers.AddReadyTask(temp.Root, "work");
 
-        var status = new FleetBoardReviews(temp.Root, new FakeClock(Now), new SystemGitProbe()).Status();
+        var status = new FleetBoardReviews(temp.Root, new FakeClock(Now), TestBoards.Source(new SystemGitProbe())).Status();
 
         Assert.True(status.Due);
         Assert.Null(status.LastReviewedAt);
@@ -797,7 +797,7 @@ public sealed class FleetBoardReviewsCoverageTests
         CoreTestHelpers.CreateBoard(temp.Root);
         _ = CoreTestHelpers.AddReadyTask(temp.Root, "work");
         var path = FleetRoot.BoardReviewsPath(temp.Root);
-        var reviews = new FleetBoardReviews(temp.Root, new FakeClock(Now), new SystemGitProbe());
+        var reviews = new FleetBoardReviews(temp.Root, new FakeClock(Now), TestBoards.Source(new SystemGitProbe()));
 
         CoreTestHelpers.WriteJson(
             path,
@@ -844,7 +844,7 @@ public sealed class FleetBoardReviewsCoverageTests
         using var temp = new TempDirectory();
         CoreTestHelpers.CreateBoard(temp.Root);
         _ = CoreTestHelpers.AddReadyTask(temp.Root, "work");
-        var reviews = new FleetBoardReviews(temp.Root, new FakeClock(Now), new SystemGitProbe());
+        var reviews = new FleetBoardReviews(temp.Root, new FakeClock(Now), TestBoards.Source(new SystemGitProbe()));
         _ = reviews.SetTask("T-0001");
 
         var first = reviews.MarkReviewed();
@@ -862,7 +862,7 @@ public sealed class FleetBoardReviewsCoverageTests
     public void SetTaskNormalizesBlank()
     {
         using var temp = new TempDirectory();
-        var reviews = new FleetBoardReviews(temp.Root, new FakeClock(Now), new SystemGitProbe());
+        var reviews = new FleetBoardReviews(temp.Root, new FakeClock(Now), TestBoards.Source(new SystemGitProbe()));
 
         Assert.Equal("T-0001", reviews.SetTask("T-0001").TaskId);
         Assert.Null(reviews.SetTask("   ").TaskId);
@@ -872,7 +872,7 @@ public sealed class FleetBoardReviewsCoverageTests
     public void LoadHandlesMissingNullAndCorruptState()
     {
         using var temp = new TempDirectory();
-        var reviews = new FleetBoardReviews(temp.Root, new FakeClock(Now), new SystemGitProbe());
+        var reviews = new FleetBoardReviews(temp.Root, new FakeClock(Now), TestBoards.Source(new SystemGitProbe()));
 
         Assert.Equal(7, reviews.Load().IntervalDays);
 
@@ -894,7 +894,7 @@ public sealed class FleetBoardReviewsCoverageTests
         using var temp = new TempDirectory();
         var lockPath = Path.Combine(temp.Root, FleetRoot.FleetDir, "board-review.lock");
         Directory.CreateDirectory(Path.GetDirectoryName(lockPath)!);
-        var reviews = new FleetBoardReviews(temp.Root, new FakeClock(Now, Now, Now.AddMinutes(1)), new SystemGitProbe());
+        var reviews = new FleetBoardReviews(temp.Root, new FakeClock(Now, Now, Now.AddMinutes(1)), TestBoards.Source(new SystemGitProbe()));
 
         using (var held = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
         {

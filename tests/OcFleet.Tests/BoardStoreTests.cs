@@ -93,7 +93,7 @@ public sealed class BoardStoreTests : IDisposable
         var root = NewRoot();
         CreateBoard(root);
 
-        var board = new SqliteBoardSource(new SystemGitProbe()).Open(root);
+        var board = TestBoards.Source(new SystemGitProbe()).Open(root);
 
         Assert.Equal(root, board.Root);
         Assert.Equal(FleetRoot.BoardPath(root), board.DatabasePath);
@@ -111,7 +111,7 @@ public sealed class BoardStoreTests : IDisposable
     [Fact]
     public void BoardReviewsDoesNotOpenTheBoardWhenTheProbeReportsNone()
     {
-        var source = new CountingSource(new SqliteBoardSource(new SystemGitProbe()));
+        var source = new CountingSource(TestBoards.Source(new SystemGitProbe()));
         var reviews = new FleetBoardReviews(_root, source, new RecordingProbe { Result = false });
 
         var status = reviews.Status();
@@ -124,7 +124,7 @@ public sealed class BoardStoreTests : IDisposable
     public void BoardReviewsOpensTheInjectedSourceWhenTheProbeReportsABoard()
     {
         CreateBoard(_root);
-        var source = new CountingSource(new SqliteBoardSource(new SystemGitProbe()));
+        var source = new CountingSource(TestBoards.Source(new SystemGitProbe()));
         var reviews = new FleetBoardReviews(_root, source, new RecordingProbe { Result = true });
 
         var status = reviews.Status();
@@ -137,7 +137,7 @@ public sealed class BoardStoreTests : IDisposable
     public void LoopStatusUsesTheInjectedBoardSource()
     {
         CreateBoard(_root);
-        var source = new CountingSource(new SqliteBoardSource(new SystemGitProbe()));
+        var source = new CountingSource(TestBoards.Source(new SystemGitProbe()));
         var loop = new FleetLoop(_root, source, new RecordingProbe { Result = true });
 
         _ = loop.Status();
@@ -150,7 +150,7 @@ public sealed class BoardStoreTests : IDisposable
     public void CliBoardSourceUsesTheInjectedCoreSource()
     {
         CreateBoard(_root);
-        var source = new CountingSource(new SqliteBoardSource(new SystemGitProbe()));
+        var source = new CountingSource(TestBoards.Source(new SystemGitProbe()));
         var cli = new OcFleet.Cli.FleetBoardSource(new FixedRootLocator(_root), source);
 
         var board = cli.Open("ignored");
@@ -163,7 +163,7 @@ public sealed class BoardStoreTests : IDisposable
     public void DaemonStatusSourceUsesTheInjectedCoreSource()
     {
         CreateBoard(_root);
-        var source = new CountingSource(new SqliteBoardSource(new SystemGitProbe()));
+        var source = new CountingSource(TestBoards.Source(new SystemGitProbe()));
         var daemon = new OcFleet.Daemon.FleetBoardStatusSource(
             source,
             new OcFleet.Daemon.FleetBoardStatusReadPort(source));
@@ -177,7 +177,7 @@ public sealed class BoardStoreTests : IDisposable
     public void EngineBoardSourceUsesTheInjectedCoreSource()
     {
         CreateBoard(_root);
-        var source = new CountingSource(new SqliteBoardSource(new SystemGitProbe()));
+        var source = new CountingSource(TestBoards.Source(new SystemGitProbe()));
         var engine = new OcFleet.Engine.FleetBoardSource(
             new OcFleet.Engine.FleetRootPaths(),
             source);

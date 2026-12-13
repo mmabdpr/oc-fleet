@@ -29,8 +29,8 @@ public sealed class FleetBoardReviews
     private readonly IBoardSource _boards;
     private readonly IBoardProbe _probe;
 
-    public FleetBoardReviews(string root, IGit git)
-        : this(root, new SystemClock(), git)
+    public FleetBoardReviews(string root, IBoardSource boards)
+        : this(root, new SystemClock(), boards)
     {
     }
 
@@ -39,8 +39,8 @@ public sealed class FleetBoardReviews
     {
     }
 
-    internal FleetBoardReviews(string root, IClock clock, IGit git)
-        : this(root, clock, new SqliteBoardSource(git), new SqliteBoardProbe())
+    internal FleetBoardReviews(string root, IClock clock, IBoardSource boards)
+        : this(root, clock, boards, new SqliteBoardProbe())
     {
     }
 

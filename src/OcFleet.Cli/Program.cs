@@ -882,11 +882,6 @@ internal interface IBoardSource
 
 internal sealed class FleetBoardSource(IRootLocator roots, OcFleet.Core.IBoardSource boards) : IBoardSource
 {
-    public FleetBoardSource(IRootLocator roots, IGit git)
-        : this(roots, new SqliteBoardSource(git))
-    {
-    }
-
     public IBoard Open(string? explicitRoot)
     {
         var board = boards.Open(roots.Find(explicitRoot));
@@ -921,10 +916,10 @@ internal interface IQuotaPort
     IReadOnlyList<ReviewerChoice> PickReviewers(QuotaPlan plan, int count);
 }
 
-internal sealed class FleetQuotaProbe : IQuotaPort
+internal sealed class FleetQuotaProbe(IProcessRunner processes) : IQuotaPort
 {
     public QuotaPlan Probe(string root, bool refresh, int? maxAgeSeconds) =>
-        FleetQuota.Probe(root, refresh, maxAgeSeconds);
+        FleetQuota.Probe(root, processes, refresh, maxAgeSeconds);
 
     public IReadOnlyList<ReviewerChoice> PickReviewers(QuotaPlan plan, int count) =>
         FleetQuota.PickReviewers(plan, count);

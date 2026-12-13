@@ -25,7 +25,7 @@ public sealed class LoopCoverageTests
     {
         // Arrange
         using var repo = new LoopRepo();
-        var loop = new FleetLoop(repo.Root, new FakeClock(Start), new SystemGitProbe());
+        var loop = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()));
 
         // Act
         _ = loop.Pause("deploy window");
@@ -45,7 +45,7 @@ public sealed class LoopCoverageTests
     {
         // Arrange
         using var repo = new LoopRepo();
-        var loop = new FleetLoop(repo.Root, new FakeClock(Start), new SystemGitProbe());
+        var loop = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()));
         _ = loop.Pause("deploy window");
 
         // Act
@@ -62,7 +62,7 @@ public sealed class LoopCoverageTests
         // Arrange
         using var repo = new LoopRepo();
         Directory.CreateDirectory(FleetRoot.LoopDir(repo.Root));
-        var loop = new FleetLoop(repo.Root, new FakeClock(Start), new SystemGitProbe());
+        var loop = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()));
         File.WriteAllText(FleetRoot.PausePath(repo.Root), "2026-01-02T03:04:05Z\n");
 
         // Act
@@ -80,7 +80,7 @@ public sealed class LoopCoverageTests
         // Arrange
         using var repo = new LoopRepo();
         Directory.CreateDirectory(FleetRoot.LoopDir(repo.Root));
-        var loop = new FleetLoop(repo.Root, new FakeClock(Start), new SystemGitProbe());
+        var loop = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()));
         File.WriteAllText(FleetRoot.PausePath(repo.Root), "{ not json");
 
         // Act
@@ -99,7 +99,7 @@ public sealed class LoopCoverageTests
         // Arrange
         using var repo = new LoopRepo();
         Directory.CreateDirectory(FleetRoot.LoopDir(repo.Root));
-        var loop = new FleetLoop(repo.Root, new FakeClock(Start), new SystemGitProbe());
+        var loop = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()));
         File.WriteAllText(FleetRoot.PausePath(repo.Root), "null");
 
         // Act
@@ -115,7 +115,7 @@ public sealed class LoopCoverageTests
     {
         // Arrange
         using var repo = new LoopRepo();
-        var paused = new FleetLoop(repo.Root, new FakeClock(Start), new SystemGitProbe());
+        var paused = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()));
         _ = paused.Pause("deploy window");
         var raced = new FleetLoop(
             repo.Root,
@@ -125,7 +125,7 @@ public sealed class LoopCoverageTests
                 File.Delete(path);
                 return File.ReadAllText(path);
             },
-            new SystemGitProbe());
+            TestBoards.Source(new SystemGitProbe()));
 
         // Act
         var state = raced.PauseState();
@@ -141,7 +141,7 @@ public sealed class LoopCoverageTests
     {
         // Arrange
         using var repo = new LoopRepo();
-        var loop = new FleetLoop(repo.Root, new FakeClock(Start), new SystemGitProbe());
+        var loop = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()));
 
         // Act
         var state = loop.PauseState();
@@ -155,7 +155,7 @@ public sealed class LoopCoverageTests
     public void StatusSurfacesRuleAndBoardReviewDeadlines()
     {
         using var repo = new LoopRepo();
-        var loop = new FleetLoop(repo.Root, new FakeClock(Start), new SystemGitProbe());
+        var loop = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()));
 
         var empty = loop.Status();
         Assert.False(empty.NeedsTick);
@@ -172,7 +172,7 @@ public sealed class LoopCoverageTests
         var boardDue = loop.Status();
         Assert.Contains("board review due", boardDue.Reasons);
 
-        _ = new FleetBoardReviews(repo.Root, new SystemGitProbe()).MarkReviewed();
+        _ = new FleetBoardReviews(repo.Root, TestBoards.Source(new SystemGitProbe())).MarkReviewed();
         Assert.DoesNotContain("board review due", loop.Status().Reasons);
     }
 
@@ -183,7 +183,7 @@ public sealed class LoopCoverageTests
         using var repo = new LoopRepo();
         _ = new FleetRules(repo.Root).Add("Rule", "text");
         _ = repo.AddReadyTask("work");
-        var loop = new FleetLoop(repo.Root, new FakeClock(Start), new SystemGitProbe());
+        var loop = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()));
         _ = loop.Pause("maintenance");
 
         // Act
@@ -202,7 +202,7 @@ public sealed class LoopCoverageTests
         using var repo = new LoopRepo();
         _ = new FleetRules(repo.Root).Add("Rule", "text");
         _ = repo.AddReadyTask("work");
-        var loop = new FleetLoop(repo.Root, new FakeClock(Start), new SystemGitProbe());
+        var loop = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()));
         _ = loop.Pause("maintenance");
 
         // Act
@@ -219,7 +219,7 @@ public sealed class LoopCoverageTests
     public void ForcedStatusOnAnEmptyBoardKeepsThePausedState()
     {
         using var repo = new LoopRepo();
-        var loop = new FleetLoop(repo.Root, new FakeClock(Start), new SystemGitProbe());
+        var loop = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()));
         _ = loop.Pause();
 
         var forced = loop.Status(force: true);
@@ -233,7 +233,7 @@ public sealed class LoopCoverageTests
     {
         // Arrange
         using var repo = new LoopRepo();
-        var loop = new FleetLoop(repo.Root, new FakeClock(Start), new SystemGitProbe());
+        var loop = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()));
         _ = loop.Pause("maintenance");
 
         // Act
@@ -252,7 +252,7 @@ public sealed class LoopCoverageTests
         // Arrange
         using var repo = new LoopRepo();
         Directory.CreateDirectory(FleetRoot.LoopDir(repo.Root));
-        var loop = new FleetLoop(repo.Root, new FakeClock(Start), new SystemGitProbe());
+        var loop = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()));
         File.WriteAllText(FleetRoot.PausePath(repo.Root), "legacy pause marker");
 
         // Act
@@ -271,7 +271,7 @@ public sealed class LoopCoverageTests
         // Arrange
         using var repo = new LoopRepo();
         _ = repo.AddReadyTask("work");
-        var loop = new FleetLoop(repo.Root, new FakeClock(Start), new SystemGitProbe());
+        var loop = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()));
         _ = loop.Pause("maintenance");
         _ = loop.Resume();
 
@@ -289,7 +289,7 @@ public sealed class LoopCoverageTests
         // Arrange
         using var repo = new LoopRepo();
         _ = repo.AddReadyTask("work");
-        var loop = new FleetLoop(repo.Root, new FakeClock(Start), new SystemGitProbe());
+        var loop = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()));
         _ = loop.Pause("maintenance");
         _ = loop.Resume();
         _ = loop.Decide(new LoopObservation());
@@ -307,7 +307,7 @@ public sealed class LoopCoverageTests
     public void DecideReportsBusySessionsAsWorking()
     {
         using var repo = new LoopRepo();
-        var loop = new FleetLoop(repo.Root, new FakeClock(Start), new SystemGitProbe());
+        var loop = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()));
 
         var busy = loop.Decide(new LoopObservation { SessionBusyAt = 200, SessionIdleAt = 100 });
         Assert.Equal("working", busy.Phase);
@@ -324,7 +324,7 @@ public sealed class LoopCoverageTests
     public void DecideExplainsWaitingForUserForms()
     {
         using var repo = new LoopRepo();
-        var loop = new FleetLoop(repo.Root, new FakeClock(Start), new SystemGitProbe());
+        var loop = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()));
 
         var titled = loop.Decide(new LoopObservation { PendingForms = 1, FormTitle = "Choose" });
         Assert.Equal("waiting_for_user", titled.Phase);
@@ -339,7 +339,7 @@ public sealed class LoopCoverageTests
     public void DecideWaitsForAQueuedTickUnlessForced()
     {
         using var repo = new LoopRepo();
-        var loop = new FleetLoop(repo.Root, new FakeClock(Start), new SystemGitProbe());
+        var loop = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()));
 
         var queued = loop.Decide(new LoopObservation
         {
@@ -380,7 +380,7 @@ public sealed class LoopCoverageTests
     public void DecideRotatesAfterConsecutiveFailures()
     {
         using var repo = new LoopRepo();
-        var loop = new FleetLoop(repo.Root, new FakeClock(Start), new SystemGitProbe());
+        var loop = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()));
 
         _ = loop.RecordTick(false, false, false, "one");
         _ = loop.RecordTick(false, false, false, "two");
@@ -397,7 +397,7 @@ public sealed class LoopCoverageTests
     public void ContextErrorsCountAsThreeFailures()
     {
         using var repo = new LoopRepo();
-        var loop = new FleetLoop(repo.Root, new FakeClock(Start), new SystemGitProbe());
+        var loop = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()));
 
         var status = loop.RecordTick(false, false, true, "context window exceeded");
 
@@ -409,7 +409,7 @@ public sealed class LoopCoverageTests
     public void DecideCompactsAtContextLimitAndRotatesOnCompactionFailure()
     {
         using var repo = new LoopRepo();
-        var loop = new FleetLoop(repo.Root, new FakeClock(Start), new SystemGitProbe());
+        var loop = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()));
 
         var below = loop.Decide(new LoopObservation { ContextTokens = FleetLoop.ContextLimit - 1 });
         Assert.NotEqual("compact", below.Action);
@@ -434,7 +434,7 @@ public sealed class LoopCoverageTests
         using var repo = new LoopRepo();
         _ = repo.AddReadyTask("seed");
         var clock = new FakeClock(Start);
-        var loop = new FleetLoop(repo.Root, clock, new SystemGitProbe());
+        var loop = new FleetLoop(repo.Root, clock, TestBoards.Source(new SystemGitProbe()));
 
         Assert.Equal("tick", loop.Decide(new LoopObservation()).Action);
         var ticked = loop.RecordTick(true, false, false, null);
@@ -453,7 +453,7 @@ public sealed class LoopCoverageTests
     {
         using var repo = new LoopRepo();
         _ = repo.AddReadyTask("seed");
-        var loop = new FleetLoop(repo.Root, new FakeClock(Start), new SystemGitProbe());
+        var loop = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()));
 
         Assert.Equal("tick", loop.Decide(new LoopObservation()).Action);
         _ = loop.RecordTick(true, false, false, null);
@@ -468,7 +468,7 @@ public sealed class LoopCoverageTests
     {
         using var repo = new LoopRepo();
         _ = repo.AddReadyTask("seed");
-        var loop = new FleetLoop(repo.Root, new FakeClock(Start), new SystemGitProbe());
+        var loop = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()));
 
         _ = loop.Decide(new LoopObservation());
         _ = loop.RecordTick(true, false, false, null);
@@ -484,7 +484,7 @@ public sealed class LoopCoverageTests
     {
         using var repo = new LoopRepo();
         _ = repo.AddReadyTask("seed");
-        var loop = new FleetLoop(repo.Root, new FakeClock(Start), new SystemGitProbe());
+        var loop = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()));
 
         _ = loop.Decide(new LoopObservation());
         _ = loop.RecordTick(true, false, false, null);
@@ -498,7 +498,7 @@ public sealed class LoopCoverageTests
     public void EmptyBoardWaitsUnlessTheTickIsForced()
     {
         using var repo = new LoopRepo();
-        var loop = new FleetLoop(repo.Root, new FakeClock(Start), new SystemGitProbe());
+        var loop = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()));
 
         var idle = loop.Decide(new LoopObservation());
         Assert.Equal("wait", idle.Action);
@@ -513,7 +513,7 @@ public sealed class LoopCoverageTests
     public void StatusInfoReportsPhaseWaitingForAndReset()
     {
         using var repo = new LoopRepo();
-        var loop = new FleetLoop(repo.Root, new FakeClock(Start), new SystemGitProbe());
+        var loop = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()));
 
         var reset = loop.Reset();
         Assert.Equal(0, reset.Ticks);
@@ -537,7 +537,7 @@ public sealed class LoopCoverageTests
     {
         using var repo = new LoopRepo();
         Directory.CreateDirectory(FleetRoot.LoopDir(repo.Root));
-        var loop = new FleetLoop(repo.Root, new FakeClock(Start), new SystemGitProbe());
+        var loop = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()));
 
         File.WriteAllText(FleetRoot.LoopStatePath(repo.Root), "{ not json");
         Assert.Equal(0, loop.StatusInfo().Ticks);
@@ -552,7 +552,7 @@ public sealed class LoopCoverageTests
         using var repo = new LoopRepo();
         var id = repo.AddReadyTask("claimed");
         repo.MarkDoing(id);
-        var loop = new FleetLoop(repo.Root, new FakeClock(Start), new SystemGitProbe());
+        var loop = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()));
 
         Assert.Equal("tick", loop.Decide(new LoopObservation()).Action);
         var waiting = loop.RecordTick(true, false, false, null);
@@ -566,7 +566,7 @@ public sealed class LoopCoverageTests
     {
         using var repo = new LoopRepo();
         var clock = new FakeClock(Start);
-        var loop = new FleetLoop(repo.Root, clock, new SystemGitProbe());
+        var loop = new FleetLoop(repo.Root, clock, TestBoards.Source(new SystemGitProbe()));
         Directory.CreateDirectory(FleetRoot.LoopDir(repo.Root));
         using var held = new FileStream(
             Path.Combine(FleetRoot.LoopDir(repo.Root), "state.lock"),
@@ -710,13 +710,13 @@ public sealed class LoopCoverageTests
         // Arrange
         using var repo = new LoopRepo();
         _ = repo.AddReadyTask("work");
-        var loop = new FleetLoop(repo.Root, new FakeClock(Start), new SystemGitProbe());
+        var loop = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()));
         _ = loop.Pause("maintenance");
 
         // Act
         var status = new FleetBoardStatusSource(
-            new SqliteBoardSource(new SystemGitProbe()),
-            new FleetBoardStatusReadPort(new SqliteBoardSource(new SystemGitProbe()))).Status(repo.Root);
+            TestBoards.Source(new SystemGitProbe()),
+            new FleetBoardStatusReadPort(TestBoards.Source(new SystemGitProbe()))).Status(repo.Root);
 
         // Assert
         Assert.True(status.Paused);
@@ -731,7 +731,7 @@ public sealed class LoopCoverageTests
         // Arrange
         using var repo = new LoopRepo();
         _ = repo.AddReadyTask("work");
-        var loop = new FleetLoop(repo.Root, new FakeClock(Start), new SystemGitProbe());
+        var loop = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()));
         _ = loop.Pause("maintenance");
         var processes = new RecordingProcessPort();
         var runner = CreateTickRunner(processes);
@@ -773,7 +773,7 @@ public sealed class LoopCoverageTests
         // Arrange
         using var repo = new LoopRepo();
         _ = repo.AddReadyTask("work");
-        var loop = new FleetLoop(repo.Root, new FakeClock(Start), new SystemGitProbe());
+        var loop = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()));
         _ = loop.Pause("maintenance");
         var processes = new RecordingProcessPort();
         var runner = CreateTickRunner(processes);
@@ -792,7 +792,7 @@ public sealed class LoopCoverageTests
         // Arrange
         using var repo = new LoopRepo();
         _ = repo.AddReadyTask("work");
-        var loop = new FleetLoop(repo.Root, new FakeClock(Start), new SystemGitProbe());
+        var loop = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()));
         _ = loop.Pause("maintenance");
         _ = loop.Resume();
         var processes = new RecordingProcessPort();
@@ -818,8 +818,8 @@ public sealed class LoopCoverageTests
             clock,
             new StopRequestState(),
             new FleetBoardStatusSource(
-                new SqliteBoardSource(new SystemGitProbe()),
-                new FleetBoardStatusReadPort(new SqliteBoardSource(new SystemGitProbe()))),
+                TestBoards.Source(new SystemGitProbe()),
+                new FleetBoardStatusReadPort(TestBoards.Source(new SystemGitProbe()))),
             new FleetConfigLoader(),
             new DaemonStore(fileSystem, clock));
     }
