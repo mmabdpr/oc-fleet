@@ -2240,21 +2240,15 @@ internal sealed class FleetBoardAdapter(
     BoardCommandHandler commands,
     DeliveryCommandHandler deliveryCommands,
     DeliveryQueryHandler deliveryQueries,
-    BoardTaskCommandHandler? taskCommands = null,
-    BoardDetailQueryHandler? details = null) : IEngineBoard
+    BoardTaskCommandHandler taskCommands,
+    BoardDetailQueryHandler details) : IEngineBoard
 {
-    private readonly BoardTaskCommandHandler _taskCommands =
-        taskCommands ?? new BoardTaskCommandHandler(new FleetBoardTaskCommandAdapter(board));
-
-    private readonly BoardDetailQueryHandler _details =
-        details ?? new BoardDetailQueryHandler(new FleetBoardDetailReadAdapter(board));
-
     public FleetTask AddTask(AddTaskRequest request) => commands.Add(request);
 
     public FleetTask Refine(string id, bool ready, string actor, UpdateTaskRequest changes) =>
         commands.Refine(id, ready, changes, actor);
 
-    public FleetTask AddDependency(string id, string dependsOn) => _taskCommands.AddDependency(id, dependsOn);
+    public FleetTask AddDependency(string id, string dependsOn) => taskCommands.AddDependency(id, dependsOn);
 
     public IReadOnlyList<FleetTask> ListTasks(
         TaskStatus? status,
@@ -2277,27 +2271,27 @@ internal sealed class FleetBoardAdapter(
     public FleetTask ClaimTask(string id, string owner, string? session, int? leaseMinutes) =>
         commands.Claim(id, owner, session, leaseMinutes);
 
-    public FleetTask AttachSession(string id, string session) => _taskCommands.AttachSession(id, session);
+    public FleetTask AttachSession(string id, string session) => taskCommands.AttachSession(id, session);
 
-    public FleetAttachment AddAttachment(AddAttachmentRequest request) => _taskCommands.AddAttachment(request);
+    public FleetAttachment AddAttachment(AddAttachmentRequest request) => taskCommands.AddAttachment(request);
 
-    public IReadOnlyList<FleetAttachment> ListAttachments(string id) => _details.Attachments(id);
+    public IReadOnlyList<FleetAttachment> ListAttachments(string id) => details.Attachments(id);
 
     public FleetAttachment GetAttachment(string id, string attachmentId) =>
-        _details.Attachment(id, attachmentId);
+        details.Attachment(id, attachmentId);
 
     public byte[] OpenAttachment(string id, string attachmentId) =>
-        _details.AttachmentContent(id, attachmentId);
+        details.AttachmentContent(id, attachmentId);
 
     public void RemoveAttachment(string id, string attachmentId, string actor) =>
-        _taskCommands.RemoveAttachment(id, attachmentId, actor);
+        taskCommands.RemoveAttachment(id, attachmentId, actor);
 
-    public FleetTask Heartbeat(string id, int? minutes) => _taskCommands.Heartbeat(id, minutes);
+    public FleetTask Heartbeat(string id, int? minutes) => taskCommands.Heartbeat(id, minutes);
 
     public FleetTask Checkpoint(string id, string note, string next, string actor, bool extendLease) =>
-        _taskCommands.Checkpoint(id, note, next, actor, extendLease);
+        taskCommands.Checkpoint(id, note, next, actor, extendLease);
 
-    public FleetTask Handoff(string id, string note, string next) => _taskCommands.Handoff(id, note, next);
+    public FleetTask Handoff(string id, string note, string next) => taskCommands.Handoff(id, note, next);
 
     public FleetTask Submit(string id, string summary, string? head, string evidence, IReadOnlyList<string> tests) =>
         commands.Submit(id, summary, head, evidence, tests);
@@ -2310,14 +2304,14 @@ internal sealed class FleetBoardAdapter(
         string summary,
         string findings,
         string? session) =>
-        _taskCommands.RecordReview(id, family, verdict, model, summary, findings, session);
+        taskCommands.RecordReview(id, family, verdict, model, summary, findings, session);
 
     public FleetTask RecordVerification(
         string id,
         VerificationStatus status,
         string evidence,
         string? session) =>
-        _taskCommands.RecordVerification(id, status, evidence, session);
+        taskCommands.RecordVerification(id, status, evidence, session);
 
     public FleetTask Finish(string id, string summary, string? degradedReview, bool force) =>
         commands.Finish(id, summary, degradedReview, force);
@@ -2347,24 +2341,24 @@ internal sealed class FleetBoardAdapter(
         bool? promote,
         bool createConflictTasks,
         string actor) =>
-        _taskCommands.Integrate(tasks, auto, test, promote, createConflictTasks, actor);
+        taskCommands.Integrate(tasks, auto, test, promote, createConflictTasks, actor);
 
     public GcResult GarbageCollect(bool force, bool dryRun, string actor) =>
-        _taskCommands.GarbageCollect(force, dryRun, actor);
+        taskCommands.GarbageCollect(force, dryRun, actor);
 
     public FleetTask BlockTask(string id, string reason, string actor) =>
         commands.Block(id, reason, actor);
 
     public FleetTask CancelTask(string id, string reason, string actor) =>
-        _taskCommands.CancelTask(id, reason, actor);
+        taskCommands.CancelTask(id, reason, actor);
 
-    public FleetTask Unblock(string id, string actor) => _taskCommands.Unblock(id, actor);
+    public FleetTask Unblock(string id, string actor) => taskCommands.Unblock(id, actor);
 
-    public FleetTask Retry(string id, string actor) => _taskCommands.Retry(id, actor);
+    public FleetTask Retry(string id, string actor) => taskCommands.Retry(id, actor);
 
-    public IReadOnlyList<RecoveredTask> Recover(string actor) => _taskCommands.Recover(actor);
+    public IReadOnlyList<RecoveredTask> Recover(string actor) => taskCommands.Recover(actor);
 
-    public IReadOnlyList<AssumptionRecord> ListAssumptions() => _details.Assumptions();
+    public IReadOnlyList<AssumptionRecord> ListAssumptions() => details.Assumptions();
 
     public AssumptionRecord AddAssumption(
         string text,
@@ -2372,14 +2366,14 @@ internal sealed class FleetBoardAdapter(
         string? taskId,
         bool reversible,
         string actor) =>
-        _taskCommands.AddAssumption(text, why, taskId, reversible, actor);
+        taskCommands.AddAssumption(text, why, taskId, reversible, actor);
 
     public FleetTask ArchiveTask(string id, string reason, string actor) =>
         commands.Archive(id, reason, actor);
 
-    public FleetTask RestoreTask(string id, string actor) => _taskCommands.RestoreTask(id, actor);
+    public FleetTask RestoreTask(string id, string actor) => taskCommands.RestoreTask(id, actor);
 
-    public StatsResult Stats() => _details.Stats();
+    public StatsResult Stats() => details.Stats();
 
     public string Render(string format) =>
         FleetBoardRenderer.Render(queries.Status(), board.Root, queries.BoardCards(), format);

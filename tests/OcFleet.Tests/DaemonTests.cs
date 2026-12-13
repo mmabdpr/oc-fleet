@@ -1602,7 +1602,9 @@ public sealed class DaemonTests
         using var repo = new TempRepo();
         _ = FleetInitializer.Initialize(repo.Root, new SystemGitProbe(), "main", null, false);
 
-        var status = new FleetBoardStatusSource(new SqliteBoardSource(new SystemGitProbe())).Status(repo.Root);
+        var status = new FleetBoardStatusSource(
+            new SqliteBoardSource(new SystemGitProbe()),
+            new FleetBoardStatusReadPort(new SqliteBoardSource(new SystemGitProbe()))).Status(repo.Root);
 
         Assert.Equal(repo.Root, status.Root);
         Assert.Empty(status.Reasons);
