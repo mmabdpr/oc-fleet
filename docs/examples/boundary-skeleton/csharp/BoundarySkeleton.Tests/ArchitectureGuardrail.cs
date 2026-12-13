@@ -14,6 +14,8 @@ internal static class ArchitectureGuardrail
     private const BindingFlags StaticDeclared =
         BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.DeclaredOnly;
 
+    private const string CoverageTrackerNamespace = "Coverlet.Core.Instrumentation.Tracker";
+
     private static readonly Type[] OwnedPorts = [typeof(IExchangeRateSource)];
 
     /// <summary>Returns one violation per interface a double implements outside the owned ports.</summary>
@@ -90,6 +92,11 @@ internal static class ArchitectureGuardrail
     /// </summary>
     private static bool IsCoverageInstrumentationType(Type type)
     {
+        if (type.Namespace != CoverageTrackerNamespace)
+        {
+            return false;
+        }
+
         var assemblyName = type.Assembly.GetName().Name ?? string.Empty;
         var prefix = $"{assemblyName}_";
 

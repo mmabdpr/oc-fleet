@@ -20,6 +20,23 @@ public sealed class MoneyTests
         Assert.Equal(12.49m, result);
     }
 
+    public static TheoryData<decimal, decimal> MidpointCases =>
+        new() { { 0.125m, 0.13m }, { -0.125m, -0.13m } };
+
+    [Theory]
+    [MemberData(nameof(MidpointCases))]
+    public void ConvertToBaseRoundsMidpointsAwayFromZero(decimal amount, decimal expected)
+    {
+        // Arrange
+        const decimal rate = 1m;
+
+        // Act
+        var result = Money.ConvertToBase(amount, rate);
+
+        // Assert
+        Assert.Equal(expected, result);
+    }
+
     [Fact]
     public void ConvertToBaseKeepsAnExactResult()
     {
