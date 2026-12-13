@@ -90,20 +90,44 @@ test("ensure returns the engine payload with the plugin version and rethrows fai
     }
 })
 
-test("call handles logging, ensure, status, dimension summaries, and failures", async () => {
+test("call logs an explicit plugin event", async () => {
+    // Arrange
     const h = await harness()
     try {
+        // Act
         const logged = await h.handlers().call({
             root: ROOT,
             method: "log",
             params: { event: "custom", method: "ping", value: 1 },
         })
+
+        // Assert
         assert.deepEqual(logged, { result: { ok: true } })
         assert.ok(h.loading.some((entry) => entry.event === "custom" && entry.data?.method === "ping"))
+    } finally {
+        h.runCleanup()
+    }
+})
 
-        await h.handlers().call({ root: ROOT, method: "log" })
+test("call logs a default plugin event when no event name is supplied", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        // Act
+        const logged = (await h.handlers().call({ root: ROOT, method: "log" })) as { result: unknown }
+
+        // Assert
+        assert.deepEqual(logged, { result: { ok: true } })
         assert.ok(h.loading.some((entry) => entry.event === "plugin_event" && entry.data?.method === "log"))
+    } finally {
+        h.runCleanup()
+    }
+})
 
+test("call ensure returns the engine payload with the plugin version", async () => {
+    // Arrange
+    const h = await harness()
+    try {
         h.setEngine("ensure", () => ({
             ok: true,
             root: ROOT,
@@ -112,58 +136,208 @@ test("call handles logging, ensure, status, dimension summaries, and failures", 
             protocol: ENGINE_PROTOCOL,
             restarted: false,
         }))
+
+        // Act
         const ensured = (await h.handlers().call({ root: ROOT, method: "ensure" })) as {
             result: Record<string, unknown>
         }
-        assert.equal(ensured.result.plugin_version, PLUGIN_VERSION)
 
+        // Assert
+        assert.equal(ensured.result.plugin_version, PLUGIN_VERSION)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("call board returns the rows and logs the row count", async () => {
+    // Arrange
+    const h = await harness()
+    try {
         h.setEngine("board", () => ["a", "b"])
+
+        // Act
         const rows = (await h.handlers().call({ root: ROOT, method: "board" })) as { result: unknown }
+
+        // Assert
         assert.deepEqual(rows.result, ["a", "b"])
         assert.equal(h.loading.findLast((entry) => entry.event === "rpc_call_end")?.data?.rows, 2)
+    } finally {
+        h.runCleanup()
+    }
+})
 
+test("call list returns the payload and logs row and count dimensions", async () => {
+    // Arrange
+    const h = await harness()
+    try {
         h.setEngine("list", () => ({ tasks: [1, 2, 3], counts: { doing: 1 } }))
-        const listed = (await h.handlers().call({ root: ROOT, method: "list", params: { ready: true } })) as {
-            result: unknown
-        }
+
+        // Act
+        const listed = (await h.handlers().call({
+            root: ROOT,
+            method: "list",
+            params: { ready: true },
+        })) as { result: unknown }
+
+        // Assert
         assert.deepEqual(listed.result, { tasks: [1, 2, 3], counts: { doing: 1 } })
         const listEnd = h.loading.findLast((entry) => entry.event === "rpc_call_end")
         assert.equal(listEnd?.data?.rows, 3)
         assert.deepEqual(listEnd?.data?.counts, { doing: 1 })
+    } finally {
+        h.runCleanup()
+    }
+})
 
+test("call counts omits dimensions for a non-board payload", async () => {
+    // Arrange
+    const h = await harness()
+    try {
         h.setEngine("counts", () => ({ tasks: "not-an-array", counts: 5 }))
+
+        // Act
         await h.handlers().call({ root: ROOT, method: "counts" })
+
+        // Assert
         const countEnd = h.loading.findLast((entry) => entry.event === "rpc_call_end")
         assert.equal(countEnd?.data?.rows, undefined)
         assert.equal(countEnd?.data?.counts, undefined)
+    } finally {
+        h.runCleanup()
+    }
+})
 
+test("call passes a scalar result through without dimensions", async () => {
+    // Arrange
+    const h = await harness()
+    try {
         h.setEngine("scalar", () => 5)
-        await h.handlers().call({ root: ROOT, method: "scalar" })
-        h.setEngine("empty", () => null)
-        await h.handlers().call({ root: ROOT, method: "empty" })
 
+        // Act
+        const scalar = (await h.handlers().call({ root: ROOT, method: "scalar" })) as { result: unknown }
+
+        // Assert
+        assert.equal(scalar.result, 5)
+        const scalarEnd = h.loading.findLast((entry) => entry.event === "rpc_call_end")
+        assert.equal(scalarEnd?.data?.rows, undefined)
+        assert.equal(scalarEnd?.data?.counts, undefined)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("call passes an empty result through without dimensions", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("empty", () => null)
+
+        // Act
+        const empty = (await h.handlers().call({ root: ROOT, method: "empty" })) as { result: unknown }
+
+        // Assert
+        assert.equal(empty.result, null)
+        const emptyEnd = h.loading.findLast((entry) => entry.event === "rpc_call_end")
+        assert.equal(emptyEnd?.data?.rows, undefined)
+        assert.equal(emptyEnd?.data?.counts, undefined)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("call status attaches the plugin version and loading log", async () => {
+    // Arrange
+    const h = await harness()
+    try {
         h.setEngine("status", () => ({ initialized: true }))
+
+        // Act
         const status = (await h.handlers().call({ root: ROOT, method: "status" })) as {
             result: Record<string, unknown>
         }
+
+        // Assert
         assert.equal(status.result.plugin_version, PLUGIN_VERSION)
         assert.equal(status.result.loading_log, `${ROOT}/.fleet/logs/loading.jsonl`)
+    } finally {
+        h.runCleanup()
+    }
+})
 
+test("call omits the session from the start log when the request has no params", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        // Act
         await h.handlers().call({ root: ROOT, method: "status" })
-        await h.handlers().call({ root: ROOT, method: "status", params: { ready: true } })
+
+        // Assert
         const start = h.loading.findLast((entry) => entry.event === "rpc_call_start")
         assert.equal(start?.data?.session, undefined)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("call omits the session from the start log when params carry none", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        // Act
+        await h.handlers().call({ root: ROOT, method: "status", params: { ready: true } })
+
+        // Assert
+        const start = h.loading.findLast((entry) => entry.event === "rpc_call_start")
+        assert.equal(start?.data?.session, undefined)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("call forwards a session from params to the start log", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        // Act
         await h.handlers().call({ root: ROOT, method: "status", params: { session: "ses_rpc" } })
-        assert.equal(h.loading.findLast((entry) => entry.event === "rpc_call_start")?.data?.session, "ses_rpc")
 
+        // Assert
+        const start = h.loading.findLast((entry) => entry.event === "rpc_call_start")
+        assert.equal(start?.data?.session, "ses_rpc")
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("call passes a null status through unchanged", async () => {
+    // Arrange
+    const h = await harness()
+    try {
         h.setEngine("status", () => null)
-        const nullStatus = (await h.handlers().call({ root: ROOT, method: "status" })) as { result: unknown }
-        assert.equal(nullStatus.result, null)
 
+        // Act
+        const nullStatus = (await h.handlers().call({ root: ROOT, method: "status" })) as { result: unknown }
+
+        // Assert
+        assert.equal(nullStatus.result, null)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("call rethrows engine failures and logs them", async () => {
+    // Arrange
+    const h = await harness()
+    try {
         h.setEngine("explode", () => {
             throw { message: "board unavailable" }
         })
-        await assert.rejects(h.handlers().call({ root: ROOT, method: "explode" }), (error: unknown) => {
+
+        // Act
+        const call = h.handlers().call({ root: ROOT, method: "explode" })
+
+        // Assert
+        await assert.rejects(call, (error: unknown) => {
             return (error as { message?: string }).message === "board unavailable"
         })
         assert.equal(h.loading.findLast((entry) => entry.event === "rpc_call_end")?.data?.ok, false)
