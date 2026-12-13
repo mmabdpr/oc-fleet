@@ -11,34 +11,91 @@ import { flush, harness, sessionInfo } from "./support/server-boundary.ts"
 // Tool execution and session root resolution
 // ---------------------------------------------------------------------------
 
-test("tool execution resolves the session root and reports engine failures", async () => {
+test("tool execution rejects a request without a session", async () => {
+    // Arrange
     const h = await harness()
     try {
+        // Act
         const missing = await h.tool("fleet_show").execute({ id: "T-1" }, {})
+
+        // Assert
         assert.equal(missing.content, "fleet error: fleet tool request is missing its session")
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
 
+test("tool execution rejects a session with a blank project root", async () => {
+    // Arrange
+    const h = await harness()
+    try {
         h.behavior.get = async (sessionID) => sessionInfo(sessionID, { location: { directory: "  " } })
-        const noRoot = await h.tool("fleet_show").execute({ id: "T-1" }, { sessionID: "ses_blank" })
-        assert.equal(noRoot.content, "fleet error: fleet tool session ses_blank has no project root")
 
+        // Act
+        const noRoot = await h.tool("fleet_show").execute({ id: "T-1" }, { sessionID: "ses_blank" })
+
+        // Assert
+        assert.equal(noRoot.content, "fleet error: fleet tool session ses_blank has no project root")
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("tool execution treats an unreadable session as having no project root", async () => {
+    // Arrange
+    const h = await harness()
+    try {
         h.behavior.get = async () => {
             throw new Error("session offline")
         }
-        const unreadable = await h.tool("fleet_show").execute({ id: "T-1" }, { sessionID: "ses_error" })
-        assert.equal(unreadable.content, "fleet error: fleet tool session ses_error has no project root")
 
+        // Act
+        const unreadable = await h.tool("fleet_show").execute({ id: "T-1" }, { sessionID: "ses_error" })
+
+        // Assert
+        assert.equal(unreadable.content, "fleet error: fleet tool session ses_error has no project root")
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("tool execution resolves the project root and returns empty content", async () => {
+    // Arrange
+    const h = await harness()
+    try {
         h.behavior.get = async (sessionID) => sessionInfo(sessionID, { location: { directory: " /other " } })
         h.setEngine("tool", () => ({ content: undefined }))
+
+        // Act
         const empty = await h.tool("fleet_list").execute(undefined, { sessionID: "ses_other" })
+
+        // Assert
         assert.equal(empty.content, "")
         const call = h.engineCalls.findLast((entry) => entry.method === "tool")
         assert.equal(call?.root, "/other")
         assert.deepEqual(call?.params.input, {})
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
 
+test("tool execution reports engine failures as a fleet error and logs them", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.behavior.get = async (sessionID) => sessionInfo(sessionID, { location: { directory: " /other " } })
         h.setEngine("tool", () => {
             throw new Error("tool offline")
         })
+
+        // Act
         const failed = await h.tool("fleet_list").execute({ ready: true }, { sessionID: "ses_other" })
+
+        // Assert
         assert.equal(failed.content, "fleet error: tool offline")
         const end = h.loading.findLast((entry) => entry.event === "tool_end")
         assert.equal(end?.data?.ok, false)
