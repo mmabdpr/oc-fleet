@@ -934,8 +934,8 @@ export function DetailView(props: {
                         <text fg={muted}>
                             {fit(`  ${delivery()?.checks} · review ${delivery()?.review} · merge ${delivery()?.merge}`)}
                         </text>
-                        <Show when={deliveryStack(task().delivery)}>
-                            <text fg={muted}>{fit(`  ${deliveryStack(task().delivery)}`)}</text>
+                        <Show when={delivery()?.stack}>
+                            <text fg={muted}>{fit(`  ${delivery()?.stack}`)}</text>
                         </Show>
                     </Show>
 

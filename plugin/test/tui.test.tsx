@@ -888,6 +888,46 @@ describe("TUI detail view (state-based render tests)", () => {
             mounted.dispose()
         }
     })
+
+    it("renders a single-root delivery without stack context", async () => {
+        const harness = createHarness()
+        const task = makeTask({
+            id: "T-0700",
+            title: "Single root",
+            status: "review",
+            delivery: { base_branch: "main", pull_request_number: 11 },
+        })
+        wireFullBoard(harness, { tasks: [task] })
+        const mounted = await mount(harness)
+        try {
+            await command(harness, "oc-fleet.board.open").run()
+            await settle()
+            const body = text(mounted.container)
+            expect(body).toContain("#11")
+            expect(body).not.toContain("· stack ")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("renders placeholders when a stacked delivery is missing base and order", async () => {
+        const harness = createHarness()
+        const task = makeTask({
+            id: "T-0800",
+            title: "Partial stack",
+            status: "review",
+            delivery: { stack_parent_id: "T-0001", pull_request_number: 12 },
+        })
+        wireFullBoard(harness, { tasks: [task] })
+        const mounted = await mount(harness)
+        try {
+            await command(harness, "oc-fleet.board.open").run()
+            await settle()
+            expect(text(mounted.container)).toContain("base ? · stack T-0001 #?")
+        } finally {
+            mounted.dispose()
+        }
+    })
 })
 
 describe("TUI board interaction wiring", () => {
