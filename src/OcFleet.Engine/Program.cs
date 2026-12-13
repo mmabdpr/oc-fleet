@@ -363,6 +363,8 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
         "finish" => Finish(parameters),
         "deliver" => Deliver(parameters),
         "delivery" => Delivery(parameters),
+        "delivery_status" => DeliveryStatus(parameters),
+        "delivery_list" => DeliveryList(),
         "delivery_review" => DeliveryReview(parameters),
         "merge_pr" => MergeDelivery(parameters),
         "integrate" => Integrate(parameters),
@@ -1211,6 +1213,11 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
             Required(parameters, "id"),
             Param(parameters, "actor") ?? "opencode");
 
+    private DeliveryStatusReadModel DeliveryStatus(JsonElement parameters) =>
+        Board().DeliveryStatus(Required(parameters, "id"));
+
+    private DeliveryListReadModel DeliveryList() => Board().DeliveryList();
+
     private DeliveryRecord DeliveryReview(JsonElement parameters) =>
         Board().RecordDeliveryReview(
             Required(parameters, "id"),
@@ -1838,9 +1845,17 @@ internal sealed class FleetBoardSource : IEngineBoardSource
         }
 
         var board = _boards.Open(root);
+        var deliveries = new FleetDeliveries(root);
+        var deliveryQueries = new DeliveryQueryHandler(deliveries);
+        board.UseDeliveryHandlers(deliveryQueries, new DeliveryStateCommandHandler(deliveries));
         var queries = new BoardQueryHandler(new FleetBoardReadAdapter(board));
         var commands = new BoardCommandHandler(new FleetBoardWriteAdapter(board));
-        return new FleetBoardAdapter(board, queries, commands);
+        return new FleetBoardAdapter(
+            board,
+            queries,
+            commands,
+            new DeliveryCommandHandler(board),
+            deliveryQueries);
     }
 }
 
@@ -1906,6 +1921,10 @@ internal interface IEngineBoard
 
     DeliveryRecord RefreshDelivery(string id, string actor);
 
+    DeliveryStatusReadModel DeliveryStatus(string id);
+
+    DeliveryListReadModel DeliveryList();
+
     DeliveryRecord RecordDeliveryReview(
         string id,
         ReviewVerdict verdict,
@@ -1951,7 +1970,9 @@ internal interface IEngineBoard
 internal sealed class FleetBoardAdapter(
     FleetBoard board,
     BoardQueryHandler queries,
-    BoardCommandHandler commands) : IEngineBoard
+    BoardCommandHandler commands,
+    DeliveryCommandHandler deliveryCommands,
+    DeliveryQueryHandler deliveryQueries) : IEngineBoard
 {
     public FleetTask AddTask(AddTaskRequest request) => commands.Add(request);
 
@@ -2024,9 +2045,13 @@ internal sealed class FleetBoardAdapter(
     public FleetTask Finish(string id, string summary, string? degradedReview, bool force) =>
         commands.Finish(id, summary, degradedReview, force);
 
-    public DeliveryRecord Deliver(string id, string actor) => board.Deliver(id, actor);
+    public DeliveryRecord Deliver(string id, string actor) => deliveryCommands.Deliver(id, actor);
 
-    public DeliveryRecord RefreshDelivery(string id, string actor) => board.RefreshDelivery(id, actor);
+    public DeliveryRecord RefreshDelivery(string id, string actor) => deliveryCommands.RefreshDelivery(id, actor);
+
+    public DeliveryStatusReadModel DeliveryStatus(string id) => deliveryQueries.Status(id);
+
+    public DeliveryListReadModel DeliveryList() => deliveryQueries.List();
 
     public DeliveryRecord RecordDeliveryReview(
         string id,
@@ -2034,9 +2059,9 @@ internal sealed class FleetBoardAdapter(
         string reviewer,
         string summary,
         string actor) =>
-        board.RecordDeliveryReview(id, verdict, reviewer, summary, actor);
+        deliveryCommands.RecordDeliveryReview(id, verdict, reviewer, summary, actor);
 
-    public FleetTask MergeDelivery(string id, string actor) => board.MergeDelivery(id, actor);
+    public FleetTask MergeDelivery(string id, string actor) => deliveryCommands.MergeDelivery(id, actor);
 
     public IntegrationResult Integrate(
         IReadOnlyList<string>? tasks,

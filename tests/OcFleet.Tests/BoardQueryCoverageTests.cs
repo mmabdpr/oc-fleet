@@ -429,7 +429,9 @@ public sealed class BoardQueryCoverageTests
         return new(
             board,
             new BoardQueryHandler(port),
-            new BoardCommandHandler(new FleetBoardWriteAdapter(board)));
+            new BoardCommandHandler(new FleetBoardWriteAdapter(board)),
+            new DeliveryCommandHandler(board),
+            new DeliveryQueryHandler(new FleetDeliveries(board.Root)));
     }
 
     private static FleetTask FleetTaskFor(string id) => new()
