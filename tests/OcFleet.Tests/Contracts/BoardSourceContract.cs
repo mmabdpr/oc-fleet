@@ -77,7 +77,7 @@ public abstract class BoardSourceContract : IDisposable
 /// </summary>
 public sealed class SqliteBoardSourceContract : BoardSourceContract
 {
-    protected override IBoardSource CreateSource() => new SqliteBoardSource();
+    protected override IBoardSource CreateSource() => new SqliteBoardSource(new SystemGitProbe());
 
     protected override void ArrangeInitializedBoard(string root) =>
         new SqliteBoardStore(root, create: true).EnsureCreated();
@@ -94,7 +94,7 @@ public sealed class SqliteBoardSourceContract : BoardSourceContract
 /// </summary>
 public sealed class RecordingBoardSourceContract : BoardSourceContract
 {
-    private readonly RecordingBoardSource _source = new(new SqliteBoardSource());
+    private readonly RecordingBoardSource _source = new(new SqliteBoardSource(new SystemGitProbe()));
 
     protected override IBoardSource CreateSource() => _source;
 

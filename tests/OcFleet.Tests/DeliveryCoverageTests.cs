@@ -3690,6 +3690,7 @@ public sealed class DeliveryCoverageTests
                 Process,
                 new DeliveryQueryHandler(deliveryRead ?? deliveries),
                 new DeliveryStateCommandHandler(deliveryWrite ?? deliveries),
+                new SystemGitProbe(),
                 readConfig);
         }
 
@@ -3860,7 +3861,7 @@ public sealed class DeliveryCoverageTests
             File.WriteAllText(Path.Combine(Root, "README.md"), "test\n");
             GitRunner.Ensure(Root, "add", "README.md");
             GitRunner.Ensure(Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
-            _ = FleetInitializer.Initialize(Root);
+            _ = FleetInitializer.Initialize(Root, new SystemGitProbe());
             Worktree = Path.Combine(Root, "worktree");
             Directory.CreateDirectory(Worktree);
         }

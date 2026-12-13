@@ -14,8 +14,9 @@ internal static class Composition
         var clock = new SystemClock();
         var stop = new StopRequestState();
         var store = new DaemonStore(fileSystem, clock);
-        var roots = new FleetRootLocator();
-        var boardSource = new SqliteBoardSource();
+        var git = new SystemGitProbe();
+        var roots = new FleetRootLocator(git);
+        var boardSource = new SqliteBoardSource(git);
         var boards = new FleetBoardStatusSource(boardSource);
         var configs = new FleetConfigLoader();
         var processes = new SystemProcessPort();

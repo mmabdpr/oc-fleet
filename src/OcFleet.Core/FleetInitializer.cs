@@ -10,26 +10,20 @@ public static class FleetInitializer
 
     public static InitResult Initialize(
         string root,
+        IGitProbe git,
         string? baseBranch = null,
         int? wipDoing = null,
         bool force = false) =>
-        Initialize(root, baseBranch, wipDoing, force, new SystemGitProbe());
+        Initialize(root, baseBranch, wipDoing, force, git, new SqliteBoardStoreFactory());
 
     public static InitResult Initialize(
         string root,
+        IGitProbe git,
         string? baseBranch,
         int? wipDoing,
         bool force,
         IBoardStoreFactory stores) =>
-        Initialize(root, baseBranch, wipDoing, force, new SystemGitProbe(), stores);
-
-    internal static InitResult Initialize(
-        string root,
-        string? baseBranch,
-        int? wipDoing,
-        bool force,
-        IGitProbe git) =>
-        Initialize(root, baseBranch, wipDoing, force, git, new SqliteBoardStoreFactory());
+        Initialize(root, baseBranch, wipDoing, force, git, stores);
 
     internal static InitResult Initialize(
         string root,
