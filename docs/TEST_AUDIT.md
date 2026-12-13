@@ -6,16 +6,15 @@ and `plugin/test`, classifies each by the boundary kinds defined in
 that are integrated in the sense used there: a test whose result depends on more
 than one non-trivial behavior of our own code.
 
-- Baseline: `dev` after the engine multi-root and attachment migration and the
-  plugin lifecycle, RPC/tool, and GUI-helper splits recorded below.
-- Scope: 57 .NET test files, the shared board-port contract suites under
-  `tests/OcFleet.Tests/Contracts`, and 34 plugin test files, plus the plugin
-  shared contract groups and setup/support files.
-- Verification: the counts below are carried from a full green run on the
-  baseline this register was written against; a documentation-only change does
-  not re-measure them. `dotnet test` reported 1,880 cases; the plugin node
-  suite reported 1,004 cases and the JSX suite 169 cases. Summary cases are run
-  cases; inventory counts are declaration counts.
+- Baseline: `dev` at `59536fb`, the merged tree measured for this revision.
+- Scope: 61 .NET test files, including the four shared board-port contract
+  suites under `tests/OcFleet.Tests/Contracts`, and 34 plugin test files, plus
+  the three plugin shared contract groups and setup/support files.
+- Verification: measured on this revision. `dotnet test --list-tests` lists
+  1,911 cases; the plugin node suite runs 1,004 cases and the JSX suite 169
+  cases. .NET inventory counts are declaration counts (`[Fact]` plus
+  `[Theory]`); plugin inventory counts are run cases, with the imported
+  contract cases counted on the contract rows.
 - This audit changes no production or test code. It is a documentation change
   only.
 - Follow-up owners are named by task title and scope, not by board identifier.
@@ -40,16 +39,20 @@ that currently depends on several non-trivial behaviors and is therefore a
 migration candidate. Many files mix kinds; the kind column reflects the
 dominant purpose per group, and the note column calls out exceptions.
 
-Test counts are declaration counts (facts plus theory declarations) or run
-cases as noted. A file with several test classes is listed once and its groups
-are named in the group column.
+Test counts are declaration counts (facts plus theory declarations) for .NET and
+run cases for the plugin, as noted above. A file with several test classes is
+listed once and its groups are named in the group column.
 
 ## Summary
 
 | Area | Files | Cases | Dominant kinds | Integrated clusters |
 | --- | --- | --- | --- | --- |
-| .NET tests | 57 | 1,880 | unit, collaboration, contract, thin boundary | 10 |
+| .NET tests | 61 | 1,911 | unit, collaboration, contract, thin boundary | 11 |
 | Plugin tests | 34 | 1,173 (1,004 node + 169 JSX) | unit, collaboration, contract, thin boundary | 2 |
+
+The .NET integrated-cluster figure counts the open register: A1–A10 and A12.
+The plugin figure counts A18 and A20. A13 is a deferred consolidation of
+contract-classified tests and is not an integrated cluster.
 
 The .NET suite is mostly healthy microtests, collaboration tests, contract
 tests, and thin boundary tests. The remaining integrated coverage sits in
@@ -68,10 +71,12 @@ replacement. The assertions that remain at a real boundary are thin.
 
 - **Engine multi-root (A11).** `MultiRootEngineTests` keeps one true-process
   boundary test, `OneEnginePingsEachRootWithoutRestart`, that asserts a ping and
-  version for each root and one return to the first root. The status counts,
-  task lists, tool output, context, and top-level-root assertions moved to
+  version for each root and one return to the first root. The status counts and
+  cross-root routing are covered by
   `EngineTests.Host_RoutesStatusAndBoardTasksToTheirOwnRootEngines` and
-  `EngineTests.Dispatch_Status_ReportsBoardCountsFromItsOwnRoot`.
+  `EngineTests.Dispatch_Status_ReportsBoardCountsFromItsOwnRoot`; tool output,
+  context, and top-level-root behavior are covered by the `Dispatch_Tool_*`,
+  `Dispatch_Context_*`, and host routing tests.
 - **Engine attachment round-trips (A15).** `EngineCoverageTests` no longer opens
   a board database for attachments. `EngineTests` collaboration tests
   (`Dispatch_AttachFile_*`, `Dispatch_Attachments_*`,
@@ -100,23 +105,26 @@ replacement. The assertions that remain at a real boundary are thin.
 
 ## Open migration register
 
-Each entry below is still open. It names the coupled non-trivial behaviors, the
-replacement coverage that already exists, the smallest replacement slice, and
-the owning follow-up. A1–A10 depend on the five C# port slices; A12, A18, and
-A20 have their seams and are waiting for their own slice.
+Each entry below is still open. It is classified as integrated coverage under
+R-0003: a migration candidate, not a fifth boundary kind, whose replacement
+slices are state-based unit, collaboration, and contract tests. Each entry
+names the coupled non-trivial behaviors, the replacement coverage that already
+exists, the smallest replacement slice, and the owning follow-up. A1–A10 depend
+on the five C# port slices; A12, A18, and A20 have their seams and are waiting
+for their own slice.
 
 | Item | Prerequisite | State |
 | --- | --- | --- |
-| A1–A10 | *Complete the git port and remove static git access*; *Extract board store port and move board construction to composition roots*; *Add a process port for quota, delivery, and sync*; *Add a filesystem port for file-backed Core state*; *Unify the clock port and remove remaining singleton defaults* | git, store, and process ports landed; filesystem and clock ports pending |
+| A1–A10 | *Complete the git port and remove static git access*; *Extract board store port and move board construction to composition roots*; *Add a process port for quota, delivery, and sync*; *Add a filesystem port for file-backed Core state*; *Unify the clock port and remove remaining singleton defaults* | git, store, and process ports landed; filesystem port in progress; clock port pending |
 | A12 | *Extract board read models and query handlers* | landed; migration remaining |
 | A18, A20 | *Extract plugin engine process, clock, and environment ports*; *Extract plugin filesystem ports for loading log and version lookup*; *Extract plugin server, session-state, and loop ports* | landed; migration remaining |
 
 The port chain runs in order: the git, store, and process ports are landed; then
 *Add a filesystem port for file-backed Core state*, then *Unify the clock port
 and remove remaining singleton defaults*. The filesystem and clock ports depend
-on the process port. The umbrella migration stays open: ten items still wait on
-the remaining C# port slices, and the other three have their seams and need
-their own slice.
+on the process port; the filesystem slice is in progress. The umbrella migration
+stays open: ten items still wait on the remaining C# port slices, and the other
+three have their seams and need their own slice.
 
 ### A1 — `BoardSmokeTests.CanInitializeClaimSubmitReviewAndFinish`
 
@@ -132,8 +140,8 @@ their own slice.
   and git port. Keep one initialize-to-status customer smoke.
 - Owner: *Migrate remaining integrated tests to unit, collaboration, and
   contract tests*; prerequisite: *Add a process port for quota, delivery, and
-  sync* (landed), with the filesystem and clock ports still pending; see the
-  register table.
+  sync* (landed), with the filesystem port in progress and the clock port
+  pending; see the register table.
 
 ### A2 — remaining `BoardSmokeTests`
 
@@ -153,8 +161,11 @@ their own slice.
   sync* (landed) for the claim/lease seam, alongside the git and store ports;
   see the register table.
 
-### A3 — `LifecycleCoverageTests` claim cluster (`ClaimNext*`)
+### A3 — `LifecycleCoverageTests` claim cluster (`ClaimNext*`, `ClaimTask*`)
 
+- Tests: the thirteen `ClaimNext*` integrated flows; the three `ClaimTask*`
+  cases (requested lease, cancelled dependency, active dependency) are
+  collaboration-classified and stay.
 - Coupled behaviors: backlog promotion by acceptance, fixed and automatic
   capacity, retry and lease accounting, worktree provisioning, and event
   logging.
@@ -203,8 +214,10 @@ verification, archive)
 
 ### A6 — `BehaviorTests` lifecycle flows
 
-- Tests: review rework, verify head, parallel claims, partial and stale
-  worktrees, claim rescan, worktree path rejection, plus quota/cache units.
+- Tests: `BlockedReviewCanBeReworkedAndFinished`,
+  `RefineCanRenameTaskWithoutPromotingIt`, `ObsoleteWorkIsCancelledNotBlocked`,
+  verify head, parallel claims, partial and stale worktrees, claim rescan,
+  worktree path rejection, plus quota/cache units.
 - Coupled behaviors: claim/lease, worktree provisioning and recovery, git
   state, review and verify policy, and quota selection.
 - Existing replacement: `FleetBoardCoverageTests`, `LifecycleCoverageTests`
@@ -238,7 +251,7 @@ verification, archive)
 
 ### A8 — `DeliveryCoverageTests` deliver, stacked-delivery, merge, and refresh clusters
 
-- Tests: the `Deliver*` group (77 declarations); the multi-outcome
+- Tests: the `Deliver*` group (86 declarations); the multi-outcome
   `MergeDelivery*` cases (24 declarations), including
   `MergeDeliveryRetargetsDeliveredChildToConfiguredBase`,
   `MergeDeliveryRecordsChildRetargetFailuresWithoutFailingTheMerge`,
@@ -372,19 +385,19 @@ verification, archive)
 
 ## .NET inventory
 
+Counts are `[Fact]` plus `[Theory]` declarations per file, measured with
+`rg -c '^\s*\[(Fact|Theory)'`; `dotnet test --list-tests` expands the theories
+and contract subclasses into the 1,911 cases in the summary.
+
 | File | Group / class | Count | Kind(s) | Note |
 | --- | --- | --- | --- | --- |
-| `AgentPromptTests.cs` | prompt content contract | 5 | Contract | Asserts agent prompt boundaries and coordinator guidance. |
-| `AgentPromptTests.cs` | `InstallScriptInstallsRootPromptsWithCoordinatorBoundary` | 1 | Boundary | Runs the install script against a temporary home. Keep thin. |
+| `AgentPromptTests.cs` | prompt content contract; install script | 6 | Contract / Boundary | Five prompt-boundary declarations plus the install-script run against a temporary home. |
 | `AllocationTests.cs` | allocation and disposal guards | 3 | Unit | Path sampling, bounded output, touch globs, dispose. |
 | `ArchitectureGuardrailTests.cs` | CQRS dependency-direction guard | 12 | Contract | Reads production types and pins handler dependencies to query, command, and coordination ports. |
 | `ArchitectureTests.cs` | project graph and DIP guards | 9 | Contract | Project references, static state, singleton allowlist, sealed classes, and the git port wiring. |
 | `AttachmentFileStoreTests.cs` | filesystem adapter | 53 | Boundary | Real temporary filesystem: symlinks, oversize, integrity. Keep thin. |
-| `AttachmentTests.cs` | metadata validation | — | Unit | Name, media type, and size rules. |
-| `AttachmentTests.cs` | board attach/list/open/remove | — | Collaboration | Recording file store; one behavior per command. |
-| `AttachmentTests.cs` | restart and schema upgrade | — | Boundary | Real database and filesystem. |
-| `BehaviorTests.cs` | lifecycle behavior flows | 11 | Integrated | A6. |
-| `BehaviorTests.cs` | quota and cache | 3 | Unit | Selection and cache behavior. |
+| `AttachmentTests.cs` | validation; board commands; restart and upgrade | 60 | Unit / Collaboration / Boundary | Validation helpers are unit; attach/list/open/remove and cleanup run through a recording store (collaboration); restart and legacy-schema upgrade use a real database and filesystem (boundary). |
+| `BehaviorTests.cs` | lifecycle flows; status/list read models; quota and cache | 17 | Integrated / Unit | Eleven integrated lifecycle flows (A6), including refine-without-promotion and cancelled-not-blocked; three status/list read-model units; three quota/cache units. |
 | `BoardCommandCoverageTests.cs` | board write command slice | 36 | Collaboration / Contract / Unit | Recording write port plus the real write adapter; read-only port shape units. |
 | `BoardQueryCoverageTests.cs` | board read query slice | 20 | Collaboration / Contract / Unit | Fake read port plus the real read adapter; read-only port shape units. |
 | `BoardRendererCoverageTests.cs` | text/markdown/html render | 10 | Unit | Board as fixture only. |
@@ -393,135 +406,93 @@ verification, archive)
 | `BoardStoreTests.cs` | store, probe, source, status source | 11 | Unit / Boundary | Real SQLite and temporary roots; status source read-port collaboration. |
 | `BoardSyncTests.cs` | plan/import/export/conflict | 16 | Collaboration | Fake kanban provider plus sync store. Focused. |
 | `CapacityTests.cs` | capacity arithmetic | 7 | Unit | Weights, auto capacity, disk pause, unknown facts. |
-| `CliTests.cs` | parser and dispatch | — | Unit | Command-line parsing. |
-| `CliTests.cs` | command to port | — | Collaboration | Fake console, environment, roots, board, initializer, quota, doctor. |
-| `CliTests.cs` | `System*` adapters (4) | 4 | Boundary / Contract | Real process, filesystem, and board adapters. |
 | `CliDispatchCoverageTests.cs` | CLI dispatch read/write split | 4 | Collaboration / Contract | Recording query and command ports plus the real composition root. |
-| `Contracts/*.cs` (`BoardStoreContract`, `BoardSourceContract`, `BoardProbeContract`, `BoardStoreFactoryContract`) | shared board-port contract suites | 17 declarations | Contract | Each suite runs against the real adapter and its in-memory or crash-test double. |
-| `CoreHelpersCoverageTests.cs` (`FleetRootCoverageTests`) | root and path helpers | — | Unit | Plus a real git/FS probe as boundary. |
-| `CoreHelpersCoverageTests.cs` (`FleetConfigCoverageTests`) | config load/defaults | — | Unit | No model identifiers. |
-| `CoreHelpersCoverageTests.cs` (`FleetInitializerCoverageTests`) | initialization | — | Collaboration | Real filesystem and git fixtures; exclude-file behavior. |
-| `CoreHelpersCoverageTests.cs` (`FleetDbContextDesignFactoryTests`) | EF design factory | — | Boundary | Context creation at the database boundary. |
-| `CoreHelpersCoverageTests.cs` (`FleetArchivesCoverageTests`, `FleetBoardArchiveCoverageTests`, `FleetBoardReviewsCoverageTests`, `FleetRuleReviewsCoverageTests`) | file stores and review state | — | Unit | Real filesystem fixtures; one behavior each. |
-| `DaemonTests.cs` | dispatch, parse, heartbeat | — | Unit | Daemon request handling. |
-| `DaemonTests.cs` | command to port | — | Collaboration | Fake process, filesystem, clock, signals, tick runner. |
-| `DaemonTests.cs` | `System*` adapters | — | Boundary / Contract | Environment, clock, filesystem, signal, process, handle, store. |
-| `DaemonDispatchCoverageTests.cs` | daemon dispatch read/write split | 4 | Collaboration / Contract | Recording board and tick ports plus the real status query adapter. |
-| `DeliveryCoverageTests.cs` | delivery store | 3 | Unit | Real file store fixture. |
-| `DeliveryCoverageTests.cs` | `SystemDeliveryProcessAdaptsGitAndProviderCommands` | 1 | Boundary / Contract | Adapter contract. Keep. |
-| `DeliveryCoverageTests.cs` | `Deliver*`, stacked delivery | 77 | Integrated | A8. |
-| `DeliveryCoverageTests.cs` | `MergeDelivery*` | 24 | Collaboration / Integrated | Multi-outcome merge, child-retarget, and failure-record cases; A8. |
-| `DeliveryCoverageTests.cs` | `RefreshDelivery*` | 24 | Collaboration / Unit | Provider payload mapping plus record persistence; multi-outcome cases in A8. |
-| `DeliveryCoverageTests.cs` | `RecordDeliveryReview*`, status, config fallback | 8 | Unit | Record validation, status projection, and config fallback. |
-| `DeliveryTests.cs` | commit message and sync reference | — | Unit | Subject formatting and reference rules. |
-| `DeliveryTests.cs` | base and stack order, state round-trip, legacy state | — | Unit | Pure ordering and persistence. |
-| `DeliveryTests.cs` | commit-subject extraction over real git | — | Boundary / Contract | Thin real repository fixture. |
+| `CliTests.cs` | parser, dispatch, adapters | 96 | Unit / Collaboration / Boundary | Parser and rendering units; command-to-port collaborations with fakes; five real `System*` and adapter boundary tests. |
+| `Contracts/*.cs` | shared board-port contract suites | 17 | Contract / Boundary | Four suites that run the same cases against each real adapter and its fake or crash-test double; 31 observed cases. |
+| `CoreHelpersCoverageTests.cs` | root, config, initializer, design factory, file stores | 62 | Unit / Collaboration / Boundary | Root helpers, config loading, initialization through real fixtures, EF design factory, and the file-backed archives and review stores. |
+| `DaemonDispatchCoverageTests.cs` | daemon dispatch read/write split | 5 | Collaboration / Contract | Recording board and tick ports plus the real status query adapter, including `BoardStatusSourceKeepsPauseStateFromQueryResult`. |
+| `DaemonTests.cs` | dispatch, parse, heartbeat, adapters | 107 | Unit / Collaboration / Boundary | Request handling and parsing units; fake process, filesystem, clock, signals, and tick runner; real environment, clock, filesystem, signal, process, handle, and store adapters. |
+| `DeliveryCoverageTests.cs` | delivery store; adapter; deliver, merge, refresh | 146 | Unit / Collaboration / Integrated | Delivery store units and thin adapter cases; `Deliver*` is 86 declarations, `MergeDelivery*` 24, and `RefreshDelivery*` 24, with the multi-outcome cases in A8. |
 | `DeliveryQueryCoverageTests.cs` | delivery read and command split | 20 | Unit / Collaboration / Contract | Read-only port shape, recording handlers, and the real delivery adapter. |
-| `EngineCoverageTests.cs` | pause/resume/status/loop/ticker | 7 | Unit | Loop preflight and state. |
+| `DeliveryTests.cs` | commit message, base/stack order, state | 29 | Unit / Boundary | Subject and reference formatting, pure ordering, state round-trip, and thin real-git subject extraction. |
+| `EngineCoverageTests.cs` | pause, resume, status, loop, ticker | 7 | Unit | Loop preflight and pause state. |
 | `EngineCqrsCoverageTests.cs` | engine dispatch read/write split | 4 | Collaboration / Contract | Recording query and command ports plus the real composition root. |
-| `EngineTests.cs` | `Host_*` parsing and dispatch | 19 | Unit | Host request routing, including per-root status and board-task routing. |
-| `EngineTests.cs` | `Dispatch_*` | 191 | Collaboration | Every command against fakes, including the attachment commands and per-root status. |
-| `EngineTests.cs` | `TaskCommandAdapter_*`, `DetailReadAdapter_*` | 5 | Contract | Thin attachment command and detail read adapters over a recording board port. |
-| `EngineTests.cs` | `BoardAdapter_*` | 39 | Contract | Per-member forwarding over a real SQLite board; A13 de-duplication candidate. |
-| `EngineTests.cs` | `ProgramMain*` | 3 | Unit / composition | Entry-point wiring only. |
-| `EngineTests.cs` | system adapters | — | Boundary / Contract | Console, environment, paths, git, process, SQLite, clock, capacity, config, initializer, quota, loop, rules, postmortems, reviews, ticker, sync. |
+| `EngineTests.cs` | host, dispatch, adapters | 322 | Unit / Collaboration / Contract / Boundary | `Host_*` 19, `Dispatch_*` 191, `BoardAdapter_*` 39, the thin attachment and detail adapters 5, `ProgramMain*` 3, and 65 remaining adapter contract and boundary cases. |
 | `EngineVisibilityTests.cs` | engine field visibility | 2 | Unit | Fields omitted until populated. |
-| `FleetBoardCoverageTests.cs` | board write/read | 31 | Unit | Add/update/refine/dependencies/list/get on real SQLite fixture. |
-| `FleetCapacityTests.cs` | weights, fixed/auto, bands, reasons, cache | 34 | Unit | Pure capacity decisions. |
-| `FleetCapacityTests.cs` | `DetectMapsRealMemoryAndDriveFreeSpace` | 1 | Boundary | Real OS facts. Keep thin. |
+| `FleetBoardCoverageTests.cs` | board write/read | 34 | Unit | Add/update/refine/dependencies/list/get on a real SQLite fixture. |
+| `FleetCapacityTests.cs` | capacity decisions; real OS facts | 35 | Unit / Boundary | Thirty-four pure decisions plus `DetectMapsRealMemoryAndDriveFreeSpace`. |
 | `FleetConfigTests.cs` | config load/defaults/round-trip | 2 | Unit | No model identifiers. |
 | `FleetDbContextSentinelTests.cs` | EF model mapping | 1 | Contract | Sentinel raw insert verifies the mapping. |
 | `FleetLoopTests.cs` | loop decisions, pause, backoff, rotation | 9 | Unit | Temporary pause/state files as fixture. |
 | `FleetPostmortemsCoverageTests.cs` | postmortem store | 9 | Unit | Persistence and missing-record behavior. |
-| `FleetQuotaCoverageTests.cs` | quota decisions | 14 | Unit / Collaboration | Includes fake process probes. |
+| `FleetQuotaCoverageTests.cs` | quota decisions | 15 | Unit / Collaboration | Includes fake process probes. |
 | `FleetRulesCoverageTests.cs` | rule store | 9 | Unit | Add/list/scope/archive/corrupt file. |
 | `FleetSyncModelsTests.cs` | sync models | 8 | Unit | Serialization and mapping. |
 | `FleetSyncStoreTests.cs` | sync store | 14 | Unit | Real file fixture. |
 | `FleetValuesTests.cs` | value objects | 19 | Unit | Pure. |
-| `GitPortTests.cs` | injected git port and real git adapter | 21 | Collaboration / Contract | Board, capacity, and board-source graphs use the injected port; the real adapter runs against a temporary repository. |
-| `IntegrationCoverageTests.cs` | `Integrate*` planning with fake git | 26 | Collaboration | Focused planner and state scenarios. |
-| `IntegrationCoverageTests.cs` | resolver/conflict cluster (2 `Integrate*` resolver cases + 5 `MergeOne*`) | 7 | Integrated | A9. |
-| `IntegrationCoverageTests.cs` | `GarbageCollect*` cluster | 7 | Integrated | A10. |
+| `GitPortTests.cs` | injected git port and real adapter | 21 | Collaboration / Contract | Board, capacity, and board-source graphs use the injected port; the real adapter runs against a temporary repository. |
+| `IntegrationCoverageTests.cs` | planning, resolver, GC | 41 | Collaboration / Integrated | Twenty-nine `Integrate*` planning cases with fake git (two in A9), five `MergeOne*` and the two resolver cases (A9), and seven `GarbageCollect*` cases (A10). |
 | `IntegrationTests.cs` | real-git merge and promote | 3 | Integrated | A7. |
-| `LifecycleCoverageTests.cs` | `ClaimNext*` | 13 | Integrated | A3. |
-| `LifecycleCoverageTests.cs` | `ClaimTaskUsesTheRequestedLease` | 1 | Collaboration | Direct claim and lease recorded through the board port. |
-| `LifecycleCoverageTests.cs` | `Submit*` | 2 | Integrated | A4. |
-| `LifecycleCoverageTests.cs` | `Finish*` | 16 | Integrated | A5. |
-| `LifecycleCoverageTests.cs` | `RecordReview*`, `RecordVerification*` | 2 | Integrated | A5. |
-| `LifecycleCoverageTests.cs` | `ArchiveSucceedsAfterANoDiffFinish` | 1 | Integrated | A5; no-diff finish followed by an archive assertion. |
-| `LifecycleCoverageTests.cs` | `StatusSummary*` | 4 | Unit | Stall and backlog projection over a board snapshot. |
-| `LifecycleCoverageTests.cs` | `ResolveBaseRef*` | 2 | Collaboration | Base-ref preference against a real git ref fixture. |
-| `LifecycleCoverageTests.cs` | `AttachSession*` | 1 | Collaboration | Session record and event through the board port. |
-| `LifecycleCoverageTests.cs` | `Heartbeat*` | 1 | Collaboration | Lease extension and inactive-task guard. |
-| `LifecycleCoverageTests.cs` | `Checkpoint*` | 1 | Collaboration | Checkpoint append and lease option. |
-| `LifecycleCoverageTests.cs` | `Handoff*` | 1 | Collaboration | Ready transition with checkpoint and event. |
-| `LifecycleCoverageTests.cs` | `ListProjection*`, `ListTasksKeeps*` | 3 | Unit | Finish-readiness read model over board records. |
-| `LifecycleCoverageTests.cs` | `Recover*`, `RequeueExpired*` | 3 | Collaboration | Expired-lease recovery and requeue over a board store. |
-| `LifecycleCoverageTests.cs` | `Retry*`, `Cancel*`, `Unblock*`, `LifecycleGuards*` | 4 | Unit | Status guards and retry-budget decisions. |
-| `LoopCoverageTests.cs` | clock, pause marker, decide, backoff, status | — | Unit | Temporary files as fixture. |
-| `LoopCoverageTests.cs` | session and process ports | — | Collaboration | Fake ports. |
-| `LoopCoverageTests.cs` | pause/lease files, legacy producer spawn | — | Boundary | Real filesystem and process. |
+| `LifecycleCoverageTests.cs` | claim, submit, finish, review, projections | 57 | Integrated / Collaboration / Unit | `ClaimNext*` 13 (A3), `ClaimTask*` 3 collaborations, `Submit*` 2 (A4), `Finish*` 16 and review/verification/archive (A5), plus status/list projections, recovery, and lifecycle guards. |
+| `LoopCoverageTests.cs` | loop decisions, ports, real files | 43 | Unit / Collaboration / Boundary | Clock, pause, decide, backoff, and status units; session and process-port collaborations; real pause/lease files and legacy producer spawn. |
 | `MetricsCoverageTests.cs` | stats aggregation | 4 | Unit | Real SQLite fixture. |
 | `MultiRootEngineTests.cs` | multi-root engine process | 1 | Boundary | Real engine process; asserts a ping/version for each root only. Keep thin. |
-| `NullableConfigurationTests.cs` | nullable reference type guard | 14 | Contract | Reads build files, source, and editorconfig so the setting cannot regress. |
-| `PersistenceCoverageTests.cs` | schema, model, entity round-trips, upgrade | 23 | Boundary | EF/SQLite boundary; appropriate. |
+| `NullableConfigurationTests.cs` | nullable reference type guard | 26 | Contract | Reads build files, source, and editorconfig so the setting cannot regress. |
+| `PersistenceCoverageTests.cs` | schema, model, round-trips, upgrade, models | 23 | Boundary / Unit | EF/SQLite boundary plus model serialization units. |
 | `PostmortemTests.cs` | postmortem store | 2 | Unit | Add/update/close, missing record. |
-| `ProcessRunnerTests.cs` | process adapter | 22 | Boundary | Real commands, streams, timeout/kill, truncation, shell, path lookup. Keep thin. |
-| `PublicDeliveryTests.cs` | redaction and section structure | 16 | Unit / Contract | No real provider or model values. |
+| `ProcessRunnerTests.cs` | process adapter | 23 | Boundary | Real commands, streams, timeout/kill, truncation, shell, path lookup. Keep thin. |
+| `PublicDeliveryTests.cs` | redaction and section structure | 21 | Unit / Contract | No real provider or model values. |
 | `QuotaVisibilityTests.cs` | quota visibility | 2 | Unit | Serialization. |
 | `RuleReviewTests.cs` | rule review store | 2 | Unit | Persistence. |
 | `RuleTests.cs` | rule store | 2 | Unit | Persistence and corrupt file. |
 | `SyncCommandCoverageTests.cs` | sync read and command split | 9 | Unit / Collaboration / Boundary | Read-only port shape, recording stores and providers, real file-backed write store. |
-| `SyncCoverageTests.cs` | `Plan*`, `Enable*`, `Status*` | 14 | Collaboration | Fake provider plus real store. |
-| `SyncCoverageTests.cs` | `Now*` integrated flows | 7 | Integrated | A12. |
-| `SyncCoverageTests.cs` | `Now*` focused guards | 6 | Unit / Collaboration | Disabled, lock contention, missing board, dry run, remote-missing record, pull-request skip. |
-| `SyncCoverageTests.cs` | `DisableTurnsSyncOffAndRecordsEvent` | 1 | Collaboration | Disable command through the store and event log. |
-| `SyncProvidersCoverageTests.cs` | provider selection, CLI arguments, parsing | 69 | Unit / Collaboration | Fake CLI, git, and clock. |
-| `SyncProvidersCoverageTests.cs` | `SystemPortsDelegateToRealProcesses` | 1 | Boundary | Real CLI binaries, no network. |
+| `SyncCoverageTests.cs` | plan, status, enable; `Now*` | 28 | Collaboration / Integrated | `Plan*`, `Enable*`, and `Status*` 14; `Now*` integrated flows 7 (A12); six focused `Now*` guards; the disable event. |
+| `SyncProvidersCoverageTests.cs` | provider selection, CLI arguments, parsing | 70 | Unit / Collaboration / Boundary | Sixty-nine fake-CLI, git, and clock cases plus `SystemPortsDelegateToRealProcesses`. |
 | `TickerTests.cs` | file lease | 3 | Boundary | Exclusive, takeover, stale. Keep thin. |
 
 ## Plugin inventory
 
+Counts are run cases. The three shared contract groups are invoked by a host
+suite, so their cases are counted on the contract rows and the host row counts
+only its own tests.
+
 | File | Group / describe | Count | Kind(s) | Note |
 | --- | --- | --- | --- | --- |
-| `contracts/engine-ports.ts` | clock, environment, and process port contracts (run via `engine.test.ts`) | 13 | Contract / Boundary | Real clock and environment; thin real-process cwd, env, stdin, and exit checks. |
-| `contracts/filesystem.ts` | filesystem adapter contracts (run via `loading-log.test.ts`) | 21 | Contract / Boundary | Real temporary filesystem; the in-memory fake is support, not a contract subject. |
-| `contracts/session-client.ts` | session-client and id adapter contracts (run via `server-boundary-lifecycle.test.ts`) | 14 | Contract | Fake session host; host failures reach the caller. |
+| `contracts/engine-ports.ts` | clock, ids, environment, and process port contracts (run via `engine.test.ts`) | 42 | Contract / Boundary | Real clock and environment; thin real-process cwd, env, stdin, and exit checks. |
+| `contracts/filesystem.ts` | filesystem adapter contracts (run via `loading-log.test.ts`) | 44 | Contract / Boundary | Real temporary filesystem; the in-memory fake is support, not a contract subject. |
+| `contracts/session-client.ts` | session-client and id adapter contracts (run via `server-boundary-lifecycle.test.ts`) | 56 | Contract | Fake session host; host failures reach the caller. |
+| `attachments-ui-actions.test.ts` | attachment model and commands | 52 | Unit / Collaboration | Model derivation units and command collaborations through fake ports. |
 | `attachments.test.ts` | attachment tool contract | 6 | Contract | Narrow inputs and typed RPC through a fake engine. |
-| `attachments-ui-actions.test.ts` | attachment model | — | Unit | Model derivation. |
-| `attachments-ui-actions.test.ts` | attachment commands | — | Collaboration | Fake ports. |
-| `attachments-ui.test.tsx` | GUI attachment ports and board wiring | — | Collaboration | Shell host and call-port doubles. |
-| `attachments-ui.test.tsx` | GUI browser picker | — | Unit | Browser picker state machine with document/window doubles. |
-| `attachments-ui.test.tsx` | GUI task detail, TUI attachment boundary and detail | — | Unit / Boundary | Render assertions are unit; the local reader group uses a real temporary file. |
+| `attachments-ui.test.tsx` | GUI attachment ports, board wiring, picker, detail | 64 | Collaboration / Unit / Boundary | Shell host and call-port doubles; browser picker state machine; render assertions are unit and the local reader group uses a real temporary file. |
 | `boundary-guard.test.ts` | source-module classification guard | 13 | Contract | Shared manifest, list overlap, and the exported ESLint rule against look-alike specifiers. |
 | `coverage-merge.test.ts` | coverage merge and gate | 8 | Unit | Merge precedence, missing file, threshold. |
 | `engine-ensure.test.ts` | engine ensure/restart | 5 | Collaboration | Version/protocol mismatch, restart, incompatibility. |
-| `engine.test.ts` | process port and JSON-RPC client | 41 | Collaboration / Contract | Fake child, stream, spawner; real filesystem for candidate resolution; imports the engine-port contracts. |
+| `engine.test.ts` | process port and JSON-RPC client | 45 | Collaboration / Contract | Fake child, stream, spawner; real filesystem for candidate resolution. The imported contract cases are counted on the contract row. |
 | `fleet-guard.test.ts` | command guard | 9 | Unit | Direct, absolute, wrapped commands; depth; identity. |
 | `fleet-state.test.ts` | board error classification | 5 | Unit | Missing board and error states. |
 | `gui-board.test.ts` | lanes, spinner, navigation, reset | 9 | Unit | Pure helpers. |
 | `gui-controller.test.ts` | controller helpers, detail, refresh, rules, setup | 76 | Unit / Collaboration | Fake ports; header-line and delivery-metadata tests are split by helper and field group. |
 | `gui-ipc.test.ts` | IPC bridge and schema | 12 | Collaboration / Contract | Injected HTTP and timer port; schema validation. |
-| `gui.test.tsx` | GUI shell | 33 | Collaboration | Wiring and registration tests are integrated (A20). |
+| `gui.test.tsx` | GUI shell | 39 | Collaboration / Integrated | Wiring and registration tests are integrated (A20). |
 | `harness.test.tsx` | harness verification | 1 | Unit | Solid/DOM test harness. |
-| `loading-log.test.ts` | JSONL append/rotate/redaction | 7 | Boundary / Unit | Real filesystem; sanitization unit. Keep thin. |
+| `loading-log.test.ts` | JSONL append/rotate/redaction | 14 | Boundary / Unit | Real filesystem and sanitization units. The imported contract cases are counted on the contract row. |
 | `loop-session.test.ts` | session migration, parent selection, eligibility | 50 | Unit / Collaboration | Fake session operations. |
 | `plugin-version.test.ts` | package metadata and version formatting | 9 | Unit / Contract | No model identifiers. |
 | `rpc.test.ts` | RPC wire schema | 6 | Contract | Methods, required/closed fields, replies. |
-| `server-boundary-lifecycle.test.ts` | registration, tool delegation, guard, readiness, tick admission, cleanup, composition | 15 | Collaboration | One behavior per surface; the single composition smoke stays. |
+| `server-boundary-lifecycle.test.ts` | registration, tool delegation, guard, readiness, tick admission, cleanup, composition | 15 | Collaboration | One behavior per surface; the single composition smoke stays. The imported contract cases are counted on the contract row. |
 | `server-boundary-rpc.test.ts` | per-method and per-outcome RPC | 23 | Collaboration | Ping, ensure, call log/board/list/counts/status, pause/resume, and loop outcomes. |
 | `server-boundary-tick.test.ts` | preflight, pause, compaction, rotation, errors, timer, lease | 90 | Collaboration / Integrated | Focused scenarios; five multi-outcome rotation, compaction, archive, and lease scenarios remain (A18). |
 | `server-boundary-tool.test.ts` | root resolution, engine failures, ticker, pause, tick | 17 | Collaboration | One test per failure mode plus focused tick and pause tests. |
-| `server-boundary.test.ts` | RPC/tool read-write separation | 17 | Contract / Collaboration | Classifies each RPC method and proves query tools mutate no board or session state. |
+| `server-boundary.test.ts` | RPC/tool read-write separation | 79 | Contract / Collaboration | Classifies each RPC method and proves query tools mutate no board or session state. |
 | `tui-controller.test.ts` | dialog tracker, route, dispatch, action API | 58 | Unit / Collaboration | Fake ports. |
 | `tui-format.test.ts` | clamp, bars, sparkline, percent, time, truncate | 20 | Unit | Pure formatting. |
 | `tui-keys.test.ts` | command keys | 37 | Collaboration | Fake actions. |
 | `tui-panel.test.ts` | panel actions, selection, scroll | 12 | Unit / Collaboration | Focused. |
 | `tui-parity.test.ts` | cross-surface parity | 8 | Contract | Shared format and model behavior. |
 | `tui-view.test.ts` | header, pause, tick, capacity, detail, footer | 76 | Unit | View models. |
-| `tui.test.tsx` | board shell, detail, interaction wiring, host wiring | 55 | Unit / Collaboration | The populated-panel render is multi-region (A20). |
+| `tui.test.tsx` | board shell, detail, interaction wiring, host wiring | 65 | Unit / Collaboration / Integrated | The populated-panel render is multi-region (A20). |
 | `ui-actions.test.ts` | task actions, menus, rules | 51 | Unit / Collaboration | Fake action API; refine tests split by field and abort path. |
-| `ui-model.test.ts` | detail, delivery, sync, loop, quota, stats | 35 | Unit | View models. |
+| `ui-model.test.ts` | detail, delivery, sync, loop, quota, stats | 47 | Unit | View models. |
 | `ui-parity.test.ts` | command registry, sync fields, detail sections | 6 | Contract | Cross-surface parity. |
 | `version-label.test.ts` | placeholders, trim, zero | 4 | Unit | Pure formatting. |
 | `setup.ts` | test setup | — | Infrastructure | Not a test. |
@@ -538,7 +509,7 @@ Only the open items remain here.
 1. A1–A10: claim, submit, finish, worktree recovery, delivery, and GC units
    plus collaboration tests through the ported seams; keep two or three
    real-git adapter tests. The git, store, and process ports are in place; the
-   filesystem and clock ports follow them.
+   filesystem port is in progress and the clock port follows it.
 2. A12: sync conflict and baseline units; one collaboration test per `Now`
    mode.
 
@@ -557,8 +528,8 @@ Only the open items remain here.
 ### Sequencing constraints
 
 - The C# port slices have landed the git, store, and process ports. The
-  filesystem and clock ports remain, and depend on the process port; A1–A10
-  wait on that chain.
+  filesystem port is in progress and the clock port remains; both depend on the
+  process port, and A1–A10 wait on that chain.
 - The three plugin port slices have landed, so A18 and A20 have their seams.
 - The contract-suite task has landed, so A8 and A13 have contract-backed
   doubles.
@@ -610,11 +581,11 @@ each claimed behavior also has its own assertion.
 
 | Owner (task title) | Scope | State |
 | --- | --- | --- |
-| *Migrate remaining integrated tests to unit, collaboration, and contract tests* | Executes the open A1–A10, A12, A18, and A20 slices in the priority order above. | Umbrella; four slices landed. |
+| *Migrate remaining integrated tests to unit, collaboration, and contract tests* | Executes the open A1–A10, A12, A18, and A20 slices in the priority order above. | Umbrella; four slices landed across seven items (A11, A14, A15, A16, A17, A19, A21). |
 | *Complete the git port and remove static git access* | Provides the injectable git seam needed by P0. | Landed. |
 | *Extract board store port and move board construction to composition roots* | Provides the board store seam and composition roots needed by P0. | Landed. |
 | *Add a process port for quota, delivery, and sync* | Provides the process seam needed by P0. | Landed. |
-| *Add a filesystem port for file-backed Core state* | Provides the file-backed Core seam needed by P0. | Pending. |
+| *Add a filesystem port for file-backed Core state* | Provides the file-backed Core seam needed by P0. | In progress. |
 | *Unify the clock port and remove remaining singleton defaults* | Provides the clock seam needed by P0. | Pending. |
 | *Extract plugin engine process, clock, and environment ports* | Provides the injectable plugin process and environment seams needed by P1. | Landed. |
 | *Extract plugin filesystem ports for loading log and version lookup* | Provides the injectable plugin filesystem seam needed by P1. | Landed. |
@@ -624,8 +595,8 @@ each claimed behavior also has its own assertion.
 | *Extract board read models and query handlers* | Supplies the read-side projections used by A12. | Landed. |
 
 The remaining rows unblock in order: *Add a filesystem port for file-backed Core
-state*, then *Unify the clock port and remove remaining singleton defaults*;
-the filesystem and clock ports depend on the landed process port.
+state*, in progress, then *Unify the clock port and remove remaining singleton
+defaults*; both depend on the landed process port.
 
 The board holds the dependency edges and identifiers for these owners. They are
 omitted here deliberately so that this tracked file stays free of board
