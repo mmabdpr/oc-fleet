@@ -23,9 +23,18 @@ public static class FleetQuota
         IClock clock,
         IProcessRunner processes,
         bool refresh = false,
+        int? maxAgeSeconds = null) =>
+        Probe(root, clock, processes, new SystemFleetFileSystem(), refresh, maxAgeSeconds);
+
+    public static QuotaPlan Probe(
+        string root,
+        IClock clock,
+        IProcessRunner processes,
+        IFleetFileSystem files,
+        bool refresh = false,
         int? maxAgeSeconds = null)
     {
-        var config = FleetConfig.Load(root);
+        var config = FleetConfig.Load(root, files);
         if (!config.ReviewModels.IsConfigured)
         {
             return UnconfiguredPlan(clock);
@@ -35,7 +44,7 @@ public static class FleetQuota
         var maxAge = maxAgeSeconds ?? config.QuotaCacheSeconds;
         if (!refresh)
         {
-            var cached = ReadCache(cachePath);
+            var cached = ReadCache(cachePath, files);
             if (cached is not null
                 && FleetTime.Parse(cached.GeneratedAt) is { } cachedAt
                 && (clock.UtcNow - cachedAt).TotalSeconds < maxAge)
@@ -85,20 +94,23 @@ public static class FleetQuota
             report.Dispose();
         }
 
-        WriteCache(cachePath, plan);
+        WriteCache(cachePath, plan, files);
         return plan;
     }
 
-    public static QuotaPlan Cached(string root, IClock clock)
+    public static QuotaPlan Cached(string root, IClock clock) =>
+        Cached(root, clock, new SystemFleetFileSystem());
+
+    public static QuotaPlan Cached(string root, IClock clock, IFleetFileSystem files)
     {
-        var config = FleetConfig.Load(root);
+        var config = FleetConfig.Load(root, files);
         if (!config.ReviewModels.IsConfigured)
         {
             return UnconfiguredPlan(clock);
         }
 
         var cachePath = Path.Combine(root, FleetRoot.FleetDir, "cache", "quota.json");
-        var cached = ReadCache(cachePath);
+        var cached = ReadCache(cachePath, files);
         if (cached is not null)
         {
             return cached with { Cached = true };
@@ -285,16 +297,16 @@ public static class FleetQuota
         }
     }
 
-    private static QuotaPlan? ReadCache(string path)
+    private static QuotaPlan? ReadCache(string path, IFleetFileSystem files)
     {
-        if (!File.Exists(path))
+        if (!files.FileExists(path))
         {
             return null;
         }
 
         try
         {
-            return JsonSerializer.Deserialize<QuotaPlan>(File.ReadAllText(path), FleetJson.Options);
+            return JsonSerializer.Deserialize<QuotaPlan>(files.ReadAllText(path), FleetJson.Options);
         }
         catch (Exception exception) when (exception is IOException or JsonException)
         {
@@ -302,11 +314,11 @@ public static class FleetQuota
         }
     }
 
-    private static void WriteCache(string path, QuotaPlan plan)
+    private static void WriteCache(string path, QuotaPlan plan, IFleetFileSystem files)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllText(
+        files.CreateDirectory(Path.GetDirectoryName(path)!);
+        files.WriteAllText(
             path,
-            JsonSerializer.Serialize(plan with { Cached = false }, FleetJson.Options) + Environment.NewLine);
+            JsonSerializer.Serialize(plan with { Cached = false }, FleetJson.Options) + files.NewLine);
     }
 }
