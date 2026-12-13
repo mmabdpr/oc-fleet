@@ -256,13 +256,14 @@ public sealed class FleetValuesTests
         var local = new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.FromHours(2));
         Assert.Equal("2026-01-02T01:04:05Z", FleetTime.Format(local));
 
-        var now = FleetTime.Parse(FleetTime.UtcNow());
+        var now = FleetTime.Parse(FleetTime.Format(DateTimeOffset.UtcNow));
         Assert.NotNull(now);
         Assert.Equal(TimeSpan.Zero, now.Value.Offset);
 
-        var future = FleetTime.Parse(FleetTime.MinutesFromNow(10));
-        Assert.NotNull(future);
-        Assert.InRange(future.Value, DateTimeOffset.UtcNow.AddMinutes(9), DateTimeOffset.UtcNow.AddMinutes(11));
+        var offset = FleetTime.Parse("2026-01-02T03:04:05+02:00");
+        Assert.NotNull(offset);
+        Assert.Equal(TimeSpan.Zero, offset.Value.Offset);
+        Assert.Equal(new DateTimeOffset(2026, 1, 2, 1, 4, 5, TimeSpan.Zero), offset.Value);
 
         Assert.Null(FleetTime.Parse(null));
         Assert.Null(FleetTime.Parse("  "));

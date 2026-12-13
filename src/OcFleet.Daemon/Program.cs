@@ -22,7 +22,7 @@ internal sealed class DaemonHost(
     IRootLocator roots,
     IDaemonFileSystem fileSystem,
     IProcessPort processes,
-    IDaemonClock clock,
+    IClock clock,
     StopRequestState stop,
     ISignalSource signals,
     IConfigLoader configs,
@@ -378,7 +378,8 @@ internal sealed class DaemonHost(
 internal sealed class DaemonTickRunner(
     IDaemonFileSystem fileSystem,
     IProcessPort processes,
-    IDaemonClock clock,
+    IClock clock,
+    IElapsedTimerFactory timers,
     StopRequestState stop,
     IBoardStatusSource boards,
     IConfigLoader configs,
@@ -439,7 +440,7 @@ internal sealed class DaemonTickRunner(
 
             var config = configs.Load(root);
             var timeout = TimeSpan.FromMinutes(options.ResolveTimeoutMinutes() ?? config.MaxTickMinutes);
-            var started = clock.StartTimer();
+            var started = timers.Start();
             var stdoutPath = Path.Combine(loopDirectory, "last_tick.stdout");
             var stderrPath = Path.Combine(loopDirectory, "last_tick.stderr");
             store.Log(root, "tick start: " + string.Join(' ', command.Take(7)) + " …");
@@ -628,7 +629,7 @@ internal sealed class DaemonTickRunner(
 }
 
 /// <summary>Reads and writes the daemon state files through the filesystem port.</summary>
-internal sealed class DaemonStore(IDaemonFileSystem fileSystem, IDaemonClock clock)
+internal sealed class DaemonStore(IDaemonFileSystem fileSystem, IClock clock)
 {
     public DaemonState ReadState(string root)
     {
@@ -958,12 +959,13 @@ internal sealed class FleetBoardStatusReadPort(OcFleet.Core.IBoardSource boards)
 internal sealed class FleetBoardStatusSource(
     OcFleet.Core.IBoardSource boards,
     IBoardStatusReadPort statusRead,
-    IFleetFileSystem files) : IBoardStatusSource
+    IFleetFileSystem files,
+    IClock clock) : IBoardStatusSource
 {
     public BoardStatus Status(string root)
     {
         var status = statusRead.ReadStatus(root).Status;
-        var pause = new FleetLoop(root, boards, new SqliteBoardProbe(), files).PauseState();
+        var pause = new FleetLoop(root, clock, boards, new SqliteBoardProbe(), files).PauseState();
         if (!pause.Paused)
         {
             return status;
@@ -981,15 +983,6 @@ internal sealed class FleetBoardStatusSource(
     }
 }
 
-internal interface IDaemonClock
-{
-    DateTimeOffset UtcNow { get; }
-
-    void Sleep(TimeSpan duration);
-
-    IElapsedTimer StartTimer();
-}
-
 internal interface IElapsedTimer
 {
     TimeSpan Elapsed { get; }
@@ -997,13 +990,14 @@ internal interface IElapsedTimer
     void Stop();
 }
 
-internal sealed class SystemClock : IDaemonClock
+internal interface IElapsedTimerFactory
 {
-    public DateTimeOffset UtcNow => DateTimeOffset.UtcNow;
+    IElapsedTimer Start();
+}
 
-    public void Sleep(TimeSpan duration) => Thread.Sleep(duration);
-
-    public IElapsedTimer StartTimer() => new SystemElapsedTimer(Stopwatch.StartNew());
+internal sealed class SystemElapsedTimerFactory : IElapsedTimerFactory
+{
+    public IElapsedTimer Start() => new SystemElapsedTimer(Stopwatch.StartNew());
 }
 
 internal sealed class SystemElapsedTimer(Stopwatch stopwatch) : IElapsedTimer

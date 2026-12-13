@@ -10,28 +10,31 @@ public static class FleetInitializer
 
     public static InitResult Initialize(
         string root,
+        IClock clock,
         IGitProbe git,
         IFleetFileSystem files,
         string? baseBranch = null,
         int? wipDoing = null,
         bool force = false) =>
-        Initialize(root, baseBranch, wipDoing, force, git, new SqliteBoardStoreFactory(), files);
+        Initialize(root, baseBranch, wipDoing, force, clock, git, new SqliteBoardStoreFactory(), files);
 
     public static InitResult Initialize(
         string root,
+        IClock clock,
         IGitProbe git,
         IFleetFileSystem files,
         string? baseBranch,
         int? wipDoing,
         bool force,
         IBoardStoreFactory stores) =>
-        Initialize(root, baseBranch, wipDoing, force, git, stores, files);
+        Initialize(root, baseBranch, wipDoing, force, clock, git, stores, files);
 
     internal static InitResult Initialize(
         string root,
         string? baseBranch,
         int? wipDoing,
         bool force,
+        IClock clock,
         IGitProbe git,
         IBoardStoreFactory stores,
         IFleetFileSystem files)
@@ -88,10 +91,10 @@ public static class FleetInitializer
 
             if (database.GetMeta("initialized_at") is null)
             {
-                database.SetMeta("initialized_at", FleetTime.UtcNow());
+                database.SetMeta("initialized_at", FleetTime.Format(clock.UtcNow));
             }
 
-            database.LogEvent(null, "init", "fleetctl", new { base_branch = chosenBase });
+            database.LogEvent(clock, null, "init", "fleetctl", new { base_branch = chosenBase });
             database.SaveChanges();
             transaction.Commit();
         }

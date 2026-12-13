@@ -22,6 +22,7 @@ public sealed record SyncEvent
 /// </summary>
 public sealed class FleetSyncStore(
     string root,
+    IClock clock,
     IFleetFileSystem files,
     Action<string>? deleteFile = null)
 {
@@ -36,6 +37,7 @@ public sealed class FleetSyncStore(
     private readonly string _eventsPath = FleetRoot.SyncEventsPath(root);
     private readonly string _statePath = FleetRoot.SyncStatePath(root);
     private readonly string _lockPath = FleetRoot.SyncLockPath(root);
+    private readonly IClock _clock = clock;
     private readonly IFleetFileSystem _files = files;
     private readonly Action<string> _deleteFile = deleteFile ?? files.DeleteFile;
 
@@ -119,16 +121,16 @@ public sealed class FleetSyncStore(
     public Stream AcquireLock()
     {
         _files.CreateDirectory(Path.GetDirectoryName(_lockPath)!);
-        var deadline = DateTime.UtcNow.AddSeconds(5);
+        var deadline = _clock.UtcNow.AddSeconds(5);
         while (true)
         {
             try
             {
                 return _files.OpenExclusive(_lockPath);
             }
-            catch (IOException) when (DateTime.UtcNow < deadline)
+            catch (IOException) when (_clock.UtcNow < deadline)
             {
-                Thread.Sleep(50);
+                _clock.Sleep(TimeSpan.FromMilliseconds(50));
             }
             catch (IOException)
             {

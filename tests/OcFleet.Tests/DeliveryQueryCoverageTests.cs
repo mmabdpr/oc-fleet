@@ -49,7 +49,7 @@ public sealed class DeliveryQueryCoverageTests
     {
         // Arrange
         using var temp = new TempDir();
-        var handler = new DeliveryQueryHandler(new FleetDeliveries(temp.Root));
+        var handler = new DeliveryQueryHandler(new FleetDeliveries(temp.Root, TestClocks.Real()));
 
         // Act
         var model = handler.Status("T-0001");
@@ -126,7 +126,7 @@ public sealed class DeliveryQueryCoverageTests
     {
         // Arrange
         using var temp = new TempDir();
-        var store = new FleetDeliveries(temp.Root);
+        var store = new FleetDeliveries(temp.Root, TestClocks.Real());
         var record = DeliveryRecordFor("T-0006");
         _ = store.Save(record);
         var handler = new DeliveryQueryHandler(store);
@@ -294,7 +294,7 @@ public sealed class DeliveryQueryCoverageTests
     {
         // Arrange
         using var temp = new TempDir();
-        _ = FleetInitializer.Initialize(temp.Root, new SystemGitProbe(), TestFiles.FileSystem);
+        _ = FleetInitializer.Initialize(temp.Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
         var board = TestBoards.Open(temp.Root);
         var port = new FakeCommandPort();
         var adapter = EngineAdapter(board, port, new FakeReadPort());
@@ -312,7 +312,7 @@ public sealed class DeliveryQueryCoverageTests
     {
         // Arrange
         using var temp = new TempDir();
-        _ = FleetInitializer.Initialize(temp.Root, new SystemGitProbe(), TestFiles.FileSystem);
+        _ = FleetInitializer.Initialize(temp.Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
         var board = TestBoards.Open(temp.Root);
         var port = new FakeCommandPort();
         var adapter = EngineAdapter(board, port, new FakeReadPort());
@@ -330,7 +330,7 @@ public sealed class DeliveryQueryCoverageTests
     {
         // Arrange
         using var temp = new TempDir();
-        _ = FleetInitializer.Initialize(temp.Root, new SystemGitProbe(), TestFiles.FileSystem);
+        _ = FleetInitializer.Initialize(temp.Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
         var board = TestBoards.Open(temp.Root);
         var port = new FakeCommandPort();
         var adapter = EngineAdapter(board, port, new FakeReadPort());
@@ -355,7 +355,7 @@ public sealed class DeliveryQueryCoverageTests
     {
         // Arrange
         using var temp = new TempDir();
-        _ = FleetInitializer.Initialize(temp.Root, new SystemGitProbe(), TestFiles.FileSystem);
+        _ = FleetInitializer.Initialize(temp.Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
         var board = TestBoards.Open(temp.Root);
         var port = new FakeCommandPort();
         var adapter = EngineAdapter(board, port, new FakeReadPort());
@@ -373,7 +373,7 @@ public sealed class DeliveryQueryCoverageTests
     {
         // Arrange
         using var temp = new TempDir();
-        _ = FleetInitializer.Initialize(temp.Root, new SystemGitProbe(), TestFiles.FileSystem);
+        _ = FleetInitializer.Initialize(temp.Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
         var board = TestBoards.Open(temp.Root);
         var record = DeliveryRecordFor("T-0001");
         var reads = new FakeReadPort { Delivery = record };
@@ -392,7 +392,7 @@ public sealed class DeliveryQueryCoverageTests
     {
         // Arrange
         using var temp = new TempDir();
-        _ = FleetInitializer.Initialize(temp.Root, new SystemGitProbe(), TestFiles.FileSystem);
+        _ = FleetInitializer.Initialize(temp.Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
         var board = TestBoards.Open(temp.Root);
         var records = new[] { DeliveryRecordFor("T-0001"), DeliveryRecordFor("T-0002") };
         var reads = new FakeReadPort { Deliveries = records };
@@ -410,12 +410,13 @@ public sealed class DeliveryQueryCoverageTests
     {
         // Arrange
         using var temp = new TempDir();
-        _ = FleetInitializer.Initialize(temp.Root, new SystemGitProbe(), TestFiles.FileSystem);
+        _ = FleetInitializer.Initialize(temp.Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
         var record = DeliveryRecordFor("T-0001");
         var read = new FakeReadPort { Delivery = record };
         var board = new FleetBoard(
             temp.Root,
             new SqliteBoardStore(temp.Root),
+            TestClocks.Real(),
             FleetConfig.Load(temp.Root),
             new FileSystemAttachmentStore(temp.Root),
             new SystemDeliveryProcess(TestProcesses.Runner(), new SystemGitProbe()),

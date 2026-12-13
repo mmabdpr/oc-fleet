@@ -525,7 +525,7 @@ public sealed class BoardRendererCoverageTests
             GitRunner.Ensure(Root, "init", "-q", "--initial-branch=main");
             GitRunner.Ensure(Root, "config", "user.email", "fleet@example.test");
             GitRunner.Ensure(Root, "config", "user.name", "Fleet Test");
-            _ = FleetInitializer.Initialize(Root, new SystemGitProbe(), TestFiles.FileSystem);
+            _ = FleetInitializer.Initialize(Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
         }
 
         public string Root { get; }

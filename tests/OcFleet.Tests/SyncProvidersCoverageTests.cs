@@ -19,10 +19,10 @@ public sealed class SyncProvidersCoverageTests
     [Fact]
     public void CreateSelectsProviderCaseInsensitivelyAndRejectsUnknown()
     {
-        Assert.IsType<GithubKanbanProvider>(KanbanProviders.Create(Root, "  GitHub ", new SystemGitProbe(), new FakeProcess()));
-        Assert.IsType<GitlabKanbanProvider>(KanbanProviders.Create(Root, "GITLAB", new SystemGitProbe(), new FakeProcess()));
+        Assert.IsType<GithubKanbanProvider>(KanbanProviders.Create(Root, "  GitHub ", new SystemGitProbe(), new FakeProcess(), TestClocks.Real()));
+        Assert.IsType<GitlabKanbanProvider>(KanbanProviders.Create(Root, "GITLAB", new SystemGitProbe(), new FakeProcess(), TestClocks.Real()));
 
-        var exception = Assert.Throws<FleetException>(() => KanbanProviders.Create(Root, "jira", new SystemGitProbe(), new FakeProcess()));
+        var exception = Assert.Throws<FleetException>(() => KanbanProviders.Create(Root, "jira", new SystemGitProbe(), new FakeProcess(), TestClocks.Real()));
         Assert.Equal("sync_unsupported", exception.Code);
         Assert.Contains("jira", exception.Message, StringComparison.Ordinal);
     }
@@ -76,7 +76,7 @@ public sealed class SyncProvidersCoverageTests
         Assert.Equal(0, version.ExitCode);
         Assert.Contains("git version", version.StdOut, StringComparison.Ordinal);
 
-        Assert.NotNull(FleetTime.Parse(SystemSyncClock.Instance.UtcNow()));
+        Assert.True(new SystemClock().UtcNow > DateTimeOffset.UnixEpoch);
         Assert.Equal(git, new SyncCli(processes).Require("git"));
     }
 
@@ -1618,7 +1618,7 @@ public sealed class SyncProvidersCoverageTests
     {
         public GithubHarness()
         {
-            Provider = new GithubKanbanProvider(Root, new SyncCli(Process), new FixedClock(Now));
+            Provider = new GithubKanbanProvider(Root, new SyncCli(Process), TestClocks.Fixed(Now));
         }
 
         public FakeProcess Process { get; } = new();
@@ -1711,8 +1711,12 @@ public sealed class SyncProvidersCoverageTests
             new(0, []);
     }
 
-    private sealed class FixedClock(string value) : ISyncClock
+    private sealed class FakeClock : IClock
     {
-        public string UtcNow() => value;
+        public DateTimeOffset UtcNow => new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+        public void Sleep(TimeSpan duration)
+        {
+        }
     }
 }

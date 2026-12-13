@@ -93,7 +93,7 @@ public sealed class SyncCoverageTests
         _ = service.Now();
 
         var board = TestBoards.Open(repo.Root);
-        var store = new FleetSyncStore(repo.Root, TestFiles.FileSystem);
+        var store = new FleetSyncStore(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
         var links = store.LoadLinks();
         var taskIds = links.Links.ToDictionary(link => link.RemoteId, link => link.TaskId, StringComparer.Ordinal);
 
@@ -209,7 +209,7 @@ public sealed class SyncCoverageTests
         SetStatus(repo.Root, done.Id, TaskStatus.Done);
         var linked = board.AddTask(new AddTaskRequest { Title = "linked", Acceptance = "done" });
         provider.Items.Add(Issue("301", "linked issue"));
-        new FleetSyncStore(repo.Root, TestFiles.FileSystem).SaveLinks(new SyncLinkBook
+        new FleetSyncStore(repo.Root, TestClocks.Real(), TestFiles.FileSystem).SaveLinks(new SyncLinkBook
         {
             Links =
             [
@@ -280,7 +280,7 @@ public sealed class SyncCoverageTests
     public void StatusGroupsBlankLinkStatusAsActive()
     {
         using var repo = new TestRepo();
-        var store = new FleetSyncStore(repo.Root, TestFiles.FileSystem);
+        var store = new FleetSyncStore(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
         store.SaveLinks(new SyncLinkBook
         {
             Links =
@@ -415,7 +415,7 @@ public sealed class SyncCoverageTests
     {
         using var repo = new TestRepo();
         var provider = new FakeProvider();
-        var store = new FleetSyncStore(repo.Root, TestFiles.FileSystem);
+        var store = new FleetSyncStore(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
         store.SaveConfig(Config() with { Enabled = true });
         using var syncLock = new HandshakeSyncLock(store);
         var service = TestBoards.SyncService(repo.Root, provider, syncLock, new SystemGitProbe());
@@ -475,7 +475,7 @@ public sealed class SyncCoverageTests
         Assert.Contains(result.Actions, action => action.Action == "export_new");
         Assert.Single(board.ListTasks());
         Assert.Empty(provider.Creates);
-        var store = new FleetSyncStore(repo.Root, TestFiles.FileSystem);
+        var store = new FleetSyncStore(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
         Assert.Empty(store.LoadLinks().Links);
         Assert.Null(store.LoadState().LastRunAt);
     }
@@ -490,7 +490,7 @@ public sealed class SyncCoverageTests
         _ = service.Enable(Config(), confirmed: true);
         _ = service.Now();
         provider.Items.Clear();
-        var store = new FleetSyncStore(repo.Root, TestFiles.FileSystem);
+        var store = new FleetSyncStore(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
 
         var dry = service.Now(dryRun: true);
         Assert.Contains(dry.Actions, action => action.Action == "remote_missing");
@@ -525,7 +525,7 @@ public sealed class SyncCoverageTests
             action => action.Action == "noop" && action.Reason.Contains("pull requests are not synced", StringComparison.Ordinal));
         Assert.Contains(result.Warnings, warning => warning.Contains("pull request", StringComparison.OrdinalIgnoreCase));
         Assert.Empty(provider.Updates);
-        Assert.Equal("active", Assert.Single(new FleetSyncStore(repo.Root, TestFiles.FileSystem).LoadLinks().Links).Status);
+        Assert.Equal("active", Assert.Single(new FleetSyncStore(repo.Root, TestClocks.Real(), TestFiles.FileSystem).LoadLinks().Links).Status);
     }
 
     [Fact]
@@ -534,7 +534,7 @@ public sealed class SyncCoverageTests
         using var repo = new TestRepo();
         var provider = new FakeProvider();
         provider.Items.Add(Issue("404", "stale link"));
-        var store = new FleetSyncStore(repo.Root, TestFiles.FileSystem);
+        var store = new FleetSyncStore(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
         store.SaveLinks(new SyncLinkBook
         {
             Links =
@@ -565,7 +565,7 @@ public sealed class SyncCoverageTests
         provider.Items.Add(Issue("405", "baseline issue"));
         var board = TestBoards.Open(repo.Root);
         var task = board.AddTask(new AddTaskRequest { Title = "baseline issue", Acceptance = "done" });
-        var store = new FleetSyncStore(repo.Root, TestFiles.FileSystem);
+        var store = new FleetSyncStore(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
         store.SaveLinks(new SyncLinkBook
         {
             Links =
@@ -617,7 +617,7 @@ public sealed class SyncCoverageTests
         var task = Assert.Single(TestBoards.Open(repo.Root).ListTasks());
         SaveMergedDelivery(repo.Root, task.Id);
         Replace(provider, "406", item => item with { Status = "Done" });
-        var store = new FleetSyncStore(repo.Root, TestFiles.FileSystem);
+        var store = new FleetSyncStore(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
 
         var dry = service.Now(dryRun: true);
         Assert.Equal(1, dry.Pulled);
@@ -709,7 +709,7 @@ public sealed class SyncCoverageTests
         var done = board.AddTask(new AddTaskRequest { Title = "done", Acceptance = "done" });
         SetStatus(repo.Root, done.Id, TaskStatus.Done);
         var linked = board.AddTask(new AddTaskRequest { Title = "linked", Acceptance = "done" });
-        new FleetSyncStore(repo.Root, TestFiles.FileSystem).SaveLinks(new SyncLinkBook
+        new FleetSyncStore(repo.Root, TestClocks.Real(), TestFiles.FileSystem).SaveLinks(new SyncLinkBook
         {
             Links =
             [
@@ -732,7 +732,7 @@ public sealed class SyncCoverageTests
         var created = Assert.Single(provider.Creates);
         Assert.Equal(eligible.Title, created.Title);
         Assert.Equal("Todo", created.Status);
-        var links = new FleetSyncStore(repo.Root, TestFiles.FileSystem).LoadLinks().Links;
+        var links = new FleetSyncStore(repo.Root, TestClocks.Real(), TestFiles.FileSystem).LoadLinks().Links;
         Assert.Contains(links, link => link.TaskId == eligible.Id);
         Assert.Contains(links, link => link.TaskId == linked.Id);
         Assert.DoesNotContain(links, link => link.TaskId == cancelled.Id);
@@ -817,12 +817,12 @@ public sealed class SyncCoverageTests
         using var database = new FleetDbContextFactory(root).Create();
         var entity = database.Tasks.Single(task => task.Id == taskId);
         entity.Status = status;
-        entity.UpdatedAt = FleetTime.UtcNow();
+        entity.UpdatedAt = FleetTime.Format(DateTimeOffset.UtcNow);
         database.SaveChanges();
     }
 
     private static void SaveMergedDelivery(string root, string taskId) =>
-        new FleetDeliveries(root).Save(new DeliveryRecord
+        new FleetDeliveries(root, TestClocks.Real()).Save(new DeliveryRecord
         {
             TaskId = taskId,
             Branch = "fleet/" + taskId,
@@ -939,7 +939,7 @@ public sealed class SyncCoverageTests
             File.WriteAllText(Path.Combine(Root, "README.md"), "test\n");
             GitRunner.Ensure(Root, "add", "README.md");
             GitRunner.Ensure(Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
-            _ = FleetInitializer.Initialize(Root, new SystemGitProbe(), TestFiles.FileSystem);
+            _ = FleetInitializer.Initialize(Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
         }
 
         public string Root { get; }

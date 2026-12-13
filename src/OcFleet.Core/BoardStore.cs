@@ -96,25 +96,29 @@ public sealed class SqliteBoardSource : IBoardSource
     private readonly IProcessRunner _processes;
     private readonly IDeliveryProcess _deliveryProcess;
     private readonly IFleetFileSystem _fileSystem;
+    private readonly IClock _clock;
 
     public SqliteBoardSource(
         IGit git,
         IProcessRunner processes,
         IDeliveryProcess deliveryProcess,
-        IFleetFileSystem fileSystem)
+        IFleetFileSystem fileSystem,
+        IClock clock)
     {
         _git = git;
         _processes = processes;
         _deliveryProcess = deliveryProcess;
         _fileSystem = fileSystem;
+        _clock = clock;
     }
 
     public FleetBoard Open(string root)
     {
-        var deliveries = new FleetDeliveries(root);
+        var deliveries = new FleetDeliveries(root, _clock);
         return new(
             root,
             new SqliteBoardStore(root),
+            _clock,
             FleetConfig.Load(root),
             new FileSystemAttachmentStore(root),
             _deliveryProcess,

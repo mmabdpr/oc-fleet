@@ -87,8 +87,8 @@ public sealed class PersistenceCoverageTests : IDisposable
     {
         var factory = CreateFactory();
         using var context = factory.Create();
-        context.LogEvent(null, "init");
-        context.LogEvent("T-0001", "updated", "tester", new { field = "title" });
+        context.LogEvent(new SystemClock(), null, "init");
+        context.LogEvent(new SystemClock(), "T-0001", "updated", "tester", new { field = "title" });
         context.SaveChanges();
 
         var events = context.Events.AsNoTracking().OrderBy(entry => entry.Id).ToList();

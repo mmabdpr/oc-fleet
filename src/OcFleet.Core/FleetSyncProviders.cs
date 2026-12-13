@@ -10,32 +10,16 @@ public static class KanbanProviders
         string root,
         string provider,
         IGit git,
-        IProcessRunner processes) =>
+        IProcessRunner processes,
+        IClock clock) =>
         provider.Trim().ToLowerInvariant() switch
         {
-            "github" => new GithubKanbanProvider(root, processes),
+            "github" => new GithubKanbanProvider(root, processes, clock),
             "gitlab" => new GitlabKanbanProvider(root, git, processes),
             _ => throw new FleetException(
                 $"unsupported kanban provider '{provider}'; expected github or gitlab",
                 "sync_unsupported"),
         };
-}
-
-/// <summary>Narrow clock port so provider timestamps are deterministic in tests.</summary>
-internal interface ISyncClock
-{
-    string UtcNow();
-}
-
-internal sealed class SystemSyncClock : ISyncClock
-{
-    public static SystemSyncClock Instance { get; } = new();
-
-    private SystemSyncClock()
-    {
-    }
-
-    public string UtcNow() => FleetTime.UtcNow();
 }
 
 internal sealed class SyncCli(IProcessRunner processes)
@@ -209,14 +193,14 @@ public sealed class GithubKanbanProvider : IKanbanProvider
 
     private readonly string _root;
     private readonly SyncCli _cli;
-    private readonly ISyncClock _clock;
+    private readonly IClock _clock;
 
-    public GithubKanbanProvider(string root, IProcessRunner processes)
-        : this(root, new SyncCli(processes), SystemSyncClock.Instance)
+    public GithubKanbanProvider(string root, IProcessRunner processes, IClock clock)
+        : this(root, new SyncCli(processes), clock)
     {
     }
 
-    internal GithubKanbanProvider(string root, SyncCli cli, ISyncClock clock)
+    internal GithubKanbanProvider(string root, SyncCli cli, IClock clock)
     {
         _root = root;
         _cli = cli;
@@ -334,7 +318,7 @@ public sealed class GithubKanbanProvider : IKanbanProvider
             Body = draft.Body,
             Status = draft.Status,
             Url = url,
-            UpdatedAt = _clock.UtcNow(),
+            UpdatedAt = FleetTime.Format(_clock.UtcNow),
             Labels = draft.Labels,
         };
         if (board.UsedIssuesFallback || board.Number is null)

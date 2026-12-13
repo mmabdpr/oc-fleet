@@ -182,7 +182,7 @@ public sealed class FileSystemPortTests
         // Arrange
         using var temp = new TempDirectory();
         var files = new RecordingFileSystem();
-        var ticker = new FleetTicker(temp.Root, files);
+        var ticker = new FleetTicker(temp.Root, TestClocks.Real(), files);
 
         // Act
         var claimed = ticker.Claim("worker", 4242);
@@ -206,7 +206,7 @@ public sealed class FileSystemPortTests
         // Arrange
         using var temp = new TempDirectory();
         var files = new RecordingFileSystem();
-        var loop = new FleetLoop(temp.Root, TestBoards.Source(new SystemGitProbe()), files);
+        var loop = new FleetLoop(temp.Root, TestClocks.Real(), TestBoards.Source(new SystemGitProbe()), files);
 
         // Act
         var paused = loop.Pause("deploy window");
@@ -234,10 +234,11 @@ public sealed class FileSystemPortTests
         var files = new RecordingFileSystem();
         var processes = TestProcesses.Runner();
         var git = new SystemGitProbe();
-        var deliveries = new FleetDeliveries(temp.Root);
+        var deliveries = new FleetDeliveries(temp.Root, TestClocks.Real());
         var board = new FleetBoard(
             temp.Root,
             new SqliteBoardStore(temp.Root),
+            TestClocks.Real(),
             FleetConfig.Load(temp.Root),
             new FileSystemAttachmentStore(temp.Root),
             new SystemDeliveryProcess(processes, git),
@@ -349,7 +350,7 @@ public sealed class FileSystemPortTests
             File.WriteAllText(Path.Combine(Root, "README.md"), "test\n");
             GitRunner.Ensure(Root, "add", "README.md");
             GitRunner.Ensure(Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
-            _ = FleetInitializer.Initialize(Root, new SystemGitProbe(), TestFiles.FileSystem);
+            _ = FleetInitializer.Initialize(Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
         }
 
         public string Root { get; }
