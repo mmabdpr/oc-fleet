@@ -16,6 +16,7 @@ public sealed partial class FleetBoard
     internal FleetBoard(
         string root,
         IBoardStore store,
+        IClock clock,
         FleetConfig config,
         IGit git,
         IDeliveryProcess deliveryProcess,
@@ -26,6 +27,7 @@ public sealed partial class FleetBoard
         : this(
             root,
             store,
+            clock,
             config,
             new FileSystemAttachmentStore(root),
             deliveryProcess,
@@ -186,7 +188,7 @@ public sealed partial class FleetBoard
     }
 
     private void ClearWorktree(string taskId, string actor = "fleet", bool log = false) =>
-        WriteWithRetry(() =>
+        WriteWithRetry(_clock, () =>
         {
             using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
@@ -194,10 +196,10 @@ public sealed partial class FleetBoard
             if (entity is not null)
             {
                 entity.Worktree = null;
-                entity.UpdatedAt = FleetTime.UtcNow();
+                entity.UpdatedAt = FleetTime.Format(_clock.UtcNow);
                 if (log)
                 {
-                    database.LogEvent(taskId, "gc", actor);
+                    database.LogEvent(_clock, taskId, "gc", actor);
                 }
 
                 database.SaveChanges();
@@ -263,11 +265,11 @@ public sealed partial class FleetBoard
                 resolverId = resolver.Id;
             }
 
-            WriteWithRetry(() =>
+            WriteWithRetry(_clock, () =>
             {
                 using var database = _store.Create();
                 using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
-                database.LogEvent(task.Id, "integration_conflict", actor, new { files });
+                database.LogEvent(_clock, task.Id, "integration_conflict", actor, new { files });
                 database.SaveChanges();
                 transaction.Commit();
                 return true;
@@ -289,8 +291,8 @@ public sealed partial class FleetBoard
                                    parentBranch!,
                                    "HEAD").ExitCode == 0;
 
-        var stamp = FleetTime.UtcNow();
-        WriteWithRetry(() =>
+        var stamp = FleetTime.Format(_clock.UtcNow);
+        WriteWithRetry(_clock, () =>
         {
             using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
@@ -298,7 +300,7 @@ public sealed partial class FleetBoard
             entity.IntegratedAt = stamp;
             entity.IntegrationSha = sha;
             entity.UpdatedAt = stamp;
-            database.LogEvent(task.Id, "integrated", actor, new { integration_sha = sha });
+            database.LogEvent(_clock, task.Id, "integrated", actor, new { integration_sha = sha });
             if (parent is not null && parentIsAncestor)
             {
                 var parentEntity = database.Tasks.Single(item => item.Id == parent.Id);
@@ -307,7 +309,7 @@ public sealed partial class FleetBoard
                 parentEntity.IntegrationSha = sha;
                 parentEntity.BlockedReason = null;
                 parentEntity.UpdatedAt = stamp;
-                database.LogEvent(
+                database.LogEvent(_clock,
                     parent.Id,
                     "integrated_via_resolver",
                     actor,
@@ -397,11 +399,11 @@ public sealed partial class FleetBoard
             output = output[^_config.MaxOutputChars..];
         }
 
-        WriteWithRetry(() =>
+        WriteWithRetry(_clock, () =>
         {
             using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
-            database.LogEvent(
+            database.LogEvent(_clock,
                 null,
                 "integration_test",
                 actor,
@@ -461,11 +463,11 @@ public sealed partial class FleetBoard
             Reason = merge.ExitCode == 0 ? null : merge.Detail,
             Sha = sha,
         };
-        WriteWithRetry(() =>
+        WriteWithRetry(_clock, () =>
         {
             using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
-            database.LogEvent(
+            database.LogEvent(_clock,
                 null,
                 "promoted",
                 actor,

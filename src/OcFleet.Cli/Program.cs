@@ -901,15 +901,16 @@ internal interface IFleetInitializerPort
 internal sealed class FleetInitializerAdapter(
     IBoardStoreFactory stores,
     IGitProbe git,
-    IFleetFileSystem files) : IFleetInitializerPort
+    IFleetFileSystem files,
+    IClock clock) : IFleetInitializerPort
 {
-    public FleetInitializerAdapter(IGitProbe git, IFleetFileSystem files)
-        : this(new SqliteBoardStoreFactory(), git, files)
+    public FleetInitializerAdapter(IGitProbe git, IFleetFileSystem files, IClock clock)
+        : this(new SqliteBoardStoreFactory(), git, files, clock)
     {
     }
 
     public InitResult Initialize(string root, string? baseBranch, int? wipDoing, bool force) =>
-        FleetInitializer.Initialize(root, git, files, baseBranch, wipDoing, force, stores);
+        FleetInitializer.Initialize(root, clock, git, files, baseBranch, wipDoing, force, stores);
 }
 
 internal interface IQuotaPort
@@ -919,10 +920,10 @@ internal interface IQuotaPort
     IReadOnlyList<ReviewerChoice> PickReviewers(QuotaPlan plan, int count);
 }
 
-internal sealed class FleetQuotaProbe(IProcessRunner processes) : IQuotaPort
+internal sealed class FleetQuotaProbe(IProcessRunner processes, IClock clock) : IQuotaPort
 {
     public QuotaPlan Probe(string root, bool refresh, int? maxAgeSeconds) =>
-        FleetQuota.Probe(root, processes, refresh, maxAgeSeconds);
+        FleetQuota.Probe(root, clock, processes, refresh, maxAgeSeconds);
 
     public IReadOnlyList<ReviewerChoice> PickReviewers(QuotaPlan plan, int count) =>
         FleetQuota.PickReviewers(plan, count);
@@ -943,7 +944,7 @@ internal interface IDoctorPort
     CapacityPlan PlanCapacity(string root, FleetConfig config);
 }
 
-internal sealed class SystemDoctorProbe(IGit git, IFleetFileSystem files) : IDoctorPort
+internal sealed class SystemDoctorProbe(IGit git, IFleetFileSystem files, IClock clock) : IDoctorPort
 {
     public bool IsGitWorkTree(string root) => git.IsInsideWorkTree(root);
 
@@ -956,7 +957,7 @@ internal sealed class SystemDoctorProbe(IGit git, IFleetFileSystem files) : IDoc
     public FleetConfig LoadConfig(string root) => FleetConfig.Load(root);
 
     public CapacityPlan PlanCapacity(string root, FleetConfig config) =>
-        FleetCapacity.Plan(config, CapacitySnapshot.Detect(root, git, files), []);
+        FleetCapacity.Plan(config, CapacitySnapshot.Detect(root, git, files, clock), []);
 }
 
 internal interface IBoard

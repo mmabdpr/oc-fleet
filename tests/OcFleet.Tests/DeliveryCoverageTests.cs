@@ -24,7 +24,7 @@ public sealed class DeliveryCoverageTests
     public void DeliveryStoreLoadsSavesReplacesAndUpdatesRecords()
     {
         using var repo = new RepoFixture();
-        var store = new FleetDeliveries(repo.Root);
+        var store = new FleetDeliveries(repo.Root, TestClocks.Real());
 
         Assert.Null(store.Get("T-0001"));
         Assert.Empty(store.All());
@@ -63,7 +63,7 @@ public sealed class DeliveryCoverageTests
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
 
         File.WriteAllText(path, "{ not json");
-        var store = new FleetDeliveries(repo.Root);
+        var store = new FleetDeliveries(repo.Root, TestClocks.Real());
         var invalid = Assert.Throws<FleetException>(() => store.Get("T-0001"));
         Assert.Equal("invalid_deliveries", invalid.Code);
         Assert.Contains(path, invalid.Message, StringComparison.Ordinal);
@@ -78,7 +78,7 @@ public sealed class DeliveryCoverageTests
     {
         using var repo = new RepoFixture();
         var files = new AlwaysLockedFileSystem();
-        var store = new FleetDeliveries(repo.Root, files);
+        var store = new FleetDeliveries(repo.Root, TestClocks.Real(), files);
 
         var locked = Assert.Throws<FleetException>(
             () => store.Save(Record("T-0001", number: 1)));
@@ -172,7 +172,7 @@ public sealed class DeliveryCoverageTests
         Assert.Contains("gh pr list", harness.Process.ProviderCalls[0], StringComparison.Ordinal);
         Assert.Contains("gh pr edit 42", harness.Process.ProviderCalls[1], StringComparison.Ordinal);
         Assert.Contains("push -u origin fleet/" + id, harness.Process.GitCalls);
-        Assert.Equal(42, new FleetDeliveries(harness.Root).Get(id)!.PullRequestNumber);
+        Assert.Equal(42, new FleetDeliveries(harness.Root, TestClocks.Real()).Get(id)!.PullRequestNumber);
     }
 
     [Fact]
@@ -385,7 +385,7 @@ public sealed class DeliveryCoverageTests
 
         Assert.Equal(41, record.PullRequestNumber);
         Assert.Equal("https://github.com/acme/repo/pull/41", record.Url);
-        Assert.Equal(41, new FleetDeliveries(harness.Root).Get(id)!.PullRequestNumber);
+        Assert.Equal(41, new FleetDeliveries(harness.Root, TestClocks.Real()).Get(id)!.PullRequestNumber);
         Assert.Contains("--limit 100", harness.Process.ProviderCalls[0], StringComparison.Ordinal);
         Assert.Equal(2, harness.Process.ProviderCalls.Count);
         Assert.DoesNotContain("gh pr edit 40", harness.Process.ProviderCalls[1], StringComparison.Ordinal);
@@ -433,7 +433,7 @@ public sealed class DeliveryCoverageTests
             "--base fleet/" + parent,
             harness.Process.ProviderCalls[1],
             StringComparison.Ordinal);
-        var saved = new FleetDeliveries(harness.Root).Get(child)!;
+        var saved = new FleetDeliveries(harness.Root, TestClocks.Real()).Get(child)!;
         Assert.Equal("fleet/" + parent, saved.BaseBranch);
         Assert.Equal(parent, saved.StackParentId);
         Assert.Equal(2, saved.StackOrder);
@@ -444,7 +444,7 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness();
         var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Doing, title: "parent");
-        _ = new FleetDeliveries(harness.Root).Save(
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(
             Delivery(parent, head: "parent-head") with { Closed = true });
         var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
         Script(
@@ -515,12 +515,12 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness();
         var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Doing, title: "parent");
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(
             parent,
             head: "parent-head",
             merged: true));
         var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
-        _ = new FleetDeliveries(harness.Root).Save(StackedDelivery(child, parent));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(StackedDelivery(child, parent));
         var heads = new Queue<string>(["reviewed-head", "rebased-head"]);
         harness.Process.GitOutputHandler = (_, arguments) => arguments[0] switch
         {
@@ -546,7 +546,7 @@ public sealed class DeliveryCoverageTests
             "push --force-with-lease -u origin fleet/" + child,
             harness.Process.GitCalls);
         Assert.Contains("--base main", harness.Process.ProviderCalls[1], StringComparison.Ordinal);
-        var saved = new FleetDeliveries(harness.Root).Get(child)!;
+        var saved = new FleetDeliveries(harness.Root, TestClocks.Real()).Get(child)!;
         Assert.Equal("main", saved.BaseBranch);
         Assert.Null(saved.StackParentId);
         Assert.Equal("rebased-head", saved.HeadSha);
@@ -558,9 +558,9 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness();
         var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Doing, title: "parent");
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(parent, head: "parent-head", merged: true));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(parent, head: "parent-head", merged: true));
         var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
-        _ = new FleetDeliveries(harness.Root).Save(StackedDelivery(child, parent));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(StackedDelivery(child, parent));
         harness.Process.GitHandler = (_, arguments) =>
             arguments[0] == "merge-base" && arguments[2] == "parent-head"
                 ? new GitResult(1, string.Empty, string.Empty)
@@ -585,7 +585,7 @@ public sealed class DeliveryCoverageTests
         using var harness = new Harness();
         var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Review, title: "parent");
         var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
-        _ = new FleetDeliveries(harness.Root).Save(new DeliveryRecord
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(new DeliveryRecord
         {
             TaskId = child,
             Branch = "fleet/" + child,
@@ -615,9 +615,9 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness();
         var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Review, title: "parent");
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(parent, head: "parent-head"));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(parent, head: "parent-head"));
         var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
-        _ = new FleetDeliveries(harness.Root).Save(StackedDelivery(child, parent));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(StackedDelivery(child, parent));
         Script(harness.Process, Ok(GithubFind(9)), Ok());
 
         var record = harness.Board.Deliver(child);
@@ -632,9 +632,9 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness();
         var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Doing, title: "parent");
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(parent, head: "parent-head", merged: true));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(parent, head: "parent-head", merged: true));
         var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
-        _ = new FleetDeliveries(harness.Root).Save(StackedDelivery(child, parent, head: "rebased-head"));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(StackedDelivery(child, parent, head: "rebased-head"));
         harness.Process.GitOutputHandler = (_, arguments) => arguments[0] switch
         {
             "remote" => GithubRemote,
@@ -659,7 +659,7 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness();
         var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Review, title: "parent");
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(parent, head: "parent-head"));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(parent, head: "parent-head"));
         var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
         Script(harness.Process, Ok(GithubFind(9, baseBranch: "fleet/" + parent)), Ok());
 
@@ -674,7 +674,7 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness();
         var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Review, title: "parent");
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(parent, head: "parent-new-head"));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(parent, head: "parent-new-head"));
         var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
         var mergeBaseCalls = new List<string>();
         harness.Process.GitOutputHandler = (_, arguments) =>
@@ -705,9 +705,9 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness();
         var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Review, title: "parent");
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(parent, head: "parent-new-head"));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(parent, head: "parent-new-head"));
         var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
-        _ = new FleetDeliveries(harness.Root).Save(new DeliveryRecord
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(new DeliveryRecord
         {
             TaskId = child,
             Branch = "fleet/" + child,
@@ -734,9 +734,9 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness();
         var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Review, title: "parent");
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(parent, head: "parent-head"));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(parent, head: "parent-head"));
         var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
-        _ = new FleetDeliveries(harness.Root).Save(new DeliveryRecord
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(new DeliveryRecord
         {
             TaskId = child,
             Branch = "fleet/" + child,
@@ -762,12 +762,12 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness();
         var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Doing, title: "parent");
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(
             parent,
             head: "parent-head",
             merged: true));
         var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
-        _ = new FleetDeliveries(harness.Root).Save(new DeliveryRecord
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(new DeliveryRecord
         {
             TaskId = child,
             Branch = "fleet/" + child,
@@ -809,7 +809,7 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness();
         var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Doing, title: "middle");
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(
             parent,
             head: "middle-new-head",
             merged: true));
@@ -818,7 +818,7 @@ public sealed class DeliveryCoverageTests
             branch: null,
             title: "leaf",
             parentId: parent);
-        _ = new FleetDeliveries(harness.Root).Save(new DeliveryRecord
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(new DeliveryRecord
         {
             TaskId = grandchild,
             Branch = "fleet/" + grandchild,
@@ -880,12 +880,12 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness();
         var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Doing, title: "parent");
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(
             parent,
             head: "parent-head",
             merged: true));
         var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
-        _ = new FleetDeliveries(harness.Root).Save(StackedDelivery(child, parent));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(StackedDelivery(child, parent));
         var heads = new Queue<string>([Head, "rebased-head"]);
         harness.Process.GitOutputHandler = (_, arguments) => arguments[0] switch
         {
@@ -901,7 +901,7 @@ public sealed class DeliveryCoverageTests
         var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(child));
 
         Assert.Equal("delivery_unsafe", error.Code);
-        var saved = new FleetDeliveries(harness.Root).Get(child)!;
+        var saved = new FleetDeliveries(harness.Root, TestClocks.Real()).Get(child)!;
         Assert.Equal("main", saved.BaseBranch);
         Assert.Null(saved.StackParentId);
         Assert.Null(saved.StackOrder);
@@ -920,12 +920,12 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness();
         var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Doing, title: "parent");
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(
             parent,
             head: "parent-head",
             merged: true));
         var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
-        _ = new FleetDeliveries(harness.Root).Save(StackedDelivery(child, parent));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(StackedDelivery(child, parent));
         var headCalls = 0;
         harness.Process.GitOutputHandler = (_, arguments) => arguments[0] switch
         {
@@ -962,7 +962,7 @@ public sealed class DeliveryCoverageTests
         using var harness = new Harness();
         var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Doing, title: "parent");
         var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
-        _ = new FleetDeliveries(harness.Root).Save(StackedDelivery(child, parent));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(StackedDelivery(child, parent));
 
         var pending = Assert.Single(harness.Board.StatusSummary().DeliveryPending);
 
@@ -976,7 +976,7 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness();
         var child = harness.NewTask(harness.Worktree, branch: null, title: "orphan stack");
-        _ = new FleetDeliveries(harness.Root).Save(
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(
             StackedDelivery(child, "T-9999") with { BaseBranch = null });
 
         var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(child));
@@ -995,7 +995,7 @@ public sealed class DeliveryCoverageTests
         using var harness = new Harness();
         var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Blocked, title: "parent");
         var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
-        _ = new FleetDeliveries(harness.Root).Save(StackedDelivery(child, parent));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(StackedDelivery(child, parent));
 
         var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(child));
 
@@ -1013,9 +1013,9 @@ public sealed class DeliveryCoverageTests
             harness.Worktree,
             status: TaskStatus.Cancelled,
             title: "cancelled parent");
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(parent, head: "parent-head"));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(parent, head: "parent-head"));
         var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
-        _ = new FleetDeliveries(harness.Root).Save(StackedDelivery(child, parent));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(StackedDelivery(child, parent));
 
         var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(child));
 
@@ -1034,9 +1034,9 @@ public sealed class DeliveryCoverageTests
             status: TaskStatus.Blocked,
             branch: null,
             title: "parent without a branch");
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(parent, head: "parent-head"));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(parent, head: "parent-head"));
         var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
-        _ = new FleetDeliveries(harness.Root).Save(StackedDelivery(child, parent));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(StackedDelivery(child, parent));
 
         var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(child));
 
@@ -1054,10 +1054,10 @@ public sealed class DeliveryCoverageTests
             harness.Worktree,
             status: TaskStatus.Blocked,
             title: "closed parent request");
-        _ = new FleetDeliveries(harness.Root).Save(
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(
             Delivery(parent, head: "parent-head") with { Closed = true });
         var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
-        _ = new FleetDeliveries(harness.Root).Save(StackedDelivery(child, parent));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(StackedDelivery(child, parent));
 
         var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(child));
 
@@ -1073,9 +1073,9 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness();
         var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Doing, title: "parent");
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(parent, head: null, merged: true));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(parent, head: null, merged: true));
         var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
-        _ = new FleetDeliveries(harness.Root).Save(StackedDelivery(child, parent));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(StackedDelivery(child, parent));
 
         var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(child));
 
@@ -1089,7 +1089,7 @@ public sealed class DeliveryCoverageTests
         using var harness = new Harness();
         var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Ready, title: "parent");
         var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
-        _ = new FleetDeliveries(harness.Root).Save(StackedDelivery(child, parent));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(StackedDelivery(child, parent));
 
         var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(child));
 
@@ -1156,13 +1156,13 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness(remoteUrl: GitlabRemote);
         var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Doing, title: "parent");
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(
             parent,
             provider: "gitlab",
             head: "parent-head",
             merged: true));
         var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
-        _ = new FleetDeliveries(harness.Root).Save(StackedDelivery(child, parent, provider: "gitlab"));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(StackedDelivery(child, parent, provider: "gitlab"));
         Script(
             harness.Process,
             Ok(GitlabFind(9, baseBranch: "fleet/" + parent)),
@@ -1184,8 +1184,8 @@ public sealed class DeliveryCoverageTests
         using var harness = new Harness();
         var parent = harness.NewTask(harness.Worktree, headSha: null, title: "parent");
         var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(parent, head: "parent-head", review: "fleet_approved"));
-        _ = new FleetDeliveries(harness.Root).Save(StackedDelivery(child, parent));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(parent, head: "parent-head", review: "fleet_approved"));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(StackedDelivery(child, parent));
         // The child delivery rereads HEAD after its rebase.
         var heads = new Queue<string>(["reviewed-head", "rebased-head"]);
         harness.Process.GitOutputHandler = (_, arguments) => arguments[0] switch
@@ -1208,7 +1208,7 @@ public sealed class DeliveryCoverageTests
         var finished = harness.Board.MergeDelivery(parent);
 
         Assert.Equal(TaskStatus.Done, finished.Status);
-        var retargeted = new FleetDeliveries(harness.Root).Get(child)!;
+        var retargeted = new FleetDeliveries(harness.Root, TestClocks.Real()).Get(child)!;
         Assert.Equal("main", retargeted.BaseBranch);
         Assert.Null(retargeted.StackParentId);
         Assert.Null(retargeted.StackOrder);
@@ -1233,8 +1233,8 @@ public sealed class DeliveryCoverageTests
             database.SaveChanges();
         }
 
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(parent, head: "parent-head", review: "fleet_approved"));
-        _ = new FleetDeliveries(harness.Root).Save(StackedDelivery(child, parent));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(parent, head: "parent-head", review: "fleet_approved"));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(StackedDelivery(child, parent));
         Script(
             harness.Process,
             Ok(GithubView(
@@ -1247,7 +1247,7 @@ public sealed class DeliveryCoverageTests
         var finished = harness.Board.MergeDelivery(parent);
 
         Assert.Equal(TaskStatus.Done, finished.Status);
-        var failed = new FleetDeliveries(harness.Root).Get(child)!;
+        var failed = new FleetDeliveries(harness.Root, TestClocks.Real()).Get(child)!;
         Assert.Contains("no worktree", failed.LastError, StringComparison.Ordinal);
         Assert.Equal("fleet/" + parent, failed.BaseBranch);
     }
@@ -1258,8 +1258,8 @@ public sealed class DeliveryCoverageTests
         using var harness = new Harness();
         var parent = harness.NewTask(harness.Worktree, headSha: null, title: "parent");
         var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(parent, head: "parent-head", review: "fleet_approved"));
-        _ = new FleetDeliveries(harness.Root).Save(StackedDelivery(child, parent));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(parent, head: "parent-head", review: "fleet_approved"));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(StackedDelivery(child, parent));
         harness.Process.GitHandler = (_, arguments) =>
             arguments[0] == "status"
                 ? throw new InvalidOperationException("git status exploded")
@@ -1276,7 +1276,7 @@ public sealed class DeliveryCoverageTests
         var finished = harness.Board.MergeDelivery(parent);
 
         Assert.Equal(TaskStatus.Done, finished.Status);
-        var failed = new FleetDeliveries(harness.Root).Get(child)!;
+        var failed = new FleetDeliveries(harness.Root, TestClocks.Real()).Get(child)!;
         Assert.Contains("git status exploded", failed.LastError, StringComparison.Ordinal);
     }
 
@@ -1286,9 +1286,9 @@ public sealed class DeliveryCoverageTests
         using var harness = new Harness();
         var parent = harness.NewTask(harness.Worktree, headSha: null, title: "parent");
         var child = harness.NewTask(harness.Worktree, headSha: null, title: "child", parentId: parent);
-        _ = new FleetDeliveries(harness.Root).Save(
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(
             Delivery(parent, head: "parent-head", review: "fleet_approved"));
-        _ = new FleetDeliveries(harness.Root).Save(StackedDelivery(child, parent));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(StackedDelivery(child, parent));
         var deliveriesPath = FleetRoot.DeliveriesPath(harness.Root);
         harness.Process.GitHandler = (_, arguments) =>
         {
@@ -1320,9 +1320,9 @@ public sealed class DeliveryCoverageTests
         using var harness = new Harness();
         var parent = harness.NewTask(harness.Worktree, headSha: null, title: "parent");
         var child = harness.NewTask(harness.Worktree, headSha: null, title: "child", parentId: parent);
-        _ = new FleetDeliveries(harness.Root).Save(
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(
             Delivery(parent, head: "parent-head", review: "fleet_approved"));
-        _ = new FleetDeliveries(harness.Root).Save(StackedDelivery(child, parent));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(StackedDelivery(child, parent));
         var deliveriesPath = FleetRoot.DeliveriesPath(harness.Root);
         harness.Process.GitHandler = (_, arguments) =>
         {
@@ -1363,9 +1363,9 @@ public sealed class DeliveryCoverageTests
         using var harness = new Harness();
         var parent = harness.NewTask(harness.Worktree, headSha: null, title: "parent");
         var child = harness.NewTask(harness.Worktree, headSha: null, title: "child", parentId: parent);
-        _ = new FleetDeliveries(harness.Root).Save(
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(
             Delivery(parent, head: "parent-head", review: "fleet_approved"));
-        _ = new FleetDeliveries(harness.Root).Save(StackedDelivery(child, parent));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(StackedDelivery(child, parent));
         var deliveriesPath = FleetRoot.DeliveriesPath(harness.Root);
         var boardPath = FleetRoot.BoardPath(harness.Root);
         harness.Process.GitHandler = (_, arguments) =>
@@ -1405,7 +1405,7 @@ public sealed class DeliveryCoverageTests
         if (parentState == "deleted")
         {
             child = harness.NewTask(harness.Worktree, headSha: null, title: "child");
-            _ = new FleetDeliveries(harness.Root).Save(StackedDelivery(child, "T-9999"));
+            _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(StackedDelivery(child, "T-9999"));
         }
         else
         {
@@ -1415,8 +1415,8 @@ public sealed class DeliveryCoverageTests
                 headSha: null,
                 title: "parent");
             child = harness.NewTask(harness.Worktree, headSha: null, title: "child", parentId: parent);
-            _ = new FleetDeliveries(harness.Root).Save(Delivery(parent, head: "parent-head"));
-            _ = new FleetDeliveries(harness.Root).Save(StackedDelivery(child, parent));
+            _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(parent, head: "parent-head"));
+            _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(StackedDelivery(child, parent));
             if (parentState == "blocked")
             {
                 _ = harness.Board.BlockTask(parent, "parent is blocked");
@@ -1468,14 +1468,14 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness();
         var id = harness.NewTask(harness.Worktree, headSha: null);
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(id, head: "reviewed-head"));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(id, head: "reviewed-head"));
         Script(harness.Process, Ok(GithubView(state: "CLOSED")));
 
         var refreshed = harness.Board.RefreshDelivery(id);
 
         Assert.False(refreshed.Merged);
         Assert.True(refreshed.Closed);
-        Assert.True(new FleetDeliveries(harness.Root).Get(id)!.Closed);
+        Assert.True(new FleetDeliveries(harness.Root, TestClocks.Real()).Get(id)!.Closed);
     }
 
     [Fact]
@@ -1483,14 +1483,14 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness(remoteUrl: GitlabRemote);
         var id = harness.NewTask(harness.Worktree, headSha: null);
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(id, provider: "gitlab"));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(id, provider: "gitlab"));
         Script(harness.Process, Ok(GitlabView(state: "closed")));
 
         var refreshed = harness.Board.RefreshDelivery(id);
 
         Assert.False(refreshed.Merged);
         Assert.True(refreshed.Closed);
-        Assert.True(new FleetDeliveries(harness.Root).Get(id)!.Closed);
+        Assert.True(new FleetDeliveries(harness.Root, TestClocks.Real()).Get(id)!.Closed);
     }
 
     [Fact]
@@ -1499,8 +1499,8 @@ public sealed class DeliveryCoverageTests
         using var harness = new Harness();
         var parent = harness.NewTask(harness.Worktree, headSha: null, title: "parent");
         var child = harness.NewTask(harness.Worktree, headSha: null, title: "child", parentId: parent);
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(parent, head: "parent-head"));
-        _ = new FleetDeliveries(harness.Root).Save(StackedDelivery(child, parent));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(parent, head: "parent-head"));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(StackedDelivery(child, parent));
         Script(
             harness.Process,
             Ok(GithubView(
@@ -1527,8 +1527,8 @@ public sealed class DeliveryCoverageTests
         using var harness = new Harness();
         var parent = harness.NewTask(harness.Worktree, headSha: null, title: "parent");
         var child = harness.NewTask(harness.Worktree, headSha: null, title: "child", parentId: parent);
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(parent, head: "parent-head"));
-        _ = new FleetDeliveries(harness.Root).Save(StackedDelivery(child, parent));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(parent, head: "parent-head"));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(StackedDelivery(child, parent));
         Script(
             harness.Process,
             Ok(GithubView(
@@ -1555,9 +1555,9 @@ public sealed class DeliveryCoverageTests
         using var harness = new Harness(remoteUrl: GitlabRemote);
         var parent = harness.NewTask(harness.Worktree, headSha: null, title: "parent");
         var child = harness.NewTask(harness.Worktree, headSha: null, title: "child", parentId: parent);
-        _ = new FleetDeliveries(harness.Root).Save(
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(
             Delivery(parent, provider: "gitlab", head: "parent-head"));
-        _ = new FleetDeliveries(harness.Root).Save(
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(
             StackedDelivery(child, parent, provider: "gitlab"));
         Script(
             harness.Process,
@@ -1584,8 +1584,8 @@ public sealed class DeliveryCoverageTests
         using var harness = new Harness();
         var parent = harness.NewTask(harness.Worktree, headSha: null, title: "parent");
         var child = harness.NewTask(harness.Worktree, headSha: null, title: "child", parentId: parent);
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(parent, head: "parent-head"));
-        _ = new FleetDeliveries(harness.Root).Save(
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(parent, head: "parent-head"));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(
             StackedDelivery(child, parent) with { BaseBranchOverride = "release" });
         Script(
             harness.Process,
@@ -1603,7 +1603,7 @@ public sealed class DeliveryCoverageTests
             harness.Process.ProviderCalls,
             call => call.Contains("gh pr edit 9", StringComparison.Ordinal)
                     && call.Contains("--base release", StringComparison.Ordinal));
-        Assert.Equal("release", new FleetDeliveries(harness.Root).Get(child)!.BaseBranch);
+        Assert.Equal("release", new FleetDeliveries(harness.Root, TestClocks.Real()).Get(child)!.BaseBranch);
     }
 
     [Fact]
@@ -1614,9 +1614,9 @@ public sealed class DeliveryCoverageTests
             harness.Worktree,
             status: TaskStatus.Cancelled,
             title: "cancelled parent");
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(parent, head: "parent-head"));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(parent, head: "parent-head"));
         var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
-        _ = new FleetDeliveries(harness.Root).Save(new DeliveryRecord
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(new DeliveryRecord
         {
             TaskId = child,
             Branch = "fleet/" + child,
@@ -1889,7 +1889,7 @@ public sealed class DeliveryCoverageTests
             harness.Worktree,
             headSha: null,
             title: "raise artifact-name and provider-alpha/artifact#tag-a in delivery");
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(id, review: "fleet_approved"));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(id, review: "fleet_approved"));
         Script(
             harness.Process,
             Ok(GithubView(
@@ -2469,7 +2469,7 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness();
         var id = harness.NewTask(harness.Worktree);
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(id, checks: "pending", review: "pending"));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(id, checks: "pending", review: "pending"));
         Script(
             harness.Process,
             Ok(GithubView(
@@ -2511,7 +2511,7 @@ public sealed class DeliveryCoverageTests
         Assert.Equal("CLEAN", record.MergeState);
         Assert.False(record.Merged);
         Assert.Null(record.LastError);
-        Assert.Equal("failure", new FleetDeliveries(harness.Root).Get(id)!.ChecksState);
+        Assert.Equal("failure", new FleetDeliveries(harness.Root, TestClocks.Real()).Get(id)!.ChecksState);
     }
 
     [Fact]
@@ -2519,7 +2519,7 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness();
         var id = harness.NewTask(harness.Worktree);
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(id, checks: "pending", review: "pending"));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(id, checks: "pending", review: "pending"));
         Script(
             harness.Process,
             Ok(GithubView(statusCheckRollup: new object[] { Check(null, "QUEUED") })));
@@ -2546,7 +2546,7 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness();
         var id = harness.NewTask(harness.Worktree);
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(id, review: "pending"));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(id, review: "pending"));
         Script(
             harness.Process,
             Ok(GithubView(
@@ -2563,7 +2563,7 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness();
         var id = harness.NewTask(harness.Worktree);
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(id, review: "pending"));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(id, review: "pending"));
         Script(
             harness.Process,
             Ok(GithubView(
@@ -2594,7 +2594,7 @@ public sealed class DeliveryCoverageTests
             ReviewedAt = "2026-01-01T00:00:00Z",
             ReviewHeadSha = Head,
         };
-        _ = new FleetDeliveries(harness.Root).Save(previous);
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(previous);
         Script(harness.Process, Ok(GithubView(reviewDecision: null, reviews: null)));
 
         var record = harness.Board.RefreshDelivery(id);
@@ -2612,7 +2612,7 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness();
         var id = harness.NewTask(harness.Worktree);
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(id, review: "fleet_blocked") with
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(id, review: "fleet_blocked") with
         {
             ChangesRequested = 1,
             Reviewer = "secondary",
@@ -2632,7 +2632,7 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness();
         var id = harness.NewTask(harness.Worktree);
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(id, review: "fleet_approved") with
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(id, review: "fleet_approved") with
         {
             ReviewHeadSha = Head,
         });
@@ -2640,7 +2640,7 @@ public sealed class DeliveryCoverageTests
         Assert.Equal("approved", harness.Board.RefreshDelivery(id).ReviewState);
 
         var moved = harness.NewTask(harness.Worktree, title: "moved");
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(moved, review: "fleet_approved") with
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(moved, review: "fleet_approved") with
         {
             ReviewHeadSha = Head,
         });
@@ -2653,7 +2653,7 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness();
         var byState = harness.NewTask(harness.Worktree, title: "state");
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(byState));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(byState));
         Script(harness.Process, Ok(GithubView(state: "MERGED", mergedAt: null)));
         var mergedByState = harness.Board.RefreshDelivery(byState);
         Assert.True(mergedByState.Merged);
@@ -2661,7 +2661,7 @@ public sealed class DeliveryCoverageTests
         Assert.Null(mergedByState.MergeSha);
 
         var byTimestamp = harness.NewTask(harness.Worktree, title: "timestamp");
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(byTimestamp));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(byTimestamp));
         Script(
             harness.Process,
             Ok(GithubView(
@@ -2673,7 +2673,7 @@ public sealed class DeliveryCoverageTests
         Assert.Equal("2026-02-03T04:05:06Z", mergedByTime.MergedAt);
 
         var byCommit = harness.NewTask(harness.Worktree, title: "commit");
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(byCommit));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(byCommit));
         Script(
             harness.Process,
             Ok(GithubView(
@@ -2684,7 +2684,7 @@ public sealed class DeliveryCoverageTests
         Assert.Equal("merge-sha", mergedBySha.MergeSha);
 
         var notMerged = harness.NewTask(harness.Worktree, title: "open");
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(notMerged));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(notMerged));
         Script(harness.Process, Ok(GithubView(state: "OPEN", mergeCommit: 42)));
         var open = harness.Board.RefreshDelivery(notMerged);
         Assert.False(open.Merged);
@@ -2697,7 +2697,7 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness();
         var id = harness.NewTask(harness.Worktree);
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(
             id,
             url: "https://github.com/acme/repo/pull/7"));
         Script(harness.Process, Ok(GithubView(url: null, headRefOid: null)));
@@ -2713,7 +2713,7 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness();
         var id = harness.NewTask(harness.Worktree);
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(id));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(id));
         Script(harness.Process, Fail("github is offline"));
 
         var record = harness.Board.RefreshDelivery(id);
@@ -2728,7 +2728,7 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness();
         var id = harness.NewTask(harness.Worktree);
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(id));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(id));
         Script(harness.Process, Ok("not json"));
 
         var error = Assert.Throws<FleetException>(() => harness.Board.RefreshDelivery(id));
@@ -2742,7 +2742,7 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness(remoteUrl: GitlabRemote);
         var id = harness.NewTask(harness.Worktree);
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(id, provider: "gitlab"));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(id, provider: "gitlab"));
         Script(
             harness.Process,
             Ok(GitlabView(
@@ -2782,7 +2782,7 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness(remoteUrl: GitlabRemote);
         var id = harness.NewTask(harness.Worktree);
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(id, provider: "gitlab"));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(id, provider: "gitlab"));
         Script(
             harness.Process,
             Ok(GitlabView(
@@ -2804,14 +2804,14 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness(remoteUrl: GitlabRemote);
         var missing = harness.NewTask(harness.Worktree, title: "missing");
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(missing, provider: "gitlab"));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(missing, provider: "gitlab"));
         Script(harness.Process, Ok(GitlabView(includePipeline: false, approvedBy: new { not = "array" })));
         var missingRecord = harness.Board.RefreshDelivery(missing);
         Assert.Equal("none", missingRecord.ChecksState);
         Assert.Equal(0, missingRecord.Approvals);
 
         var malformed = harness.NewTask(harness.Worktree, title: "malformed");
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(malformed, provider: "gitlab"));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(malformed, provider: "gitlab"));
         Script(harness.Process, Ok(GitlabView(headPipeline: 12, approvedBy: null)));
         Assert.Equal("none", harness.Board.RefreshDelivery(malformed).ChecksState);
     }
@@ -2821,36 +2821,36 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness(remoteUrl: GitlabRemote);
         var byState = harness.NewTask(harness.Worktree, title: "state");
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(byState, provider: "gitlab"));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(byState, provider: "gitlab"));
         Script(harness.Process, Ok(GitlabView(state: "merged", mergedAt: "2026-03-04T05:06:07Z")));
         var merged = harness.Board.RefreshDelivery(byState);
         Assert.True(merged.Merged);
         Assert.Equal("2026-03-04T05:06:07Z", merged.MergedAt);
 
         var bySquash = harness.NewTask(harness.Worktree, title: "squash");
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(bySquash, provider: "gitlab"));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(bySquash, provider: "gitlab"));
         Script(harness.Process, Ok(GitlabView(squashCommit: "squash-sha")));
         var squash = harness.Board.RefreshDelivery(bySquash);
         Assert.True(squash.Merged);
         Assert.Equal("squash-sha", squash.MergeSha);
 
         var byMerge = harness.NewTask(harness.Worktree, title: "merge");
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(byMerge, provider: "gitlab"));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(byMerge, provider: "gitlab"));
         Script(harness.Process, Ok(GitlabView(mergeCommit: "merge-sha")));
         Assert.Equal("merge-sha", harness.Board.RefreshDelivery(byMerge).MergeSha);
 
         var conflicting = harness.NewTask(harness.Worktree, title: "conflict");
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(conflicting, provider: "gitlab"));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(conflicting, provider: "gitlab"));
         Script(harness.Process, Ok(GitlabView(hasConflicts: true)));
         Assert.Equal("CONFLICTING", harness.Board.RefreshDelivery(conflicting).Mergeable);
 
         var unknown = harness.NewTask(harness.Worktree, title: "unknown");
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(unknown, provider: "gitlab"));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(unknown, provider: "gitlab"));
         Script(harness.Process, Ok(GitlabView(detailed: "checking")));
         Assert.Equal("UNKNOWN", harness.Board.RefreshDelivery(unknown).Mergeable);
 
         var fallback = harness.NewTask(harness.Worktree, title: "fallback");
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(
             fallback,
             provider: "gitlab",
             url: "https://gitlab.com/acme/repo/-/merge_requests/7"));
@@ -2860,12 +2860,12 @@ public sealed class DeliveryCoverageTests
         Assert.Equal("https://gitlab.com/acme/repo/-/merge_requests/7", kept.Url);
 
         var noConflictField = harness.NewTask(harness.Worktree, title: "no-conflict-field");
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(noConflictField, provider: "gitlab"));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(noConflictField, provider: "gitlab"));
         Script(harness.Process, Ok(GitlabView(includeConflicts: false)));
         Assert.Equal("MERGEABLE", harness.Board.RefreshDelivery(noConflictField).Mergeable);
 
         var noDetail = harness.NewTask(harness.Worktree, title: "no-detail");
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(noDetail, provider: "gitlab"));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(noDetail, provider: "gitlab"));
         Script(harness.Process, Ok(GitlabView(detailed: null)));
         var undetailed = harness.Board.RefreshDelivery(noDetail);
         Assert.Equal("UNKNOWN", undetailed.Mergeable);
@@ -2877,14 +2877,14 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness(remoteUrl: GitlabRemote);
         var failed = harness.NewTask(harness.Worktree, title: "failed");
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(failed, provider: "gitlab"));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(failed, provider: "gitlab"));
         Script(harness.Process, Fail("gitlab is offline"));
         var failedRecord = harness.Board.RefreshDelivery(failed);
         Assert.Null(failedRecord.LastError);
         Assert.Equal("success", failedRecord.ChecksState);
 
         var malformed = harness.NewTask(harness.Worktree, title: "malformed");
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(malformed, provider: "gitlab"));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(malformed, provider: "gitlab"));
         Script(harness.Process, Ok("not json"));
         var error = Assert.Throws<FleetException>(() => harness.Board.RefreshDelivery(malformed));
         Assert.Equal("provider_failed", error.Code);
@@ -2909,7 +2909,7 @@ public sealed class DeliveryCoverageTests
         Assert.Equal("main", githubRecord.BaseBranch);
         Assert.Equal(Head, githubRecord.HeadSha);
         Assert.NotNull(githubRecord.PushedAt);
-        Assert.Equal(15, new FleetDeliveries(github.Root).Get(githubTask)!.PullRequestNumber);
+        Assert.Equal(15, new FleetDeliveries(github.Root, TestClocks.Real()).Get(githubTask)!.PullRequestNumber);
 
         using var gitlab = new Harness(remoteUrl: GitlabRemote);
         var gitlabTask = gitlab.NewTask(gitlab.Worktree, branch: "fleet/custom", headSha: "gitlab-head");
@@ -2933,7 +2933,7 @@ public sealed class DeliveryCoverageTests
         var record = harness.Board.RefreshDelivery(task);
 
         Assert.Equal("dev", record.BaseBranch);
-        Assert.Equal("dev", new FleetDeliveries(harness.Root).Get(task)!.BaseBranch);
+        Assert.Equal("dev", new FleetDeliveries(harness.Root, TestClocks.Real()).Get(task)!.BaseBranch);
     }
 
     [Fact]
@@ -2968,7 +2968,7 @@ public sealed class DeliveryCoverageTests
         var record = harness.Board.RefreshDelivery(task);
 
         Assert.Equal("dev", record.BaseBranch);
-        Assert.Equal("dev", new FleetDeliveries(harness.Root).Get(task)!.BaseBranch);
+        Assert.Equal("dev", new FleetDeliveries(harness.Root, TestClocks.Real()).Get(task)!.BaseBranch);
         Assert.Equal(7, record.PullRequestNumber);
         Assert.Equal(Head, record.HeadSha);
     }
@@ -3010,7 +3010,7 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness();
         var task = harness.NewTask(harness.Worktree);
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(task) with { PullRequestNumber = null });
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(task) with { PullRequestNumber = null });
 
         var error = Assert.Throws<FleetException>(() => harness.Board.RefreshDelivery(task));
 
@@ -3061,7 +3061,7 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness();
         var id = harness.NewTask(harness.Worktree);
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(id, merged: true));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(id, merged: true));
 
         var record = harness.Board.RecordDeliveryReview(id, ReviewVerdict.Block, "secondary");
 
@@ -3075,13 +3075,13 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness();
         var missingHead = harness.NewTask(harness.Worktree, headSha: null, title: "no head");
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(missingHead, head: null));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(missingHead, head: null));
         var missing = Assert.Throws<FleetException>(
             () => harness.Board.RecordDeliveryReview(missingHead, ReviewVerdict.Approve, "primary"));
         Assert.Equal("delivery_incomplete", missing.Code);
 
         var moved = harness.NewTask(harness.Worktree, headSha: "new-head", title: "moved");
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(moved, head: "old-head"));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(moved, head: "old-head"));
         var candidate = Assert.Throws<FleetException>(
             () => harness.Board.RecordDeliveryReview(moved, ReviewVerdict.Approve, "primary"));
         Assert.Equal("candidate_moved", candidate.Code);
@@ -3092,7 +3092,7 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness();
         var id = harness.NewTask(harness.Worktree);
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(id, head: null));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(id, head: null));
 
         var record = harness.Board.RecordDeliveryReview(id, ReviewVerdict.Approve, "primary");
 
@@ -3105,13 +3105,13 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness();
         var approved = harness.NewTask(harness.Worktree, title: "approved");
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(approved) with { Approvals = 2 });
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(approved) with { Approvals = 2 });
         var kept = harness.Board.RecordDeliveryReview(approved, ReviewVerdict.Approve, "primary");
         Assert.Equal(2, kept.Approvals);
         Assert.Equal(0, kept.ChangesRequested);
 
         var blocked = harness.NewTask(harness.Worktree, title: "blocked");
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(blocked));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(blocked));
         var record = harness.Board.RecordDeliveryReview(
             blocked,
             ReviewVerdict.Block,
@@ -3151,7 +3151,7 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness();
         var id = harness.NewTask(harness.Worktree, headSha: null);
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(id, merged: true));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(id, merged: true));
         Script(harness.Process, Ok(GithubView(state: "MERGED")));
 
         var task = harness.Board.MergeDelivery(id);
@@ -3166,7 +3166,7 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness();
         var failing = harness.NewTask(harness.Worktree, headSha: null, title: "failing");
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(failing, checks: "pending"));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(failing, checks: "pending"));
         Script(
             harness.Process,
             Ok(GithubView(statusCheckRollup: new object[] { Check("FAILURE") })));
@@ -3175,7 +3175,7 @@ public sealed class DeliveryCoverageTests
         Assert.Contains("0/1 passing", checks.Message, StringComparison.Ordinal);
 
         var pending = harness.NewTask(harness.Worktree, headSha: null, title: "pending");
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(pending, review: "pending"));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(pending, review: "pending"));
         Script(
             harness.Process,
             Ok(GithubView(statusCheckRollup: new object[] { Check("SUCCESS") })));
@@ -3188,7 +3188,7 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness();
         var id = harness.NewTask(harness.Worktree, headSha: null);
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(id, mergeable: "UNKNOWN"));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(id, mergeable: "UNKNOWN"));
         Script(
             harness.Process,
             Ok(GithubView(
@@ -3207,7 +3207,7 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness();
         var blocked = harness.NewTask(harness.Worktree, headSha: null, title: "blocked");
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(blocked, mergeable: null));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(blocked, mergeable: null));
         Script(
             harness.Process,
             Ok(GithubView(
@@ -3220,7 +3220,7 @@ public sealed class DeliveryCoverageTests
         Assert.Contains("BLOCKED", blockedError.Message, StringComparison.Ordinal);
 
         var unknown = harness.NewTask(harness.Worktree, headSha: null, title: "unknown");
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(unknown, mergeable: null));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(unknown, mergeable: null));
         Script(
             harness.Process,
             Ok(GithubView(
@@ -3238,7 +3238,7 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness();
         var id = harness.NewTask(harness.Worktree, headSha: null);
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(id, review: "fleet_approved"));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(id, review: "fleet_approved"));
         Script(
             harness.Process,
             Ok(GithubView(
@@ -3268,7 +3268,7 @@ public sealed class DeliveryCoverageTests
             harness.Worktree,
             headSha: null,
             title: "provider-alpha/artifact-42 delivery coverage");
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(id, review: "fleet_approved"));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(id, review: "fleet_approved"));
         Script(
             harness.Process,
             Ok(GithubView(
@@ -3297,7 +3297,7 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness();
         var id = harness.NewTask(harness.Worktree, headSha: null);
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(id, mergeable: "mergeable"));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(id, mergeable: "mergeable"));
         Script(
             harness.Process,
             Ok(GithubView(
@@ -3316,7 +3316,7 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness(remoteUrl: GitlabRemote);
         var id = harness.NewTask(harness.Worktree, headSha: null);
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(id, provider: "gitlab"));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(id, provider: "gitlab"));
         Script(
             harness.Process,
             Ok(GitlabView(
@@ -3341,7 +3341,7 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness();
         var github = harness.NewTask(harness.Worktree, headSha: null, title: "github");
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(github));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(github));
         Script(
             harness.Process,
             Ok(GithubView(
@@ -3353,12 +3353,12 @@ public sealed class DeliveryCoverageTests
         Assert.Equal("delivery_merge_failed", githubError.Code);
         Assert.Contains(
             "merge exploded",
-            new FleetDeliveries(harness.Root).Get(github)!.LastError,
+            new FleetDeliveries(harness.Root, TestClocks.Real()).Get(github)!.LastError,
             StringComparison.Ordinal);
 
         using var gitlabHarness = new Harness(remoteUrl: GitlabRemote);
         var gitlab = gitlabHarness.NewTask(gitlabHarness.Worktree, headSha: null);
-        _ = new FleetDeliveries(gitlabHarness.Root).Save(Delivery(gitlab, provider: "gitlab"));
+        _ = new FleetDeliveries(gitlabHarness.Root, TestClocks.Real()).Save(Delivery(gitlab, provider: "gitlab"));
         Script(
             gitlabHarness.Process,
             Ok(GitlabView(
@@ -3370,7 +3370,7 @@ public sealed class DeliveryCoverageTests
         Assert.Equal("delivery_merge_failed", gitlabError.Code);
         Assert.Contains(
             "merge exploded",
-            new FleetDeliveries(gitlabHarness.Root).Get(gitlab)!.LastError,
+            new FleetDeliveries(gitlabHarness.Root, TestClocks.Real()).Get(gitlab)!.LastError,
             StringComparison.Ordinal);
     }
 
@@ -3381,7 +3381,7 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness(remoteUrl: GitlabRemote);
         var id = harness.NewTask(harness.Worktree, headSha: null);
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(id, provider: "gitlab"));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(id, provider: "gitlab"));
         var view = state is null
             ? """
               {"detailed_merge_status":"mergeable","sha":"reviewed-head",
@@ -3414,7 +3414,7 @@ public sealed class DeliveryCoverageTests
         using var harness = new Harness(remoteUrl: remote);
         var id = harness.NewTask(harness.Worktree, headSha: null);
         var provider = remote == GitlabRemote ? "gitlab" : "github";
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(id, provider: provider));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(id, provider: provider));
         Script(harness.Process, Fail("provider is offline"));
 
         var error = Assert.Throws<FleetException>(() => harness.Board.MergeDelivery(id));
@@ -3428,7 +3428,7 @@ public sealed class DeliveryCoverageTests
             call => call.Contains(" edit ", StringComparison.Ordinal)
                     || call.Contains(" update ", StringComparison.Ordinal)
                     || call.Contains(" merge ", StringComparison.Ordinal));
-        Assert.Null(new FleetDeliveries(harness.Root).Get(id)!.LastError);
+        Assert.Null(new FleetDeliveries(harness.Root, TestClocks.Real()).Get(id)!.LastError);
     }
 
     [Fact]
@@ -3436,7 +3436,7 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness();
         var id = harness.NewTask(harness.Worktree, headSha: null);
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(id));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(id));
         Script(
             harness.Process,
             Ok(GithubView(
@@ -3551,12 +3551,12 @@ public sealed class DeliveryCoverageTests
     private static string StackedChildAwaitingRetarget(Harness harness)
     {
         var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Doing, title: "parent");
-        _ = new FleetDeliveries(harness.Root).Save(Delivery(
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(
             parent,
             head: "parent-head",
             merged: true));
         var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
-        _ = new FleetDeliveries(harness.Root).Save(StackedDelivery(child, parent));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(StackedDelivery(child, parent));
         return child;
     }
 
@@ -3715,10 +3715,11 @@ public sealed class DeliveryCoverageTests
                     _ => null,
                 },
             };
-            var deliveries = new FleetDeliveries(_repo.Root);
+            var deliveries = new FleetDeliveries(_repo.Root, TestClocks.Real());
             Board = new FleetBoard(
                 _repo.Root,
                 new FleetDbContextFactory(_repo.Root),
+                TestClocks.Real(),
                 Config,
                 Process,
                 TestProcesses.Runner(),
@@ -3896,7 +3897,7 @@ public sealed class DeliveryCoverageTests
             File.WriteAllText(Path.Combine(Root, "README.md"), "test\n");
             GitRunner.Ensure(Root, "add", "README.md");
             GitRunner.Ensure(Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
-            _ = FleetInitializer.Initialize(Root, new SystemGitProbe(), TestFiles.FileSystem);
+            _ = FleetInitializer.Initialize(Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
             Worktree = Path.Combine(Root, "worktree");
             Directory.CreateDirectory(Worktree);
         }

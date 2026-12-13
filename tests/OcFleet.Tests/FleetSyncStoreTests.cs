@@ -11,7 +11,7 @@ public sealed class FleetSyncStoreTests : IDisposable
     public FleetSyncStoreTests()
     {
         Directory.CreateDirectory(_root);
-        _store = new FleetSyncStore(_root, TestFiles.FileSystem);
+        _store = new FleetSyncStore(_root, TestClocks.Real(), TestFiles.FileSystem);
     }
 
     [Fact]
@@ -287,7 +287,7 @@ public sealed class FleetSyncStoreTests : IDisposable
     public void SaveSwallowsDeleteFailuresThroughTheInjectedPort()
     {
         var attempted = new List<string>();
-        var store = new FleetSyncStore(_root, TestFiles.FileSystem, deleteFile: path =>
+        var store = new FleetSyncStore(_root, TestClocks.Real(), TestFiles.FileSystem, deleteFile: path =>
         {
             attempted.Add(path);
             throw new IOException("simulated delete failure");

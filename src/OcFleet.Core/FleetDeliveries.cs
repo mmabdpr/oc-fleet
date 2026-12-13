@@ -249,15 +249,17 @@ public sealed class FleetDeliveries : IDeliveryReadPort, IDeliveryWritePort
 {
     private readonly string _path;
     private readonly string _lockPath;
+    private readonly IClock _clock;
     private readonly IDeliveryFileSystem _files;
 
-    public FleetDeliveries(string root)
-        : this(root, SystemDeliveryFileSystem.Instance)
+    public FleetDeliveries(string root, IClock clock)
+        : this(root, clock, SystemDeliveryFileSystem.Instance)
     {
     }
 
-    internal FleetDeliveries(string root, IDeliveryFileSystem files)
+    internal FleetDeliveries(string root, IClock clock, IDeliveryFileSystem files)
     {
+        _clock = clock;
         _files = files;
         _path = FleetRoot.DeliveriesPath(root);
         _lockPath = FleetRoot.DeliveriesLockPath(root);
@@ -341,16 +343,16 @@ public sealed class FleetDeliveries : IDeliveryReadPort, IDeliveryWritePort
     private Stream Acquire()
     {
         _files.CreateDirectory(Path.GetDirectoryName(_lockPath)!);
-        var deadline = DateTime.UtcNow.AddSeconds(3);
+        var deadline = _clock.UtcNow.AddSeconds(3);
         while (true)
         {
             try
             {
                 return _files.OpenExclusive(_lockPath);
             }
-            catch (IOException) when (DateTime.UtcNow < deadline)
+            catch (IOException) when (_clock.UtcNow < deadline)
             {
-                Thread.Sleep(50);
+                _clock.Sleep(TimeSpan.FromMilliseconds(50));
             }
             catch (IOException)
             {

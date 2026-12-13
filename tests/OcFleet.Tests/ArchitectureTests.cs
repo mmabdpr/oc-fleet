@@ -22,12 +22,10 @@ namespace OcFleet.Tests;
 ///   root; Core has no default <c>SystemGitProbe</c> construction.
 ///
 /// Deferred with rationale:
-/// - The remaining read-only <c>Instance</c> singletons on boundary adapters
-///   (<c>SystemSyncClock</c> and <c>SystemDeliveryFileSystem</c>) remain.
-///   Removing them requires constructor injection at every entry-point adapter,
-///   which is a production refactor outside this guardrail task. The singleton
-///   allowlist below makes each remaining exception explicit and rejects new
-///   ones, so the debt can only shrink.
+/// - The remaining read-only <c>Instance</c> singleton on the delivery file
+///   adapter (<c>SystemDeliveryFileSystem</c>) remains. Removing it is part of
+///   the filesystem-port work. The singleton allowlist below makes the remaining
+///   exception explicit and rejects new ones, so the debt can only shrink.
 /// - Generated <c>OcFleet.Core.CompiledModels</c> types are excluded from the
 ///   static-state and sealing checks. They are EF Core generated code, matching
 ///   the generated-code exclusion already documented in docs/COVERAGE.md;
@@ -188,7 +186,6 @@ public sealed class ArchitectureTests
         var allowed = new[]
         {
             "OcFleet.Core.SystemDeliveryFileSystem.Instance",
-            "OcFleet.Core.SystemSyncClock.Instance",
         };
 
         // Act
@@ -202,6 +199,37 @@ public sealed class ArchitectureTests
 
         // Assert
         Assert.Equal(allowed.Order(StringComparer.Ordinal), actual);
+    }
+
+    // Boundary kind (R-0003): state-based unit test. It reads Core source text
+    // and asserts wall-clock access stays behind the injected clock port. The
+    // adapter in FleetValues.cs is the only place allowed to read the system
+    // clock; everything else receives IClock.
+    [Fact]
+    public void CoreReadsWallTimeOnlyThroughTheInjectedClock()
+    {
+        // Arrange
+        var tokens = new[]
+        {
+            "FleetTime.UtcNow",
+            "FleetTime.MinutesFromNow",
+            "DateTimeOffset.UtcNow",
+            "DateTime.UtcNow",
+        };
+        var sourceFiles = ProductionSourceFiles("OcFleet.Core").ToArray();
+
+        // Act
+        var violations = sourceFiles
+            .Where(path => !string.Equals(Path.GetFileName(path), "FleetValues.cs", StringComparison.Ordinal))
+            .SelectMany(path => File.ReadLines(path)
+                .Select((line, index) => (Line: line, Number: index + 1))
+                .Where(entry => tokens.Any(token => entry.Line.Contains(token, StringComparison.Ordinal)))
+                .Select(entry => $"{RelativePath(path)}:{entry.Number}"))
+            .ToArray();
+
+        // Assert
+        Assert.NotEmpty(sourceFiles);
+        Assert.Empty(violations);
     }
 
     [Fact]
@@ -253,7 +281,6 @@ public sealed class ArchitectureTests
             "SystemDeliveryFileSystem",
             "SystemDeliveryProcess",
             "SystemGitProbe",
-            "SystemSyncClock",
         };
         var sourceFiles = ProductionSourceFiles("OcFleet.Core").ToArray();
 

@@ -22,8 +22,8 @@ public sealed partial class FleetBoard
             _ = GetTask(taskId);
         }
 
-        var stamp = FleetTime.UtcNow();
-        var assumption = WriteWithRetry(() =>
+        var stamp = FleetTime.Format(_clock.UtcNow);
+        var assumption = WriteWithRetry(_clock, () =>
         {
             using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
@@ -36,7 +36,7 @@ public sealed partial class FleetBoard
                 Reversible = reversible,
             };
             database.Assumptions.Add(entity);
-            database.LogEvent(taskId, "assumption", actor, new { text, reversible });
+            database.LogEvent(_clock, taskId, "assumption", actor, new { text, reversible });
             database.SaveChanges();
             transaction.Commit();
             return entity;
@@ -89,7 +89,7 @@ public sealed partial class FleetBoard
             }
         }
 
-        var weekAgo = DateTimeOffset.UtcNow.AddDays(-7);
+        var weekAgo = _clock.UtcNow.AddDays(-7);
         var throughput = done.Count(task => CompletedSince(task, weekAgo));
 
         List<ReviewVerdict> reviewVerdicts;

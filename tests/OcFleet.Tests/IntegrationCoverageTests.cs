@@ -841,10 +841,11 @@ public sealed class IntegrationCoverageTests
             }
 
             Git = new FakeGit();
-            var deliveries = new FleetDeliveries(Root);
+            var deliveries = new FleetDeliveries(Root, TestClocks.Real());
             Board = new FleetBoard(
                 Root,
                 _factory,
+                TestClocks.Real(),
                 Config,
                 Git,
                 new SystemDeliveryProcess(TestProcesses.Runner(), new SystemGitProbe()),

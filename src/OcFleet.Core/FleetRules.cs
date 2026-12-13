@@ -53,12 +53,14 @@ public sealed class FleetRules
     private static readonly string[] Sources = ["user", "agent", "bug"];
 
     private readonly string _root;
+    private readonly IClock _clock;
     private readonly IFleetFileSystem _files;
     private readonly object _gate = new();
 
-    public FleetRules(string root, IFleetFileSystem files)
+    public FleetRules(string root, IClock clock, IFleetFileSystem files)
     {
         _root = root;
+        _clock = clock;
         _files = files;
     }
 
@@ -115,7 +117,7 @@ public sealed class FleetRules
         lock (_gate)
         {
             var book = Load();
-            var now = FleetTime.UtcNow();
+            var now = FleetTime.Format(_clock.UtcNow);
             var id = $"R-{book.NextId:0000}";
             var rule = new ProjectRule
             {
@@ -173,7 +175,7 @@ public sealed class FleetRules
                     ? old.PreventionTask
                     : Blank(update.PreventionTask),
                 Active = update.Active ?? old.Active,
-                UpdatedAt = FleetTime.UtcNow(),
+                UpdatedAt = FleetTime.Format(_clock.UtcNow),
             };
             var rules = book.Rules.ToList();
             rules[index] = rule;
@@ -256,7 +258,7 @@ public sealed class FleetRules
             }
             catch (IOException) when (attempt < 59)
             {
-                Thread.Sleep(50);
+                _clock.Sleep(TimeSpan.FromMilliseconds(50));
             }
         }
     }

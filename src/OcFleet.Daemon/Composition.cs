@@ -22,9 +22,10 @@ internal static class Composition
             git,
             processRunner,
             new SystemDeliveryProcess(processRunner, git),
-            fleetFiles);
+            fleetFiles,
+            clock);
         var boardReads = new FleetBoardStatusReadPort(boardSource);
-        var boards = new FleetBoardStatusSource(boardSource, boardReads, fleetFiles);
+        var boards = new FleetBoardStatusSource(boardSource, boardReads, fleetFiles, clock);
         var configs = new FleetConfigLoader();
         var processes = new SystemProcessPort();
         return new DaemonHost(
@@ -38,7 +39,15 @@ internal static class Composition
             new SystemSignalSource(),
             configs,
             boards,
-            new DaemonTickRunner(fileSystem, processes, clock, stop, boards, configs, store),
+            new DaemonTickRunner(
+                fileSystem,
+                processes,
+                clock,
+                new SystemElapsedTimerFactory(),
+                stop,
+                boards,
+                configs,
+                store),
             store);
     }
 }

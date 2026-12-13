@@ -825,7 +825,7 @@ public sealed class LifecycleCoverageTests
         var board = TestBoards.Open(repo.Root);
         var claimed = ReviewNoCommitTask(board, "report only");
         var baseSha = GitRunner.Out(repo.Root, ["rev-parse", "origin/main"])!;
-        _ = new FleetDeliveries(repo.Root).Save(new DeliveryRecord
+        _ = new FleetDeliveries(repo.Root, TestClocks.Real()).Save(new DeliveryRecord
         {
             TaskId = claimed.Id,
             Branch = claimed.Branch!,
@@ -1440,7 +1440,7 @@ public sealed class LifecycleCoverageTests
         using var database = new FleetDbContextFactory(root).Create();
         var entity = database.Tasks.Single(task => task.Id == taskId);
         mutate(entity);
-        entity.UpdatedAt = FleetTime.UtcNow();
+        entity.UpdatedAt = FleetTime.Format(DateTimeOffset.UtcNow);
         database.SaveChanges();
     }
 
@@ -1491,7 +1491,7 @@ public sealed class LifecycleCoverageTests
                 GitRunner.Ensure(Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
             }
 
-            _ = FleetInitializer.Initialize(Root, new SystemGitProbe(), TestFiles.FileSystem);
+            _ = FleetInitializer.Initialize(Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
         }
 
         public string Root { get; }

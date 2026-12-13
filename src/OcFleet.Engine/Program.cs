@@ -204,7 +204,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
     private readonly IEngineEnvironment _environment;
     private readonly IEngineCapacityPort _capacity;
     private readonly IEngineConfigPort _configs;
-    private readonly IEngineClockPort _clock;
+    private readonly IClock _clock;
     private readonly IBoardSource _boards;
     private readonly IBoardStoreFactory _stores;
     private readonly IBoardProbe _probe;
@@ -220,7 +220,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
         IEngineEnvironment environment,
         IEngineCapacityPort capacity,
         IEngineConfigPort configs,
-        IEngineClockPort clock,
+        IClock clock,
         IProcessRunner processRunner,
         IDeliveryProcess deliveryProcess,
         IGit boardGit,
@@ -234,7 +234,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
             capacity,
             configs,
             clock,
-            new SqliteBoardSource(boardGit, processRunner, deliveryProcess, fileSystem),
+            new SqliteBoardSource(boardGit, processRunner, deliveryProcess, fileSystem, clock),
             new SqliteBoardStoreFactory(),
             new SqliteBoardProbe(),
             boardGit,
@@ -251,7 +251,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
         IEngineEnvironment environment,
         IEngineCapacityPort capacity,
         IEngineConfigPort configs,
-        IEngineClockPort clock,
+        IClock clock,
         IBoardSource boards,
         IBoardStoreFactory stores,
         IBoardProbe probe,
@@ -279,7 +279,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
     public IEngine Create(string root) => new FleetEngine(
         root,
         new EnginePorts(
-            new FleetBoardSource(_paths, _boards),
+            new FleetBoardSource(_paths, _boards, _clock),
             _paths,
             _environment,
             _git,
@@ -287,15 +287,15 @@ internal sealed class FleetEngineFactory : IEngineFactory
             _capacity,
             _configs,
             _clock,
-            new FleetLoopPort(root, _boards, _probe, _fileSystem),
-            new FleetTickerPort(root, _fileSystem),
-            new FleetSyncPort(root, _boards, _boardGit, _processRunner, _fileSystem),
-            new FleetRulesPort(root, _fileSystem),
-            new FleetPostmortemsPort(root, _fileSystem),
-            new FleetRuleReviewsPort(root, _fileSystem),
-            new FleetBoardReviewsPort(root, _boards, _probe, _fileSystem),
-            new FleetInitializerPort(_stores, _boardGitProbe, _fileSystem),
-            new FleetQuotaPort(_processRunner)));
+            new FleetLoopPort(root, _clock, _boards, _probe, _fileSystem),
+            new FleetTickerPort(root, _clock, _fileSystem),
+            new FleetSyncPort(root, _clock, _boards, _boardGit, _processRunner, _fileSystem),
+            new FleetRulesPort(root, _clock, _fileSystem),
+            new FleetPostmortemsPort(root, _clock, _fileSystem),
+            new FleetRuleReviewsPort(root, _clock, _fileSystem),
+            new FleetBoardReviewsPort(root, _clock, _boards, _probe, _fileSystem),
+            new FleetInitializerPort(_stores, _boardGitProbe, _fileSystem, _clock),
+            new FleetQuotaPort(_processRunner, _clock)));
 }
 
 internal sealed record EnginePorts(
@@ -306,7 +306,7 @@ internal sealed record EnginePorts(
     IEngineProcessPort Processes,
     IEngineCapacityPort Capacity,
     IEngineConfigPort Configs,
-    IEngineClockPort Clock,
+    IClock Clock,
     IEngineLoopPort Loop,
     IEngineTickerPort Ticker,
     IEngineSyncPort Sync,
@@ -453,7 +453,7 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
         {
             return new QuotaPlan
             {
-                GeneratedAt = ports.Clock.UtcNow(),
+                GeneratedAt = FleetTime.Format(ports.Clock.UtcNow),
                 Degraded = true,
                 Reason = "quota probe failed",
                 ProbeOk = false,
@@ -1811,10 +1811,13 @@ internal interface IEngineCapacityPort
     CapacityPlan Plan(string root, FleetConfig config);
 }
 
-internal sealed class FleetCapacityProbe(IGit git, IFleetFileSystem files) : IEngineCapacityPort
+internal sealed class FleetCapacityProbe(
+    IGit git,
+    IFleetFileSystem files,
+    IClock clock) : IEngineCapacityPort
 {
     public CapacityPlan Plan(string root, FleetConfig config) =>
-        FleetCapacity.Plan(config, CapacitySnapshot.Detect(root, git, files), []);
+        FleetCapacity.Plan(config, CapacitySnapshot.Detect(root, git, files, clock), []);
 }
 
 internal interface IEngineConfigPort
@@ -1827,16 +1830,6 @@ internal sealed class FleetConfigLoader : IEngineConfigPort
     public FleetConfig Load(string root) => FleetConfig.Load(root);
 }
 
-internal interface IEngineClockPort
-{
-    string UtcNow();
-}
-
-internal sealed class SystemEngineClock : IEngineClockPort
-{
-    public string UtcNow() => FleetTime.UtcNow();
-}
-
 internal interface IEngineBoardSource
 {
     IEngineBoard? Open(string root);
@@ -1846,11 +1839,13 @@ internal sealed class FleetBoardSource : IEngineBoardSource
 {
     private readonly IEnginePaths _paths;
     private readonly IBoardSource _boards;
+    private readonly IClock _clock;
 
-    public FleetBoardSource(IEnginePaths paths, IBoardSource boards)
+    public FleetBoardSource(IEnginePaths paths, IBoardSource boards, IClock clock)
     {
         _paths = paths;
         _boards = boards;
+        _clock = clock;
     }
 
     public IEngineBoard? Open(string root)
@@ -1861,7 +1856,7 @@ internal sealed class FleetBoardSource : IEngineBoardSource
         }
 
         var board = _boards.Open(root);
-        var deliveryQueries = new DeliveryQueryHandler(new FleetDeliveries(root));
+        var deliveryQueries = new DeliveryQueryHandler(new FleetDeliveries(root, _clock));
         var queries = new BoardQueryHandler(new FleetBoardReadAdapter(board));
         var commands = new BoardCommandHandler(new FleetBoardWriteAdapter(board));
         var taskCommands = new BoardTaskCommandHandler(new FleetBoardTaskCommandAdapter(board));
@@ -2410,15 +2405,18 @@ internal interface IEngineRulesPort
     ProjectRule Archive(string id);
 }
 
-internal sealed class FleetRulesPort(string root, IFleetFileSystem files) : IEngineRulesPort
+internal sealed class FleetRulesPort(
+    string root,
+    IClock clock,
+    IFleetFileSystem files) : IEngineRulesPort
 {
     public IReadOnlyList<ProjectRule> List(bool includeInactive, IReadOnlyList<string>? touches) =>
-        new FleetRules(root, files).List(includeInactive, touches);
+        new FleetRules(root, clock, files).List(includeInactive, touches);
 
     public string RenderMarkdown(IReadOnlyList<ProjectRule> rules) =>
-        new FleetRules(root, files).RenderMarkdown(rules);
+        new FleetRules(root, clock, files).RenderMarkdown(rules);
 
-    public ProjectRule Get(string id) => new FleetRules(root, files).Get(id);
+    public ProjectRule Get(string id) => new FleetRules(root, clock, files).Get(id);
 
     public ProjectRule Add(
         string title,
@@ -2431,7 +2429,7 @@ internal sealed class FleetRulesPort(string root, IFleetFileSystem files) : IEng
         string source,
         string? sourceTask,
         string? preventionTask) =>
-        new FleetRules(root, files).Add(
+        new FleetRules(root, clock, files).Add(
             title,
             text,
             kind,
@@ -2443,9 +2441,10 @@ internal sealed class FleetRulesPort(string root, IFleetFileSystem files) : IEng
             sourceTask,
             preventionTask);
 
-    public ProjectRule Update(string id, RuleUpdate update) => new FleetRules(root, files).Update(id, update);
+    public ProjectRule Update(string id, RuleUpdate update) =>
+        new FleetRules(root, clock, files).Update(id, update);
 
-    public ProjectRule Archive(string id) => new FleetRules(root, files).Archive(id);
+    public ProjectRule Archive(string id) => new FleetRules(root, clock, files).Archive(id);
 }
 
 internal interface IEnginePostmortemsPort
@@ -2461,20 +2460,24 @@ internal interface IEnginePostmortemsPort
     Postmortem Update(string id, PostmortemUpdate update);
 }
 
-internal sealed class FleetPostmortemsPort(string root, IFleetFileSystem files) : IEnginePostmortemsPort
+internal sealed class FleetPostmortemsPort(
+    string root,
+    IClock clock,
+    IFleetFileSystem files) : IEnginePostmortemsPort
 {
     public IReadOnlyList<Postmortem> List(bool includeClosed) =>
-        new FleetPostmortems(root, files).List(includeClosed);
+        new FleetPostmortems(root, clock, files).List(includeClosed);
 
     public string RenderMarkdown(IReadOnlyList<Postmortem> items) =>
-        new FleetPostmortems(root, files).RenderMarkdown(items);
+        new FleetPostmortems(root, clock, files).RenderMarkdown(items);
 
-    public Postmortem Get(string id) => new FleetPostmortems(root, files).Get(id);
+    public Postmortem Get(string id) => new FleetPostmortems(root, clock, files).Get(id);
 
-    public Postmortem Add(PostmortemInput input) => new FleetPostmortems(root, files).Add(input);
+    public Postmortem Add(PostmortemInput input) =>
+        new FleetPostmortems(root, clock, files).Add(input);
 
     public Postmortem Update(string id, PostmortemUpdate update) =>
-        new FleetPostmortems(root, files).Update(id, update);
+        new FleetPostmortems(root, clock, files).Update(id, update);
 }
 
 internal interface IEngineRuleReviewsPort
@@ -2486,14 +2489,18 @@ internal interface IEngineRuleReviewsPort
     RuleReviewStatus MarkReviewed(int? intervalDays);
 }
 
-internal sealed class FleetRuleReviewsPort(string root, IFleetFileSystem files) : IEngineRuleReviewsPort
+internal sealed class FleetRuleReviewsPort(
+    string root,
+    IClock clock,
+    IFleetFileSystem files) : IEngineRuleReviewsPort
 {
-    public RuleReviewStatus Status() => new FleetRuleReviews(root, files).Status();
+    public RuleReviewStatus Status() => new FleetRuleReviews(root, clock, files).Status();
 
-    public RuleReviewStatus SetTask(string taskId) => new FleetRuleReviews(root, files).SetTask(taskId);
+    public RuleReviewStatus SetTask(string taskId) =>
+        new FleetRuleReviews(root, clock, files).SetTask(taskId);
 
     public RuleReviewStatus MarkReviewed(int? intervalDays) =>
-        new FleetRuleReviews(root, files).MarkReviewed(intervalDays);
+        new FleetRuleReviews(root, clock, files).MarkReviewed(intervalDays);
 }
 
 internal interface IEngineBoardReviewsPort
@@ -2508,34 +2515,42 @@ internal interface IEngineBoardReviewsPort
 internal sealed class FleetBoardReviewsPort : IEngineBoardReviewsPort
 {
     private readonly string _root;
+    private readonly IClock _clock;
     private readonly IBoardSource _boards;
     private readonly IBoardProbe _probe;
     private readonly IFleetFileSystem _files;
 
-    public FleetBoardReviewsPort(string root, IBoardSource boards, IFleetFileSystem files)
-        : this(root, boards, new SqliteBoardProbe(), files)
+    public FleetBoardReviewsPort(
+        string root,
+        IClock clock,
+        IBoardSource boards,
+        IFleetFileSystem files)
+        : this(root, clock, boards, new SqliteBoardProbe(), files)
     {
     }
 
     public FleetBoardReviewsPort(
         string root,
+        IClock clock,
         IBoardSource boards,
         IBoardProbe probe,
         IFleetFileSystem files)
     {
         _root = root;
+        _clock = clock;
         _boards = boards;
         _probe = probe;
         _files = files;
     }
 
-    public BoardReviewStatus Status() => new FleetBoardReviews(_root, _boards, _probe, _files).Status();
+    public BoardReviewStatus Status() =>
+        new FleetBoardReviews(_root, _clock, _boards, _probe, _files).Status();
 
     public BoardReviewStatus SetTask(string taskId) =>
-        new FleetBoardReviews(_root, _boards, _probe, _files).SetTask(taskId);
+        new FleetBoardReviews(_root, _clock, _boards, _probe, _files).SetTask(taskId);
 
     public BoardReviewStatus MarkReviewed(int? intervalDays) =>
-        new FleetBoardReviews(_root, _boards, _probe, _files).MarkReviewed(intervalDays);
+        new FleetBoardReviews(_root, _clock, _boards, _probe, _files).MarkReviewed(intervalDays);
 }
 
 internal interface IEngineLoopPort
@@ -2566,49 +2581,55 @@ internal interface IEngineLoopPort
 internal sealed class FleetLoopPort : IEngineLoopPort
 {
     private readonly string _root;
+    private readonly IClock _clock;
     private readonly IBoardSource _boards;
     private readonly IBoardProbe _probe;
     private readonly IFleetFileSystem _files;
 
-    public FleetLoopPort(string root, IBoardSource boards, IFleetFileSystem files)
-        : this(root, boards, new SqliteBoardProbe(), files)
+    public FleetLoopPort(string root, IClock clock, IBoardSource boards, IFleetFileSystem files)
+        : this(root, clock, boards, new SqliteBoardProbe(), files)
     {
     }
 
     public FleetLoopPort(
         string root,
+        IClock clock,
         IBoardSource boards,
         IBoardProbe probe,
         IFleetFileSystem files)
     {
         _root = root;
+        _clock = clock;
         _boards = boards;
         _probe = probe;
         _files = files;
     }
 
-    public bool Paused() => new FleetLoop(_root, _boards, _probe, _files).Paused();
+    public bool Paused() => new FleetLoop(_root, _clock, _boards, _probe, _files).Paused();
 
-    public LoopPauseState PauseState() => new FleetLoop(_root, _boards, _probe, _files).PauseState();
+    public LoopPauseState PauseState() =>
+        new FleetLoop(_root, _clock, _boards, _probe, _files).PauseState();
 
-    public BoardStatus Status(bool force) => new FleetLoop(_root, _boards, _probe, _files).Status(force);
+    public BoardStatus Status(bool force) =>
+        new FleetLoop(_root, _clock, _boards, _probe, _files).Status(force);
 
     public LoopDecision Decide(LoopObservation observation) =>
-        new FleetLoop(_root, _boards, _probe, _files).Decide(observation);
+        new FleetLoop(_root, _clock, _boards, _probe, _files).Decide(observation);
 
     public LoopStatusInfo RecordTick(bool success, bool waitingForUser, bool contextError, string? error) =>
-        new FleetLoop(_root, _boards, _probe, _files).RecordTick(success, waitingForUser, contextError, error);
+        new FleetLoop(_root, _clock, _boards, _probe, _files)
+            .RecordTick(success, waitingForUser, contextError, error);
 
     public LoopStatusInfo StatusInfo(LoopObservation observation) =>
-        new FleetLoop(_root, _boards, _probe, _files).StatusInfo(observation);
+        new FleetLoop(_root, _clock, _boards, _probe, _files).StatusInfo(observation);
 
-    public LoopStatusInfo Reset() => new FleetLoop(_root, _boards, _probe, _files).Reset();
+    public LoopStatusInfo Reset() => new FleetLoop(_root, _clock, _boards, _probe, _files).Reset();
 
-    public bool Pause() => new FleetLoop(_root, _boards, _probe, _files).Pause();
+    public bool Pause() => new FleetLoop(_root, _clock, _boards, _probe, _files).Pause();
 
-    public bool Pause(string? reason) => new FleetLoop(_root, _boards, _probe, _files).Pause(reason);
+    public bool Pause(string? reason) => new FleetLoop(_root, _clock, _boards, _probe, _files).Pause(reason);
 
-    public bool Resume() => new FleetLoop(_root, _boards, _probe, _files).Resume();
+    public bool Resume() => new FleetLoop(_root, _clock, _boards, _probe, _files).Resume();
 }
 
 internal interface IEngineTickerPort
@@ -2618,11 +2639,14 @@ internal interface IEngineTickerPort
     bool Release(string owner);
 }
 
-internal sealed class FleetTickerPort(string root, IFleetFileSystem files) : IEngineTickerPort
+internal sealed class FleetTickerPort(
+    string root,
+    IClock clock,
+    IFleetFileSystem files) : IEngineTickerPort
 {
-    public bool Claim(string owner, int pid) => new FleetTicker(root, files).Claim(owner, pid);
+    public bool Claim(string owner, int pid) => new FleetTicker(root, clock, files).Claim(owner, pid);
 
-    public bool Release(string owner) => new FleetTicker(root, files).Release(owner);
+    public bool Release(string owner) => new FleetTicker(root, clock, files).Release(owner);
 }
 
 internal interface IEngineSyncPort
@@ -2641,6 +2665,7 @@ internal interface IEngineSyncPort
 internal sealed class FleetSyncPort : IEngineSyncPort
 {
     private readonly string _root;
+    private readonly IClock _clock;
     private readonly IBoardSource _boards;
     private readonly IGit _git;
     private readonly IProcessRunner _processes;
@@ -2648,12 +2673,14 @@ internal sealed class FleetSyncPort : IEngineSyncPort
 
     public FleetSyncPort(
         string root,
+        IClock clock,
         IBoardSource boards,
         IGit git,
         IProcessRunner processes,
         IFleetFileSystem files)
     {
         _root = root;
+        _clock = clock;
         _boards = boards;
         _git = git;
         _processes = processes;
@@ -2661,19 +2688,20 @@ internal sealed class FleetSyncPort : IEngineSyncPort
     }
 
     public SyncPlan Plan(FleetSyncConfig? config) =>
-        new FleetSyncService(_root, _git, _processes, _files, null, _boards).Plan(config);
+        new FleetSyncService(_root, _clock, _git, _processes, _files, null, _boards).Plan(config);
 
     public SyncStatus Enable(FleetSyncConfig config, bool confirmed) =>
-        new FleetSyncService(_root, _git, _processes, _files, null, _boards).Enable(config, confirmed);
+        new FleetSyncService(_root, _clock, _git, _processes, _files, null, _boards)
+            .Enable(config, confirmed);
 
     public SyncStatus Status() =>
-        new FleetSyncService(_root, _git, _processes, _files, null, _boards).Status();
+        new FleetSyncService(_root, _clock, _git, _processes, _files, null, _boards).Status();
 
     public SyncRunResult Now(bool dryRun) =>
-        new FleetSyncService(_root, _git, _processes, _files, null, _boards).Now(dryRun);
+        new FleetSyncService(_root, _clock, _git, _processes, _files, null, _boards).Now(dryRun);
 
     public SyncStatus Disable() =>
-        new FleetSyncService(_root, _git, _processes, _files, null, _boards).Disable();
+        new FleetSyncService(_root, _clock, _git, _processes, _files, null, _boards).Disable();
 }
 
 internal interface IEngineInitializerPort
@@ -2686,24 +2714,27 @@ internal sealed class FleetInitializerPort : IEngineInitializerPort
     private readonly IBoardStoreFactory _stores;
     private readonly IGitProbe _git;
     private readonly IFleetFileSystem _files;
+    private readonly IClock _clock;
 
-    public FleetInitializerPort(IGitProbe git, IFleetFileSystem files)
-        : this(new SqliteBoardStoreFactory(), git, files)
+    public FleetInitializerPort(IGitProbe git, IFleetFileSystem files, IClock clock)
+        : this(new SqliteBoardStoreFactory(), git, files, clock)
     {
     }
 
     public FleetInitializerPort(
         IBoardStoreFactory stores,
         IGitProbe git,
-        IFleetFileSystem files)
+        IFleetFileSystem files,
+        IClock clock)
     {
         _stores = stores;
         _git = git;
         _files = files;
+        _clock = clock;
     }
 
     public InitResult Initialize(string root, string? baseBranch, int? wipDoing, bool force) =>
-        FleetInitializer.Initialize(root, _git, _files, baseBranch, wipDoing, force, _stores);
+        FleetInitializer.Initialize(root, _clock, _git, _files, baseBranch, wipDoing, force, _stores);
 }
 
 internal interface IEngineQuotaPort
@@ -2715,12 +2746,14 @@ internal interface IEngineQuotaPort
     IReadOnlyList<ReviewerChoice> PickReviewers(QuotaPlan plan, int count);
 }
 
-internal sealed class FleetQuotaPort(IProcessRunner processes) : IEngineQuotaPort
+internal sealed class FleetQuotaPort(
+    IProcessRunner processes,
+    IClock clock) : IEngineQuotaPort
 {
     public QuotaPlan Probe(string root, bool refresh, int? maxAgeSeconds) =>
-        FleetQuota.Probe(root, processes, refresh, maxAgeSeconds);
+        FleetQuota.Probe(root, clock, processes, refresh, maxAgeSeconds);
 
-    public QuotaPlan Cached(string root) => FleetQuota.Cached(root);
+    public QuotaPlan Cached(string root) => FleetQuota.Cached(root, clock);
 
     public IReadOnlyList<ReviewerChoice> PickReviewers(QuotaPlan plan, int count) =>
         FleetQuota.PickReviewers(plan, count);
