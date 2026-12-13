@@ -78,6 +78,7 @@ import {
     detailStatusLine,
     distributionLine,
     eventLine,
+    fitLine,
     headRow,
     laneRow,
     loopLine,
@@ -226,6 +227,7 @@ export default Plugin.define({
                         fallback={
                             <BoardPanel
                                 viewMode="panel"
+                                outerWidth={panel.width}
                                 panelFocused={panel.focused}
                                 onClose={panel.close}
                                 onToggleView={actions.toggleView}
@@ -241,6 +243,7 @@ export default Plugin.define({
                         >
                             <BoardPanel
                                 viewMode="popup"
+                                outerWidth={popupSize(Number(ctx.renderer.width), Number(ctx.renderer.height)).width}
                                 panelFocused={panel.focused}
                                 onClose={panel.close}
                                 onToggleView={actions.toggleView}
@@ -262,6 +265,7 @@ export default Plugin.define({
 
 function BoardPanel(props: {
     viewMode: ViewMode
+    outerWidth: number
     panelFocused: boolean
     onClose: () => void
     onToggleView: () => void
@@ -441,6 +445,11 @@ function BoardPanel(props: {
     const openCoordinator = () => controller.openCoordinator()
 
     const popup = () => popupSize(Number(ctx.renderer.width), Number(ctx.renderer.height))
+    // Panel content sits inside one cell of horizontal padding; the popup adds
+    // a border on each side as well. Every summary line is fitted to this width
+    // so a long value cannot overprint the next row or cell.
+    const contentWidth = () => Math.max(1, props.outerWidth - (props.viewMode === "popup" ? 4 : 2))
+    const line = (value: string) => fitLine(value, contentWidth())
     const tickColor = () => {
         const tone = needsTickTone(board().status)
         return tone === "success" ? successColor : tone === "warning" ? warningColor : muted
@@ -477,21 +486,18 @@ function BoardPanel(props: {
                         [ actions ]
                     </text>
                 </Show>
-                <text fg={muted}>
-                    {pausedHeader(board().status)}
-                    {board().status?.root ?? root()}
-                </text>
+                <text fg={muted}>{line(`${pausedHeader(board().status)}${board().status?.root ?? root()}`)}</text>
             </box>
 
             <Show when={board().status && props.viewMode === "panel"}>
-                <text fg={muted}>{versionLabel(board().status)}</text>
+                <text fg={muted}>{line(versionLabel(board().status))}</text>
             </Show>
 
             <Show when={board().fleetMissing}>
                 <box flexDirection="column" gap={1} paddingTop={1}>
-                    <text fg={text}>No Fleet board in this workspace</text>
-                    <text fg={muted}>{root()}</text>
-                    <text fg={muted}>Fleet is not initialized here. Run /fleet init to create a board.</text>
+                    <text fg={text}>{line("No Fleet board in this workspace")}</text>
+                    <text fg={muted}>{line(root())}</text>
+                    <text fg={muted}>{line("Fleet is not initialized here. Run /fleet init to create a board.")}</text>
                     <text fg={accent} onMouseDown={() => void controller.ensureAndRefresh()}>
                         [ check again ]
                     </text>
@@ -511,12 +517,14 @@ function BoardPanel(props: {
                     </text>
                     <Show when={board().loop?.session}>
                         <text fg={muted} onMouseDown={openLoop}>
-                            {`Fleet loop${board().loop?.running ? " (running)" : ""}  [ open ]`}
+                            {line(`Fleet loop${board().loop?.running ? " (running)" : ""}  [ open ]`)}
                         </text>
                     </Show>
                     <Show when={coordinator()}>
                         <text fg={muted} onMouseDown={openCoordinator}>
-                            {`${board().loop?.session === currentSession() ? "Return to coordinator" : "Open coordinator"}  [ open ]`}
+                            {line(
+                                `${board().loop?.session === currentSession() ? "Return to coordinator" : "Open coordinator"}  [ open ]`,
+                            )}
                         </text>
                     </Show>
                 </box>
@@ -526,12 +534,14 @@ function BoardPanel(props: {
                 </Show>
 
                 <Show when={board().error}>
-                    <box flexDirection="row" gap={1}>
-                        <text fg={errorColor}>{board().error}</text>
-                        <text fg={accent} onMouseDown={() => void controller.ensureAndRefresh()}>
-                            [ retry ]
-                        </text>
-                    </box>
+                    {(error) => (
+                        <box flexDirection="row" gap={1}>
+                            <text fg={errorColor}>{line(error())}</text>
+                            <text fg={accent} onMouseDown={() => void controller.ensureAndRefresh()}>
+                                [ retry ]
+                            </text>
+                        </box>
+                    )}
                 </Show>
 
                 <Show when={board().detail}>
@@ -549,26 +559,26 @@ function BoardPanel(props: {
                 <Show when={!board().detail}>
                     <Show when={board().status && props.viewMode === "panel"}>
                         <box flexDirection="column">
-                            <text fg={text}>{wipLine(wip())}</text>
-                            <text fg={text}>{distributionLine(counts())}</text>
+                            <text fg={text}>{line(wipLine(wip()))}</text>
+                            <text fg={text}>{line(distributionLine(counts()))}</text>
                             <For each={LANES.filter((item) => item.id !== "all" && item.id !== "archived")}>
                                 {(item) => (
-                                    <text fg={muted}>{laneRow(item.title, laneCount()[item.id], maxLane())}</text>
+                                    <text fg={muted}>{line(laneRow(item.title, laneCount()[item.id], maxLane()))}</text>
                                 )}
                             </For>
-                            <text fg={muted}>{throughputLine(metrics())}</text>
-                            <text fg={muted}>{quotaView(board().quota)}</text>
-                            <text fg={muted}>{syncDetails().summary}</text>
-                            <text fg={muted}>{capacityLine(board().status)}</text>
-                            <text fg={tickColor()}>{needsTickLine(board().status)}</text>
+                            <text fg={muted}>{line(throughputLine(metrics()))}</text>
+                            <text fg={muted}>{line(quotaView(board().quota))}</text>
+                            <text fg={muted}>{line(syncDetails().summary)}</text>
+                            <text fg={muted}>{line(capacityLine(board().status))}</text>
+                            <text fg={tickColor()}>{line(needsTickLine(board().status))}</text>
                             <Show when={board().loop || board().loopState}>
-                                <text fg={muted}>{loopLine(loopDetails())}</text>
+                                <text fg={muted}>{line(loopLine(loopDetails()))}</text>
                             </Show>
                             <Show when={Object.keys(blockedReasons()).length > 0}>
                                 <text fg={muted}>blocked reasons</text>
                                 <For each={Object.entries(blockedReasons())}>
                                     {([reason, amount]) => (
-                                        <text fg={muted}>{blockedRow(reason, amount, maxBlocked())}</text>
+                                        <text fg={muted}>{line(blockedRow(reason, amount, maxBlocked()))}</text>
                                     )}
                                 </For>
                             </Show>
@@ -576,7 +586,7 @@ function BoardPanel(props: {
                     </Show>
 
                     <Show when={board().status && props.viewMode === "popup"}>
-                        <text fg={text}>{popupBoardLine(wip(), counts())}</text>
+                        <text fg={text}>{line(popupBoardLine(wip(), counts()))}</text>
                     </Show>
 
                     <box flexDirection="row" gap={1} flexWrap="wrap">
@@ -593,7 +603,7 @@ function BoardPanel(props: {
                             [ actions ]
                         </text>
                         <text fg={muted} onMouseDown={() => void panel.filter()}>
-                            [ filter{board().query ? `: ${truncate(board().query, 24)}` : ""} ]
+                            {line(`[ filter${board().query ? `: ${truncate(board().query, 24)}` : ""} ]`)}
                         </text>
                         <text
                             fg={muted}
@@ -611,7 +621,9 @@ function BoardPanel(props: {
                                 const stack = deliveryStack(item)
                                 return (
                                     <text fg={muted}>
-                                        {`CI ${item.id} ${truncate(item.title, 42)}  ${deliveryBar(item, 8)}  review ${item.review_state ?? "?"}  ${item.mergeable ?? ""}${stack ? `  ${stack}` : ""}`}
+                                        {line(
+                                            `CI ${item.id} ${truncate(item.title, 42)}  ${deliveryBar(item, 8)}  review ${item.review_state ?? "?"}  ${item.mergeable ?? ""}${stack ? `  ${stack}` : ""}`,
+                                        )}
                                     </text>
                                 )
                             }}
@@ -634,14 +646,20 @@ function BoardPanel(props: {
 
                     <box flexDirection="row" gap={2} flexWrap="wrap">
                         <text fg={muted}>
-                            ↑↓ task · ←→ lane · enter open · a actions · r refresh · / filter · v view · esc close
+                            {line(
+                                "↑↓ task · ←→ lane · enter open · a actions · r refresh · / filter · v view · esc close",
+                            )}
                         </text>
-                        <text fg={muted}>click also works · wheel scrolls · /fleet maintenance · /fleet boardsync</text>
+                        <text fg={muted}>
+                            {line("click also works · wheel scrolls · /fleet maintenance · /fleet boardsync")}
+                        </text>
                         <Show when={board().hasMore}>
                             <text fg={accent} onMouseDown={() => void controller.loadMore()}>
-                                {board().loadingMore
-                                    ? "[ loading more… ]"
-                                    : `[ more · ${board().tasks.length} loaded ]`}
+                                {line(
+                                    board().loadingMore
+                                        ? "[ loading more… ]"
+                                        : `[ more · ${board().tasks.length} loaded ]`,
+                                )}
                             </text>
                         </Show>
                         <text fg={muted} onMouseDown={props.onClose}>
