@@ -721,6 +721,12 @@ export type SetupPorts = BoardTabPorts<GuiSession> & {
     setViewMode(mode: "side" | "popup"): void
     openPopup(session: GuiSession): void
     openSide(session: GuiSession): void
+    /**
+     * Whether the shell tab strip has a tab for the session. Layouts such as
+     * Inbox route a session without a shell tab; the host keys the side region
+     * by tab and silently drops side-region writes for those sessions.
+     */
+    hasShellTab(session: GuiSession): boolean
 }
 
 export type SetupController = {
@@ -743,6 +749,10 @@ export function createSetupController(ports: SetupPorts): SetupController {
      * layouts route a session without a window tab, and a stored board tab
      * there makes the side region show the Fleet board instead of the native
      * review pane. A known-empty workspace gets a notice and no side tab.
+     *
+     * The host keys the side region by shell tab and drops side-region writes
+     * for a routed session that has no tab (Inbox layout), so those sessions
+     * get the layout-independent popup instead of a silent no-op.
      */
     const show = async (current: GuiSession, mode: "side" | "popup") => {
         const presence = await readBoardPresence(current.directory, ports)
@@ -751,7 +761,7 @@ export function createSetupController(ports: SetupPorts): SetupController {
             ports.toast(ports.t("board.notInitializedDetail"), "default")
             return
         }
-        if (mode === "popup") ports.openPopup(current)
+        if (mode === "popup" || !ports.hasShellTab(current)) ports.openPopup(current)
         else ports.openSide(current)
     }
 
@@ -769,6 +779,14 @@ export function createSetupController(ports: SetupPorts): SetupController {
                 if (presence === "absent") {
                     removeStaleBoardTab(current, ports)
                     ports.toast(ports.t("board.notInitializedDetail"), "default")
+                    return
+                }
+                if (next === "side" && !ports.hasShellTab(current)) {
+                    // A session without a shell tab has no side region the host
+                    // can show, so keep the popup preference instead of storing
+                    // a view the layout cannot honor.
+                    ports.openPopup(current)
+                    ports.toast(ports.t("board.popupLayout"), "default")
                     return
                 }
                 ports.setViewMode(next)
