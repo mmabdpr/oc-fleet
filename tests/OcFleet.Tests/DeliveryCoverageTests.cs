@@ -153,17 +153,28 @@ public sealed class DeliveryCoverageTests
         {
             "remote" => GithubRemote,
             "rev-parse" => Head,
-            "ls-remote" => "old-remote-head\trefs/heads/" + branch,
             _ => null,
         };
-        harness.Process.GitHandler = (_, arguments) => arguments[0] == "merge-base"
-            ? new GitResult(1, string.Empty, string.Empty)
-            : new GitResult(0, string.Empty, string.Empty);
+        harness.Process.GitHandler = (_, arguments) => arguments[0] switch
+        {
+            "ls-remote" => new GitResult(
+                0,
+                "old-remote-head\trefs/heads/" + branch + "\n",
+                string.Empty),
+            "merge-base" => new GitResult(1, string.Empty, string.Empty),
+            _ => new GitResult(0, string.Empty, string.Empty),
+        };
         Script(harness.Process, Ok(GithubFind(42)), Ok());
 
         var record = harness.Board.Deliver(id);
 
         Assert.Equal(Head, record.HeadSha);
+        Assert.Contains(
+            "ls-remote --heads origin " + branch,
+            harness.Process.GitCalls);
+        Assert.Contains(
+            "merge-base --is-ancestor old-remote-head HEAD",
+            harness.Process.GitCalls);
         Assert.Contains(
             "push --force-with-lease=refs/heads/" + branch + ":old-remote-head -u origin " + branch,
             harness.Process.GitCalls);
@@ -180,18 +191,128 @@ public sealed class DeliveryCoverageTests
         {
             "remote" => GithubRemote,
             "rev-parse" => Head,
-            "ls-remote" => "old-remote-head\trefs/heads/" + branch,
             _ => null,
+        };
+        harness.Process.GitHandler = (_, arguments) => arguments[0] switch
+        {
+            "ls-remote" => new GitResult(
+                0,
+                "old-remote-head\trefs/heads/" + branch + "\n",
+                string.Empty),
+            _ => new GitResult(0, string.Empty, string.Empty),
         };
         Script(harness.Process, Ok(GithubFind(42)), Ok());
 
         var record = harness.Board.Deliver(id);
 
         Assert.Equal(Head, record.HeadSha);
+        Assert.Contains(
+            "ls-remote --heads origin " + branch,
+            harness.Process.GitCalls);
+        Assert.Contains(
+            "merge-base --is-ancestor old-remote-head HEAD",
+            harness.Process.GitCalls);
         Assert.Contains("push -u origin " + branch, harness.Process.GitCalls);
         Assert.DoesNotContain(
             harness.Process.GitCalls,
             call => call.Contains("--force-with-lease", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void DeliverPushesANewRemoteBranchWithAPlainUpstreamPush()
+    {
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree);
+        var branch = "fleet/" + id;
+        harness.Process.GitHandler = (_, _) => new GitResult(0, string.Empty, string.Empty);
+        Script(harness.Process, Ok(GithubFind(42)), Ok());
+
+        var record = harness.Board.Deliver(id);
+
+        Assert.Equal(Head, record.HeadSha);
+        Assert.Contains(
+            "ls-remote --heads origin " + branch,
+            harness.Process.GitCalls);
+        Assert.Contains("push -u origin " + branch, harness.Process.GitCalls);
+        Assert.DoesNotContain(
+            harness.Process.GitCalls,
+            call => call.Contains("merge-base", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void DeliverFailsClosedWhenTheRemoteHeadCannotBeRead()
+    {
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree);
+        var branch = "fleet/" + id;
+        harness.Process.GitHandler = (_, arguments) => arguments[0] == "ls-remote"
+            ? new GitResult(128, string.Empty, "could not read from remote")
+            : new GitResult(0, string.Empty, string.Empty);
+
+        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(id));
+
+        Assert.Equal("delivery_remote_unreadable", error.Code);
+        Assert.Contains("could not read from remote", error.Message, StringComparison.Ordinal);
+        Assert.Contains(
+            "ls-remote --heads origin " + branch,
+            harness.Process.GitCalls);
+        Assert.DoesNotContain(
+            harness.Process.GitCalls,
+            call => call.StartsWith("push", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("other-head\trefs/heads/other\n")]
+    [InlineData("first-head\trefs/heads/{0}\nsecond-head\trefs/heads/{0}\n")]
+    [InlineData("malformed-line-without-a-reference\n")]
+    public void DeliverFailsClosedWhenTheRemoteHeadIsNotAnExactUniqueReference(string listing)
+    {
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree);
+        var branch = "fleet/" + id;
+        var output = listing.Replace("{0}", branch, StringComparison.Ordinal);
+        harness.Process.GitHandler = (_, arguments) => arguments[0] == "ls-remote"
+            ? new GitResult(0, output, string.Empty)
+            : new GitResult(0, string.Empty, string.Empty);
+
+        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(id));
+
+        Assert.Equal("delivery_remote_unreadable", error.Code);
+        Assert.Contains(branch, error.Message, StringComparison.Ordinal);
+        Assert.Contains(
+            "ls-remote --heads origin " + branch,
+            harness.Process.GitCalls);
+        Assert.DoesNotContain(
+            harness.Process.GitCalls,
+            call => call.StartsWith("push", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void DeliverFailsClosedWhenAncestryCannotBeCompared()
+    {
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree);
+        var branch = "fleet/" + id;
+        harness.Process.GitHandler = (_, arguments) => arguments[0] switch
+        {
+            "ls-remote" => new GitResult(
+                0,
+                "old-remote-head\trefs/heads/" + branch + "\n",
+                string.Empty),
+            "merge-base" => new GitResult(128, string.Empty, "fatal: bad object"),
+            _ => new GitResult(0, string.Empty, string.Empty),
+        };
+
+        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(id));
+
+        Assert.Equal("delivery_remote_unreadable", error.Code);
+        Assert.Contains("fatal: bad object", error.Message, StringComparison.Ordinal);
+        Assert.Contains(
+            "merge-base --is-ancestor old-remote-head HEAD",
+            harness.Process.GitCalls);
+        Assert.DoesNotContain(
+            harness.Process.GitCalls,
+            call => call.StartsWith("push", StringComparison.Ordinal));
     }
 
     [Theory]

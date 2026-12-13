@@ -154,33 +154,66 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         var ancestor = _deliveryProcess.Git(
             worktree,
             ["merge-base", "--is-ancestor", remoteHead, "HEAD"]);
-        if (ancestor.ExitCode == 0)
+        if (ancestor.ExitCode == 1)
         {
-            return ["push", "-u", "origin", branch];
+            // Lease against the exact remote head that was just read, so a
+            // remote branch that moved in between still rejects the force push.
+            return ["push", $"--force-with-lease=refs/heads/{branch}:{remoteHead}", "-u", "origin", branch];
         }
 
-        // Lease against the exact remote head that was just read, so a remote
-        // branch that moved in between still rejects the force push.
-        return ["push", $"--force-with-lease=refs/heads/{branch}:{remoteHead}", "-u", "origin", branch];
+        if (ancestor.ExitCode != 0)
+        {
+            throw new FleetException(
+                $"cannot compare remote head {remoteHead} with HEAD: {ancestor.Detail}",
+                "delivery_remote_unreadable");
+        }
+
+        return ["push", "-u", "origin", branch];
     }
 
     /// <summary>
     /// The current head of the remote branch, or null when the branch does not
     /// exist yet. Reading it from the remote (rather than the local
     /// remote-tracking ref) keeps the force decision correct when the tracking
-    /// ref is stale or was never fetched.
+    /// ref is stale or was never fetched. A failed read, or output that does
+    /// not name this branch exactly once, fails closed instead of degrading to
+    /// a plain push that could be rejected or overwrite the wrong ref.
     /// </summary>
     private string? RemoteBranchHead(string worktree, string branch)
     {
-        var listing = _deliveryProcess.GitOutput(
+        var listing = _deliveryProcess.Git(
             worktree,
             ["ls-remote", "--heads", "origin", branch]);
-        if (string.IsNullOrWhiteSpace(listing))
+        if (listing.ExitCode != 0)
+        {
+            throw new FleetException(
+                $"cannot read the remote branch {branch}: {listing.Detail}",
+                "delivery_remote_unreadable");
+        }
+
+        // Only a successful read with no output means the remote branch does
+        // not exist yet.
+        if (string.IsNullOrWhiteSpace(listing.StdOut))
         {
             return null;
         }
 
-        return listing.Trim().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)[0];
+        var reference = "refs/heads/" + branch;
+        var heads = listing.StdOut
+            .Split('\n')
+            .Select(line => line.Trim().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+            .Where(tokens => tokens.Length == 2
+                             && string.Equals(tokens[1], reference, StringComparison.Ordinal))
+            .Select(tokens => tokens[0])
+            .ToArray();
+        if (heads.Length != 1)
+        {
+            throw new FleetException(
+                $"cannot identify a unique remote head for {branch}",
+                "delivery_remote_unreadable");
+        }
+
+        return heads[0];
     }
 
     /// <summary>Refresh CI, review, mergeability, and merge state from the remote.</summary>
