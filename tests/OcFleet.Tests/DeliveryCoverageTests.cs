@@ -1753,9 +1753,9 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness();
         var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Doing, title: "parent");
-        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(parent, head: "parent-head", merged: true));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real(), TestFiles.FileSystem).Save(Delivery(parent, head: "parent-head", merged: true));
         var child = harness.NewTask(harness.Worktree, branch: null, title: "child");
-        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(StackedDelivery(child, parent));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real(), TestFiles.FileSystem).Save(StackedDelivery(child, parent));
         var head = Head;
         harness.Process.GitOutputHandler = (_, arguments) => arguments[0] switch
         {
@@ -1782,7 +1782,7 @@ public sealed class DeliveryCoverageTests
         var error = Assert.Throws<FleetException>(() => harness.Board.RefreshDelivery(child));
 
         Assert.Equal("delivery_push_failed", error.Code);
-        var saved = new FleetDeliveries(harness.Root, TestClocks.Real()).Get(child)!;
+        var saved = new FleetDeliveries(harness.Root, TestClocks.Real(), TestFiles.FileSystem).Get(child)!;
         Assert.Equal("rebased-head", saved.PendingRetargetHeadSha);
         Assert.Equal(Head, saved.HeadSha);
         Assert.Equal(parent, saved.StackParentId);
@@ -1794,9 +1794,9 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness();
         var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Doing, title: "parent");
-        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(Delivery(parent, head: "parent-head", merged: true));
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real(), TestFiles.FileSystem).Save(Delivery(parent, head: "parent-head", merged: true));
         var child = harness.NewTask(harness.Worktree, branch: null, title: "child");
-        _ = new FleetDeliveries(harness.Root, TestClocks.Real()).Save(
+        _ = new FleetDeliveries(harness.Root, TestClocks.Real(), TestFiles.FileSystem).Save(
             StackedDelivery(child, parent) with { PendingRetargetHeadSha = "rebased-head" });
         harness.Process.GitOutputHandler = (_, arguments) => arguments[0] switch
         {
