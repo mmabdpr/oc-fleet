@@ -1,8 +1,11 @@
 // Contract and collaboration tests for the plugin's RPC/tool read-write
 // separation. The RPC surface classifies each method as a query, a command, or
 // the generic engine bridge. Tool tests use the boundary harness (fake host and
-// injected engine/session/storage ports) to prove query tools touch only read
-// paths and command tools route through the engine's command dispatch.
+// injected engine/session/storage ports) to prove query tools mutate neither the
+// board, sessions, nor host storage and command tools route through the engine's
+// command dispatch. Engine-internal query effects (for example the quota cache
+// that `fleet_quota` asks the engine to write) are not observable through the
+// plugin's ports and are therefore outside this contract.
 import assert from "node:assert/strict"
 import test from "node:test"
 import { ENGINE_PROTOCOL, ENGINE_VERSION } from "../src/engine.ts"
@@ -24,9 +27,11 @@ const RPC_KINDS = {
     call: "bridge",
 } as const satisfies Record<keyof typeof FleetRpc.methods, "query" | "command" | "bridge">
 
-// Tools that only read. `fleet_tick` is a read despite its name: the tool asks
-// the engine for a tick decision through `loop_preflight`; the tick command
-// itself is the `tick` RPC.
+// Tools that only read. The query contract asserted here is "no board, session,
+// or host-storage mutation"; the quota cache that `fleet_quota` makes the engine
+// write is engine-internal and not observable through the plugin's ports.
+// `fleet_tick` is a read despite its name: the tool asks the engine for a tick
+// decision through `loop_preflight`; the tick command itself is the `tick` RPC.
 const QUERY_TOOLS = [
     "fleet_board",
     "fleet_status",
@@ -100,15 +105,92 @@ const COMMAND_TOOLS = [
     "fleet_recover",
 ] as const
 
-const QUERY_METHODS = new Set<string>(
-    QUERY_TOOLS.filter((name) => name !== "fleet_tick").map((name) => name.slice("fleet_".length)),
-)
+// Independent model of the engine dispatcher's classification. This is
+// deliberately hardcoded rather than derived from QUERY_TOOLS/COMMAND_TOOLS:
+// the fake engine must be a separate source of truth so that a tool moved into
+// the wrong table fails the contract instead of moving the goalposts with it.
+const ENGINE_QUERY_METHODS = new Set<string>([
+    "attachments",
+    "board",
+    "board_review_status",
+    "context",
+    "doctor",
+    "list",
+    "open_attachment",
+    "postmortem_show",
+    "postmortems",
+    "quota",
+    "rule_show",
+    "rules",
+    "rules_review_status",
+    "show",
+    "stats",
+    "status",
+    "sync_plan",
+    "sync_status",
+])
 
-const COMMAND_METHODS = new Set<string>(
-    COMMAND_TOOLS.filter((name) => name !== "fleet_pause" && name !== "fleet_resume").map((name) =>
-        name.slice("fleet_".length),
-    ),
-)
+const ENGINE_COMMAND_METHODS = new Set<string>([
+    "add",
+    "archive",
+    "assume",
+    "attach",
+    "attach_file",
+    "block",
+    "board_review",
+    "board_review_complete",
+    "cancel",
+    "checkpoint",
+    "claim",
+    "claim_next",
+    "dep",
+    "deliver",
+    "delivery",
+    "delivery_review",
+    "finish",
+    "gc",
+    "handoff",
+    "heartbeat",
+    "init",
+    "integrate",
+    "merge_pr",
+    "postmortem_add",
+    "postmortem_close",
+    "postmortem_update",
+    "recover",
+    "refine",
+    "remove_attachment",
+    "restore",
+    "retry",
+    "review",
+    "rule_add",
+    "rule_archive",
+    "rule_update",
+    "rules_review",
+    "rules_review_complete",
+    "submit",
+    "sync_disable",
+    "sync_enable",
+    "sync_now",
+    "unblock",
+    "verify",
+])
+
+function engineMethod(tool: string): string {
+    return tool.slice("fleet_".length)
+}
+
+// Tools reached through the generic tool dispatcher, whose engine method must
+// belong to the expected independent set. `fleet_tick`, `fleet_pause`, and
+// `fleet_resume` call dedicated loop methods instead and are covered by their
+// own engineCalls assertions.
+function mismatchedEngineMethods(tools: readonly string[], expected: "query" | "command"): string[] {
+    const expectedMethods = expected === "query" ? ENGINE_QUERY_METHODS : ENGINE_COMMAND_METHODS
+    return tools
+        .filter((name) => name !== "fleet_tick" && name !== "fleet_pause" && name !== "fleet_resume")
+        .map(engineMethod)
+        .filter((method) => !expectedMethods.has(method))
+}
 
 type EngineBoard = {
     reads: string[]
@@ -124,9 +206,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /**
  * A faithful model of the engine dispatcher: query methods only read, command
- * methods record a mutation. A plugin that misroutes a query tool to a command
- * method shows up as an unexpected mutation, and a direct board method call
- * (a bypass of the engine's tool dispatcher) shows up in `unknown`.
+ * methods record a mutation. The classification comes from the independent
+ * ENGINE_QUERY_METHODS/ENGINE_COMMAND_METHODS maps above, so moving a tool into
+ * the wrong tool table fails the contract instead of moving the fake engine with
+ * it. A direct board method call that bypasses the engine's tool dispatcher
+ * appears as a non-tool entry in the harness's `engineCalls`; the exact
+ * engineCalls assertions in each tool test catch it.
  */
 function createEngineBoard(): EngineBoard {
     const board: EngineBoard = {
@@ -139,11 +224,11 @@ function createEngineBoard(): EngineBoard {
                 board.reads.push(method)
                 return { assumptions: [] }
             }
-            if (QUERY_METHODS.has(method)) {
+            if (ENGINE_QUERY_METHODS.has(method)) {
                 board.reads.push(method)
                 return { read: method }
             }
-            if (COMMAND_METHODS.has(method)) {
+            if (ENGINE_COMMAND_METHODS.has(method)) {
                 board.mutations.push(method)
                 return { command: method }
             }
@@ -297,8 +382,36 @@ test("every registered fleet tool is classified as a query or a command", async 
     }
 })
 
+test("every tool's engine method is in the independent engine classification", () => {
+    // Arrange
+    const overlappingMethods = [...ENGINE_QUERY_METHODS].filter((method) => ENGINE_COMMAND_METHODS.has(method))
+
+    // Act
+    const misclassifiedQueries = mismatchedEngineMethods(QUERY_TOOLS, "query")
+    const misclassifiedCommands = mismatchedEngineMethods(COMMAND_TOOLS, "command")
+
+    // Assert
+    assert.deepEqual(misclassifiedQueries, [])
+    assert.deepEqual(misclassifiedCommands, [])
+    assert.deepEqual(overlappingMethods, [])
+})
+
+test("a tool moved into the wrong table is rejected by the independent engine classification", () => {
+    // Arrange: synthetic tables so the probe does not depend on the real ones.
+    const queriesWithACommand = ["fleet_board", "fleet_add"]
+    const commandsWithAQuery = ["fleet_add", "fleet_board"]
+
+    // Act
+    const queryMismatches = mismatchedEngineMethods(queriesWithACommand, "query")
+    const commandMismatches = mismatchedEngineMethods(commandsWithAQuery, "command")
+
+    // Assert
+    assert.deepEqual(queryMismatches, ["add"])
+    assert.deepEqual(commandMismatches, ["board"])
+})
+
 // ---------------------------------------------------------------------------
-// Query tools are mutation-free
+// Query tools do not mutate the board, sessions, or host storage
 // ---------------------------------------------------------------------------
 
 for (const name of QUERY_TOOLS) {
@@ -412,7 +525,7 @@ for (const name of COMMAND_TOOLS) {
 }
 
 // ---------------------------------------------------------------------------
-// RPC queries are mutation-free
+// RPC queries do not mutate the board, sessions, or host storage
 // ---------------------------------------------------------------------------
 
 test("ping RPC reads engine metadata without mutating", async () => {
