@@ -6,7 +6,7 @@ and `plugin/test`, classifies each by the boundary kinds defined in
 that are integrated in the sense used there: a test whose result depends on more
 than one non-trivial behavior of our own code.
 
-- Baseline: `dev` at `6c14e62`, the merged tree measured for this revision.
+- Baseline: `dev` at `fb0a1df`, the merged tree measured for this revision.
 - Scope: 63 .NET test files — files that declare at least one `[Fact]` or
   `[Theory]`, including the four shared board-port contract suites under
   `tests/OcFleet.Tests/Contracts`; the raw directory count of 70 includes seven
@@ -14,13 +14,14 @@ than one non-trivial behavior of our own code.
   three shared contract modules whose contract cases are included in the 1,181
   plugin cases, plus setup/support files.
 - Verification: measured on this revision. `dotnet test --list-tests` lists
-  1,927 cases; the plugin node suite runs 1,007 cases and the JSX suite 174
+  1,943 cases; the plugin node suite runs 1,007 cases and the JSX suite 174
   cases. .NET inventory counts are declaration counts (`[Fact]` plus
   `[Theory]`); plugin inventory counts are run cases, with shared contract
   registrations counted on the contract rows and one-off contract-module cases
   on the invoking host row where that row reports them.
-- This audit changes no production or test code. It is a documentation change
-  only.
+- This audit changes no production code and no test behavior. The only
+  test-file edit is a describe-title boundary-kind label; everything else is a
+  documentation change.
 - Follow-up owners are named by task title and scope, not by board identifier.
   The board link is intentionally kept off the tracked file because tracked
   files must not carry board or process metadata.
@@ -51,7 +52,7 @@ listed once and its groups are named in the group column.
 
 | Area | Files | Cases | Dominant kinds | Integrated clusters |
 | --- | --- | --- | --- | --- |
-| .NET tests | 63 | 1,927 | unit, collaboration, contract, thin boundary | 11 |
+| .NET tests | 63 | 1,943 | unit, collaboration, contract, thin boundary | 11 |
 | Plugin tests | 34 | 1,181 (1,007 node + 174 JSX) | unit, collaboration, contract, thin boundary | 2 |
 
 The .NET integrated-cluster figure counts the open register: A1–A10 and A12.
@@ -260,16 +261,20 @@ verification, archive)
   `MergeDeliveryRetargetsDeliveredChildToConfiguredBase`,
   `MergeDeliveryRecordsChildRetargetFailuresWithoutFailingTheMerge`,
   `MergeDeliveryRefreshesAnExternallyClosedStackParentBeforeTheMergeGuard`, and
-  `MergeDeliveryFailsWhenTheStackParentRefreshFails`; and the multi-outcome
-  `RefreshDelivery*` cases (24 declarations), including
-  `RefreshDeliveryGithubCollectsChecksAndReviews` and
-  `RefreshDeliveryGithubPreservesAFleetReviewAtTheSameHead`.
+  `MergeDeliveryFailsWhenTheStackParentRefreshFails`; and the `RefreshDelivery*`
+  cases (40 declarations), whose multi-outcome provider-mapping, persistence,
+  and stack-retarget scenarios remain, including
+  `RefreshDeliveryGithubCollectsChecksAndReviews`,
+  `RefreshDeliveryGithubPreservesAFleetReviewAtTheSameHead`,
+  `RefreshDeliveryRetargetsAStackedChildAfterItsParentMerges`, and
+  `RefreshDeliveryKeepsTheStackWhenTheRetargetProviderEditFails`.
 - Coupled behaviors: delivery-base and stack-order selection, delivery state
   persistence, provider command composition, rebase and retarget planning,
   review/merge state; for merge, the merge guard, squash-subject rewriting,
   child retarget/rebase, failure recording, and finish policy; for refresh,
   provider check/review collection, fleet-review preservation, base-branch
-  resolution, and record persistence.
+  resolution, stack-parent retarget after the parent merges, and record
+  persistence.
 - Existing replacement: `DeliveryTests` covers commit messages, base/stack
   order, and state round-trip; `FakeDeliveryProcess` collaboration exists for
   the process port; `SystemDeliveryProcessAdaptsGitAndProviderCommands` is the
@@ -391,7 +396,7 @@ verification, archive)
 
 Counts are `[Fact]` plus `[Theory]` declarations per file, measured with
 `rg -c '^\s*\[(Fact|Theory)'`; `dotnet test --list-tests` expands the theories
-and contract subclasses into the 1,927 cases in the summary.
+and contract subclasses into the 1,943 cases in the summary.
 
 | File | Group / class | Count | Kind(s) | Note |
 | --- | --- | --- | --- | --- |
@@ -416,7 +421,7 @@ and contract subclasses into the 1,927 cases in the summary.
 | `CoreHelpersCoverageTests.cs` | root, config, initializer, design factory, file stores | 62 | Unit / Collaboration / Boundary | Root helpers, config loading, initialization through real fixtures, EF design factory, and the file-backed archives and review stores. |
 | `DaemonDispatchCoverageTests.cs` | daemon dispatch read/write split | 5 | Collaboration / Contract | Recording board and tick ports plus the real status query adapter, including `BoardStatusSourceKeepsPauseStateFromQueryResult`. |
 | `DaemonTests.cs` | dispatch, parse, heartbeat, adapters | 107 | Unit / Collaboration / Boundary | Request handling and parsing units; fake process, filesystem, clock, signals, and tick runner; real environment, clock, filesystem, signal, process, handle, and store adapters. |
-| `DeliveryCoverageTests.cs` | delivery store; adapter; deliver, merge, refresh | 146 | Unit / Collaboration / Integrated | Delivery store units and thin adapter cases; `Deliver*` is 86 declarations, `MergeDelivery*` 24, and `RefreshDelivery*` 24, with the multi-outcome cases in A8. |
+| `DeliveryCoverageTests.cs` | delivery store; adapter; deliver, merge, refresh | 162 | Unit / Collaboration / Integrated | Delivery store units and thin adapter cases; `Deliver*` is 86 declarations, `MergeDelivery*` 24, and `RefreshDelivery*` 40, with the multi-outcome cases in A8. |
 | `DeliveryQueryCoverageTests.cs` | delivery read and command split | 20 | Unit / Collaboration / Contract | Read-only port shape, recording handlers, and the real delivery adapter. |
 | `DeliveryTests.cs` | commit message, base/stack order, state | 29 | Unit / Boundary | Subject and reference formatting, pure ordering, state round-trip, and thin real-git subject extraction. |
 | `EngineCoverageTests.cs` | pause, resume, status, loop, ticker | 7 | Unit | Loop preflight and pause state. |
@@ -453,7 +458,7 @@ and contract subclasses into the 1,927 cases in the summary.
 | `SyncCommandCoverageTests.cs` | sync read and command split | 9 | Unit / Collaboration / Boundary | Read-only port shape, recording stores and providers, real file-backed write store. |
 | `SyncCoverageTests.cs` | plan, status, enable; `Now*` | 28 | Collaboration / Integrated | `Plan*`, `Enable*`, and `Status*` 14; `Now*` integrated flows 7 (A12); six focused `Now*` guards; the disable event. |
 | `SyncProvidersCoverageTests.cs` | provider selection, CLI arguments, parsing | 70 | Unit / Collaboration / Boundary | Sixty-nine fake-CLI, git, and clock cases plus `SystemPortsDelegateToRealProcesses`. |
-| `TestClock.cs` | deterministic clock helper | 1 | Unit | A fixed clock that advances by the slept duration, so deadline loops terminate under test. |
+| `TestClock.cs` | deterministic clock helper | 1 | Unit | State-based unit pinning that the fixed test clock advances by the slept duration; the clock is support for deadline loops. |
 | `TickerTests.cs` | file lease | 3 | Boundary | Exclusive, takeover, stale. Keep thin. |
 
 ## Plugin inventory

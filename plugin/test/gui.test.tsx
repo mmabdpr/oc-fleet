@@ -1581,7 +1581,7 @@ describe("gui shell", () => {
     })
 })
 
-describe("gui delivery stack rendering", () => {
+describe("gui delivery stack rendering (state-based render tests)", () => {
     function mountDetail(task: TaskDetail) {
         const harness = createHarness()
         return mount(() => (
