@@ -135,13 +135,27 @@ const filesystemCases: readonly ContractCase<FilesystemContractSubject>[] = [
         },
     },
     {
-        name: "append creates a missing file and then appends to it",
+        name: "append creates a missing file",
         run(_t, subject) {
             // Arrange
             const path = subject.filesystem.join(subject.root, "loading.jsonl")
 
             // Act
             subject.filesystem.append(path, "first\n")
+
+            // Assert
+            assert.equal(subject.filesystem.exists(path), true)
+            assert.equal(subject.filesystem.read(path), "first\n")
+        },
+    },
+    {
+        name: "append adds to an existing file",
+        run(_t, subject) {
+            // Arrange
+            const path = subject.filesystem.join(subject.root, "loading.jsonl")
+            subject.filesystem.writeNew(path, "first\n")
+
+            // Act
             subject.filesystem.append(path, "second\n")
 
             // Assert
@@ -249,6 +263,23 @@ const filesystemCases: readonly ContractCase<FilesystemContractSubject>[] = [
 
             // Assert
             assert.equal(subject.filesystem.read(target), "owner")
+            assert.equal(subject.filesystem.stat(target).size, subject.filesystem.stat(source).size)
+        },
+    },
+    {
+        name: "link shares later appends to the source",
+        run(_t, subject) {
+            // Arrange
+            const source = subject.filesystem.join(subject.root, "maintenance.lock")
+            const target = subject.filesystem.join(subject.root, "maintenance.lock.release")
+            subject.filesystem.writeNew(source, "owner")
+            subject.filesystem.link(source, target)
+
+            // Act
+            subject.filesystem.append(source, "-next")
+
+            // Assert
+            assert.equal(subject.filesystem.read(target), "owner-next")
             assert.equal(subject.filesystem.stat(target).size, subject.filesystem.stat(source).size)
         },
     },
@@ -544,19 +575,52 @@ export type MemoryFilesystemOptions = {
     mtimeMs?: number
 }
 
+/**
+ * One in-memory file. Hard links share the inode, so appending through one path
+ * is visible through every path attached to the same node.
+ */
+type MemoryInode = {
+    content: string
+    paths: Set<string>
+}
+
 /** In-memory filesystem fake for loading-log and version unit tests. */
 export function memoryFilesystem(options: MemoryFilesystemOptions = {}): MemoryFilesystem {
     const files = new Map(Object.entries(options.files ?? {}))
+    const inodes = new Map<string, MemoryInode>()
+    for (const [path, value] of files) {
+        inodes.set(path, { content: value, paths: new Set([path]) })
+    }
     const mkdirs: string[] = []
     const directories = new Set<string>()
-    const content = (path: string): string => {
-        const value = files.get(path)
+    const inode = (path: string): MemoryInode => {
+        const value = inodes.get(path)
         if (value === undefined) {
             throw filesystemFailure("read", path, "ENOENT")
         }
         return value
     }
-    const exists = (path: string): boolean => files.has(path) || directories.has(path)
+    const sync = (node: MemoryInode): void => {
+        for (const member of node.paths) {
+            files.set(member, node.content)
+        }
+    }
+    const attach = (path: string, node: MemoryInode): void => {
+        node.paths.add(path)
+        inodes.set(path, node)
+        files.set(path, node.content)
+    }
+    const detach = (path: string): MemoryInode | undefined => {
+        const node = inodes.get(path)
+        if (node === undefined) {
+            return undefined
+        }
+        inodes.delete(path)
+        node.paths.delete(path)
+        files.delete(path)
+        return node
+    }
+    const exists = (path: string): boolean => inodes.has(path) || directories.has(path)
     const rememberDirectory = (path: string): void => {
         mkdirs.push(path)
         let current = path
@@ -577,22 +641,31 @@ export function memoryFilesystem(options: MemoryFilesystemOptions = {}): MemoryF
             join: (...segments) => segments.join("/"),
             dirname: (path) => path.slice(0, path.lastIndexOf("/")),
             exists,
-            stat: (path) => ({ size: Buffer.byteLength(content(path)), mtimeMs: options.mtimeMs ?? DEFAULT_MTIME_MS }),
+            stat: (path) => ({
+                size: Buffer.byteLength(inode(path).content),
+                mtimeMs: options.mtimeMs ?? DEFAULT_MTIME_MS,
+            }),
             read: (path) => {
                 if (typeof path !== "string") {
                     const direct = files.get(path.href)
-                    return direct ?? content(fileURLToPath(path))
+                    return direct ?? inode(fileURLToPath(path)).content
                 }
-                return content(path)
+                return inode(path).content
             },
             append: (path, data) => {
-                files.set(path, (files.get(path) ?? "") + data)
+                const node = inodes.get(path)
+                if (node === undefined) {
+                    attach(path, { content: data, paths: new Set() })
+                    return
+                }
+                node.content += data
+                sync(node)
             },
             writeNew: (path, data) => {
                 if (exists(path)) {
                     throw filesystemFailure("writeNew", path, "EEXIST")
                 }
-                files.set(path, data)
+                attach(path, { content: data, paths: new Set() })
             },
             /**
              * Record the requested directory and treat its parents as implicit.
@@ -606,22 +679,24 @@ export function memoryFilesystem(options: MemoryFilesystemOptions = {}): MemoryF
                 rememberDirectory(path)
             },
             rename: (from, to) => {
-                files.set(to, content(from))
-                files.delete(from)
+                const node = inode(from)
+                detach(to)
+                detach(from)
+                attach(to, node)
             },
             link: (from, to) => {
                 if (exists(to)) {
                     throw filesystemFailure("link", to, "EEXIST")
                 }
-                files.set(to, content(from))
+                attach(to, inode(from))
             },
             unlink: (path) => {
-                if (!files.delete(path)) {
+                if (detach(path) === undefined) {
                     throw filesystemFailure("unlink", path, "ENOENT")
                 }
             },
             remove: (path) => {
-                files.delete(path)
+                detach(path)
             },
         },
     }

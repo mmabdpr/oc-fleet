@@ -8,27 +8,47 @@ namespace OcFleet.Tests.Contracts;
 // add a working fake and override one method to throw.
 
 /// <summary>
-/// In-memory probe fake: the set of initialized roots is explicit. It passes
-/// the same probe contract as the SQLite adapter.
+/// Observable states an <see cref="IBoardProbe"/> must distinguish. Only
+/// <see cref="MemoryBoardState.Initialized"/> is a board clients can open.
+/// </summary>
+public enum MemoryBoardState
+{
+    Missing,
+    Empty,
+    Corrupt,
+    Initialized,
+}
+
+/// <summary>
+/// In-memory probe fake: each root records the state the test arranged, so the
+/// missing, empty, and corrupt arrangements are explicit rather than no-ops.
+/// It passes the same probe contract as the SQLite adapter.
 /// </summary>
 public sealed class MemoryBoardProbe : IBoardProbe
 {
-    private readonly HashSet<string> _initialized = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, MemoryBoardState> _states = new(StringComparer.Ordinal);
 
     public List<string> Roots { get; } = [];
 
-    public void MarkInitialized(string root) => _initialized.Add(root);
+    public void MarkMissing(string root) => _states[root] = MemoryBoardState.Missing;
+
+    public void MarkEmpty(string root) => _states[root] = MemoryBoardState.Empty;
+
+    public void MarkCorrupt(string root) => _states[root] = MemoryBoardState.Corrupt;
+
+    public void MarkInitialized(string root) => _states[root] = MemoryBoardState.Initialized;
 
     public bool HasBoard(string root)
     {
         Roots.Add(root);
-        return _initialized.Contains(root);
+        return _states.TryGetValue(root, out var state) && state == MemoryBoardState.Initialized;
     }
 }
 
 /// <summary>
-/// Spy source that delegates to a real source and records each open. It passes
-/// the same source contract as the adapter it wraps.
+/// Spy source used as a contract subject: it delegates to a real source and
+/// records each open, so the shared suite proves delegation preserves the
+/// source contract. No collaboration test consumes it yet.
 /// </summary>
 public sealed class RecordingBoardSource(IBoardSource inner) : IBoardSource
 {
@@ -42,8 +62,9 @@ public sealed class RecordingBoardSource(IBoardSource inner) : IBoardSource
 }
 
 /// <summary>
-/// Spy store factory that delegates to the real factory and records each root.
-/// It passes the same factory contract as the adapter it wraps.
+/// Spy store factory used as a contract subject: it delegates to the real
+/// factory and records each root, so the shared suite proves delegation
+/// preserves the factory contract. No collaboration test consumes it yet.
 /// </summary>
 public sealed class RecordingBoardStoreFactory : IBoardStoreFactory
 {

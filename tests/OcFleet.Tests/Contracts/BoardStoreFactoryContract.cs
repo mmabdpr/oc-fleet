@@ -72,8 +72,8 @@ public sealed class SqliteBoardStoreFactoryContract : BoardStoreFactoryContract
 }
 
 /// <summary>
-/// Spy factory used by collaboration tests; it must satisfy the same contract
-/// as the adapter it wraps.
+/// Spy factory contract subject; it must satisfy the same contract as the
+/// adapter it wraps.
 /// </summary>
 public sealed class RecordingBoardStoreFactoryContract : BoardStoreFactoryContract
 {

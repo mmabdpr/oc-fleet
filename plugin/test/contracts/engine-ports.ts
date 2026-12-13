@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { existsSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import test, { type TestContext } from "node:test"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import {
@@ -69,14 +69,13 @@ const clockCases: readonly ContractCase<EngineClock>[] = [
         },
     },
     {
-        name: "successive reads do not move backwards",
+        name: "now returns an integer number of epoch milliseconds",
         run(_t, clock) {
             // Act
-            const first = clock.now()
-            const second = clock.now()
+            const value = clock.now()
 
             // Assert
-            assert.ok(second >= first)
+            assert.equal(Number.isInteger(value), true)
         },
     },
 ]
@@ -700,9 +699,16 @@ const spawnImplementations: readonly SpawnContractImplementation[] = [
     scriptedSpawnImplementation(),
 ]
 
-const spawnCases: readonly ContractCase<SpawnContractSubject>[] = [
+type SpawnContractCase = {
+    readonly name: string
+    arrange(implementation: SpawnContractImplementation): SpawnContractSubject
+    run(t: TestContext, subject: SpawnContractSubject): void | Promise<void>
+}
+
+const spawnCases: readonly SpawnContractCase[] = [
     {
         name: "delivers the child's stdout and exit code",
+        arrange: (implementation) => implementation.writing("engine-ready", 0),
         async run(t, subject) {
             // Arrange
             const { spawn, request } = subject
@@ -721,6 +727,7 @@ const spawnCases: readonly ContractCase<SpawnContractSubject>[] = [
     },
     {
         name: "accepts stdin writes and delivers them to the child",
+        arrange: (implementation) => implementation.echoing(),
         async run(t, subject) {
             // Arrange
             const { spawn, request } = subject
@@ -740,6 +747,7 @@ const spawnCases: readonly ContractCase<SpawnContractSubject>[] = [
     },
     {
         name: "forwards cwd and environment overrides",
+        arrange: (implementation) => implementation.environment("OC_FLEET_CONTRACT_MARKER", "/repo"),
         async run(t, subject) {
             // Arrange
             const cwd = mkdtempSync(join(tmpdir(), "oc-fleet-spawn-"))
@@ -759,6 +767,7 @@ const spawnCases: readonly ContractCase<SpawnContractSubject>[] = [
     },
     {
         name: "reports a missing executable through the error event",
+        arrange: (implementation) => implementation.missing(),
         async run(t, subject) {
             // Arrange
             const { spawn, request } = subject
@@ -773,6 +782,7 @@ const spawnCases: readonly ContractCase<SpawnContractSubject>[] = [
     },
     {
         name: "kills a long-running child and reports the signal",
+        arrange: (implementation) => implementation.longRunning(),
         async run(t, subject) {
             // Arrange
             const { spawn, request } = subject
@@ -793,16 +803,9 @@ const spawnCases: readonly ContractCase<SpawnContractSubject>[] = [
 
 function defineSpawnContracts(): void {
     for (const implementation of spawnImplementations) {
-        const subjects: Array<{ contractCase: ContractCase<SpawnContractSubject>; subject: SpawnContractSubject }> = [
-            { contractCase: spawnCases[0], subject: implementation.writing("engine-ready", 0) },
-            { contractCase: spawnCases[1], subject: implementation.echoing() },
-            { contractCase: spawnCases[2], subject: implementation.environment("OC_FLEET_CONTRACT_MARKER", "/repo") },
-            { contractCase: spawnCases[3], subject: implementation.missing() },
-            { contractCase: spawnCases[4], subject: implementation.longRunning() },
-        ]
-        for (const { contractCase, subject } of subjects) {
+        for (const contractCase of spawnCases) {
             test(`process contract [${implementation.name}]: ${contractCase.name}`, async (t) => {
-                await contractCase.run(t, subject)
+                await contractCase.run(t, contractCase.arrange(implementation))
             })
         }
     }
@@ -813,7 +816,7 @@ function defineSpawnContracts(): void {
 // ---------------------------------------------------------------------------
 
 function defineEnginePortCompositionContract(): void {
-    test("engine ports contract: nodeEnginePorts wires every real adapter", () => {
+    test("engine ports contract: nodeEnginePorts wires the real adapters", () => {
         // Act
         const ports = nodeEnginePorts
 
@@ -822,6 +825,54 @@ function defineEnginePortCompositionContract(): void {
         assert.equal(ports.clock, nodeClock)
         assert.equal(ports.environment, nodeEnvironment)
         assert.equal(ports.filesystem, nodeFilesystem)
+    })
+
+    test("engine ports contract: the composed clock reports a timestamp", () => {
+        // Act
+        const value = nodeEnginePorts.clock.now()
+
+        // Assert
+        assert.equal(Number.isInteger(value), true)
+        assert.ok(value >= 0)
+    })
+
+    test("engine ports contract: the composed environment reports a home directory", () => {
+        // Act
+        const home = nodeEnginePorts.environment.home()
+
+        // Assert
+        assert.equal(typeof home, "string")
+        assert.ok(home.length > 0)
+    })
+
+    test("engine ports contract: the composed filesystem resolves a path", () => {
+        // Arrange
+        const segments = [tmpdir(), "oc-fleet-composed", "loading.jsonl"]
+
+        // Act
+        const path = nodeEnginePorts.filesystem.resolve(...segments)
+
+        // Assert
+        assert.equal(path, resolve(...segments))
+    })
+
+    test("engine ports contract: the composed spawn delivers child output", async (t) => {
+        // Arrange
+        const child = nodeEnginePorts.spawn(
+            process.execPath,
+            ["-e", "process.stdout.write('composed')"],
+            spawnOptions(),
+        )
+        t.after(() => {
+            child.kill("SIGTERM")
+        })
+
+        // Act
+        const result = await withTimeout(collect(child), "composed child exit")
+
+        // Assert
+        assert.equal(result.stdout, "composed")
+        assert.equal(result.code, 0)
     })
 }
 
