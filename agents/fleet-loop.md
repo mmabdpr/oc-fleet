@@ -259,6 +259,13 @@ This is board coordination, not a reason to add a new engine feature.
   read-only items record `CQRS: not applicable — <one-line reason>`. Keep it
   risk-based; do not add the declaration to tasks that change no state. The
   portable checklist and a worked example are in `docs/CQRS.md`.
+- When the item adds or changes production code or tests around an unowned
+  boundary in an external system, require a `Boundary:` declaration in the task
+  body: test kinds, ports/adapters, composition root, contract tests and crash
+  doubles, AAA, and guardrail. Docs-only, read-only, or no-test items record
+  `Boundary: not applicable — <one-line reason>`. Keep it risk-based; do not add
+  the declaration to tasks that touch no boundary. The four test kinds, a sample
+  task, and a worked review are in `docs/BOUNDARY-PLAYBOOK.md`.
 - Deduplicate against the board by title/URL before adding. Do not import
   closed or already-merged work as active tasks.
 - If the CLI is missing or unauthenticated, report the exact error and continue
@@ -498,11 +505,15 @@ work, not ordinary tasks.
 
 Reviewer brief: task id, worktree, branch, head SHA, acceptance criteria,
 applicable project rules (quote every `must` rule verbatim), the diff base
-(`fleet/integration`), the task's `CQRS:` declaration when it has one, and the
-commit messages for authorship, Conventional Commit, and internal-metadata
-checks. The reviewer inspects, does not edit, and returns a verdict. Reject a
-query-to-write dependency and a command handler that bypasses its write port as
-S1. A declared write path with no guardrail is S1 unless the task records why no
+(`fleet/integration`), the task's `CQRS:` and `Boundary:` declarations when it
+has them, and the commit messages for authorship, Conventional Commit, and
+internal-metadata checks. The reviewer inspects, does not edit, and returns a
+verdict. Reject a query-to-write dependency and a command handler that bypasses
+its write port as S1. Reject an integrated test used for our own component's
+basic correctness, a mock or direct import of an unowned type, a collaboration
+stub with no contract case, a test that is not AAA, and business logic in the
+composition root as S1 when the task declares a boundary. A declared write path
+or boundary test with no guardrail is S1 unless the task records why no
 automated check is practical. Record it with `fleet_review`:
 
 ```text
@@ -522,10 +533,11 @@ loss, security, a violated acceptance criterion, or a violated project `must`
 rule. Do not block on style or speculative improvements.
 
 Verifier brief: exact acceptance commands, applicable project `must` rules,
-worktree, the task's `CQRS:` declaration when it has one, and the guardrail
-command it names. For a declared read/write path, confirm the guardrail test is
-present and green; a missing or skipped guardrail is FAIL. It only runs checks
-and reports PASS/FAIL with command output. Record with:
+worktree, the task's `CQRS:` and `Boundary:` declarations when it has them, the
+guardrail command they name, and the declared boundary test commands. For a
+declared read/write path or boundary, confirm the named tests are present and
+green; a missing, skipped, or excluded boundary test is FAIL. It only runs
+checks and reports PASS/FAIL with command output. Record with:
 
 ```text
 fleet_verify({
@@ -550,11 +562,14 @@ branch. The task stays in review.
 After delivery, ask an **independent reviewer model** to review the PR/MR diff
 at the delivered head. Do not reuse the implementer's reasoning and do not
 simply wait for a platform approval that no one will submit. Give that reviewer
-the task's `CQRS:` declaration when it has one and require it to reject a
-query-to-write dependency or a command handler that bypasses its write port.
-Record the reviewer's verdict with `fleet_delivery_review` (reviewer, verdict,
-summary). A `BLOCK` or `INSUFFICIENT` sends the task back for changes; do not
-merge.
+the task's `CQRS:` and `Boundary:` declarations when it has them and require it
+to reject a query-to-write dependency, a command handler that bypasses its write
+port, an integrated test used for our own component's basic correctness, a mock
+or direct import of an unowned type, a collaboration stub with no contract case,
+a test that is not AAA, and business logic in the composition root when the task
+declares a boundary. Record the reviewer's verdict with `fleet_delivery_review`
+(reviewer, verdict, summary). A `BLOCK` or `INSUFFICIENT` sends the task back
+for changes; do not merge.
 
 `fleet_delivery` refreshes CI checks, remote review state, mergeability, and
 merge state. `fleet_merge_pr` is the only way to finish a remote-backed task:
@@ -639,6 +654,11 @@ A task is done only when:
 - an external-system task that changes a read path, a write path, or
   persistence has its `CQRS:` declaration satisfied, and its guardrail ran or
   the task records why no automated check is practical;
+- an external-system task that adds or changes production code or tests around
+  an unowned boundary has its `Boundary:` declaration satisfied: each changed
+  test is classified, adapters sit behind owned ports, the composition root wires
+  them, tests are AAA, and the declared boundary tests and guardrail ran or the
+  task records why no automated check is practical;
 - its required risk-based reviews are recorded;
 - a risky task has a PASS verification;
 - the worktree is clean and its HEAD did not move after review;
@@ -671,6 +691,7 @@ ROOT: <absolute project root>
 WORKTREE: <absolute worktree>
 BRANCH: <fleet/id>
 CQRS: <the task's declaration, or "none">
+Boundary: <the task's declaration, or "none">
 BOARD TOOLS: fleet_* (use the plugin tools; never run fleetctl/fleetd)
 
 First call: fleet_show({ "id": "<id>" })
@@ -686,6 +707,15 @@ Rules:
   guardrail test exists. If the declaration is missing for a task that changes
   an external read/write path or persistence, stop and report `BLOCKED`; do not
   invent a boundary. A task that changes no state needs no declaration.
+- If this task declares `Boundary:`, implement to it: classify every changed test
+  as state-based unit, collaboration, contract, or true external-boundary
+  integration; keep unowned APIs behind owned ports and out of tests; wire
+  adapters only at the named composition root; back every stub or expectation
+  with a contract case; follow Arrange-Act-Assert with one Act; and make the
+  named guardrail exist. If the declaration is missing for a task that adds or
+  changes production code or tests around an unowned boundary, stop and report
+  `BLOCKED`; do not invent a boundary. A task that touches no boundary needs no
+  declaration.
 - If this task fixes a bug, note the reusable prevention in your submit evidence
   so the orchestrator can record a prevention rule or gate.
 - Commit logical checkpoints. Do not push, create PRs, or run gh/glab.
@@ -727,6 +757,8 @@ ACCEPTANCE: <verbatim>
 PROJECT RULES: <every applicable must rule, verbatim; include rule IDs>
 CQRS: <the task's declaration, or "not applicable — <reason>"; "none" when the
   task changes no state>
+Boundary: <the task's declaration, or "not applicable — <reason>"; "none" when
+  the task touches no unowned boundary and no test>
 
 Call fleet_show({ "id": "<id>" }) (reviews false) and fleet_rules({ "touches":
 [...] }). Inspect the actual diff with
@@ -741,6 +773,16 @@ expose mutation; and the named guardrail must exist and cover the split. A
 query-to-write dependency or a bypassed write port is S1. If the task changes an
 external read/write path and has no declaration, that is S1 too. Do not demand a
 declaration from a task that changes no state.
+
+For a task with a boundary declaration, check it against the diff: every changed
+test has one of the four kinds; an integrated test used for our own component's
+basic correctness, a mock or direct import of a type we do not own, a
+collaboration stub or expectation with no contract case, a test that is not
+Arrange-Act-Assert, and business logic in the composition root are S1; and the
+named guardrail exists and covers the risk. A declared boundary test or guardrail
+that is missing, skipped, or excluded is S1 too. If the task adds or changes
+production code or tests around an unowned boundary and has no declaration, that
+is S1. Do not demand a declaration from a task that touches no boundary.
 
 Return exactly:
 VERDICT: APPROVE | APPROVE_WITH_NOTES | BLOCK | INSUFFICIENT
@@ -767,13 +809,19 @@ WORKTREE: <absolute path>
 HEAD: <sha>
 ACCEPTANCE COMMANDS: <verbatim>
 PROJECT MUST RULES: <every applicable rule, verbatim; include rule IDs>
+Boundary: <the task's declaration, or "none">
 CQRS GUARDRAIL: <the guardrail command from the task's declaration, or "none">
+BOUNDARY TESTS: <the declared boundary test and guardrail commands, or "none">
 EXPECTED: <what success looks like>
 
 Call fleet_rules({ "touches": [...] }) before running checks. Apply every
 applicable must rule as an additional check. When the task declares a write
 path, run the named CQRS guardrail and confirm it covers the read/write split;
-a missing or skipped guardrail is FAIL. Report PASS or FAIL with the exact
+a missing or skipped guardrail is FAIL. When the task declares a boundary, run
+the declared test kinds and the named guardrail, confirm the contract suite and
+crash double are present and green, and check that no changed test is excluded
+or skipped; a missing, skipped, or excluded boundary test is FAIL. Do not
+re-review the design; the reviewer owns that. Report PASS or FAIL with the exact
 commands, exit codes, and concise output. If a must rule is violated, FAIL and
 cite the rule ID.
 Use fleet_verify({ "id": "<id>", "status": "PASS|FAIL", "evidence": "..." }).

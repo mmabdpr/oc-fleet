@@ -212,8 +212,10 @@ policy, and the board remains the durable record if it is retired.
 ## The loop
 
 1. **Refine** a small task: acceptance command, touches, size, risk. When the
+   task changes production code or tests around an unowned boundary in an
+   external system, add the `Boundary:` declaration described below. When the
    task changes a read path, a write path, or persistence in an external system,
-   add the `CQRS:` declaration described below.
+   add the `CQRS:` declaration as well.
 2. **Claim** it. `fleet_claim_next` tries the ready queue, promotes an
    actionable backlog task when no ready task is claimable, atomically checks
    dependencies, the automatic capacity budget, retry limits, and file-touch
@@ -347,6 +349,36 @@ run the named guardrail and fail when it is missing or skipped. The fields work
 the same in any language: a module boundary, interface, trait, or protocol
 counts as a port. See [`docs/CQRS.md`](docs/CQRS.md) for the checklist, a sample
 external task, and a worked review.
+
+## Boundary-testing declarations
+
+Work that adds or changes production code or tests around an unowned boundary —
+a database, network, filesystem, process, platform SDK, clock, queue, or
+identity source — carries a short, risk-based declaration in the task body:
+
+```text
+Boundary:
+Test kinds: <each new or changed test and its kind; why each integration test is a true boundary>
+Ports/adapters: <each unowned boundary -> narrow owned port -> adapter; no unowned mocks>
+Composition root: <entry point that wires adapters and injected collaborators>
+Contract tests: <suite/case that backs each port fake; crash doubles and the failure class each mirrors>
+AAA: <how the tests keep one Arrange, one Act, one Assert block>
+Guardrail: <architecture test or task-specific check; "none — <reason>" when no automatable check applies>
+```
+
+A task that changes no production code, no test, and no unowned boundary records
+`Boundary: not applicable — <reason>` instead. This is not ceremony for every
+card. Reviewers reject an integrated test used for our own component's basic
+correctness, a mock or direct import of a type we do not own, a collaboration
+stub with no contract case, a test that is not Arrange-Act-Assert, a service
+locator, singleton, static mutable state, or inheritance-based reuse, and
+business logic in the composition root. Verifiers run
+the declared boundary tests and the named guardrail; a missing, skipped, or
+excluded boundary test is a failure. The fields are language-neutral: an
+interface, trait, protocol, or module boundary counts as a port. See
+[`docs/BOUNDARY-PLAYBOOK.md`](docs/BOUNDARY-PLAYBOOK.md) for the four test
+kinds, ports and adapters, contract suites, a sample external task, and worked
+reviews.
 
 ## Autonomy policy
 
