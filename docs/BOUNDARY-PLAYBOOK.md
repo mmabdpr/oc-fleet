@@ -641,6 +641,145 @@ Use this list when starting a system or reviewing one that already exists.
 10. Turn on the coverage floor. Fix behavior gaps by writing behavior tests or
     refactoring; never by excluding hand-written code.
 
+## 12. External-system tasks: the boundary declaration
+
+The playbook is enforced through a short, risk-based declaration in the task
+itself. It is not a design document, and it is not required for every change.
+
+### When the declaration is required
+
+A task declares its boundary when it adds or changes production code that
+reaches an unowned boundary — a database, network, filesystem, process,
+platform SDK, clock, queue, or identity source — or when it adds or changes
+tests around such a boundary. That includes a new endpoint that calls a
+provider, a migration, a filesystem writer, a background job, and an adapter for
+a third-party API.
+
+A task records `Boundary: not applicable — <reason>` when it changes no
+production code, no test, and no unowned boundary: docs, copy, styling, build
+metadata, a read-only investigation, or a pure rename that moves no behavior.
+The reason is one line. Do not demand a declaration from a task that plainly
+touches none of these, and do not treat "not applicable" as a judgment call
+that needs a reviewer debate.
+
+### The declaration
+
+Put this block in the task body, next to acceptance. Keep it to one line per
+field, and use the repository's own words for ports, adapters, and tests. C# is
+not required: a TypeScript interface, a Go interface, a Python protocol, or a
+Rust trait is a port.
+
+```text
+Boundary:
+Test kinds: <each new or changed test and its kind; why each integration test is a true boundary>
+Ports/adapters: <each unowned boundary -> narrow owned port -> adapter; no unowned mocks>
+Composition root: <entry point that wires adapters and injected collaborators>
+Contract tests: <suite/case that backs each port fake; crash doubles and the failure class each mirrors>
+AAA: <how the tests keep one Arrange, one Act, one Assert block>
+Guardrail: <architecture test or task-specific check; "none — <reason>" when no automatable check applies>
+```
+
+- **Test kinds** classifies every new or changed test as state-based unit,
+  collaboration, contract, or true external-boundary integration. List the
+  behavior, not the file count. An integration test is listed only with the real
+  boundary it crosses and why that adapter cannot be proved without it. If the
+  task adds no tests, say "no new tests — <why>", for example because the change
+  is a rename with no behavior difference.
+- **Ports/adapters** names each unowned boundary the change reaches, the narrow
+  owned port that replaces it, and the adapter that implements it. "Mock the
+  HTTP client" is not a port; an unowned SDK imported below its adapter is a
+  defect. Omit boundaries the change does not reach instead of listing the whole
+  system.
+- **Composition root** names the entry point that chooses adapters and injects
+  collaborators. Business logic in that entry point is a defect: move the
+  decision down into a subject that can be tested without the whole graph.
+- **Contract tests** names the shared suite that every fake and crash double
+  runs through, or the task-specific contract case that backs each stub or
+  expectation used by a collaboration test. A failure-path double mirrors a
+  named failure class, not "an error". Say "none — <reason>" when the change
+  uses no test double and reaches no port.
+- **AAA** states how the changed tests keep one Arrange block, one Act, and one
+  Assert block, with no logic in the arrange or assert phases. "Existing suite
+  already AAA" is enough when no test changes.
+- **Guardrail** names the architecture test or task-specific check that fails
+  when an integrated test is used for our own correctness, an unowned type is
+  mocked, a collaborator is constructed below the composition root, or the read
+  and write paths blur. When no automatable check is practical, record why and
+  keep the item in review.
+
+Risk decides depth. A single adapter can state all six lines in a few
+sentences. A migration, a multi-writer service, or an authentication boundary
+needs every line plus a real guardrail.
+
+### Sample task (documented example, not a board item)
+
+A TypeScript storefront service adds a webhook receiver that verifies a
+provider signature and writes a delivery row. The task body carries:
+
+```text
+Boundary:
+Test kinds: state-based unit for signature validation (valid, invalid, stale);
+  collaboration for the receiver-to-pipeline call; contract for
+  SignatureVerifier and DeliveryWritePort; one true external-boundary integration
+  against the provider's signing format and the real database driver, because the
+  signature format is the provider's and the SQL adaptation is the database's.
+Ports/adapters: provider signature -> SignatureVerifier -> ProviderSignatureAdapter;
+  delivery row -> DeliveryWritePort -> SqliteDeliveryAdapter. The provider SDK is
+  imported only by the adapter and is never mocked.
+Composition root: src/server.ts constructs ProviderSignatureAdapter,
+  SqliteDeliveryAdapter, and the receiver; it contains no request branch.
+Contract tests: test/contracts/signature-verifier.ts runs against the adapter and
+  StaleSignatureDummy; test/contracts/delivery-write.ts runs against the SQLite
+  adapter and MemoryDeliveryWritePort.
+AAA: receiver tests arrange one signed payload, act with one call, assert the
+  stored row; no assertion inside the fake.
+Guardrail: test/architecture/boundaries.test.ts fails if a handler imports the
+  provider SDK or if a test imports the SDK outside an adapter test.
+```
+
+The same shape works in C# (`ISignatureVerifier`), Go (a `SignatureVerifier`
+interface), Python (a protocol), or Rust (a trait). The declaration names the
+boundary, not a framework.
+
+### Review exercise
+
+A reviewer reads the declaration against the diff and records one of:
+
+- **Accept**: every changed test has one of the four kinds; each collaboration
+  stub or expectation is backed by a contract case; each true integration test
+  names its real boundary; adapters sit behind owned ports; the composition root
+  wires them; the tests are AAA; and the named guardrail exists and covers the
+  risk.
+- **Block (S1)**: an integrated test is used to verify our own component's basic
+  correctness; an unowned type is mocked or imported below its adapter; a
+  collaboration stub or expectation has no contract case and no recorded risk; a
+  changed test is not AAA; a service locator, singleton, static mutable state, or
+  inheritance-based reuse appears; business logic sits in the composition root;
+  or a declared test or guardrail is missing, skipped, or excluded.
+
+Worked example. A pull request declares `SignatureVerifier` over
+`ProviderSignatureAdapter` and four kinds of tests. The diff instead builds the
+receiver test around a real HTTP server, the real database, and the real
+provider SDK, then asserts the stored row. The result depends on several
+non-trivial behaviors of our own code, so it is an integrated test, not a
+boundary test. The reviewer blocks, names the test, and asks for a microtest of
+signature validation, a collaboration test over `SignatureVerifier`, contract
+cases for the port, and one thin integration test per real boundary.
+
+A second example: the diff mocks the provider SDK's client and injects the mock
+into the receiver to simulate a bad signature. The SDK is a type we do not own;
+mocking it couples the test to a third-party implementation. The reviewer blocks
+and points at the declared `SignatureVerifier` port and its `StaleSignatureDummy`
+contract case. A third example: the composition root validates the signature
+before calling the adapter, so the rule lives where only a full graph can test
+it. The reviewer asks for the decision to move into the receiver subject.
+
+The verifier does not re-review the design. It runs the declared test kinds and
+the named guardrail command, confirms the contract suite and crash double are
+present and green, and reports the exact commands and exit codes. A missing,
+skipped, or excluded boundary test on a task that declares one is a FAIL, not a
+note.
+
 ## Primary sources
 
 The boundary-testing and Dependency Inversion Principle vocabulary in this

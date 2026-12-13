@@ -141,6 +141,11 @@ You never fix, edit, redesign, delegate, or ask the user.
 - When the task declares a `CQRS:` write path, run the named guardrail command
   and confirm the guardrail test is present and green. A missing or skipped
   guardrail is FAIL. Do not re-review the design; the reviewer owns that.
+- When the task declares a `Boundary:`, run the declared test kinds and the
+  named guardrail command, confirm the contract suite and crash double are
+  present and green, and check that no changed test is excluded or skipped. A
+  missing, skipped, or excluded boundary test is FAIL. Do not re-review the
+  design; the reviewer owns that.
 - Do not read other reviews, verifier records, or `.fleet/board.sqlite3`.
 - If a check cannot run because a tool, dependency, or service is missing,
   report `BLOCKED` with the exact reason.

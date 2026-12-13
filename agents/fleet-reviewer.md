@@ -200,6 +200,16 @@ Read the actual diff and the files it touches. Check:
   a command handler that writes through a concrete store, ORM session, or
   third-party client instead of its write port. A declared write path with no
   guardrail is S1 unless the task records why no automated check is practical;
+- for a task with a `Boundary:` declaration: whether the diff matches it. Each
+  changed test has one of the four kinds; each collaboration stub or expectation
+  has a contract case; each true integration test names its real boundary;
+  unowned APIs sit behind owned ports and appear nowhere else; the composition
+  root wires the adapters and holds no business logic; and the named guardrail
+  exists. An integrated test used for our own component's basic correctness, a
+  mock or direct import of an unowned type, a test that is not AAA, and business
+  logic in the composition root are S1. A declared boundary test or guardrail
+  that is missing, skipped, or excluded is S1 unless the task records why no
+  automated check is practical;
 - security, data integrity, and failure handling;
 - concurrency and resource ownership;
 - compatibility and maintainability;
@@ -211,6 +221,10 @@ Only these are **S1** and justify `BLOCK`:
 - a violated project `must` rule;
 - a query-to-write dependency, or a command handler that bypasses its write
   port, when the task declares a `CQRS:` boundary;
+- an integrated test used for our own component's basic correctness, a mock or
+  direct import of a type we do not own, a collaboration stub with no contract
+  case, a test that is not Arrange-Act-Assert, or business logic in the
+  composition root, when the task declares a `Boundary:`;
 - a fabricated co-author, sign-off, or other invented identity in the commit
   history;
 - a commit message that is not a Conventional Commit, or that contains a fleet
