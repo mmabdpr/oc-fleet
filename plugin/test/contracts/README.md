@@ -74,20 +74,25 @@ write the case or record the risk. Do not let doubles drift.
 
 ## What runs in CI
 
-`npm test`, `npm run typecheck`, `npm run lint`, and `npm run format:check`
-cover these files. The node suite runs the contract modules through the
-collaboration test files that import them, and both the `npm test` and
-`npm run test:coverage` node runs execute those cases. The typecheck job also
-enforces the compile-time OpenCode SDK conformance in `session-client.ts`.
-`npm run test:coverage` measures production code only, so these suites raise
-behavior coverage without changing the 100% production metric floor.
+The plugin CI job runs `npm ci`, `npm run lint:boundaries`, `npm run lint`,
+`npm run format:check`, `npm run typecheck`, `npm test`, `npm run test:jsx`,
+`npm run test:coverage`, and `npm run build:gui`. These contract modules are
+`.ts` node test sources, not JSX or GUI sources: `npm test` and the node half of
+`npm run test:coverage` execute them through the collaboration test files that
+import the `define*Contracts()` functions. `npm run lint`, `npm run
+format:check`, and `npm run typecheck` check the modules themselves, and the
+typecheck step also enforces the compile-time OpenCode SDK conformance in
+`session-client.ts`. `npm run test:jsx` and `npm run build:gui` do not execute
+these files. `npm run test:coverage` measures production code only, so these
+suites raise behavior coverage without changing the 100% production metric
+floor.
 
 ## Known gaps
 
 - Private collaboration fixtures in `engine.test.ts` (`FakeChild`, `fakeSpawn`,
   `fakeEnvironment`, and `testPorts`) and `loop-session.test.ts` (`recorder` and
   its `LoopSessionDeps` fixture) are not exported and are not run through these
-  suites. They are fixtures for collaboration tests, not port implementations,
+  suites. They are private collaboration fixtures, not shared contract subjects,
   and editing those test files is outside this directory's scope. The shared
   suites cover the production adapters and the fakes exported here:
   `memoryFilesystem`, `memoryClock`, `sequentialIds`, `memoryEnvironment`,
@@ -96,8 +101,9 @@ behavior coverage without changing the 100% production metric floor.
   a missing implementation.
 - The real OpenCode session host exists only inside OpenCode. `sessionHostFixture`
   is the structural host boundary, checked against the installed SDK at
-  typecheck time; `memorySessionClient` is the second port implementation the
-  session suite runs.
+  typecheck time. It and `memorySessionClient` share the same faithful
+  in-memory session store, so the filter, create, update, and remove cases run
+  against both the adapter and the exported fake.
 - `EngineClock` is a wall clock. The contract requires a finite integer
   epoch-millisecond value, not monotonicity, because the system clock can move
   backwards; `memoryClock.set` can also move time backwards by design. Callers
