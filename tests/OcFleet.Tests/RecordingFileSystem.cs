@@ -48,6 +48,12 @@ internal sealed class RecordingFileSystem : IFleetFileSystem
         return _inner.ReadAllText(path, encoding);
     }
 
+    public long GetFileLength(string path)
+    {
+        Calls.Add($"length:{path}");
+        return _inner.GetFileLength(path);
+    }
+
     public void WriteAllText(string path, string contents)
     {
         Calls.Add($"write:{path}");
@@ -99,4 +105,6 @@ internal sealed class RecordingFileSystem : IFleetFileSystem
     public int ProcessId => _inner.ProcessId;
 
     public string NewLine => _inner.NewLine;
+
+    public string HomeDirectory => _inner.HomeDirectory;
 }
