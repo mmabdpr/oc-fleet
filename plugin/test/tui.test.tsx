@@ -29,7 +29,7 @@ vi.mock("../src/engine", () => ({
 }))
 
 type ViewMode = "panel" | "popup"
-type PanelInput = { name: string; focused: boolean; close: () => void }
+type PanelInput = { name: string; focused: boolean; width: number; close: () => void }
 type SlotClaim = { append?: string; render: (panel: PanelInput) => JSX.Element }
 type KeyCommand = { id: string; run: (input?: unknown) => unknown; enabled?: () => boolean }
 type KeyLayer = { mode: string; priority: number; enabled?: () => boolean; commands: KeyCommand[] }
@@ -340,7 +340,13 @@ async function mount(
     await plugin.setup(harness.context)
     const claim = harness.slots[0]
     if (!claim) throw new Error("the plugin did not register a session.panel slot")
-    const input: PanelInput = { name: "oc-fleet.board", focused: true, close: vi.fn(), ...panel }
+    const input: PanelInput = {
+        name: "oc-fleet.board",
+        focused: true,
+        width: harness.host.renderer.width,
+        close: vi.fn(),
+        ...panel,
+    }
     const container = document.createElement("div")
     document.body.append(container)
     const dispose = render(
@@ -619,6 +625,38 @@ function wireFullBoard(harness: Harness, overrides: { tasks?: BoardTask[]; statu
     harness.engine.on("sync_status", () => fullSync)
     harness.engine.on("show", (params) => tasks.find((task) => task.id === params?.id) ?? fullTask)
     harness.engine.on("delivery", () => ({ pull_request_number: 7, checks_state: "green" }))
+}
+
+const longPauseReason =
+    "Idle tick churn while the two-contender atomicity pass runs;\nworkers and the coordinator loop resume after the merge lands"
+const longBlockedReason =
+    "Parked for touch overlap: lock-admission hardening is the user-priority dependency and must merge before work resumes"
+
+function wireLongPanelLines(harness: Harness) {
+    wireFullBoard(harness, {
+        status: makeStatus({
+            paused: true,
+            needs_tick: true,
+            reasons: [],
+            paused_reason: longPauseReason,
+        }),
+    })
+    harness.engine.on("loop_status", () => ({
+        ...fullLoopState,
+        phase: "paused",
+        paused: true,
+        paused_reason: longPauseReason,
+    }))
+    harness.engine.on("stats", () => ({ ...fullStats, blocked_reasons: { [longBlockedReason]: 3 } }))
+}
+
+function fittedLines(container: ParentNode, width: number): string[] {
+    const lines = [...container.querySelectorAll("text")].map((node) => node.textContent ?? "")
+    for (const line of lines) {
+        expect(line).not.toContain("\n")
+        expect(line.length).toBeLessThanOrEqual(width)
+    }
+    return lines
 }
 
 afterEach(() => {
@@ -1848,6 +1886,77 @@ describe("TUI board column sorting (state-based render tests)", () => {
             // Assert
             expectOrder(mounted.container, ["T-1003", "T-1001", "T-1002"])
             expect(mounted.harness.sort.ready).toBeUndefined()
+        } finally {
+            mounted.dispose()
+        }
+    })
+})
+
+describe("TUI board panel width fitting (state-based render tests)", () => {
+    it("fits long pause and blocked-reason text into a narrow panel", async () => {
+        // Arrange
+        const harness = createHarness({ width: 40, height: 40 })
+        wireLongPanelLines(harness)
+
+        // Act
+        const mounted = await mount(harness)
+
+        // Assert
+        try {
+            const lines = fittedLines(mounted.container, 38)
+            const paused = lines.find((line) => line.startsWith("PAUSED · "))
+            expect(paused).toHaveLength(38)
+            expect(paused?.startsWith("PAUSED · Idle tick churn")).toBe(true)
+            expect(paused?.endsWith("…")).toBe(true)
+            const blocked = lines.find((line) => line.includes("Parked for touch"))
+            expect(blocked).toHaveLength(38)
+            expect(blocked?.endsWith("…")).toBe(true)
+            expect(text(mounted.container)).not.toContain("resume after the merge lands")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("fits long pause text into a standard-width panel", async () => {
+        // Arrange
+        const harness = createHarness({ width: 100, height: 40 })
+        wireLongPanelLines(harness)
+
+        // Act
+        const mounted = await mount(harness)
+
+        // Assert
+        try {
+            const lines = fittedLines(mounted.container, 98)
+            const paused = lines.find((line) => line.startsWith("PAUSED · "))
+            expect(paused).toHaveLength(98)
+            expect(paused?.endsWith("…")).toBe(true)
+            const tick = lines.find((line) => line.startsWith("needs tick: suppressed"))
+            expect(tick).toHaveLength(98)
+            const loop = lines.find((line) => line.startsWith("loop paused"))
+            expect(loop).toHaveLength(98)
+            expect(text(mounted.container)).not.toContain("resume after the merge lands")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("keeps a long pause reason intact on one line in a wide panel", async () => {
+        // Arrange
+        const harness = createHarness({ width: 160, height: 40 })
+        wireLongPanelLines(harness)
+
+        // Act
+        const mounted = await mount(harness)
+
+        // Assert
+        try {
+            const lines = fittedLines(mounted.container, 158)
+            const flattened = longPauseReason.replace(/\s+/g, " ").trim()
+            const paused = lines.find((line) => line.startsWith("PAUSED · "))
+            expect(paused).toBe(`PAUSED · ${flattened}  /repo`)
+            const blocked = lines.find((line) => line.includes("Parked for touch overlap"))
+            expect(blocked).toBe(`  ████████ 3  ${longBlockedReason.slice(0, 79)}…`)
         } finally {
             mounted.dispose()
         }

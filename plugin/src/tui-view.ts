@@ -39,6 +39,18 @@ export function pausedHeader(status: BoardStatus | null): string {
     return status.paused_reason ? `PAUSED · ${status.paused_reason}  ` : "PAUSED  "
 }
 
+/**
+ * Compose a dynamic value into exactly one display line no wider than the
+ * pane. Line breaks are flattened to spaces so a multi-line reason cannot add
+ * rows the flex layout does not reserve, and long unbroken values such as
+ * workspace paths are truncated so they cannot overprint neighbouring cells.
+ * Ordinary spacing is preserved because callers use double spaces as visual
+ * separators.
+ */
+export function fitLine(value: string, width: number): string {
+    return truncate(value.replace(/\s*[\r\n]+\s*/g, " ").trimEnd(), width)
+}
+
 /** The board tick state line, including pause suppression and queued reasons. */
 export function needsTickLine(status: BoardStatus | null): string {
     const reasons = status?.reasons?.length ? ` — ${status.reasons.join("; ")}` : ""
