@@ -1,0 +1,191 @@
+# Command/query separation (CQRS)
+
+This document records how the oc-fleet codebase separates read paths from write
+paths, how the handlers are wired, and how the guardrail in
+`tests/OcFleet.Tests/ArchitectureGuardrailTests.cs` keeps the separation from
+eroding. It is normative for new and changed code, together with
+[TESTING.md](TESTING.md).
+
+CQRS here means a narrow, in-process split, not an event-sourced system and not
+a second architecture layered beside the testing program. Commands mutate state
+through command handlers and write ports. Queries return read models through
+query handlers and read ports. A query handler has no write path at all, and a
+command handler cannot reach a read model or a shared store.
+
+## The two paths
+
+### Commands
+
+A command changes state and returns the resulting entity or status. Every
+command handler depends on a narrow write port and delegates the mutation to
+it:
+
+| Handler | Port | Mutation surface |
+| --- | --- | --- |
+| `BoardCommandHandler` | `IBoardWritePort` | add, update, refine, claim, submit, finish, archive, block |
+| `DeliveryStateCommandHandler` | `IDeliveryWritePort` | save and update persisted delivery state |
+| `DeliveryCommandHandler` | `IDeliveryCommandPort` | deliver, refresh, record review, merge |
+| `BoardTaskCommandHandler` (CLI) | `IBoardTaskCommandPort` | dependency, session, lease, review, verification, integration, recovery |
+| `BoardTaskCommandHandler` (engine) | `IBoardTaskCommandPort` | the CLI set plus attachments, cancel, restore |
+| `SyncCommandHandler` | `ISyncCommandStore`, `ISyncWriterFactory`, `ISyncBoardWriter` | sync enable/disable/now, remote and local writes |
+
+A command handler must have at least one command port. It may also receive a
+coordination port (`ISyncClock`, `ISyncLock`) that neither reads a read model
+nor exposes a write path. It must not receive a query port, a concrete board,
+or any other type that mixes reads and writes.
+
+### Queries
+
+A query returns a read model and never mutates. Every query handler depends
+only on query ports:
+
+| Handler | Port | Read model |
+| --- | --- | --- |
+| `BoardQueryHandler` | `IBoardReadPort` | `BoardStatusReadModel`, `TaskListReadModel`, `TaskDetailReadModel`, `BoardTasksReadModel` |
+| `DeliveryQueryHandler` | `IDeliveryReadPort` | `DeliveryStatusReadModel`, `DeliveryListReadModel` |
+| `SyncQueryHandler` | `ISyncQueryStore`, `ISyncReaderFactory`, `ISyncBoardReader` | `SyncPlanReadModel`, `SyncStatusReadModel` |
+| `BoardMetricsQueryHandler` (CLI) | `IBoardMetricsReadPort` | `StatsResult`, assumptions |
+| `BoardDetailQueryHandler` (engine) | `IBoardDetailReadPort` | statistics, assumptions, attachments |
+
+A query handler must not depend on a write port, a command handler, or a
+concrete store. The rule is enforced on constructor dependencies, so a query
+handler cannot acquire a write path by injection.
+
+### Ports and shared stores
+
+The persistence adapters (`FleetBoard`, `FleetDeliveries`, `FleetSyncStore`,
+`SyncStoreAccess`, `SyncBoardAccess`) implement both a read and a write port.
+That is intentional: one adapter owns one storage mechanism, and each handler
+sees only the narrow half it needs. Handlers never receive the concrete adapter
+or an interface that exposes both halves.
+
+The one deliberate exception is a write port that includes read members for
+validation, such as `ISyncCommandStore`. It is still a write port because it
+exposes mutation; a query handler may not depend on it. Read members on a write
+port exist so a command can validate its change without a second dependency,
+not so a query can reuse the command side.
+
+## Read-model rules
+
+- A read model is an immutable projection: a record or an `IReadOnlyList`
+  returned by a query. The current read models are in-process projections built
+  from the board, delivery, and sync state on demand.
+- A read model may carry domain snapshots such as `FleetTask`, but it must not
+  expose the write API, a mutable store, or a connection.
+- Queries do not persist, upgrade, or repair state. A query that must write is
+  a command with a different name; split it into a command and a query instead.
+- Read models are projections, not a second source of truth. A separate read
+  store (a denormalized database, a cache with its own lifecycle, or an
+  out-of-process projection) is a distinct design decision with its own
+  consistency, migration, and failure behavior. It is not introduced as an
+  implementation detail of a handler.
+- A query may compose several read ports when the projection genuinely needs
+  them (`SyncQueryHandler` reads local config, remote state, and local board
+  state). Composition is fine; a write dependency is not.
+
+## Composition roots
+
+Handlers are constructed at the composition roots, and the roots pass adapters
+into the narrow ports. Entry points wire the object graph and contain no
+business logic.
+
+- `src/OcFleet.Core/BoardStore.cs` — `SqliteBoardSource.Open` creates the
+  delivery adapter and constructs `DeliveryQueryHandler` and
+  `DeliveryStateCommandHandler` over it before constructing `FleetBoard`.
+- `src/OcFleet.Cli/Program.cs` — `FleetBoardSource.Open` constructs
+  `BoardQueryHandler` over `FleetBoardReadAdapter`, `BoardCommandHandler` over
+  `FleetBoardWriteAdapter`, `BoardTaskCommandHandler` over
+  `FleetBoardTaskCommandAdapter`, and `BoardMetricsQueryHandler` over
+  `FleetBoardMetricsReadAdapter`, then passes the handlers to the dispatch
+  facade.
+- `src/OcFleet.Engine/Program.cs` — the engine root constructs the same board
+  handlers plus `DeliveryQueryHandler`, `DeliveryCommandHandler`, and
+  `BoardDetailQueryHandler` over their adapters, then passes them to the engine
+  dispatch facade.
+- `src/OcFleet.Daemon/Program.cs` — the daemon's status read goes through
+  `BoardQueryHandler` over `FleetBoardReadAdapter`; it has no board write path.
+- `src/OcFleet.Core/FleetSync.cs` — `FleetSyncService` is the sync composition
+  point: it builds `SyncStoreAccess`, a provider factory, `SyncBoardAccess`,
+  the clock, and the lock, then constructs `SyncQueryHandler` and
+  `SyncCommandHandler`. Entry points may construct the handlers directly; the
+  facade exists only to preserve the older service API.
+
+The dispatch facades (`FleetBoardAdapter` in the CLI and engine) are not
+handlers. They map each public operation to exactly one handler and keep reads
+and writes on separate branches. A facade must not reach around a handler to a
+store.
+
+## Guardrail
+
+`ArchitectureGuardrailTests` enforces the boundary with reflection over the
+production assemblies:
+
+1. Every query handler's constructor dependencies must be query ports.
+2. Every command handler must have at least one command port and may add only
+   command or coordination ports.
+3. The handler set is pinned. Any production type whose constructor takes a
+   catalog port must be one of the classified handlers, so a new handler cannot
+   enter the codebase without being classified.
+4. Every catalog port must be implemented by production code, so the catalog
+   cannot become a list of dead types.
+
+The guard is behavior-based, not a naming convention. It inspects the actual
+constructor dependency graph, and two deliberate probe types run through the
+same rule functions: a query handler that depends on `IBoardWritePort` fails,
+and a command handler that depends on `FleetBoard` instead of a write port
+fails. Negative controls show that a query handler over a read port and a
+command handler over a write port pass. If the guard is ever weakened, those
+probes fail first.
+
+The guard has a deliberate limit: it sees constructor wiring, not method
+bodies, fields set outside the constructor, reflection, or a service locator.
+Those cases remain review territory, as they do for the other architecture
+tests. The narrow catalog is also a review gate: a new port or handler is a
+design decision that must be added to the catalog and to this document.
+
+## Relationship to the boundary-testing and DIP program
+
+CQRS is adopted with the boundary-testing and Dependency Inversion Principle
+(DIP) program described in [TESTING.md](TESTING.md), not as a parallel
+architecture. The same dependency direction serves both:
+
+- **Ports at the boundary.** A handler depends on a narrow abstraction
+  (`IBoardReadPort`, `IBoardWritePort`, and their siblings); the adapter owns
+  the third-party or persistence detail. This is the DIP rule applied to the
+  read and write sides.
+- **Composition at the entry point.** The composition roots listed above are
+  the only place that chooses concrete adapters and constructs handlers. This
+  is the DIP rule that pushes implementation choices up the call stack.
+- **Four boundary test kinds.** Handler behavior is tested with state-based
+  microtests and collaboration tests over the narrow ports, with doubles that
+  are backed by the shared contract suites under
+  `tests/OcFleet.Tests/Contracts/`. Adapters are tested at the real boundary.
+  The guardrail itself is a state-based unit test over the production metadata.
+- **No integrated tests for basic correctness.** A handler test that needs a
+  real board, a real sync store, or a real remote provider is not testing the
+  handler; it is testing several non-trivial behaviors at once. Use the port
+  doubles and the contract suites instead.
+
+The project runs engineering-practice adoption on two tracks: this codebase and
+the external systems the fleet designs or modifies. This document covers the
+oc-fleet track. The external track maintains its own portable playbook,
+reference skeleton, and pilot so the same boundaries are applied outside this
+repository; the two tracks share the vocabulary and the four test kinds, not
+just this one implementation.
+
+## Changing a slice
+
+When a new read or write operation is needed:
+
+1. Decide whether it is a command or a query. A command mutates and returns the
+   changed entity; a query returns a read model and does not mutate.
+2. Add or extend a narrow port. Keep the read and write halves separate even
+   when one adapter implements both.
+3. Add the handler and wire it at the composition root. Do not construct a
+   store inside a handler.
+4. Test the handler with a port double, backed by a contract test for that
+   port. Test the adapter at the real boundary.
+5. Add the handler and any new port to the guardrail catalog and update this
+   document.
+6. Run the full gates: `dotnet restore --locked-mode`, the Release build,
+   `dotnet format --verify-no-changes`, the test suite, and the coverage gate.
