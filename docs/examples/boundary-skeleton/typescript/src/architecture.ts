@@ -1,8 +1,18 @@
 const OWNED_PORTS: readonly string[] = ["ExchangeRateSource"]
 
+const COMMENT_OR_STRING =
+    /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`/g
 const IMPLEMENTS_PATTERN = /\bimplements\s+([^{]+)/g
-const FIELD_PATTERN = /\bstatic\s+(?!readonly\b)([A-Za-z_$][\w$]*)\s*[:=]/g
+const FIELD_PATTERN =
+    /\b(?:(readonly)\s+)?static\s+(?:(readonly)\s+)?(#?[A-Za-z_$][\w$]*)\s*[:=]/g
 const ACCESSOR_PATTERN = /\bstatic\s+(?:get|set)\s+([A-Za-z_$][\w$]*)\s*\(/g
+
+/**
+ * Removes comments and string literals before the text scan. A class body that
+ * only mentions `implements` in a comment or a string is not a declaration.
+ */
+const stripCommentsAndStrings = (source: string): string =>
+    source.replace(COMMENT_OR_STRING, " ")
 
 /**
  * Returns a violation for every interface a double declares outside the owned
@@ -10,17 +20,26 @@ const ACCESSOR_PATTERN = /\bstatic\s+(?:get|set)\s+([A-Za-z_$][\w$]*)\s*\(/g
  * rejected in any position, not only when it comes first.
  */
 export function unownedMockViolations(source: string): readonly string[] {
-    return [...source.matchAll(IMPLEMENTS_PATTERN)]
+    return [...stripCommentsAndStrings(source).matchAll(IMPLEMENTS_PATTERN)]
         .flatMap((match) => match[1]!.split(","))
         .map((name) => name.trim().split("<")[0]!)
         .filter((name) => !OWNED_PORTS.includes(name))
         .map((name) => `test double implements ${name}, which is not an owned port`)
 }
 
-/** Returns a violation for every non-readonly static field or static accessor. */
+/**
+ * Returns a violation for every non-readonly static field or static accessor.
+ * Both `static readonly` and `readonly static` are accepted; `static #field`
+ * is a field like any other.
+ */
 export function staticMutableViolations(source: string): readonly string[] {
-    const fields = [...source.matchAll(FIELD_PATTERN)].map((match) => match[1]!)
-    const accessors = [...source.matchAll(ACCESSOR_PATTERN)].map((match) => match[1]!)
+    const stripped = stripCommentsAndStrings(source)
+    const fields = [...stripped.matchAll(FIELD_PATTERN)]
+        .filter((match) => match[1] === undefined && match[2] === undefined)
+        .map((match) => match[3]!)
+    const accessors = [...stripped.matchAll(ACCESSOR_PATTERN)].map(
+        (match) => match[1]!,
+    )
     return [...fields, ...accessors].map(
         (name) => `static mutable member ${name} is not allowed`,
     )

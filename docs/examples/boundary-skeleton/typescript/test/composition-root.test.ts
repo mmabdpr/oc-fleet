@@ -14,12 +14,14 @@ import { compose } from "../src/composition-root.ts"
 describe("compose", () => {
     it("wires the file adapter into the converter", () => {
         // Arrange
-        const directory = mkdtempSync(join(tmpdir(), "boundary-skeleton-"))
-        const path = join(directory, "rates.json")
-        writeFileSync(path, '{"USD":1.25}')
-        const converter = compose(path)
+        let directory = ""
 
         try {
+            directory = mkdtempSync(join(tmpdir(), "boundary-skeleton-"))
+            const path = join(directory, "rates.json")
+            writeFileSync(path, '{"USD":1.25}')
+            const converter = compose(path)
+
             // Act
             const result = converter.convertToBase(4, "USD")
 

@@ -35,6 +35,16 @@ const arrangements: readonly Arrangement[] = [
 const createTemporaryPath = (): string =>
     join(mkdtempSync(join(tmpdir(), "boundary-skeleton-")), "rates.json")
 
+/** Records the failure the acted-on call raised, so the assertion only inspects. */
+const captureError = (act: () => number): unknown => {
+    try {
+        act()
+        return null
+    } catch (error) {
+        return error
+    }
+}
+
 for (const arrangement of arrangements) {
     /**
      * Contract suite: the semantic behavior every {@link ExchangeRateSource}
@@ -64,10 +74,10 @@ for (const arrangement of arrangements) {
 
             try {
                 // Act
-                const act = (): number => source.rateFor("EUR")
+                const error = captureError(() => source.rateFor("EUR"))
 
                 // Assert
-                assert.throws(act, /EUR/)
+                assert.match(String(error), /EUR/)
             } finally {
                 rmSync(dirname(path), { recursive: true, force: true })
             }
@@ -80,10 +90,10 @@ for (const arrangement of arrangements) {
 
             try {
                 // Act
-                const act = (): number => source.rateFor("USD")
+                const error = captureError(() => source.rateFor("USD"))
 
                 // Assert
-                assert.throws(act, /no rate table/)
+                assert.match(String(error), /no rate table/)
             } finally {
                 rmSync(dirname(path), { recursive: true, force: true })
             }

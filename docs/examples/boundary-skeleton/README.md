@@ -31,7 +31,11 @@ using an exchange rate.
   File access, JSON parsing, and error translation stay inside it.
 - `CompositionRoot.Create()` / `compose()` is the only place that chooses the
   file adapter.
-- `Money` / `convertToBase` is a pure calculation with no collaborators.
+- `Money` / `convertToBase` is a pure calculation with no collaborators. Both
+  stacks round to two decimals with midpoints away from zero
+  (`MidpointRounding.AwayFromZero` in C#, sign plus `Math.round` on the absolute
+  value in TypeScript). The policy is explicit because C# defaults to banker's
+  rounding and `Math.round` alone rounds negative midpoints up.
 
 ## Test kinds
 
@@ -60,7 +64,8 @@ cd docs/examples/boundary-skeleton/csharp
 dotnet test BoundarySkeleton.Tests/BoundarySkeleton.Tests.csproj
 ```
 
-The full gate, including the 100% line/branch/method threshold:
+The full gate over the reference production assembly, including the 100%
+line/branch/method threshold:
 
 ```sh
 dotnet test BoundarySkeleton.Tests/BoundarySkeleton.Tests.csproj \
@@ -70,9 +75,9 @@ dotnet test BoundarySkeleton.Tests/BoundarySkeleton.Tests.csproj \
   -p:ThresholdStat=total
 ```
 
-`Directory.Build.props` in the fixture sets the fleet C# stack (net11.0, C# 15,
-nullable enabled, warnings as errors) without importing the repository's build
-props. The package lock files pin the test toolchain.
+`Directory.Build.props` in the fixture sets the repository's C# stack (net11.0,
+C# 15, nullable enabled, warnings as errors) without importing the repository's
+build props. The package lock files pin the test toolchain.
 
 The architecture guard is `ArchitectureGuardrail` in the test project. It reads
 type metadata:
@@ -116,16 +121,24 @@ npm run check
 function, and branch thresholds. Tests import `.ts` files directly through
 Node's type stripping, so there is no build output and no bundler.
 
+Both guard readers strip line comments, block comments, and string literals
+before scanning, so prose that mentions `implements` or `static` is never
+mistaken for a declaration.
+
 The architecture guard is `src/architecture.ts`:
 
 - `unownedMockViolations` reads the whole `implements` clause of each class in a
   source file, splits it on commas, and rejects any name outside the owned-port
   list regardless of its position. `test/fakes.ts` passes; a probe that
   implements `EventEmitter`, and a two-interface probe that lists an owned port
-  first, are both rejected.
+  first, are both rejected. Limitation: the clause ends at the first `{`, so an
+  object type literal inside a type argument would truncate the scan; keep type
+  arguments to named types.
 - `staticMutableViolations` rejects a non-readonly static field or static
-  accessor. The reference production sources pass; a probe with
-  `static instance` or a static getter is rejected.
+  accessor. It accepts `static readonly` and `readonly static` in either order
+  and treats `static #instance` as a field. The reference production sources
+  pass; probes with `static instance`, a private static field, or a static
+  getter are rejected.
 
 `test/architecture.test.ts` runs the guard against the reference sources and the
 deliberate probe strings. To see the real guard fail, add
@@ -135,8 +148,9 @@ afterward. The probe cases will keep rejecting the same shapes.
 
 The source-text guard is deliberately shallow, matching the playbook's
 TypeScript guidance: it catches a static member or an `implements` declaration,
-but not a dependency hidden behind a barrel file or a dynamic mock helper. In a
-larger system, add the same classification to ESLint `no-restricted-syntax` or
+but not a dependency hidden behind a barrel file or a dynamic mock helper. Its
+comment and string stripping is lexical, not a TypeScript parse. In a larger
+system, add the same classification to ESLint `no-restricted-syntax` or
 `no-restricted-imports`.
 
 ## Adapting the skeleton
@@ -151,6 +165,8 @@ larger system, add the same classification to ESLint `no-restricted-syntax` or
 5. Keep the negative probes. They are the evidence that the guard still works.
 6. Update the owned-port catalog and the reference-double list when the wiring
    changes.
-7. Keep the guard in the project's normal test command and keep it at 100%
-   coverage. Do not exclude the guard or the application source to reach the
-   threshold.
+7. Keep the guard in the project's normal test command. coverlet does not
+   instrument the test assembly by default, so the C# guard sits outside the
+   measured denominator unless `IncludeTestAssembly=true`; the TypeScript guard
+   lives in `src/`, so it is measured. Do not exclude the application source to
+   reach the threshold.

@@ -69,6 +69,51 @@ describe("architecture guard", () => {
         ])
     })
 
+    it("ignores implements mentioned only in comments and strings", () => {
+        // Arrange
+        const source = [
+            "// class Commented implements EventEmitter {",
+            "/* class Blocked implements EventEmitter { */",
+            'class DoubleQuoted { readonly label = "class Text implements EventEmitter {" }',
+            "class SingleQuoted { readonly label = 'implements EventEmitter' }",
+            "class Templated { readonly label = `implements EventEmitter` }",
+        ].join("\n")
+
+        // Act
+        const violations = unownedMockViolations(source)
+
+        // Assert
+        assert.deepEqual(violations, [])
+    })
+
+    it("accepts static readonly fields in either modifier order", () => {
+        // Arrange
+        const probes = [
+            "class Registry { static readonly instance: Registry | null = null }",
+            "class Registry { readonly static instance: Registry | null = null }",
+        ]
+
+        // Act
+        const violations = probes.flatMap(staticMutableViolations)
+
+        // Assert
+        assert.deepEqual(violations, [])
+    })
+
+    it("rejects a private static field", () => {
+        // Arrange
+        const probe =
+            "class Registry { static #instance: Registry | null = null }"
+
+        // Act
+        const violations = staticMutableViolations(probe)
+
+        // Assert
+        assert.deepEqual(violations, [
+            "static mutable member #instance is not allowed",
+        ])
+    })
+
     it("rejects static mutable state", () => {
         // Arrange
         const probe = "class Registry { static instance: Registry = new Registry() }"
