@@ -23,6 +23,8 @@ public sealed partial class FleetBoard
         IBoardStore store,
         FleetConfig config,
         IAttachmentFileStore attachments,
+        IDeliveryProcess deliveryProcess,
+        IProcessRunner processes,
         DeliveryQueryHandler deliveryQueries,
         DeliveryStateCommandHandler deliveryStateCommands,
         IGit git)
@@ -32,6 +34,8 @@ public sealed partial class FleetBoard
             config,
             attachments,
             attachments,
+            deliveryProcess,
+            processes,
             deliveryQueries,
             deliveryStateCommands,
             git)
@@ -44,6 +48,8 @@ public sealed partial class FleetBoard
         FleetConfig config,
         IAttachmentFileReader attachmentReader,
         IAttachmentFileWriter attachmentWriter,
+        IDeliveryProcess deliveryProcess,
+        IProcessRunner processes,
         DeliveryQueryHandler deliveryQueries,
         DeliveryStateCommandHandler deliveryStateCommands,
         IGit git)
@@ -54,6 +60,8 @@ public sealed partial class FleetBoard
         _git = git;
         _attachmentReader = attachmentReader;
         _attachmentWriter = attachmentWriter;
+        _deliveryProcess = deliveryProcess;
+        _processes = processes;
         _deliveryQueries = deliveryQueries;
         _deliveryStateCommands = deliveryStateCommands;
     }

@@ -98,7 +98,7 @@ public sealed class GitPortTests
         using var temp = new TempDirectory();
         new SqliteBoardStore(temp.Root, create: true).EnsureCreated();
         var git = new FakeGit { OutResult = "https://example.test/repo.git" };
-        var source = new SqliteBoardSource(git);
+        var source = TestBoards.Source(git);
 
         // Act
         var board = source.Open(temp.Root);
@@ -165,7 +165,7 @@ public sealed class GitPortTests
         // Arrange
         using var temp = new TempDirectory();
         var git = new FakeGit();
-        var factory = new SyncProviderFactory(temp.Root, git);
+        var factory = new SyncProviderFactory(temp.Root, git, TestProcesses.Runner());
         var writer = factory.CreateWriter("gitlab");
         var config = new FleetSyncConfig { Provider = "gitlab" };
 
@@ -185,7 +185,7 @@ public sealed class GitPortTests
         // Arrange
         using var temp = new TempDirectory();
         var git = new FakeGit();
-        var factory = new SyncProviderFactory(temp.Root, git);
+        var factory = new SyncProviderFactory(temp.Root, git, TestProcesses.Runner());
         var reader = factory.CreateReader("gitlab");
         var config = new FleetSyncConfig { Provider = "gitlab" };
 

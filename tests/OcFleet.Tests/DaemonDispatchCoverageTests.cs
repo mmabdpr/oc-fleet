@@ -52,8 +52,8 @@ public sealed class DaemonDispatchCoverageTests
         var board = TestBoards.Open(repo.Root);
         var before = board.ListTasks(null, false, null).Count;
         var source = new FleetBoardStatusSource(
-            new SqliteBoardSource(new SystemGitProbe()),
-            new FleetBoardStatusReadPort(new SqliteBoardSource(new SystemGitProbe())));
+            TestBoards.Source(new SystemGitProbe()),
+            new FleetBoardStatusReadPort(TestBoards.Source(new SystemGitProbe())));
 
         // Act
         var status = source.Status(repo.Root);
@@ -76,7 +76,7 @@ public sealed class DaemonDispatchCoverageTests
             GeneratedAt = "2026-01-01T00:00:00Z",
         });
         var source = new FleetBoardStatusSource(
-            new SqliteBoardSource(new SystemGitProbe()),
+            TestBoards.Source(new SystemGitProbe()),
             readPort);
 
         // Act
@@ -93,11 +93,11 @@ public sealed class DaemonDispatchCoverageTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var loop = new FleetLoop(repo.Root, new SystemGitProbe());
+        var loop = new FleetLoop(repo.Root, TestBoards.Source(new SystemGitProbe()));
         _ = loop.Pause("maintenance");
         var source = new FleetBoardStatusSource(
-            new SqliteBoardSource(new SystemGitProbe()),
-            new FleetBoardStatusReadPort(new SqliteBoardSource(new SystemGitProbe())));
+            TestBoards.Source(new SystemGitProbe()),
+            new FleetBoardStatusReadPort(TestBoards.Source(new SystemGitProbe())));
 
         // Act
         var status = source.Status(repo.Root);

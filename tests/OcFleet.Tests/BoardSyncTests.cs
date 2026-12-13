@@ -11,7 +11,7 @@ public sealed class BoardSyncTests
         using var repo = new TestRepo();
         var provider = new FakeProvider();
 
-        var plan = new FleetSyncService(repo.Root, new SystemGitProbe(), provider).Plan();
+        var plan = TestBoards.SyncService(repo.Root, new SystemGitProbe(), provider).Plan();
 
         Assert.False(plan.Enabled);
         Assert.False(plan.Discovered);
@@ -30,7 +30,7 @@ public sealed class BoardSyncTests
         var provider = new FakeProvider();
         provider.Items.Add(Issue("11", "import me"));
 
-        var plan = new FleetSyncService(repo.Root, new SystemGitProbe(), provider).Plan(Config());
+        var plan = TestBoards.SyncService(repo.Root, new SystemGitProbe(), provider).Plan(Config());
 
         Assert.True(plan.RequiresConfirmation);
         Assert.True(plan.Discovered);
@@ -49,7 +49,7 @@ public sealed class BoardSyncTests
     {
         using var repo = new TestRepo();
         var provider = new FakeProvider();
-        var service = new FleetSyncService(repo.Root, new SystemGitProbe(), provider);
+        var service = TestBoards.SyncService(repo.Root, new SystemGitProbe(), provider);
 
         var rejected = Assert.Throws<FleetException>(() => service.Enable(Config(), confirmed: false));
         Assert.Equal("confirmation_required", rejected.Code);
@@ -69,7 +69,7 @@ public sealed class BoardSyncTests
         using var repo = new TestRepo();
         var provider = new FakeProvider();
         provider.Items.Add(Issue("21", "remote issue", body: "remote body"));
-        var service = new FleetSyncService(repo.Root, new SystemGitProbe(), provider);
+        var service = TestBoards.SyncService(repo.Root, new SystemGitProbe(), provider);
         _ = service.Enable(Config(), confirmed: true);
 
         var result = service.Now();
@@ -105,7 +105,7 @@ public sealed class BoardSyncTests
         using var repo = new TestRepo();
         var provider = new FakeProvider();
         provider.Items.Add(Issue("22", "must stay remote"));
-        var service = new FleetSyncService(repo.Root, new SystemGitProbe(), provider);
+        var service = TestBoards.SyncService(repo.Root, new SystemGitProbe(), provider);
         _ = service.Enable(Config() with { ImportNew = false }, confirmed: true);
 
         var result = service.Now();
@@ -130,7 +130,7 @@ public sealed class BoardSyncTests
             Acceptance = "remote issue exists",
             Priority = 10,
         });
-        var service = new FleetSyncService(repo.Root, new SystemGitProbe(), provider);
+        var service = TestBoards.SyncService(repo.Root, new SystemGitProbe(), provider);
         _ = service.Enable(Config() with
         {
             ImportNew = false,
@@ -165,7 +165,7 @@ public sealed class BoardSyncTests
         using var repo = new TestRepo();
         var provider = new FakeProvider();
         provider.Items.Add(Issue("42", "original title"));
-        var service = new FleetSyncService(repo.Root, new SystemGitProbe(), provider);
+        var service = TestBoards.SyncService(repo.Root, new SystemGitProbe(), provider);
         _ = service.Enable(Config() with { ConflictPolicy = "block" }, confirmed: true);
         _ = service.Now();
         var board = TestBoards.Open(repo.Root);
@@ -210,7 +210,7 @@ public sealed class BoardSyncTests
         using var repo = new TestRepo();
         var provider = new FakeProvider();
         provider.Items.Add(Issue("31", "original title"));
-        var service = new FleetSyncService(repo.Root, new SystemGitProbe(), provider);
+        var service = TestBoards.SyncService(repo.Root, new SystemGitProbe(), provider);
         _ = service.Enable(Config(), confirmed: true);
         _ = service.Now();
         var board = TestBoards.Open(repo.Root);
@@ -233,7 +233,7 @@ public sealed class BoardSyncTests
         using var repo = new TestRepo();
         var provider = new FakeProvider();
         provider.Items.Add(Issue("41", "original title"));
-        var service = new FleetSyncService(repo.Root, new SystemGitProbe(), provider);
+        var service = TestBoards.SyncService(repo.Root, new SystemGitProbe(), provider);
         _ = service.Enable(Config(), confirmed: true);
         _ = service.Now();
         var board = TestBoards.Open(repo.Root);
@@ -257,7 +257,7 @@ public sealed class BoardSyncTests
         using var repo = new TestRepo();
         var provider = new FakeProvider();
         provider.Items.Add(Issue("51", "remote issue"));
-        var service = new FleetSyncService(repo.Root, new SystemGitProbe(), provider);
+        var service = TestBoards.SyncService(repo.Root, new SystemGitProbe(), provider);
         _ = service.Enable(Config(), confirmed: true);
         _ = service.Now();
         var board = TestBoards.Open(repo.Root);
@@ -278,7 +278,7 @@ public sealed class BoardSyncTests
         using var repo = new TestRepo();
         var provider = new FakeProvider();
         provider.Items.Add(Issue("55", "a pull request") with { IsPullRequest = true });
-        var service = new FleetSyncService(repo.Root, new SystemGitProbe(), provider);
+        var service = TestBoards.SyncService(repo.Root, new SystemGitProbe(), provider);
         _ = service.Enable(Config(), confirmed: true);
 
         var result = service.Now();
@@ -297,7 +297,7 @@ public sealed class BoardSyncTests
         using var repo = new TestRepo();
         var provider = new FakeProvider();
         provider.Items.Add(Issue("61", "remote issue"));
-        var service = new FleetSyncService(repo.Root, new SystemGitProbe(), provider);
+        var service = TestBoards.SyncService(repo.Root, new SystemGitProbe(), provider);
         _ = service.Enable(Config(), confirmed: true);
         _ = service.Now();
         var board = TestBoards.Open(repo.Root);
@@ -377,7 +377,7 @@ public sealed class BoardSyncTests
         var provider = new FakeProvider();
         Directory.CreateDirectory(FleetRoot.SyncDir(repo.Root));
         File.WriteAllText(FleetRoot.SyncConfigPath(repo.Root), "{ not valid json");
-        var service = new FleetSyncService(repo.Root, new SystemGitProbe(), provider);
+        var service = TestBoards.SyncService(repo.Root, new SystemGitProbe(), provider);
 
         var planError = Assert.Throws<FleetException>(() => service.Plan());
         Assert.Equal("invalid_sync", planError.Code);

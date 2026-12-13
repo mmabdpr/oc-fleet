@@ -23,8 +23,7 @@ namespace OcFleet.Tests;
 ///
 /// Deferred with rationale:
 /// - The remaining read-only <c>Instance</c> singletons on boundary adapters
-///   (<c>SystemSyncProcess</c>, <c>SystemSyncClock</c>, <c>SyncCli</c>,
-///   <c>SystemDeliveryFileSystem</c>, and <c>SystemDeliveryProcess</c>) remain.
+///   (<c>SystemSyncClock</c> and <c>SystemDeliveryFileSystem</c>) remain.
 ///   Removing them requires constructor injection at every entry-point adapter,
 ///   which is a production refactor outside this guardrail task. The singleton
 ///   allowlist below makes each remaining exception explicit and rejects new
@@ -36,12 +35,13 @@ namespace OcFleet.Tests;
 ///   by coverlet at test time are excluded for the same reason: they are a
 ///   measurement shim, not production code the team writes or reviews.
 /// - <c>KanbanProviders.Create</c> constructs <c>GithubKanbanProvider</c> and
-///   <c>GitlabKanbanProvider</c> in Core. That static factory is Core's current
-///   composition point for sync providers, and moving it to an entry point
-///   requires a production refactor outside this guardrail task. The
-///   direct-construction scan pins the two known occurrences instead of
-///   ignoring the types, so the deferral is visible and any additional
-///   construction fails.
+///   <c>GitlabKanbanProvider</c> in Core, and their public constructors wrap the
+///   injected <c>IProcessRunner</c> in <c>SyncCli</c>. That static factory is
+///   Core's current composition point for sync providers, and moving it to an
+///   entry point requires a production refactor outside this guardrail task. The
+///   direct-construction scan pins the known occurrences instead of ignoring
+///   the types, so the deferral is visible and any additional construction
+///   fails.
 /// - Inheritance-based reuse cannot be inferred from metadata alone, so the
 ///   guard enforces the observable half: no unsealed hand-written class. An
 ///   inheritance relationship that still needs to be extracted can be probed in
@@ -70,6 +70,7 @@ public sealed class ArchitectureTests
     [
         "src/OcFleet.Core/FleetSyncProviders.cs:GithubKanbanProvider=1",
         "src/OcFleet.Core/FleetSyncProviders.cs:GitlabKanbanProvider=1",
+        "src/OcFleet.Core/FleetSyncProviders.cs:SyncCli=2",
     ];
 
     [Fact]
@@ -186,11 +187,8 @@ public sealed class ArchitectureTests
         // Arrange
         var allowed = new[]
         {
-            "OcFleet.Core.SyncCli.Instance",
             "OcFleet.Core.SystemDeliveryFileSystem.Instance",
-            "OcFleet.Core.SystemDeliveryProcess.Instance",
             "OcFleet.Core.SystemSyncClock.Instance",
-            "OcFleet.Core.SystemSyncProcess.Instance",
         };
 
         // Act
@@ -256,7 +254,6 @@ public sealed class ArchitectureTests
             "SystemDeliveryProcess",
             "SystemGitProbe",
             "SystemSyncClock",
-            "SystemSyncProcess",
         };
         var sourceFiles = ProductionSourceFiles("OcFleet.Core").ToArray();
 

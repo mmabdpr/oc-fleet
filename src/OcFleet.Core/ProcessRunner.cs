@@ -9,6 +9,61 @@ public readonly record struct ProcessResult(int ExitCode, string StdOut, string 
     public string Combined => string.IsNullOrWhiteSpace(StdErr) ? StdOut : StdOut + "\n" + StdErr;
 }
 
+/// <summary>
+/// Narrow port over the operating system process boundary so board, quota, and
+/// sync workflows can be exercised with a collaborating fake instead of
+/// spawning a real executable.
+/// </summary>
+public interface IProcessRunner
+{
+    ProcessResult Run(
+        string fileName,
+        IEnumerable<string> arguments,
+        string workingDirectory,
+        int timeoutMilliseconds = 120_000,
+        IReadOnlyDictionary<string, string?>? environment = null,
+        int maxOutputChars = 2_000_000);
+
+    ProcessResult RunShell(
+        string command,
+        string workingDirectory,
+        int timeoutMilliseconds = 120_000,
+        IReadOnlyDictionary<string, string?>? environment = null);
+
+    string? Which(string command);
+}
+
+/// <summary>
+/// Real process adapter. The composition roots construct this once and hand it
+/// to every Core consumer that needs to run an external command.
+/// </summary>
+public sealed class SystemProcessRunner : IProcessRunner
+{
+    public ProcessResult Run(
+        string fileName,
+        IEnumerable<string> arguments,
+        string workingDirectory,
+        int timeoutMilliseconds = 120_000,
+        IReadOnlyDictionary<string, string?>? environment = null,
+        int maxOutputChars = 2_000_000) =>
+        ProcessRunner.Run(
+            fileName,
+            arguments,
+            workingDirectory,
+            timeoutMilliseconds,
+            environment,
+            maxOutputChars);
+
+    public ProcessResult RunShell(
+        string command,
+        string workingDirectory,
+        int timeoutMilliseconds = 120_000,
+        IReadOnlyDictionary<string, string?>? environment = null) =>
+        ProcessRunner.RunShell(command, workingDirectory, timeoutMilliseconds, environment);
+
+    public string? Which(string command) => ProcessRunner.Which(command);
+}
+
 public static class ProcessRunner
 {
     public static ProcessResult Run(

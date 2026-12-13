@@ -8,7 +8,7 @@ public sealed class FleetLoopTests
     public void BusyWaitingAndQueuedSessionsDoNotTick()
     {
         using var repo = new TestRepo();
-        var loop = new FleetLoop(repo.Root, new SystemGitProbe());
+        var loop = new FleetLoop(repo.Root, TestBoards.Source(new SystemGitProbe()));
         var busy = loop.Decide(new LoopObservation
         {
             SessionBusyAt = 200,
@@ -38,7 +38,7 @@ public sealed class FleetLoopTests
     public void ContextLimitCompactsAndFailedCompactionRotates()
     {
         using var repo = new TestRepo();
-        var loop = new FleetLoop(repo.Root, new SystemGitProbe());
+        var loop = new FleetLoop(repo.Root, TestBoards.Source(new SystemGitProbe()));
 
         var compact = loop.Decide(new LoopObservation { ContextTokens = FleetLoop.ContextLimit });
         Assert.Equal("compact", compact.Action);
@@ -57,7 +57,7 @@ public sealed class FleetLoopTests
     {
         // Arrange
         using var repo = new TestRepo();
-        var loop = new FleetLoop(repo.Root, new SystemGitProbe());
+        var loop = new FleetLoop(repo.Root, TestBoards.Source(new SystemGitProbe()));
         _ = loop.Pause("context recovery");
 
         // Act
@@ -78,7 +78,7 @@ public sealed class FleetLoopTests
     {
         // Arrange
         using var repo = new TestRepo();
-        var loop = new FleetLoop(repo.Root, new SystemGitProbe());
+        var loop = new FleetLoop(repo.Root, TestBoards.Source(new SystemGitProbe()));
         _ = loop.Pause("context recovery");
 
         // Act
@@ -97,7 +97,7 @@ public sealed class FleetLoopTests
     {
         // Arrange
         using var repo = new TestRepo();
-        var loop = new FleetLoop(repo.Root, new SystemGitProbe());
+        var loop = new FleetLoop(repo.Root, TestBoards.Source(new SystemGitProbe()));
         _ = loop.Pause("context recovery");
 
         // Act
@@ -117,7 +117,7 @@ public sealed class FleetLoopTests
     public void NoProgressBacksOffUntilTheBoardChanges()
     {
         using var repo = new TestRepo();
-        var loop = new FleetLoop(repo.Root, new SystemGitProbe());
+        var loop = new FleetLoop(repo.Root, TestBoards.Source(new SystemGitProbe()));
 
         Assert.Equal("tick", loop.Decide(new LoopObservation()).Action);
         var finished = loop.RecordTick(success: true, waitingForUser: false, contextError: false, error: null);
@@ -143,7 +143,7 @@ public sealed class FleetLoopTests
     public void WaitingForUserClearsTheNoProgressBackoff()
     {
         using var repo = new TestRepo();
-        var loop = new FleetLoop(repo.Root, new SystemGitProbe());
+        var loop = new FleetLoop(repo.Root, TestBoards.Source(new SystemGitProbe()));
 
         Assert.Equal("tick", loop.Decide(new LoopObservation()).Action);
         _ = loop.RecordTick(success: true, waitingForUser: false, contextError: false, error: null);
@@ -158,7 +158,7 @@ public sealed class FleetLoopTests
     public void ThreeFailuresRotateTheSession()
     {
         using var repo = new TestRepo();
-        var loop = new FleetLoop(repo.Root, new SystemGitProbe());
+        var loop = new FleetLoop(repo.Root, TestBoards.Source(new SystemGitProbe()));
 
         _ = loop.RecordTick(success: false, waitingForUser: false, contextError: false, error: "one");
         _ = loop.RecordTick(success: false, waitingForUser: false, contextError: false, error: "two");
@@ -173,7 +173,7 @@ public sealed class FleetLoopTests
     public void PauseAndResumeAreEngineState()
     {
         using var repo = new TestRepo();
-        var loop = new FleetLoop(repo.Root, new SystemGitProbe());
+        var loop = new FleetLoop(repo.Root, TestBoards.Source(new SystemGitProbe()));
 
         Assert.False(loop.Paused());
         loop.Pause();
