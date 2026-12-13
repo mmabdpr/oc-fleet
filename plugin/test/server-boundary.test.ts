@@ -1,0 +1,643 @@
+// Contract and collaboration tests for the plugin's RPC/tool read-write
+// separation. The RPC surface classifies each method as a query, a command, or
+// the generic engine bridge. Tool tests use the boundary harness (fake host and
+// injected engine/session/storage ports) to prove query tools touch only read
+// paths and command tools route through the engine's command dispatch.
+import assert from "node:assert/strict"
+import test from "node:test"
+import { ENGINE_PROTOCOL, ENGINE_VERSION } from "../src/engine.ts"
+import { FleetRpc } from "../src/rpc.ts"
+import { ROOT, flush, harness } from "./support/server-boundary.ts"
+
+type Harness = Awaited<ReturnType<typeof harness>>
+
+// The RPC surface separates the dedicated read-only methods from the command
+// methods. `call` is the generic bridge onto the engine dispatcher, which owns
+// the query/command split for board methods.
+const RPC_KINDS = {
+    ping: "query",
+    loop: "query",
+    ensure: "command",
+    tick: "command",
+    pause: "command",
+    resume: "command",
+    call: "bridge",
+} as const satisfies Record<keyof typeof FleetRpc.methods, "query" | "command" | "bridge">
+
+// Tools that only read. `fleet_tick` is a read despite its name: the tool asks
+// the engine for a tick decision through `loop_preflight`; the tick command
+// itself is the `tick` RPC.
+const QUERY_TOOLS = [
+    "fleet_board",
+    "fleet_status",
+    "fleet_tick",
+    "fleet_context",
+    "fleet_list",
+    "fleet_show",
+    "fleet_rules",
+    "fleet_rule_show",
+    "fleet_postmortems",
+    "fleet_postmortem_show",
+    "fleet_rules_review_status",
+    "fleet_board_review_status",
+    "fleet_sync_plan",
+    "fleet_sync_status",
+    "fleet_attachments",
+    "fleet_open_attachment",
+    "fleet_doctor",
+    "fleet_quota",
+    "fleet_stats",
+] as const
+
+// Tools that can mutate. `fleet_pause` and `fleet_resume` use the engine loop
+// commands; every other command tool goes through the engine tool dispatcher.
+// `fleet_assume` is mixed: list mode reads, the default mode records.
+const COMMAND_TOOLS = [
+    "fleet_init",
+    "fleet_pause",
+    "fleet_resume",
+    "fleet_add",
+    "fleet_claim_next",
+    "fleet_claim",
+    "fleet_checkpoint",
+    "fleet_handoff",
+    "fleet_submit",
+    "fleet_review",
+    "fleet_verify",
+    "fleet_finish",
+    "fleet_deliver",
+    "fleet_delivery",
+    "fleet_delivery_review",
+    "fleet_merge_pr",
+    "fleet_integrate",
+    "fleet_block",
+    "fleet_cancel",
+    "fleet_archive",
+    "fleet_restore",
+    "fleet_assume",
+    "fleet_rule_add",
+    "fleet_rule_update",
+    "fleet_rule_archive",
+    "fleet_postmortem_add",
+    "fleet_postmortem_update",
+    "fleet_postmortem_close",
+    "fleet_rules_review",
+    "fleet_rules_review_complete",
+    "fleet_board_review",
+    "fleet_board_review_complete",
+    "fleet_sync_enable",
+    "fleet_sync_now",
+    "fleet_sync_disable",
+    "fleet_refine",
+    "fleet_dep",
+    "fleet_attach",
+    "fleet_attach_file",
+    "fleet_remove_attachment",
+    "fleet_heartbeat",
+    "fleet_unblock",
+    "fleet_retry",
+    "fleet_gc",
+    "fleet_recover",
+] as const
+
+const QUERY_METHODS = new Set<string>(
+    QUERY_TOOLS.filter((name) => name !== "fleet_tick").map((name) => name.slice("fleet_".length)),
+)
+
+const COMMAND_METHODS = new Set<string>(
+    COMMAND_TOOLS.filter((name) => name !== "fleet_pause" && name !== "fleet_resume").map((name) =>
+        name.slice("fleet_".length),
+    ),
+)
+
+type EngineBoard = {
+    reads: string[]
+    mutations: string[]
+    unknown: string[]
+    toolCalls: Array<{ name: string; input: Record<string, unknown>; session: string | undefined }>
+    dispatch(method: string, input: Record<string, unknown>): unknown
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+/**
+ * A faithful model of the engine dispatcher: query methods only read, command
+ * methods record a mutation. A plugin that misroutes a query tool to a command
+ * method shows up as an unexpected mutation, and a direct board method call
+ * (a bypass of the engine's tool dispatcher) shows up in `unknown`.
+ */
+function createEngineBoard(): EngineBoard {
+    const board: EngineBoard = {
+        reads: [],
+        mutations: [],
+        unknown: [],
+        toolCalls: [],
+        dispatch(method, input) {
+            if (method === "assume" && input.list === true) {
+                board.reads.push(method)
+                return { assumptions: [] }
+            }
+            if (QUERY_METHODS.has(method)) {
+                board.reads.push(method)
+                return { read: method }
+            }
+            if (COMMAND_METHODS.has(method)) {
+                board.mutations.push(method)
+                return { command: method }
+            }
+            board.unknown.push(method)
+            return { unknown: method }
+        },
+    }
+    return board
+}
+
+function installEngine(h: Harness, board: EngineBoard): void {
+    h.setEngine("tool", (params) => {
+        const name = String(params.name)
+        const input = isRecord(params.input) ? params.input : {}
+        const session = typeof params.session === "string" ? params.session : undefined
+        board.toolCalls.push({ name, input, session })
+        if (!name.startsWith("fleet_")) {
+            board.unknown.push(name)
+            return { content: JSON.stringify({ unknown: name }) }
+        }
+        return { content: JSON.stringify(board.dispatch(name.slice("fleet_".length), input)) }
+    })
+    h.setEngine("ping", () => {
+        board.reads.push("ping")
+        return { ok: true, root: ROOT, initialized: true, version: ENGINE_VERSION, protocol: ENGINE_PROTOCOL }
+    })
+    h.setEngine("ensure", () => {
+        board.mutations.push("ensure")
+        return {
+            ok: true,
+            root: ROOT,
+            initialized: true,
+            version: ENGINE_VERSION,
+            protocol: ENGINE_PROTOCOL,
+            restarted: false,
+        }
+    })
+    h.setEngine("loop_preflight", () => {
+        board.reads.push("loop_preflight")
+        return { initialized: true, paused: false }
+    })
+    h.setEngine("loop_status", () => {
+        board.reads.push("loop_status")
+        return { paused: false, ticks: 1 }
+    })
+    h.setEngine("loop_decision", () => {
+        board.reads.push("loop_decision")
+        return { action: "tick", reason: "ready" }
+    })
+    h.setEngine("loop_pause", (params) => {
+        board.mutations.push("loop_pause")
+        return { paused: true, paused_reason: typeof params.reason === "string" ? params.reason : undefined }
+    })
+    h.setEngine("loop_resume", () => {
+        board.mutations.push("loop_resume")
+        return {}
+    })
+    h.setEngine("loop_tick", () => {
+        board.mutations.push("loop_tick")
+        return { ok: true }
+    })
+    h.setEngine("loop_reset", () => {
+        board.mutations.push("loop_reset")
+        return {}
+    })
+    h.setEngine("status", () => {
+        board.reads.push("status")
+        return { initialized: true }
+    })
+    h.setEngine("add", () => {
+        board.mutations.push("add")
+        return { id: "T-1" }
+    })
+}
+
+function assertNoBoardMutation(board: EngineBoard): void {
+    assert.deepEqual(board.mutations, [])
+    assert.deepEqual(board.unknown, [])
+}
+
+function assertNoSessionCommands(h: Harness): void {
+    assert.deepEqual(h.sessionCalls.switchAgent, [])
+    assert.deepEqual(h.sessionCalls.update, [])
+    assert.deepEqual(h.sessionCalls.remove, [])
+    assert.deepEqual(h.sessionCalls.compact, [])
+    assert.deepEqual(h.sessionCalls.wait, [])
+    assert.deepEqual(h.sessionCalls.create, [])
+    assert.deepEqual(h.sessionCalls.interrupt, [])
+    assert.deepEqual(h.sessionCalls.prompt, [])
+}
+
+function assertNoStorageWrites(h: Harness): void {
+    assert.deepEqual(h.storage.sets, [])
+    assert.deepEqual(h.storage.removes, [])
+}
+
+function assertNoToolCall(h: Harness): void {
+    assert.equal(
+        h.engineCalls.some((call) => call.method === "tool"),
+        false,
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Surface contracts
+// ---------------------------------------------------------------------------
+
+test("the RPC surface classifies every method as a query, command, or bridge", () => {
+    // Arrange
+    const expected = ["call", "ensure", "loop", "pause", "ping", "resume", "tick"]
+    const query = ["loop", "ping"]
+    const command = ["ensure", "pause", "resume", "tick"]
+
+    // Act
+    const methods = Object.keys(FleetRpc.methods).sort()
+    const classified = Object.keys(RPC_KINDS).sort()
+    const queries = Object.entries(RPC_KINDS)
+        .filter(([, kind]) => kind === "query")
+        .map(([method]) => method)
+        .sort()
+    const commands = Object.entries(RPC_KINDS)
+        .filter(([, kind]) => kind === "command")
+        .map(([method]) => method)
+        .sort()
+
+    // Assert
+    assert.deepEqual(methods, expected)
+    assert.deepEqual(classified, expected)
+    assert.deepEqual(queries, query)
+    assert.deepEqual(commands, command)
+})
+
+test("every registered fleet tool is classified as a query or a command", async () => {
+    // Arrange
+    const h = await harness()
+    const commandTools: readonly string[] = COMMAND_TOOLS
+    try {
+        // Act
+        const registered = [...h.registrations.tools.keys()].sort()
+        const classified = [...QUERY_TOOLS, ...COMMAND_TOOLS].sort()
+
+        // Assert
+        assert.deepEqual(classified, registered)
+        assert.equal(new Set(classified).size, classified.length)
+        assert.deepEqual(
+            QUERY_TOOLS.filter((name) => commandTools.includes(name)),
+            [],
+        )
+    } finally {
+        h.runCleanup()
+    }
+})
+
+// ---------------------------------------------------------------------------
+// Query tools are mutation-free
+// ---------------------------------------------------------------------------
+
+for (const name of QUERY_TOOLS) {
+    test(`query tool ${name} touches only the engine query path`, async () => {
+        // Arrange
+        const h = await harness()
+        const board = createEngineBoard()
+        installEngine(h, board)
+        try {
+            // Act
+            const result = await h.tool(name).execute({}, { sessionID: "ses_query" })
+
+            // Assert
+            assert.equal(result.content.startsWith("fleet error:"), false)
+            assertNoBoardMutation(board)
+            assertNoSessionCommands(h)
+            assertNoStorageWrites(h)
+            if (name === "fleet_tick") {
+                assert.deepEqual(
+                    h.engineCalls.map((call) => call.method),
+                    ["loop_preflight"],
+                )
+                assert.deepEqual(JSON.parse(result.content), { action: "proceed", paused: false })
+            } else {
+                const method = name.slice("fleet_".length)
+                assert.deepEqual(
+                    h.engineCalls.map((call) => call.method),
+                    ["tool"],
+                )
+                assert.deepEqual(board.reads, [method])
+                assert.deepEqual(board.toolCalls, [{ name, input: {}, session: "ses_query" }])
+                assert.deepEqual(JSON.parse(result.content), { read: method })
+            }
+        } finally {
+            h.runCleanup()
+        }
+    })
+}
+
+test("fleet_assume list mode reads assumptions without mutating", async () => {
+    // Arrange
+    const h = await harness()
+    const board = createEngineBoard()
+    installEngine(h, board)
+    try {
+        // Act
+        const result = await h.tool("fleet_assume").execute({ list: true }, { sessionID: "ses_read" })
+
+        // Assert
+        assert.equal(result.content.startsWith("fleet error:"), false)
+        assert.deepEqual(board.mutations, [])
+        assert.deepEqual(board.unknown, [])
+        assert.deepEqual(board.reads, ["assume"])
+        assert.deepEqual(board.toolCalls, [{ name: "fleet_assume", input: { list: true }, session: "ses_read" }])
+        assert.deepEqual(JSON.parse(result.content), { assumptions: [] })
+        assertNoSessionCommands(h)
+        assertNoStorageWrites(h)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+// ---------------------------------------------------------------------------
+// Command tools use the engine command path
+// ---------------------------------------------------------------------------
+
+for (const name of COMMAND_TOOLS) {
+    test(`command tool ${name} routes through the engine command path`, async () => {
+        // Arrange
+        const h = await harness()
+        const board = createEngineBoard()
+        installEngine(h, board)
+        const input = name === "fleet_pause" ? { reason: "maintenance" } : {}
+        try {
+            // Act
+            const result = await h.tool(name).execute(input, { sessionID: "ses_command" })
+
+            // Assert
+            assert.equal(result.content.startsWith("fleet error:"), false)
+            assert.deepEqual(board.unknown, [])
+            assertNoSessionCommands(h)
+            assertNoStorageWrites(h)
+            if (name === "fleet_pause") {
+                assert.deepEqual(
+                    h.engineCalls.map((call) => call.method),
+                    ["loop_pause", "loop_status"],
+                )
+                assert.deepEqual(board.mutations, ["loop_pause"])
+                assert.deepEqual(JSON.parse(result.content), { paused: true, paused_reason: "maintenance" })
+            } else if (name === "fleet_resume") {
+                assert.deepEqual(
+                    h.engineCalls.map((call) => call.method),
+                    ["loop_resume"],
+                )
+                assert.deepEqual(board.mutations, ["loop_resume"])
+                assert.deepEqual(JSON.parse(result.content), { paused: false })
+            } else {
+                const method = name.slice("fleet_".length)
+                assert.deepEqual(
+                    h.engineCalls.map((call) => call.method),
+                    ["tool"],
+                )
+                assert.deepEqual(board.mutations, [method])
+                assert.deepEqual(board.toolCalls, [{ name, input, session: "ses_command" }])
+                assert.deepEqual(JSON.parse(result.content), { command: method })
+            }
+        } finally {
+            h.runCleanup()
+        }
+    })
+}
+
+// ---------------------------------------------------------------------------
+// RPC queries are mutation-free
+// ---------------------------------------------------------------------------
+
+test("ping RPC reads engine metadata without mutating", async () => {
+    // Arrange
+    const h = await harness()
+    const board = createEngineBoard()
+    installEngine(h, board)
+    try {
+        // Act
+        const result = (await h.handlers().ping({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.engine, "running")
+        assert.deepEqual(board.reads, ["ping"])
+        assertNoBoardMutation(board)
+        assertNoSessionCommands(h)
+        assertNoStorageWrites(h)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("loop RPC reads loop status without mutating", async () => {
+    // Arrange
+    const h = await harness()
+    const board = createEngineBoard()
+    installEngine(h, board)
+    try {
+        // Act
+        const result = (await h.handlers().loop({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.paused, false)
+        assert.deepEqual(board.reads, ["loop_status"])
+        assertNoBoardMutation(board)
+        assertNoSessionCommands(h)
+        assertNoStorageWrites(h)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("call bridge forwards a query method to the engine dispatch without mutating", async () => {
+    // Arrange
+    const h = await harness()
+    const board = createEngineBoard()
+    installEngine(h, board)
+    try {
+        // Act
+        const result = (await h.handlers().call({ root: ROOT, method: "status" })) as {
+            result: Record<string, unknown>
+        }
+
+        // Assert
+        assert.equal(result.result.initialized, true)
+        assert.equal(result.result.loading_log, `${ROOT}/.fleet/logs/loading.jsonl`)
+        assert.deepEqual(board.reads, ["status"])
+        assertNoBoardMutation(board)
+        assertNoSessionCommands(h)
+        assertNoStorageWrites(h)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("call log writes only the loading diagnostic and never the board", async () => {
+    // Arrange
+    const h = await harness()
+    const board = createEngineBoard()
+    installEngine(h, board)
+    try {
+        // Act
+        const result = await h.handlers().call({ root: ROOT, method: "log", params: { event: "custom" } })
+
+        // Assert
+        assert.deepEqual(result, { result: { ok: true } })
+        assert.deepEqual(h.engineCalls, [])
+        assertNoBoardMutation(board)
+        assertNoSessionCommands(h)
+        assertNoStorageWrites(h)
+        assert.ok(h.loading.some((entry) => entry.event === "custom"))
+    } finally {
+        h.runCleanup()
+    }
+})
+
+// ---------------------------------------------------------------------------
+// RPC commands use the engine command path
+// ---------------------------------------------------------------------------
+
+test("call bridge forwards a command method to the engine dispatch", async () => {
+    // Arrange
+    const h = await harness()
+    const board = createEngineBoard()
+    installEngine(h, board)
+    try {
+        // Act
+        const result = (await h.handlers().call({ root: ROOT, method: "add", params: { title: "t" } })) as {
+            result: unknown
+        }
+
+        // Assert
+        assert.deepEqual(result.result, { id: "T-1" })
+        assert.deepEqual(board.mutations, ["add"])
+        assert.deepEqual(
+            h.engineCalls.map((call) => call.method),
+            ["add"],
+        )
+        assert.deepEqual(h.engineCalls[0]?.params, { title: "t" })
+        assertNoToolCall(h)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("call bridge routes ensure through the engine command", async () => {
+    // Arrange
+    const h = await harness()
+    const board = createEngineBoard()
+    installEngine(h, board)
+    try {
+        // Act
+        const result = (await h.handlers().call({ root: ROOT, method: "ensure" })) as {
+            result: Record<string, unknown>
+        }
+
+        // Assert
+        assert.equal(result.result.restarted, false)
+        assert.deepEqual(board.mutations, ["ensure"])
+        assert.deepEqual(
+            h.engineCalls.map((call) => call.method),
+            ["ensure"],
+        )
+        assertNoToolCall(h)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("ensure RPC routes through the engine ensure command", async () => {
+    // Arrange
+    const h = await harness()
+    const board = createEngineBoard()
+    installEngine(h, board)
+    try {
+        // Act
+        const result = (await h.handlers().ensure({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.restarted, false)
+        assert.deepEqual(board.mutations, ["ensure"])
+        assert.deepEqual(
+            h.engineCalls.map((call) => call.method),
+            ["ensure"],
+        )
+        assertNoToolCall(h)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("pause RPC routes through the loop pause command", async () => {
+    // Arrange
+    const h = await harness()
+    const board = createEngineBoard()
+    installEngine(h, board)
+    try {
+        // Act
+        const result = (await h.handlers().pause({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.deepEqual(result, { paused: true })
+        assert.deepEqual(board.mutations, ["loop_pause"])
+        assert.deepEqual(
+            h.engineCalls.map((call) => call.method),
+            ["loop_pause", "loop_status"],
+        )
+        assertNoToolCall(h)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("resume RPC routes through the loop resume command", async () => {
+    // Arrange
+    const h = await harness()
+    const board = createEngineBoard()
+    installEngine(h, board)
+    try {
+        // Act
+        const result = (await h.handlers().resume({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.deepEqual(result, { paused: false })
+        assert.deepEqual(board.mutations, ["loop_resume"])
+        assert.deepEqual(
+            h.engineCalls.map((call) => call.method),
+            ["loop_resume"],
+        )
+        assertNoToolCall(h)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("tick RPC drives the engine tick command path and prompts the loop", async () => {
+    // Arrange
+    const h = await harness()
+    const board = createEngineBoard()
+    installEngine(h, board)
+    try {
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+        await flush()
+
+        // Assert
+        assert.equal(result.started, true)
+        assert.equal(result.session, "ses_created")
+        assert.deepEqual(board.mutations, ["loop_tick"])
+        assert.deepEqual(board.unknown, [])
+        assert.equal(h.sessionCalls.prompt.length, 1)
+        assert.equal(h.sessionCalls.prompt[0]?.delivery, "queue")
+        assert.equal(h.sessionCalls.create.length, 1)
+        assertNoToolCall(h)
+    } finally {
+        h.runCleanup()
+    }
+})
