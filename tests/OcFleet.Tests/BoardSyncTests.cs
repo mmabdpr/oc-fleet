@@ -41,10 +41,7 @@ public sealed class BoardSyncTests
         Assert.Empty(provider.Creates);
         Assert.Empty(TestBoards.Open(repo.Root).ListTasks());
         Assert.False(File.Exists(FleetRoot.SyncConfigPath(repo.Root)));
-        Assert.Contains(
-            "\"kind\":\"plan\"",
-            File.ReadAllText(FleetRoot.SyncEventsPath(repo.Root)),
-            StringComparison.Ordinal);
+        Assert.False(File.Exists(FleetRoot.SyncEventsPath(repo.Root)));
     }
 
     [Fact]

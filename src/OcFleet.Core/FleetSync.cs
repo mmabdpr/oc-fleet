@@ -3,63 +3,202 @@ using System.Text;
 
 namespace OcFleet.Core;
 
-/// <summary>
-/// Opt-in, plan-first synchronization between the Fleet board and a remote
-/// GitHub/GitLab board. Planning and status are read-only; only <see cref="Now"/>
-/// mutates remote items, and only linked, mapped fields.
-/// </summary>
-public sealed class FleetSyncService
-{
-    private const string Actor = "fleet-sync";
+/// <summary>Read model for the sync plan query.</summary>
+public sealed record SyncPlanReadModel(SyncPlan Plan);
 
-    private readonly string _root;
-    private readonly IKanbanProvider? _provider;
-    private readonly FleetSyncStore _store;
-    private readonly ISyncLock _lock;
-    private readonly IBoardSource _boards;
+/// <summary>Read model for the sync status query.</summary>
+public sealed record SyncStatusReadModel(SyncStatus Status);
+
+/// <summary>
+/// Read-only port over sync config, links, state, and audit metadata. It has no
+/// member that writes, so a query handler cannot mutate sync state.
+/// </summary>
+internal interface ISyncQueryStore
+{
+    bool HasConfig { get; }
+
+    FleetSyncConfig LoadConfig();
+
+    SyncLinkBook LoadLinks();
+
+    SyncState LoadState();
+}
+
+/// <summary>
+/// Write port for sync commands. Commands may read current config, links, and
+/// state to validate their change, then persist through the write members.
+/// </summary>
+internal interface ISyncCommandStore : ISyncQueryStore
+{
+    void SaveConfig(FleetSyncConfig config);
+
+    void SaveLinks(SyncLinkBook book);
+
+    void SaveState(SyncState state);
+
+    void AppendEvent(SyncEvent syncEvent);
+
+    IDisposable AcquireLock();
+}
+
+/// <summary>Read-only port over the remote kanban board.</summary>
+internal interface ISyncRemoteReader
+{
+    string Name { get; }
+
+    RemoteBoard Discover(FleetSyncConfig config);
+
+    IReadOnlyList<RemoteItem> Snapshot(FleetSyncConfig config, RemoteBoard board);
+}
+
+/// <summary>Write port for the remote kanban board, used only by sync commands.</summary>
+internal interface ISyncRemoteWriter : ISyncRemoteReader
+{
+    RemoteItem Create(FleetSyncConfig config, RemoteBoard board, RemoteDraft draft);
+
+    void Update(FleetSyncConfig config, RemoteBoard board, RemoteItem item, RemoteDraft draft);
+}
+
+/// <summary>Read-only port over the local board, used by sync queries.</summary>
+internal interface ISyncBoardReader
+{
+    FleetTask GetTask(string taskId, bool includeReviews = false, bool includeAttachments = false);
+
+    IReadOnlyList<FleetTask> ListTasks(
+        TaskStatus? status = null,
+        bool readyOnly = false,
+        int? limit = null,
+        bool includeArchived = false,
+        int? offset = null);
+}
+
+/// <summary>Write port over the local board, used only by sync commands.</summary>
+internal interface ISyncBoardWriter : ISyncBoardReader
+{
+    FleetTask AddTask(AddTaskRequest request);
+
+    FleetTask BlockTask(string taskId, string reason, string actor);
+}
+
+internal interface ISyncProviderFactory
+{
+    ISyncRemoteReader CreateReader(string provider);
+
+    ISyncRemoteWriter CreateWriter(string provider);
+}
+
+internal sealed class SyncProviderFactory(string root) : ISyncProviderFactory
+{
+    public ISyncRemoteReader CreateReader(string provider) =>
+        new KanbanReader(KanbanProviders.Create(root, provider));
+
+    public ISyncRemoteWriter CreateWriter(string provider) =>
+        new KanbanWriter(KanbanProviders.Create(root, provider));
+}
+
+internal sealed class FixedSyncProviderFactory(IKanbanProvider provider) : ISyncProviderFactory
+{
+    public ISyncRemoteReader CreateReader(string _) => new KanbanReader(provider);
+
+    public ISyncRemoteWriter CreateWriter(string _) => new KanbanWriter(provider);
+}
+
+internal sealed class KanbanReader(IKanbanProvider provider) : ISyncRemoteReader
+{
+    public string Name => provider.Name;
+
+    public RemoteBoard Discover(FleetSyncConfig config) => provider.Discover(config);
+
+    public IReadOnlyList<RemoteItem> Snapshot(FleetSyncConfig config, RemoteBoard board) =>
+        provider.Snapshot(config, board);
+}
+
+internal sealed class KanbanWriter(IKanbanProvider provider) : ISyncRemoteWriter
+{
+    public string Name => provider.Name;
+
+    public RemoteBoard Discover(FleetSyncConfig config) => provider.Discover(config);
+
+    public IReadOnlyList<RemoteItem> Snapshot(FleetSyncConfig config, RemoteBoard board) =>
+        provider.Snapshot(config, board);
+
+    public RemoteItem Create(FleetSyncConfig config, RemoteBoard board, RemoteDraft draft) =>
+        provider.Create(config, board, draft);
+
+    public void Update(FleetSyncConfig config, RemoteBoard board, RemoteItem item, RemoteDraft draft) =>
+        provider.Update(config, board, item, draft);
+}
+
+internal sealed class SyncStoreAccess(FleetSyncStore store) : ISyncCommandStore
+{
+    public bool HasConfig => store.HasConfig;
+
+    public FleetSyncConfig LoadConfig() => store.LoadConfig();
+
+    public SyncLinkBook LoadLinks() => store.LoadLinks();
+
+    public SyncState LoadState() => store.LoadState();
+
+    public void SaveConfig(FleetSyncConfig config) => store.SaveConfig(config);
+
+    public void SaveLinks(SyncLinkBook book) => store.SaveLinks(book);
+
+    public void SaveState(SyncState state) => store.SaveState(state);
+
+    public void AppendEvent(SyncEvent syncEvent) => store.AppendEvent(syncEvent);
+
+    public IDisposable AcquireLock() => store.AcquireLock();
+}
+
+internal sealed class SyncBoardAccess(string root, IBoardSource boards) : ISyncBoardWriter
+{
     private FleetBoard? _board;
 
-    public FleetSyncService(string root, IKanbanProvider? provider = null)
-        : this(root, provider, (ISyncLock?)null)
-    {
-    }
+    private FleetBoard Board => _board ??= boards.Open(root);
 
-    public FleetSyncService(string root, IKanbanProvider? provider, IBoardSource boards)
-        : this(root, provider, null, boards)
-    {
-    }
+    public FleetTask GetTask(
+        string taskId,
+        bool includeReviews = false,
+        bool includeAttachments = false) =>
+        Board.GetTask(taskId, includeReviews, includeAttachments);
 
-    internal FleetSyncService(string root, IKanbanProvider? provider, ISyncLock? syncLock)
-        : this(root, provider, syncLock, new SqliteBoardSource())
-    {
-    }
+    public IReadOnlyList<FleetTask> ListTasks(
+        TaskStatus? status = null,
+        bool readyOnly = false,
+        int? limit = null,
+        bool includeArchived = false,
+        int? offset = null) =>
+        Board.ListTasks(status, readyOnly, limit, includeArchived, offset);
 
-    internal FleetSyncService(
-        string root,
-        IKanbanProvider? provider,
-        ISyncLock? syncLock,
-        IBoardSource boards)
-    {
-        _root = root;
-        _provider = provider;
-        _store = new FleetSyncStore(root);
-        _lock = syncLock ?? new StoreSyncLock(_store);
-        _boards = boards;
-    }
+    public FleetTask AddTask(AddTaskRequest request) => Board.AddTask(request);
 
+    public FleetTask BlockTask(string taskId, string reason, string actor) =>
+        Board.BlockTask(taskId, reason, actor);
+}
+
+/// <summary>
+/// Query handler for sync plan and status. It depends only on read ports, so it
+/// cannot change sync config, links, state, the local board, or the remote
+/// board.
+/// </summary>
+internal sealed class SyncQueryHandler(
+    ISyncQueryStore store,
+    ISyncProviderFactory providers,
+    ISyncBoardReader board)
+{
     /// <summary>
     /// Read-only plan. When <paramref name="proposal"/> is supplied it is used for
     /// discovery without being persisted, so a user can review a configuration
     /// before enabling it.
     /// </summary>
-    public SyncPlan Plan(FleetSyncConfig? proposal = null)
+    public SyncPlanReadModel Plan(FleetSyncConfig? proposal = null)
     {
         var explicitPlan = proposal is not null;
-        var config = Sanitize(proposal ?? _store.LoadConfig());
-        var provider = ResolveProvider(config.Provider);
+        var config = SyncRules.Sanitize(proposal ?? store.LoadConfig());
+        var provider = providers.CreateReader(config.Provider);
         if (!explicitPlan && !config.Enabled)
         {
-            return new SyncPlan
+            return new SyncPlanReadModel(new SyncPlan
             {
                 Provider = provider.Name,
                 Board = new RemoteBoard
@@ -74,39 +213,39 @@ public sealed class FleetSyncService
                 Actions = [],
                 Warnings = ["sync is disabled; no remote discovery, board mutation, or config change"],
                 RequiresConfirmation = true,
-            };
+            });
         }
 
-        var board = provider.Discover(config);
+        var remoteBoard = provider.Discover(config);
         var actions = new List<SyncAction>();
         var warnings = new List<string>();
-        if (!string.IsNullOrWhiteSpace(board.Error))
+        if (!string.IsNullOrWhiteSpace(remoteBoard.Error))
         {
-            warnings.Add(board.Error);
+            warnings.Add(remoteBoard.Error);
         }
 
-        if (!board.Exists)
+        if (!remoteBoard.Exists)
         {
             warnings.Add("remote board is unavailable; no import or export is possible");
-            return new SyncPlan
+            return new SyncPlanReadModel(new SyncPlan
             {
                 Provider = provider.Name,
-                Board = board,
+                Board = remoteBoard,
                 Enabled = config.Enabled,
                 Discovered = false,
                 Mode = config.Mode,
                 Actions = actions,
                 Warnings = warnings,
                 RequiresConfirmation = true,
-            };
+            });
         }
 
-        var remote = provider.Snapshot(config, board);
-        var links = _store.LoadLinks();
+        var remote = provider.Snapshot(config, remoteBoard);
+        var links = store.LoadLinks();
         var providerLinks = links.Links
-            .Where(link => SameProvider(link.Provider, provider.Name))
+            .Where(link => SyncRules.SameProvider(link.Provider, provider.Name))
             .ToList();
-        AddModeWarnings(config, remote, warnings);
+        SyncRules.AddModeWarnings(config, remote, warnings);
 
         var linkedRemoteIds = providerLinks
             .Select(static link => link.RemoteId)
@@ -133,7 +272,7 @@ public sealed class FleetSyncService
 
         if (config.ExportNew && config.Mode is "export" or "bidirectional")
         {
-            foreach (var task in ExportCandidates(linkedTaskIds))
+            foreach (var task in SyncRules.ExportCandidates(board, linkedTaskIds))
             {
                 actions.Add(new SyncAction
                 {
@@ -145,7 +284,7 @@ public sealed class FleetSyncService
             }
         }
 
-        var itemsById = IndexRemote(remote);
+        var itemsById = SyncRules.IndexRemote(remote);
         foreach (var link in providerLinks)
         {
             if (!itemsById.TryGetValue(link.RemoteId, out var item))
@@ -184,7 +323,7 @@ public sealed class FleetSyncService
                 continue;
             }
 
-            var task = TryTask(link.TaskId);
+            var task = SyncRules.TryTask(board, link.TaskId);
             if (task is null)
             {
                 actions.Add(new SyncAction
@@ -201,13 +340,16 @@ public sealed class FleetSyncService
                 && task.Status != TaskStatus.Done
                 && task.Delivery?.Merged != true)
             {
-                actions.Add(Conflict(link, task, ConflictReason(config, "remote item is Done but Fleet has no merged delivery evidence")));
+                actions.Add(SyncRules.Conflict(
+                    link,
+                    task,
+                    SyncRules.ConflictReason(config, "remote item is Done but Fleet has no merged delivery evidence")));
                 continue;
             }
 
-            var fleetHash = FleetHash(config, task);
-            var remoteHash = RemoteHash(config, item);
-            var hasBaseline = HasBaseline(link);
+            var fleetHash = SyncRules.FleetHash(config, task);
+            var remoteHash = SyncRules.RemoteHash(config, item);
+            var hasBaseline = SyncRules.HasBaseline(link);
             if (!hasBaseline)
             {
                 actions.Add(new SyncAction
@@ -225,7 +367,10 @@ public sealed class FleetSyncService
             var remoteChanged = !string.Equals(link.LastRemoteHash, remoteHash, StringComparison.Ordinal);
             if (fleetChanged && remoteChanged)
             {
-                actions.Add(Conflict(link, task, ConflictReason(config, "both Fleet and remote changed; no write")));
+                actions.Add(SyncRules.Conflict(
+                    link,
+                    task,
+                    SyncRules.ConflictReason(config, "both Fleet and remote changed; no write")));
                 continue;
             }
 
@@ -244,7 +389,10 @@ public sealed class FleetSyncService
                 }
                 else
                 {
-                    actions.Add(Conflict(link, task, ConflictReason(config, "remote changed while Fleet did not; no automatic pull")));
+                    actions.Add(SyncRules.Conflict(
+                        link,
+                        task,
+                        SyncRules.ConflictReason(config, "remote changed while Fleet did not; no automatic pull")));
                 }
 
                 continue;
@@ -288,18 +436,10 @@ public sealed class FleetSyncService
             });
         }
 
-        _store.AppendEvent(new SyncEvent
-        {
-            At = FleetTime.UtcNow(),
-            Kind = "plan",
-            Provider = provider.Name,
-            Detail = $"actions={actions.Count} remote={remote.Count} links={providerLinks.Count}",
-        });
-
-        return new SyncPlan
+        return new SyncPlanReadModel(new SyncPlan
         {
             Provider = provider.Name,
-            Board = board,
+            Board = remoteBoard,
             Enabled = config.Enabled,
             Discovered = true,
             Mode = config.Mode,
@@ -308,9 +448,23 @@ public sealed class FleetSyncService
             Actions = actions,
             Warnings = warnings,
             RequiresConfirmation = true,
-        };
+        });
     }
 
+    public SyncStatusReadModel Status() => new(SyncStatusProjection.Project(store));
+}
+
+/// <summary>
+/// Command handler for sync enable, disable, and one controlled reconciliation.
+/// Remote writes happen only in <see cref="Now"/>.
+/// </summary>
+internal sealed class SyncCommandHandler(
+    ISyncCommandStore store,
+    ISyncProviderFactory providers,
+    ISyncBoardWriter board,
+    ISyncClock clock,
+    ISyncLock syncLock)
+{
     public SyncStatus Enable(FleetSyncConfig config, bool confirmed)
     {
         if (!confirmed)
@@ -320,42 +474,24 @@ public sealed class FleetSyncService
                 "confirmation_required");
         }
 
-        var normalized = Normalize(config) with { Enabled = true };
-        using var guard = _lock.Acquire();
-        _store.SaveConfig(normalized);
-        _store.AppendEvent(new SyncEvent
+        var normalized = SyncRules.Normalize(config) with { Enabled = true };
+        using var guard = syncLock.Acquire();
+        store.SaveConfig(normalized);
+        store.AppendEvent(new SyncEvent
         {
-            At = FleetTime.UtcNow(),
+            At = clock.UtcNow(),
             Kind = "enable",
             Provider = normalized.Provider,
             Action = "enable",
             Detail = $"mode={normalized.Mode}",
         });
-        return Status();
-    }
-
-    public SyncStatus Status()
-    {
-        var config = Sanitize(_store.LoadConfig());
-        var links = _store.LoadLinks();
-        var state = _store.LoadState();
-        var byStatus = links.Links
-            .GroupBy(static link => string.IsNullOrWhiteSpace(link.Status) ? "active" : link.Status)
-            .ToDictionary(static group => group.Key, static group => group.Count(), StringComparer.Ordinal);
-        return new SyncStatus
-        {
-            ConfigExists = _store.HasConfig,
-            Config = config,
-            State = state,
-            LinkCount = links.Links.Count,
-            ByStatus = byStatus,
-        };
+        return SyncStatusProjection.Project(store);
     }
 
     /// <summary>One controlled reconciliation. Remote writes happen only here.</summary>
     public SyncRunResult Now(bool dryRun = false)
     {
-        var config = _store.LoadConfig();
+        var config = store.LoadConfig();
         if (!config.Enabled)
         {
             throw new FleetException(
@@ -363,33 +499,33 @@ public sealed class FleetSyncService
                 "sync_disabled");
         }
 
-        using var guard = dryRun ? null : _lock.Acquire();
-        config = Sanitize(_store.LoadConfig());
+        using var guard = dryRun ? null : syncLock.Acquire();
+        config = SyncRules.Sanitize(store.LoadConfig());
         if (!config.Enabled)
         {
             throw new FleetException("sync was disabled by another process", "sync_disabled");
         }
 
-        var provider = ResolveProvider(config.Provider);
-        var board = provider.Discover(config);
-        if (!board.Exists)
+        var provider = providers.CreateWriter(config.Provider);
+        var remoteBoard = provider.Discover(config);
+        if (!remoteBoard.Exists)
         {
             throw new FleetException(
-                board.Error ?? "remote board is unavailable",
+                remoteBoard.Error ?? "remote board is unavailable",
                 "sync_board_missing");
         }
 
-        var remote = provider.Snapshot(config, board);
-        var links = _store.LoadLinks();
-        var state = _store.LoadState();
+        var remote = provider.Snapshot(config, remoteBoard);
+        var links = store.LoadLinks();
+        var state = store.LoadState();
         var actions = new List<SyncAction>();
         var warnings = new List<string>();
-        AddModeWarnings(config, remote, warnings);
+        SyncRules.AddModeWarnings(config, remote, warnings);
 
-        var now = FleetTime.UtcNow();
-        var itemsById = IndexRemote(remote);
+        var now = clock.UtcNow();
+        var itemsById = SyncRules.IndexRemote(remote);
         var providerLinks = links.Links
-            .Where(link => SameProvider(link.Provider, provider.Name))
+            .Where(link => SyncRules.SameProvider(link.Provider, provider.Name))
             .ToList();
         var linkedRemoteIds = providerLinks
             .Select(static link => link.RemoteId)
@@ -426,7 +562,7 @@ public sealed class FleetSyncService
                     continue;
                 }
 
-                var task = Board().AddTask(new AddTaskRequest
+                var task = board.AddTask(new AddTaskRequest
                 {
                     Title = item.Title,
                     Body = item.Body,
@@ -436,7 +572,7 @@ public sealed class FleetSyncService
                     Risk = TaskRisk.Standard,
                     Priority = 50,
                     Ready = false,
-                    Actor = Actor,
+                    Actor = "fleet-sync",
                 });
                 links.Links.Add(new SyncLink
                 {
@@ -446,14 +582,14 @@ public sealed class FleetSyncService
                     RemoteNumber = item.Number,
                     RemoteUrl = item.Url,
                     RemoteColumn = item.Status,
-                    LastFleetHash = FleetHash(config, task),
-                    LastRemoteHash = RemoteHash(config, item),
+                    LastFleetHash = SyncRules.FleetHash(config, task),
+                    LastRemoteHash = SyncRules.RemoteHash(config, item),
                     RemoteUpdatedAt = item.UpdatedAt,
                     Status = "active",
                     LastSyncedAt = now,
                 });
-                _store.SaveLinks(links);
-                _store.AppendEvent(new SyncEvent
+                store.SaveLinks(links);
+                store.AppendEvent(new SyncEvent
                 {
                     At = now,
                     Kind = "import",
@@ -469,7 +605,7 @@ public sealed class FleetSyncService
 
         if (config.ExportNew && config.Mode is "export" or "bidirectional")
         {
-            foreach (var task in ExportCandidates(linkedTaskIds))
+            foreach (var task in SyncRules.ExportCandidates(board, linkedTaskIds))
             {
                 var column = SyncMapping.ColumnFor(config, task.Status);
                 var draft = new RemoteDraft
@@ -491,7 +627,7 @@ public sealed class FleetSyncService
                     continue;
                 }
 
-                var created = provider.Create(config, board, draft);
+                var created = provider.Create(config, remoteBoard, draft);
                 links.Links.Add(new SyncLink
                 {
                     TaskId = task.Id,
@@ -500,16 +636,16 @@ public sealed class FleetSyncService
                     RemoteNumber = created.Number,
                     RemoteUrl = created.Url,
                     RemoteColumn = created.Status,
-                    LastFleetHash = FleetHash(config, task),
-                    LastRemoteHash = RemoteHash(config, created),
+                    LastFleetHash = SyncRules.FleetHash(config, task),
+                    LastRemoteHash = SyncRules.RemoteHash(config, created),
                     RemoteUpdatedAt = created.UpdatedAt,
                     Status = "active",
                     LastSyncedAt = now,
                 });
                 linkedTaskIds.Add(task.Id);
                 itemsById[created.Id] = created;
-                _store.SaveLinks(links);
-                _store.AppendEvent(new SyncEvent
+                store.SaveLinks(links);
+                store.AppendEvent(new SyncEvent
                 {
                     At = now,
                     Kind = "export_new",
@@ -525,7 +661,7 @@ public sealed class FleetSyncService
         for (var index = 0; index < links.Links.Count; index++)
         {
             var link = links.Links[index];
-            if (!SameProvider(link.Provider, provider.Name))
+            if (!SyncRules.SameProvider(link.Provider, provider.Name))
             {
                 continue;
             }
@@ -548,7 +684,7 @@ public sealed class FleetSyncService
                 if (!dryRun && !string.Equals(link.Status, "remote_closed", StringComparison.Ordinal))
                 {
                     links.Links[index] = link with { Status = "remote_closed" };
-                    _store.AppendEvent(new SyncEvent
+                    store.AppendEvent(new SyncEvent
                     {
                         At = now,
                         Kind = "remote_missing",
@@ -593,7 +729,7 @@ public sealed class FleetSyncService
                 continue;
             }
 
-            var task = TryTask(link.TaskId);
+            var task = SyncRules.TryTask(board, link.TaskId);
             if (task is null)
             {
                 skipped++;
@@ -612,10 +748,10 @@ public sealed class FleetSyncService
                 continue;
             }
 
-            var fleetHash = FleetHash(config, task);
-            var remoteHash = RemoteHash(config, item);
+            var fleetHash = SyncRules.FleetHash(config, task);
+            var remoteHash = SyncRules.RemoteHash(config, item);
             var remoteDone = SyncMapping.IsDoneColumn(config, item.Status);
-            var hasBaseline = HasBaseline(link);
+            var hasBaseline = SyncRules.HasBaseline(link);
             var fleetChanged = hasBaseline
                                && !string.Equals(link.LastFleetHash, fleetHash, StringComparison.Ordinal);
             var remoteChanged = hasBaseline
@@ -628,13 +764,13 @@ public sealed class FleetSyncService
                     Status = "conflict",
                     RemoteColumn = item.Status,
                 };
-                var conflictReason = ConflictReason(
+                var conflictReason = SyncRules.ConflictReason(
                     config,
                     "remote item is Done but Fleet has no merged delivery evidence");
-                actions.Add(Conflict(link, task, conflictReason));
+                actions.Add(SyncRules.Conflict(link, task, conflictReason));
                 if (!dryRun)
                 {
-                    _store.AppendEvent(new SyncEvent
+                    store.AppendEvent(new SyncEvent
                     {
                         At = now,
                         Kind = "conflict",
@@ -726,15 +862,15 @@ public sealed class FleetSyncService
                     Status = "conflict",
                     RemoteColumn = item.Status,
                 };
-                var reason = ConflictReason(
+                var reason = SyncRules.ConflictReason(
                     config,
                     fleetChanged
                         ? "both Fleet and remote changed; no write"
                         : "remote changed while Fleet did not; no automatic pull");
-                actions.Add(Conflict(link, task, reason));
+                actions.Add(SyncRules.Conflict(link, task, reason));
                 if (!dryRun)
                 {
-                    _store.AppendEvent(new SyncEvent
+                    store.AppendEvent(new SyncEvent
                     {
                         At = now,
                         Kind = "conflict",
@@ -765,7 +901,7 @@ public sealed class FleetSyncService
             }
 
             var column = SyncMapping.ColumnFor(config, task.Status);
-            var draft = new RemoteDraft
+            var exportDraft = new RemoteDraft
             {
                 Title = task.Title,
                 Body = task.Body,
@@ -786,18 +922,20 @@ public sealed class FleetSyncService
                 continue;
             }
 
-            provider.Update(config, board, item, draft);
+            provider.Update(config, remoteBoard, item, exportDraft);
             links.Links[index] = link with
             {
                 LastFleetHash = fleetHash,
-                LastRemoteHash = RemoteHash(config, item with { Title = draft.Title, Status = draft.Status }),
+                LastRemoteHash = SyncRules.RemoteHash(
+                    config,
+                    item with { Title = exportDraft.Title, Status = exportDraft.Status }),
                 RemoteUpdatedAt = item.UpdatedAt,
-                RemoteColumn = draft.Status,
+                RemoteColumn = exportDraft.Status,
                 Status = "active",
                 LastSyncedAt = now,
             };
-            _store.SaveLinks(links);
-            _store.AppendEvent(new SyncEvent
+            store.SaveLinks(links);
+            store.AppendEvent(new SyncEvent
             {
                 At = now,
                 Kind = "push",
@@ -812,8 +950,8 @@ public sealed class FleetSyncService
         var summary = $"imported={imported} pushed={pushed} pulled={pulled} conflicts={conflicts} skipped={skipped}";
         if (!dryRun)
         {
-            _store.SaveLinks(links);
-            _store.SaveState(state with
+            store.SaveLinks(links);
+            store.SaveState(state with
             {
                 LastRunAt = now,
                 LastResult = summary,
@@ -836,21 +974,65 @@ public sealed class FleetSyncService
 
     public SyncStatus Disable()
     {
-        using var guard = _lock.Acquire();
-        var config = Sanitize(_store.LoadConfig());
-        _store.SaveConfig(config with { Enabled = false });
-        _store.AppendEvent(new SyncEvent
+        using var guard = syncLock.Acquire();
+        var config = SyncRules.Sanitize(store.LoadConfig());
+        store.SaveConfig(config with { Enabled = false });
+        store.AppendEvent(new SyncEvent
         {
-            At = FleetTime.UtcNow(),
+            At = clock.UtcNow(),
             Kind = "disable",
             Provider = config.Provider,
             Action = "disable",
             Detail = "sync disabled by user",
         });
-        return Status();
+        return SyncStatusProjection.Project(store);
     }
 
-    private static void AddModeWarnings(
+    private void ApplyConflictPolicy(FleetSyncConfig config, FleetTask task, string reason)
+    {
+        if (!SyncRules.IsBlockPolicy(config)
+            || task.Status is TaskStatus.Done or TaskStatus.Cancelled or TaskStatus.Blocked)
+        {
+            return;
+        }
+
+        _ = board.BlockTask(task.Id, $"sync conflict: {reason}", "fleet-sync");
+    }
+}
+
+/// <summary>
+/// Shared projection of sync status over the read-only store port. Both the
+/// query handler and command responses use it, so the read shape stays in one
+/// place and never writes.
+/// </summary>
+internal static class SyncStatusProjection
+{
+    public static SyncStatus Project(ISyncQueryStore store)
+    {
+        var config = SyncRules.Sanitize(store.LoadConfig());
+        var links = store.LoadLinks();
+        var state = store.LoadState();
+        var byStatus = links.Links
+            .GroupBy(static link => string.IsNullOrWhiteSpace(link.Status) ? "active" : link.Status)
+            .ToDictionary(static group => group.Key, static group => group.Count(), StringComparer.Ordinal);
+        return new SyncStatus
+        {
+            ConfigExists = store.HasConfig,
+            Config = config,
+            State = state,
+            LinkCount = links.Links.Count,
+            ByStatus = byStatus,
+        };
+    }
+}
+
+/// <summary>
+/// Stateless sync rules shared by the query and command handlers. Nothing here
+/// writes; the policy and hashing helpers are pure projections.
+/// </summary>
+internal static class SyncRules
+{
+    public static void AddModeWarnings(
         FleetSyncConfig config,
         IReadOnlyList<RemoteItem> remote,
         List<string> warnings)
@@ -891,33 +1073,25 @@ public sealed class FleetSyncService
         }
     }
 
-    private IEnumerable<FleetTask> ExportCandidates(HashSet<string> linkedTaskIds) =>
-        Board().ListTasks()
+    public static IEnumerable<FleetTask> ExportCandidates(
+        ISyncBoardReader board,
+        HashSet<string> linkedTaskIds) =>
+        board.ListTasks()
             .Where(task => !linkedTaskIds.Contains(task.Id)
                            && task.Status is not (TaskStatus.Done or TaskStatus.Cancelled))
             .OrderBy(static task => task.Priority)
             .ThenBy(static task => task.CreatedAt)
             .ThenBy(static task => task.Id, StringComparer.Ordinal);
 
-    private static bool IsBlockPolicy(FleetSyncConfig config) =>
+    public static bool IsBlockPolicy(FleetSyncConfig config) =>
         string.Equals(config.ConflictPolicy?.Trim(), "block", StringComparison.OrdinalIgnoreCase);
 
-    private static string ConflictReason(FleetSyncConfig config, string reason) =>
+    public static string ConflictReason(FleetSyncConfig config, string reason) =>
         IsBlockPolicy(config)
             ? $"{reason}; conflict_policy=block"
             : $"{reason}; conflict_policy=skip";
 
-    private void ApplyConflictPolicy(FleetSyncConfig config, FleetTask task, string reason)
-    {
-        if (!IsBlockPolicy(config) || task.Status is TaskStatus.Done or TaskStatus.Cancelled or TaskStatus.Blocked)
-        {
-            return;
-        }
-
-        _ = Board().BlockTask(task.Id, $"sync conflict: {reason}", Actor);
-    }
-
-    private static SyncAction Conflict(SyncLink link, FleetTask task, string reason) => new()
+    public static SyncAction Conflict(SyncLink link, FleetTask task, string reason) => new()
     {
         Action = "conflict",
         TaskId = link.TaskId,
@@ -926,7 +1100,7 @@ public sealed class FleetSyncService
         Reason = reason,
     };
 
-    private static Dictionary<string, RemoteItem> IndexRemote(IReadOnlyList<RemoteItem> remote)
+    public static Dictionary<string, RemoteItem> IndexRemote(IReadOnlyList<RemoteItem> remote)
     {
         var result = new Dictionary<string, RemoteItem>(StringComparer.Ordinal);
         foreach (var item in remote)
@@ -937,34 +1111,28 @@ public sealed class FleetSyncService
         return result;
     }
 
-    private static bool HasBaseline(SyncLink link) =>
+    public static bool HasBaseline(SyncLink link) =>
         !string.IsNullOrWhiteSpace(link.LastFleetHash)
         && !string.IsNullOrWhiteSpace(link.LastRemoteHash);
 
-    private static bool SameProvider(string? linkProvider, string provider) =>
+    public static bool SameProvider(string? linkProvider, string provider) =>
         string.Equals(linkProvider, provider, StringComparison.OrdinalIgnoreCase);
 
-    private static string FleetHash(FleetSyncConfig config, FleetTask task) =>
+    public static string FleetHash(FleetSyncConfig config, FleetTask task) =>
         Hash(task.Title, SyncMapping.ColumnFor(config, task.Status));
 
-    private static string RemoteHash(FleetSyncConfig config, RemoteItem item) =>
+    public static string RemoteHash(FleetSyncConfig config, RemoteItem item) =>
         Hash(
             item.Title,
             string.IsNullOrWhiteSpace(item.Status)
                 ? SyncMapping.DefaultColumn(config)
                 : item.Status);
 
-    private static string Hash(string title, string column)
-    {
-        var text = $"{title.Trim()}\u001f{SyncMapping.Normalize(column)}";
-        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
-    }
-
-    private FleetTask? TryTask(string taskId)
+    public static FleetTask? TryTask(ISyncBoardReader board, string taskId)
     {
         try
         {
-            return Board().GetTask(taskId);
+            return board.GetTask(taskId);
         }
         catch (FleetException exception) when (exception.Code == "unknown_task")
         {
@@ -972,13 +1140,7 @@ public sealed class FleetSyncService
         }
     }
 
-    private FleetBoard Board() =>
-        _board ??= _boards.Open(_root);
-
-    private IKanbanProvider ResolveProvider(string provider) =>
-        _provider ?? KanbanProviders.Create(_root, provider);
-
-    private static FleetSyncConfig Sanitize(FleetSyncConfig config) => config with
+    public static FleetSyncConfig Sanitize(FleetSyncConfig config) => config with
     {
         Board = config.Board ?? new SyncBoardRef(),
         Mapping = config.Mapping is { Count: > 0 }
@@ -986,7 +1148,7 @@ public sealed class FleetSyncService
             : FleetSyncConfig.DefaultMapping(),
     };
 
-    private static FleetSyncConfig Normalize(FleetSyncConfig config)
+    public static FleetSyncConfig Normalize(FleetSyncConfig config)
     {
         config = Sanitize(config);
         var provider = string.IsNullOrWhiteSpace(config.Provider)
@@ -1052,6 +1214,75 @@ public sealed class FleetSyncService
                 "invalid_params"),
         };
     }
+
+    private static string Hash(string title, string column)
+    {
+        var text = $"{title.Trim()}\u001f{SyncMapping.Normalize(column)}";
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
+    }
+}
+
+/// <summary>
+/// Facade that preserves the existing service API while delegating reads to the
+/// query handler and writes to the command handler. Entry points may construct
+/// the handlers directly instead of using this compatibility surface.
+/// </summary>
+public sealed class FleetSyncService
+{
+    private readonly SyncQueryHandler _queries;
+    private readonly SyncCommandHandler _commands;
+
+    public FleetSyncService(string root, IKanbanProvider? provider = null)
+        : this(root, provider, (ISyncLock?)null)
+    {
+    }
+
+    public FleetSyncService(string root, IKanbanProvider? provider, IBoardSource boards)
+        : this(root, provider, null, boards)
+    {
+    }
+
+    internal FleetSyncService(string root, IKanbanProvider? provider, ISyncLock? syncLock)
+        : this(root, provider, syncLock, new SqliteBoardSource())
+    {
+    }
+
+    internal FleetSyncService(
+        string root,
+        IKanbanProvider? provider,
+        ISyncLock? syncLock,
+        IBoardSource boards)
+    {
+        var store = new FleetSyncStore(root);
+        var stores = new SyncStoreAccess(store);
+        ISyncProviderFactory providers = provider is null
+            ? new SyncProviderFactory(root)
+            : new FixedSyncProviderFactory(provider);
+        var board = new SyncBoardAccess(root, boards);
+        _queries = new SyncQueryHandler(stores, providers, board);
+        _commands = new SyncCommandHandler(
+            stores,
+            providers,
+            board,
+            SystemSyncClock.Instance,
+            syncLock ?? new StoreSyncLock(store));
+    }
+
+    /// <summary>
+    /// Read-only plan, delegated to the query handler. A proposal is used for
+    /// discovery without being persisted.
+    /// </summary>
+    public SyncPlan Plan(FleetSyncConfig? proposal = null) => _queries.Plan(proposal).Plan;
+
+    public SyncStatus Enable(FleetSyncConfig config, bool confirmed) =>
+        _commands.Enable(config, confirmed);
+
+    public SyncStatus Status() => _queries.Status().Status;
+
+    /// <summary>One controlled reconciliation. Remote writes happen only here.</summary>
+    public SyncRunResult Now(bool dryRun = false) => _commands.Now(dryRun);
+
+    public SyncStatus Disable() => _commands.Disable();
 }
 
 /// <summary>
