@@ -1430,7 +1430,8 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
 
         editor.add({
             name: "fleet_delivery",
-            description: "Refresh the task's PR/MR CI, review, and mergeability state from the remote.",
+            description:
+                "Refresh the task's PR/MR CI, review, and mergeability state; retarget a stacked child after its parent merges.",
             input: schema({ id: { type: "string" } }, ["id"]),
             execute: runTool("fleet_delivery"),
         })
