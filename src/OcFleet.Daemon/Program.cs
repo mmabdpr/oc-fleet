@@ -953,7 +953,8 @@ internal sealed class FleetBoardStatusSource(OcFleet.Core.IBoardSource boards) :
 
     public BoardStatus Status(string root)
     {
-        var status = boards.Open(root).StatusSummary();
+        var board = boards.Open(root);
+        var status = new BoardQueryHandler(new FleetBoardReadAdapter(board)).Status().Status;
         var pause = new FleetLoop(root).PauseState();
         if (!pause.Paused)
         {

@@ -1850,12 +1850,16 @@ internal sealed class FleetBoardSource : IEngineBoardSource
         board.UseDeliveryHandlers(deliveryQueries, new DeliveryStateCommandHandler(deliveries));
         var queries = new BoardQueryHandler(new FleetBoardReadAdapter(board));
         var commands = new BoardCommandHandler(new FleetBoardWriteAdapter(board));
+        var taskCommands = new BoardTaskCommandHandler(new FleetBoardTaskCommandAdapter(board));
+        var details = new BoardDetailQueryHandler(new FleetBoardDetailReadAdapter(board));
         return new FleetBoardAdapter(
             board,
             queries,
             commands,
             new DeliveryCommandHandler(board),
-            deliveryQueries);
+            deliveryQueries,
+            taskCommands,
+            details);
     }
 }
 
@@ -1967,19 +1971,282 @@ internal interface IEngineBoard
     string Render(string format);
 }
 
+/// <summary>
+/// Write port for the task lifecycle, integration, attachment, and assumption
+/// commands that the core board write port does not expose. Every member
+/// mutates board state; the command handler depends on this port alone.
+/// </summary>
+internal interface IBoardTaskCommandPort
+{
+    FleetTask AddDependency(string id, string dependsOn);
+
+    FleetTask AttachSession(string id, string session);
+
+    FleetAttachment AddAttachment(AddAttachmentRequest request);
+
+    void RemoveAttachment(string id, string attachmentId, string actor);
+
+    FleetTask Heartbeat(string id, int? minutes);
+
+    FleetTask Checkpoint(string id, string note, string next, string actor, bool extendLease);
+
+    FleetTask Handoff(string id, string note, string next);
+
+    FleetTask RecordReview(
+        string id,
+        string family,
+        ReviewVerdict verdict,
+        string? model,
+        string summary,
+        string findings,
+        string? session);
+
+    FleetTask RecordVerification(string id, VerificationStatus status, string evidence, string? session);
+
+    IntegrationResult Integrate(
+        IReadOnlyList<string>? tasks,
+        bool auto,
+        string? test,
+        bool? promote,
+        bool createConflictTasks,
+        string actor);
+
+    GcResult GarbageCollect(bool force, bool dryRun, string actor);
+
+    FleetTask CancelTask(string id, string reason, string actor);
+
+    FleetTask Unblock(string id, string actor);
+
+    FleetTask Retry(string id, string actor);
+
+    IReadOnlyList<RecoveredTask> Recover(string actor);
+
+    AssumptionRecord AddAssumption(
+        string text,
+        string why,
+        string? taskId,
+        bool reversible,
+        string actor);
+
+    FleetTask RestoreTask(string id, string actor);
+}
+
+/// <summary>
+/// Command handler for task lifecycle, integration, attachment, and assumption
+/// writes. It depends only on <see cref="IBoardTaskCommandPort"/>, so callers
+/// cannot use it to read or mutate a read model.
+/// </summary>
+internal sealed class BoardTaskCommandHandler(IBoardTaskCommandPort write)
+{
+    public FleetTask AddDependency(string id, string dependsOn) => write.AddDependency(id, dependsOn);
+
+    public FleetTask AttachSession(string id, string session) => write.AttachSession(id, session);
+
+    public FleetAttachment AddAttachment(AddAttachmentRequest request) => write.AddAttachment(request);
+
+    public void RemoveAttachment(string id, string attachmentId, string actor) =>
+        write.RemoveAttachment(id, attachmentId, actor);
+
+    public FleetTask Heartbeat(string id, int? minutes) => write.Heartbeat(id, minutes);
+
+    public FleetTask Checkpoint(string id, string note, string next, string actor, bool extendLease) =>
+        write.Checkpoint(id, note, next, actor, extendLease);
+
+    public FleetTask Handoff(string id, string note, string next) => write.Handoff(id, note, next);
+
+    public FleetTask RecordReview(
+        string id,
+        string family,
+        ReviewVerdict verdict,
+        string? model,
+        string summary,
+        string findings,
+        string? session) =>
+        write.RecordReview(id, family, verdict, model, summary, findings, session);
+
+    public FleetTask RecordVerification(string id, VerificationStatus status, string evidence, string? session) =>
+        write.RecordVerification(id, status, evidence, session);
+
+    public IntegrationResult Integrate(
+        IReadOnlyList<string>? tasks,
+        bool auto,
+        string? test,
+        bool? promote,
+        bool createConflictTasks,
+        string actor) =>
+        write.Integrate(tasks, auto, test, promote, createConflictTasks, actor);
+
+    public GcResult GarbageCollect(bool force, bool dryRun, string actor) =>
+        write.GarbageCollect(force, dryRun, actor);
+
+    public FleetTask CancelTask(string id, string reason, string actor) =>
+        write.CancelTask(id, reason, actor);
+
+    public FleetTask Unblock(string id, string actor) => write.Unblock(id, actor);
+
+    public FleetTask Retry(string id, string actor) => write.Retry(id, actor);
+
+    public IReadOnlyList<RecoveredTask> Recover(string actor) => write.Recover(actor);
+
+    public AssumptionRecord AddAssumption(
+        string text,
+        string why,
+        string? taskId,
+        bool reversible,
+        string actor) =>
+        write.AddAssumption(text, why, taskId, reversible, actor);
+
+    public FleetTask RestoreTask(string id, string actor) => write.RestoreTask(id, actor);
+}
+
+/// <summary>
+/// Adapter that implements the task command port over the existing board write
+/// methods. The board still owns the persistence details; this adapter exposes
+/// only the write half to command handlers.
+/// </summary>
+internal sealed class FleetBoardTaskCommandAdapter(FleetBoard board) : IBoardTaskCommandPort
+{
+    public FleetTask AddDependency(string id, string dependsOn) => board.AddDependency(id, dependsOn);
+
+    public FleetTask AttachSession(string id, string session) => board.AttachSession(id, session);
+
+    public FleetAttachment AddAttachment(AddAttachmentRequest request) => board.AddAttachment(request);
+
+    public void RemoveAttachment(string id, string attachmentId, string actor) =>
+        board.RemoveAttachment(id, attachmentId, actor);
+
+    public FleetTask Heartbeat(string id, int? minutes) => board.Heartbeat(id, minutes);
+
+    public FleetTask Checkpoint(string id, string note, string next, string actor, bool extendLease) =>
+        board.Checkpoint(id, note, next, actor, extendLease);
+
+    public FleetTask Handoff(string id, string note, string next) => board.Handoff(id, note, next);
+
+    public FleetTask RecordReview(
+        string id,
+        string family,
+        ReviewVerdict verdict,
+        string? model,
+        string summary,
+        string findings,
+        string? session) =>
+        board.RecordReview(id, family, verdict, model, summary, findings, session);
+
+    public FleetTask RecordVerification(string id, VerificationStatus status, string evidence, string? session) =>
+        board.RecordVerification(id, status, evidence, session);
+
+    public IntegrationResult Integrate(
+        IReadOnlyList<string>? tasks,
+        bool auto,
+        string? test,
+        bool? promote,
+        bool createConflictTasks,
+        string actor) =>
+        board.Integrate(tasks, auto, test, promote, createConflictTasks, actor);
+
+    public GcResult GarbageCollect(bool force, bool dryRun, string actor) =>
+        board.GarbageCollect(force, dryRun, actor);
+
+    public FleetTask CancelTask(string id, string reason, string actor) =>
+        board.CancelTask(id, reason, actor);
+
+    public FleetTask Unblock(string id, string actor) => board.Unblock(id, actor);
+
+    public FleetTask Retry(string id, string actor) => board.Retry(id, actor);
+
+    public IReadOnlyList<RecoveredTask> Recover(string actor) => board.Recover(actor);
+
+    public AssumptionRecord AddAssumption(
+        string text,
+        string why,
+        string? taskId,
+        bool reversible,
+        string actor) =>
+        board.AddAssumption(text, why, taskId, reversible, actor);
+
+    public FleetTask RestoreTask(string id, string actor) => board.RestoreTask(id, actor);
+}
+
+/// <summary>
+/// The only port a detail query handler may depend on. Every member reads board
+/// state and none of them mutate it.
+/// </summary>
+internal interface IBoardDetailReadPort
+{
+    StatsResult ReadStats();
+
+    IReadOnlyList<AssumptionRecord> ReadAssumptions();
+
+    IReadOnlyList<FleetAttachment> ReadAttachments(string id);
+
+    FleetAttachment ReadAttachment(string id, string attachmentId);
+
+    byte[] ReadAttachmentContent(string id, string attachmentId);
+}
+
+/// <summary>
+/// Query handler for board statistics, active assumptions, and attachments. It
+/// depends only on <see cref="IBoardDetailReadPort"/>, so it cannot mutate the
+/// board.
+/// </summary>
+internal sealed class BoardDetailQueryHandler(IBoardDetailReadPort read)
+{
+    public StatsResult Stats() => read.ReadStats();
+
+    public IReadOnlyList<AssumptionRecord> Assumptions() => read.ReadAssumptions();
+
+    public IReadOnlyList<FleetAttachment> Attachments(string id) => read.ReadAttachments(id);
+
+    public FleetAttachment Attachment(string id, string attachmentId) => read.ReadAttachment(id, attachmentId);
+
+    public byte[] AttachmentContent(string id, string attachmentId) =>
+        read.ReadAttachmentContent(id, attachmentId);
+}
+
+/// <summary>
+/// Adapter that implements the detail read port over the existing board read
+/// methods, exposing only the read half to query handlers.
+/// </summary>
+internal sealed class FleetBoardDetailReadAdapter(FleetBoard board) : IBoardDetailReadPort
+{
+    public StatsResult ReadStats() => board.Stats();
+
+    public IReadOnlyList<AssumptionRecord> ReadAssumptions() => board.ListAssumptions();
+
+    public IReadOnlyList<FleetAttachment> ReadAttachments(string id) => board.ListAttachments(id);
+
+    public FleetAttachment ReadAttachment(string id, string attachmentId) => board.GetAttachment(id, attachmentId);
+
+    public byte[] ReadAttachmentContent(string id, string attachmentId) =>
+        board.OpenAttachment(id, attachmentId);
+}
+
+/// <summary>
+/// Dispatch facade over the engine board. Every member maps to exactly one
+/// handler: reads go through query handlers and writes go through command
+/// handlers, so a read command never reaches a write store.
+/// </summary>
 internal sealed class FleetBoardAdapter(
     FleetBoard board,
     BoardQueryHandler queries,
     BoardCommandHandler commands,
     DeliveryCommandHandler deliveryCommands,
-    DeliveryQueryHandler deliveryQueries) : IEngineBoard
+    DeliveryQueryHandler deliveryQueries,
+    BoardTaskCommandHandler? taskCommands = null,
+    BoardDetailQueryHandler? details = null) : IEngineBoard
 {
+    private readonly BoardTaskCommandHandler _taskCommands =
+        taskCommands ?? new BoardTaskCommandHandler(new FleetBoardTaskCommandAdapter(board));
+
+    private readonly BoardDetailQueryHandler _details =
+        details ?? new BoardDetailQueryHandler(new FleetBoardDetailReadAdapter(board));
+
     public FleetTask AddTask(AddTaskRequest request) => commands.Add(request);
 
     public FleetTask Refine(string id, bool ready, string actor, UpdateTaskRequest changes) =>
         commands.Refine(id, ready, changes, actor);
 
-    public FleetTask AddDependency(string id, string dependsOn) => board.AddDependency(id, dependsOn);
+    public FleetTask AddDependency(string id, string dependsOn) => _taskCommands.AddDependency(id, dependsOn);
 
     public IReadOnlyList<FleetTask> ListTasks(
         TaskStatus? status,
@@ -2002,25 +2269,27 @@ internal sealed class FleetBoardAdapter(
     public FleetTask ClaimTask(string id, string owner, string? session, int? leaseMinutes) =>
         commands.Claim(id, owner, session, leaseMinutes);
 
-    public FleetTask AttachSession(string id, string session) => board.AttachSession(id, session);
+    public FleetTask AttachSession(string id, string session) => _taskCommands.AttachSession(id, session);
 
-    public FleetAttachment AddAttachment(AddAttachmentRequest request) => board.AddAttachment(request);
+    public FleetAttachment AddAttachment(AddAttachmentRequest request) => _taskCommands.AddAttachment(request);
 
-    public IReadOnlyList<FleetAttachment> ListAttachments(string id) => board.ListAttachments(id);
+    public IReadOnlyList<FleetAttachment> ListAttachments(string id) => _details.Attachments(id);
 
-    public FleetAttachment GetAttachment(string id, string attachmentId) => board.GetAttachment(id, attachmentId);
+    public FleetAttachment GetAttachment(string id, string attachmentId) =>
+        _details.Attachment(id, attachmentId);
 
-    public byte[] OpenAttachment(string id, string attachmentId) => board.OpenAttachment(id, attachmentId);
+    public byte[] OpenAttachment(string id, string attachmentId) =>
+        _details.AttachmentContent(id, attachmentId);
 
     public void RemoveAttachment(string id, string attachmentId, string actor) =>
-        board.RemoveAttachment(id, attachmentId, actor);
+        _taskCommands.RemoveAttachment(id, attachmentId, actor);
 
-    public FleetTask Heartbeat(string id, int? minutes) => board.Heartbeat(id, minutes);
+    public FleetTask Heartbeat(string id, int? minutes) => _taskCommands.Heartbeat(id, minutes);
 
     public FleetTask Checkpoint(string id, string note, string next, string actor, bool extendLease) =>
-        board.Checkpoint(id, note, next, actor, extendLease);
+        _taskCommands.Checkpoint(id, note, next, actor, extendLease);
 
-    public FleetTask Handoff(string id, string note, string next) => board.Handoff(id, note, next);
+    public FleetTask Handoff(string id, string note, string next) => _taskCommands.Handoff(id, note, next);
 
     public FleetTask Submit(string id, string summary, string? head, string evidence, IReadOnlyList<string> tests) =>
         commands.Submit(id, summary, head, evidence, tests);
@@ -2033,14 +2302,14 @@ internal sealed class FleetBoardAdapter(
         string summary,
         string findings,
         string? session) =>
-        board.RecordReview(id, family, verdict, model, summary, findings, session);
+        _taskCommands.RecordReview(id, family, verdict, model, summary, findings, session);
 
     public FleetTask RecordVerification(
         string id,
         VerificationStatus status,
         string evidence,
         string? session) =>
-        board.RecordVerification(id, status, evidence, session);
+        _taskCommands.RecordVerification(id, status, evidence, session);
 
     public FleetTask Finish(string id, string summary, string? degradedReview, bool force) =>
         commands.Finish(id, summary, degradedReview, force);
@@ -2070,24 +2339,24 @@ internal sealed class FleetBoardAdapter(
         bool? promote,
         bool createConflictTasks,
         string actor) =>
-        board.Integrate(tasks, auto, test, promote, createConflictTasks, actor);
+        _taskCommands.Integrate(tasks, auto, test, promote, createConflictTasks, actor);
 
     public GcResult GarbageCollect(bool force, bool dryRun, string actor) =>
-        board.GarbageCollect(force, dryRun, actor);
+        _taskCommands.GarbageCollect(force, dryRun, actor);
 
     public FleetTask BlockTask(string id, string reason, string actor) =>
         commands.Block(id, reason, actor);
 
     public FleetTask CancelTask(string id, string reason, string actor) =>
-        board.CancelTask(id, reason, actor);
+        _taskCommands.CancelTask(id, reason, actor);
 
-    public FleetTask Unblock(string id, string actor) => board.Unblock(id, actor);
+    public FleetTask Unblock(string id, string actor) => _taskCommands.Unblock(id, actor);
 
-    public FleetTask Retry(string id, string actor) => board.Retry(id, actor);
+    public FleetTask Retry(string id, string actor) => _taskCommands.Retry(id, actor);
 
-    public IReadOnlyList<RecoveredTask> Recover(string actor) => board.Recover(actor);
+    public IReadOnlyList<RecoveredTask> Recover(string actor) => _taskCommands.Recover(actor);
 
-    public IReadOnlyList<AssumptionRecord> ListAssumptions() => board.ListAssumptions();
+    public IReadOnlyList<AssumptionRecord> ListAssumptions() => _details.Assumptions();
 
     public AssumptionRecord AddAssumption(
         string text,
@@ -2095,14 +2364,14 @@ internal sealed class FleetBoardAdapter(
         string? taskId,
         bool reversible,
         string actor) =>
-        board.AddAssumption(text, why, taskId, reversible, actor);
+        _taskCommands.AddAssumption(text, why, taskId, reversible, actor);
 
     public FleetTask ArchiveTask(string id, string reason, string actor) =>
         commands.Archive(id, reason, actor);
 
-    public FleetTask RestoreTask(string id, string actor) => board.RestoreTask(id, actor);
+    public FleetTask RestoreTask(string id, string actor) => _taskCommands.RestoreTask(id, actor);
 
-    public StatsResult Stats() => board.Stats();
+    public StatsResult Stats() => _details.Stats();
 
     public string Render(string format) =>
         FleetBoardRenderer.Render(queries.Status(), board.Root, queries.BoardCards(), format);
