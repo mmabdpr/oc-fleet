@@ -1,0 +1,23 @@
+<Project>
+
+  <!--
+    The skeleton is a standalone fixture. It deliberately does not import the
+    repository's Directory.Build.props: copying this directory into another
+    repository must keep working without oc-fleet. Keep the C# settings in step
+    with the fleet stack (net11.0, C# 15, nullable enabled, warnings as errors).
+  -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <LangVersion>15.0</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <EnableNETAnalyzers>true</EnableNETAnalyzers>
+    <AnalysisLevel>latest</AnalysisLevel>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <Deterministic>true</Deterministic>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <CoverletOutputFormat>cobertura</CoverletOutputFormat>
+    <CoverletOutput>$(MSBuildThisFileDirectory)artifacts/coverage/</CoverletOutput>
+  </PropertyGroup>
+
+</Project>
