@@ -19,10 +19,10 @@ public sealed class SyncProvidersCoverageTests
     [Fact]
     public void CreateSelectsProviderCaseInsensitivelyAndRejectsUnknown()
     {
-        Assert.IsType<GithubKanbanProvider>(KanbanProviders.Create(Root, "  GitHub "));
-        Assert.IsType<GitlabKanbanProvider>(KanbanProviders.Create(Root, "GITLAB"));
+        Assert.IsType<GithubKanbanProvider>(KanbanProviders.Create(Root, "  GitHub ", new SystemGitProbe()));
+        Assert.IsType<GitlabKanbanProvider>(KanbanProviders.Create(Root, "GITLAB", new SystemGitProbe()));
 
-        var exception = Assert.Throws<FleetException>(() => KanbanProviders.Create(Root, "jira"));
+        var exception = Assert.Throws<FleetException>(() => KanbanProviders.Create(Root, "jira", new SystemGitProbe()));
         Assert.Equal("sync_unsupported", exception.Code);
         Assert.Contains("jira", exception.Message, StringComparison.Ordinal);
     }

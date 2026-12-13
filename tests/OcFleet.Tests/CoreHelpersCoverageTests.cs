@@ -108,10 +108,10 @@ public sealed class FleetRootCoverageTests
     {
         using var board = new TempDirectory();
         CoreTestHelpers.CreateBoard(board.Root);
-        Assert.Equal(board.Root, FleetRoot.Find(board.Root));
+        Assert.Equal(board.Root, FleetRoot.Find(board.Root, new SystemGitProbe()));
 
         using var empty = new TempDirectory();
-        var error = Assert.Throws<FleetException>(() => FleetRoot.Find(empty.Root));
+        var error = Assert.Throws<FleetException>(() => FleetRoot.Find(empty.Root, new SystemGitProbe()));
         Assert.Equal("not_initialized", error.Code);
     }
 
@@ -221,7 +221,7 @@ public sealed class FleetRootCoverageTests
         using var root = new TempDirectory();
         var expected = Path.GetFullPath(root.Root);
 
-        Assert.Equal(expected, FleetRoot.CanonicalRoot(root.Root));
+        Assert.Equal(expected, FleetRoot.CanonicalRoot(root.Root, new SystemGitProbe()));
         Assert.Equal(expected, FleetRoot.CanonicalRoot(root.Root, new FakeGitProbe { CommonDir = null }));
         Assert.Equal(
             expected,
@@ -377,7 +377,7 @@ public sealed class FleetInitializerCoverageTests
     {
         using var temp = new TempDirectory();
 
-        var error = Assert.Throws<FleetException>(() => FleetInitializer.Initialize(temp.Root));
+        var error = Assert.Throws<FleetException>(() => FleetInitializer.Initialize(temp.Root, new SystemGitProbe()));
 
         Assert.Equal("not_git", error.Code);
     }
@@ -387,7 +387,7 @@ public sealed class FleetInitializerCoverageTests
     {
         using var repo = new TestRepository();
 
-        var result = FleetInitializer.Initialize(repo.Root);
+        var result = FleetInitializer.Initialize(repo.Root, new SystemGitProbe());
 
         Assert.Equal(FleetRoot.BoardPath(result.Root), result.Board);
         Assert.True(File.Exists(result.Board));
@@ -426,7 +426,7 @@ public sealed class FleetInitializerCoverageTests
     {
         using var repo = new TestRepository();
 
-        var result = FleetInitializer.Initialize(repo.Root, "release", 4);
+        var result = FleetInitializer.Initialize(repo.Root, new SystemGitProbe(), "release", 4);
 
         Assert.Equal("release", result.BaseBranch);
         Assert.Equal(4, result.WipDoing);
@@ -434,7 +434,7 @@ public sealed class FleetInitializerCoverageTests
         Assert.Equal("release", config.BaseBranch);
         Assert.Equal(4, config.Wip.Doing);
 
-        var forced = FleetInitializer.Initialize(repo.Root, "release", -3, force: true);
+        var forced = FleetInitializer.Initialize(repo.Root, new SystemGitProbe(), "release", -3, force: true);
         Assert.Equal(0, forced.WipDoing);
         Assert.Equal(0, FleetConfig.Load(result.Root).Wip.Doing);
     }
@@ -445,7 +445,7 @@ public sealed class FleetInitializerCoverageTests
         using var repo = new TestRepository();
         new FleetConfig { BaseBranch = "develop" }.Save(repo.Root);
 
-        var result = FleetInitializer.Initialize(repo.Root);
+        var result = FleetInitializer.Initialize(repo.Root, new SystemGitProbe());
 
         Assert.Equal("develop", result.BaseBranch);
     }
@@ -456,7 +456,7 @@ public sealed class FleetInitializerCoverageTests
         using var repo = new TestRepository();
         GitRunner.Ensure(repo.Root, "checkout", "-q", "--detach");
 
-        var result = FleetInitializer.Initialize(repo.Root);
+        var result = FleetInitializer.Initialize(repo.Root, new SystemGitProbe());
 
         Assert.Equal("main", result.BaseBranch);
     }
@@ -465,12 +465,12 @@ public sealed class FleetInitializerCoverageTests
     public void InitializeRejectsExistingBoardWithoutForce()
     {
         using var repo = new TestRepository();
-        _ = FleetInitializer.Initialize(repo.Root);
+        _ = FleetInitializer.Initialize(repo.Root, new SystemGitProbe());
 
-        var error = Assert.Throws<FleetException>(() => FleetInitializer.Initialize(repo.Root));
+        var error = Assert.Throws<FleetException>(() => FleetInitializer.Initialize(repo.Root, new SystemGitProbe()));
         Assert.Equal("already_initialized", error.Code);
 
-        var forced = FleetInitializer.Initialize(repo.Root, force: true);
+        var forced = FleetInitializer.Initialize(repo.Root, new SystemGitProbe(), force: true);
         Assert.Equal("main", forced.BaseBranch);
     }
 
@@ -484,7 +484,7 @@ public sealed class FleetInitializerCoverageTests
             File.Delete(exclude);
         }
 
-        _ = FleetInitializer.Initialize(repo.Root);
+        _ = FleetInitializer.Initialize(repo.Root, new SystemGitProbe());
 
         Assert.Equal(".fleet/\n", File.ReadAllText(exclude));
     }
@@ -496,7 +496,7 @@ public sealed class FleetInitializerCoverageTests
         var exclude = ExcludePath(repo.Root);
         File.WriteAllText(exclude, "foo");
 
-        _ = FleetInitializer.Initialize(repo.Root);
+        _ = FleetInitializer.Initialize(repo.Root, new SystemGitProbe());
 
         Assert.Equal("foo\n.fleet/\n", File.ReadAllText(exclude));
     }
@@ -508,7 +508,7 @@ public sealed class FleetInitializerCoverageTests
         var exclude = ExcludePath(repo.Root);
         File.WriteAllText(exclude, "foo\n");
 
-        _ = FleetInitializer.Initialize(repo.Root);
+        _ = FleetInitializer.Initialize(repo.Root, new SystemGitProbe());
 
         Assert.Equal("foo\n.fleet/\n", File.ReadAllText(exclude));
     }
@@ -520,7 +520,7 @@ public sealed class FleetInitializerCoverageTests
         var exclude = ExcludePath(repo.Root);
         File.WriteAllText(exclude, "  .fleet/  \n");
 
-        _ = FleetInitializer.Initialize(repo.Root);
+        _ = FleetInitializer.Initialize(repo.Root, new SystemGitProbe());
 
         Assert.Equal("  .fleet/  \n", File.ReadAllText(exclude));
     }
@@ -531,7 +531,7 @@ public sealed class FleetInitializerCoverageTests
         using var repo = new TestRepository();
         var probe = new FakeGitProbe { CommonDir = null, InsideWorkTree = true, Branch = "main" };
 
-        var result = FleetInitializer.Initialize(repo.Root, null, null, false, probe);
+        var result = FleetInitializer.Initialize(repo.Root, probe, null, null, false);
 
         Assert.True(File.Exists(result.Board));
         Assert.DoesNotContain(".fleet/", File.ReadAllText(ExcludePath(repo.Root)), StringComparison.Ordinal);
@@ -739,7 +739,7 @@ public sealed class FleetBoardReviewsCoverageTests
     public void StatusIsNotDueWithoutBoard()
     {
         using var temp = new TempDirectory();
-        var reviews = new FleetBoardReviews(temp.Root, new FakeClock(Now));
+        var reviews = new FleetBoardReviews(temp.Root, new FakeClock(Now), new SystemGitProbe());
 
         var status = reviews.Status();
 
@@ -757,7 +757,7 @@ public sealed class FleetBoardReviewsCoverageTests
             FleetRoot.BoardReviewsPath(temp.Root),
             new BoardReviewState { TaskId = "T-0001" });
 
-        var status = new FleetBoardReviews(temp.Root, new FakeClock(Now)).Status();
+        var status = new FleetBoardReviews(temp.Root, new FakeClock(Now), new SystemGitProbe()).Status();
 
         Assert.False(status.Due);
         Assert.Equal("T-0001", status.TaskId);
@@ -769,7 +769,7 @@ public sealed class FleetBoardReviewsCoverageTests
         using var temp = new TempDirectory();
         CoreTestHelpers.CreateBoard(temp.Root);
 
-        var status = new FleetBoardReviews(temp.Root, new FakeClock(Now)).Status();
+        var status = new FleetBoardReviews(temp.Root, new FakeClock(Now), new SystemGitProbe()).Status();
 
         Assert.False(status.Due);
         Assert.Null(status.NextReviewAt);
@@ -782,7 +782,7 @@ public sealed class FleetBoardReviewsCoverageTests
         CoreTestHelpers.CreateBoard(temp.Root);
         _ = CoreTestHelpers.AddReadyTask(temp.Root, "work");
 
-        var status = new FleetBoardReviews(temp.Root, new FakeClock(Now)).Status();
+        var status = new FleetBoardReviews(temp.Root, new FakeClock(Now), new SystemGitProbe()).Status();
 
         Assert.True(status.Due);
         Assert.Null(status.LastReviewedAt);
@@ -797,7 +797,7 @@ public sealed class FleetBoardReviewsCoverageTests
         CoreTestHelpers.CreateBoard(temp.Root);
         _ = CoreTestHelpers.AddReadyTask(temp.Root, "work");
         var path = FleetRoot.BoardReviewsPath(temp.Root);
-        var reviews = new FleetBoardReviews(temp.Root, new FakeClock(Now));
+        var reviews = new FleetBoardReviews(temp.Root, new FakeClock(Now), new SystemGitProbe());
 
         CoreTestHelpers.WriteJson(
             path,
@@ -844,7 +844,7 @@ public sealed class FleetBoardReviewsCoverageTests
         using var temp = new TempDirectory();
         CoreTestHelpers.CreateBoard(temp.Root);
         _ = CoreTestHelpers.AddReadyTask(temp.Root, "work");
-        var reviews = new FleetBoardReviews(temp.Root, new FakeClock(Now));
+        var reviews = new FleetBoardReviews(temp.Root, new FakeClock(Now), new SystemGitProbe());
         _ = reviews.SetTask("T-0001");
 
         var first = reviews.MarkReviewed();
@@ -862,7 +862,7 @@ public sealed class FleetBoardReviewsCoverageTests
     public void SetTaskNormalizesBlank()
     {
         using var temp = new TempDirectory();
-        var reviews = new FleetBoardReviews(temp.Root, new FakeClock(Now));
+        var reviews = new FleetBoardReviews(temp.Root, new FakeClock(Now), new SystemGitProbe());
 
         Assert.Equal("T-0001", reviews.SetTask("T-0001").TaskId);
         Assert.Null(reviews.SetTask("   ").TaskId);
@@ -872,7 +872,7 @@ public sealed class FleetBoardReviewsCoverageTests
     public void LoadHandlesMissingNullAndCorruptState()
     {
         using var temp = new TempDirectory();
-        var reviews = new FleetBoardReviews(temp.Root, new FakeClock(Now));
+        var reviews = new FleetBoardReviews(temp.Root, new FakeClock(Now), new SystemGitProbe());
 
         Assert.Equal(7, reviews.Load().IntervalDays);
 
@@ -894,7 +894,7 @@ public sealed class FleetBoardReviewsCoverageTests
         using var temp = new TempDirectory();
         var lockPath = Path.Combine(temp.Root, FleetRoot.FleetDir, "board-review.lock");
         Directory.CreateDirectory(Path.GetDirectoryName(lockPath)!);
-        var reviews = new FleetBoardReviews(temp.Root, new FakeClock(Now, Now, Now.AddMinutes(1)));
+        var reviews = new FleetBoardReviews(temp.Root, new FakeClock(Now, Now, Now.AddMinutes(1)), new SystemGitProbe());
 
         using (var held = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
         {
@@ -1154,7 +1154,7 @@ file sealed class FakeGitProbe : IGitProbe
 
     public string? Branch { get; init; } = "main";
 
-    public string? Out(string root, IReadOnlyList<string> arguments, string? fallback = null) => CommonDir;
+    public string? Out(string root, IReadOnlyList<string> arguments) => CommonDir;
 
     public bool IsInsideWorkTree(string root) => InsideWorkTree;
 

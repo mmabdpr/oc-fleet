@@ -859,9 +859,9 @@ internal interface IRootLocator
     string Find(string? explicitRoot);
 }
 
-internal sealed class FleetRootLocator : IRootLocator
+internal sealed class FleetRootLocator(IGitProbe git) : IRootLocator
 {
-    public string Find(string? explicitRoot) => FleetRoot.Find(explicitRoot);
+    public string Find(string? explicitRoot) => FleetRoot.Find(explicitRoot, git);
 }
 
 internal interface IDaemonFileSystem
@@ -946,16 +946,11 @@ internal interface IBoardStatusSource
 
 internal sealed class FleetBoardStatusSource(OcFleet.Core.IBoardSource boards) : IBoardStatusSource
 {
-    public FleetBoardStatusSource()
-        : this(new SqliteBoardSource())
-    {
-    }
-
     public BoardStatus Status(string root)
     {
         var board = boards.Open(root);
         var status = new BoardQueryHandler(new FleetBoardReadAdapter(board)).Status().Status;
-        var pause = new FleetLoop(root).PauseState();
+        var pause = new FleetLoop(root, boards, new SqliteBoardProbe()).PauseState();
         if (!pause.Paused)
         {
             return status;

@@ -1491,7 +1491,7 @@ public sealed class LifecycleCoverageTests
                 GitRunner.Ensure(Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
             }
 
-            _ = FleetInitializer.Initialize(Root);
+            _ = FleetInitializer.Initialize(Root, new SystemGitProbe());
         }
 
         public string Root { get; }

@@ -25,6 +25,7 @@ public sealed class GitPortTests
         // Assert
         Assert.True(hasRemote);
         var call = Assert.Single(git.OutCalls);
+        Assert.Equal(temp.Root, call.Root);
         Assert.Equal(["remote", "get-url", "origin"], call.Arguments);
     }
 
@@ -43,6 +44,7 @@ public sealed class GitPortTests
         // Assert
         Assert.Equal("fleet/integration", baseRef);
         Assert.Contains("fleet/integration", git.RefExistsCalls.Select(call => call.Reference));
+        Assert.All(git.RefExistsCalls, call => Assert.Equal(temp.Root, call.Root));
     }
 
     [Fact]
@@ -60,6 +62,7 @@ public sealed class GitPortTests
         // Assert
         Assert.Equal(expectedPath, path);
         var call = Assert.Single(git.RunCalls);
+        Assert.Equal(temp.Root, call.Root);
         Assert.Equal(
             ["worktree", "add", "-b", "fleet/T-1", expectedPath, "HEAD"],
             call.Arguments);
@@ -83,7 +86,9 @@ public sealed class GitPortTests
         // Assert
         Assert.Equal(42, snapshot.TrackedFiles);
         Assert.Contains(git.OutCalls, call => call.Arguments.SequenceEqual(["rev-parse", "HEAD"]));
-        Assert.Single(git.ListPathsCalls);
+        Assert.All(git.OutCalls, call => Assert.Equal(temp.Root, call.Root));
+        var listing = Assert.Single(git.ListPathsCalls);
+        Assert.Equal(temp.Root, listing.Root);
     }
 
     [Fact]
@@ -100,7 +105,62 @@ public sealed class GitPortTests
 
         // Assert
         Assert.True(board.HasRemote);
-        Assert.Single(git.OutCalls);
+        var call = Assert.Single(git.OutCalls);
+        Assert.Equal(temp.Root, call.Root);
+    }
+
+    [Fact]
+    public void CapacityProbeUsesTheComposedGitPort()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var git = new FakeGit { ListPathsResult = new PathListing(3, ["a.txt"]) };
+        var probe = new OcFleet.Engine.FleetCapacityProbe(git);
+
+        // Act
+        var plan = probe.Plan(temp.Root, FleetConfig.Load(temp.Root));
+
+        // Assert
+        Assert.Equal(3, plan.Snapshot.TrackedFiles);
+        var call = Assert.Single(git.ListPathsCalls);
+        Assert.Equal(temp.Root, call.Root);
+    }
+
+    [Fact]
+    public void DoctorProbeUsesTheComposedGitPort()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var git = new FakeGit { ListPathsResult = new PathListing(5, ["a.txt"]) };
+        var probe = new OcFleet.Cli.SystemDoctorProbe(git);
+
+        // Act
+        var plan = probe.PlanCapacity(temp.Root, FleetConfig.Load(temp.Root));
+
+        // Assert
+        Assert.Equal(5, plan.Snapshot.TrackedFiles);
+        var call = Assert.Single(git.ListPathsCalls);
+        Assert.Equal(temp.Root, call.Root);
+    }
+
+    [Fact]
+    public void SyncProviderFactoryUsesTheComposedGitPort()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var git = new FakeGit();
+        var factory = new SyncProviderFactory(temp.Root, git);
+        var writer = factory.CreateWriter("gitlab");
+        var config = new FleetSyncConfig { Provider = "gitlab" };
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => writer.Discover(config));
+
+        // Assert
+        Assert.Equal("sync_board_missing", error.Code);
+        var call = Assert.Single(git.OutCalls);
+        Assert.Equal(temp.Root, call.Root);
+        Assert.Equal(["remote", "get-url", "origin"], call.Arguments);
     }
 
     // ------------------------------------------------------------ contract
@@ -118,6 +178,21 @@ public sealed class GitPortTests
         // Assert
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("true", result.StdOut.Trim());
+    }
+
+    [Fact]
+    public void SystemGitProbeRunReportsANonzeroExitCodeForAMissingRef()
+    {
+        // Arrange
+        using var repo = new GitRepoFixture();
+        var git = new SystemGitProbe();
+
+        // Act
+        var result = git.Run(repo.Root, "rev-parse", "--verify", "missing-ref");
+
+        // Assert
+        Assert.NotEqual(0, result.ExitCode);
+        Assert.False(string.IsNullOrWhiteSpace(result.StdErr));
     }
 
     [Fact]
@@ -357,7 +432,8 @@ public sealed class GitPortTests
             File.WriteAllText(Path.Combine(Root, "README.md"), "git port\n");
             GitRunner.Ensure(Root, "add", "README.md");
             GitRunner.Ensure(Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
-            Head = GitRunner.Out(Root, ["rev-parse", "HEAD"])!;
+            Head = GitRunner.Out(Root, ["rev-parse", "HEAD"])
+                   ?? throw new InvalidOperationException("git rev-parse HEAD returned no output");
         }
 
         public string Root { get; }

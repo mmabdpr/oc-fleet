@@ -25,12 +25,12 @@ public static class FleetRoot
     public const string SyncStateName = "state.json";
     public const string SyncLockName = "sync.lock";
 
-    public static string Find(string? explicitRoot = null) =>
+    public static string Find(string? explicitRoot, IGitProbe git) =>
         Find(
             explicitRoot,
             Environment.GetEnvironmentVariable("FLEET_ROOT"),
             Environment.CurrentDirectory,
-            new SystemGitProbe());
+            git);
 
     internal static string Find(
         string? explicitRoot,
@@ -92,9 +92,7 @@ public static class FleetRoot
             ? Path.GetFullPath(Environment.CurrentDirectory)
             : Path.GetFullPath(ExpandHome(root));
 
-    public static string CanonicalRoot(string start) => CanonicalRoot(start, new SystemGitProbe());
-
-    internal static string CanonicalRoot(string start, IGitProbe git)
+    public static string CanonicalRoot(string start, IGitProbe git)
     {
         var current = Path.GetFullPath(start);
         var common = git.Out(current, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
@@ -176,7 +174,7 @@ public static class FleetRoot
 
 public interface IGitProbe
 {
-    string? Out(string root, IReadOnlyList<string> arguments, string? fallback = null);
+    string? Out(string root, IReadOnlyList<string> arguments);
 
     bool IsInsideWorkTree(string root);
 
@@ -184,9 +182,9 @@ public interface IGitProbe
 }
 
 /// <summary>
-/// System git adapter. Entry points wire one instance into the board, capacity,
-/// and sync graphs; the parameterless Core overloads keep a default for callers
-/// that do not own the object graph.
+/// System git adapter. Composition roots own one instance and inject it into
+/// the board, capacity, sync, and initialization graphs; Core has no default
+/// adapter.
 /// </summary>
 public sealed class SystemGitProbe : IGit, IGitProbe
 {
@@ -194,6 +192,9 @@ public sealed class SystemGitProbe : IGit, IGitProbe
 
     public string? Out(string root, IReadOnlyList<string> arguments, string? fallback = null) =>
         GitRunner.Out(root, arguments, fallback);
+
+    string? IGitProbe.Out(string root, IReadOnlyList<string> arguments) =>
+        GitRunner.Out(root, arguments);
 
     public bool BranchExists(string root, string branch) => GitRunner.BranchExists(root, branch);
 

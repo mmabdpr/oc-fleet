@@ -17,11 +17,6 @@ public sealed record CapacitySnapshot
     public required long FreeDiskBytes { get; init; }
     public required int TrackedFiles { get; init; }
 
-    public static CapacitySnapshot Detect(string root) => Detect(root, new SystemGitProbe(), new SystemCapacityHost());
-
-    internal static CapacitySnapshot Detect(string root, ICapacityHost host) =>
-        Detect(root, new SystemGitProbe(), host);
-
     public static CapacitySnapshot Detect(string root, IGit git) => Detect(root, git, new SystemCapacityHost());
 
     internal static CapacitySnapshot Detect(string root, IGit git, ICapacityHost host)

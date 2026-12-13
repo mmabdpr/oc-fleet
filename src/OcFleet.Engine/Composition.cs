@@ -16,7 +16,7 @@ internal static class Composition
         var git = new SystemGitProbe();
         var engineGit = new FleetGitRunner();
         var processes = new SystemEngineProcesses();
-        var capacity = new FleetCapacityProbe();
+        var capacity = new FleetCapacityProbe(git);
         var configs = new FleetConfigLoader();
         var clock = new SystemEngineClock();
         return new EngineHost(
@@ -33,6 +33,7 @@ internal static class Composition
                 clock,
                 new SqliteBoardSource(git),
                 new SqliteBoardStoreFactory(),
-                new SqliteBoardProbe()));
+                new SqliteBoardProbe(),
+                git));
     }
 }

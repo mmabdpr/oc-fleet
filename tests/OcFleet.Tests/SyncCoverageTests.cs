@@ -15,7 +15,7 @@ public sealed class SyncCoverageTests
     {
         using var repo = new TestRepo();
 
-        var plan = new FleetSyncService(repo.Root).Plan();
+        var plan = new FleetSyncService(repo.Root, new SystemGitProbe()).Plan();
 
         Assert.Equal("github", plan.Provider);
         Assert.False(plan.Enabled);
@@ -38,7 +38,7 @@ public sealed class SyncCoverageTests
             },
         };
 
-        var plan = new FleetSyncService(repo.Root, provider).Plan(Config());
+        var plan = new FleetSyncService(repo.Root, new SystemGitProbe(), provider).Plan(Config());
 
         Assert.False(plan.Discovered);
         Assert.True(plan.RequiresConfirmation);
@@ -56,7 +56,7 @@ public sealed class SyncCoverageTests
             Board = new RemoteBoard { Provider = "github", Exists = false },
         };
 
-        var plan = new FleetSyncService(repo.Root, provider).Plan(Config());
+        var plan = new FleetSyncService(repo.Root, new SystemGitProbe(), provider).Plan(Config());
 
         Assert.False(plan.Discovered);
         Assert.Equal(["remote board is unavailable; no import or export is possible"], plan.Warnings);
@@ -69,7 +69,7 @@ public sealed class SyncCoverageTests
         using var repo = new TestRepo();
         var provider = new FakeProvider();
 
-        var plan = new FleetSyncService(repo.Root, provider).Plan(Config());
+        var plan = new FleetSyncService(repo.Root, new SystemGitProbe(), provider).Plan(Config());
 
         Assert.True(plan.Discovered);
         Assert.Empty(plan.Actions);
@@ -88,7 +88,7 @@ public sealed class SyncCoverageTests
             provider.Items.Add(Issue(index.ToString(System.Globalization.CultureInfo.InvariantCulture), $"issue {index}"));
         }
 
-        var service = new FleetSyncService(repo.Root, provider);
+        var service = new FleetSyncService(repo.Root, new SystemGitProbe(), provider);
         _ = service.Enable(Config(), confirmed: true);
         _ = service.Now();
 
@@ -168,7 +168,7 @@ public sealed class SyncCoverageTests
         using var repo = new TestRepo();
         var provider = new FakeProvider();
         provider.Items.Add(Issue("201", "linked issue"));
-        var service = new FleetSyncService(repo.Root, provider);
+        var service = new FleetSyncService(repo.Root, new SystemGitProbe(), provider);
         _ = service.Enable(Config() with { Mode = "import" }, confirmed: true);
         _ = service.Now();
 
@@ -224,7 +224,7 @@ public sealed class SyncCoverageTests
             ],
         });
 
-        var plan = new FleetSyncService(repo.Root, provider).Plan(Config() with
+        var plan = new FleetSyncService(repo.Root, new SystemGitProbe(), provider).Plan(Config() with
         {
             ImportNew = false,
             ExportNew = true,
@@ -247,7 +247,7 @@ public sealed class SyncCoverageTests
         using var repo = new TestRepo();
         var provider = new FakeProvider();
 
-        var plan = new FleetSyncService(repo.Root, provider).Plan(Config() with { CloseRemoteOnDone = true });
+        var plan = new FleetSyncService(repo.Root, new SystemGitProbe(), provider).Plan(Config() with { CloseRemoteOnDone = true });
 
         Assert.Contains(plan.Warnings, warning => warning.Contains("close_remote_on_done", StringComparison.Ordinal));
     }
@@ -258,7 +258,7 @@ public sealed class SyncCoverageTests
         using var repo = new TestRepo();
         var provider = new FakeProvider();
         provider.Items.Add(Issue("410", "policy issue"));
-        var service = new FleetSyncService(repo.Root, provider);
+        var service = new FleetSyncService(repo.Root, new SystemGitProbe(), provider);
         _ = service.Enable(Config(), confirmed: true);
         _ = service.Now();
         var board = TestBoards.Open(repo.Root);
@@ -290,7 +290,7 @@ public sealed class SyncCoverageTests
             ],
         });
 
-        var status = new FleetSyncService(repo.Root, new FakeProvider()).Status();
+        var status = new FleetSyncService(repo.Root, new SystemGitProbe(), new FakeProvider()).Status();
 
         Assert.False(status.ConfigExists);
         Assert.Equal(2, status.LinkCount);
@@ -302,7 +302,7 @@ public sealed class SyncCoverageTests
     public void EnableNormalizesProviderModeMappingAndPolicy()
     {
         using var repo = new TestRepo();
-        var service = new FleetSyncService(repo.Root, new FakeProvider());
+        var service = new FleetSyncService(repo.Root, new SystemGitProbe(), new FakeProvider());
         var mapping = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             [" Backlog "] = " Inbox ",
@@ -339,7 +339,7 @@ public sealed class SyncCoverageTests
     public void EnableFillsDefaultMappingForEmptyMappingAndBlankProvider()
     {
         using var repo = new TestRepo();
-        var service = new FleetSyncService(repo.Root, new FakeProvider());
+        var service = new FleetSyncService(repo.Root, new SystemGitProbe(), new FakeProvider());
 
         var status = service.Enable(
             Config() with
@@ -369,7 +369,7 @@ public sealed class SyncCoverageTests
     public void EnableAcceptsEveryModeAlias(string? mode, string expected)
     {
         using var repo = new TestRepo();
-        var service = new FleetSyncService(repo.Root, new FakeProvider());
+        var service = new FleetSyncService(repo.Root, new SystemGitProbe(), new FakeProvider());
 
         var status = service.Enable(Config() with { Mode = mode! }, confirmed: true);
 
@@ -380,7 +380,7 @@ public sealed class SyncCoverageTests
     public void EnableRejectsUnsupportedProviderModeAndPolicy()
     {
         using var repo = new TestRepo();
-        var service = new FleetSyncService(repo.Root, new FakeProvider());
+        var service = new FleetSyncService(repo.Root, new SystemGitProbe(), new FakeProvider());
 
         var provider = Assert.Throws<FleetException>(() =>
             service.Enable(Config() with { Provider = "bitbucket" }, confirmed: true));
@@ -403,7 +403,7 @@ public sealed class SyncCoverageTests
         using var repo = new TestRepo();
         var provider = new FakeProvider();
 
-        var error = Assert.Throws<FleetException>(() => new FleetSyncService(repo.Root, provider).Now());
+        var error = Assert.Throws<FleetException>(() => new FleetSyncService(repo.Root, new SystemGitProbe(), provider).Now());
 
         Assert.Equal("sync_disabled", error.Code);
         Assert.Contains("sync is disabled", error.Message, StringComparison.Ordinal);
@@ -418,7 +418,7 @@ public sealed class SyncCoverageTests
         var store = new FleetSyncStore(repo.Root);
         store.SaveConfig(Config() with { Enabled = true });
         using var syncLock = new HandshakeSyncLock(store);
-        var service = new FleetSyncService(repo.Root, provider, syncLock);
+        var service = new FleetSyncService(repo.Root, provider, syncLock, new SystemGitProbe());
 
         var pending = Task.Run(() => service.Now());
         Assert.True(syncLock.Waiting.Wait(TimeSpan.FromSeconds(30)), "sync never reached the lock handshake");
@@ -437,7 +437,7 @@ public sealed class SyncCoverageTests
     {
         using var repo = new TestRepo();
         var provider = new FakeProvider();
-        var service = new FleetSyncService(repo.Root, provider);
+        var service = new FleetSyncService(repo.Root, new SystemGitProbe(), provider);
         _ = service.Enable(Config(), confirmed: true);
 
         provider.Board = new RemoteBoard { Provider = "github", Exists = false };
@@ -459,7 +459,7 @@ public sealed class SyncCoverageTests
         provider.Items.Add(Issue("401", "remote dry run"));
         var board = TestBoards.Open(repo.Root);
         _ = board.AddTask(new AddTaskRequest { Title = "local dry run", Acceptance = "done" });
-        var service = new FleetSyncService(repo.Root, provider);
+        var service = new FleetSyncService(repo.Root, new SystemGitProbe(), provider);
         _ = service.Enable(Config() with { ExportNew = true }, confirmed: true);
 
         using var held = new FileStream(
@@ -486,7 +486,7 @@ public sealed class SyncCoverageTests
         using var repo = new TestRepo();
         var provider = new FakeProvider();
         provider.Items.Add(Issue("402", "about to vanish"));
-        var service = new FleetSyncService(repo.Root, provider);
+        var service = new FleetSyncService(repo.Root, new SystemGitProbe(), provider);
         _ = service.Enable(Config(), confirmed: true);
         _ = service.Now();
         provider.Items.Clear();
@@ -513,7 +513,7 @@ public sealed class SyncCoverageTests
         using var repo = new TestRepo();
         var provider = new FakeProvider();
         provider.Items.Add(Issue("403", "becomes a pull request"));
-        var service = new FleetSyncService(repo.Root, provider);
+        var service = new FleetSyncService(repo.Root, new SystemGitProbe(), provider);
         _ = service.Enable(Config(), confirmed: true);
         _ = service.Now();
         Replace(provider, "403", item => item with { IsPullRequest = true });
@@ -542,7 +542,7 @@ public sealed class SyncCoverageTests
                 new SyncLink { TaskId = "T-9999", Provider = "github", RemoteId = "404", RemoteNumber = "404" },
             ],
         });
-        var service = new FleetSyncService(repo.Root, provider);
+        var service = new FleetSyncService(repo.Root, new SystemGitProbe(), provider);
         _ = service.Enable(Config() with { ImportNew = false }, confirmed: true);
 
         var dry = service.Now(dryRun: true);
@@ -581,7 +581,7 @@ public sealed class SyncCoverageTests
                 },
             ],
         });
-        var service = new FleetSyncService(repo.Root, provider);
+        var service = new FleetSyncService(repo.Root, new SystemGitProbe(), provider);
         _ = service.Enable(Config() with { ImportNew = false }, confirmed: true);
 
         var dry = service.Now(dryRun: true);
@@ -611,7 +611,7 @@ public sealed class SyncCoverageTests
         using var repo = new TestRepo();
         var provider = new FakeProvider();
         provider.Items.Add(Issue("406", "pull me"));
-        var service = new FleetSyncService(repo.Root, provider);
+        var service = new FleetSyncService(repo.Root, new SystemGitProbe(), provider);
         _ = service.Enable(Config(), confirmed: true);
         _ = service.Now();
         var task = Assert.Single(TestBoards.Open(repo.Root).ListTasks());
@@ -641,7 +641,7 @@ public sealed class SyncCoverageTests
         using var repo = new TestRepo();
         var provider = new FakeProvider();
         provider.Items.Add(Issue("407", "done task"));
-        var service = new FleetSyncService(repo.Root, provider);
+        var service = new FleetSyncService(repo.Root, new SystemGitProbe(), provider);
         _ = service.Enable(Config(), confirmed: true);
         _ = service.Now();
         var task = Assert.Single(TestBoards.Open(repo.Root).ListTasks());
@@ -674,7 +674,7 @@ public sealed class SyncCoverageTests
         using var repo = new TestRepo();
         var provider = new FakeProvider();
         provider.Items.Add(Issue("408", "import mode issue"));
-        var service = new FleetSyncService(repo.Root, provider);
+        var service = new FleetSyncService(repo.Root, new SystemGitProbe(), provider);
         _ = service.Enable(Config() with { Mode = "import", ExportNew = true }, confirmed: true);
         _ = service.Now();
         var board = TestBoards.Open(repo.Root);
@@ -723,7 +723,7 @@ public sealed class SyncCoverageTests
                 },
             ],
         });
-        var service = new FleetSyncService(repo.Root, provider);
+        var service = new FleetSyncService(repo.Root, new SystemGitProbe(), provider);
         _ = service.Enable(Config() with { ImportNew = false, ExportNew = true, Mode = "export" }, confirmed: true);
 
         var result = service.Now();
@@ -746,7 +746,7 @@ public sealed class SyncCoverageTests
         using var repo = new TestRepo();
         var provider = new FakeProvider();
         provider.Items.Add(Issue("411", "cancelled export"));
-        var service = new FleetSyncService(repo.Root, provider);
+        var service = new FleetSyncService(repo.Root, new SystemGitProbe(), provider);
         _ = service.Enable(Config(), confirmed: true);
         _ = service.Now();
         var task = Assert.Single(TestBoards.Open(repo.Root).ListTasks());
@@ -764,7 +764,7 @@ public sealed class SyncCoverageTests
     {
         using var repo = new TestRepo();
         var provider = new FakeProvider();
-        var service = new FleetSyncService(repo.Root, provider);
+        var service = new FleetSyncService(repo.Root, new SystemGitProbe(), provider);
         _ = service.Enable(Config(), confirmed: true);
 
         var status = service.Disable();
@@ -939,7 +939,7 @@ public sealed class SyncCoverageTests
             File.WriteAllText(Path.Combine(Root, "README.md"), "test\n");
             GitRunner.Ensure(Root, "add", "README.md");
             GitRunner.Ensure(Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
-            _ = FleetInitializer.Initialize(Root);
+            _ = FleetInitializer.Initialize(Root, new SystemGitProbe());
         }
 
         public string Root { get; }

@@ -19,7 +19,9 @@ namespace OcFleet.Tests;
 /// - hand-written production classes are sealed; abstract classes remain the
 ///   only intentional inheritance point;
 /// - production source does not reach for a service locator;
-/// - Core does not construct the external effect adapters directly.
+/// - Core does not construct the external effect adapters directly. Git is a
+///   narrow port (<c>IGit</c>/<c>IGitProbe</c>) wired once by each composition
+///   root; Core has no default <c>SystemGitProbe</c> construction.
 ///
 /// Deferred with rationale:
 /// - The remaining read-only <c>Instance</c> singletons on boundary adapters
@@ -268,6 +270,7 @@ public sealed class ArchitectureTests
             "SyncCli",
             "SystemDeliveryFileSystem",
             "SystemDeliveryProcess",
+            "SystemGitProbe",
             "SystemSyncClock",
             "SystemSyncProcess",
         };
