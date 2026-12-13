@@ -464,13 +464,6 @@ public interface IClock
     void Sleep(TimeSpan duration);
 }
 
-public sealed class SystemClock : IClock
-{
-    public DateTimeOffset UtcNow => DateTimeOffset.UtcNow;
-
-    public void Sleep(TimeSpan duration) => Thread.Sleep(duration);
-}
-
 public static class FleetTime
 {
     public static string Format(DateTimeOffset value) =>

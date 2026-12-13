@@ -16,7 +16,9 @@ internal static class TestClocks
 }
 
 /// <summary>
-/// Deterministic clock that records sleeps and can be advanced by tests.
+/// Deterministic clock that records sleeps and advances its own time by the
+/// slept duration, so a deadline loop driven by <see cref="TestClocks.Fixed"/>
+/// terminates the same way it would against the real clock.
 /// </summary>
 internal sealed class TestClock(DateTimeOffset utcNow) : IClock
 {
@@ -24,7 +26,34 @@ internal sealed class TestClock(DateTimeOffset utcNow) : IClock
 
     public List<TimeSpan> Sleeps { get; } = [];
 
-    public void Sleep(TimeSpan duration) => Sleeps.Add(duration);
+    public void Sleep(TimeSpan duration)
+    {
+        Sleeps.Add(duration);
+        UtcNow += duration;
+    }
 
     public void Advance(TimeSpan duration) => UtcNow += duration;
+}
+
+/// <summary>
+/// Boundary kind (R-0003): state-based unit test of the deterministic clock
+/// test helper. A fixed clock that does not move on sleep would spin any
+/// deadline loop under test.
+/// </summary>
+public sealed class TestClockTests
+{
+    [Fact]
+    public void SleepAdvancesUtcNowByTheSleptDuration()
+    {
+        // Arrange
+        var clock = TestClocks.Fixed("2026-01-02T03:04:05Z");
+        var start = clock.UtcNow;
+
+        // Act
+        clock.Sleep(TimeSpan.FromSeconds(30));
+
+        // Assert
+        Assert.Equal(start.AddSeconds(30), clock.UtcNow);
+        Assert.Equal([TimeSpan.FromSeconds(30)], clock.Sleeps);
+    }
 }
