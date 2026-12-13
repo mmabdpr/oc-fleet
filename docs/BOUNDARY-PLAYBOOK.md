@@ -780,6 +780,18 @@ present and green, and reports the exact commands and exit codes. A missing,
 skipped, or excluded boundary test on a task that declares one is a FAIL, not a
 note.
 
+## 13. Reference skeleton
+
+A runnable reference skeleton for both stacks lives in
+`docs/examples/boundary-skeleton/` ([README](examples/boundary-skeleton/README.md)).
+The C# fixture and the TypeScript fixture each contain a narrow port, a pure
+state-based subject, an application class that receives its collaborator from a
+composition root, a file adapter wrapped in the port and tested at its real
+boundary, a shared contract suite, and an architecture guard with negative
+probes for unowned-type doubles and static mutable state. Both fixtures run
+their own build, typecheck, test, and 100% coverage commands; they are not part
+of the product solution or its coverage denominator.
+
 ## Primary sources
 
 The boundary-testing and Dependency Inversion Principle vocabulary in this
