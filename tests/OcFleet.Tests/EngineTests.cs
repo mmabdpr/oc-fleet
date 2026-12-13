@@ -140,6 +140,32 @@ public sealed class EngineTests
     }
 
     [Fact]
+    public async Task Host_RoutesStatusAndBoardTasksToTheirOwnRootEngines()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        harness.Console.Enqueue("{\"id\":\"s\",\"method\":\"status\",\"params\":{\"root\":\"/one\"}}");
+        harness.Console.Enqueue("{\"id\":\"b\",\"method\":\"board_tasks\",\"params\":{\"root\":\"/two\"}}");
+        harness.Factory.EngineFor("/one").Handler = (_, _) => new { root = "/one", backlog = 1 };
+        harness.Factory.EngineFor("/two").Handler = (_, _) => new[] { new { title = "beta-only task" } };
+
+        // Act
+        var code = await harness.Run();
+
+        // Assert
+        Assert.Equal(0, code);
+        Assert.Equal(["/one", "/two"], harness.Factory.Created);
+        var responses = harness.Console.Responses();
+        Assert.Equal("/one", responses[0].GetProperty("result").GetProperty("root").GetString());
+        Assert.Equal(1, responses[0].GetProperty("result").GetProperty("backlog").GetInt32());
+        Assert.Equal(
+            "beta-only task",
+            responses[1].GetProperty("result")[0].GetProperty("title").GetString());
+        Assert.Equal("status", harness.Factory.EngineFor("/one").Calls.Single().Method);
+        Assert.Equal("board_tasks", harness.Factory.EngineFor("/two").Calls.Single().Method);
+    }
+
+    [Fact]
     public async Task Host_ParamsRootWinsAndWhitespaceOrNonStringRootsFallBack()
     {
         // Arrange
@@ -1356,6 +1382,123 @@ public sealed class EngineTests
     }
 
     [Fact]
+    public void TaskCommandAdapter_AddAttachment_WritesBytesThroughTheBoard()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = TestBoards.Open(repo.Root);
+        var task = board.AddTask(new AddTaskRequest { Title = "Attachment host" });
+        var adapter = new FleetBoardTaskCommandAdapter(board);
+
+        // Act
+        var attachment = adapter.AddAttachment(new AddAttachmentRequest
+        {
+            TaskId = task.Id,
+            FileName = "notes.txt",
+            MediaType = "text/plain",
+            Content = "hello"u8.ToArray(),
+        });
+
+        // Assert
+        Assert.Equal(task.Id, attachment.TaskId);
+        Assert.Equal("notes.txt", attachment.OriginalFileName);
+        Assert.Equal("hello"u8.ToArray(), board.OpenAttachment(task.Id, attachment.Id));
+    }
+
+    [Fact]
+    public void TaskCommandAdapter_RemoveAttachment_RemovesBytesThroughTheBoard()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = TestBoards.Open(repo.Root);
+        var task = board.AddTask(new AddTaskRequest { Title = "Attachment host" });
+        var attachment = board.AddAttachment(new AddAttachmentRequest
+        {
+            TaskId = task.Id,
+            FileName = "notes.txt",
+            MediaType = "text/plain",
+            Content = "hello"u8.ToArray(),
+        });
+        var adapter = new FleetBoardTaskCommandAdapter(board);
+
+        // Act
+        adapter.RemoveAttachment(task.Id, attachment.Id, "tester");
+
+        // Assert
+        Assert.Empty(board.ListAttachments(task.Id));
+    }
+
+    [Fact]
+    public void DetailReadAdapter_ReadAttachments_ReturnsTaskAttachments()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = TestBoards.Open(repo.Root);
+        var task = board.AddTask(new AddTaskRequest { Title = "Attachment host" });
+        var attachment = board.AddAttachment(new AddAttachmentRequest
+        {
+            TaskId = task.Id,
+            FileName = "notes.txt",
+            MediaType = "text/plain",
+            Content = "hello"u8.ToArray(),
+        });
+        var adapter = new FleetBoardDetailReadAdapter(board);
+
+        // Act
+        var attachments = adapter.ReadAttachments(task.Id);
+
+        // Assert
+        Assert.Equal(attachment.Id, Assert.Single(attachments).Id);
+    }
+
+    [Fact]
+    public void DetailReadAdapter_ReadAttachment_ReturnsMetadata()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = TestBoards.Open(repo.Root);
+        var task = board.AddTask(new AddTaskRequest { Title = "Attachment host" });
+        var attachment = board.AddAttachment(new AddAttachmentRequest
+        {
+            TaskId = task.Id,
+            FileName = "notes.txt",
+            MediaType = "text/plain",
+            Content = "hello"u8.ToArray(),
+        });
+        var adapter = new FleetBoardDetailReadAdapter(board);
+
+        // Act
+        var loaded = adapter.ReadAttachment(task.Id, attachment.Id);
+
+        // Assert
+        Assert.Equal(attachment.Id, loaded.Id);
+        Assert.Equal("notes.txt", loaded.OriginalFileName);
+    }
+
+    [Fact]
+    public void DetailReadAdapter_ReadAttachmentContent_ReturnsStoredBytes()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = TestBoards.Open(repo.Root);
+        var task = board.AddTask(new AddTaskRequest { Title = "Attachment host" });
+        var attachment = board.AddAttachment(new AddAttachmentRequest
+        {
+            TaskId = task.Id,
+            FileName = "notes.txt",
+            MediaType = "text/plain",
+            Content = "hello"u8.ToArray(),
+        });
+        var adapter = new FleetBoardDetailReadAdapter(board);
+
+        // Act
+        var content = adapter.ReadAttachmentContent(task.Id, attachment.Id);
+
+        // Assert
+        Assert.Equal("hello"u8.ToArray(), content);
+    }
+
+    [Fact]
     public void RulesAdapter_List_ReturnsEmptyForNewBoard()
     {
         // Arrange
@@ -2177,6 +2320,22 @@ public sealed class EngineTests
     }
 
     [Fact]
+    public void Dispatch_Status_ReportsBoardCountsFromItsOwnRoot()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Board.Status = MakeStatus(new StatusCounts { Backlog = 1 });
+
+        // Act
+        var result = Json(harness.Dispatch("status"));
+
+        // Assert
+        Assert.Equal("/root", result.GetProperty("root").GetString());
+        Assert.Equal(1, result.GetProperty("counts").GetProperty("backlog").GetInt32());
+        Assert.Equal(["/root"], harness.Boards.Opened);
+    }
+
+    [Fact]
     public void Dispatch_Status_PausedOverridesTickState()
     {
         // Arrange
@@ -2280,6 +2439,8 @@ public sealed class EngineTests
         Assert.Equal("2026-01-01T00:00:00Z", result[0].GetProperty("created_at").GetString());
         Assert.Equal(JsonValueKind.Null, result[0].GetProperty("completed_at").ValueKind);
         Assert.Equal("2026-01-01T12:00:00Z", result[0].GetProperty("started_at").GetString());
+        Assert.Equal(["/root"], harness.Boards.Opened);
+        Assert.Equal(["board_tasks"], harness.Board.Calls);
     }
 
     [Fact]
@@ -3799,6 +3960,158 @@ public sealed class EngineTests
         // Assert
         var fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("missing session", fleetException.Message);
+    }
+
+    [Fact]
+    public void Dispatch_AttachFile_ForwardsDecodedContentAndMetadata()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        var content = Convert.ToBase64String(Encoding.UTF8.GetBytes("hello"));
+
+        // Act
+        var result = Json(harness.Dispatch(
+            "attach_file",
+            Parse($$"""
+            {"id":"T-0001","file_name":"notes.txt","media_type":"text/plain","content":"{{content}}"}
+            """)));
+
+        // Assert
+        var request = harness.Board.LastAttachmentRequest!;
+        Assert.Equal("T-0001", request.TaskId);
+        Assert.Equal("notes.txt", request.FileName);
+        Assert.Equal("text/plain", request.MediaType);
+        Assert.Equal("hello"u8.ToArray(), request.Content);
+        Assert.Equal("opencode", request.Actor);
+        Assert.Equal("A-1", result.GetProperty("id").GetString());
+        Assert.Equal("T-0001", result.GetProperty("task_id").GetString());
+        Assert.Equal("notes.txt", result.GetProperty("original_file_name").GetString());
+        Assert.Equal("text/plain", result.GetProperty("media_type").GetString());
+        Assert.Equal(6, result.GetProperty("byte_size").GetInt64());
+    }
+
+    [Fact]
+    public void Dispatch_Attachments_ForwardsTaskIdAndReturnsMetadata()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Board.AttachmentList = [MakeAttachment()];
+
+        // Act
+        var result = Json(harness.Dispatch("attachments", Parse("{\"id\":\"T-0001\"}")));
+
+        // Assert
+        Assert.Equal(["attachments"], harness.Board.Calls);
+        Assert.Equal("T-0001", harness.Board.LastId);
+        var item = Assert.Single(result.EnumerateArray());
+        Assert.Equal("notes.txt", item.GetProperty("original_file_name").GetString());
+        Assert.Equal("text/plain", item.GetProperty("media_type").GetString());
+    }
+
+    [Fact]
+    public void Dispatch_OpenAttachment_ForwardsIdsAndReturnsBase64Content()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Board.AttachmentContent = "hello"u8.ToArray();
+
+        // Act
+        var result = Json(harness.Dispatch(
+            "open_attachment",
+            Parse("{\"id\":\"T-0001\",\"attachment_id\":\"A-1\"}")));
+
+        // Assert
+        Assert.Equal(["get_attachment", "open_attachment"], harness.Board.Calls);
+        Assert.Equal("T-0001", harness.Board.LastId);
+        Assert.Equal("A-1", harness.Board.LastAttachmentId);
+        Assert.Equal("A-1", result.GetProperty("attachment").GetProperty("id").GetString());
+        Assert.Equal(
+            "hello",
+            Encoding.UTF8.GetString(Convert.FromBase64String(
+                result.GetProperty("content_base64").GetString()!)));
+    }
+
+    [Fact]
+    public void Dispatch_RemoveAttachment_ForwardsIdsAndActor()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var result = Json(harness.Dispatch(
+            "remove_attachment",
+            Parse("{\"id\":\"T-0001\",\"attachment_id\":\"A-1\"}")));
+
+        // Assert
+        Assert.Equal(["remove_attachment"], harness.Board.Calls);
+        Assert.Equal("T-0001", harness.Board.LastId);
+        Assert.Equal("A-1", harness.Board.LastAttachmentId);
+        Assert.Equal("opencode", harness.Board.LastActor);
+        Assert.True(result.GetProperty("removed").GetBoolean());
+        Assert.Equal("A-1", result.GetProperty("attachment_id").GetString());
+    }
+
+    [Fact]
+    public void Dispatch_AttachFile_RejectsMalformedBase64()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var exception = Record.Exception(
+            () => harness.Dispatch(
+                "attach_file",
+                Parse("""
+                {"id":"T-0001","file_name":"notes.txt","media_type":"text/plain","content":"not base64!"}
+                """)));
+
+        // Assert
+        var fleetException = Assert.IsType<FleetException>(exception);
+        Assert.Equal("invalid_params", fleetException.Code);
+        Assert.Equal("content must be base64", fleetException.Message);
+        Assert.Empty(harness.Board.Calls);
+    }
+
+    [Fact]
+    public void Dispatch_Show_IncludesForwardedAttachmentMetadata()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Board.Task = MakeTask() with
+        {
+            Attachments = [MakeAttachment()],
+            AttachmentCount = 1,
+        };
+
+        // Act
+        var result = Json(harness.Dispatch("show", Parse("{\"id\":\"T-0001\"}")));
+
+        // Assert
+        Assert.True(harness.Board.LastIncludeAttachments);
+        Assert.Equal(1, result.GetProperty("attachment_count").GetInt32());
+        Assert.Equal(1, result.GetProperty("attachments").GetArrayLength());
+        Assert.Equal(
+            "notes.txt",
+            result.GetProperty("attachments")[0].GetProperty("display_name").GetString());
+    }
+
+    [Fact]
+    public void Dispatch_Show_ReportsZeroAttachmentsForATaskWithoutAny()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Board.Task = MakeTask() with
+        {
+            Attachments = [],
+            AttachmentCount = 0,
+        };
+
+        // Act
+        var result = Json(harness.Dispatch("show", Parse("{\"id\":\"T-0001\"}")));
+
+        // Assert
+        Assert.Equal(0, result.GetProperty("attachment_count").GetInt32());
+        Assert.Equal(0, result.GetProperty("attachments").GetArrayLength());
     }
 
     [Fact]

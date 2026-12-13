@@ -7,73 +7,31 @@ namespace OcFleet.Tests;
 public sealed class MultiRootEngineTests
 {
     [Fact]
-    public async Task OneEngineRoutesAlternatingRequestsToTheirOwnRoots()
+    public async Task OneEnginePingsEachRootWithoutRestart()
     {
         using var alpha = new TestRepo("oc-fleet-multiroot-alpha-");
         using var beta = new TestRepo("oc-fleet-multiroot-beta-");
-        AddBacklogTask(alpha.Root, "alpha-only task");
-        AddBacklogTask(beta.Root, "beta-only task");
 
         var (process, stderr) = StartEngine();
         try
         {
-            var pingAlpha = await Send(
-                process,
-                "ping-alpha",
-                "ping",
-                RootParams(alpha.Root));
+            var pingAlpha = await Send(process, "ping-alpha", "ping", RootParams(alpha.Root));
             Assert.Equal(alpha.Root, pingAlpha.GetProperty("root").GetString());
             Assert.Equal("0.8.1", pingAlpha.GetProperty("version").GetString());
             Assert.Equal(12, pingAlpha.GetProperty("protocol").GetInt32());
 
-            var statusAlpha = await Send(process, "status-alpha", "status", RootParams(alpha.Root));
-            Assert.Equal(alpha.Root, statusAlpha.GetProperty("root").GetString());
-            Assert.Equal("0.8.1", statusAlpha.GetProperty("engine_version").GetString());
-            Assert.Equal(12, statusAlpha.GetProperty("engine_protocol").GetInt32());
-            Assert.Equal(1, statusAlpha.GetProperty("counts").GetProperty("backlog").GetInt32());
+            var pingBeta = await Send(process, "ping-beta", "ping", RootParams(beta.Root));
+            Assert.Equal(beta.Root, pingBeta.GetProperty("root").GetString());
+            Assert.Equal("0.8.1", pingBeta.GetProperty("version").GetString());
+            Assert.Equal(12, pingBeta.GetProperty("protocol").GetInt32());
 
-            var statusBeta = await Send(process, "status-beta", "status", RootParams(beta.Root));
-            Assert.Equal(beta.Root, statusBeta.GetProperty("root").GetString());
-            Assert.Equal("0.8.1", statusBeta.GetProperty("engine_version").GetString());
-            Assert.Equal(12, statusBeta.GetProperty("engine_protocol").GetInt32());
-            Assert.Equal(1, statusBeta.GetProperty("counts").GetProperty("backlog").GetInt32());
-
-            var boardAlpha = await Send(process, "board-alpha", "board_tasks", RootParams(alpha.Root));
-            Assert.Equal(["alpha-only task"], Titles(boardAlpha));
-
-            var boardBeta = await Send(process, "board-beta", "board_tasks", RootParams(beta.Root));
-            Assert.Equal(["beta-only task"], Titles(boardBeta));
-
-            var toolAlpha = await Send(
+            // One process keeps serving the first root after switching roots.
+            var pingAlphaAgain = await Send(
                 process,
-                "tool-alpha",
-                "tool",
-                new Dictionary<string, object?>
-                {
-                    ["root"] = alpha.Root,
-                    ["name"] = "fleet_board",
-                    ["input"] = new Dictionary<string, object?>(),
-                });
-            var content = toolAlpha.GetProperty("content").GetString() ?? string.Empty;
-            Assert.Contains("alpha-only task", content, StringComparison.Ordinal);
-            Assert.DoesNotContain("beta-only task", content, StringComparison.Ordinal);
-
-            var contextBeta = await Send(process, "context-beta", "context", RootParams(beta.Root));
-            Assert.Equal(beta.Root, contextBeta.GetProperty("root").GetString());
-            Assert.Equal(1, contextBeta.GetProperty("board").GetProperty("counts").GetProperty("backlog").GetInt32());
-
-            // Move-like behavior: the same process must switch back without a restart.
-            var statusAlphaAgain = await Send(process, "status-alpha-again", "status", RootParams(alpha.Root));
-            Assert.Equal(alpha.Root, statusAlphaAgain.GetProperty("root").GetString());
-
-            // Top-level root remains supported for older callers.
-            var topLevelPing = await Send(
-                process,
-                "ping-top-level",
+                "ping-alpha-again",
                 "ping",
-                parameters: null,
-                topLevelRoot: alpha.Root);
-            Assert.Equal(alpha.Root, topLevelPing.GetProperty("root").GetString());
+                RootParams(alpha.Root));
+            Assert.Equal(alpha.Root, pingAlphaAgain.GetProperty("root").GetString());
         }
         finally
         {
@@ -81,20 +39,8 @@ public sealed class MultiRootEngineTests
         }
     }
 
-    private static void AddBacklogTask(string root, string title) =>
-        _ = TestBoards.Open(root).AddTask(new AddTaskRequest
-        {
-            Title = title,
-            Ready = false,
-        });
-
     private static Dictionary<string, object?> RootParams(string root) =>
         new() { ["root"] = root };
-
-    private static string[] Titles(JsonElement result) =>
-        result.EnumerateArray()
-            .Select(item => item.GetProperty("title").GetString() ?? string.Empty)
-            .ToArray();
 
     private static (Process Process, Task<string> Stderr) StartEngine()
     {
@@ -116,8 +62,7 @@ public sealed class MultiRootEngineTests
         Process process,
         string id,
         string method,
-        object? parameters = null,
-        string? topLevelRoot = null)
+        object? parameters = null)
     {
         var request = new Dictionary<string, object?>
         {
@@ -125,10 +70,6 @@ public sealed class MultiRootEngineTests
             ["method"] = method,
             ["params"] = parameters ?? new Dictionary<string, object?>(),
         };
-        if (topLevelRoot is not null)
-        {
-            request["root"] = topLevelRoot;
-        }
 
         await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(request));
         await process.StandardInput.FlushAsync();
