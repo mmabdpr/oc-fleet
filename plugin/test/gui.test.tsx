@@ -1581,6 +1581,71 @@ describe("gui shell", () => {
     })
 })
 
+describe("gui delivery stack rendering", () => {
+    function mountDetail(task: TaskDetail) {
+        const harness = createHarness()
+        return mount(() => (
+            <TaskDetailPanel
+                ctx={harness.shell}
+                id={task.id}
+                task={task}
+                loading={false}
+                error={null}
+                onClose={() => {}}
+                onRefresh={() => {}}
+                onBack={() => {}}
+                canBack={false}
+                trail={[]}
+                onTrail={() => {}}
+                childTasks={[]}
+                dependencyTasks={[]}
+                onActions={() => {}}
+                onOpenTask={() => {}}
+            />
+        ))
+    }
+
+    it("renders the base branch and stack position for a stacked delivery", () => {
+        const task = taskDetail({
+            delivery: { base_branch: "fleet/T-0000", stack_parent_id: "T-0000", stack_order: 2 },
+        })
+
+        const mounted = mountDetail(task)
+
+        try {
+            expect(mounted.container.textContent).toContain("base fleet/T-0000 · stack T-0000 #2")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("keeps single-root delivery rendering free of stack context", () => {
+        const task = taskDetail({ delivery: { base_branch: "main", pull_request_number: 7 } })
+
+        const mounted = mountDetail(task)
+
+        try {
+            expect(mounted.container.textContent).toContain("Delivery")
+            expect(mounted.container.textContent).toContain("#7")
+            expect(mounted.container.textContent).not.toContain("· stack ")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("renders placeholders when a stacked delivery is missing base and order", () => {
+        const task = taskDetail({ delivery: { stack_parent_id: "T-0000" } })
+
+        const mounted = mountDetail(task)
+
+        try {
+            expect(mounted.container.textContent).toContain("base ? · stack T-0000 #?")
+        } finally {
+            mounted.dispose()
+        }
+    })
+})
+
 describe("gui board column sorting", () => {
     const sortableTasks = [
         boardTask({ id: "T-1003", title: "Gamma", status: "ready", priority: 20, updated_at: "2026-01-01T00:00:00Z" }),

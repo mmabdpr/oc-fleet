@@ -310,6 +310,10 @@ export function deliveryView(delivery?: Delivery) {
         review: delivery.review_state ?? "?",
         merge: delivery.merged ? "MERGED" : (delivery.mergeable ?? delivery.merge_state ?? "?"),
         merged: Boolean(delivery.merged),
+        baseBranch: delivery.base_branch,
+        stackParentId: delivery.stack_parent_id,
+        stackOrder: delivery.stack_order,
+        stack: deliveryStack(delivery),
     }
 }
 
