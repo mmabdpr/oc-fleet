@@ -150,11 +150,10 @@ public sealed class FileSystemPortTests
 
         // Act
         using var first = files.OpenExclusive(path);
-        var second = Assert.Throws<IOException>(() => files.OpenExclusive(path));
+        _ = Assert.Throws<IOException>(() => files.OpenExclusive(path));
 
         // Assert
         Assert.True(files.FileExists(path));
-        Assert.NotNull(second);
     }
 
     // Boundary kind (R-0003): contract test at the real filesystem boundary.
@@ -162,7 +161,6 @@ public sealed class FileSystemPortTests
     public void SystemFileSystemExposesProcessIdentityAndNewLine()
     {
         // Arrange
-        using var temp = new TempDirectory();
         var files = new SystemFleetFileSystem();
 
         // Act
@@ -183,20 +181,20 @@ public sealed class FileSystemPortTests
         using var temp = new TempDirectory();
         var files = new RecordingFileSystem();
         var ticker = new FleetTicker(temp.Root, TestClocks.Real(), files);
+        var path = FleetRoot.TickerPath(temp.Root);
+        var lockPath = FleetRoot.TickerLockPath(temp.Root);
+        var temporary = $"{path}.{Environment.ProcessId}.tmp";
 
         // Act
         var claimed = ticker.Claim("worker", 4242);
 
         // Assert
         Assert.True(claimed);
-        Assert.Contains(files.Calls, call => call.StartsWith("lock:", StringComparison.Ordinal));
-        Assert.Contains(
-            files.Calls,
-            call => call.StartsWith("write:", StringComparison.Ordinal)
-                    && call.Contains(FleetRoot.TickerPath(temp.Root), StringComparison.Ordinal));
-        Assert.Contains(
-            files.Calls,
-            call => call.StartsWith("move:", StringComparison.Ordinal));
+        Assert.Contains($"lock:{lockPath}", files.Calls);
+        Assert.Contains($"create-directory:{Path.GetDirectoryName(lockPath)!}", files.Calls);
+        Assert.Contains($"create-directory:{Path.GetDirectoryName(path)!}", files.Calls);
+        Assert.Contains($"write:{temporary}", files.Calls);
+        Assert.Contains($"move:{temporary}->{path}", files.Calls);
     }
 
     // Boundary kind (R-0003): collaboration test between the loop and its port.
@@ -215,13 +213,8 @@ public sealed class FileSystemPortTests
         // Assert
         Assert.True(paused);
         Assert.True(resumed);
-        Assert.Contains(
-            files.Calls,
-            call => call.StartsWith("write:", StringComparison.Ordinal)
-                    && call.Contains(FleetRoot.PausePath(temp.Root), StringComparison.Ordinal));
-        Assert.Contains(
-            files.Calls,
-            call => call.Equals($"delete:{FleetRoot.PausePath(temp.Root)}", StringComparison.Ordinal));
+        Assert.Contains($"write:{FleetRoot.PausePath(temp.Root)}", files.Calls);
+        Assert.Contains($"delete:{FleetRoot.PausePath(temp.Root)}", files.Calls);
     }
 
     // Boundary kind (R-0003): collaboration test between a board command read
@@ -253,30 +246,51 @@ public sealed class FileSystemPortTests
         _ = board.GetTask(task.Id);
 
         // Assert
-        Assert.Contains(
-            files.Calls,
-            call => call.Equals($"exists:{FleetRoot.ArchivesPath(temp.Root)}", StringComparison.Ordinal));
-        Assert.Contains(
-            files.Calls,
-            call => call.Equals(
-                $"exists:{FleetRoot.SyncLinksPath(temp.Root)}",
-                StringComparison.Ordinal));
+        Assert.Contains($"exists:{FleetRoot.ArchivesPath(temp.Root)}", files.Calls);
+        Assert.Contains($"exists:{FleetRoot.SyncLinksPath(temp.Root)}", files.Calls);
+    }
+
+    // Boundary kind (R-0003): collaboration test between the board integration
+    // path and the filesystem port. The integration probe must be visible to the
+    // injected port so a recording double can observe the worktree decision.
+    [Fact]
+    public void BoardIntegrationProbesTheWorktreeThroughTheInjectedFileSystem()
+    {
+        // Arrange
+        using var temp = new TempRepo();
+        var files = new RecordingFileSystem();
+        var board = TestBoards.Open(temp.Root, files);
+        var task = board.AddTask(new AddTaskRequest
+        {
+            Title = "integration port",
+            Acceptance = "merged",
+            Touches = ["README.md"],
+            Ready = true,
+        });
+        var integration = Path.GetFullPath(
+            Path.Combine(temp.Root, FleetConfig.Load(temp.Root).IntegrationDir));
+        var gitDirectory = Path.Combine(integration, ".git");
+
+        // Act
+        _ = board.Integrate([task.Id], promote: false);
+
+        // Assert
+        Assert.Contains($"directory-exists:{gitDirectory}", files.Calls);
+        Assert.Contains($"exists:{gitDirectory}", files.Calls);
+        Assert.Contains($"directory-exists:{integration}", files.Calls);
+        Assert.Contains($"exists:{integration}", files.Calls);
+        Assert.Contains($"create-directory:{Path.GetDirectoryName(integration)!}", files.Calls);
     }
 
     // Boundary kind (R-0003): state-based unit test. It reads production source
-    // as input and pins the file-backed stores that must go through the port.
+    // as input and pins every board partial and file-backed store to the port.
     [Fact]
     public void FileBackedStoresDoNotTouchTheFileSystemDirectly()
     {
         // Arrange
-        var scoped = new[]
+        var stores = new[]
         {
             "FleetArchives.cs",
-            "FleetBoard.Archives.cs",
-            "FleetBoard.Delivery.cs",
-            "FleetBoard.Lifecycle.cs",
-            "FleetBoard.cs",
-            "FleetBoardReviews.cs",
             "FleetCapacity.cs",
             "FleetInitializer.cs",
             "FleetLoop.cs",
@@ -291,36 +305,51 @@ public sealed class FileSystemPortTests
             "File.",
             "Directory.",
             "FileStream",
+            "FileInfo",
+            "DirectoryInfo",
+            "Path.GetTempPath",
             "Environment.ProcessId",
             "Environment.NewLine",
             "Environment.GetFolderPath",
             "Environment.CurrentDirectory",
         };
         var root = RepositoryRoot();
+        var core = Path.Combine(root, "src", "OcFleet.Core");
+        var files = Directory
+            .GetFiles(core, "FleetBoard*.cs")
+            .Concat(stores.Select(name => Path.Combine(core, name)))
+            .Order(StringComparer.Ordinal)
+            .ToArray();
 
         // Act
-        var files = scoped
-            .Select(name => Path.Combine(root, "src", "OcFleet.Core", name))
-            .ToArray();
         var violations = files
             .SelectMany(path => File.ReadLines(path)
                 .Select((line, index) => (Line: line, Number: index + 1))
-                .Where(entry => tokens.Any(token =>
-                    entry.Line.Contains(token, StringComparison.Ordinal)
-                    && !IsIdentifierPrefix(entry.Line, token)))
-                .Select(entry => $"{Path.GetFileName(path)}:{entry.Number}"))
+                .SelectMany(entry => tokens
+                    .SelectMany(token => Occurrences(entry.Line, token)
+                        .Select(_ => $"{Path.GetFileName(path)}:{entry.Number}"))))
             .ToArray();
 
         // Assert
-        Assert.All(files, path => Assert.True(File.Exists(path)));
+        Assert.All(files, path => Assert.True(File.Exists(path), path));
         Assert.Empty(violations);
     }
 
-    private static bool IsIdentifierPrefix(string line, string token)
+    private static IEnumerable<int> Occurrences(string line, string token)
     {
-        var index = line.IndexOf(token, StringComparison.Ordinal);
-        return index > 0 && (char.IsLetterOrDigit(line[index - 1]) || line[index - 1] == '_');
+        for (var index = line.IndexOf(token, StringComparison.Ordinal);
+             index >= 0;
+             index = line.IndexOf(token, index + token.Length, StringComparison.Ordinal))
+        {
+            if (index == 0 || !IsIdentifierCharacter(line[index - 1]))
+            {
+                yield return index;
+            }
+        }
     }
+
+    private static bool IsIdentifierCharacter(char value) =>
+        char.IsLetterOrDigit(value) || value == '_';
 
     private static string RepositoryRoot()
     {
