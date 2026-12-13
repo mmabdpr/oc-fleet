@@ -31,7 +31,9 @@ public sealed class EngineTests
             new BoardQueryHandler(new FleetBoardReadAdapter(board)),
             new BoardCommandHandler(new FleetBoardWriteAdapter(board)),
             new DeliveryCommandHandler(board),
-            new DeliveryQueryHandler(new FleetDeliveries(board.Root)));
+            new DeliveryQueryHandler(new FleetDeliveries(board.Root)),
+            new BoardTaskCommandHandler(new FleetBoardTaskCommandAdapter(board)),
+            new BoardDetailQueryHandler(new FleetBoardDetailReadAdapter(board)));
 
     // ------------------------------------------------------------------
     // Engine host: argument parsing and the request/response loop

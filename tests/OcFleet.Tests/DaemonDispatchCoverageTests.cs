@@ -7,7 +7,8 @@ namespace OcFleet.Tests;
 /// Boundary kinds for the daemon dispatch slice:
 /// - collaboration tests drive the daemon host with recording board and tick
 ///   ports and prove read commands use only the query side while tick commands
-///   use only the command side;
+///   use only the command side; they also drive the status source with a
+///   recording read port and prove status reads flow through the injected port;
 /// - contract tests exercise the real board status query adapter over a SQLite
 ///   board and assert the read path leaves the board unchanged.
 /// </summary>
@@ -50,7 +51,9 @@ public sealed class DaemonDispatchCoverageTests
         using var repo = new TempRepo();
         var board = TestBoards.Open(repo.Root);
         var before = board.ListTasks(null, false, null).Count;
-        var source = new FleetBoardStatusSource(new SqliteBoardSource(new SystemGitProbe()));
+        var source = new FleetBoardStatusSource(
+            new SqliteBoardSource(new SystemGitProbe()),
+            new FleetBoardStatusReadPort(new SqliteBoardSource(new SystemGitProbe())));
 
         // Act
         var status = source.Status(repo.Root);
@@ -61,13 +64,40 @@ public sealed class DaemonDispatchCoverageTests
     }
 
     [Fact]
+    public void StatusSourceReadsThroughTheInjectedReadPort()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var readPort = new RecordingBoardStatusReadPort(new BoardStatus
+        {
+            Root = repo.Root,
+            Counts = new StatusCounts(),
+            Wip = new WipStatus(),
+            GeneratedAt = "2026-01-01T00:00:00Z",
+        });
+        var source = new FleetBoardStatusSource(
+            new SqliteBoardSource(new SystemGitProbe()),
+            readPort);
+
+        // Act
+        var status = source.Status(repo.Root);
+
+        // Assert
+        Assert.Equal([repo.Root], readPort.Roots);
+        Assert.Equal(repo.Root, status.Root);
+        Assert.Empty(status.Reasons);
+    }
+
+    [Fact]
     public void BoardStatusSourceKeepsPauseStateFromQueryResult()
     {
         // Arrange
         using var repo = new TempRepo();
         var loop = new FleetLoop(repo.Root, new SystemGitProbe());
         _ = loop.Pause("maintenance");
-        var source = new FleetBoardStatusSource(new SqliteBoardSource(new SystemGitProbe()));
+        var source = new FleetBoardStatusSource(
+            new SqliteBoardSource(new SystemGitProbe()),
+            new FleetBoardStatusReadPort(new SqliteBoardSource(new SystemGitProbe())));
 
         // Act
         var status = source.Status(repo.Root);
@@ -244,6 +274,19 @@ public sealed class DaemonDispatchCoverageTests
                 Wip = new WipStatus(),
                 GeneratedAt = "2026-01-01T00:00:00Z",
             };
+        }
+    }
+
+    private sealed class RecordingBoardStatusReadPort(BoardStatus status) : IBoardStatusReadPort
+    {
+        public BoardStatus Status { get; } = status;
+
+        public List<string> Roots { get; } = [];
+
+        public BoardStatusReadModel ReadStatus(string root)
+        {
+            Roots.Add(root);
+            return new BoardStatusReadModel(Status);
         }
     }
 

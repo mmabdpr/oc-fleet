@@ -420,7 +420,9 @@ public sealed class BoardQueryCoverageTests
         return new(
             board,
             new BoardQueryHandler(port),
-            new BoardCommandHandler(new FleetBoardWriteAdapter(board)));
+            new BoardCommandHandler(new FleetBoardWriteAdapter(board)),
+            new OcFleet.Cli.BoardTaskCommandHandler(new OcFleet.Cli.FleetBoardTaskCommandAdapter(board)),
+            new OcFleet.Cli.BoardMetricsQueryHandler(new OcFleet.Cli.FleetBoardMetricsReadAdapter(board)));
     }
 
     private static OcFleet.Engine.FleetBoardAdapter EngineAdapter(TempRepo repo, IBoardReadPort port)
@@ -431,7 +433,9 @@ public sealed class BoardQueryCoverageTests
             new BoardQueryHandler(port),
             new BoardCommandHandler(new FleetBoardWriteAdapter(board)),
             new DeliveryCommandHandler(board),
-            new DeliveryQueryHandler(new FleetDeliveries(board.Root)));
+            new DeliveryQueryHandler(new FleetDeliveries(board.Root)),
+            new OcFleet.Engine.BoardTaskCommandHandler(new OcFleet.Engine.FleetBoardTaskCommandAdapter(board)),
+            new OcFleet.Engine.BoardDetailQueryHandler(new OcFleet.Engine.FleetBoardDetailReadAdapter(board)));
     }
 
     private static FleetTask FleetTaskFor(string id) => new()

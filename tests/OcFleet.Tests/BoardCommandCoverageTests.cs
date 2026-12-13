@@ -654,7 +654,9 @@ public sealed class BoardCommandCoverageTests
         return new(
             board,
             new BoardQueryHandler(new FleetBoardReadAdapter(board)),
-            new BoardCommandHandler(port));
+            new BoardCommandHandler(port),
+            new OcFleet.Cli.BoardTaskCommandHandler(new OcFleet.Cli.FleetBoardTaskCommandAdapter(board)),
+            new OcFleet.Cli.BoardMetricsQueryHandler(new OcFleet.Cli.FleetBoardMetricsReadAdapter(board)));
     }
 
     private static OcFleet.Engine.FleetBoardAdapter EngineAdapter(TempRepo repo, IBoardWritePort port)
@@ -665,7 +667,9 @@ public sealed class BoardCommandCoverageTests
             new BoardQueryHandler(new FleetBoardReadAdapter(board)),
             new BoardCommandHandler(port),
             new DeliveryCommandHandler(board),
-            new DeliveryQueryHandler(new FleetDeliveries(board.Root)));
+            new DeliveryQueryHandler(new FleetDeliveries(board.Root)),
+            new OcFleet.Engine.BoardTaskCommandHandler(new OcFleet.Engine.FleetBoardTaskCommandAdapter(board)),
+            new OcFleet.Engine.BoardDetailQueryHandler(new OcFleet.Engine.FleetBoardDetailReadAdapter(board)));
     }
 
     private sealed class FakeWritePort : IBoardWritePort
