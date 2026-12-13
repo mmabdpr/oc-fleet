@@ -235,7 +235,11 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         return heads[0];
     }
 
-    /// <summary>Refresh CI, review, mergeability, and merge state from the remote.</summary>
+    /// <summary>
+    /// Refresh CI, review, mergeability, and merge state from the remote. A
+    /// stacked child whose parent has merged is retargeted here as well, so an
+    /// out-of-band parent merge cannot leave the request on a stale base.
+    /// </summary>
     public DeliveryRecord RefreshDelivery(string taskId, string actor = "fleet") =>
         RefreshDeliveryCore(taskId, actor, requireOpen: false);
 
@@ -243,7 +247,8 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         string taskId,
         string actor,
         bool requireOpen,
-        bool failOnProviderError = false)
+        bool failOnProviderError = false,
+        bool retargetStack = true)
     {
         var record = DeliveryQueries.Status(taskId).Delivery ?? DiscoverDelivery(taskId);
         if (string.IsNullOrWhiteSpace(record.BaseBranch))
@@ -254,6 +259,11 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         if (record.PullRequestNumber is null)
         {
             throw new FleetException($"delivery for {taskId} has no PR/MR number", "delivery_incomplete");
+        }
+
+        if (retargetStack)
+        {
+            record = RetargetRefreshedStack(taskId, record, actor);
         }
 
         var updated = record.Provider == "gitlab"
@@ -268,6 +278,86 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         updated = DeliveryStateCommands.Save(updated);
         LogDelivery(taskId, "delivery_checked", actor, updated);
         return updated;
+    }
+
+    /// <summary>
+    /// A delivery refresh must land a completed stack: when the recorded parent
+    /// has merged, the child request is retargeted to the configured base and
+    /// its stack state is cleared. The parent is refreshed first so a request
+    /// merged outside the fleet is seen, and the same guards as a delivery run
+    /// block an unusable parent before anything is rewritten. A child request
+    /// that already merged or closed, or one with an explicit base override,
+    /// is left alone. A parent that is still live leaves the record untouched,
+    /// so an ordinary refresh stays a read.
+    /// </summary>
+    private DeliveryRecord RetargetRefreshedStack(string taskId, DeliveryRecord record, string actor)
+    {
+        if (record.StackParentId is null
+            || record.Merged
+            || record.Closed
+            || !string.IsNullOrWhiteSpace(record.BaseBranchOverride))
+        {
+            return record;
+        }
+
+        var task = GetTask(taskId);
+        RefreshStackParent(record, actor);
+        var plan = ResolveDeliveryPlan(task, record);
+        EnsureStackParentAvailable(task, record, plan);
+        return ShouldRetarget(record, plan)
+            ? RetargetRefreshedDelivery(task, record, plan, actor)
+            : record;
+    }
+
+    /// <summary>
+    /// Retarget a child found by a refresh. The rebase and lease push move only
+    /// the child branch, exactly like a delivery-time retarget, and the
+    /// provider edit moves the request base before the cleared stack state is
+    /// persisted. A failure before the persist leaves the stack intact, so the
+    /// next refresh retries the same retarget instead of losing the marker.
+    /// </summary>
+    private DeliveryRecord RetargetRefreshedDelivery(
+        FleetTask task,
+        DeliveryRecord previous,
+        DeliveryStackPlan plan,
+        string actor)
+    {
+        var worktree = task.Worktree;
+        if (string.IsNullOrWhiteSpace(worktree) || !_fileSystem.DirectoryExists(worktree))
+        {
+            throw new FleetException($"task {task.Id} has no worktree to retarget", "no_worktree");
+        }
+
+        if (!string.IsNullOrWhiteSpace(_deliveryProcess.Git(worktree, ["status", "--porcelain"]).StdOut))
+        {
+            throw new FleetException("worktree has uncommitted changes", "dirty_worktree");
+        }
+
+        var branch = previous.Branch;
+        var head = RetargetStackedBranch(task, previous, plan, worktree);
+        var push = _deliveryProcess.Git(worktree, PushArguments(worktree, branch, retarget: true));
+        if (push.ExitCode != 0)
+        {
+            throw new FleetException($"cannot push {branch}: {push.Detail}", "delivery_push_failed");
+        }
+
+        var publicText = PublicDelivery.Compose(task, _config, DeliveryConfigText());
+        var retargeted = ReconcileExistingDelivery(previous.Provider, previous, publicText, plan.BaseBranch);
+        PersistRetargetedState(task.Id, plan, head, actor);
+        return retargeted with
+        {
+            TaskId = task.Id,
+            Branch = branch,
+            BaseBranch = plan.BaseBranch,
+            BaseBranchOverride = plan.BaseBranchOverride,
+            StackParentId = plan.StackParentId,
+            StackOrder = plan.StackOrder,
+            StackBaseSha = null,
+            HeadSha = head,
+            PushedAt = FleetTime.Format(_clock.UtcNow),
+            UpdatedAt = FleetTime.Format(_clock.UtcNow),
+            LastError = null,
+        };
     }
 
     /// <summary>
@@ -345,7 +435,9 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         // Confirm the refreshed request is still live before rewriting or
         // merging it. An already-merged request stays idempotent and is
         // finished below; a closed request fails closed before any write.
-        var record = RefreshDeliveryCore(taskId, actor, requireOpen: true);
+        // The merge path owns its stack guard and dependent retarget, so this
+        // refresh must not retarget on its own.
+        var record = RefreshDeliveryCore(taskId, actor, requireOpen: true, retargetStack: false);
         if (record.Merged)
         {
             var alreadyMerged = Finish(taskId, "remote delivery already merged", actor: actor);
@@ -359,7 +451,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         // reached the configured base. Refresh the recorded parent first so a
         // request closed outside the fleet is seen on the child's first merge
         // attempt, then run the guard before any rewrite or merge command.
-        RefreshStackParentForMerge(record, actor);
+        RefreshStackParent(record, actor);
         EnsureStackParentAvailable(task, record);
 
         if (!string.Equals(record.ChecksState, "success", StringComparison.Ordinal))
@@ -420,7 +512,9 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             throw new FleetException($"cannot merge {taskId}: {merge.Combined}", "delivery_merge_failed");
         }
 
-        record = RefreshDelivery(taskId, actor);
+        // The merge command already rewrote the request; read the final state
+        // without retargeting the request that just merged.
+        record = RefreshDeliveryCore(taskId, actor, requireOpen: false, retargetStack: false);
         if (!record.Merged)
         {
             throw new FleetException(
@@ -565,13 +659,15 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
     }
 
     /// <summary>
-    /// Refresh the recorded stack parent so the merge guard sees a request
-    /// closed outside the fleet. A parent without a delivery record has nothing
-    /// remote to read; a recorded parent that cannot be read fails the merge
-    /// attempt before the guard, because the stored state may be stale and a
-    /// fail-open guard could merge the child into an unusable base.
+    /// Refresh the recorded stack parent so the merge guard and a delivery
+    /// refresh see a request closed or merged outside the fleet. A parent
+    /// without a delivery record has nothing remote to read; a recorded parent
+    /// that cannot be read fails the attempt before the guard, because the
+    /// stored state may be stale and a fail-open guard could merge the child
+    /// into an unusable base. The parent refresh never retargets its own stack:
+    /// the caller decides how the child moves.
     /// </summary>
-    private void RefreshStackParentForMerge(DeliveryRecord child, string actor)
+    private void RefreshStackParent(DeliveryRecord child, string actor)
     {
         if (child.StackParentId is not { } parentId)
         {
@@ -587,7 +683,12 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
 
         if (DeliveryQueries.Status(parentId).Delivery is not null)
         {
-            _ = RefreshDeliveryCore(parentId, actor, requireOpen: false, failOnProviderError: true);
+            _ = RefreshDeliveryCore(
+                parentId,
+                actor,
+                requireOpen: false,
+                failOnProviderError: true,
+                retargetStack: false);
         }
     }
 
@@ -629,6 +730,15 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         var parentTask = ListTasks(includeArchived: true)
             .FirstOrDefault(candidate => string.Equals(candidate.Id, parentId, StringComparison.Ordinal));
         var parent = DeliveryQueries.Status(parentId).Delivery;
+
+        // A merged request is already in the configured base even when the
+        // parent task was archived, cancelled, or lost its branch after the
+        // merge. The child can therefore retarget without the branch.
+        if (parent is { Merged: true })
+        {
+            return;
+        }
+
         var parentBranch = parentTask?.Branch;
         if (string.IsNullOrWhiteSpace(parentBranch))
         {
