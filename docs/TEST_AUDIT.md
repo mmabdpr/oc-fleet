@@ -6,15 +6,15 @@ and `plugin/test`, classifies each by the boundary kinds defined in
 that are integrated in the sense used there: a test whose result depends on more
 than one non-trivial behavior of our own code.
 
-- Baseline: `dev` at `eb3892d`, the merged tree measured for this revision.
-- Scope: 62 .NET test files — files that declare at least one `[Fact]` or
-  `[Theory]`; the raw directory count of 69 includes seven declaration-free
-  support files — including the four shared board-port contract suites under
-  `tests/OcFleet.Tests/Contracts`. Plugin scope is 34 test files, excluding the
-  three shared contract modules whose contract cases are included in the 1,173
+- Baseline: `dev` at `6c14e62`, the merged tree measured for this revision.
+- Scope: 63 .NET test files — files that declare at least one `[Fact]` or
+  `[Theory]`, including the four shared board-port contract suites under
+  `tests/OcFleet.Tests/Contracts`; the raw directory count of 70 includes seven
+  declaration-free support files. Plugin scope is 34 test files, excluding the
+  three shared contract modules whose contract cases are included in the 1,181
   plugin cases, plus setup/support files.
 - Verification: measured on this revision. `dotnet test --list-tests` lists
-  1,925 cases; the plugin node suite runs 1,004 cases and the JSX suite 169
+  1,927 cases; the plugin node suite runs 1,007 cases and the JSX suite 174
   cases. .NET inventory counts are declaration counts (`[Fact]` plus
   `[Theory]`); plugin inventory counts are run cases, with shared contract
   registrations counted on the contract rows and one-off contract-module cases
@@ -51,8 +51,8 @@ listed once and its groups are named in the group column.
 
 | Area | Files | Cases | Dominant kinds | Integrated clusters |
 | --- | --- | --- | --- | --- |
-| .NET tests | 62 | 1,925 | unit, collaboration, contract, thin boundary | 11 |
-| Plugin tests | 34 | 1,173 (1,004 node + 169 JSX) | unit, collaboration, contract, thin boundary | 2 |
+| .NET tests | 63 | 1,927 | unit, collaboration, contract, thin boundary | 11 |
+| Plugin tests | 34 | 1,181 (1,007 node + 174 JSX) | unit, collaboration, contract, thin boundary | 2 |
 
 The .NET integrated-cluster figure counts the open register: A1–A10 and A12.
 The plugin figure counts A18 and A20. A13 is a deferred consolidation of
@@ -391,14 +391,14 @@ verification, archive)
 
 Counts are `[Fact]` plus `[Theory]` declarations per file, measured with
 `rg -c '^\s*\[(Fact|Theory)'`; `dotnet test --list-tests` expands the theories
-and contract subclasses into the 1,925 cases in the summary.
+and contract subclasses into the 1,927 cases in the summary.
 
 | File | Group / class | Count | Kind(s) | Note |
 | --- | --- | --- | --- | --- |
 | `AgentPromptTests.cs` | prompt content contract; install script | 6 | Contract / Boundary | Five prompt-boundary declarations plus the install-script run against a temporary home. |
 | `AllocationTests.cs` | allocation and disposal guards | 3 | Unit | Path sampling, bounded output, touch globs, dispose. |
 | `ArchitectureGuardrailTests.cs` | CQRS dependency-direction guard | 12 | Contract | Reads production types and pins handler dependencies to query, command, and coordination ports. |
-| `ArchitectureTests.cs` | project graph and DIP guards | 9 | Contract | Project references, static state, singleton allowlist, sealed classes, and the git port wiring. |
+| `ArchitectureTests.cs` | project graph and DIP guards | 11 | Contract | Project references, static state, singleton allowlist, sealed classes, the git port wiring, and the wall-clock adapter path pin. |
 | `AttachmentFileStoreTests.cs` | filesystem adapter | 53 | Boundary | Real temporary filesystem: symlinks, oversize, integrity. Keep thin. |
 | `AttachmentTests.cs` | validation; board commands; restart and upgrade | 60 | Unit / Collaboration / Boundary | Validation helpers are unit; attach/list/open/remove and cleanup run through a recording store (collaboration); restart and legacy-schema upgrade use a real database and filesystem (boundary). |
 | `BehaviorTests.cs` | lifecycle flows; status/list read models; quota and cache | 17 | Integrated / Unit | Eleven integrated lifecycle flows (A6), including refine-without-promotion and cancelled-not-blocked; three status/list read-model units; three quota/cache units. |
@@ -453,6 +453,7 @@ and contract subclasses into the 1,925 cases in the summary.
 | `SyncCommandCoverageTests.cs` | sync read and command split | 9 | Unit / Collaboration / Boundary | Read-only port shape, recording stores and providers, real file-backed write store. |
 | `SyncCoverageTests.cs` | plan, status, enable; `Now*` | 28 | Collaboration / Integrated | `Plan*`, `Enable*`, and `Status*` 14; `Now*` integrated flows 7 (A12); six focused `Now*` guards; the disable event. |
 | `SyncProvidersCoverageTests.cs` | provider selection, CLI arguments, parsing | 70 | Unit / Collaboration / Boundary | Sixty-nine fake-CLI, git, and clock cases plus `SystemPortsDelegateToRealProcesses`. |
+| `TestClock.cs` | deterministic clock helper | 1 | Unit | A fixed clock that advances by the slept duration, so deadline loops terminate under test. |
 | `TickerTests.cs` | file lease | 3 | Boundary | Exclusive, takeover, stale. Keep thin. |
 
 ## Plugin inventory
@@ -483,7 +484,7 @@ counted once.
 | `gui-board.test.ts` | lanes, spinner, navigation, reset | 9 | Unit | Pure helpers. |
 | `gui-controller.test.ts` | controller helpers, detail, refresh, rules, setup | 76 | Unit / Collaboration | Fake ports; header-line and delivery-metadata tests are split by helper and field group. |
 | `gui-ipc.test.ts` | IPC bridge and schema | 12 | Collaboration / Contract | Injected HTTP and timer port; schema validation. |
-| `gui.test.tsx` | GUI shell | 39 | Collaboration / Integrated | Wiring and registration tests are integrated (A20). |
+| `gui.test.tsx` | GUI shell | 42 | Collaboration / Integrated | Wiring and registration tests are integrated (A20). |
 | `harness.test.tsx` | harness verification | 1 | Unit | Solid/DOM test harness. |
 | `loading-log.test.ts` | JSONL append/rotate/redaction | 14 | Boundary / Unit | Real filesystem and sanitization units. Includes seven one-off tests declared in the filesystem contract module; the shared contract suite registrations are counted on the contract row. |
 | `loop-session.test.ts` | session migration, parent selection, eligibility | 50 | Unit / Collaboration | Fake session operations. |
@@ -500,9 +501,9 @@ counted once.
 | `tui-panel.test.ts` | panel actions, selection, scroll | 12 | Unit / Collaboration | Focused. |
 | `tui-parity.test.ts` | cross-surface parity | 8 | Contract | Shared format and model behavior. |
 | `tui-view.test.ts` | header, pause, tick, capacity, detail, footer | 76 | Unit | View models. |
-| `tui.test.tsx` | board shell, detail, interaction wiring, host wiring | 65 | Unit / Collaboration / Integrated | The populated-panel render is multi-region (A20). |
+| `tui.test.tsx` | board shell, detail, interaction wiring, host wiring | 67 | Unit / Collaboration / Integrated | The populated-panel render is multi-region (A20). |
 | `ui-actions.test.ts` | task actions, menus, rules | 51 | Unit / Collaboration | Fake action API; refine tests split by field and abort path. |
-| `ui-model.test.ts` | detail, delivery, sync, loop, quota, stats | 47 | Unit | View models. |
+| `ui-model.test.ts` | detail, delivery, sync, loop, quota, stats | 50 | Unit | View models. |
 | `ui-parity.test.ts` | command registry, sync fields, detail sections | 6 | Contract | Cross-surface parity. |
 | `version-label.test.ts` | placeholders, trim, zero | 4 | Unit | Pure formatting. |
 | `setup.ts` | test setup | — | Infrastructure | Not a test. |
