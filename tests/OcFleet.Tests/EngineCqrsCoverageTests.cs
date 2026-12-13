@@ -8,7 +8,7 @@ namespace OcFleet.Tests;
 /// Boundary kinds for the engine dispatch slice:
 /// - collaboration tests inject recording query and command ports into the
 ///   real dispatch facade and prove each engine command reaches exactly one
-///   side;
+///   port method;
 /// - contract tests open the production composition root over a real SQLite
 ///   board and assert the read/write behavior clients rely on;
 /// - the read and write cases together prove query dispatch never touches a
@@ -17,19 +17,22 @@ namespace OcFleet.Tests;
 public sealed class EngineCqrsCoverageTests
 {
     [Theory]
-    [InlineData("list", "read")]
-    [InlineData("show", "read")]
-    [InlineData("status", "read")]
-    [InlineData("board-tasks", "read")]
-    [InlineData("render", "read")]
-    [InlineData("attachments", "detail")]
-    [InlineData("attachment", "detail")]
-    [InlineData("attachment-content", "detail")]
-    [InlineData("assumptions", "detail")]
-    [InlineData("stats", "detail")]
-    [InlineData("delivery-status", "delivery")]
-    [InlineData("delivery-list", "delivery")]
-    public void ReadDispatchRoutesToQueryHandlersAndNeverReachesWritePorts(string command, string expected)
+    [InlineData("list", "read", "ReadTasks")]
+    [InlineData("show", "read", "ReadTask")]
+    [InlineData("status", "read", "ReadStatus")]
+    [InlineData("board-tasks", "read", "ReadBoardCards")]
+    [InlineData("render", "read", "ReadStatus,ReadBoardCards")]
+    [InlineData("attachments", "detail", "ReadAttachments")]
+    [InlineData("attachment", "detail", "ReadAttachment")]
+    [InlineData("attachment-content", "detail", "ReadAttachmentContent")]
+    [InlineData("assumptions", "detail", "ReadAssumptions")]
+    [InlineData("stats", "detail", "ReadStats")]
+    [InlineData("delivery-status", "delivery", "ReadDelivery")]
+    [InlineData("delivery-list", "delivery", "ReadDeliveries")]
+    public void ReadDispatchRoutesToQueryHandlersAndNeverReachesWritePorts(
+        string command,
+        string expected,
+        string expectedCalls)
     {
         // Arrange
         using var repo = new TempRepo();
@@ -53,21 +56,22 @@ public sealed class EngineCqrsCoverageTests
         RunRead(adapter, command);
 
         // Assert
+        var calls = expectedCalls.Split(',');
         if (expected == "read")
         {
-            Assert.NotEmpty(read.Calls);
+            Assert.Equal(calls, read.Calls);
             Assert.Empty(details.Calls);
             Assert.Empty(deliveries.Calls);
         }
         else if (expected == "detail")
         {
-            Assert.NotEmpty(details.Calls);
+            Assert.Equal(calls, details.Calls);
             Assert.Empty(read.Calls);
             Assert.Empty(deliveries.Calls);
         }
         else
         {
-            Assert.NotEmpty(deliveries.Calls);
+            Assert.Equal(calls, deliveries.Calls);
             Assert.Empty(read.Calls);
             Assert.Empty(details.Calls);
         }
@@ -78,38 +82,39 @@ public sealed class EngineCqrsCoverageTests
     }
 
     [Theory]
-    [InlineData("add", "write")]
-    [InlineData("refine", "write")]
-    [InlineData("claim-next", "write")]
-    [InlineData("claim", "write")]
-    [InlineData("submit", "write")]
-    [InlineData("finish", "write")]
-    [InlineData("block", "write")]
-    [InlineData("archive", "write")]
-    [InlineData("dep", "task")]
-    [InlineData("attach", "task")]
-    [InlineData("attach-file", "task")]
-    [InlineData("remove-attachment", "task")]
-    [InlineData("heartbeat", "task")]
-    [InlineData("checkpoint", "task")]
-    [InlineData("handoff", "task")]
-    [InlineData("review", "task")]
-    [InlineData("verify", "task")]
-    [InlineData("integrate", "task")]
-    [InlineData("gc", "task")]
-    [InlineData("cancel", "task")]
-    [InlineData("unblock", "task")]
-    [InlineData("retry", "task")]
-    [InlineData("recover", "task")]
-    [InlineData("assume", "task")]
-    [InlineData("restore", "task")]
-    [InlineData("deliver", "delivery")]
-    [InlineData("refresh-delivery", "delivery")]
-    [InlineData("record-delivery-review", "delivery")]
-    [InlineData("merge-delivery", "delivery")]
+    [InlineData("add", "write", "AddTask")]
+    [InlineData("refine", "write", "Refine")]
+    [InlineData("claim-next", "write", "ClaimNext")]
+    [InlineData("claim", "write", "Claim")]
+    [InlineData("submit", "write", "Submit")]
+    [InlineData("finish", "write", "Finish")]
+    [InlineData("block", "write", "Block")]
+    [InlineData("archive", "write", "Archive")]
+    [InlineData("dep", "task", "AddDependency")]
+    [InlineData("attach", "task", "AttachSession")]
+    [InlineData("attach-file", "task", "AddAttachment")]
+    [InlineData("remove-attachment", "task", "RemoveAttachment")]
+    [InlineData("heartbeat", "task", "Heartbeat")]
+    [InlineData("checkpoint", "task", "Checkpoint")]
+    [InlineData("handoff", "task", "Handoff")]
+    [InlineData("review", "task", "RecordReview")]
+    [InlineData("verify", "task", "RecordVerification")]
+    [InlineData("integrate", "task", "Integrate")]
+    [InlineData("gc", "task", "GarbageCollect")]
+    [InlineData("cancel", "task", "CancelTask")]
+    [InlineData("unblock", "task", "Unblock")]
+    [InlineData("retry", "task", "Retry")]
+    [InlineData("recover", "task", "Recover")]
+    [InlineData("assume", "task", "AddAssumption")]
+    [InlineData("restore", "task", "RestoreTask")]
+    [InlineData("deliver", "delivery", "Deliver")]
+    [InlineData("refresh-delivery", "delivery", "RefreshDelivery")]
+    [InlineData("record-delivery-review", "delivery", "RecordDeliveryReview")]
+    [InlineData("merge-delivery", "delivery", "MergeDelivery")]
     public void CommandDispatchRoutesToCommandHandlersAndNeverReachesQueryHandlers(
         string command,
-        string expected)
+        string expected,
+        string expectedCall)
     {
         // Arrange
         using var repo = new TempRepo();
@@ -135,19 +140,19 @@ public sealed class EngineCqrsCoverageTests
         // Assert
         if (expected == "write")
         {
-            Assert.Single(writes.Calls);
+            Assert.Equal([expectedCall], writes.Calls);
             Assert.Empty(taskWrites.Calls);
             Assert.Empty(deliveryWrites.Calls);
         }
         else if (expected == "task")
         {
-            Assert.Single(taskWrites.Calls);
+            Assert.Equal([expectedCall], taskWrites.Calls);
             Assert.Empty(writes.Calls);
             Assert.Empty(deliveryWrites.Calls);
         }
         else
         {
-            Assert.Single(deliveryWrites.Calls);
+            Assert.Equal([expectedCall], deliveryWrites.Calls);
             Assert.Empty(writes.Calls);
             Assert.Empty(taskWrites.Calls);
         }

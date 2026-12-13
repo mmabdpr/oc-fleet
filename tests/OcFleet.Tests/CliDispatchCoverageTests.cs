@@ -7,7 +7,8 @@ namespace OcFleet.Tests;
 /// <summary>
 /// Boundary kinds for the CLI dispatch slice:
 /// - collaboration tests inject recording query and command ports into the
-///   real dispatch facade and prove each CLI command reaches exactly one side;
+///   real dispatch facade and prove each CLI command reaches exactly one port
+///   method;
 /// - contract tests open the production composition root over a real SQLite
 ///   board and assert the read/write behavior clients rely on;
 /// - the read and write cases together prove read commands never touch a
@@ -16,13 +17,16 @@ namespace OcFleet.Tests;
 public sealed class CliDispatchCoverageTests
 {
     [Theory]
-    [InlineData("list", "read")]
-    [InlineData("show", "read")]
-    [InlineData("status", "read")]
-    [InlineData("render", "read")]
-    [InlineData("assumptions", "metrics")]
-    [InlineData("stats", "metrics")]
-    public void ReadCommandRoutesToQueryHandlersAndNeverReachesWritePorts(string command, string expected)
+    [InlineData("list", "read", "ReadTasks")]
+    [InlineData("show", "read", "ReadTask")]
+    [InlineData("status", "read", "ReadStatus")]
+    [InlineData("render", "read", "ReadStatus,ReadBoardCards")]
+    [InlineData("assumptions", "metrics", "ReadAssumptions")]
+    [InlineData("stats", "metrics", "ReadStats")]
+    public void ReadCommandRoutesToQueryHandlersAndNeverReachesWritePorts(
+        string command,
+        string expected,
+        string expectedCalls)
     {
         // Arrange
         using var repo = new TempRepo();
@@ -44,12 +48,12 @@ public sealed class CliDispatchCoverageTests
         // Assert
         if (expected == "read")
         {
-            Assert.NotEmpty(read.Calls);
+            Assert.Equal(expectedCalls.Split(','), read.Calls);
             Assert.Empty(metrics.Calls);
         }
         else
         {
-            Assert.NotEmpty(metrics.Calls);
+            Assert.Equal(expectedCalls.Split(','), metrics.Calls);
             Assert.Empty(read.Calls);
         }
 
@@ -58,27 +62,30 @@ public sealed class CliDispatchCoverageTests
     }
 
     [Theory]
-    [InlineData("add", "write")]
-    [InlineData("refine", "write")]
-    [InlineData("claim-next", "write")]
-    [InlineData("claim", "write")]
-    [InlineData("submit", "write")]
-    [InlineData("finish", "write")]
-    [InlineData("block", "write")]
-    [InlineData("dep", "task")]
-    [InlineData("attach", "task")]
-    [InlineData("heartbeat", "task")]
-    [InlineData("checkpoint", "task")]
-    [InlineData("handoff", "task")]
-    [InlineData("review", "task")]
-    [InlineData("verify", "task")]
-    [InlineData("integrate", "task")]
-    [InlineData("gc", "task")]
-    [InlineData("unblock", "task")]
-    [InlineData("retry", "task")]
-    [InlineData("recover", "task")]
-    [InlineData("assume", "task")]
-    public void CommandRoutesToCommandHandlersAndNeverReachesQueryHandlers(string command, string expected)
+    [InlineData("add", "write", "AddTask")]
+    [InlineData("refine", "write", "Refine")]
+    [InlineData("claim-next", "write", "ClaimNext")]
+    [InlineData("claim", "write", "Claim")]
+    [InlineData("submit", "write", "Submit")]
+    [InlineData("finish", "write", "Finish")]
+    [InlineData("block", "write", "Block")]
+    [InlineData("dep", "task", "AddDependency")]
+    [InlineData("attach", "task", "AttachSession")]
+    [InlineData("heartbeat", "task", "Heartbeat")]
+    [InlineData("checkpoint", "task", "Checkpoint")]
+    [InlineData("handoff", "task", "Handoff")]
+    [InlineData("review", "task", "RecordReview")]
+    [InlineData("verify", "task", "RecordVerification")]
+    [InlineData("integrate", "task", "Integrate")]
+    [InlineData("gc", "task", "GarbageCollect")]
+    [InlineData("unblock", "task", "Unblock")]
+    [InlineData("retry", "task", "Retry")]
+    [InlineData("recover", "task", "Recover")]
+    [InlineData("assume", "task", "AddAssumption")]
+    public void CommandRoutesToCommandHandlersAndNeverReachesQueryHandlers(
+        string command,
+        string expected,
+        string expectedCall)
     {
         // Arrange
         using var repo = new TempRepo();
@@ -100,12 +107,12 @@ public sealed class CliDispatchCoverageTests
         // Assert
         if (expected == "write")
         {
-            Assert.Single(writes.Calls);
+            Assert.Equal([expectedCall], writes.Calls);
             Assert.Empty(taskWrites.Calls);
         }
         else
         {
-            Assert.Single(taskWrites.Calls);
+            Assert.Equal([expectedCall], taskWrites.Calls);
             Assert.Empty(writes.Calls);
         }
 
