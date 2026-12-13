@@ -59,6 +59,8 @@ namespace OcFleet.Tests;
 /// </summary>
 public sealed class ArchitectureTests
 {
+    private const string WallClockAdapterPath = "src/OcFleet.Core/SystemClock.cs";
+
     // KanbanProviders.Create is Core's documented composition point for sync
     // providers. The two providers hold effectful gh/glab ports, but moving
     // their construction to an entry point is a production refactor outside
@@ -203,40 +205,48 @@ public sealed class ArchitectureTests
 
     // Boundary kind (R-0003): state-based unit test. It reads Core source text
     // and asserts wall-clock access stays behind the injected clock port. The
-    // SystemClock adapter file is the only place allowed to read the system
-    // clock; everything else receives IClock.
+    // adapter at the exact repository-relative path src/OcFleet.Core/SystemClock.cs
+    // is the only place allowed to read the system clock; everything else
+    // receives IClock. A second file named SystemClock.cs elsewhere under Core
+    // is not exempt.
     [Fact]
     public void CoreReadsWallTimeOnlyThroughTheInjectedClock()
     {
         // Arrange
-        const string adapterFile = "SystemClock.cs";
-        var tokens = new[]
-        {
-            "FleetTime.UtcNow",
-            "FleetTime.MinutesFromNow",
-            "DateTimeOffset.UtcNow",
-            "DateTimeOffset.Now",
-            "DateTime.UtcNow",
-            "DateTime.Now",
-            "TimeProvider.System",
-        };
-        var sourceFiles = ProductionSourceFiles("OcFleet.Core").ToArray();
-
-        // Act
-        var violations = sourceFiles
-            .Where(path => !string.Equals(Path.GetFileName(path), adapterFile, StringComparison.Ordinal))
-            .SelectMany(path => File.ReadLines(path)
-                .Select((line, index) => (Line: line, Number: index + 1))
-                .Where(entry => tokens.Any(token => entry.Line.Contains(token, StringComparison.Ordinal)))
-                .Select(entry => $"{RelativePath(path)}:{entry.Number}"))
+        var tokens = WallClockTokens();
+        var sources = ProductionSourceFiles("OcFleet.Core")
+            .Select(ReadWallClockSource)
             .ToArray();
 
+        // Act
+        var violations = WallClockViolations(sources, tokens);
+
         // Assert
-        Assert.NotEmpty(sourceFiles);
+        Assert.NotEmpty(sources);
         Assert.Contains(
-            sourceFiles,
-            path => string.Equals(Path.GetFileName(path), adapterFile, StringComparison.Ordinal));
+            sources,
+            source => string.Equals(source.RelativePath, WallClockAdapterPath, StringComparison.Ordinal));
         Assert.Empty(violations);
+    }
+
+    // Boundary kind (R-0003): state-based unit test of the guard's path pin. A
+    // second file named SystemClock.cs under Core must not inherit the adapter
+    // exemption, or a wall-clock read could hide behind a same-named file.
+    [Fact]
+    public void WallClockGuardDoesNotExemptASecondSystemClockFile()
+    {
+        // Arrange
+        var sources = new[]
+        {
+            (RelativePath: WallClockAdapterPath, Lines: new[] { "var now = DateTimeOffset.UtcNow;" }),
+            (RelativePath: "src/OcFleet.Core/Sync/SystemClock.cs", Lines: new[] { "var now = DateTimeOffset.UtcNow;" }),
+        };
+
+        // Act
+        var violations = WallClockViolations(sources, WallClockTokens());
+
+        // Assert
+        Assert.Equal(["src/OcFleet.Core/Sync/SystemClock.cs:1"], violations);
     }
 
     [Fact]
@@ -344,6 +354,41 @@ public sealed class ArchitectureTests
     private static int CountOccurrences(string line, string token)
     {
         return line.Split(token, StringSplitOptions.None).Length - 1;
+    }
+
+    private static string[] WallClockTokens() =>
+    [
+        "FleetTime.UtcNow",
+        "FleetTime.MinutesFromNow",
+        "DateTimeOffset.UtcNow",
+        "DateTimeOffset.Now",
+        "DateTime.UtcNow",
+        "DateTime.Now",
+        "TimeProvider.System",
+    ];
+
+    private static (string RelativePath, string[] Lines) ReadWallClockSource(string path) =>
+        (NormalizeRelativePath(RelativePath(path)), File.ReadLines(path).ToArray());
+
+    private static string[] WallClockViolations(
+        IEnumerable<(string RelativePath, string[] Lines)> sources,
+        string[] tokens)
+    {
+        return sources
+            .Where(source => !string.Equals(
+                NormalizeRelativePath(source.RelativePath),
+                WallClockAdapterPath,
+                StringComparison.Ordinal))
+            .SelectMany(source => source.Lines
+                .Select((line, index) => (Line: line, Number: index + 1))
+                .Where(entry => tokens.Any(token => entry.Line.Contains(token, StringComparison.Ordinal)))
+                .Select(entry => $"{NormalizeRelativePath(source.RelativePath)}:{entry.Number}"))
+            .ToArray();
+    }
+
+    private static string NormalizeRelativePath(string path)
+    {
+        return path.Replace(Path.DirectorySeparatorChar, '/');
     }
 
     private static string RelativePath(string path)
