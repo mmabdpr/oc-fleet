@@ -11,21 +11,27 @@ public sealed partial class FleetBoard
     private readonly FleetConfig _config;
     private readonly IAttachmentFileReader _attachmentReader;
     private readonly IAttachmentFileWriter _attachmentWriter;
+    private readonly DeliveryQueryHandler _deliveryQueries;
+    private readonly DeliveryStateCommandHandler _deliveryStateCommands;
     private CapacitySnapshot? _capacitySnapshot;
     private DateTimeOffset _capacitySnapshotAt;
     private bool? _hasRemote;
-
-    private FleetBoard(string root, IBoardStore store, FleetConfig config)
-        : this(root, store, config, new FileSystemAttachmentStore(root))
-    {
-    }
 
     internal FleetBoard(
         string root,
         IBoardStore store,
         FleetConfig config,
-        IAttachmentFileStore attachments)
-        : this(root, store, config, attachments, attachments)
+        IAttachmentFileStore attachments,
+        DeliveryQueryHandler deliveryQueries,
+        DeliveryStateCommandHandler deliveryStateCommands)
+        : this(
+            root,
+            store,
+            config,
+            attachments,
+            attachments,
+            deliveryQueries,
+            deliveryStateCommands)
     {
     }
 
@@ -34,16 +40,17 @@ public sealed partial class FleetBoard
         IBoardStore store,
         FleetConfig config,
         IAttachmentFileReader attachmentReader,
-        IAttachmentFileWriter attachmentWriter)
+        IAttachmentFileWriter attachmentWriter,
+        DeliveryQueryHandler deliveryQueries,
+        DeliveryStateCommandHandler deliveryStateCommands)
     {
         Root = root;
         _store = store;
         _config = config;
         _attachmentReader = attachmentReader;
         _attachmentWriter = attachmentWriter;
-        var deliveries = new FleetDeliveries(root);
-        _deliveryQueries = new DeliveryQueryHandler(deliveries);
-        _deliveryStateCommands = new DeliveryStateCommandHandler(deliveries);
+        _deliveryQueries = deliveryQueries;
+        _deliveryStateCommands = deliveryStateCommands;
     }
 
     public string Root { get; }

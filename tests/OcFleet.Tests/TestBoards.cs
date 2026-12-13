@@ -9,12 +9,17 @@ namespace OcFleet.Tests;
 internal static class TestBoards
 {
     public static FleetBoard Open(string root) =>
-        new(
+        Open(root, new FileSystemAttachmentStore(root));
+
+    public static FleetBoard Open(string root, IAttachmentFileStore attachments)
+    {
+        var deliveries = new FleetDeliveries(root);
+        return new(
             root,
             new SqliteBoardStore(root),
             FleetConfig.Load(root),
-            new FileSystemAttachmentStore(root));
-
-    public static FleetBoard Open(string root, IAttachmentFileStore attachments) =>
-        new(root, new SqliteBoardStore(root), FleetConfig.Load(root), attachments);
+            attachments,
+            new DeliveryQueryHandler(deliveries),
+            new DeliveryStateCommandHandler(deliveries));
+    }
 }
