@@ -29,11 +29,6 @@ public sealed class FleetArchives
     private readonly IClock _clock;
     private readonly IFleetFileSystem _files;
 
-    public FleetArchives(string root, IFleetFileSystem files)
-        : this(root, new SystemClock(), files)
-    {
-    }
-
     internal FleetArchives(string root, IClock clock, IFleetFileSystem files)
     {
         _path = FleetRoot.ArchivesPath(root);
@@ -71,7 +66,7 @@ public sealed class FleetArchives
         var record = new ArchiveRecord
         {
             Id = taskId,
-            ArchivedAt = FleetTime.UtcNow(),
+            ArchivedAt = FleetTime.Format(_clock.UtcNow),
             Actor = actor,
             Reason = reason.Trim(),
             PreviousStatus = previousStatus.ToDb(),
@@ -134,7 +129,7 @@ public sealed class FleetArchives
             }
             catch (IOException) when (_clock.UtcNow < deadline)
             {
-                Thread.Sleep(50);
+                _clock.Sleep(TimeSpan.FromMilliseconds(50));
             }
             catch (IOException)
             {
@@ -142,14 +137,4 @@ public sealed class FleetArchives
             }
         }
     }
-}
-
-internal interface IClock
-{
-    DateTimeOffset UtcNow { get; }
-}
-
-internal sealed class SystemClock : IClock
-{
-    public DateTimeOffset UtcNow => DateTimeOffset.UtcNow;
 }

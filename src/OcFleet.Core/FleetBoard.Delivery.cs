@@ -20,6 +20,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
     internal FleetBoard(
         string root,
         IBoardStore store,
+        IClock clock,
         FleetConfig config,
         IDeliveryProcess deliveryProcess,
         IProcessRunner processes,
@@ -31,6 +32,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         : this(
             root,
             store,
+            clock,
             config,
             new FileSystemAttachmentStore(root),
             deliveryProcess,
@@ -138,8 +140,8 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             StackBaseSha = stackBaseSha,
             Branch = branch,
             HeadSha = head,
-            PushedAt = record.PushedAt ?? FleetTime.UtcNow(),
-            UpdatedAt = FleetTime.UtcNow(),
+            PushedAt = record.PushedAt ?? FleetTime.Format(_clock.UtcNow),
+            UpdatedAt = FleetTime.Format(_clock.UtcNow),
             LastError = null,
         };
         record = DeliveryStateCommands.Save(record);
@@ -260,7 +262,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         updated = updated with
         {
             TaskId = taskId,
-            UpdatedAt = FleetTime.UtcNow(),
+            UpdatedAt = FleetTime.Format(_clock.UtcNow),
             LastError = null,
         };
         updated = DeliveryStateCommands.Save(updated);
@@ -314,7 +316,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         }
 
         var approved = verdict is ReviewVerdict.Approve or ReviewVerdict.ApproveWithNotes;
-        var stamp = FleetTime.UtcNow();
+        var stamp = FleetTime.Format(_clock.UtcNow);
         var updated = record with
         {
             ReviewState = approved ? "fleet_approved" : "fleet_blocked",
@@ -400,7 +402,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         // The provider now serves the reconciled base, so persist it before the
         // merge and the post-merge refresh read the same target.
         record = DeliveryStateCommands.Save(
-            record with { UpdatedAt = FleetTime.UtcNow() });
+            record with { UpdatedAt = FleetTime.Format(_clock.UtcNow) });
         var subject = publicText.Title;
         var merge = record.Provider == "gitlab"
             ? Provider("glab", Root, "mr", "merge", number.ToString(CultureInfo.InvariantCulture),
@@ -412,7 +414,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             var failed = record with
             {
                 LastError = merge.Combined,
-                UpdatedAt = FleetTime.UtcNow(),
+                UpdatedAt = FleetTime.Format(_clock.UtcNow),
             };
             _ = DeliveryStateCommands.Save(failed);
             throw new FleetException($"cannot merge {taskId}: {merge.Combined}", "delivery_merge_failed");
@@ -458,8 +460,8 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             Branch = branch,
             BaseBranch = BaseBranch(),
             HeadSha = string.IsNullOrWhiteSpace(found.HeadSha) ? task.HeadSha : found.HeadSha,
-            PushedAt = found.PushedAt ?? FleetTime.UtcNow(),
-            UpdatedAt = FleetTime.UtcNow(),
+            PushedAt = found.PushedAt ?? FleetTime.Format(_clock.UtcNow),
+            UpdatedAt = FleetTime.Format(_clock.UtcNow),
             LastError = null,
         };
         record = DeliveryStateCommands.Save(record);
@@ -813,7 +815,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         string head,
         string actor)
     {
-        var stamp = FleetTime.UtcNow();
+        var stamp = FleetTime.Format(_clock.UtcNow);
         _ = DeliveryStateCommands.Update(taskId, record => record with
         {
             BaseBranch = plan.BaseBranch,
@@ -835,14 +837,14 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
     /// head stop counting, which is what keeps the retargeted diff reviewable.
     /// </summary>
     private void RecordRetargetedHead(string taskId, string head, string actor) =>
-        WriteWithRetry(() =>
+        WriteWithRetry(_clock, () =>
         {
             using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
             var entity = database.Tasks.Single(task => task.Id == taskId);
             entity.HeadSha = head;
-            entity.UpdatedAt = FleetTime.UtcNow();
-            database.LogEvent(taskId, "delivery_retargeted", actor, new { head });
+            entity.UpdatedAt = FleetTime.Format(_clock.UtcNow);
+            database.LogEvent(_clock, taskId, "delivery_retargeted", actor, new { head });
             database.SaveChanges();
             transaction.Commit();
             return true;
@@ -928,7 +930,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             _ = DeliveryStateCommands.Update(childId, record => record with
             {
                 LastError = exception.Message,
-                UpdatedAt = FleetTime.UtcNow(),
+                UpdatedAt = FleetTime.Format(_clock.UtcNow),
             });
             return true;
         }
@@ -1194,7 +1196,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             return record with
             {
                 LastError = result.Combined,
-                UpdatedAt = FleetTime.UtcNow(),
+                UpdatedAt = FleetTime.Format(_clock.UtcNow),
             };
         }
 
@@ -1245,7 +1247,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             Mergeable = Text(item, "mergeable"),
             MergeState = Text(item, "mergeStateStatus"),
             Merged = merged,
-            MergedAt = merged ? mergedAt ?? FleetTime.UtcNow() : null,
+            MergedAt = merged ? mergedAt ?? FleetTime.Format(_clock.UtcNow) : null,
             MergeSha = mergeSha,
             Closed = closed,
         }, record);
@@ -1277,7 +1279,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             return record with
             {
                 LastError = result.Combined,
-                UpdatedAt = FleetTime.UtcNow(),
+                UpdatedAt = FleetTime.Format(_clock.UtcNow),
             };
         }
 
@@ -1628,11 +1630,11 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             : null;
 
     private void LogDelivery(string taskId, string kind, string actor, DeliveryRecord record) =>
-        WriteWithRetry(() =>
+        WriteWithRetry(_clock, () =>
         {
             using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
-            database.LogEvent(taskId, kind, actor, new
+            database.LogEvent(_clock, taskId, kind, actor, new
             {
                 provider = record.Provider,
                 url = record.Url,

@@ -23,7 +23,7 @@ public sealed partial class FleetBoard
 
         var attachmentId = AttachmentRules.NewAttachmentId();
         var sha256 = AttachmentRules.ComputeSha256(content);
-        var createdAt = FleetTime.UtcNow();
+        var createdAt = FleetTime.Format(_clock.UtcNow);
         var storagePath = AttachmentRules.StoragePath(taskId, attachmentId);
 
         // Commit the record before writing bytes. Cleanup re-checks the record
@@ -31,7 +31,7 @@ public sealed partial class FleetBoard
         // deleted. A failed write is rolled back below; if even that fails the
         // record stays visible and reports an integrity error instead of losing
         // the attachment silently.
-        WriteWithRetry(() =>
+        WriteWithRetry(_clock, () =>
         {
             using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
@@ -47,7 +47,7 @@ public sealed partial class FleetBoard
                 CreatedAt = createdAt,
                 StoragePath = storagePath,
             });
-            database.LogEvent(
+            database.LogEvent(_clock,
                 taskId,
                 "attachment_added",
                 request.Actor,
@@ -70,13 +70,13 @@ public sealed partial class FleetBoard
         }
         catch
         {
-            WriteWithRetry(() =>
+            WriteWithRetry(_clock, () =>
             {
                 using var database = _store.Create();
                 using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
                 var attachment = RequireAttachment(database, taskId, attachmentId);
                 database.Attachments.Remove(attachment);
-                database.LogEvent(taskId, "attachment_write_failed", request.Actor, new { attachment_id = attachmentId });
+                database.LogEvent(_clock, taskId, "attachment_write_failed", request.Actor, new { attachment_id = attachmentId });
                 database.SaveChanges();
                 transaction.Commit();
                 return true;
@@ -150,13 +150,13 @@ public sealed partial class FleetBoard
         // Delete the record first. A failed bytes delete then leaves only an
         // orphan file that CleanupAttachments collects, never a record whose
         // bytes are gone and whose later removal is rejected.
-        WriteWithRetry(() =>
+        WriteWithRetry(_clock, () =>
         {
             using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
             var attachment = RequireAttachment(database, task, id);
             database.Attachments.Remove(attachment);
-            database.LogEvent(task, "attachment_removed", actor, new { attachment_id = id });
+            database.LogEvent(_clock, task, "attachment_removed", actor, new { attachment_id = id });
             database.SaveChanges();
             transaction.Commit();
             return true;
@@ -204,7 +204,7 @@ public sealed partial class FleetBoard
             .ToHashSet();
         var removedRecords = orphanRecords.Length == 0
             ? 0
-            : WriteWithRetry(() =>
+            : WriteWithRetry(_clock, () =>
             {
                 using var database = _store.Create();
                 using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
@@ -240,7 +240,7 @@ public sealed partial class FleetBoard
         }
 
         var removedTemporaryFiles = _attachmentWriter.RemoveStaleTemporaryFiles(
-            DateTimeOffset.UtcNow - StaleTemporaryFileAge);
+            _clock.UtcNow - StaleTemporaryFileAge);
 
         var missingFiles = new List<string>();
         foreach (var record in active)

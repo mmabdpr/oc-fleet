@@ -82,7 +82,7 @@ public sealed class BoardSyncTests
         Assert.Equal("remote body", task.Body);
         Assert.DoesNotContain(task.Id, TestBoards.Open(repo.Root).ListTasks(TaskStatus.Ready).Select(item => item.Id));
 
-        var links = new FleetSyncStore(repo.Root, TestFiles.FileSystem).LoadLinks();
+        var links = new FleetSyncStore(repo.Root, TestClocks.Real(), TestFiles.FileSystem).LoadLinks();
         var link = Assert.Single(links.Links);
         Assert.Equal(task.Id, link.TaskId);
         Assert.Equal("21", link.RemoteId);
@@ -113,7 +113,7 @@ public sealed class BoardSyncTests
         Assert.Equal(0, result.Imported);
         Assert.Empty(TestBoards.Open(repo.Root).ListTasks());
         Assert.Single(provider.Items);
-        Assert.Empty(new FleetSyncStore(repo.Root, TestFiles.FileSystem).LoadLinks().Links);
+        Assert.Empty(new FleetSyncStore(repo.Root, TestClocks.Real(), TestFiles.FileSystem).LoadLinks().Links);
         Assert.Contains(result.Warnings, warning => warning.Contains("import_new is disabled", StringComparison.Ordinal));
     }
 
@@ -145,7 +145,7 @@ public sealed class BoardSyncTests
         var created = Assert.Single(provider.Creates);
         Assert.Equal(task.Title, created.Title);
         Assert.Equal("Todo", created.Status);
-        var link = Assert.Single(new FleetSyncStore(repo.Root, TestFiles.FileSystem).LoadLinks().Links);
+        var link = Assert.Single(new FleetSyncStore(repo.Root, TestClocks.Real(), TestFiles.FileSystem).LoadLinks().Links);
         Assert.Equal(task.Id, link.TaskId);
         Assert.Equal("new-1", link.RemoteId);
         Assert.Contains(result.Actions, action => action.Action == "export_new");
@@ -185,7 +185,7 @@ public sealed class BoardSyncTests
             "conflict_policy=block",
             Assert.Single(result.Actions, action => action.Action == "conflict").Reason,
             StringComparison.Ordinal);
-        Assert.Equal("conflict", Assert.Single(new FleetSyncStore(repo.Root, TestFiles.FileSystem).LoadLinks().Links).Status);
+        Assert.Equal("conflict", Assert.Single(new FleetSyncStore(repo.Root, TestClocks.Real(), TestFiles.FileSystem).LoadLinks().Links).Status);
     }
 
     [Fact]
@@ -247,7 +247,7 @@ public sealed class BoardSyncTests
         Assert.Empty(provider.Updates);
         Assert.Equal("local title", TestBoards.Open(repo.Root).GetTask(task.Id).Title);
         Assert.Equal("remote title", provider.Items[0].Title);
-        var link = Assert.Single(new FleetSyncStore(repo.Root, TestFiles.FileSystem).LoadLinks().Links);
+        var link = Assert.Single(new FleetSyncStore(repo.Root, TestClocks.Real(), TestFiles.FileSystem).LoadLinks().Links);
         Assert.Equal("conflict", link.Status);
     }
 
@@ -320,7 +320,7 @@ public sealed class BoardSyncTests
         Assert.NotNull(board.GetTask(task.Id));
         Assert.Equal(
             "remote_closed",
-            Assert.Single(new FleetSyncStore(repo.Root, TestFiles.FileSystem).LoadLinks().Links).Status);
+            Assert.Single(new FleetSyncStore(repo.Root, TestClocks.Real(), TestFiles.FileSystem).LoadLinks().Links).Status);
     }
 
     [Fact]
@@ -333,7 +333,7 @@ public sealed class BoardSyncTests
             Title = "linked task",
             Acceptance = "done",
         });
-        var store = new FleetSyncStore(repo.Root, TestFiles.FileSystem);
+        var store = new FleetSyncStore(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
         var link = new SyncLink
         {
             TaskId = task.Id,
@@ -487,7 +487,7 @@ public sealed class BoardSyncTests
             File.WriteAllText(Path.Combine(Root, "README.md"), "test\n");
             GitRunner.Ensure(Root, "add", "README.md");
             GitRunner.Ensure(Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
-            _ = FleetInitializer.Initialize(Root, new SystemGitProbe(), TestFiles.FileSystem);
+            _ = FleetInitializer.Initialize(Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
         }
 
         public string Root { get; }

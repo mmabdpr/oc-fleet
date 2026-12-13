@@ -19,17 +19,12 @@ public sealed class FleetTicker
 {
     public const int LeaseMs = 45_000;
 
-    private readonly IFleetClock _clock;
+    private readonly IClock _clock;
     private readonly IFleetFileSystem _files;
     private readonly string _path;
     private readonly string _lockPath;
 
-    public FleetTicker(string root, IFleetFileSystem files)
-        : this(root, new SystemFleetClock(), files)
-    {
-    }
-
-    internal FleetTicker(string root, IFleetClock clock, IFleetFileSystem files)
+    public FleetTicker(string root, IClock clock, IFleetFileSystem files)
     {
         _clock = clock;
         _files = files;

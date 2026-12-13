@@ -667,7 +667,7 @@ public sealed class BoardCommandCoverageTests
             new BoardQueryHandler(new FleetBoardReadAdapter(board)),
             new BoardCommandHandler(port),
             new DeliveryCommandHandler(board),
-            new DeliveryQueryHandler(new FleetDeliveries(board.Root)),
+            new DeliveryQueryHandler(new FleetDeliveries(board.Root, TestClocks.Real())),
             new OcFleet.Engine.BoardTaskCommandHandler(new OcFleet.Engine.FleetBoardTaskCommandAdapter(board)),
             new OcFleet.Engine.BoardDetailQueryHandler(new OcFleet.Engine.FleetBoardDetailReadAdapter(board)));
     }
@@ -768,7 +768,7 @@ public sealed class BoardCommandCoverageTests
             File.WriteAllText(Path.Combine(Root, "README.md"), "test\n");
             GitRunner.Ensure(Root, "add", "README.md");
             GitRunner.Ensure(Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
-            _ = FleetInitializer.Initialize(Root, new SystemGitProbe(), TestFiles.FileSystem);
+            _ = FleetInitializer.Initialize(Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
         }
 
         public string Root { get; }

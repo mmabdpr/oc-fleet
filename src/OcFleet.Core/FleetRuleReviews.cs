@@ -28,12 +28,7 @@ public sealed class FleetRuleReviews
     private readonly IClock _clock;
     private readonly IFleetFileSystem _files;
 
-    public FleetRuleReviews(string root, IFleetFileSystem files)
-        : this(root, new SystemClock(), files)
-    {
-    }
-
-    internal FleetRuleReviews(string root, IClock clock, IFleetFileSystem files)
+    public FleetRuleReviews(string root, IClock clock, IFleetFileSystem files)
     {
         _root = root;
         _path = FleetRoot.RuleReviewsPath(root);
@@ -64,7 +59,7 @@ public sealed class FleetRuleReviews
     {
         var state = Load();
         var interval = state.IntervalDays <= 0 ? 30 : state.IntervalDays;
-        var hasRules = new FleetRules(_root, _files).List(includeInactive: true).Count > 0;
+        var hasRules = new FleetRules(_root, _clock, _files).List(includeInactive: true).Count > 0;
         if (!hasRules)
         {
             return new RuleReviewStatus { Due = false, IntervalDays = interval, TaskId = state.TaskId };
@@ -131,7 +126,7 @@ public sealed class FleetRuleReviews
             }
             catch (IOException) when (_clock.UtcNow < deadline)
             {
-                Thread.Sleep(50);
+                _clock.Sleep(TimeSpan.FromMilliseconds(50));
             }
         }
     }

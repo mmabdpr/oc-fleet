@@ -8,6 +8,7 @@ namespace OcFleet.Core;
 public sealed partial class FleetBoard
 {
     private readonly IBoardStore _store;
+    private readonly IClock _clock;
     private readonly FleetConfig _config;
     private readonly IGit _git;
     private readonly IAttachmentFileReader _attachmentReader;
@@ -22,6 +23,7 @@ public sealed partial class FleetBoard
     internal FleetBoard(
         string root,
         IBoardStore store,
+        IClock clock,
         FleetConfig config,
         IAttachmentFileStore attachments,
         IDeliveryProcess deliveryProcess,
@@ -33,6 +35,7 @@ public sealed partial class FleetBoard
         : this(
             root,
             store,
+            clock,
             config,
             attachments,
             attachments,
@@ -48,6 +51,7 @@ public sealed partial class FleetBoard
     private FleetBoard(
         string root,
         IBoardStore store,
+        IClock clock,
         FleetConfig config,
         IAttachmentFileReader attachmentReader,
         IAttachmentFileWriter attachmentWriter,
@@ -60,6 +64,7 @@ public sealed partial class FleetBoard
     {
         Root = root;
         _store = store;
+        _clock = clock;
         _config = config;
         _git = git;
         _attachmentReader = attachmentReader;
@@ -80,15 +85,17 @@ public sealed partial class FleetBoard
 
     private CapacitySnapshot DetectCapacity()
     {
-        var now = DateTimeOffset.UtcNow;
+        var now = _clock.UtcNow;
         if (_capacitySnapshot is null || now - _capacitySnapshotAt > TimeSpan.FromSeconds(30))
         {
-            _capacitySnapshot = CapacitySnapshot.Detect(Root, _git, _fileSystem);
+            _capacitySnapshot = CapacitySnapshot.Detect(Root, _git, _fileSystem, _clock);
             _capacitySnapshotAt = now;
         }
 
         return _capacitySnapshot;
     }
+
+    private string MinutesFromNow(int minutes) => FleetTime.Format(_clock.UtcNow.AddMinutes(minutes));
 
     public FleetTask AddTask(AddTaskRequest request)
     {
@@ -101,12 +108,12 @@ public sealed partial class FleetBoard
         using var check = _store.Create();
         if (request.ParentId is not null)
         {
-            _ = GetTask(check, request.ParentId);
+            _ = GetTask(check, _clock, request.ParentId);
         }
 
         foreach (var dependency in request.DependsOn ?? [])
         {
-            _ = GetTask(check, dependency);
+            _ = GetTask(check, _clock, dependency);
         }
 
         var defaults = RiskDefaults(request.Risk);
@@ -123,8 +130,8 @@ public sealed partial class FleetBoard
             ValidateReady(request.Acceptance, request.Size);
         }
 
-        var now = FleetTime.UtcNow();
-        var taskId = WriteWithRetry(() =>
+        var now = FleetTime.Format(_clock.UtcNow);
+        var taskId = WriteWithRetry(_clock, () =>
         {
             using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
@@ -156,7 +163,7 @@ public sealed partial class FleetBoard
                 database.Dependencies.Add(new DependencyEntity { TaskId = id, DependsOn = dependency });
             }
 
-            database.LogEvent(
+            database.LogEvent(_clock,
                 id,
                 "added",
                 request.Actor,
@@ -178,7 +185,7 @@ public sealed partial class FleetBoard
 
     public FleetTask UpdateTask(string taskId, UpdateTaskRequest request)
     {
-        WriteWithRetry(() =>
+        WriteWithRetry(_clock, () =>
         {
             using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
@@ -265,7 +272,7 @@ public sealed partial class FleetBoard
                 return false;
             }
 
-            var stamp = FleetTime.UtcNow();
+            var stamp = FleetTime.Format(_clock.UtcNow);
             fields["updated_at"] = stamp;
             task.Title = title;
             task.Acceptance = acceptance;
@@ -278,7 +285,7 @@ public sealed partial class FleetBoard
             task.VerifyRequired = verifyRequired;
             task.Body = body;
             task.UpdatedAt = stamp;
-            database.LogEvent(taskId, "updated", request.Actor, new { fields });
+            database.LogEvent(_clock, taskId, "updated", request.Actor, new { fields });
             database.SaveChanges();
             transaction.Commit();
             return true;
@@ -300,7 +307,7 @@ public sealed partial class FleetBoard
         }
 
         ValidateReady(task.Acceptance, task.Size);
-        WriteWithRetry(() =>
+        WriteWithRetry(_clock, () =>
         {
             using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
@@ -308,10 +315,10 @@ public sealed partial class FleetBoard
             if (entity.Status == TaskStatus.Backlog)
             {
                 entity.Status = TaskStatus.Ready;
-                entity.UpdatedAt = FleetTime.UtcNow();
+                entity.UpdatedAt = FleetTime.Format(_clock.UtcNow);
             }
 
-            database.LogEvent(taskId, "refined", actor);
+            database.LogEvent(_clock, taskId, "refined", actor);
             database.SaveChanges();
             transaction.Commit();
             return true;
@@ -321,7 +328,7 @@ public sealed partial class FleetBoard
 
     public FleetTask AddDependency(string taskId, string dependsOn, string actor = "fleetctl")
     {
-        WriteWithRetry(() =>
+        WriteWithRetry(_clock, () =>
         {
             using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
@@ -333,7 +340,7 @@ public sealed partial class FleetBoard
                 database.Dependencies.Add(new DependencyEntity { TaskId = taskId, DependsOn = dependsOn });
             }
 
-            database.LogEvent(taskId, "dependency_added", actor, new { depends_on = dependsOn });
+            database.LogEvent(_clock, taskId, "dependency_added", actor, new { depends_on = dependsOn });
             database.SaveChanges();
             transaction.Commit();
             return true;
@@ -344,8 +351,8 @@ public sealed partial class FleetBoard
     public FleetTask GetTask(string taskId, bool includeReviews = false, bool includeAttachments = false)
     {
         using var database = _store.Create();
-        var task = GetTask(database, taskId, includeReviews);
-        var archived = new FleetArchives(Root, _fileSystem).Find(taskId);
+        var task = GetTask(database, _clock, taskId, includeReviews);
+        var archived = new FleetArchives(Root, _clock, _fileSystem).Find(taskId);
         var delivery = DeliveryQueries.Status(taskId).Delivery;
         var canFinish = CanFinishTask(task, delivery);
         var result = task with
@@ -383,7 +390,7 @@ public sealed partial class FleetBoard
     {
         try
         {
-            return new FleetSyncStore(Root, _fileSystem).Reference(taskId);
+            return new FleetSyncStore(Root, _clock, _fileSystem).Reference(taskId);
         }
         catch (FleetException exception)
             when (exception.Code is "invalid_sync" or "sync_io")
@@ -404,6 +411,7 @@ public sealed partial class FleetBoard
         using var database = _store.Create();
         var tasks = HydrateFinishReadiness(ListTasks(
             database,
+            _clock,
             status,
             readyOnly,
             limit,
@@ -414,7 +422,7 @@ public sealed partial class FleetBoard
             return tasks;
         }
 
-        var archives = new FleetArchives(Root, _fileSystem);
+        var archives = new FleetArchives(Root, _clock, _fileSystem);
         return tasks
             .Select(task => archives.Find(task.Id) is { } record
                 ? task with { ArchivedAt = record.ArchivedAt }
@@ -672,7 +680,7 @@ public sealed partial class FleetBoard
         }
 
         var expired = doing
-            .Where(static row => FleetTime.Parse(row.LeaseUntil) is { } lease && lease < DateTimeOffset.UtcNow)
+            .Where(row => FleetTime.Parse(row.LeaseUntil) is { } lease && lease < _clock.UtcNow)
             .Select(static row => row.Id)
             .ToArray();
 
@@ -769,6 +777,7 @@ public sealed partial class FleetBoard
             reasons.Add($"{expired.Length} expired lease(s)");
         }
 
+        var leaseNow = _clock.UtcNow;
         return new BoardStatus
         {
             Root = Root,
@@ -788,7 +797,7 @@ public sealed partial class FleetBoard
             Stalled = stalled,
             StallReason = stallReason,
             Reasons = reasons,
-            InFlight = doing.Select(static row => new InFlightTask
+            InFlight = doing.Select(row => new InFlightTask
             {
                 Id = row.Id,
                 Title = row.Title,
@@ -796,7 +805,7 @@ public sealed partial class FleetBoard
                 Owner = row.Owner,
                 OwnerSession = row.OwnerSession,
                 LeaseUntil = row.LeaseUntil,
-                LeaseExpired = FleetTime.Parse(row.LeaseUntil) is { } lease && lease < DateTimeOffset.UtcNow,
+                LeaseExpired = FleetTime.Parse(row.LeaseUntil) is { } lease && lease < leaseNow,
                 Worktree = row.Worktree,
                 Attempts = row.Attempts,
             }).ToArray(),
@@ -816,7 +825,7 @@ public sealed partial class FleetBoard
                 HeadSha = row.HeadSha,
             }).ToArray(),
             ExpiredLeases = expired,
-            GeneratedAt = FleetTime.UtcNow(),
+            GeneratedAt = FleetTime.Format(_clock.UtcNow),
         };
     }
 
@@ -881,7 +890,7 @@ public sealed partial class FleetBoard
             .GroupBy(static review => review.TaskId, StringComparer.Ordinal)
             .ToDictionary(static group => group.Key, static group => group.ToArray(), StringComparer.Ordinal);
 
-        var now = DateTimeOffset.UtcNow;
+        var now = _clock.UtcNow;
         var deliveries = DeliveryQueries.List().Deliveries
             .GroupBy(static delivery => delivery.TaskId, StringComparer.Ordinal)
             .ToDictionary(static group => group.Key, static group => group.First(), StringComparer.Ordinal);
@@ -917,15 +926,20 @@ public sealed partial class FleetBoard
     internal IBoardStore Contexts => _store;
     internal FleetDbContext NewContext() => _store.Create();
 
-    internal static FleetTask GetTask(FleetDbContext database, string taskId, bool includeReviews = false)
+    internal static FleetTask GetTask(
+        FleetDbContext database,
+        IClock clock,
+        string taskId,
+        bool includeReviews = false)
     {
         var entity = database.Tasks.AsNoTracking().SingleOrDefault(task => task.Id == taskId)
                      ?? throw new FleetException($"unknown task {taskId}", "unknown_task");
-        return Hydrate(database, entity, includeReviews);
+        return Hydrate(database, entity, includeReviews, clock);
     }
 
     internal static IReadOnlyList<FleetTask> ListTasks(
         FleetDbContext database,
+        IClock clock,
         TaskStatus? status = null,
         bool readyOnly = false,
         int? limit = null,
@@ -960,12 +974,13 @@ public sealed partial class FleetBoard
             rows = rows.Take(limit.Value).ToList();
         }
 
-        return HydrateMany(database, rows);
+        return HydrateMany(database, rows, clock);
     }
 
     private static FleetTask[] HydrateMany(
         FleetDbContext database,
-        List<TaskEntity> entities)
+        List<TaskEntity> entities,
+        IClock clock)
     {
         if (entities.Count == 0)
         {
@@ -1028,7 +1043,7 @@ public sealed partial class FleetBoard
                 StringComparer.Ordinal);
         var startedByTask = ReadStartedAtByTask(database, ids);
 
-        var now = DateTimeOffset.UtcNow;
+        var now = clock.UtcNow;
         var hydrated = new FleetTask[entities.Count];
         for (var index = 0; index < entities.Count; index++)
         {
@@ -1060,7 +1075,11 @@ public sealed partial class FleetBoard
         return hydrated;
     }
 
-    internal static FleetTask Hydrate(FleetDbContext database, TaskEntity entity, bool includeReviews)
+    internal static FleetTask Hydrate(
+        FleetDbContext database,
+        TaskEntity entity,
+        bool includeReviews,
+        IClock clock)
     {
         var task = entity.ToDomain();
         var depIds = database.Dependencies
@@ -1092,7 +1111,7 @@ public sealed partial class FleetBoard
         var verified = ReadVerified(database, task.Id, task.HeadSha);
         var startedAt = ReadStartedAtByTask(database, [task.Id]).GetValueOrDefault(task.Id);
         var leaseExpired = FleetTime.Parse(task.LeaseUntil) is { } lease
-                           && lease < DateTimeOffset.UtcNow;
+                           && lease < clock.UtcNow;
         var hydrated = task with
         {
             Deps = depIds,
@@ -1465,7 +1484,7 @@ public sealed partial class FleetBoard
         _ => false,
     };
 
-    internal static T WriteWithRetry<T>(Func<T> action)
+    internal static T WriteWithRetry<T>(IClock clock, Func<T> action)
     {
         for (var attempt = 0; ; attempt++)
         {
@@ -1475,7 +1494,7 @@ public sealed partial class FleetBoard
             }
             catch (Exception exception) when (IsBusy(exception) && attempt < 7)
             {
-                Thread.Sleep(Math.Min(2_000, 25 * (1 << Math.Min(attempt, 6))));
+                clock.Sleep(TimeSpan.FromMilliseconds(Math.Min(2_000, 25 * (1 << Math.Min(attempt, 6)))));
             }
         }
     }

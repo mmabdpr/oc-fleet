@@ -53,7 +53,9 @@ public sealed class DaemonDispatchCoverageTests
         var before = board.ListTasks(null, false, null).Count;
         var source = new FleetBoardStatusSource(
             TestBoards.Source(new SystemGitProbe()),
-            new FleetBoardStatusReadPort(TestBoards.Source(new SystemGitProbe())), TestFiles.FileSystem);
+            new FleetBoardStatusReadPort(TestBoards.Source(new SystemGitProbe())),
+            TestFiles.FileSystem,
+            new SystemClock());
 
         // Act
         var status = source.Status(repo.Root);
@@ -77,7 +79,9 @@ public sealed class DaemonDispatchCoverageTests
         });
         var source = new FleetBoardStatusSource(
             TestBoards.Source(new SystemGitProbe()),
-            readPort, TestFiles.FileSystem);
+            readPort,
+            TestFiles.FileSystem,
+            new SystemClock());
 
         // Act
         var status = source.Status(repo.Root);
@@ -93,11 +97,17 @@ public sealed class DaemonDispatchCoverageTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var loop = new FleetLoop(repo.Root, TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
+        var loop = new FleetLoop(
+            repo.Root,
+            new SystemClock(),
+            TestBoards.Source(new SystemGitProbe()),
+            TestFiles.FileSystem);
         _ = loop.Pause("maintenance");
         var source = new FleetBoardStatusSource(
             TestBoards.Source(new SystemGitProbe()),
-            new FleetBoardStatusReadPort(TestBoards.Source(new SystemGitProbe())), TestFiles.FileSystem);
+            new FleetBoardStatusReadPort(TestBoards.Source(new SystemGitProbe())),
+            TestFiles.FileSystem,
+            new SystemClock());
 
         // Act
         var status = source.Status(repo.Root);
@@ -223,22 +233,11 @@ public sealed class DaemonDispatchCoverageTests
         public int Kill(int pid, int signal) => 0;
     }
 
-    private sealed class FakeClock : IDaemonClock
+    private sealed class FakeClock : IClock
     {
         public DateTimeOffset UtcNow => DateTimeOffset.UnixEpoch;
 
         public void Sleep(TimeSpan duration)
-        {
-        }
-
-        public IElapsedTimer StartTimer() => new FakeTimer();
-    }
-
-    private sealed class FakeTimer : IElapsedTimer
-    {
-        public TimeSpan Elapsed => TimeSpan.Zero;
-
-        public void Stop()
         {
         }
     }
@@ -316,7 +315,7 @@ public sealed class DaemonDispatchCoverageTests
             File.WriteAllText(Path.Combine(Root, "README.md"), "test\n");
             GitRunner.Ensure(Root, "add", "README.md");
             GitRunner.Ensure(Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
-            _ = FleetInitializer.Initialize(Root, new SystemGitProbe(), TestFiles.FileSystem);
+            _ = FleetInitializer.Initialize(Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
         }
 
         public string Root { get; }

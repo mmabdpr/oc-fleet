@@ -20,6 +20,7 @@ public static class FleetQuota
 
     public static QuotaPlan Probe(
         string root,
+        IClock clock,
         IProcessRunner processes,
         bool refresh = false,
         int? maxAgeSeconds = null)
@@ -27,7 +28,7 @@ public static class FleetQuota
         var config = FleetConfig.Load(root);
         if (!config.ReviewModels.IsConfigured)
         {
-            return UnconfiguredPlan();
+            return UnconfiguredPlan(clock);
         }
 
         var cachePath = Path.Combine(root, FleetRoot.FleetDir, "cache", "quota.json");
@@ -37,7 +38,7 @@ public static class FleetQuota
             var cached = ReadCache(cachePath);
             if (cached is not null
                 && FleetTime.Parse(cached.GeneratedAt) is { } cachedAt
-                && (DateTimeOffset.UtcNow - cachedAt).TotalSeconds < maxAge)
+                && (clock.UtcNow - cachedAt).TotalSeconds < maxAge)
             {
                 return cached with { Cached = true };
             }
@@ -72,7 +73,7 @@ public static class FleetQuota
             }
         }
 
-        var plan = BuildPlan(config, report, error);
+        var plan = BuildPlan(config, clock, report, error);
         plan = plan with
         {
             ProbeOk = report is not null && error is null,
@@ -88,12 +89,12 @@ public static class FleetQuota
         return plan;
     }
 
-    public static QuotaPlan Cached(string root)
+    public static QuotaPlan Cached(string root, IClock clock)
     {
         var config = FleetConfig.Load(root);
         if (!config.ReviewModels.IsConfigured)
         {
-            return UnconfiguredPlan();
+            return UnconfiguredPlan(clock);
         }
 
         var cachePath = Path.Combine(root, FleetRoot.FleetDir, "cache", "quota.json");
@@ -103,7 +104,7 @@ public static class FleetQuota
             return cached with { Cached = true };
         }
 
-        return BuildPlan(config, null, "quota has not been probed yet");
+        return BuildPlan(config, clock, null, "quota has not been probed yet");
     }
 
     public static IReadOnlyList<ReviewerChoice> PickReviewers(QuotaPlan plan, int count)
@@ -147,9 +148,9 @@ public static class FleetQuota
         return chosen;
     }
 
-    private static QuotaPlan UnconfiguredPlan() => new()
+    private static QuotaPlan UnconfiguredPlan(IClock clock) => new()
     {
-        GeneratedAt = FleetTime.UtcNow(),
+        GeneratedAt = FleetTime.Format(clock.UtcNow),
         Degraded = true,
         Reason = MissingModelsError,
         ProbeOk = false,
@@ -157,7 +158,11 @@ public static class FleetQuota
         Cached = false,
     };
 
-    private static QuotaPlan BuildPlan(FleetConfig config, JsonDocument? report, string? error)
+    private static QuotaPlan BuildPlan(
+        FleetConfig config,
+        IClock clock,
+        JsonDocument? report,
+        string? error)
     {
         var smart = new List<ReviewerChoice>();
         if (report is not null)
@@ -209,7 +214,7 @@ public static class FleetQuota
         var fallbackModel = config.ReviewModels.Fallback;
         return new QuotaPlan
         {
-            GeneratedAt = FleetTime.UtcNow(),
+            GeneratedAt = FleetTime.Format(clock.UtcNow),
             Smart = smart,
             Healthy = healthy,
             Fallback = string.IsNullOrWhiteSpace(fallbackModel)

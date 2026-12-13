@@ -300,7 +300,7 @@ public sealed class BehaviorTests
         };
         config.Save(repo.Root);
 
-        var plan = FleetQuota.Probe(repo.Root, TestProcesses.Runner(), refresh: true);
+        var plan = FleetQuota.Probe(repo.Root, TestClocks.Real(), TestProcesses.Runner(), refresh: true);
         Assert.True(plan.ProbeOk, plan.ProbeError);
         Assert.False(plan.Degraded);
         var selected = FleetQuota.PickReviewers(plan, 2);
@@ -334,17 +334,17 @@ public sealed class BehaviorTests
         };
         config.Save(repo.Root);
 
-        var unprobed = FleetQuota.Cached(repo.Root);
+        var unprobed = FleetQuota.Cached(repo.Root, TestClocks.Real());
         Assert.False(File.Exists(marker));
         Assert.False(unprobed.Cached);
         Assert.Equal("quota has not been probed yet", unprobed.Reason);
 
-        var fresh = FleetQuota.Probe(repo.Root, TestProcesses.Runner(), refresh: true);
+        var fresh = FleetQuota.Probe(repo.Root, TestClocks.Real(), TestProcesses.Runner(), refresh: true);
         Assert.True(fresh.ProbeOk, fresh.ProbeError);
         Assert.True(File.Exists(marker));
         File.Delete(marker);
 
-        var cached = FleetQuota.Cached(repo.Root);
+        var cached = FleetQuota.Cached(repo.Root, TestClocks.Real());
         Assert.True(cached.Cached);
         Assert.True(cached.ProbeOk);
         Assert.False(File.Exists(marker));
@@ -371,7 +371,7 @@ public sealed class BehaviorTests
         };
         config.Save(repo.Root);
 
-        var plan = FleetQuota.Probe(repo.Root, TestProcesses.Runner(), refresh: true);
+        var plan = FleetQuota.Probe(repo.Root, TestClocks.Real(), TestProcesses.Runner(), refresh: true);
 
         Assert.True(plan.ProbeOk, plan.ProbeError);
         Assert.Equal(["primary"], plan.Healthy.Select(item => item.Family));
@@ -474,7 +474,7 @@ public sealed class BehaviorTests
             File.WriteAllText(Path.Combine(Root, "README.md"), "test\n");
             GitRunner.Ensure(Root, "add", "README.md");
             GitRunner.Ensure(Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
-            _ = FleetInitializer.Initialize(Root, new SystemGitProbe(), TestFiles.FileSystem);
+            _ = FleetInitializer.Initialize(Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
         }
 
         public string Root { get; }

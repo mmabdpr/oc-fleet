@@ -137,12 +137,12 @@ public sealed class FleetDbContext(DbContextOptions<FleetDbContext> options) : D
         entry.Value = value;
     }
 
-    public void LogEvent(string? taskId, string kind, string? actor = null, object? data = null)
+    public void LogEvent(IClock clock, string? taskId, string kind, string? actor = null, object? data = null)
     {
         Events.Add(new EventEntity
         {
             TaskId = taskId,
-            At = FleetTime.UtcNow(),
+            At = FleetTime.Format(clock.UtcNow),
             Kind = kind,
             Actor = actor,
             DataJson = data is null ? "{}" : JsonSerializer.Serialize(data, FleetJson.Options),

@@ -16,9 +16,9 @@ namespace OcFleet.Tests;
 ///   through a read port or a concrete store;
 /// - the handler set and the coordination-port consumers are pinned to the
 ///   composition-root wiring: a production type is guardrail-relevant when its
-///   name declares a handler role or when its constructor takes a query,
-///   command, or coordination port, so a new type with either shape cannot be
-///   added without being classified here;
+///   name declares a handler role or when its constructor takes a query or
+///   command port, so a new type with either shape cannot be added without
+///   being classified here;
 /// - a pinned coordination-port consumer may not depend on a query or command
 ///   port, so pinning it cannot become a loophole around the handler rules;
 /// - every catalog port is implemented by a concrete production type, so the
@@ -32,7 +32,10 @@ namespace OcFleet.Tests;
 /// fail. Naming is used only to label the violation message and to recognize a
 /// handler role; it is not the dependency check.
 ///
-/// The catalog is intentionally narrow and explicit. Adding a handler or a port
+/// The catalog is intentionally narrow and explicit. The clock is an ambient
+/// dependency allowed for command handlers, not a coordination port: every
+/// service that stamps a row takes it, so cataloging it would turn ordinary
+/// clock injection into a guardrail-relevant shape. Adding a handler or a port
 /// is a design decision that must be reflected here and in docs/CQRS.md; the
 /// guard does not guess the role of an unknown dependency.
 /// </summary>
@@ -63,12 +66,18 @@ public sealed class ArchitectureGuardrailTests
         typeof(ISyncBoardWriter),
     ];
 
-    // Non-store ports a command handler may use to coordinate: the clock and the
-    // cross-process lock. They neither read a read model nor expose a write path.
+    // Non-store ports a command handler may use to coordinate: the cross-process
+    // lock. The clock is an ambient dependency, not a coordination port: every
+    // service that stamps a row takes it, so it is allowed for command handlers
+    // without becoming a guardrail-relevant catalog port.
     private static readonly Type[] CoordinationPorts =
     [
-        typeof(ISyncClock),
         typeof(ISyncLock),
+    ];
+
+    private static readonly Type[] AmbientPorts =
+    [
+        typeof(IClock),
     ];
 
     private static readonly Type[] CatalogPorts =
@@ -102,12 +111,11 @@ public sealed class ArchitectureGuardrailTests
 
     // Non-handler production types that take a coordination port. They are
     // classified here instead of being left invisible to the pinned set: the
-    // sync facade owns the lock handshake and the GitHub provider owns its
-    // clock. They may take coordination ports, never query or command ports.
+    // sync facade owns the lock handshake. They may take coordination ports,
+    // never query or command ports.
     private static readonly Type[] CoordinationConsumers =
     [
         typeof(FleetSyncService),
-        typeof(GithubKanbanProvider),
     ];
 
     // Boundary kind (R-0003): state-based unit test. It reads the production
@@ -337,7 +345,10 @@ public sealed class ArchitectureGuardrailTests
     {
         var dependencies = ConstructorDependencies(handler);
         var violations = dependencies
-            .Where(dependency => !CommandPorts.Contains(dependency) && !CoordinationPorts.Contains(dependency))
+            .Where(dependency =>
+                !CommandPorts.Contains(dependency)
+                && !CoordinationPorts.Contains(dependency)
+                && !AmbientPorts.Contains(dependency))
             .Select(dependency =>
                 $"{handler.Name} command handler depends on {dependency.Name}, " +
                 "which is not a command or coordination port")
@@ -434,10 +445,10 @@ public sealed class ArchitectureGuardrailTests
     }
 
     private sealed class DeliberateCoordinationConsumerWithCommandPort(
-        ISyncClock clock,
+        IClock clock,
         IBoardWritePort write)
     {
-        public string Now() => clock.UtcNow();
+        public string Now() => FleetTime.Format(clock.UtcNow);
 
         public FleetTask Add(AddTaskRequest request) => write.AddTask(request);
     }

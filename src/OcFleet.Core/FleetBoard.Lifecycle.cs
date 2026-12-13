@@ -25,7 +25,7 @@ public sealed partial class FleetBoard
             using (var database = _store.Create())
             {
                 var archived = ArchivedIds();
-                candidates = ListTasks(database, TaskStatus.Ready, archived: archived)
+                candidates = ListTasks(database, _clock, TaskStatus.Ready, archived: archived)
                     .Where(static task => task.DepsDone)
                     .ToArray();
                 backlogCandidates = ActionableBacklogTasks(database, archived, capacity);
@@ -142,7 +142,7 @@ public sealed partial class FleetBoard
             _config,
             capacitySnapshot,
             active.Select(static work => work.Size));
-        return ListTasks(database, TaskStatus.Backlog, archived: archived)
+        return ListTasks(database, _clock, TaskStatus.Backlog, archived: archived)
             .Where(task => BacklogPromotionReason(task, active, capacity) is null)
             .ToArray();
     }
@@ -335,15 +335,15 @@ public sealed partial class FleetBoard
 
     public FleetTask AttachSession(string taskId, string session, string actor = "fleet")
     {
-        WriteWithRetry(() =>
+        WriteWithRetry(_clock, () =>
         {
             using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
-            _ = GetTask(database, taskId);
+            _ = GetTask(database, _clock, taskId);
             var entity = database.Tasks.Single(task => task.Id == taskId);
             entity.OwnerSession = session;
-            entity.UpdatedAt = FleetTime.UtcNow();
-            database.LogEvent(taskId, "session_attached", actor, new { session });
+            entity.UpdatedAt = FleetTime.Format(_clock.UtcNow);
+            database.LogEvent(_clock, taskId, "session_attached", actor, new { session });
             database.SaveChanges();
             transaction.Commit();
             return true;
@@ -353,8 +353,8 @@ public sealed partial class FleetBoard
 
     public FleetTask Heartbeat(string taskId, int? minutes = null, string actor = "worker")
     {
-        var lease = FleetTime.MinutesFromNow(minutes ?? _config.LeaseMinutes);
-        WriteWithRetry(() =>
+        var lease = MinutesFromNow(minutes ?? _config.LeaseMinutes);
+        WriteWithRetry(_clock, () =>
         {
             using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
@@ -366,8 +366,8 @@ public sealed partial class FleetBoard
             }
 
             entity.LeaseUntil = lease;
-            entity.UpdatedAt = FleetTime.UtcNow();
-            database.LogEvent(taskId, "heartbeat", actor, new { lease_until = lease });
+            entity.UpdatedAt = FleetTime.Format(_clock.UtcNow);
+            database.LogEvent(_clock, taskId, "heartbeat", actor, new { lease_until = lease });
             database.SaveChanges();
             transaction.Commit();
             return true;
@@ -382,7 +382,7 @@ public sealed partial class FleetBoard
         string actor = "worker",
         bool extendLease = true)
     {
-        WriteWithRetry(() =>
+        WriteWithRetry(_clock, () =>
         {
             using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
@@ -395,7 +395,7 @@ public sealed partial class FleetBoard
                     "invalid_state");
             }
 
-            var stamp = FleetTime.UtcNow();
+            var stamp = FleetTime.Format(_clock.UtcNow);
             var addition = $"\n[{stamp}] {note.Trim()}\n";
             if (!string.IsNullOrWhiteSpace(nextStep))
             {
@@ -405,11 +405,11 @@ public sealed partial class FleetBoard
             entity.Checkpoint += addition;
             if (extendLease)
             {
-                entity.LeaseUntil = FleetTime.MinutesFromNow(_config.LeaseMinutes);
+                entity.LeaseUntil = MinutesFromNow(_config.LeaseMinutes);
             }
 
             entity.UpdatedAt = stamp;
-            database.LogEvent(taskId, "checkpoint", actor, new { note, next = nextStep });
+            database.LogEvent(_clock, taskId, "checkpoint", actor, new { note, next = nextStep });
             database.SaveChanges();
             transaction.Commit();
             return true;
@@ -420,7 +420,7 @@ public sealed partial class FleetBoard
     public FleetTask Handoff(string taskId, string note, string nextStep, string actor = "worker")
     {
         _ = Checkpoint(taskId, note, nextStep, actor);
-        WriteWithRetry(() =>
+        WriteWithRetry(_clock, () =>
         {
             using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
@@ -429,8 +429,8 @@ public sealed partial class FleetBoard
             entity.Owner = null;
             entity.OwnerSession = null;
             entity.LeaseUntil = null;
-            entity.UpdatedAt = FleetTime.UtcNow();
-            database.LogEvent(taskId, "handoff", actor, new { next = nextStep });
+            entity.UpdatedAt = FleetTime.Format(_clock.UtcNow);
+            database.LogEvent(_clock, taskId, "handoff", actor, new { next = nextStep });
             database.SaveChanges();
             transaction.Commit();
             return true;
@@ -491,7 +491,7 @@ public sealed partial class FleetBoard
         }
 
         var effectiveHead = head;
-        WriteWithRetry(() =>
+        WriteWithRetry(_clock, () =>
         {
             using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
@@ -501,8 +501,8 @@ public sealed partial class FleetBoard
             entity.LeaseUntil = null;
             entity.Owner = null;
             entity.OwnerSession = null;
-            entity.UpdatedAt = FleetTime.UtcNow();
-            database.LogEvent(
+            entity.UpdatedAt = FleetTime.Format(_clock.UtcNow);
+            database.LogEvent(_clock,
                 taskId,
                 "submitted",
                 actor,
@@ -534,7 +534,7 @@ public sealed partial class FleetBoard
         }
 
         var effectiveHead = string.IsNullOrWhiteSpace(headSha) ? task.HeadSha : headSha;
-        WriteWithRetry(() =>
+        WriteWithRetry(_clock, () =>
         {
             using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
@@ -547,7 +547,7 @@ public sealed partial class FleetBoard
             database.Reviews.Add(new ReviewEntity
             {
                 TaskId = taskId,
-                At = FleetTime.UtcNow(),
+                At = FleetTime.Format(_clock.UtcNow),
                 ModelFamily = modelFamily,
                 ModelId = modelId,
                 Verdict = verdict,
@@ -556,14 +556,14 @@ public sealed partial class FleetBoard
                 Session = session,
                 HeadSha = effectiveHead,
             });
-            database.LogEvent(
+            database.LogEvent(_clock,
                 taskId,
                 "review",
                 actor,
                 new { verdict = verdict.ToDb(), model = modelFamily, summary });
             if (verdict == ReviewVerdict.Block)
             {
-                var stamp = FleetTime.UtcNow();
+                var stamp = FleetTime.Format(_clock.UtcNow);
                 var reason = !string.IsNullOrWhiteSpace(findings) ? findings : summary;
                 entity.Status = TaskStatus.Ready;
                 entity.Owner = null;
@@ -571,7 +571,7 @@ public sealed partial class FleetBoard
                 entity.LeaseUntil = null;
                 entity.Checkpoint += $"\n[{stamp}] REVIEW BLOCK ({modelFamily}): {reason}\n";
                 entity.UpdatedAt = stamp;
-                database.LogEvent(taskId, "review_blocked", actor, new { model = modelFamily });
+                database.LogEvent(_clock, taskId, "review_blocked", actor, new { model = modelFamily });
             }
 
             database.SaveChanges();
@@ -598,7 +598,7 @@ public sealed partial class FleetBoard
         }
 
         var effectiveHead = string.IsNullOrWhiteSpace(headSha) ? task.HeadSha : headSha;
-        WriteWithRetry(() =>
+        WriteWithRetry(_clock, () =>
         {
             using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
@@ -611,16 +611,16 @@ public sealed partial class FleetBoard
             database.Verifications.Add(new VerificationEntity
             {
                 TaskId = taskId,
-                At = FleetTime.UtcNow(),
+                At = FleetTime.Format(_clock.UtcNow),
                 Status = status,
                 Evidence = evidence,
                 Session = session,
                 HeadSha = effectiveHead,
             });
-            database.LogEvent(taskId, "verification", actor, new { status = status.ToDb() });
+            database.LogEvent(_clock, taskId, "verification", actor, new { status = status.ToDb() });
             if (status == VerificationStatus.Fail)
             {
-                var stamp = FleetTime.UtcNow();
+                var stamp = FleetTime.Format(_clock.UtcNow);
                 entity.Status = TaskStatus.Ready;
                 entity.Owner = null;
                 entity.OwnerSession = null;
@@ -702,8 +702,8 @@ public sealed partial class FleetBoard
             }
         }
 
-        var stamp = FleetTime.UtcNow();
-        WriteWithRetry(() =>
+        var stamp = FleetTime.Format(_clock.UtcNow);
+        WriteWithRetry(_clock, () =>
         {
             using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
@@ -726,14 +726,14 @@ public sealed partial class FleetBoard
             entity.LeaseUntil = null;
             if (noDiff is not null)
             {
-                database.LogEvent(
+                database.LogEvent(_clock,
                     taskId,
                     "finish_no_diff",
                     actor,
                     new { base_ref = noDiff.BaseRef, ahead = 0 });
             }
 
-            database.LogEvent(
+            database.LogEvent(_clock,
                 taskId,
                 "finished",
                 actor,
@@ -818,7 +818,7 @@ public sealed partial class FleetBoard
 
     public FleetTask BlockTask(string taskId, string reason, string actor = "fleet")
     {
-        WriteWithRetry(() =>
+        WriteWithRetry(_clock, () =>
         {
             using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
@@ -839,8 +839,8 @@ public sealed partial class FleetBoard
             entity.Owner = null;
             entity.OwnerSession = null;
             entity.LeaseUntil = null;
-            entity.UpdatedAt = FleetTime.UtcNow();
-            database.LogEvent(taskId, "blocked", actor, new { reason });
+            entity.UpdatedAt = FleetTime.Format(_clock.UtcNow);
+            database.LogEvent(_clock, taskId, "blocked", actor, new { reason });
             database.SaveChanges();
             transaction.Commit();
             return true;
@@ -850,7 +850,7 @@ public sealed partial class FleetBoard
 
     public FleetTask CancelTask(string taskId, string reason, string actor = "fleet")
     {
-        WriteWithRetry(() =>
+        WriteWithRetry(_clock, () =>
         {
             using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
@@ -875,8 +875,8 @@ public sealed partial class FleetBoard
             entity.Owner = null;
             entity.OwnerSession = null;
             entity.LeaseUntil = null;
-            entity.UpdatedAt = FleetTime.UtcNow();
-            database.LogEvent(taskId, "cancelled", actor, new { reason });
+            entity.UpdatedAt = FleetTime.Format(_clock.UtcNow);
+            database.LogEvent(_clock, taskId, "cancelled", actor, new { reason });
             database.SaveChanges();
             transaction.Commit();
             return true;
@@ -886,7 +886,7 @@ public sealed partial class FleetBoard
 
     public FleetTask Unblock(string taskId, string actor = "fleet")
     {
-        WriteWithRetry(() =>
+        WriteWithRetry(_clock, () =>
         {
             using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
@@ -903,8 +903,8 @@ public sealed partial class FleetBoard
             entity.Owner = null;
             entity.OwnerSession = null;
             entity.LeaseUntil = null;
-            entity.UpdatedAt = FleetTime.UtcNow();
-            database.LogEvent(taskId, "unblocked", actor);
+            entity.UpdatedAt = FleetTime.Format(_clock.UtcNow);
+            database.LogEvent(_clock, taskId, "unblocked", actor);
             database.SaveChanges();
             transaction.Commit();
             return true;
@@ -914,7 +914,7 @@ public sealed partial class FleetBoard
 
     public FleetTask Retry(string taskId, string actor = "fleet")
     {
-        WriteWithRetry(() =>
+        WriteWithRetry(_clock, () =>
         {
             using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
@@ -933,8 +933,8 @@ public sealed partial class FleetBoard
             entity.Owner = null;
             entity.OwnerSession = null;
             entity.LeaseUntil = null;
-            entity.UpdatedAt = FleetTime.UtcNow();
-            database.LogEvent(taskId, "retry", actor);
+            entity.UpdatedAt = FleetTime.Format(_clock.UtcNow);
+            database.LogEvent(_clock, taskId, "retry", actor);
             database.SaveChanges();
             transaction.Commit();
             return true;
@@ -954,7 +954,7 @@ public sealed partial class FleetBoard
                 .AsEnumerable()
                 .Select(task => new { task.Id, task.Attempts, Lease = FleetTime.Parse(task.LeaseUntil) })
                 .Where(task => task.Lease is null
-                               || task.Lease.GetValueOrDefault() < DateTimeOffset.UtcNow)
+                               || task.Lease.GetValueOrDefault() < _clock.UtcNow)
                 .Select(task => (task.Id, task.Attempts))
                 .ToList();
         }
@@ -979,7 +979,7 @@ public sealed partial class FleetBoard
         TaskStatus newStatus,
         string? reason,
         string actor) =>
-        WriteWithRetry(() =>
+        WriteWithRetry(_clock, () =>
         {
             using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
@@ -989,7 +989,7 @@ public sealed partial class FleetBoard
                 return false;
             }
 
-            var stamp = FleetTime.UtcNow();
+            var stamp = FleetTime.Format(_clock.UtcNow);
             entity.Status = newStatus;
             entity.BlockedReason = reason;
             entity.Owner = null;
@@ -997,7 +997,7 @@ public sealed partial class FleetBoard
             entity.LeaseUntil = null;
             entity.Checkpoint += $"\n[{stamp}] LEASE EXPIRED after {attempts} attempt(s); requeued.\n";
             entity.UpdatedAt = stamp;
-            database.LogEvent(
+            database.LogEvent(_clock,
                 id,
                 "lease_expired",
                 actor,
@@ -1016,14 +1016,14 @@ public sealed partial class FleetBoard
         bool internalRetry = false,
         bool promoteBacklog = false)
     {
-        var lease = FleetTime.MinutesFromNow(leaseMinutes);
+        var lease = MinutesFromNow(leaseMinutes);
         var worktree = WorktreePath(taskId);
         var branch = BranchName(taskId);
-        WriteWithRetry(() =>
+        WriteWithRetry(_clock, () =>
         {
             using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
-            var task = GetTask(database, taskId);
+            var task = GetTask(database, _clock, taskId);
             var active = ActiveWorkItems(database);
             var capacity = FleetCapacity.Plan(
                 _config,
@@ -1051,7 +1051,7 @@ public sealed partial class FleetBoard
                 // Promotion changes board state only; task content is never
                 // rewritten. The log makes the automatic status change
                 // visible to the operator.
-                database.LogEvent(
+                database.LogEvent(_clock,
                     taskId,
                     "promoted",
                     owner,
@@ -1063,11 +1063,11 @@ public sealed partial class FleetBoard
             entity.OwnerSession = session;
             entity.LeaseUntil = lease;
             entity.Attempts++;
-            entity.UpdatedAt = FleetTime.UtcNow();
+            entity.UpdatedAt = FleetTime.Format(_clock.UtcNow);
             entity.BlockedReason = null;
             entity.Worktree = worktree;
             entity.Branch = branch;
-            database.LogEvent(
+            database.LogEvent(_clock,
                 taskId,
                 "claimed",
                 owner,
@@ -1093,7 +1093,7 @@ public sealed partial class FleetBoard
         }
         catch (Exception)
         {
-            WriteWithRetry(() =>
+            WriteWithRetry(_clock, () =>
             {
                 using var database = _store.Create();
                 using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
@@ -1134,8 +1134,8 @@ public sealed partial class FleetBoard
                     entity.LeaseUntil = null;
                     entity.Worktree = null;
                     entity.Branch = null;
-                    entity.UpdatedAt = FleetTime.UtcNow();
-                    database.LogEvent(
+                    entity.UpdatedAt = FleetTime.Format(_clock.UtcNow);
+                    database.LogEvent(_clock,
                         taskId,
                         promotionBlocked
                             ? "promotion_blocked"
@@ -1153,13 +1153,13 @@ public sealed partial class FleetBoard
             throw;
         }
 
-        WriteWithRetry(() =>
+        WriteWithRetry(_clock, () =>
         {
             using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
             var entity = RequireTask(database, taskId);
             entity.Worktree = worktree;
-            database.LogEvent(
+            database.LogEvent(_clock,
                 taskId,
                 "worktree_ready",
                 owner,

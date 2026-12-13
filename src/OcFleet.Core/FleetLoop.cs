@@ -68,20 +68,6 @@ public sealed record LoopPauseState
     public string? PausedAt { get; init; }
 }
 
-internal interface IFleetClock
-{
-    DateTimeOffset UtcNow { get; }
-
-    void Sleep(TimeSpan duration);
-}
-
-internal sealed class SystemFleetClock : IFleetClock
-{
-    public DateTimeOffset UtcNow => DateTimeOffset.UtcNow;
-
-    public void Sleep(TimeSpan duration) => Thread.Sleep(duration);
-}
-
 public sealed class FleetLoop
 {
     public const int ContextLimit = 350_000;
@@ -89,39 +75,25 @@ public sealed class FleetLoop
 
     private static readonly long BackoffMs = NoProgressBackoffSeconds * 1_000L;
     private readonly string _root;
-    private readonly IFleetClock _clock;
+    private readonly IClock _clock;
     private readonly IFleetFileSystem _files;
     private readonly IBoardSource _boards;
     private readonly IBoardProbe _probe;
     private readonly string _path;
     private readonly string _lockPath;
 
-    public FleetLoop(string root, IBoardSource boards, IFleetFileSystem files)
-        : this(root, new SystemFleetClock(), boards, files)
-    {
-    }
-
     public FleetLoop(
         string root,
-        IBoardSource boards,
-        IBoardProbe probe,
-        IFleetFileSystem files)
-        : this(root, new SystemFleetClock(), boards, probe, files)
-    {
-    }
-
-    internal FleetLoop(
-        string root,
-        IFleetClock clock,
+        IClock clock,
         IBoardSource boards,
         IFleetFileSystem files)
         : this(root, clock, boards, new SqliteBoardProbe(), files)
     {
     }
 
-    internal FleetLoop(
+    public FleetLoop(
         string root,
-        IFleetClock clock,
+        IClock clock,
         IBoardSource boards,
         IBoardProbe probe,
         IFleetFileSystem files)
@@ -209,7 +181,7 @@ public sealed class FleetLoop
         }
 
         var allowed = force || !paused;
-        if (allowed && new FleetRuleReviews(_root, _files).Status().Due)
+        if (allowed && new FleetRuleReviews(_root, _clock, _files).Status().Due)
         {
             status = status with
             {
@@ -218,7 +190,7 @@ public sealed class FleetLoop
             };
         }
 
-        if (allowed && new FleetBoardReviews(_root, _boards, _probe, _files).Status().Due)
+        if (allowed && new FleetBoardReviews(_root, _clock, _boards, _probe, _files).Status().Due)
         {
             status = status with
             {

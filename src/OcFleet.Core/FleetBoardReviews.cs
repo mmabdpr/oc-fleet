@@ -30,21 +30,7 @@ public sealed class FleetBoardReviews
     private readonly IBoardProbe _probe;
     private readonly IFleetFileSystem _files;
 
-    public FleetBoardReviews(string root, IBoardSource boards, IFleetFileSystem files)
-        : this(root, new SystemClock(), boards, new SqliteBoardProbe(), files)
-    {
-    }
-
     public FleetBoardReviews(
-        string root,
-        IBoardSource boards,
-        IBoardProbe probe,
-        IFleetFileSystem files)
-        : this(root, new SystemClock(), boards, probe, files)
-    {
-    }
-
-    internal FleetBoardReviews(
         string root,
         IClock clock,
         IBoardSource boards,
@@ -53,7 +39,7 @@ public sealed class FleetBoardReviews
     {
     }
 
-    internal FleetBoardReviews(
+    public FleetBoardReviews(
         string root,
         IClock clock,
         IBoardSource boards,
@@ -159,7 +145,7 @@ public sealed class FleetBoardReviews
             }
             catch (IOException) when (_clock.UtcNow < deadline)
             {
-                Thread.Sleep(50);
+                _clock.Sleep(TimeSpan.FromMilliseconds(50));
             }
             catch (IOException)
             {

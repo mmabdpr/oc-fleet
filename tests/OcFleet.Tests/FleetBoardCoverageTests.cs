@@ -1080,7 +1080,7 @@ public sealed class FleetBoardCoverageTests
     public void WriteWithRetryRetriesBusyErrorsAndPropagatesOthers()
     {
         var calls = 0;
-        Assert.Equal(7, FleetBoard.WriteWithRetry(() =>
+        Assert.Equal(7, FleetBoard.WriteWithRetry(TestClocks.Real(), () =>
         {
             calls++;
             return 7;
@@ -1088,7 +1088,7 @@ public sealed class FleetBoardCoverageTests
         Assert.Equal(1, calls);
 
         calls = 0;
-        var value = FleetBoard.WriteWithRetry(() =>
+        var value = FleetBoard.WriteWithRetry(TestClocks.Real(), () =>
         {
             calls++;
             if (calls < 3)
@@ -1102,7 +1102,7 @@ public sealed class FleetBoardCoverageTests
         Assert.Equal(3, calls);
 
         calls = 0;
-        var databaseValue = FleetBoard.WriteWithRetry(() =>
+        var databaseValue = FleetBoard.WriteWithRetry(TestClocks.Real(), () =>
         {
             calls++;
             if (calls == 1)
@@ -1115,7 +1115,7 @@ public sealed class FleetBoardCoverageTests
         Assert.Equal(9, databaseValue);
 
         calls = 0;
-        var databaseBusy = FleetBoard.WriteWithRetry(() =>
+        var databaseBusy = FleetBoard.WriteWithRetry(TestClocks.Real(), () =>
         {
             calls++;
             if (calls == 1)
@@ -1128,22 +1128,22 @@ public sealed class FleetBoardCoverageTests
         Assert.Equal(3, databaseBusy);
 
         Assert.Throws<InvalidOperationException>(
-            () => FleetBoard.WriteWithRetry<int>(() => throw new InvalidOperationException("boom")));
+            () => FleetBoard.WriteWithRetry<int>(TestClocks.Real(), () => throw new InvalidOperationException("boom")));
         Assert.Throws<DbUpdateException>(
-            () => FleetBoard.WriteWithRetry<int>(
+            () => FleetBoard.WriteWithRetry<int>(TestClocks.Real(),
                 () => throw new DbUpdateException("boom", new InvalidOperationException())));
         Assert.Throws<DbUpdateException>(
-            () => FleetBoard.WriteWithRetry<int>(
+            () => FleetBoard.WriteWithRetry<int>(TestClocks.Real(),
                 () => throw new DbUpdateException("boom", new SqliteException("constraint", 19))));
         Assert.Throws<SqliteException>(
-            () => FleetBoard.WriteWithRetry<int>(() => throw new SqliteException("constraint", 19)));
+            () => FleetBoard.WriteWithRetry<int>(TestClocks.Real(), () => throw new SqliteException("constraint", 19)));
     }
 
     [Fact]
     public void WriteWithRetryGivesUpAfterTheRetryBudget()
     {
         var calls = 0;
-        var error = Assert.Throws<SqliteException>(() => FleetBoard.WriteWithRetry<int>(() =>
+        var error = Assert.Throws<SqliteException>(() => FleetBoard.WriteWithRetry<int>(TestClocks.Real(), () =>
         {
             calls++;
             throw new SqliteException("busy", 5);
@@ -1279,7 +1279,7 @@ public sealed class FleetBoardCoverageTests
             database.Reviews.Add(new ReviewEntity
             {
                 TaskId = taskId,
-                At = FleetTime.UtcNow(),
+                At = FleetTime.Format(DateTimeOffset.UtcNow),
                 ModelFamily = family,
                 Verdict = verdict,
                 HeadSha = headSha,
@@ -1293,7 +1293,7 @@ public sealed class FleetBoardCoverageTests
             database.Verifications.Add(new VerificationEntity
             {
                 TaskId = taskId,
-                At = FleetTime.UtcNow(),
+                At = FleetTime.Format(DateTimeOffset.UtcNow),
                 Status = status,
                 HeadSha = headSha,
             });
@@ -1306,7 +1306,7 @@ public sealed class FleetBoardCoverageTests
             database.Events.Add(new EventEntity
             {
                 TaskId = taskId,
-                At = FleetTime.UtcNow(),
+                At = FleetTime.Format(DateTimeOffset.UtcNow),
                 Kind = kind,
                 Actor = "tester",
                 DataJson = "{}",
@@ -1330,7 +1330,7 @@ public sealed class FleetBoardCoverageTests
             string? mergeable = null,
             string? mergeState = null)
         {
-            _ = new FleetDeliveries(Root).Save(new DeliveryRecord
+            _ = new FleetDeliveries(Root, TestClocks.Real()).Save(new DeliveryRecord
             {
                 TaskId = taskId,
                 Branch = $"fleet/{taskId}",
@@ -1352,7 +1352,7 @@ public sealed class FleetBoardCoverageTests
 
         public void Archive(string taskId, TaskStatus previousStatus)
         {
-            _ = new FleetArchives(Root, TestFiles.FileSystem).Archive(taskId, previousStatus, "cleanup", "tester");
+            _ = new FleetArchives(Root, TestClocks.Real(), TestFiles.FileSystem).Archive(taskId, previousStatus, "cleanup", "tester");
         }
 
         public void Dispose()

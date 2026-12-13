@@ -453,14 +453,28 @@ public static class FleetValues
     }
 }
 
+/// <summary>
+/// The single clock port. Core reads wall time and sleeps through this
+/// abstraction; the real adapter is wired once at each composition root.
+/// </summary>
+public interface IClock
+{
+    DateTimeOffset UtcNow { get; }
+
+    void Sleep(TimeSpan duration);
+}
+
+public sealed class SystemClock : IClock
+{
+    public DateTimeOffset UtcNow => DateTimeOffset.UtcNow;
+
+    public void Sleep(TimeSpan duration) => Thread.Sleep(duration);
+}
+
 public static class FleetTime
 {
-    public static string UtcNow() => Format(DateTimeOffset.UtcNow);
-
     public static string Format(DateTimeOffset value) =>
         value.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
-
-    public static string MinutesFromNow(int minutes) => Format(DateTimeOffset.UtcNow.AddMinutes(minutes));
 
     public static DateTimeOffset? Parse(string? value)
     {

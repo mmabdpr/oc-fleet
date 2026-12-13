@@ -5,7 +5,7 @@ namespace OcFleet.Core;
 
 public sealed partial class FleetBoard
 {
-    private IReadOnlySet<string> ArchivedIds() => new FleetArchives(Root, _fileSystem).Ids();
+    private IReadOnlySet<string> ArchivedIds() => new FleetArchives(Root, _clock, _fileSystem).Ids();
 
     public FleetTask ArchiveTask(string taskId, string reason, string actor = "fleet")
     {
@@ -29,12 +29,12 @@ public sealed partial class FleetBoard
                 "invalid_archive");
         }
 
-        var record = new FleetArchives(Root, _fileSystem).Archive(taskId, task.Status, reason, actor);
-        WriteWithRetry(() =>
+        var record = new FleetArchives(Root, _clock, _fileSystem).Archive(taskId, task.Status, reason, actor);
+        WriteWithRetry(_clock, () =>
         {
             using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
-            database.LogEvent(
+            database.LogEvent(_clock,
                 taskId,
                 "archived",
                 actor,
@@ -48,14 +48,14 @@ public sealed partial class FleetBoard
 
     public FleetTask RestoreTask(string taskId, string actor = "fleet")
     {
-        var restored = new FleetArchives(Root, _fileSystem).Restore(taskId);
+        var restored = new FleetArchives(Root, _clock, _fileSystem).Restore(taskId);
         if (restored)
         {
-            WriteWithRetry(() =>
+            WriteWithRetry(_clock, () =>
             {
                 using var database = _store.Create();
                 using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
-                database.LogEvent(taskId, "restored", actor);
+                database.LogEvent(_clock, taskId, "restored", actor);
                 database.SaveChanges();
                 transaction.Commit();
                 return true;
