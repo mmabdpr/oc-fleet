@@ -16,18 +16,20 @@ module exports a `define*Contracts()` function that supplies:
 - the semantic cases clients rely on.
 
 The same cases run against every implementation, so a fake cannot drift away
-from the adapter it replaces. Every case is a complete Arrange-Act-Assert body;
-the factory only builds the fixture.
+from the adapter it replaces. Only fakes exported from this directory are
+contract subjects; private fixtures in other test files are out of scope (see
+Known gaps). Every case is a complete Arrange-Act-Assert body; the factory only
+builds the fixture.
 
-| Port | Production adapter | Fakes and doubles | Contract suite |
-| --- | --- | --- | --- |
-| `PluginFilesystem` | `nodeFilesystem` | `memoryFilesystem`; `missingFileFilesystem`, `existingLeaseFilesystem`, `readOnlyFilesystem` crash doubles | `filesystem.ts` |
-| `EngineClock` | `nodeClock` | `memoryClock` | `engine-ports.ts` |
-| `PluginIds` | `nodeIds` | `sequentialIds` | `engine-ports.ts` |
-| `EngineEnvironment` | `nodeEnvironment` | `memoryEnvironment` | `engine-ports.ts` |
-| `EngineSpawn` | `nodeSpawn` | `scriptedSpawn` / `scriptedProcess`; missing-executable scenario | `engine-ports.ts` |
-| `EnginePorts` | `nodeEnginePorts` | n/a (composition contract) | `engine-ports.ts` |
-| `SessionQuery` / `SessionCommand` | `createSessionClient` | `sessionHostFixture`; `deniedSessionHost` crash double | `session-client.ts` |
+| Port                              | Production adapter    | Fakes and doubles                                                                                          | Contract suite      |
+| --------------------------------- | --------------------- | ---------------------------------------------------------------------------------------------------------- | ------------------- |
+| `PluginFilesystem`                | `nodeFilesystem`      | `memoryFilesystem`; `missingFileFilesystem`, `existingLeaseFilesystem`, `readOnlyFilesystem` crash doubles | `filesystem.ts`     |
+| `EngineClock`                     | `nodeClock`           | `memoryClock`                                                                                              | `engine-ports.ts`   |
+| `PluginIds`                       | `nodeIds`             | `sequentialIds`                                                                                            | `engine-ports.ts`   |
+| `EngineEnvironment`               | `nodeEnvironment`     | `memoryEnvironment`                                                                                        | `engine-ports.ts`   |
+| `EngineSpawn`                     | `nodeSpawn`           | `scriptedSpawn` / `scriptedProcess`; missing-executable scenario                                           | `engine-ports.ts`   |
+| `EnginePorts`                     | `nodeEnginePorts`     | n/a (composition contract)                                                                                 | `engine-ports.ts`   |
+| `SessionQuery` / `SessionCommand` | `createSessionClient` | `memorySessionClient`; `sessionHostFixture` host fixture; `deniedSessionHost` crash double                 | `session-client.ts` |
 
 The real process and filesystem cases are thin true external-boundary checks.
 They prove the adapter and our understanding of the platform; the port
@@ -40,18 +42,20 @@ working fake with one method overridden: each double exists only for a failure
 path. No single double implements the whole contract; the set covers it
 collectively.
 
-| Double | Failure response | Contract case it mirrors |
-| --- | --- | --- |
-| `missingFileFilesystem` | `ENOENT` for reads, stat, and unlink | the real adapter's missing-path cases |
-| `existingLeaseFilesystem` | `EEXIST` for `writeNew` and `link` | the real adapter's create-new collision cases |
-| `readOnlyFilesystem` | `EACCES` for writes and directory creation | the real adapter's permission failure class |
-| `deniedSessionHost` | every host call rejects | the session client's failure propagation cases |
-| scripted spawn `missing()` | the `error` event carries `ENOENT` | the real spawn's missing-executable case |
+| Double                     | Failure response                           | Contract case it mirrors                       |
+| -------------------------- | ------------------------------------------ | ---------------------------------------------- |
+| `missingFileFilesystem`    | `ENOENT` for reads, stat, and unlink       | the real adapter's missing-path cases          |
+| `existingLeaseFilesystem`  | `EEXIST` for `writeNew` and `link`         | the real adapter's create-new collision cases  |
+| `readOnlyFilesystem`       | `EACCES` for writes and directory creation | the real adapter's permission failure class    |
+| `deniedSessionHost`        | every host call rejects                    | the session client's failure propagation cases |
+| scripted spawn `missing()` | the `error` event carries `ENOENT`         | the real spawn's missing-executable case       |
 
-The permission failure class is asserted on the double only. Arranging a real
-`EACCES` requires changing filesystem ownership or permissions, which is
+The permission failure class is a deliberate, documented scope. Arranging a
+real `EACCES` requires changing filesystem ownership or permissions, which is
 environment-dependent and would make the suite brittle; the real adapter
-surfaces the platform error unchanged, and the double preserves that class.
+surfaces the platform error unchanged, so the class is asserted on the double.
+The adapter's success, `ENOENT`, and `EEXIST` paths still run against the real
+filesystem.
 
 ## Collaboration/contract correspondence
 
@@ -72,18 +76,31 @@ write the case or record the risk. Do not let doubles drift.
 
 `npm test`, `npm run typecheck`, `npm run lint`, and `npm run format:check`
 cover these files. The node suite runs the contract modules through the
-collaboration test files that import them; the typecheck job also enforces the
-compile-time OpenCode SDK conformance in `session-client.ts`. `npm run
-test:coverage` measures production code only, so these suites raise behavior
-coverage without changing the 100% production metric floor.
+collaboration test files that import them, and both the `npm test` and
+`npm run test:coverage` node runs execute those cases. The typecheck job also
+enforces the compile-time OpenCode SDK conformance in `session-client.ts`.
+`npm run test:coverage` measures production code only, so these suites raise
+behavior coverage without changing the 100% production metric floor.
 
 ## Known gaps
 
-- The fakes declared inside `engine.test.ts` and `loop-session.test.ts` are
-  private to those files. They cannot be run through these suites without
-  changing existing test files, which is outside this directory's scope. The
-  exported fakes above cover the same ports and should be used for new
-  collaboration tests.
-- The real OpenCode session host exists only inside OpenCode. The structural
-  `SessionHost` fake is the boundary, checked against the installed SDK at
-  typecheck time.
+- Private collaboration fixtures in `engine.test.ts` (`FakeChild`, `fakeSpawn`,
+  `fakeEnvironment`, and `testPorts`) and `loop-session.test.ts` (`recorder` and
+  its `LoopSessionDeps` fixture) are not exported and are not run through these
+  suites. They are fixtures for collaboration tests, not port implementations,
+  and editing those test files is outside this directory's scope. The shared
+  suites cover the production adapters and the fakes exported here:
+  `memoryFilesystem`, `memoryClock`, `sequentialIds`, `memoryEnvironment`,
+  `scriptedSpawn` / `scriptedProcess`, and `memorySessionClient`. A private
+  fixture that disagrees with a contract case is a defect in that fixture, not
+  a missing implementation.
+- The real OpenCode session host exists only inside OpenCode. `sessionHostFixture`
+  is the structural host boundary, checked against the installed SDK at
+  typecheck time; `memorySessionClient` is the second port implementation the
+  session suite runs.
+- `EngineClock` is a wall clock. The contract requires a finite integer
+  epoch-millisecond value, not monotonicity, because the system clock can move
+  backwards; `memoryClock.set` can also move time backwards by design. Callers
+  that measure elapsed time must tolerate a negative delta.
+- The `EACCES` class is asserted on `readOnlyFilesystem` only; see Crash-test
+  doubles for why.

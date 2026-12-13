@@ -3,21 +3,20 @@ import test from "node:test"
 import type { Plugin } from "@opencode/plugin"
 import {
     createSessionClient,
-    type SessionCommand,
     type SessionClient,
     type SessionForm,
     type SessionHost,
     type SessionMessage,
-    type SessionQuery,
     type SessionRecord,
 } from "../../src/ports.ts"
 import { defineContractSuite, type ContractCase } from "./contract-suite.ts"
 
-// Boundary kind (R-0003): contract tests for the session-client adapter. The
-// same semantic cases run for the read (SessionQuery) and write (SessionCommand)
-// views; the denied host is the crash-test double for the failure response of
-// every host call. A collaboration test that stubs a host result points at the
-// matching case here, and an expectation points at the action the case states.
+// Boundary kind (R-0003): contract tests for the session port. The same
+// semantic cases run for the read (SessionQuery) and write (SessionCommand)
+// views against the OpenCode host adapter and the exported memory client; the
+// denied host is the crash-test double for the failure response of every host
+// call. A collaboration test that stubs a host result points at the matching
+// case here, and an expectation points at the action the case states.
 //
 // The runtime OpenCode host is only available inside OpenCode, so the happy
 // host below is the structural contract boundary. `SessionSdkConformance`
@@ -54,15 +53,27 @@ export type SessionSdkConformance = {
     prompt: Assert<RealSessionHost["prompt"] extends SessionHost["prompt"] ? true : false>
 }
 
-type HostCall = {
+export type SessionCall = {
     method: string
     input: unknown
 }
 
+export type SessionContractSubject = {
+    client: SessionClient
+    calls: SessionCall[]
+    created: SessionRecord
+    listed: readonly SessionRecord[]
+    messages: readonly SessionMessage[]
+    forms: readonly SessionForm[]
+}
+
 export type SessionHostFixture = {
     host: SessionHost
-    calls: HostCall[]
+    calls: SessionCall[]
     created: SessionRecord
+    listed: readonly SessionRecord[]
+    messages: readonly SessionMessage[]
+    forms: readonly SessionForm[]
 }
 
 function sessionRecord(id: string, overrides: Partial<SessionRecord> = {}): SessionRecord {
@@ -77,9 +88,13 @@ function sessionRecord(id: string, overrides: Partial<SessionRecord> = {}): Sess
     }
 }
 
+const LISTED_SESSION = sessionRecord("ses_listed")
+const CONTEXT_MESSAGES: readonly SessionMessage[] = [{ type: "assistant", text: "working", tokens: { input: 7 } }]
+const FORM_LIST: readonly SessionForm[] = [{ title: "Approval" }]
+
 /** Happy-path host fake: records the calls the adapter forwards. */
 export function sessionHostFixture(): SessionHostFixture {
-    const calls: HostCall[] = []
+    const calls: SessionCall[] = []
     const created = sessionRecord("ses_created", { parentID: "ses_parent" })
     const host: SessionHost = {
         get: async (input) => {
@@ -88,7 +103,7 @@ export function sessionHostFixture(): SessionHostFixture {
         },
         list: async (input) => {
             calls.push({ method: "list", input })
-            return { data: [sessionRecord("ses_listed")] }
+            return { data: [LISTED_SESSION] }
         },
         switchAgent: async (input) => {
             calls.push({ method: "switchAgent", input })
@@ -101,12 +116,12 @@ export function sessionHostFixture(): SessionHostFixture {
         },
         context: async (input) => {
             calls.push({ method: "context", input })
-            return [{ type: "assistant", text: "working", tokens: { input: 7 } }]
+            return [...CONTEXT_MESSAGES]
         },
         form: {
             list: async (input) => {
                 calls.push({ method: "forms", input })
-                return [{ title: "Approval" }]
+                return [...FORM_LIST]
             },
         },
         compact: async (input) => {
@@ -128,7 +143,88 @@ export function sessionHostFixture(): SessionHostFixture {
             return { queued: true }
         },
     }
-    return { host, calls, created }
+    return {
+        host,
+        calls,
+        created,
+        listed: [LISTED_SESSION],
+        messages: CONTEXT_MESSAGES,
+        forms: FORM_LIST,
+    }
+}
+
+/** The production adapter over the happy host fixture. */
+export function sessionClientSubject(): SessionContractSubject {
+    const fixture = sessionHostFixture()
+    return {
+        client: createSessionClient(fixture.host),
+        calls: fixture.calls,
+        created: fixture.created,
+        listed: fixture.listed,
+        messages: fixture.messages,
+        forms: fixture.forms,
+    }
+}
+
+/**
+ * In-memory fake of the session port for collaboration tests. It records the
+ * same call shapes as the host fixture, so the shared cases cannot tell which
+ * implementation they are exercising.
+ */
+export function memorySessionClient(): SessionContractSubject {
+    const calls: SessionCall[] = []
+    const created = sessionRecord("ses_created", { parentID: "ses_parent" })
+    const client: SessionClient = {
+        get: async (sessionID) => {
+            calls.push({ method: "get", input: { sessionID } })
+            return sessionRecord(sessionID)
+        },
+        list: async (input) => {
+            calls.push({ method: "list", input })
+            return [LISTED_SESSION]
+        },
+        context: async (sessionID) => {
+            calls.push({ method: "context", input: { sessionID } })
+            return [...CONTEXT_MESSAGES]
+        },
+        forms: async (sessionID) => {
+            calls.push({ method: "forms", input: { sessionID } })
+            return [...FORM_LIST]
+        },
+        switchAgent: async (sessionID, agent) => {
+            calls.push({ method: "switchAgent", input: { sessionID, agent } })
+        },
+        update: async (sessionID, changes) => {
+            calls.push({ method: "update", input: { sessionID, ...changes } })
+        },
+        remove: async (sessionID) => {
+            calls.push({ method: "remove", input: { sessionID } })
+        },
+        compact: async (sessionID) => {
+            calls.push({ method: "compact", input: { sessionID } })
+        },
+        wait: async (sessionID) => {
+            calls.push({ method: "wait", input: { sessionID } })
+        },
+        create: async (input) => {
+            calls.push({ method: "create", input })
+            return created
+        },
+        interrupt: async (sessionID) => {
+            calls.push({ method: "interrupt", input: { sessionID } })
+        },
+        prompt: async (input) => {
+            calls.push({ method: "prompt", input })
+        },
+    }
+    return {
+        client,
+        calls,
+        created,
+        listed: [LISTED_SESSION],
+        messages: CONTEXT_MESSAGES,
+        forms: FORM_LIST,
+    }
 }
 
 /**
@@ -156,181 +252,146 @@ export function deniedSessionHost(): SessionHost {
     }
 }
 
-const queryCases: readonly ContractCase<SessionHostFixture>[] = [
+const queryCases: readonly ContractCase<SessionContractSubject>[] = [
     {
         name: "get forwards the id and returns the record",
-        async run(_t, fixture) {
-            // Arrange
-            const query: SessionQuery = createSessionClient(fixture.host)
-
+        async run(_t, subject) {
             // Act
-            const record = await query.get("ses_one")
+            const record = await subject.client.get("ses_one")
 
             // Assert
-            assert.deepEqual(fixture.calls, [{ method: "get", input: { sessionID: "ses_one" } }])
+            assert.deepEqual(subject.calls, [{ method: "get", input: { sessionID: "ses_one" } }])
             assert.equal(record.id, "ses_one")
         },
     },
     {
         name: "list forwards filters and unwraps the data array",
-        async run(_t, fixture) {
-            // Arrange
-            const query: SessionQuery = createSessionClient(fixture.host)
-
+        async run(_t, subject) {
             // Act
-            const records = await query.list({ directory: "/repo", parentID: null, archived: false })
+            const records = await subject.client.list({ directory: "/repo", parentID: null, archived: false })
 
             // Assert
-            assert.deepEqual(fixture.calls, [
+            assert.deepEqual(subject.calls, [
                 { method: "list", input: { directory: "/repo", parentID: null, archived: false } },
             ])
-            assert.deepEqual(
-                records.map((record) => record.id),
-                ["ses_listed"],
-            )
+            assert.deepEqual(records, subject.listed)
         },
     },
     {
         name: "context returns the message list",
-        async run(_t, fixture) {
-            // Arrange
-            const query: SessionQuery = createSessionClient(fixture.host)
-
+        async run(_t, subject) {
             // Act
-            const messages: readonly SessionMessage[] = await query.context("ses_loop")
+            const messages = await subject.client.context("ses_loop")
 
             // Assert
-            assert.deepEqual(fixture.calls, [{ method: "context", input: { sessionID: "ses_loop" } }])
-            assert.deepEqual(messages, [{ type: "assistant", text: "working", tokens: { input: 7 } }])
+            assert.deepEqual(subject.calls, [{ method: "context", input: { sessionID: "ses_loop" } }])
+            assert.deepEqual(messages, subject.messages)
         },
     },
     {
         name: "forms reads the nested form list",
-        async run(_t, fixture) {
-            // Arrange
-            const query: SessionQuery = createSessionClient(fixture.host)
-
+        async run(_t, subject) {
             // Act
-            const forms: readonly SessionForm[] = await query.forms("ses_loop")
+            const forms = await subject.client.forms("ses_loop")
 
             // Assert
-            assert.deepEqual(fixture.calls, [{ method: "forms", input: { sessionID: "ses_loop" } }])
-            assert.deepEqual(forms, [{ title: "Approval" }])
+            assert.deepEqual(subject.calls, [{ method: "forms", input: { sessionID: "ses_loop" } }])
+            assert.deepEqual(forms, subject.forms)
         },
     },
 ]
 
-const commandCases: readonly ContractCase<SessionHostFixture>[] = [
+const commandCases: readonly ContractCase<SessionContractSubject>[] = [
     {
         name: "switchAgent forwards the session and agent",
-        async run(_t, fixture) {
-            // Arrange
-            const command: SessionCommand = createSessionClient(fixture.host)
-
+        async run(_t, subject) {
             // Act
-            await command.switchAgent("ses_loop", "fleet-loop")
+            await subject.client.switchAgent("ses_loop", "fleet-loop")
 
             // Assert
-            assert.deepEqual(fixture.calls, [
+            assert.deepEqual(subject.calls, [
                 { method: "switchAgent", input: { sessionID: "ses_loop", agent: "fleet-loop" } },
             ])
         },
     },
     {
         name: "update merges title and archived changes",
-        async run(_t, fixture) {
-            // Arrange
-            const command: SessionCommand = createSessionClient(fixture.host)
-
+        async run(_t, subject) {
             // Act
-            await command.update("ses_loop", { title: "Fleet loop", archived: true })
+            await subject.client.update("ses_loop", { title: "Fleet loop", archived: true })
 
             // Assert
-            assert.deepEqual(fixture.calls, [
+            assert.deepEqual(subject.calls, [
                 { method: "update", input: { sessionID: "ses_loop", title: "Fleet loop", archived: true } },
             ])
         },
     },
     {
         name: "remove forwards the session id",
-        async run(_t, fixture) {
-            // Arrange
-            const command: SessionCommand = createSessionClient(fixture.host)
-
+        async run(_t, subject) {
             // Act
-            await command.remove("ses_loop")
+            await subject.client.remove("ses_loop")
 
             // Assert
-            assert.deepEqual(fixture.calls, [{ method: "remove", input: { sessionID: "ses_loop" } }])
+            assert.deepEqual(subject.calls, [{ method: "remove", input: { sessionID: "ses_loop" } }])
         },
     },
     {
         name: "compact forwards the session id",
-        async run(_t, fixture) {
-            // Arrange
-            const command: SessionCommand = createSessionClient(fixture.host)
-
+        async run(_t, subject) {
             // Act
-            await command.compact("ses_loop")
+            await subject.client.compact("ses_loop")
 
             // Assert
-            assert.deepEqual(fixture.calls, [{ method: "compact", input: { sessionID: "ses_loop" } }])
+            assert.deepEqual(subject.calls, [{ method: "compact", input: { sessionID: "ses_loop" } }])
         },
     },
     {
         name: "wait forwards the session id and resolves",
-        async run(_t, fixture) {
-            // Arrange
-            const command: SessionCommand = createSessionClient(fixture.host)
-
+        async run(_t, subject) {
             // Act
-            const result = await command.wait("ses_loop")
+            const result = await subject.client.wait("ses_loop")
 
             // Assert
-            assert.deepEqual(fixture.calls, [{ method: "wait", input: { sessionID: "ses_loop" } }])
+            assert.deepEqual(subject.calls, [{ method: "wait", input: { sessionID: "ses_loop" } }])
             assert.equal(result, undefined)
         },
     },
     {
         name: "create forwards the loop input and returns the session",
-        async run(_t, fixture) {
+        async run(_t, subject) {
             // Arrange
-            const command: SessionCommand = createSessionClient(fixture.host)
             const input = { title: "Fleet loop", agent: "fleet-loop", parentID: "ses_parent" }
 
             // Act
-            const record = await command.create(input)
+            const record = await subject.client.create(input)
 
             // Assert
-            assert.deepEqual(fixture.calls, [{ method: "create", input }])
-            assert.deepEqual(record, fixture.created)
+            assert.deepEqual(subject.calls, [{ method: "create", input }])
+            assert.deepEqual(record, subject.created)
         },
     },
     {
         name: "interrupt forwards the session id",
-        async run(_t, fixture) {
-            // Arrange
-            const command: SessionCommand = createSessionClient(fixture.host)
-
+        async run(_t, subject) {
             // Act
-            await command.interrupt("ses_loop")
+            await subject.client.interrupt("ses_loop")
 
             // Assert
-            assert.deepEqual(fixture.calls, [{ method: "interrupt", input: { sessionID: "ses_loop" } }])
+            assert.deepEqual(subject.calls, [{ method: "interrupt", input: { sessionID: "ses_loop" } }])
         },
     },
     {
         name: "prompt forwards the queued tick prompt",
-        async run(_t, fixture) {
+        async run(_t, subject) {
             // Arrange
-            const command: SessionCommand = createSessionClient(fixture.host)
             const input = { sessionID: "ses_loop", text: "fleet tick", delivery: "queue" as const }
 
             // Act
-            const result = await command.prompt(input)
+            const result = await subject.client.prompt(input)
 
             // Assert
-            assert.deepEqual(fixture.calls, [{ method: "prompt", input }])
+            assert.deepEqual(subject.calls, [{ method: "prompt", input }])
             assert.equal(result, undefined)
         },
     },
@@ -378,11 +439,11 @@ function defineFailureContracts(): void {
 }
 
 export function defineSessionClientContracts(): void {
-    defineContractSuite("session query", [{ name: "opencode host", create: () => sessionHostFixture() }], queryCases)
-    defineContractSuite(
-        "session command",
-        [{ name: "opencode host", create: () => sessionHostFixture() }],
-        commandCases,
-    )
+    const implementations = [
+        { name: "opencode host adapter", create: () => sessionClientSubject() },
+        { name: "memory client", create: () => memorySessionClient() },
+    ] as const
+    defineContractSuite("session query", implementations, queryCases)
+    defineContractSuite("session command", implementations, commandCases)
     defineFailureContracts()
 }
