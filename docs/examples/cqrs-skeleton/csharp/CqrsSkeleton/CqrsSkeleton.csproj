@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>CqrsSkeleton</RootNamespace>
+    <AssemblyName>CqrsSkeleton</AssemblyName>
+  </PropertyGroup>
+
+</Project>
