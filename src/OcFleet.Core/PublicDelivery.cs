@@ -30,8 +30,13 @@ public static class PublicDelivery
         + @"|\\\\[A-Za-z0-9._-]+\\\S*",
         RegexOptions.CultureInvariant);
 
+    /// <summary>
+    /// Real session identifiers use an underscore after the <c>ses</c> or
+    /// <c>sess</c> prefix, or the <c>session_id:</c> label form. Hyphenated
+    /// prose such as <c>session-state</c> is a normal phrase and must survive.
+    /// </summary>
     private static readonly Regex Session = new(
-        @"\b(?:ses|sess|session)[_-][A-Za-z0-9]{4,}\b|\bsession[_\s-]?id\s*[:=]\s*\S+",
+        @"\b(?:ses|sess)_[A-Za-z0-9]{4,}\b|\bsession[_\s-]?id\s*[:=]\s*\S+",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
     private static readonly Regex TaskMetadata = new(
@@ -112,7 +117,7 @@ public static class PublicDelivery
             Redact(FleetValues.CommitMessage(rawTitle, task.SyncReference), sensitive),
             sensitive);
         var changes = task.Touches.Count == 0
-            ? "- No changed files were reported."
+            ? "- No intended touches were reported."
             : string.Join('\n', task.Touches.Select(touch => "- " + Redact(touch, sensitive)));
         var verification = task.Verified
             ? "Automated verification passed."
@@ -130,6 +135,8 @@ public static class PublicDelivery
             title,
             string.Empty,
             "## Changes",
+            string.Empty,
+            "Intended touches (not a final diff; the delivered diff may include different files):",
             string.Empty,
             changes,
             string.Empty,
