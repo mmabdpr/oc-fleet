@@ -221,6 +221,10 @@ test("delivery view summarises checks, review, and merge state", () => {
         review: "APPROVE",
         merge: "MERGED",
         merged: true,
+        baseBranch: undefined,
+        stackParentId: undefined,
+        stackOrder: undefined,
+        stack: undefined,
     })
 
     const empty = deliveryView({})
@@ -232,6 +236,10 @@ test("delivery view summarises checks, review, and merge state", () => {
         review: "?",
         merge: "?",
         merged: false,
+        baseBranch: undefined,
+        stackParentId: undefined,
+        stackOrder: undefined,
+        stack: undefined,
     })
 
     assert.equal(deliveryView({ mergeable: "CLEAN" })?.merge, "CLEAN")
@@ -258,6 +266,38 @@ test("delivery stack view falls back when base or order is missing", () => {
     const delivery: Delivery = { stack_parent_id: "T-0001" }
 
     assert.equal(deliveryStack(delivery), "base ? · stack T-0001 #?")
+})
+
+test("delivery view exposes the base branch and stack position of a stacked delivery", () => {
+    const delivery: Delivery = { base_branch: "fleet/T-0001", stack_parent_id: "T-0001", stack_order: 2 }
+
+    const view = deliveryView(delivery)
+
+    assert.equal(view?.baseBranch, "fleet/T-0001")
+    assert.equal(view?.stackParentId, "T-0001")
+    assert.equal(view?.stackOrder, 2)
+    assert.equal(view?.stack, "base fleet/T-0001 · stack T-0001 #2")
+})
+
+test("delivery view omits stack context for a single-root delivery", () => {
+    const delivery: Delivery = { base_branch: "main" }
+
+    const view = deliveryView(delivery)
+
+    assert.equal(view?.baseBranch, "main")
+    assert.equal(view?.stackParentId, undefined)
+    assert.equal(view?.stackOrder, undefined)
+    assert.equal(view?.stack, undefined)
+})
+
+test("delivery view marks a missing base and order with placeholders", () => {
+    const delivery: Delivery = { stack_parent_id: "T-0001" }
+
+    const view = deliveryView(delivery)
+
+    assert.equal(view?.baseBranch, undefined)
+    assert.equal(view?.stackOrder, undefined)
+    assert.equal(view?.stack, "base ? · stack T-0001 #?")
 })
 
 test("sync view reports missing, unconfigured, and configured state", () => {

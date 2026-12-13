@@ -1224,6 +1224,7 @@ export function TaskDetailPanel(props: {
         if (!value) return []
         return detailMetaRows(value)
     }
+    const delivery = () => deliveryView(task()?.delivery)
 
     const d = {
         backdrop: {
@@ -1710,13 +1711,13 @@ export function TaskDetailPanel(props: {
                         <Show when={task()!.delivery}>
                             <div style={d.section}>
                                 <span style={d.sectionTitle}>Delivery</span>
-                                <div style={d.value}>{deliveryView(task()!.delivery)?.summary}</div>
-                                <div style={d.muted}>{deliveryView(task()!.delivery)?.bar}</div>
+                                <div style={d.value}>{delivery()?.summary}</div>
+                                <div style={d.muted}>{delivery()?.bar}</div>
                                 <div
                                     style={d.muted}
-                                >{`${deliveryView(task()!.delivery)?.checks} · review ${deliveryView(task()!.delivery)?.review} · ${deliveryView(task()!.delivery)?.merge}`}</div>
-                                <Show when={deliveryStack(task()!.delivery)}>
-                                    <div style={d.muted}>{deliveryStack(task()!.delivery)}</div>
+                                >{`${delivery()?.checks} · review ${delivery()?.review} · ${delivery()?.merge}`}</div>
+                                <Show when={delivery()?.stack}>
+                                    <div style={d.muted}>{delivery()?.stack}</div>
                                 </Show>
                             </div>
                         </Show>
