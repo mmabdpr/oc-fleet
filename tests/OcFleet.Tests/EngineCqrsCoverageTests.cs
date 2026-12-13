@@ -1,0 +1,792 @@
+using OcFleet.Core;
+using OcFleet.Engine;
+using TaskStatus = OcFleet.Core.TaskStatus;
+
+namespace OcFleet.Tests;
+
+/// <summary>
+/// Boundary kinds for the engine dispatch slice:
+/// - collaboration tests inject recording query and command ports into the
+///   real dispatch facade and prove each engine command reaches exactly one
+///   side;
+/// - contract tests open the production composition root over a real SQLite
+///   board and assert the read/write behavior clients rely on;
+/// - the read and write cases together prove query dispatch never touches a
+///   write port and command dispatch never touches a query port.
+/// </summary>
+public sealed class EngineCqrsCoverageTests
+{
+    [Theory]
+    [InlineData("list", "read")]
+    [InlineData("show", "read")]
+    [InlineData("status", "read")]
+    [InlineData("board-tasks", "read")]
+    [InlineData("render", "read")]
+    [InlineData("attachments", "detail")]
+    [InlineData("attachment", "detail")]
+    [InlineData("attachment-content", "detail")]
+    [InlineData("assumptions", "detail")]
+    [InlineData("stats", "detail")]
+    [InlineData("delivery-status", "delivery")]
+    [InlineData("delivery-list", "delivery")]
+    public void ReadDispatchRoutesToQueryHandlersAndNeverReachesWritePorts(string command, string expected)
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = TestBoards.Open(repo.Root);
+        var read = new RecordingReadPort();
+        var details = new RecordingDetailReadPort();
+        var deliveries = new RecordingDeliveryReadPort();
+        var writes = new RecordingWritePort();
+        var taskWrites = new RecordingTaskCommandPort();
+        var deliveryWrites = new RecordingDeliveryCommandPort();
+        var adapter = new OcFleet.Engine.FleetBoardAdapter(
+            board,
+            new BoardQueryHandler(read),
+            new BoardCommandHandler(writes),
+            new DeliveryCommandHandler(deliveryWrites),
+            new DeliveryQueryHandler(deliveries),
+            new BoardTaskCommandHandler(taskWrites),
+            new BoardDetailQueryHandler(details));
+
+        // Act
+        RunRead(adapter, command);
+
+        // Assert
+        if (expected == "read")
+        {
+            Assert.NotEmpty(read.Calls);
+            Assert.Empty(details.Calls);
+            Assert.Empty(deliveries.Calls);
+        }
+        else if (expected == "detail")
+        {
+            Assert.NotEmpty(details.Calls);
+            Assert.Empty(read.Calls);
+            Assert.Empty(deliveries.Calls);
+        }
+        else
+        {
+            Assert.NotEmpty(deliveries.Calls);
+            Assert.Empty(read.Calls);
+            Assert.Empty(details.Calls);
+        }
+
+        Assert.Empty(writes.Calls);
+        Assert.Empty(taskWrites.Calls);
+        Assert.Empty(deliveryWrites.Calls);
+    }
+
+    [Theory]
+    [InlineData("add", "write")]
+    [InlineData("refine", "write")]
+    [InlineData("claim-next", "write")]
+    [InlineData("claim", "write")]
+    [InlineData("submit", "write")]
+    [InlineData("finish", "write")]
+    [InlineData("block", "write")]
+    [InlineData("archive", "write")]
+    [InlineData("dep", "task")]
+    [InlineData("attach", "task")]
+    [InlineData("attach-file", "task")]
+    [InlineData("remove-attachment", "task")]
+    [InlineData("heartbeat", "task")]
+    [InlineData("checkpoint", "task")]
+    [InlineData("handoff", "task")]
+    [InlineData("review", "task")]
+    [InlineData("verify", "task")]
+    [InlineData("integrate", "task")]
+    [InlineData("gc", "task")]
+    [InlineData("cancel", "task")]
+    [InlineData("unblock", "task")]
+    [InlineData("retry", "task")]
+    [InlineData("recover", "task")]
+    [InlineData("assume", "task")]
+    [InlineData("restore", "task")]
+    [InlineData("deliver", "delivery")]
+    [InlineData("refresh-delivery", "delivery")]
+    [InlineData("record-delivery-review", "delivery")]
+    [InlineData("merge-delivery", "delivery")]
+    public void CommandDispatchRoutesToCommandHandlersAndNeverReachesQueryHandlers(
+        string command,
+        string expected)
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = TestBoards.Open(repo.Root);
+        var read = new RecordingReadPort();
+        var details = new RecordingDetailReadPort();
+        var deliveries = new RecordingDeliveryReadPort();
+        var writes = new RecordingWritePort();
+        var taskWrites = new RecordingTaskCommandPort();
+        var deliveryWrites = new RecordingDeliveryCommandPort();
+        var adapter = new OcFleet.Engine.FleetBoardAdapter(
+            board,
+            new BoardQueryHandler(read),
+            new BoardCommandHandler(writes),
+            new DeliveryCommandHandler(deliveryWrites),
+            new DeliveryQueryHandler(deliveries),
+            new BoardTaskCommandHandler(taskWrites),
+            new BoardDetailQueryHandler(details));
+
+        // Act
+        RunCommand(adapter, command);
+
+        // Assert
+        if (expected == "write")
+        {
+            Assert.Single(writes.Calls);
+            Assert.Empty(taskWrites.Calls);
+            Assert.Empty(deliveryWrites.Calls);
+        }
+        else if (expected == "task")
+        {
+            Assert.Single(taskWrites.Calls);
+            Assert.Empty(writes.Calls);
+            Assert.Empty(deliveryWrites.Calls);
+        }
+        else
+        {
+            Assert.Single(deliveryWrites.Calls);
+            Assert.Empty(writes.Calls);
+            Assert.Empty(taskWrites.Calls);
+        }
+
+        Assert.Empty(read.Calls);
+        Assert.Empty(details.Calls);
+        Assert.Empty(deliveries.Calls);
+    }
+
+    [Fact]
+    public void CompositionRootRoutesCommandThroughCommandHandler()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = new OcFleet.Engine.FleetBoardSource(
+            new FleetRootPaths(),
+            new SqliteBoardSource()).Open(repo.Root);
+
+        // Act
+        var created = board!.AddTask(new AddTaskRequest
+        {
+            Title = "Contract task",
+            Acceptance = "done",
+            Ready = true,
+        });
+
+        // Assert
+        Assert.Equal("Contract task", created.Title);
+        Assert.Contains(created.Id, board.ListTasks(null, false, null, false, null).Select(task => task.Id));
+    }
+
+    [Fact]
+    public void CompositionRootRoutesStatusQueryThroughQueryHandler()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = new OcFleet.Engine.FleetBoardSource(
+            new FleetRootPaths(),
+            new SqliteBoardSource()).Open(repo.Root);
+
+        // Act
+        var status = board!.StatusSummary();
+
+        // Assert
+        Assert.Equal(repo.Root, status.Root);
+        Assert.Equal(0, status.Counts.Ready);
+    }
+
+    private static void RunRead(OcFleet.Engine.FleetBoardAdapter board, string command)
+    {
+        switch (command)
+        {
+            case "list":
+                _ = board.ListTasks(TaskStatus.Ready, ready: true, limit: 10, includeArchived: true, offset: 2);
+                break;
+            case "show":
+                _ = board.GetTask("T-0001", includeReviews: true, includeAttachments: true);
+                break;
+            case "status":
+                _ = board.StatusSummary();
+                break;
+            case "board-tasks":
+                _ = board.BoardTasks();
+                break;
+            case "render":
+                _ = board.Render("text");
+                break;
+            case "attachments":
+                _ = board.ListAttachments("T-0001");
+                break;
+            case "attachment":
+                _ = board.GetAttachment("T-0001", "A-1");
+                break;
+            case "attachment-content":
+                _ = board.OpenAttachment("T-0001", "A-1");
+                break;
+            case "assumptions":
+                _ = board.ListAssumptions();
+                break;
+            case "stats":
+                _ = board.Stats();
+                break;
+            case "delivery-status":
+                _ = board.DeliveryStatus("T-0001");
+                break;
+            case "delivery-list":
+                _ = board.DeliveryList();
+                break;
+            default:
+                throw new InvalidOperationException($"unknown read command {command}");
+        }
+    }
+
+    private static void RunCommand(OcFleet.Engine.FleetBoardAdapter board, string command)
+    {
+        switch (command)
+        {
+            case "add":
+                _ = board.AddTask(new AddTaskRequest { Title = "Task" });
+                break;
+            case "refine":
+                _ = board.Refine("T-0001", ready: true, "worker", new UpdateTaskRequest());
+                break;
+            case "claim-next":
+                _ = board.ClaimNext("worker", "session", 10);
+                break;
+            case "claim":
+                _ = board.ClaimTask("T-0001", "worker", "session", 10);
+                break;
+            case "submit":
+                _ = board.Submit("T-0001", "summary", "head", "evidence", ["test => ok"]);
+                break;
+            case "finish":
+                _ = board.Finish("T-0001", "summary", degradedReview: null, force: false);
+                break;
+            case "block":
+                _ = board.BlockTask("T-0001", "reason", "worker");
+                break;
+            case "archive":
+                _ = board.ArchiveTask("T-0001", "reason", "worker");
+                break;
+            case "dep":
+                _ = board.AddDependency("T-0001", "T-0000");
+                break;
+            case "attach":
+                _ = board.AttachSession("T-0001", "session");
+                break;
+            case "attach-file":
+                _ = board.AddAttachment(new AddAttachmentRequest
+                {
+                    TaskId = "T-0001",
+                    FileName = "file.txt",
+                    MediaType = "text/plain",
+                    Content = [1, 2, 3],
+                });
+                break;
+            case "remove-attachment":
+                board.RemoveAttachment("T-0001", "A-1", "worker");
+                break;
+            case "heartbeat":
+                _ = board.Heartbeat("T-0001", 10);
+                break;
+            case "checkpoint":
+                _ = board.Checkpoint("T-0001", "note", "next", "worker", extendLease: true);
+                break;
+            case "handoff":
+                _ = board.Handoff("T-0001", "note", "next");
+                break;
+            case "review":
+                _ = board.RecordReview(
+                    "T-0001",
+                    "primary",
+                    ReviewVerdict.Approve,
+                    model: null,
+                    "summary",
+                    "findings",
+                    "session");
+                break;
+            case "verify":
+                _ = board.RecordVerification("T-0001", VerificationStatus.Pass, "evidence", "session");
+                break;
+            case "integrate":
+                _ = board.Integrate(
+                    ["T-0001"],
+                    auto: false,
+                    test: null,
+                    promote: null,
+                    createConflictTasks: true,
+                    "worker");
+                break;
+            case "gc":
+                _ = board.GarbageCollect(force: false, dryRun: true, "worker");
+                break;
+            case "cancel":
+                _ = board.CancelTask("T-0001", "reason", "worker");
+                break;
+            case "unblock":
+                _ = board.Unblock("T-0001", "worker");
+                break;
+            case "retry":
+                _ = board.Retry("T-0001", "worker");
+                break;
+            case "recover":
+                _ = board.Recover("worker");
+                break;
+            case "assume":
+                _ = board.AddAssumption("text", "why", "T-0001", reversible: true, "worker");
+                break;
+            case "restore":
+                _ = board.RestoreTask("T-0001", "worker");
+                break;
+            case "deliver":
+                _ = board.Deliver("T-0001", "worker");
+                break;
+            case "refresh-delivery":
+                _ = board.RefreshDelivery("T-0001", "worker");
+                break;
+            case "record-delivery-review":
+                _ = board.RecordDeliveryReview(
+                    "T-0001",
+                    ReviewVerdict.Approve,
+                    "reviewer",
+                    "summary",
+                    "worker");
+                break;
+            case "merge-delivery":
+                _ = board.MergeDelivery("T-0001", "worker");
+                break;
+            default:
+                throw new InvalidOperationException($"unknown command {command}");
+        }
+    }
+
+    private static FleetTask MakeTask() => new()
+    {
+        Id = "T-0001",
+        Title = "Task",
+        Status = TaskStatus.Ready,
+        Priority = 50,
+        Size = TaskSize.S,
+        Risk = TaskRisk.Standard,
+        ReviewCount = 1,
+        VerifyRequired = false,
+        Iteration = 1,
+        Acceptance = "done",
+        Touches = [],
+        CreatedAt = "2026-01-01T00:00:00Z",
+        UpdatedAt = "2026-01-01T00:00:00Z",
+    };
+
+    private static DeliveryRecord MakeDelivery() => new()
+    {
+        TaskId = "T-0001",
+        Branch = "fleet/T-0001",
+    };
+
+    private static FleetAttachment MakeAttachment() => new()
+    {
+        Id = "A-1",
+        TaskId = "T-0001",
+        OriginalFileName = "file.txt",
+        DisplayName = "file.txt",
+        MediaType = "text/plain",
+        ByteSize = 3,
+        Sha256 = "hash",
+        CreatedAt = "2026-01-01T00:00:00Z",
+        StoragePath = ".fleet/attachments/T-0001/A-1",
+    };
+
+    private sealed class RecordingReadPort : IBoardReadPort
+    {
+        public List<string> Calls { get; } = [];
+
+        public BoardStatus Status { get; } = new()
+        {
+            Root = "/repo",
+            Counts = new StatusCounts(),
+            Wip = new WipStatus(),
+            GeneratedAt = "2026-01-01T00:00:00Z",
+        };
+
+        public IReadOnlyList<FleetTask> Tasks { get; } = [MakeTask()];
+
+        public FleetTask TaskValue { get; } = MakeTask();
+
+        public IReadOnlyList<BoardTask> Cards { get; } = [];
+
+        public BoardStatus ReadStatus()
+        {
+            Calls.Add(nameof(ReadStatus));
+            return Status;
+        }
+
+        public IReadOnlyList<FleetTask> ReadTasks(
+            TaskStatus? status,
+            bool readyOnly,
+            int? limit,
+            bool includeArchived,
+            int? offset)
+        {
+            Calls.Add(nameof(ReadTasks));
+            return Tasks;
+        }
+
+        public FleetTask ReadTask(string taskId, bool includeReviews, bool includeAttachments)
+        {
+            Calls.Add(nameof(ReadTask));
+            return TaskValue;
+        }
+
+        public IReadOnlyList<BoardTask> ReadBoardCards()
+        {
+            Calls.Add(nameof(ReadBoardCards));
+            return Cards;
+        }
+    }
+
+    private sealed class RecordingDetailReadPort : IBoardDetailReadPort
+    {
+        public List<string> Calls { get; } = [];
+
+        public StatsResult StatsValue { get; } = new() { Counts = new StatusCounts() };
+
+        public IReadOnlyList<AssumptionRecord> Assumptions { get; } =
+            [new AssumptionRecord { At = "2026-01-01T00:00:00Z", Text = "assumption" }];
+
+        public IReadOnlyList<FleetAttachment> Attachments { get; } = [MakeAttachment()];
+
+        public FleetAttachment AttachmentValue { get; } = MakeAttachment();
+
+        public byte[] Content { get; } = [1, 2, 3];
+
+        public StatsResult ReadStats()
+        {
+            Calls.Add(nameof(ReadStats));
+            return StatsValue;
+        }
+
+        public IReadOnlyList<AssumptionRecord> ReadAssumptions()
+        {
+            Calls.Add(nameof(ReadAssumptions));
+            return Assumptions;
+        }
+
+        public IReadOnlyList<FleetAttachment> ReadAttachments(string id)
+        {
+            Calls.Add(nameof(ReadAttachments));
+            return Attachments;
+        }
+
+        public FleetAttachment ReadAttachment(string id, string attachmentId)
+        {
+            Calls.Add(nameof(ReadAttachment));
+            return AttachmentValue;
+        }
+
+        public byte[] ReadAttachmentContent(string id, string attachmentId)
+        {
+            Calls.Add(nameof(ReadAttachmentContent));
+            return Content;
+        }
+    }
+
+    private sealed class RecordingDeliveryReadPort : IDeliveryReadPort
+    {
+        public List<string> Calls { get; } = [];
+
+        public DeliveryRecord Delivery { get; } = MakeDelivery();
+
+        public DeliveryRecord? ReadDelivery(string taskId)
+        {
+            Calls.Add(nameof(ReadDelivery));
+            return Delivery;
+        }
+
+        public IReadOnlyList<DeliveryRecord> ReadDeliveries()
+        {
+            Calls.Add(nameof(ReadDeliveries));
+            return [Delivery];
+        }
+    }
+
+    private sealed class RecordingWritePort : IBoardWritePort
+    {
+        public List<string> Calls { get; } = [];
+
+        public FleetTask TaskValue { get; } = MakeTask();
+
+        public FleetTask AddTask(AddTaskRequest request)
+        {
+            Calls.Add(nameof(AddTask));
+            return TaskValue;
+        }
+
+        public FleetTask UpdateTask(string taskId, UpdateTaskRequest request)
+        {
+            Calls.Add(nameof(UpdateTask));
+            return TaskValue;
+        }
+
+        public FleetTask Refine(string taskId, bool ready, string actor, UpdateTaskRequest changes)
+        {
+            Calls.Add(nameof(Refine));
+            return TaskValue;
+        }
+
+        public FleetTask? ClaimNext(string owner, string? session, int? leaseMinutes)
+        {
+            Calls.Add(nameof(ClaimNext));
+            return TaskValue;
+        }
+
+        public FleetTask Claim(string taskId, string owner, string? session, int? leaseMinutes)
+        {
+            Calls.Add(nameof(Claim));
+            return TaskValue;
+        }
+
+        public FleetTask Submit(
+            string taskId,
+            string summary,
+            string? head,
+            string evidence,
+            IReadOnlyList<string> tests)
+        {
+            Calls.Add(nameof(Submit));
+            return TaskValue;
+        }
+
+        public FleetTask Finish(string taskId, string summary, string? degradedReview, bool force)
+        {
+            Calls.Add(nameof(Finish));
+            return TaskValue;
+        }
+
+        public FleetTask Archive(string taskId, string reason, string actor)
+        {
+            Calls.Add(nameof(Archive));
+            return TaskValue;
+        }
+
+        public FleetTask Block(string taskId, string reason, string actor)
+        {
+            Calls.Add(nameof(Block));
+            return TaskValue;
+        }
+    }
+
+    private sealed class RecordingTaskCommandPort : OcFleet.Engine.IBoardTaskCommandPort
+    {
+        public List<string> Calls { get; } = [];
+
+        public FleetTask TaskValue { get; } = MakeTask();
+
+        public IntegrationResult Integration { get; } = new();
+
+        public GcResult Gc { get; } = new();
+
+        public IReadOnlyList<RecoveredTask> Recovered { get; } = [];
+
+        public AssumptionRecord Assumption { get; } =
+            new() { At = "2026-01-01T00:00:00Z", Text = "assumption" };
+
+        public FleetAttachment Attachment { get; } = MakeAttachment();
+
+        public FleetTask AddDependency(string id, string dependsOn)
+        {
+            Calls.Add(nameof(AddDependency));
+            return TaskValue;
+        }
+
+        public FleetTask AttachSession(string id, string session)
+        {
+            Calls.Add(nameof(AttachSession));
+            return TaskValue;
+        }
+
+        public FleetAttachment AddAttachment(AddAttachmentRequest request)
+        {
+            Calls.Add(nameof(AddAttachment));
+            return Attachment;
+        }
+
+        public void RemoveAttachment(string id, string attachmentId, string actor) =>
+            Calls.Add(nameof(RemoveAttachment));
+
+        public FleetTask Heartbeat(string id, int? minutes)
+        {
+            Calls.Add(nameof(Heartbeat));
+            return TaskValue;
+        }
+
+        public FleetTask Checkpoint(string id, string note, string next, string actor, bool extendLease)
+        {
+            Calls.Add(nameof(Checkpoint));
+            return TaskValue;
+        }
+
+        public FleetTask Handoff(string id, string note, string next)
+        {
+            Calls.Add(nameof(Handoff));
+            return TaskValue;
+        }
+
+        public FleetTask RecordReview(
+            string id,
+            string family,
+            ReviewVerdict verdict,
+            string? model,
+            string summary,
+            string findings,
+            string? session)
+        {
+            Calls.Add(nameof(RecordReview));
+            return TaskValue;
+        }
+
+        public FleetTask RecordVerification(
+            string id,
+            VerificationStatus status,
+            string evidence,
+            string? session)
+        {
+            Calls.Add(nameof(RecordVerification));
+            return TaskValue;
+        }
+
+        public IntegrationResult Integrate(
+            IReadOnlyList<string>? tasks,
+            bool auto,
+            string? test,
+            bool? promote,
+            bool createConflictTasks,
+            string actor)
+        {
+            Calls.Add(nameof(Integrate));
+            return Integration;
+        }
+
+        public GcResult GarbageCollect(bool force, bool dryRun, string actor)
+        {
+            Calls.Add(nameof(GarbageCollect));
+            return Gc;
+        }
+
+        public FleetTask CancelTask(string id, string reason, string actor)
+        {
+            Calls.Add(nameof(CancelTask));
+            return TaskValue;
+        }
+
+        public FleetTask Unblock(string id, string actor)
+        {
+            Calls.Add(nameof(Unblock));
+            return TaskValue;
+        }
+
+        public FleetTask Retry(string id, string actor)
+        {
+            Calls.Add(nameof(Retry));
+            return TaskValue;
+        }
+
+        public IReadOnlyList<RecoveredTask> Recover(string actor)
+        {
+            Calls.Add(nameof(Recover));
+            return Recovered;
+        }
+
+        public AssumptionRecord AddAssumption(
+            string text,
+            string why,
+            string? taskId,
+            bool reversible,
+            string actor)
+        {
+            Calls.Add(nameof(AddAssumption));
+            return Assumption;
+        }
+
+        public FleetTask RestoreTask(string id, string actor)
+        {
+            Calls.Add(nameof(RestoreTask));
+            return TaskValue;
+        }
+    }
+
+    private sealed class RecordingDeliveryCommandPort : IDeliveryCommandPort
+    {
+        public List<string> Calls { get; } = [];
+
+        public DeliveryRecord Delivery { get; } = MakeDelivery();
+
+        public FleetTask TaskValue { get; } = MakeTask();
+
+        public DeliveryRecord Deliver(string taskId, string actor)
+        {
+            Calls.Add(nameof(Deliver));
+            return Delivery;
+        }
+
+        public DeliveryRecord RefreshDelivery(string taskId, string actor)
+        {
+            Calls.Add(nameof(RefreshDelivery));
+            return Delivery;
+        }
+
+        public DeliveryRecord RecordDeliveryReview(
+            string taskId,
+            ReviewVerdict verdict,
+            string reviewer,
+            string summary,
+            string actor)
+        {
+            Calls.Add(nameof(RecordDeliveryReview));
+            return Delivery;
+        }
+
+        public FleetTask MergeDelivery(string taskId, string actor)
+        {
+            Calls.Add(nameof(MergeDelivery));
+            return TaskValue;
+        }
+    }
+
+    private sealed class TempRepo : IDisposable
+    {
+        public TempRepo()
+        {
+            Root = Path.Combine(
+                Path.GetTempPath(),
+                "oc-fleet-engine-cqrs-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(Root);
+            GitRunner.Ensure(Root, "init", "-q", "--initial-branch=main");
+            GitRunner.Ensure(Root, "config", "user.email", "fleet@example.test");
+            GitRunner.Ensure(Root, "config", "user.name", "Fleet Test");
+            GitRunner.Ensure(Root, "config", "commit.gpgsign", "false");
+            File.WriteAllText(Path.Combine(Root, "README.md"), "test\n");
+            GitRunner.Ensure(Root, "add", "README.md");
+            GitRunner.Ensure(Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
+            _ = FleetInitializer.Initialize(Root);
+        }
+
+        public string Root { get; }
+
+        public void Dispose()
+        {
+            try
+            {
+                Directory.Delete(Root, recursive: true);
+            }
+            catch (IOException)
+            {
+                // A leftover temporary repository is harmless.
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // A leftover temporary repository is harmless.
+            }
+        }
+    }
+}
