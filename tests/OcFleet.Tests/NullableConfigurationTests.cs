@@ -10,20 +10,26 @@ namespace OcFleet.Tests;
 /// guards read the real build files, source, and .editorconfig at test time so
 /// the setting cannot silently regress:
 /// - every build file that can affect a project - the root and nested
-///   Directory.Build.props/targets, project files, and recursively imported
-///   props/targets - inherits or restates <c>&lt;Nullable&gt;enable&lt;/Nullable&gt;,
-///   never a weaker value;
+///   Directory.Build.props/targets, root-level project files, project files,
+///   and recursively imported props/targets - inherits or restates
+///   <c>&lt;Nullable&gt;enable&lt;/Nullable&gt;</c>, never a weaker value; an
+///   import that uses an MSBuild property function is reported as unverifiable
+///   instead of being skipped;
 /// - hand-written source never reintroduces the file-level disable directive,
 ///   including the valid form with whitespace between <c>#</c> and the
 ///   directive;
 /// - build files never hide nullable warnings through NoWarn or
-///   WarningsNotAsErrors, source never disables them through a pragma (with or
-///   without a warning-code list) or any SuppressMessage attribute form, and
-///   .editorconfig never lowers a nullable diagnostic to none or silent.
+///   WarningsNotAsErrors, source never disables them through a pragma (with,
+///   without, or after a block comment, and with or without a warning-code
+///   list) or any SuppressMessage attribute form (including one spread across
+///   lines), and .editorconfig never lowers a nullable diagnostic below
+///   warning - none, silent, or suggestion.
 ///
 /// MSBuild property names are matched case-insensitively because MSBuild is
-/// case-insensitive. Project roots come from OcFleet.slnx, so a new project is
-/// covered as soon as it joins the solution.
+/// case-insensitive. Project roots come from OcFleet.slnx, including a project
+/// at the repository root, so a new project is covered as soon as it joins the
+/// solution. Violation labels are normalized to forward slashes so fixture
+/// assertions compare the same text on every platform.
 ///
 /// EF Core compiled models under a <c>CompiledModels</c> directory remain the
 /// only documented generated-code exception, and only while the file still
@@ -37,7 +43,7 @@ namespace OcFleet.Tests;
 /// semantic contract the build depends on - nullable is enabled for every
 /// project and nullable diagnostics cannot be suppressed - by reading the
 /// repository's own build files, source, and .editorconfig. The detector
-/// theories and the synthetic build-file fixture are state-based unit
+/// theories and the synthetic build/source-tree fixtures are state-based unit
 /// microtests of those rules. The filesystem reads are the fixture source, not
 /// a mocked third-party boundary, and no unowned types are mocked.
 /// </remarks>
@@ -51,9 +57,12 @@ public sealed class NullableConfigurationTests
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private static readonly Regex BarePragmaSuppression = new(
-        @"^\s*#\s*pragma\s+warning\s+disable\s*(?://.*)?$",
+        @"^\s*#\s*pragma\s+warning\s+disable\s*(?:(?://|/\*).*)?$",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
+    // Applied to whole-file text, not one line at a time, so an attribute
+    // whose arguments span several lines is still detected. A negated
+    // character class already matches newlines.
     private static readonly Regex NullableSuppressMessage = new(
         @"\[\s*(?:assembly\s*:\s*)?(?:global\s*::\s*)?(?:System\s*\.\s*Diagnostics\s*\.\s*CodeAnalysis\s*\.\s*)?SuppressMessage(?:Attribute)?\s*\([^)]*\b(?:CS)?8[6-8]\d\d\b",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
@@ -61,9 +70,15 @@ public sealed class NullableConfigurationTests
     private static readonly Regex NullableWarningCode = new(
         @"\b(?:CS)?8[6-8]\d\d\b", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
+    // Every severity below warning weakens the nullable diagnostic: none and
+    // silent hide it, and suggestion demotes it below the warning baseline.
     private static readonly Regex EditorConfigNullableSeverity = new(
-        @"^\s*dotnet_diagnostic\.(?:CS)?8[6-8]\d\d\.severity\s*=\s*(?:none|silent)\b",
+        @"^\s*dotnet_diagnostic\.(?:CS)?8[6-8]\d\d\.severity\s*=\s*(?:none|silent|suggestion)\b",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    // The guard scans this file too, so suppression text is assembled from a
+    // constant and never appears as a literal attribute in the test source.
+    private const string SuppressMessageAttributeName = "SuppressMessage";
 
     private static readonly string[] ExpectedNullableSetting = ["enable"];
 
@@ -100,9 +115,7 @@ public sealed class NullableConfigurationTests
         var sourceFiles = HandWrittenSourceFiles(root);
 
         // Act
-        var violations = sourceFiles
-            .SelectMany(path => MatchingLines(root, path, NullableDisableDirective))
-            .ToArray();
+        var violations = SourceDisableViolations(root);
 
         // Assert
         Assert.NotEmpty(sourceFiles);
@@ -119,15 +132,7 @@ public sealed class NullableConfigurationTests
         var editorConfigFiles = EditorConfigFiles(root);
 
         // Act
-        var violations = buildFiles
-            .SelectMany(path => SuppressedWarningCodes(
-                XDocument.Load(path), RelativePath(root, path)))
-            .Concat(sourceFiles.SelectMany(path => MatchingLines(
-                    root, path, NullablePragmaSuppression)
-                .Concat(MatchingLines(root, path, BarePragmaSuppression))
-                .Concat(MatchingLines(root, path, NullableSuppressMessage))))
-            .Concat(editorConfigFiles.SelectMany(path => EditorConfigSeveritySuppressions(root, path)))
-            .ToArray();
+        var violations = SuppressionViolations(root);
 
         // Assert
         Assert.NotEmpty(buildFiles);
@@ -183,6 +188,296 @@ public sealed class NullableConfigurationTests
             violation.StartsWith("build/shared.props:", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public void NestedTargetsAndRecursiveImportsAreScanned()
+    {
+        // Arrange
+        using var fixture = new BuildFileFixture();
+        fixture.Write("OcFleet.slnx", """
+            <Solution>
+              <Project Path="src/App/App.csproj" />
+            </Solution>
+            """);
+        fixture.Write("Directory.Build.props", """
+            <Project>
+              <PropertyGroup>
+                <Nullable>enable</Nullable>
+              </PropertyGroup>
+            </Project>
+            """);
+        fixture.Write("src/App/App.csproj", """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <Import Project="../../build/level1.targets" />
+            </Project>
+            """);
+        fixture.Write("src/App/App.targets", """
+            <Project>
+              <PropertyGroup>
+                <Nullable>disable</Nullable>
+              </PropertyGroup>
+            </Project>
+            """);
+        fixture.Write("build/level1.targets", """
+            <Project>
+              <Import Project="level2.targets" />
+            </Project>
+            """);
+        fixture.Write("build/level2.targets", """
+            <Project>
+              <PropertyGroup>
+                <Nullable>disable</Nullable>
+              </PropertyGroup>
+            </Project>
+            """);
+
+        // Act
+        var violations = NullableSettingViolations(fixture.Root);
+
+        // Assert
+        Assert.Contains("src/App/App.targets: Nullable=disable", violations);
+        Assert.Contains("build/level2.targets: Nullable=disable", violations);
+    }
+
+    [Fact]
+    public void MultipleSolutionProjectsAreScanned()
+    {
+        // Arrange
+        using var fixture = new BuildFileFixture();
+        fixture.Write("OcFleet.slnx", """
+            <Solution>
+              <Project Path="src/App/App.csproj" />
+              <Project Path="tests/App.Tests/App.Tests.csproj" />
+            </Solution>
+            """);
+        fixture.Write("Directory.Build.props", """
+            <Project>
+              <PropertyGroup>
+                <Nullable>enable</Nullable>
+              </PropertyGroup>
+            </Project>
+            """);
+        fixture.Write("src/App/App.csproj", """
+            <Project Sdk="Microsoft.NET.Sdk" />
+            """);
+        fixture.Write("tests/App.Tests/App.Tests.csproj", """
+            <Project Sdk="Microsoft.NET.Sdk" />
+            """);
+        fixture.Write("tests/Directory.Build.props", """
+            <Project>
+              <PropertyGroup>
+                <Nullable>disable</Nullable>
+              </PropertyGroup>
+            </Project>
+            """);
+
+        // Act
+        var violations = NullableSettingViolations(fixture.Root);
+
+        // Assert
+        Assert.Contains("tests/Directory.Build.props: Nullable=disable", violations);
+    }
+
+    [Fact]
+    public void RootLevelSolutionProjectIsScanned()
+    {
+        // Arrange
+        using var fixture = new BuildFileFixture();
+        fixture.Write("OcFleet.slnx", """
+            <Solution>
+              <Project Path="Root.csproj" />
+            </Solution>
+            """);
+        fixture.Write("Directory.Build.props", """
+            <Project>
+              <PropertyGroup>
+                <Nullable>enable</Nullable>
+              </PropertyGroup>
+            </Project>
+            """);
+        fixture.Write("Root.csproj", """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <Nullable>disable</Nullable>
+              </PropertyGroup>
+            </Project>
+            """);
+
+        // Act
+        var violations = NullableSettingViolations(fixture.Root);
+
+        // Assert
+        Assert.Contains("Root.csproj: Nullable=disable", violations);
+    }
+
+    [Theory]
+    [InlineData("$(SharedBuildDirectory)/nullable.props")]
+    [InlineData("$(MSBuildThisFileDirectory)nullable.props")]
+    public void ImportsWithMsBuildPropertyFunctionsAreReported(string importProject)
+    {
+        // Arrange
+        using var fixture = new BuildFileFixture();
+        fixture.Write("OcFleet.slnx", """
+            <Solution>
+              <Project Path="src/App/App.csproj" />
+            </Solution>
+            """);
+        fixture.Write("Directory.Build.props", """
+            <Project>
+              <PropertyGroup>
+                <Nullable>enable</Nullable>
+              </PropertyGroup>
+            </Project>
+            """);
+        fixture.Write("src/App/App.csproj", $"""
+            <Project Sdk="Microsoft.NET.Sdk">
+              <Import Project="{importProject}" />
+            </Project>
+            """);
+
+        // Act
+        var violations = NullableSettingViolations(fixture.Root);
+
+        // Assert
+        Assert.Contains(violations, violation =>
+            violation.StartsWith("src/App/App.csproj:", StringComparison.Ordinal)
+            && violation.Contains("$(", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void NestedEditorConfigDiscoveryIsScanned()
+    {
+        // Arrange
+        using var fixture = new BuildFileFixture();
+        fixture.Write("OcFleet.slnx", """
+            <Solution>
+              <Project Path="src/App/App.csproj" />
+            </Solution>
+            """);
+        fixture.Write("Directory.Build.props", """
+            <Project>
+              <PropertyGroup>
+                <Nullable>enable</Nullable>
+              </PropertyGroup>
+            </Project>
+            """);
+        fixture.Write("src/App/App.csproj", """
+            <Project Sdk="Microsoft.NET.Sdk" />
+            """);
+        fixture.Write("src/.editorconfig", """
+            [*.cs]
+            dotnet_diagnostic.CS8600.severity = suggestion
+            """);
+        fixture.Write("src/App/.editorconfig", """
+            [*.cs]
+            dotnet_diagnostic.CS8602.severity = none
+            """);
+
+        // Act
+        var violations = SuppressionViolations(fixture.Root);
+
+        // Assert
+        Assert.Contains(violations, violation =>
+            violation.StartsWith("src/.editorconfig:", StringComparison.Ordinal));
+        Assert.Contains(violations, violation =>
+            violation.StartsWith("src/App/.editorconfig:", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void SyntheticSourceTreePinsTheFullSuppressionScan()
+    {
+        // Arrange
+        using var fixture = new BuildFileFixture();
+        fixture.Write("OcFleet.slnx", """
+            <Solution>
+              <Project Path="src/App/App.csproj" />
+            </Solution>
+            """);
+        fixture.Write("Directory.Build.props", """
+            <Project>
+              <PropertyGroup>
+                <Nullable>enable</Nullable>
+              </PropertyGroup>
+            </Project>
+            """);
+        fixture.Write("src/App/App.csproj", """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <NoWarn>8600</NoWarn>
+              </PropertyGroup>
+            </Project>
+            """);
+        fixture.Write("src/App/Program.cs", "#pragma warning disable CS8600");
+        fixture.Write("src/.editorconfig", """
+            [*.cs]
+            dotnet_diagnostic.CS8602.severity = suggestion
+            """);
+
+        // Act
+        var violations = SuppressionViolations(fixture.Root);
+
+        // Assert
+        Assert.Contains(violations, violation =>
+            violation.StartsWith("src/App/App.csproj:", StringComparison.Ordinal));
+        Assert.Contains(violations, violation =>
+            violation.StartsWith("src/App/Program.cs:", StringComparison.Ordinal));
+        Assert.Contains(violations, violation =>
+            violation.StartsWith("src/.editorconfig:", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void SyntheticSourceTreePinsTheDisableDirectiveScan()
+    {
+        // Arrange
+        using var fixture = new BuildFileFixture();
+        fixture.Write("OcFleet.slnx", """
+            <Solution>
+              <Project Path="src/App/App.csproj" />
+            </Solution>
+            """);
+        fixture.Write("src/App/App.csproj", """
+            <Project Sdk="Microsoft.NET.Sdk" />
+            """);
+        fixture.Write("src/App/Program.cs", "#nullable disable");
+
+        // Act
+        var violations = SourceDisableViolations(fixture.Root);
+
+        // Assert
+        Assert.Equal(["src/App/Program.cs:1"], violations);
+    }
+
+    [Fact]
+    public void MultiLineSuppressMessageInSourceFileIsReported()
+    {
+        // Arrange
+        using var fixture = new BuildFileFixture();
+        fixture.Write("OcFleet.slnx", """
+            <Solution>
+              <Project Path="src/App/App.csproj" />
+            </Solution>
+            """);
+        fixture.Write("src/App/App.csproj", """
+            <Project Sdk="Microsoft.NET.Sdk" />
+            """);
+        fixture.Write("src/App/Program.cs", $$"""
+            using System.Diagnostics.CodeAnalysis;
+
+            [{{SuppressMessageAttributeName}}(
+                "Nullable",
+                "CS8600",
+                Justification = "test")]
+            internal static class Program
+            {
+            }
+            """);
+
+        // Act
+        var violations = SuppressionViolations(fixture.Root);
+
+        // Assert
+        Assert.Equal(["src/App/Program.cs:3"], violations);
+    }
+
     [Theory]
     [InlineData("#nullable disable")]
     [InlineData("# nullable disable")]
@@ -222,13 +517,33 @@ public sealed class NullableConfigurationTests
     [InlineData("#pragma warning disable 8600, 8602")]
     [InlineData("#pragma warning disable")]
     [InlineData("# pragma warning disable // bare")]
+    [InlineData("#pragma warning disable /* bare */")]
+    [InlineData("#pragma warning disable /* bare")]
     public void PragmaWarningSuppressionIsDetected(string line)
     {
         // Arrange
         var sourceLine = line;
 
         // Act
-        var detected = SuppressesNullableWarning(sourceLine);
+        var detected = SuppressesNullablePragma(sourceLine);
+
+        // Assert
+        Assert.True(detected);
+    }
+
+    [Fact]
+    public void MultiLineSuppressMessageAttributeIsDetected()
+    {
+        // Arrange
+        var attribute = $$"""
+            [{{SuppressMessageAttributeName}}(
+                "Nullable",
+                "CS8600",
+                Justification = "test")]
+            """;
+
+        // Act
+        var detected = ContainsNullableSuppressMessage(attribute);
 
         // Assert
         Assert.True(detected);
@@ -245,7 +560,7 @@ public sealed class NullableConfigurationTests
         var sourceLine = $"[{attributeBody}]";
 
         // Act
-        var detected = SuppressesNullableWarning(sourceLine);
+        var detected = ContainsNullableSuppressMessage(sourceLine);
 
         // Assert
         Assert.True(detected);
@@ -254,13 +569,14 @@ public sealed class NullableConfigurationTests
     [Theory]
     [InlineData("#pragma warning disable CS0168")]
     [InlineData("#pragma warning restore CS8600")]
+    [InlineData("#pragma warning disable CS0168 /* comment */")]
     public void PragmaWarningSuppressionAllowsOtherDirectives(string line)
     {
         // Arrange
         var sourceLine = line;
 
         // Act
-        var detected = SuppressesNullableWarning(sourceLine);
+        var detected = SuppressesNullablePragma(sourceLine);
 
         // Assert
         Assert.False(detected);
@@ -273,7 +589,7 @@ public sealed class NullableConfigurationTests
         var sourceLine = "[SuppressMessage(\"Design\", \"CS0168\", Justification = \"test\")]";
 
         // Act
-        var detected = SuppressesNullableWarning(sourceLine);
+        var detected = ContainsNullableSuppressMessage(sourceLine);
 
         // Assert
         Assert.False(detected);
@@ -317,7 +633,9 @@ public sealed class NullableConfigurationTests
     [Theory]
     [InlineData("dotnet_diagnostic.CS8600.severity = none")]
     [InlineData("dotnet_diagnostic.CS8602.severity=silent")]
+    [InlineData("dotnet_diagnostic.CS8600.severity = suggestion")]
     [InlineData("DOTNET_DIAGNOSTIC.cs8600.SEVERITY = NONE")]
+    [InlineData("dotnet_diagnostic.cs8618.severity = SUGGESTION")]
     public void EditorConfigNullableSeveritySuppressionIsDetected(string line)
     {
         // Arrange
@@ -332,6 +650,7 @@ public sealed class NullableConfigurationTests
 
     [Theory]
     [InlineData("dotnet_diagnostic.CS8600.severity = warning")]
+    [InlineData("dotnet_diagnostic.CS8600.severity = error")]
     [InlineData("dotnet_diagnostic.CS0168.severity = none")]
     [InlineData("dotnet_diagnostic.CA2000.severity = none")]
     public void EditorConfigOtherSeveritiesAreAllowed(string line)
@@ -346,16 +665,52 @@ public sealed class NullableConfigurationTests
         Assert.False(detected);
     }
 
+    [Theory]
+    [InlineData(@"src\App\App.csproj", "src/App/App.csproj")]
+    [InlineData("src/App/App.csproj", "src/App/App.csproj")]
+    [InlineData(@"tests\OcFleet.Tests\NullableConfigurationTests.cs", "tests/OcFleet.Tests/NullableConfigurationTests.cs")]
+    public void PathSeparatorsAreNormalizedForAssertions(string path, string expected)
+    {
+        // Arrange
+        var value = path;
+
+        // Act
+        var normalized = NormalizeSeparators(value);
+
+        // Assert
+        Assert.Equal(expected, normalized);
+    }
+
+    [Theory]
+    [InlineData(@"src\App\bin\Release\App.props", true)]
+    [InlineData("src/App/obj/Debug/App.props", true)]
+    [InlineData(@"src\App\App.props", false)]
+    public void BuildOutputPathsAreExcludedOnBothSeparatorStyles(string path, bool expected)
+    {
+        // Arrange
+        var candidate = path;
+
+        // Act
+        var excluded = IsBuildOutput(candidate);
+
+        // Assert
+        Assert.Equal(expected, excluded);
+    }
+
     private static bool DisablesNullable(string line)
     {
         return NullableDisableDirective.IsMatch(line);
     }
 
-    private static bool SuppressesNullableWarning(string line)
+    private static bool SuppressesNullablePragma(string line)
     {
         return NullablePragmaSuppression.IsMatch(line)
-            || BarePragmaSuppression.IsMatch(line)
-            || NullableSuppressMessage.IsMatch(line);
+            || BarePragmaSuppression.IsMatch(line);
+    }
+
+    private static bool ContainsNullableSuppressMessage(string text)
+    {
+        return NullableSuppressMessage.IsMatch(text);
     }
 
     private static bool SuppressesNullableSeverity(string line)
@@ -363,13 +718,64 @@ public sealed class NullableConfigurationTests
         return EditorConfigNullableSeverity.IsMatch(line);
     }
 
+    private static string[] SourceDisableViolations(string root)
+    {
+        return HandWrittenSourceFiles(root)
+            .SelectMany(path => MatchingLines(root, path, NullableDisableDirective))
+            .ToArray();
+    }
+
+    private static string[] SuppressionViolations(string root)
+    {
+        var buildFiles = BuildFiles(root);
+        var sourceFiles = HandWrittenSourceFiles(root);
+        var editorConfigFiles = EditorConfigFiles(root);
+        return buildFiles
+            .SelectMany(path => SuppressedWarningCodes(
+                XDocument.Load(path), RelativePath(root, path)))
+            .Concat(sourceFiles.SelectMany(path => SourceSuppressionViolations(root, path)))
+            .Concat(editorConfigFiles.SelectMany(path => EditorConfigSeveritySuppressions(root, path)))
+            .ToArray();
+    }
+
     private static string[] NullableSettingViolations(string root)
     {
-        return BuildFiles(root)
+        var buildFiles = BuildFiles(root);
+        return buildFiles
             .SelectMany(path => NullableSettings(XDocument.Load(path))
                 .Where(setting => setting != "enable")
                 .Select(setting => $"{RelativePath(root, path)}: Nullable={setting}"))
+            .Concat(buildFiles.SelectMany(path => UnresolvedImportViolations(root, path)))
             .ToArray();
+    }
+
+    private static IEnumerable<string> SourceSuppressionViolations(string root, string sourceFile)
+    {
+        var text = File.ReadAllText(sourceFile);
+        return MatchingLines(root, sourceFile, NullablePragmaSuppression)
+            .Concat(MatchingLines(root, sourceFile, BarePragmaSuppression))
+            .Concat(SuppressMessageLines(root, sourceFile, text));
+    }
+
+    private static IEnumerable<string> SuppressMessageLines(
+        string root, string sourceFile, string text)
+    {
+        return NullableSuppressMessage.Matches(text)
+            .Select(match => $"{RelativePath(root, sourceFile)}:{LineNumberAt(text, match.Index)}");
+    }
+
+    private static int LineNumberAt(string text, int index)
+    {
+        var line = 1;
+        for (var offset = 0; offset < index; offset++)
+        {
+            if (text[offset] == '\n')
+            {
+                line++;
+            }
+        }
+
+        return line;
     }
 
     private static IEnumerable<string> SuppressedWarningCodes(XDocument document, string label)
@@ -379,6 +785,16 @@ public sealed class NullableConfigurationTests
                 element.Name.LocalName.Equals(name, StringComparison.OrdinalIgnoreCase)))
             .SelectMany(element => NullableWarningCode.Matches(element.Value)
                 .Select(match => $"{label}: {element.Name.LocalName} suppresses {match.Value}"));
+    }
+
+    private static IEnumerable<string> UnresolvedImportViolations(string root, string buildFile)
+    {
+        return ImportElements(buildFile)
+            .Select(element => element.Attribute("Project")?.Value)
+            .Where(value => !string.IsNullOrWhiteSpace(value)
+                && value.Contains("$(", StringComparison.Ordinal))
+            .Select(value => $"{RelativePath(root, buildFile)}: Import Project=\"{value}\" "
+                + "uses an MSBuild property function the guard cannot resolve");
     }
 
     private static IEnumerable<string> EditorConfigSeveritySuppressions(
@@ -419,7 +835,8 @@ public sealed class NullableConfigurationTests
             .Distinct(StringComparer.Ordinal);
         var rootBuildFiles = Directory.EnumerateFiles(root, "Directory.*", SearchOption.TopDirectoryOnly)
             .Concat(Directory.EnumerateFiles(root, "*.props", SearchOption.TopDirectoryOnly))
-            .Concat(Directory.EnumerateFiles(root, "*.targets", SearchOption.TopDirectoryOnly));
+            .Concat(Directory.EnumerateFiles(root, "*.targets", SearchOption.TopDirectoryOnly))
+            .Concat(Directory.EnumerateFiles(root, "*.csproj", SearchOption.TopDirectoryOnly));
         var discovered = rootBuildFiles
             .Concat(scanDirectories.SelectMany(directory =>
                 Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories)))
@@ -437,20 +854,22 @@ public sealed class NullableConfigurationTests
 
     private static string[] ImportedBuildFiles(IEnumerable<string> buildFiles)
     {
-        var visited = new HashSet<string>(StringComparer.Ordinal);
-        var pending = new Queue<string>(buildFiles);
+        var scheduled = new HashSet<string>(StringComparer.Ordinal);
+        var pending = new Queue<string>();
+        foreach (var buildFile in buildFiles)
+        {
+            if (scheduled.Add(buildFile))
+            {
+                pending.Enqueue(buildFile);
+            }
+        }
+
         var imported = new List<string>();
         while (pending.Count > 0)
         {
-            var path = pending.Dequeue();
-            if (!visited.Add(path))
+            foreach (var import in ImportedPaths(pending.Dequeue()))
             {
-                continue;
-            }
-
-            foreach (var import in ImportedPaths(path))
-            {
-                if (visited.Add(import))
+                if (scheduled.Add(import))
                 {
                     imported.Add(import);
                     pending.Enqueue(import);
@@ -464,15 +883,20 @@ public sealed class NullableConfigurationTests
     private static IEnumerable<string> ImportedPaths(string buildFile)
     {
         var directory = Path.GetDirectoryName(buildFile)!;
-        return XDocument.Load(buildFile)
-            .Descendants()
-            .Where(element => element.Name.LocalName.Equals(
-                "Import", StringComparison.OrdinalIgnoreCase))
+        return ImportElements(buildFile)
             .Select(element => element.Attribute("Project")?.Value)
             .Where(value => !string.IsNullOrWhiteSpace(value)
                 && !value.Contains("$(", StringComparison.Ordinal))
             .Select(value => Path.GetFullPath(Path.Combine(directory, value!)))
             .Where(File.Exists);
+    }
+
+    private static IEnumerable<XElement> ImportElements(string buildFile)
+    {
+        return XDocument.Load(buildFile)
+            .Descendants()
+            .Where(element => element.Name.LocalName.Equals(
+                "Import", StringComparison.OrdinalIgnoreCase));
     }
 
     private static string[] ProjectDirectories(string root)
@@ -548,7 +972,7 @@ public sealed class NullableConfigurationTests
 
     private static bool IsGenerated(string root, string path)
     {
-        var segments = RelativePath(root, path).Replace('\\', '/').Split('/');
+        var segments = RelativePath(root, path).Split('/');
         if (!segments.AsSpan(0, segments.Length - 1).Contains("CompiledModels", StringComparer.Ordinal))
         {
             return false;
@@ -561,13 +985,18 @@ public sealed class NullableConfigurationTests
 
     private static bool IsBuildOutput(string path)
     {
-        var segments = path.Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries);
+        var segments = path.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries);
         return segments.Contains("bin", StringComparer.Ordinal) || segments.Contains("obj", StringComparer.Ordinal);
     }
 
     private static string RelativePath(string root, string path)
     {
-        return Path.GetRelativePath(root, path);
+        return NormalizeSeparators(Path.GetRelativePath(root, path));
+    }
+
+    private static string NormalizeSeparators(string path)
+    {
+        return path.Replace('\\', '/');
     }
 
     private static DirectoryInfo RepositoryRoot()
