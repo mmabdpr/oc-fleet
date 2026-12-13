@@ -13,7 +13,7 @@ public sealed class RuleTests : IDisposable
     [Fact]
     public void AddListScopeArchiveAndLinkPersist()
     {
-        var rules = new FleetRules(_root);
+        var rules = new FleetRules(_root, TestFiles.FileSystem);
         var scoped = rules.Add(
             "No avoidable allocations",
             "Do not introduce unnecessary heap allocations in hot paths.",
@@ -35,10 +35,10 @@ public sealed class RuleTests : IDisposable
         Assert.True(File.Exists(FleetRoot.RulesPath(_root)));
         Assert.True(File.Exists(FleetRoot.RulesMarkdownPath(_root)));
 
-        var reloaded = new FleetRules(_root).List();
+        var reloaded = new FleetRules(_root, TestFiles.FileSystem).List();
         Assert.Equal(2, reloaded.Count);
-        Assert.Equal("R-0002", Assert.Single(new FleetRules(_root).List(touches: ["docs/readme.md"])).Id);
-        Assert.Equal(2, new FleetRules(_root).List(touches: ["src/core/Board.cs"]).Count);
+        Assert.Equal("R-0002", Assert.Single(new FleetRules(_root, TestFiles.FileSystem).List(touches: ["docs/readme.md"])).Id);
+        Assert.Equal(2, new FleetRules(_root, TestFiles.FileSystem).List(touches: ["src/core/Board.cs"]).Count);
 
         var updated = rules.Update(
             scoped.Id,
@@ -67,7 +67,7 @@ public sealed class RuleTests : IDisposable
         var path = FleetRoot.RulesPath(_root);
         File.WriteAllText(path, "{not-json");
 
-        var error = Assert.Throws<FleetException>(() => new FleetRules(_root).List());
+        var error = Assert.Throws<FleetException>(() => new FleetRules(_root, TestFiles.FileSystem).List());
         Assert.Equal("invalid_rules", error.Code);
         Assert.Equal("{not-json", File.ReadAllText(path));
     }

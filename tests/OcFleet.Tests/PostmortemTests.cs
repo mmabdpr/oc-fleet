@@ -14,7 +14,7 @@ public sealed class PostmortemTests : IDisposable
     [Fact]
     public void AddUpdateCloseAndPersist()
     {
-        var store = new FleetPostmortems(_root);
+        var store = new FleetPostmortems(_root, TestFiles.FileSystem);
         var created = store.Add(new PostmortemInput
         {
             Title = "Unbounded output buffer",
@@ -43,7 +43,7 @@ public sealed class PostmortemTests : IDisposable
         Assert.Equal("closed", closed.Status);
         Assert.NotNull(closed.ClosedAt);
 
-        var reloaded = new FleetPostmortems(_root).Get(created.Id);
+        var reloaded = new FleetPostmortems(_root, TestFiles.FileSystem).Get(created.Id);
         Assert.Equal("closed", reloaded.Status);
         Assert.Equal(["R-0001"], reloaded.RuleIds);
         Assert.Equal(["T-0002"], reloaded.GateTaskIds);
@@ -57,7 +57,7 @@ public sealed class PostmortemTests : IDisposable
     [Fact]
     public void MissingPostmortemIsNotFound()
     {
-        var store = new FleetPostmortems(_root);
+        var store = new FleetPostmortems(_root, TestFiles.FileSystem);
         var error = Assert.Throws<FleetException>(() => store.Get("PM-9999"));
         Assert.Equal("not_found", error.Code);
     }

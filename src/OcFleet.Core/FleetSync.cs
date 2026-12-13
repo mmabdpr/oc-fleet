@@ -1240,8 +1240,9 @@ public sealed class FleetSyncService
         IGit git,
         IProcessRunner processes,
         IDeliveryProcess deliveryProcess,
+        IFleetFileSystem files,
         IKanbanProvider? provider = null)
-        : this(root, provider, (ISyncLock?)null, git, processes, deliveryProcess)
+        : this(root, provider, (ISyncLock?)null, git, processes, deliveryProcess, files)
     {
     }
 
@@ -1249,9 +1250,10 @@ public sealed class FleetSyncService
         string root,
         IGit git,
         IProcessRunner processes,
+        IFleetFileSystem files,
         IKanbanProvider? provider,
         IBoardSource boards)
-        : this(root, provider, null, boards, git, processes)
+        : this(root, provider, null, boards, git, processes, files)
     {
     }
 
@@ -1261,14 +1263,16 @@ public sealed class FleetSyncService
         ISyncLock? syncLock,
         IGit git,
         IProcessRunner processes,
-        IDeliveryProcess deliveryProcess)
+        IDeliveryProcess deliveryProcess,
+        IFleetFileSystem files)
         : this(
             root,
             provider,
             syncLock,
-            new SqliteBoardSource(git, processes, deliveryProcess),
+            new SqliteBoardSource(git, processes, deliveryProcess, files),
             git,
-            processes)
+            processes,
+            files)
     {
     }
 
@@ -1278,9 +1282,10 @@ public sealed class FleetSyncService
         ISyncLock? syncLock,
         IBoardSource boards,
         IGit git,
-        IProcessRunner processes)
+        IProcessRunner processes,
+        IFleetFileSystem files)
     {
-        var store = new FleetSyncStore(root);
+        var store = new FleetSyncStore(root, files);
         var stores = new SyncStoreAccess(store);
         ISyncWriterFactory providers = provider is null
             ? new SyncProviderFactory(root, git, processes)

@@ -15,7 +15,7 @@ public sealed class FleetPostmortemsCoverageTests : IDisposable
     [Fact]
     public void AddNormalizesLinksAndSetsClosedAt()
     {
-        var store = new FleetPostmortems(_root);
+        var store = new FleetPostmortems(_root, TestFiles.FileSystem);
         var open = store.Add(new PostmortemInput
         {
             Title = "  Lost updates  ",
@@ -63,7 +63,7 @@ public sealed class FleetPostmortemsCoverageTests : IDisposable
     [Fact]
     public void AddRejectsInvalidInput()
     {
-        var store = new FleetPostmortems(_root);
+        var store = new FleetPostmortems(_root, TestFiles.FileSystem);
 
         AssertValidation(() => store.Add(Input(title: " ")));
         AssertValidation(() => store.Add(Input(rootCause: " ")));
@@ -90,26 +90,26 @@ public sealed class FleetPostmortemsCoverageTests : IDisposable
         };
         File.WriteAllText(path, JsonSerializer.Serialize(book, FleetJson.Options));
 
-        var added = new FleetPostmortems(_root).Add(Input(title: "Next"));
+        var added = new FleetPostmortems(_root, TestFiles.FileSystem).Add(Input(title: "Next"));
         Assert.Equal("PM-0009", added.Id);
 
         File.WriteAllText(path, "null");
-        var empty = new FleetPostmortems(_root).Load();
+        var empty = new FleetPostmortems(_root, TestFiles.FileSystem).Load();
         Assert.Equal(1, empty.NextId);
         Assert.Empty(empty.Postmortems);
 
         File.WriteAllText(path, "{not-json");
-        var error = Assert.Throws<FleetException>(() => new FleetPostmortems(_root).Load());
+        var error = Assert.Throws<FleetException>(() => new FleetPostmortems(_root, TestFiles.FileSystem).Load());
         Assert.Equal("invalid_postmortems", error.Code);
 
         File.Delete(path);
-        Assert.Empty(new FleetPostmortems(_root).Load().Postmortems);
+        Assert.Empty(new FleetPostmortems(_root, TestFiles.FileSystem).Load().Postmortems);
     }
 
     [Fact]
     public void GetNormalizesIdsAndReportsMissingItems()
     {
-        var store = new FleetPostmortems(_root);
+        var store = new FleetPostmortems(_root, TestFiles.FileSystem);
         var item = store.Add(Input());
 
         Assert.Equal(item.Id, store.Get(item.Id).Id);
@@ -127,7 +127,7 @@ public sealed class FleetPostmortemsCoverageTests : IDisposable
     [Fact]
     public void UpdatePatchesEveryFieldAndManagesClosedAt()
     {
-        var store = new FleetPostmortems(_root);
+        var store = new FleetPostmortems(_root, TestFiles.FileSystem);
         var created = store.Add(Input());
 
         var updated = store.Update(
@@ -197,7 +197,7 @@ public sealed class FleetPostmortemsCoverageTests : IDisposable
     [Fact]
     public void UpdateRejectsInvalidFieldsAndMissingItems()
     {
-        var store = new FleetPostmortems(_root);
+        var store = new FleetPostmortems(_root, TestFiles.FileSystem);
         var item = store.Add(Input());
 
         AssertValidation(() => store.Update(item.Id, new PostmortemUpdate { Title = " " }));
@@ -224,7 +224,7 @@ public sealed class FleetPostmortemsCoverageTests : IDisposable
         };
         WriteBook(book);
 
-        var store = new FleetPostmortems(_root);
+        var store = new FleetPostmortems(_root, TestFiles.FileSystem);
         Assert.Equal(["PM-0002", "PM-0001", "PM-0003"], store.List().Select(item => item.Id));
         Assert.Equal(["PM-0002", "PM-0001"], store.List(includeClosed: false).Select(item => item.Id));
     }
@@ -232,7 +232,7 @@ public sealed class FleetPostmortemsCoverageTests : IDisposable
     [Fact]
     public void RenderMarkdownCoversSectionsAndEmptyDocument()
     {
-        var store = new FleetPostmortems(_root);
+        var store = new FleetPostmortems(_root, TestFiles.FileSystem);
         Assert.Contains(
             "_No post-mortems recorded._",
             store.RenderMarkdown([]),
@@ -277,7 +277,7 @@ public sealed class FleetPostmortemsCoverageTests : IDisposable
     [Fact]
     public void ConcurrentSaveFailsWithIOExceptionInsteadOfCorruptingPostmortems()
     {
-        var store = new FleetPostmortems(_root);
+        var store = new FleetPostmortems(_root, TestFiles.FileSystem);
         var lockPath = Path.Combine(_root, FleetRoot.FleetDir, "postmortems.lock");
         Directory.CreateDirectory(Path.GetDirectoryName(lockPath)!);
 

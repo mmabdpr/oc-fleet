@@ -898,15 +898,18 @@ internal interface IFleetInitializerPort
     InitResult Initialize(string root, string? baseBranch, int? wipDoing, bool force);
 }
 
-internal sealed class FleetInitializerAdapter(IBoardStoreFactory stores, IGitProbe git) : IFleetInitializerPort
+internal sealed class FleetInitializerAdapter(
+    IBoardStoreFactory stores,
+    IGitProbe git,
+    IFleetFileSystem files) : IFleetInitializerPort
 {
-    public FleetInitializerAdapter(IGitProbe git)
-        : this(new SqliteBoardStoreFactory(), git)
+    public FleetInitializerAdapter(IGitProbe git, IFleetFileSystem files)
+        : this(new SqliteBoardStoreFactory(), git, files)
     {
     }
 
     public InitResult Initialize(string root, string? baseBranch, int? wipDoing, bool force) =>
-        FleetInitializer.Initialize(root, git, baseBranch, wipDoing, force, stores);
+        FleetInitializer.Initialize(root, git, files, baseBranch, wipDoing, force, stores);
 }
 
 internal interface IQuotaPort
@@ -940,7 +943,7 @@ internal interface IDoctorPort
     CapacityPlan PlanCapacity(string root, FleetConfig config);
 }
 
-internal sealed class SystemDoctorProbe(IGit git) : IDoctorPort
+internal sealed class SystemDoctorProbe(IGit git, IFleetFileSystem files) : IDoctorPort
 {
     public bool IsGitWorkTree(string root) => git.IsInsideWorkTree(root);
 
@@ -948,12 +951,12 @@ internal sealed class SystemDoctorProbe(IGit git) : IDoctorPort
 
     public string? Which(string command) => ProcessRunner.Which(command);
 
-    public bool FileExists(string path) => File.Exists(path);
+    public bool FileExists(string path) => files.FileExists(path);
 
     public FleetConfig LoadConfig(string root) => FleetConfig.Load(root);
 
     public CapacityPlan PlanCapacity(string root, FleetConfig config) =>
-        FleetCapacity.Plan(config, CapacitySnapshot.Detect(root, git), []);
+        FleetCapacity.Plan(config, CapacitySnapshot.Detect(root, git, files), []);
 }
 
 internal interface IBoard

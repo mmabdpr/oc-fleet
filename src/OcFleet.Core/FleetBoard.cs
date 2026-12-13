@@ -12,6 +12,7 @@ public sealed partial class FleetBoard
     private readonly IGit _git;
     private readonly IAttachmentFileReader _attachmentReader;
     private readonly IAttachmentFileWriter _attachmentWriter;
+    private readonly IFleetFileSystem _fileSystem;
     private readonly DeliveryQueryHandler _deliveryQueries;
     private readonly DeliveryStateCommandHandler _deliveryStateCommands;
     private CapacitySnapshot? _capacitySnapshot;
@@ -27,7 +28,8 @@ public sealed partial class FleetBoard
         IProcessRunner processes,
         DeliveryQueryHandler deliveryQueries,
         DeliveryStateCommandHandler deliveryStateCommands,
-        IGit git)
+        IGit git,
+        IFleetFileSystem fileSystem)
         : this(
             root,
             store,
@@ -38,7 +40,8 @@ public sealed partial class FleetBoard
             processes,
             deliveryQueries,
             deliveryStateCommands,
-            git)
+            git,
+            fileSystem)
     {
     }
 
@@ -52,7 +55,8 @@ public sealed partial class FleetBoard
         IProcessRunner processes,
         DeliveryQueryHandler deliveryQueries,
         DeliveryStateCommandHandler deliveryStateCommands,
-        IGit git)
+        IGit git,
+        IFleetFileSystem fileSystem)
     {
         Root = root;
         _store = store;
@@ -64,6 +68,8 @@ public sealed partial class FleetBoard
         _processes = processes;
         _deliveryQueries = deliveryQueries;
         _deliveryStateCommands = deliveryStateCommands;
+        _fileSystem = fileSystem;
+        _readConfig = path => ReadConfigFile(path, fileSystem);
     }
 
     public string Root { get; }
@@ -77,7 +83,7 @@ public sealed partial class FleetBoard
         var now = DateTimeOffset.UtcNow;
         if (_capacitySnapshot is null || now - _capacitySnapshotAt > TimeSpan.FromSeconds(30))
         {
-            _capacitySnapshot = CapacitySnapshot.Detect(Root, _git);
+            _capacitySnapshot = CapacitySnapshot.Detect(Root, _git, _fileSystem);
             _capacitySnapshotAt = now;
         }
 
@@ -339,7 +345,7 @@ public sealed partial class FleetBoard
     {
         using var database = _store.Create();
         var task = GetTask(database, taskId, includeReviews);
-        var archived = new FleetArchives(Root).Find(taskId);
+        var archived = new FleetArchives(Root, _fileSystem).Find(taskId);
         var delivery = DeliveryQueries.Status(taskId).Delivery;
         var canFinish = CanFinishTask(task, delivery);
         var result = task with
@@ -377,7 +383,7 @@ public sealed partial class FleetBoard
     {
         try
         {
-            return new FleetSyncStore(Root).Reference(taskId);
+            return new FleetSyncStore(Root, _fileSystem).Reference(taskId);
         }
         catch (FleetException exception)
             when (exception.Code is "invalid_sync" or "sync_io")
@@ -408,7 +414,7 @@ public sealed partial class FleetBoard
             return tasks;
         }
 
-        var archives = new FleetArchives(Root);
+        var archives = new FleetArchives(Root, _fileSystem);
         return tasks
             .Select(task => archives.Find(task.Id) is { } record
                 ? task with { ArchivedAt = record.ArchivedAt }

@@ -21,7 +21,8 @@ public sealed partial class FleetBoard
         IDeliveryProcess deliveryProcess,
         IProcessRunner processes,
         DeliveryQueryHandler deliveryQueries,
-        DeliveryStateCommandHandler deliveryStateCommands)
+        DeliveryStateCommandHandler deliveryStateCommands,
+        IFleetFileSystem fileSystem)
         : this(
             root,
             store,
@@ -31,7 +32,8 @@ public sealed partial class FleetBoard
             processes,
             deliveryQueries,
             deliveryStateCommands,
-            git)
+            git,
+            fileSystem)
     {
     }
 

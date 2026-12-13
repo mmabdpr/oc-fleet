@@ -53,7 +53,7 @@ public sealed class DaemonDispatchCoverageTests
         var before = board.ListTasks(null, false, null).Count;
         var source = new FleetBoardStatusSource(
             TestBoards.Source(new SystemGitProbe()),
-            new FleetBoardStatusReadPort(TestBoards.Source(new SystemGitProbe())));
+            new FleetBoardStatusReadPort(TestBoards.Source(new SystemGitProbe())), TestFiles.FileSystem);
 
         // Act
         var status = source.Status(repo.Root);
@@ -77,7 +77,7 @@ public sealed class DaemonDispatchCoverageTests
         });
         var source = new FleetBoardStatusSource(
             TestBoards.Source(new SystemGitProbe()),
-            readPort);
+            readPort, TestFiles.FileSystem);
 
         // Act
         var status = source.Status(repo.Root);
@@ -93,11 +93,11 @@ public sealed class DaemonDispatchCoverageTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var loop = new FleetLoop(repo.Root, TestBoards.Source(new SystemGitProbe()));
+        var loop = new FleetLoop(repo.Root, TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
         _ = loop.Pause("maintenance");
         var source = new FleetBoardStatusSource(
             TestBoards.Source(new SystemGitProbe()),
-            new FleetBoardStatusReadPort(TestBoards.Source(new SystemGitProbe())));
+            new FleetBoardStatusReadPort(TestBoards.Source(new SystemGitProbe())), TestFiles.FileSystem);
 
         // Act
         var status = source.Status(repo.Root);
@@ -316,7 +316,7 @@ public sealed class DaemonDispatchCoverageTests
             File.WriteAllText(Path.Combine(Root, "README.md"), "test\n");
             GitRunner.Ensure(Root, "add", "README.md");
             GitRunner.Ensure(Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
-            _ = FleetInitializer.Initialize(Root, new SystemGitProbe());
+            _ = FleetInitializer.Initialize(Root, new SystemGitProbe(), TestFiles.FileSystem);
         }
 
         public string Root { get; }

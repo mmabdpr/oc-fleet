@@ -81,7 +81,7 @@ public sealed class GitPortTests
         var host = new FakeCapacityHost();
 
         // Act
-        var snapshot = CapacitySnapshot.Detect(temp.Root, git, host);
+        var snapshot = CapacitySnapshot.Detect(temp.Root, git, TestFiles.FileSystem, host);
 
         // Assert
         Assert.Equal(42, snapshot.TrackedFiles);
@@ -115,7 +115,7 @@ public sealed class GitPortTests
         // Arrange
         using var temp = new TempDirectory();
         var git = new FakeGit { ListPathsResult = new PathListing(3, ["a.txt"]) };
-        var probe = new OcFleet.Engine.FleetCapacityProbe(git);
+        var probe = new OcFleet.Engine.FleetCapacityProbe(git, TestFiles.FileSystem);
 
         // Act
         var plan = probe.Plan(temp.Root, FleetConfig.Load(temp.Root));
@@ -132,7 +132,7 @@ public sealed class GitPortTests
         // Arrange
         using var temp = new TempDirectory();
         var git = new FakeGit { ListPathsResult = new PathListing(5, ["a.txt"]) };
-        var probe = new OcFleet.Cli.SystemDoctorProbe(git);
+        var probe = new OcFleet.Cli.SystemDoctorProbe(git, TestFiles.FileSystem);
 
         // Act
         var plan = probe.PlanCapacity(temp.Root, FleetConfig.Load(temp.Root));
@@ -149,7 +149,7 @@ public sealed class GitPortTests
         // Arrange
         using var temp = new TempDirectory();
         var git = new FakeGit { IsInsideWorkTreeResult = true };
-        var probe = new OcFleet.Cli.SystemDoctorProbe(git);
+        var probe = new OcFleet.Cli.SystemDoctorProbe(git, TestFiles.FileSystem);
 
         // Act
         var isWorkTree = probe.IsGitWorkTree(temp.Root);

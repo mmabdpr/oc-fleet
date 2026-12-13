@@ -112,7 +112,7 @@ public sealed class BoardStoreTests : IDisposable
     public void BoardReviewsDoesNotOpenTheBoardWhenTheProbeReportsNone()
     {
         var source = new CountingSource(TestBoards.Source(new SystemGitProbe()));
-        var reviews = new FleetBoardReviews(_root, source, new RecordingProbe { Result = false });
+        var reviews = new FleetBoardReviews(_root, source, new RecordingProbe { Result = false }, TestFiles.FileSystem);
 
         var status = reviews.Status();
 
@@ -125,7 +125,7 @@ public sealed class BoardStoreTests : IDisposable
     {
         CreateBoard(_root);
         var source = new CountingSource(TestBoards.Source(new SystemGitProbe()));
-        var reviews = new FleetBoardReviews(_root, source, new RecordingProbe { Result = true });
+        var reviews = new FleetBoardReviews(_root, source, new RecordingProbe { Result = true }, TestFiles.FileSystem);
 
         var status = reviews.Status();
 
@@ -138,7 +138,7 @@ public sealed class BoardStoreTests : IDisposable
     {
         CreateBoard(_root);
         var source = new CountingSource(TestBoards.Source(new SystemGitProbe()));
-        var loop = new FleetLoop(_root, source, new RecordingProbe { Result = true });
+        var loop = new FleetLoop(_root, source, new RecordingProbe { Result = true }, TestFiles.FileSystem);
 
         _ = loop.Status();
 
@@ -166,7 +166,8 @@ public sealed class BoardStoreTests : IDisposable
         var source = new CountingSource(TestBoards.Source(new SystemGitProbe()));
         var daemon = new OcFleet.Daemon.FleetBoardStatusSource(
             source,
-            new OcFleet.Daemon.FleetBoardStatusReadPort(source));
+            new OcFleet.Daemon.FleetBoardStatusReadPort(source),
+            TestFiles.FileSystem);
 
         _ = daemon.Status(_root);
 
