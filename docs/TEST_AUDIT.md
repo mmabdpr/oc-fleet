@@ -7,14 +7,18 @@ that are integrated in the sense used there: a test whose result depends on more
 than one non-trivial behavior of our own code.
 
 - Baseline: `dev` at `994ab0b`, the merged tree measured for this revision.
-- Scope: 62 .NET test files, including the four shared board-port contract
-  suites under `tests/OcFleet.Tests/Contracts`, and 34 plugin test files, plus
-  the three plugin shared contract groups and setup/support files.
+- Scope: 62 .NET test files — files that declare at least one `[Fact]` or
+  `[Theory]`; the raw directory count of 69 includes seven declaration-free
+  support files — including the four shared board-port contract suites under
+  `tests/OcFleet.Tests/Contracts`. Plugin scope is 34 test files, excluding the
+  three shared contract modules whose contract cases are included in the 1,173
+  plugin cases, plus setup/support files.
 - Verification: measured on this revision. `dotnet test --list-tests` lists
   1,923 cases; the plugin node suite runs 1,004 cases and the JSX suite 169
   cases. .NET inventory counts are declaration counts (`[Fact]` plus
-  `[Theory]`); plugin inventory counts are run cases, with the imported
-  contract cases counted on the contract rows.
+  `[Theory]`); plugin inventory counts are run cases, with shared contract
+  registrations counted on the contract rows and one-off contract-module cases
+  on the invoking host row where that row reports them.
 - This audit changes no production or test code. It is a documentation change
   only.
 - Follow-up owners are named by task title and scope, not by board identifier.
@@ -432,7 +436,7 @@ and contract subclasses into the 1,923 cases in the summary.
 | `FleetSyncStoreTests.cs` | sync store | 14 | Unit | Real file fixture. |
 | `FleetValuesTests.cs` | value objects | 19 | Unit | Pure. |
 | `GitPortTests.cs` | injected git port and real adapter | 21 | Collaboration / Contract | Board, capacity, and board-source graphs use the injected port; the real adapter runs against a temporary repository. |
-| `IntegrationCoverageTests.cs` | planning, resolver, GC | 41 | Collaboration / Integrated | Twenty-nine `Integrate*` planning cases with fake git (two in A9), five `MergeOne*` and the two resolver cases (A9), and seven `GarbageCollect*` cases (A10). |
+| `IntegrationCoverageTests.cs` | planning, resolver, GC | 41 | Collaboration / Integrated | Twenty-nine `Integrate*` planning cases with fake git, including the two resolver cases (A9), plus five `MergeOne*` cases (A9) and seven `GarbageCollect*` cases (A10); 29 + 5 + 7 = 41. |
 | `IntegrationTests.cs` | real-git merge and promote | 3 | Integrated | A7. |
 | `LifecycleCoverageTests.cs` | claim, submit, finish, review, projections | 57 | Integrated / Collaboration / Unit | `ClaimNext*` 13 (A3), `ClaimTask*` 3 collaborations, `Submit*` 2 (A4), `Finish*` 16 and review/verification/archive (A5), plus status/list projections, recovery, and lifecycle guards. |
 | `LoopCoverageTests.cs` | loop decisions, ports, real files | 43 | Unit / Collaboration / Boundary | Clock, pause, decide, backoff, and status units; session and process-port collaborations; real pause/lease files and legacy producer spawn. |
@@ -453,22 +457,27 @@ and contract subclasses into the 1,923 cases in the summary.
 
 ## Plugin inventory
 
-Counts are run cases. The three shared contract groups are invoked by a host
-suite, so their cases are counted on the contract rows and the host row counts
-only its own tests.
+Counts are run cases. One-off tests declared in a contract module are counted on
+the invoking host row; the `engine.test.ts` (4) and `loading-log.test.ts` (7)
+rows reflect that, so they report 45 (41 own plus 4) and 14 (7 own plus 7),
+while their contract rows hold the 42 and 44 shared registrations. Where the
+host row reports only its own tests, the module one-offs stay on the contract
+row: `session-client.ts` reports 56 including its 12 one-off failure contracts,
+and `server-boundary-lifecycle.test.ts` reports only its own 15. Each case is
+counted once.
 
 | File | Group / describe | Count | Kind(s) | Note |
 | --- | --- | --- | --- | --- |
 | `contracts/engine-ports.ts` | clock, ids, environment, and process port contracts (run via `engine.test.ts`) | 42 | Contract / Boundary | Real clock and environment; thin real-process cwd, env, stdin, and exit checks. |
 | `contracts/filesystem.ts` | filesystem adapter contracts (run via `loading-log.test.ts`) | 44 | Contract / Boundary | Real temporary filesystem; the in-memory fake is support, not a contract subject. |
-| `contracts/session-client.ts` | session-client and id adapter contracts (run via `server-boundary-lifecycle.test.ts`) | 56 | Contract | Fake session host; host failures reach the caller. |
+| `contracts/session-client.ts` | session-client and id adapter contracts (run via `server-boundary-lifecycle.test.ts`) | 56 | Contract | Fake session host; host failures reach the caller. The 12 failure contracts are one-off tests declared in this module and included in this count. |
 | `attachments-ui-actions.test.ts` | attachment model and commands | 52 | Unit / Collaboration | Model derivation units and command collaborations through fake ports. |
 | `attachments.test.ts` | attachment tool contract | 6 | Contract | Narrow inputs and typed RPC through a fake engine. |
 | `attachments-ui.test.tsx` | GUI attachment ports, board wiring, picker, detail | 64 | Collaboration / Unit / Boundary | Shell host and call-port doubles; browser picker state machine; render assertions are unit and the local reader group uses a real temporary file. |
 | `boundary-guard.test.ts` | source-module classification guard | 13 | Contract | Shared manifest, list overlap, and the exported ESLint rule against look-alike specifiers. |
 | `coverage-merge.test.ts` | coverage merge and gate | 8 | Unit | Merge precedence, missing file, threshold. |
 | `engine-ensure.test.ts` | engine ensure/restart | 5 | Collaboration | Version/protocol mismatch, restart, incompatibility. |
-| `engine.test.ts` | process port and JSON-RPC client | 45 | Collaboration / Contract | Fake child, stream, spawner; real filesystem for candidate resolution. The imported contract cases are counted on the contract row. |
+| `engine.test.ts` | process port and JSON-RPC client | 45 | Collaboration / Contract | Fake child, stream, spawner; real filesystem for candidate resolution. Includes four one-off tests declared in the engine-port contract module; the shared contract suite registrations are counted on the contract row. |
 | `fleet-guard.test.ts` | command guard | 9 | Unit | Direct, absolute, wrapped commands; depth; identity. |
 | `fleet-state.test.ts` | board error classification | 5 | Unit | Missing board and error states. |
 | `gui-board.test.ts` | lanes, spinner, navigation, reset | 9 | Unit | Pure helpers. |
@@ -476,11 +485,11 @@ only its own tests.
 | `gui-ipc.test.ts` | IPC bridge and schema | 12 | Collaboration / Contract | Injected HTTP and timer port; schema validation. |
 | `gui.test.tsx` | GUI shell | 39 | Collaboration / Integrated | Wiring and registration tests are integrated (A20). |
 | `harness.test.tsx` | harness verification | 1 | Unit | Solid/DOM test harness. |
-| `loading-log.test.ts` | JSONL append/rotate/redaction | 14 | Boundary / Unit | Real filesystem and sanitization units. The imported contract cases are counted on the contract row. |
+| `loading-log.test.ts` | JSONL append/rotate/redaction | 14 | Boundary / Unit | Real filesystem and sanitization units. Includes seven one-off tests declared in the filesystem contract module; the shared contract suite registrations are counted on the contract row. |
 | `loop-session.test.ts` | session migration, parent selection, eligibility | 50 | Unit / Collaboration | Fake session operations. |
 | `plugin-version.test.ts` | package metadata and version formatting | 9 | Unit / Contract | No model identifiers. |
 | `rpc.test.ts` | RPC wire schema | 6 | Contract | Methods, required/closed fields, replies. |
-| `server-boundary-lifecycle.test.ts` | registration, tool delegation, guard, readiness, tick admission, cleanup, composition | 15 | Collaboration | One behavior per surface; the single composition smoke stays. The imported contract cases are counted on the contract row. |
+| `server-boundary-lifecycle.test.ts` | registration, tool delegation, guard, readiness, tick admission, cleanup, composition | 15 | Collaboration | One behavior per surface; the single composition smoke stays. The imported shared contract suite is counted on the contract row. |
 | `server-boundary-rpc.test.ts` | per-method and per-outcome RPC | 23 | Collaboration | Ping, ensure, call log/board/list/counts/status, pause/resume, and loop outcomes. |
 | `server-boundary-tick.test.ts` | preflight, pause, compaction, rotation, errors, timer, lease | 90 | Collaboration / Integrated | Focused scenarios; five multi-outcome rotation, compaction, archive, and lease scenarios remain (A18). |
 | `server-boundary-tool.test.ts` | root resolution, engine failures, ticker, pause, tick | 17 | Collaboration | One test per failure mode plus focused tick and pause tests. |
@@ -582,7 +591,7 @@ each claimed behavior also has its own assertion.
 
 | Owner (task title) | Scope | State |
 | --- | --- | --- |
-| *Migrate remaining integrated tests to unit, collaboration, and contract tests* | Executes the open A1–A10, A12, A18, and A20 slices in the priority order above. | Umbrella; four slices landed across seven items (A11, A14, A15, A16, A17, A19, A21). |
+| *Migrate remaining integrated tests to unit, collaboration, and contract tests* | Executes the open A1–A10, A12, A18, and A20 slices in the priority order above. | Umbrella; six completed migrations cover seven items (A11, A14, A15, A16, A17, A19, A21). |
 | *Complete the git port and remove static git access* | Provides the injectable git seam needed by P0. | Landed. |
 | *Extract board store port and move board construction to composition roots* | Provides the board store seam and composition roots needed by P0. | Landed. |
 | *Add a process port for quota, delivery, and sync* | Provides the process seam needed by P0. | Landed. |
