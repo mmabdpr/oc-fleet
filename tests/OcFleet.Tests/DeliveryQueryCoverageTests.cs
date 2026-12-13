@@ -411,12 +411,16 @@ public sealed class DeliveryQueryCoverageTests
         // Arrange
         using var temp = new TempDir();
         _ = FleetInitializer.Initialize(temp.Root);
-        var board = TestBoards.Open(temp.Root);
-        var task = board.AddTask(new AddTaskRequest { Title = "injected delivery" });
-        var record = DeliveryRecordFor(task.Id);
-        board.UseDeliveryHandlers(
-            new DeliveryQueryHandler(new FakeReadPort { Delivery = record }),
+        var record = DeliveryRecordFor("T-0001");
+        var read = new FakeReadPort { Delivery = record };
+        var board = new FleetBoard(
+            temp.Root,
+            new SqliteBoardStore(temp.Root),
+            FleetConfig.Load(temp.Root),
+            new FileSystemAttachmentStore(temp.Root),
+            new DeliveryQueryHandler(read),
             new DeliveryStateCommandHandler(new FakeWritePort()));
+        var task = board.AddTask(new AddTaskRequest { Title = "injected delivery" });
 
         // Act
         var loaded = board.GetTask(task.Id);
