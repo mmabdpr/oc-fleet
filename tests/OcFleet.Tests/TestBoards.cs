@@ -17,6 +17,18 @@ internal static class TestBoards
     public static FleetBoard Open(string root, IGit git) =>
         Open(root, new FileSystemAttachmentStore(root), git);
 
+    public static FleetBoard Open(string root, IFleetFileSystem fileSystem)
+    {
+        var processes = new SystemProcessRunner();
+        return Open(
+            root,
+            new FileSystemAttachmentStore(root),
+            new SystemGitProbe(),
+            new SystemDeliveryProcess(processes, new SystemGitProbe()),
+            processes,
+            fileSystem);
+    }
+
     public static FleetBoard Open(string root, IAttachmentFileStore attachments, IGit git)
     {
         var processes = new SystemProcessRunner();
@@ -33,7 +45,16 @@ internal static class TestBoards
         IAttachmentFileStore attachments,
         IGit git,
         IDeliveryProcess deliveryProcess,
-        IProcessRunner processes)
+        IProcessRunner processes) =>
+        Open(root, attachments, git, deliveryProcess, processes, TestFiles.FileSystem);
+
+    public static FleetBoard Open(
+        string root,
+        IAttachmentFileStore attachments,
+        IGit git,
+        IDeliveryProcess deliveryProcess,
+        IProcessRunner processes,
+        IFleetFileSystem fileSystem)
     {
         var clock = TestClocks.Real();
         var deliveries = new FleetDeliveries(root, clock);
@@ -48,7 +69,7 @@ internal static class TestBoards
             new DeliveryQueryHandler(deliveries),
             new DeliveryStateCommandHandler(deliveries),
             git,
-            TestFiles.FileSystem);
+            fileSystem);
     }
 
     public static SqliteBoardSource Source(IGit git)
