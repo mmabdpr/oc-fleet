@@ -107,16 +107,16 @@ A20 have their seams and are waiting for their own slice.
 
 | Item | Prerequisite | State |
 | --- | --- | --- |
-| A1–A10 | *Complete the git port and remove static git access*; *Extract board store port and move board construction to composition roots*; *Add a process port for quota, delivery, and sync*; *Add a filesystem port for file-backed Core state*; *Unify the clock port and remove remaining singleton defaults* | git and store ports landed; process port in review and not yet merged; filesystem and clock ports pending |
+| A1–A10 | *Complete the git port and remove static git access*; *Extract board store port and move board construction to composition roots*; *Add a process port for quota, delivery, and sync*; *Add a filesystem port for file-backed Core state*; *Unify the clock port and remove remaining singleton defaults* | git, store, and process ports landed; filesystem and clock ports pending |
 | A12 | *Extract board read models and query handlers* | landed; migration remaining |
-| A18, A20 | *Extract plugin ports for session, filesystem, clock, process, and OpenCode effects* | landed; migration remaining |
+| A18, A20 | *Extract plugin engine process, clock, and environment ports*; *Extract plugin filesystem ports for loading log and version lookup*; *Extract plugin server, session-state, and loop ports* | landed; migration remaining |
 
-The port chain runs in order: the git and store ports are landed; *Add a process
-port for quota, delivery, and sync* is in review and not yet merged; then *Add a
-filesystem port for file-backed Core state*, then *Unify the clock port and
-remove remaining singleton defaults*. The filesystem and clock ports depend on
-the process port. The umbrella migration stays open: ten items still wait on the
-C# port slices, and the other three have their seams and need their own slice.
+The port chain runs in order: the git, store, and process ports are landed; then
+*Add a filesystem port for file-backed Core state*, then *Unify the clock port
+and remove remaining singleton defaults*. The filesystem and clock ports depend
+on the process port. The umbrella migration stays open: ten items still wait on
+the remaining C# port slices, and the other three have their seams and need
+their own slice.
 
 ### A1 — `BoardSmokeTests.CanInitializeClaimSubmitReviewAndFinish`
 
@@ -132,8 +132,8 @@ C# port slices, and the other three have their seams and need their own slice.
   and git port. Keep one initialize-to-status customer smoke.
 - Owner: *Migrate remaining integrated tests to unit, collaboration, and
   contract tests*; prerequisite: *Add a process port for quota, delivery, and
-  sync* (in review, not yet merged), with the git and store ports landed and
-  the filesystem and clock ports still pending; see the register table.
+  sync* (landed), with the filesystem and clock ports still pending; see the
+  register table.
 
 ### A2 — remaining `BoardSmokeTests`
 
@@ -150,8 +150,8 @@ C# port slices, and the other three have their seams and need their own slice.
   the detail assertion as a board read-model contract test.
 - Owner: *Migrate remaining integrated tests to unit, collaboration, and
   contract tests*; prerequisite: *Add a process port for quota, delivery, and
-  sync* (in review, not yet merged) for the claim/lease seam, with the git and
-  store ports landed; see the register table.
+  sync* (landed) for the claim/lease seam, alongside the git and store ports;
+  see the register table.
 
 ### A3 — `LifecycleCoverageTests` claim cluster (`ClaimNext*`)
 
@@ -165,8 +165,8 @@ C# port slices, and the other three have their seams and need their own slice.
   messages through injected ports. Keep one real-git claim adapter test.
 - Owner: *Migrate remaining integrated tests to unit, collaboration, and
   contract tests*; prerequisite: *Add a process port for quota, delivery, and
-  sync* — the git and store ports have landed; the process port is in review and
-  not yet merged, and the filesystem and clock ports depend on it.
+  sync* — the git, store, and process ports have landed, and the filesystem and
+  clock ports depend on the process port.
 
 ### A4 — `LifecycleCoverageTests` submit cluster (`Submit*`)
 
@@ -179,8 +179,7 @@ C# port slices, and the other three have their seams and need their own slice.
   port. Keep one thin git adapter test for a real dirty tree.
 - Owner: *Migrate remaining integrated tests to unit, collaboration, and
   contract tests*; prerequisite: *Add a process port for quota, delivery, and
-  sync* (in review, not yet merged), with the git and store ports landed; see
-  the register table.
+  sync* (landed) alongside the git and store ports; see the register table.
 
 ### A5 — `LifecycleCoverageTests` review/finish cluster (`Finish*`, review,
 verification, archive)
@@ -199,8 +198,8 @@ verification, archive)
   delivery-state adapter contract test.
 - Owner: *Migrate remaining integrated tests to unit, collaboration, and
   contract tests*; prerequisite: *Add a process port for quota, delivery, and
-  sync* (in review, not yet merged), with the git and store ports landed, and
-  the shared contract suites (landed); see the register table.
+  sync* (landed), with the git and store ports and the shared contract suites
+  (landed); see the register table.
 
 ### A6 — `BehaviorTests` lifecycle flows
 
@@ -215,8 +214,8 @@ verification, archive)
   real-git stale-worktree smoke.
 - Owner: *Migrate remaining integrated tests to unit, collaboration, and
   contract tests*; prerequisite: *Add a process port for quota, delivery, and
-  sync* (in review, not yet merged) for worktree recovery, with the git and
-  store ports landed; see the register table.
+  sync* (landed) for worktree recovery, alongside the git and store ports; see
+  the register table.
 
 ### A7 — `IntegrationTests` real-git merge and promote
 
@@ -234,8 +233,8 @@ verification, archive)
   merge/promote smoke for the adapter contract.
 - Owner: *Migrate remaining integrated tests to unit, collaboration, and
   contract tests*; prerequisite: *Add a process port for quota, delivery, and
-  sync* (in review, not yet merged), with the git and store ports landed, and
-  the shared contract suites (landed); see the register table.
+  sync* (landed), with the git and store ports and the shared contract suites
+  (landed); see the register table.
 
 ### A8 — `DeliveryCoverageTests` deliver, stacked-delivery, merge, and refresh clusters
 
@@ -269,8 +268,8 @@ verification, archive)
 - Owner: *Migrate remaining integrated tests to unit, collaboration, and
   contract tests*; prerequisite: *Add reusable contract-test suites and
   crash-test doubles for shared ports* (landed), *Add a process port for quota,
-  delivery, and sync* (in review, not yet merged), and the git and store ports
-  (landed); see the register table.
+  delivery, and sync* (landed), with the git and store ports landed; see the
+  register table.
 
 ### A9 — `IntegrationCoverageTests` conflict-resolver cluster
 
@@ -292,8 +291,7 @@ verification, archive)
   collaboration tests.
 - Owner: *Migrate remaining integrated tests to unit, collaboration, and
   contract tests*; prerequisite: *Add a process port for quota, delivery, and
-  sync* (in review, not yet merged), with the git and store ports landed; see
-  the register table.
+  sync* (landed) alongside the git and store ports; see the register table.
 
 ### A10 — `IntegrationCoverageTests` garbage-collection cluster
 
@@ -306,8 +304,7 @@ verification, archive)
   the remove messages.
 - Owner: *Migrate remaining integrated tests to unit, collaboration, and
   contract tests*; prerequisite: *Add a process port for quota, delivery, and
-  sync* (in review, not yet merged), with the git and store ports landed; see
-  the register table.
+  sync* (landed) alongside the git and store ports; see the register table.
 
 ### A12 — `SyncCoverageTests` `Now*` cluster
 
@@ -344,9 +341,10 @@ verification, archive)
   collaboration-test each tick branch with the existing fake ports. Keep the
   real file lease as a true boundary test.
 - Owner: *Migrate remaining integrated tests to unit, collaboration, and
-  contract tests*; prerequisite: *Extract plugin ports for session,
-  filesystem, clock, process, and OpenCode effects* (landed; the migration
-  itself remains).
+  contract tests*; prerequisites: *Extract plugin engine process, clock, and
+  environment ports*, *Extract plugin filesystem ports for loading log and
+  version lookup*, and *Extract plugin server, session-state, and loop ports*
+  (all landed; the migration itself remains).
 
 ### A20 — Plugin render/wiring tests
 
@@ -360,9 +358,10 @@ verification, archive)
   registration, region-scoped render tests modeled on the existing TUI render
   tests, and one shell smoke per surface.
 - Owner: *Migrate remaining integrated tests to unit, collaboration, and
-  contract tests*; prerequisite: *Extract plugin ports for session,
-  filesystem, clock, process, and OpenCode effects* (landed; the migration
-  itself remains).
+  contract tests*; prerequisites: *Extract plugin engine process, clock, and
+  environment ports*, *Extract plugin filesystem ports for loading log and
+  version lookup*, and *Extract plugin server, session-state, and loop ports*
+  (all landed; the migration itself remains).
 
 ## Deferred consolidation
 
@@ -538,9 +537,8 @@ Only the open items remain here.
 
 1. A1–A10: claim, submit, finish, worktree recovery, delivery, and GC units
    plus collaboration tests through the ported seams; keep two or three
-   real-git adapter tests. The git and store ports are in place; the process
-   port is in review and not yet merged, and the filesystem and clock ports
-   follow it.
+   real-git adapter tests. The git, store, and process ports are in place; the
+   filesystem and clock ports follow them.
 2. A12: sync conflict and baseline units; one collaboration test per `Now`
    mode.
 
@@ -558,10 +556,10 @@ Only the open items remain here.
 
 ### Sequencing constraints
 
-- The C# port slices have landed the git and store ports. *Add a process port
-  for quota, delivery, and sync* is in review and not yet merged, and the
-  filesystem and clock ports depend on it; A1–A10 wait on that chain.
-- The plugin port task has landed, so A18 and A20 have their seams.
+- The C# port slices have landed the git, store, and process ports. The
+  filesystem and clock ports remain, and depend on the process port; A1–A10
+  wait on that chain.
+- The three plugin port slices have landed, so A18 and A20 have their seams.
 - The contract-suite task has landed, so A8 and A13 have contract-backed
   doubles.
 - The read-model task has landed, so A12 read-side assertions can move out of
@@ -615,18 +613,19 @@ each claimed behavior also has its own assertion.
 | *Migrate remaining integrated tests to unit, collaboration, and contract tests* | Executes the open A1–A10, A12, A18, and A20 slices in the priority order above. | Umbrella; four slices landed. |
 | *Complete the git port and remove static git access* | Provides the injectable git seam needed by P0. | Landed. |
 | *Extract board store port and move board construction to composition roots* | Provides the board store seam and composition roots needed by P0. | Landed. |
-| *Add a process port for quota, delivery, and sync* | Provides the process seam needed by P0. | In review; not yet merged. |
+| *Add a process port for quota, delivery, and sync* | Provides the process seam needed by P0. | Landed. |
 | *Add a filesystem port for file-backed Core state* | Provides the file-backed Core seam needed by P0. | Pending. |
 | *Unify the clock port and remove remaining singleton defaults* | Provides the clock seam needed by P0. | Pending. |
-| *Extract plugin ports for session, filesystem, clock, process, and OpenCode effects* | Provides injectable plugin seams needed by P1. | Landed. |
+| *Extract plugin engine process, clock, and environment ports* | Provides the injectable plugin process and environment seams needed by P1. | Landed. |
+| *Extract plugin filesystem ports for loading log and version lookup* | Provides the injectable plugin filesystem seam needed by P1. | Landed. |
+| *Extract plugin server, session-state, and loop ports* | Provides the injectable plugin session and loop seams needed by P1. | Landed. |
 | *Add reusable contract-test suites and crash-test doubles for shared ports* | Backs collaboration doubles with contract tests; enables A8 and A13. | Landed. |
 | *Add DIP and test-boundary architecture guardrails* | Prevents new integrated tests from entering CI. | Landed. |
 | *Extract board read models and query handlers* | Supplies the read-side projections used by A12. | Landed. |
 
-The remaining rows unblock in order: *Add a process port for quota, delivery,
-and sync* first (in review, not yet merged), then *Add a filesystem port for
-file-backed Core state*, then *Unify the clock port and remove remaining
-singleton defaults*; the filesystem and clock ports depend on the process port.
+The remaining rows unblock in order: *Add a filesystem port for file-backed Core
+state*, then *Unify the clock port and remove remaining singleton defaults*;
+the filesystem and clock ports depend on the landed process port.
 
 The board holds the dependency edges and identifiers for these owners. They are
 omitted here deliberately so that this tracked file stays free of board
