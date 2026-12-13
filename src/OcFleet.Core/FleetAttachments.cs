@@ -240,10 +240,17 @@ public interface IAttachmentFileStore : IAttachmentFileReader, IAttachmentFileWr
 public sealed class FileSystemAttachmentStore : IAttachmentFileStore
 {
     private readonly string _root;
+    private readonly IAttachmentFileSystem _files;
 
     public FileSystemAttachmentStore(string root)
+        : this(root, new SystemAttachmentFileSystem())
+    {
+    }
+
+    internal FileSystemAttachmentStore(string root, IAttachmentFileSystem files)
     {
         _root = Path.GetFullPath(Path.Combine(root, FleetRoot.FleetDir, AttachmentRules.DirectoryName));
+        _files = files;
     }
 
     public string Root => _root;
@@ -257,23 +264,17 @@ public sealed class FileSystemAttachmentStore : IAttachmentFileStore
         var temporary = Path.Combine(directory, $".{attachmentId}.{Guid.NewGuid():N}.tmp");
         try
         {
-            using (var stream = new FileStream(
-                       temporary,
-                       FileMode.CreateNew,
-                       FileAccess.Write,
-                       FileShare.None,
-                       bufferSize: 81920,
-                       FileOptions.WriteThrough))
+            using (var stream = _files.CreateNew(temporary))
             {
                 stream.Write(content);
                 stream.Flush(flushToDisk: true);
             }
 
-            File.Move(temporary, target, overwrite: true);
+            _files.Move(temporary, target);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            File.Delete(temporary);
+            _files.DeleteFile(temporary);
             throw IoError("write", AttachmentRules.StoragePath(taskId, attachmentId), exception);
         }
     }
@@ -281,7 +282,7 @@ public sealed class FileSystemAttachmentStore : IAttachmentFileStore
     public byte[] Read(string taskId, string attachmentId)
     {
         var target = FilePath(taskId, attachmentId);
-        if (Directory.Exists(target))
+        if (_files.DirectoryExists(target))
         {
             throw IoError(
                 "read",
@@ -291,7 +292,7 @@ public sealed class FileSystemAttachmentStore : IAttachmentFileStore
 
         try
         {
-            var length = new FileInfo(target).Length;
+            var length = _files.GetFileLength(target);
             if (length > AttachmentRules.MaxByteSize)
             {
                 throw new FleetException(
@@ -299,7 +300,7 @@ public sealed class FileSystemAttachmentStore : IAttachmentFileStore
                     "attachment_too_large");
             }
 
-            return File.ReadAllBytes(target);
+            return _files.ReadAllBytes(target);
         }
         catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
         {
@@ -312,19 +313,19 @@ public sealed class FileSystemAttachmentStore : IAttachmentFileStore
     }
 
     public bool Exists(string taskId, string attachmentId) =>
-        File.Exists(FilePath(taskId, attachmentId));
+        _files.FileExists(FilePath(taskId, attachmentId));
 
     public void Remove(string taskId, string attachmentId)
     {
         var target = FilePath(taskId, attachmentId);
-        if (!File.Exists(target) && !Directory.Exists(target))
+        if (!_files.FileExists(target) && !_files.DirectoryExists(target))
         {
             throw IntegrityError(AttachmentRules.StoragePath(taskId, attachmentId));
         }
 
         try
         {
-            File.Delete(target);
+            _files.DeleteFile(target);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -336,33 +337,34 @@ public sealed class FileSystemAttachmentStore : IAttachmentFileStore
 
     public IReadOnlyList<AttachmentFileEntry> ListFiles()
     {
-        if (!Directory.Exists(_root))
+        if (!_files.DirectoryExists(_root))
         {
             return [];
         }
 
         EnsureRootSafe();
         var entries = new List<AttachmentFileEntry>();
-        foreach (var directoryPath in EnumerateDirectoriesOrEmpty(_root))
+        foreach (var directoryPath in EnumerateDirectoriesOrEmpty(_root, _files))
         {
-            var directory = new DirectoryInfo(directoryPath);
-            if (directory.LinkTarget is not null || !AttachmentRules.IsSafeSegment(directory.Name))
+            if (_files.IsDirectorySymbolicLink(directoryPath)
+                || !AttachmentRules.IsSafeSegment(Path.GetFileName(directoryPath)))
             {
                 continue;
             }
 
-            foreach (var filePath in EnumerateFilesOrEmpty(directoryPath))
+            foreach (var filePath in EnumerateFilesOrEmpty(directoryPath, _files))
             {
-                var file = new FileInfo(filePath);
-                if (file.LinkTarget is not null || !AttachmentRules.IsAttachmentId(file.Name))
+                if (_files.IsFileSymbolicLink(filePath)
+                    || !AttachmentRules.IsAttachmentId(Path.GetFileName(filePath)))
                 {
                     continue;
                 }
 
-                entries.Add(new AttachmentFileEntry(directory.Name, file.Name));
+                entries.Add(new AttachmentFileEntry(
+                    Path.GetFileName(directoryPath),
+                    Path.GetFileName(filePath)));
             }
         }
-
         return entries
             .OrderBy(static entry => entry.TaskId, StringComparer.Ordinal)
             .ThenBy(static entry => entry.AttachmentId, StringComparer.Ordinal)
@@ -371,22 +373,22 @@ public sealed class FileSystemAttachmentStore : IAttachmentFileStore
 
     public IReadOnlyList<string> ListTaskDirectories()
     {
-        if (!Directory.Exists(_root))
+        if (!_files.DirectoryExists(_root))
         {
             return [];
         }
 
         EnsureRootSafe();
-        return EnumerateDirectoriesOrEmpty(_root)
-            .Select(static path => new DirectoryInfo(path))
-            .Where(static directory => directory.LinkTarget is null && AttachmentRules.IsSafeSegment(directory.Name))
-            .Select(static directory => directory.Name)
+        return EnumerateDirectoriesOrEmpty(_root, _files)
+            .Where(path => !_files.IsDirectorySymbolicLink(path)
+                           && AttachmentRules.IsSafeSegment(Path.GetFileName(path)))
+            .Select(path => Path.GetFileName(path)!)
             .Order(StringComparer.Ordinal)
             .ToArray();
     }
 
     public bool PruneEmptyTaskDirectory(string taskId) =>
-        PruneEmptyDirectory(TaskDirectory(taskId));
+        PruneEmptyDirectory(TaskDirectory(taskId), _files);
 
     /// <summary>
     /// Deletes <paramref name="directory"/> only when it is empty. A concurrent
@@ -394,18 +396,24 @@ public sealed class FileSystemAttachmentStore : IAttachmentFileStore
     /// again, between the emptiness check and the delete; both races leave the
     /// directory alone instead of aborting the surrounding cleanup run.
     /// </summary>
-    internal static bool PruneEmptyDirectory(string directory, Action? afterEmptyCheck = null)
+    internal static bool PruneEmptyDirectory(string directory, Action? afterEmptyCheck = null) =>
+        PruneEmptyDirectory(directory, new SystemAttachmentFileSystem(), afterEmptyCheck);
+
+    internal static bool PruneEmptyDirectory(
+        string directory,
+        IAttachmentFileSystem files,
+        Action? afterEmptyCheck = null)
     {
         try
         {
-            if (!Directory.Exists(directory)
-                || Directory.EnumerateFileSystemEntries(directory).Any())
+            if (!files.DirectoryExists(directory)
+                || files.GetFileSystemEntries(directory).Count > 0)
             {
                 return false;
             }
 
             afterEmptyCheck?.Invoke();
-            Directory.Delete(directory);
+            files.DeleteDirectory(directory);
             return true;
         }
         catch (Exception exception) when (IsToleratedCleanupException(exception))
@@ -416,24 +424,24 @@ public sealed class FileSystemAttachmentStore : IAttachmentFileStore
 
     public int RemoveStaleTemporaryFiles(DateTimeOffset olderThan)
     {
-        if (!Directory.Exists(_root))
+        if (!_files.DirectoryExists(_root))
         {
             return 0;
         }
 
         EnsureRootSafe();
         var removed = 0;
-        foreach (var directoryPath in EnumerateDirectoriesOrEmpty(_root))
+        foreach (var directoryPath in EnumerateDirectoriesOrEmpty(_root, _files))
         {
-            var directory = new DirectoryInfo(directoryPath);
-            if (directory.LinkTarget is not null || !AttachmentRules.IsSafeSegment(directory.Name))
+            if (_files.IsDirectorySymbolicLink(directoryPath)
+                || !AttachmentRules.IsSafeSegment(Path.GetFileName(directoryPath)))
             {
                 continue;
             }
 
-            foreach (var filePath in EnumerateFilesOrEmpty(directoryPath))
+            foreach (var filePath in EnumerateFilesOrEmpty(directoryPath, _files))
             {
-                if (TryRemoveStaleTemporaryFile(filePath, olderThan.UtcDateTime))
+                if (TryRemoveStaleTemporaryFile(filePath, olderThan.UtcDateTime, _files))
                 {
                     removed++;
                 }
@@ -448,7 +456,10 @@ public sealed class FileSystemAttachmentStore : IAttachmentFileStore
     /// unreadable, or is younger than the threshold is skipped and not counted,
     /// so a single concurrent change can never abort the cleanup run.
     /// </summary>
-    internal static bool TryRemoveStaleTemporaryFile(string filePath, DateTime olderThanUtc)
+    internal static bool TryRemoveStaleTemporaryFile(
+        string filePath,
+        DateTime olderThanUtc,
+        IAttachmentFileSystem files)
     {
         var name = Path.GetFileName(filePath);
         if (!name.StartsWith('.', StringComparison.Ordinal)
@@ -459,13 +470,12 @@ public sealed class FileSystemAttachmentStore : IAttachmentFileStore
 
         try
         {
-            var file = new FileInfo(filePath);
-            if (!file.Exists || file.LastWriteTimeUtc >= olderThanUtc)
+            if (!files.FileExists(filePath) || files.GetLastWriteTimeUtc(filePath) >= olderThanUtc)
             {
                 return false;
             }
 
-            File.Delete(filePath);
+            files.DeleteFile(filePath);
             return true;
         }
         catch (Exception exception) when (IsToleratedCleanupException(exception))
@@ -487,11 +497,16 @@ public sealed class FileSystemAttachmentStore : IAttachmentFileStore
     /// disappears between the existence check and the enumeration. A concurrent
     /// cleanup may prune a directory at any point.
     /// </summary>
-    internal static IReadOnlyList<string> EnumerateDirectoriesOrEmpty(string directory)
+    internal static IReadOnlyList<string> EnumerateDirectoriesOrEmpty(string directory) =>
+        EnumerateDirectoriesOrEmpty(directory, new SystemAttachmentFileSystem());
+
+    internal static IReadOnlyList<string> EnumerateDirectoriesOrEmpty(
+        string directory,
+        IAttachmentFileSystem files)
     {
         try
         {
-            return Directory.GetDirectories(directory);
+            return files.GetDirectories(directory);
         }
         catch (Exception exception) when (exception is DirectoryNotFoundException or FileNotFoundException)
         {
@@ -499,11 +514,16 @@ public sealed class FileSystemAttachmentStore : IAttachmentFileStore
         }
     }
 
-    internal static IReadOnlyList<string> EnumerateFilesOrEmpty(string directory)
+    internal static IReadOnlyList<string> EnumerateFilesOrEmpty(string directory) =>
+        EnumerateFilesOrEmpty(directory, new SystemAttachmentFileSystem());
+
+    internal static IReadOnlyList<string> EnumerateFilesOrEmpty(
+        string directory,
+        IAttachmentFileSystem files)
     {
         try
         {
-            return Directory.GetFiles(directory);
+            return files.GetFiles(directory);
         }
         catch (Exception exception) when (exception is DirectoryNotFoundException or FileNotFoundException)
         {
@@ -513,17 +533,17 @@ public sealed class FileSystemAttachmentStore : IAttachmentFileStore
 
     private void EnsureRootSafe()
     {
-        if (Directory.Exists(_root) && new DirectoryInfo(_root).LinkTarget is not null)
+        if (_files.DirectoryExists(_root) && _files.IsDirectorySymbolicLink(_root))
         {
             throw PathError("attachments root must not be a symbolic link");
         }
     }
 
-    private static void EnsureDirectory(string directory)
+    private void EnsureDirectory(string directory)
     {
         try
         {
-            Directory.CreateDirectory(directory);
+            _files.CreateDirectory(directory);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -537,7 +557,7 @@ public sealed class FileSystemAttachmentStore : IAttachmentFileStore
         EnsureRootSafe();
         var path = Path.GetFullPath(Path.Combine(_root, segment));
         AttachmentRules.EnsureContained(_root, path);
-        if (Directory.Exists(path) && new DirectoryInfo(path).LinkTarget is not null)
+        if (_files.DirectoryExists(path) && _files.IsDirectorySymbolicLink(path))
         {
             throw PathError("attachment task directory must not be a symbolic link");
         }
@@ -551,15 +571,13 @@ public sealed class FileSystemAttachmentStore : IAttachmentFileStore
         var attachment = AttachmentRules.ValidateSegment(attachmentId, "attachment id");
         var path = Path.GetFullPath(Path.Combine(directory, attachment));
         AttachmentRules.EnsureContained(_root, path);
-        if (IsSymbolicLink(path))
+        if (_files.IsFileSymbolicLink(path))
         {
             throw PathError("attachment target must not be a symbolic link");
         }
 
         return path;
     }
-
-    private static bool IsSymbolicLink(string path) => new FileInfo(path).LinkTarget is not null;
 
     private static FleetException PathError(string message) => new(message, "invalid_attachment_path");
 

@@ -158,6 +158,39 @@ public sealed class FileSystemPortTests
 
     // Boundary kind (R-0003): contract test at the real filesystem boundary.
     [Fact]
+    public void SystemFileSystemReportsTheLengthOfAFile()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var files = new SystemFleetFileSystem();
+        var path = Path.Combine(temp.Root, "state.json");
+        files.WriteAllText(path, "abcd");
+
+        // Act
+        var length = files.GetFileLength(path);
+
+        // Assert
+        Assert.Equal(4, length);
+    }
+
+    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    [Fact]
+    public void SystemFileSystemExposesTheUserProfileDirectory()
+    {
+        // Arrange
+        var files = new SystemFleetFileSystem();
+
+        // Act
+        var home = files.HomeDirectory;
+
+        // Assert
+        Assert.Equal(
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            home);
+    }
+
+    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    [Fact]
     public void SystemFileSystemExposesProcessIdentityAndNewLine()
     {
         // Arrange
@@ -282,6 +315,162 @@ public sealed class FileSystemPortTests
         Assert.Contains($"create-directory:{Path.GetDirectoryName(integration)!}", files.Calls);
     }
 
+    // Boundary kind (R-0003): collaboration test between the config store and
+    // the filesystem port. A save must create the directory and write through
+    // the injected port instead of touching the disk directly.
+    [Fact]
+    public void ConfigSaveWritesThroughTheInjectedFileSystem()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var files = new RecordingFileSystem();
+        var config = new FleetConfig();
+        var path = Path.Combine(temp.Root, FleetRoot.FleetDir, FleetRoot.ConfigName);
+
+        // Act
+        config.Save(temp.Root, files);
+
+        // Assert
+        Assert.Contains($"create-directory:{Path.GetDirectoryName(path)!}", files.Calls);
+        Assert.Contains($"write:{path}", files.Calls);
+        Assert.True(File.Exists(path));
+    }
+
+    // Boundary kind (R-0003): collaboration test between the config store and
+    // the filesystem port for the read path.
+    [Fact]
+    public void ConfigLoadReadsThroughTheInjectedFileSystem()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        new FleetConfig { ReviewModels = new ReviewModels { Primary = "primary" } }.Save(temp.Root);
+        var files = new RecordingFileSystem();
+        var path = Path.Combine(temp.Root, FleetRoot.FleetDir, FleetRoot.ConfigName);
+
+        // Act
+        var loaded = FleetConfig.Load(temp.Root, files);
+
+        // Assert
+        Assert.Equal("primary", loaded.ReviewModels.Primary);
+        Assert.Contains($"exists:{path}", files.Calls);
+        Assert.Contains($"read:{path}", files.Calls);
+    }
+
+    // Boundary kind (R-0003): collaboration test between the quota store and
+    // the filesystem port. The cache write must flow through the injected port.
+    [Fact]
+    public void QuotaProbeReadsConfigAndWritesCacheThroughTheInjectedFileSystem()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var files = new RecordingFileSystem();
+        new FleetConfig
+        {
+            ReviewModels = new ReviewModels { Primary = "primary" },
+            QuotaProbe = [],
+        }.Save(temp.Root);
+        var configPath = Path.Combine(temp.Root, FleetRoot.FleetDir, FleetRoot.ConfigName);
+        var cachePath = Path.Combine(temp.Root, FleetRoot.FleetDir, "cache", "quota.json");
+
+        // Act
+        var plan = FleetQuota.Probe(
+            temp.Root,
+            TestClocks.Real(),
+            TestProcesses.Runner(),
+            files,
+            refresh: true);
+
+        // Assert
+        Assert.Equal("no quota probe configured", plan.ProbeError);
+        Assert.Contains($"exists:{configPath}", files.Calls);
+        Assert.Contains($"create-directory:{Path.GetDirectoryName(cachePath)!}", files.Calls);
+        Assert.Contains($"write:{cachePath}", files.Calls);
+    }
+
+    // Boundary kind (R-0003): collaboration test between the board probe and
+    // the filesystem port. Existence and length must come from the port.
+    [Fact]
+    public void BoardProbeReadsThroughTheInjectedFileSystem()
+    {
+        // Arrange
+        using var temp = new TempRepo();
+        var files = new RecordingFileSystem();
+        var path = FleetRoot.BoardPath(temp.Root);
+
+        // Act
+        var hasBoard = new SqliteBoardProbe(files).HasBoard(temp.Root);
+
+        // Assert
+        Assert.True(hasBoard);
+        Assert.Contains($"exists:{path}", files.Calls);
+        Assert.Contains($"length:{path}", files.Calls);
+    }
+
+    // Boundary kind (R-0003): collaboration test between the attachment store
+    // and its narrow filesystem port for the atomic write path.
+    [Fact]
+    public void AttachmentWriteUsesTheInjectedFileSystem()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var files = new RecordingAttachmentFileSystem();
+        var store = new FileSystemAttachmentStore(temp.Root, files);
+        var target = Path.Combine(store.Root, "T-0001", "A-one");
+
+        // Act
+        store.Write("T-0001", "A-one", "data"u8.ToArray());
+
+        // Assert
+        Assert.Contains(files.Calls, call => call.StartsWith("create-new:", StringComparison.Ordinal));
+        Assert.Contains(
+            files.Calls,
+            call => call.StartsWith("move:", StringComparison.Ordinal)
+                    && call.EndsWith($"->{target}", StringComparison.Ordinal));
+    }
+
+    // Boundary kind (R-0003): collaboration test between the attachment store
+    // and its narrow filesystem port for the byte read path.
+    [Fact]
+    public void AttachmentReadUsesTheInjectedFileSystem()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var writer = new FileSystemAttachmentStore(temp.Root);
+        writer.Write("T-0001", "A-one", "data"u8.ToArray());
+        var files = new RecordingAttachmentFileSystem();
+        var store = new FileSystemAttachmentStore(temp.Root, files);
+        var target = Path.Combine(store.Root, "T-0001", "A-one");
+
+        // Act
+        var content = store.Read("T-0001", "A-one");
+
+        // Assert
+        Assert.Equal("data"u8.ToArray(), content);
+        Assert.Contains($"length:{target}", files.Calls);
+        Assert.Contains($"read-bytes:{target}", files.Calls);
+    }
+
+    // Boundary kind (R-0003): collaboration test between the delivery store and
+    // its narrow filesystem port. The temporary file name must use the port's
+    // process id rather than the ambient process.
+    [Fact]
+    public void DeliveryWriteUsesTheInjectedFileSystemProcessId()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var files = new RecordingDeliveryFileSystem();
+        var store = new FleetDeliveries(temp.Root, TestClocks.Real(), files);
+
+        // Act
+        store.Save(new DeliveryRecord { TaskId = "T-0001", Branch = "fleet/T-0001" });
+
+        // Assert
+        Assert.Contains("process-id", files.Calls);
+        Assert.Contains(
+            files.Calls,
+            call => call.EndsWith("->" + FleetRoot.DeliveriesPath(temp.Root), StringComparison.Ordinal));
+    }
+
     // Boundary kind (R-0003): state-based unit test. It reads production source
     // as input and pins every board partial and file-backed store to the port.
     [Fact]
@@ -290,11 +479,16 @@ public sealed class FileSystemPortTests
         // Arrange
         var stores = new[]
         {
+            "BoardStore.cs",
             "FleetArchives.cs",
+            "FleetAttachments.cs",
             "FleetCapacity.cs",
+            "FleetConfig.cs",
+            "FleetDeliveries.cs",
             "FleetInitializer.cs",
             "FleetLoop.cs",
             "FleetPostmortems.cs",
+            "FleetQuota.cs",
             "FleetRuleReviews.cs",
             "FleetRules.cs",
             "FleetSyncStore.cs",
@@ -333,6 +527,155 @@ public sealed class FileSystemPortTests
         // Assert
         Assert.All(files, path => Assert.True(File.Exists(path), path));
         Assert.Empty(violations);
+    }
+
+    private sealed class RecordingAttachmentFileSystem : IAttachmentFileSystem
+    {
+        private readonly SystemAttachmentFileSystem _inner = new();
+
+        public List<string> Calls { get; } = [];
+
+        public bool FileExists(string path)
+        {
+            Calls.Add($"exists:{path}");
+            return _inner.FileExists(path);
+        }
+
+        public bool DirectoryExists(string path)
+        {
+            Calls.Add($"directory-exists:{path}");
+            return _inner.DirectoryExists(path);
+        }
+
+        public long GetFileLength(string path)
+        {
+            Calls.Add($"length:{path}");
+            return _inner.GetFileLength(path);
+        }
+
+        public byte[] ReadAllBytes(string path)
+        {
+            Calls.Add($"read-bytes:{path}");
+            return _inner.ReadAllBytes(path);
+        }
+
+        public FileStream CreateNew(string path)
+        {
+            Calls.Add($"create-new:{path}");
+            return _inner.CreateNew(path);
+        }
+
+        public void Move(string source, string destination)
+        {
+            Calls.Add($"move:{source}->{destination}");
+            _inner.Move(source, destination);
+        }
+
+        public void DeleteFile(string path)
+        {
+            Calls.Add($"delete:{path}");
+            _inner.DeleteFile(path);
+        }
+
+        public void CreateDirectory(string path)
+        {
+            Calls.Add($"create-directory:{path}");
+            _inner.CreateDirectory(path);
+        }
+
+        public void DeleteDirectory(string path)
+        {
+            Calls.Add($"delete-directory:{path}");
+            _inner.DeleteDirectory(path);
+        }
+
+        public IReadOnlyList<string> GetDirectories(string path)
+        {
+            Calls.Add($"directories:{path}");
+            return _inner.GetDirectories(path);
+        }
+
+        public IReadOnlyList<string> GetFiles(string path)
+        {
+            Calls.Add($"files:{path}");
+            return _inner.GetFiles(path);
+        }
+
+        public IReadOnlyList<string> GetFileSystemEntries(string path)
+        {
+            Calls.Add($"entries:{path}");
+            return _inner.GetFileSystemEntries(path);
+        }
+
+        public bool IsFileSymbolicLink(string path)
+        {
+            Calls.Add($"file-link:{path}");
+            return _inner.IsFileSymbolicLink(path);
+        }
+
+        public bool IsDirectorySymbolicLink(string path)
+        {
+            Calls.Add($"directory-link:{path}");
+            return _inner.IsDirectorySymbolicLink(path);
+        }
+
+        public DateTime GetLastWriteTimeUtc(string path)
+        {
+            Calls.Add($"last-write:{path}");
+            return _inner.GetLastWriteTimeUtc(path);
+        }
+    }
+
+    private sealed class RecordingDeliveryFileSystem : IDeliveryFileSystem
+    {
+        private readonly SystemDeliveryFileSystem _inner = SystemDeliveryFileSystem.Instance;
+
+        public List<string> Calls { get; } = [];
+
+        public bool Exists(string path)
+        {
+            Calls.Add($"exists:{path}");
+            return _inner.Exists(path);
+        }
+
+        public string ReadAllText(string path)
+        {
+            Calls.Add($"read:{path}");
+            return _inner.ReadAllText(path);
+        }
+
+        public void CreateDirectory(string directory)
+        {
+            Calls.Add($"create-directory:{directory}");
+            _inner.CreateDirectory(directory);
+        }
+
+        public void WriteAllText(string path, string contents)
+        {
+            Calls.Add($"write:{path}");
+            _inner.WriteAllText(path, contents);
+        }
+
+        public void Move(string source, string destination)
+        {
+            Calls.Add($"move:{source}->{destination}");
+            _inner.Move(source, destination);
+        }
+
+        public Stream OpenExclusive(string path)
+        {
+            Calls.Add($"lock:{path}");
+            return _inner.OpenExclusive(path);
+        }
+
+        public int ProcessId
+        {
+            get
+            {
+                Calls.Add("process-id");
+                return 4242;
+            }
+        }
     }
 
     private static IEnumerable<int> Occurrences(string line, string token)

@@ -335,7 +335,7 @@ public sealed class FleetDeliveries : IDeliveryReadPort, IDeliveryWritePort
     private void Write(DeliveryBook book)
     {
         _files.CreateDirectory(Path.GetDirectoryName(_path)!);
-        var temporary = $"{_path}.{Environment.ProcessId}.tmp";
+        var temporary = $"{_path}.{_files.ProcessId}.tmp";
         _files.WriteAllText(temporary, JsonSerializer.Serialize(book, FleetJson.Options));
         _files.Move(temporary, _path);
     }
@@ -360,33 +360,4 @@ public sealed class FleetDeliveries : IDeliveryReadPort, IDeliveryWritePort
             }
         }
     }
-}
-
-internal interface IDeliveryFileSystem
-{
-    bool Exists(string path);
-    string ReadAllText(string path);
-    void CreateDirectory(string directory);
-    void WriteAllText(string path, string contents);
-    void Move(string source, string destination);
-    Stream OpenExclusive(string path);
-}
-
-internal sealed class SystemDeliveryFileSystem : IDeliveryFileSystem
-{
-    public static SystemDeliveryFileSystem Instance { get; } = new();
-
-    public bool Exists(string path) => File.Exists(path);
-
-    public string ReadAllText(string path) => File.ReadAllText(path);
-
-    public void CreateDirectory(string directory) => Directory.CreateDirectory(directory);
-
-    public void WriteAllText(string path, string contents) => File.WriteAllText(path, contents);
-
-    public void Move(string source, string destination) =>
-        File.Move(source, destination, overwrite: true);
-
-    public Stream OpenExclusive(string path) =>
-        new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
 }
