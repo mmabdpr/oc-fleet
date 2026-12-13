@@ -1845,9 +1845,7 @@ internal sealed class FleetBoardSource : IEngineBoardSource
         }
 
         var board = _boards.Open(root);
-        var deliveries = new FleetDeliveries(root);
-        var deliveryQueries = new DeliveryQueryHandler(deliveries);
-        board.UseDeliveryHandlers(deliveryQueries, new DeliveryStateCommandHandler(deliveries));
+        var deliveryQueries = new DeliveryQueryHandler(new FleetDeliveries(root));
         var queries = new BoardQueryHandler(new FleetBoardReadAdapter(board));
         var commands = new BoardCommandHandler(new FleetBoardWriteAdapter(board));
         return new FleetBoardAdapter(

@@ -92,10 +92,15 @@ public interface IBoardSource
 
 public sealed class SqliteBoardSource : IBoardSource
 {
-    public FleetBoard Open(string root) =>
-        new(
+    public FleetBoard Open(string root)
+    {
+        var deliveries = new FleetDeliveries(root);
+        return new(
             root,
             new SqliteBoardStore(root),
             FleetConfig.Load(root),
-            new FileSystemAttachmentStore(root));
+            new FileSystemAttachmentStore(root),
+            new DeliveryQueryHandler(deliveries),
+            new DeliveryStateCommandHandler(deliveries));
+    }
 }

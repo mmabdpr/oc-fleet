@@ -13,34 +13,25 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
 
     private Func<string, string?> _readConfig = ReadConfigFile;
 
-    private DeliveryQueryHandler _deliveryQueries = null!;
-    private DeliveryStateCommandHandler _deliveryStateCommands = null!;
-
     private DeliveryQueryHandler DeliveryQueries => _deliveryQueries;
 
     private DeliveryStateCommandHandler DeliveryStateCommands => _deliveryStateCommands;
-
-    /// <summary>
-    /// Entry points inject the delivery query and state handlers here so the
-    /// board's delivery reads and writes dispatch through the same handlers the
-    /// composition root wires. Board construction supplies defaults for callers
-    /// that do not replace them.
-    /// </summary>
-    public void UseDeliveryHandlers(
-        DeliveryQueryHandler queries,
-        DeliveryStateCommandHandler commands)
-    {
-        _deliveryQueries = queries;
-        _deliveryStateCommands = commands;
-    }
 
     internal FleetBoard(
         string root,
         IBoardStore store,
         FleetConfig config,
         IDeliveryProcess deliveryProcess,
+        DeliveryQueryHandler deliveryQueries,
+        DeliveryStateCommandHandler deliveryStateCommands,
         Func<string, string?>? readConfig = null)
-        : this(root, store, config)
+        : this(
+            root,
+            store,
+            config,
+            new FileSystemAttachmentStore(root),
+            deliveryQueries,
+            deliveryStateCommands)
     {
         _deliveryProcess = deliveryProcess;
         if (readConfig is not null)
