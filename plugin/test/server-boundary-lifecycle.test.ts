@@ -1,7 +1,9 @@
 // Composition-root and lifecycle collaboration tests: the default plugin setup
 // receives the fake host through the same ctx-as-host cast used by the
 // production composition root; the fake implements the narrow FleetServerHost
-// contract instead of mocking unowned host types.
+// contract instead of mocking unowned host types. Every registered surface has
+// its own collaboration test, and tick admission, cleanup, and unload are
+// separate tests so no test couples registration, ticking, and cleanup.
 import assert from "node:assert/strict"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -18,70 +20,190 @@ import { ROOT, createHarness, engineMethods, flush, harness } from "./support/se
 defineSessionClientContracts()
 
 // ---------------------------------------------------------------------------
-// Lifecycle and composition root
+// Surface registration and collaboration
 // ---------------------------------------------------------------------------
 
-test("registers the full plugin surface, ticks for the root, and cleans up", async () => {
+test("registers the fleet tool surface", async () => {
+    // Arrange
     const h = await harness()
     try {
-        assert.equal(h.registrations.namespace?.name, "fleet")
-        assert.ok(h.registrations.tools.size > 40)
-        assert.deepEqual(Object.keys(h.handlers()).sort(), [
-            "call",
-            "ensure",
-            "loop",
-            "pause",
-            "ping",
-            "resume",
-            "tick",
-        ])
+        // Act
+        const namespace = h.registrations.namespace
+        const tools = h.registrations.tools
+
+        // Assert
+        assert.equal(namespace?.name, "fleet")
+        assert.ok(tools.size > 40)
         assert.equal(h.tool("fleet_show").input.required?.[0], "id")
         assert.equal(h.tool("fleet_status").input.required, undefined)
         assert.equal(h.tool("fleet_sync_enable").input.required?.[0], "confirmed")
         assert.equal(h.tool("fleet_sync_plan").input.required, undefined)
+    } finally {
+        h.runCleanup()
+    }
+})
 
+test("delegates a registered tool call to the engine with the tool name and session", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        // Act
+        const content = await h.tool("fleet_status").execute({}, { sessionID: "ses_work" })
+
+        // Assert
+        assert.equal(content.content, "tool output")
+        const toolCall = h.engineCalls.find((call) => call.method === "tool")
+        assert.equal(toolCall?.params.name, "fleet_status")
+        assert.equal(toolCall?.params.session, "ses_work")
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("registers the fleet RPC command surface", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        // Act
+        const methods = Object.keys(h.handlers()).sort()
+
+        // Assert
+        assert.deepEqual(methods, ["call", "ensure", "loop", "pause", "ping", "resume", "tick"])
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("installs the tool guard hook", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        // Act
+        const hook = h.registrations.hook
+
+        // Assert
+        assert.ok(hook)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("tool guard allows the opencode CLI for other agents", async () => {
+    // Arrange
+    const h = await harness()
+    const hook = h.registrations.hook
+    if (!hook) throw new Error("expected the tool guard hook to be installed")
+    try {
+        // Act
+        const guard = () => hook({ agent: "build", tool: "bash", input: { command: "opencode" } })
+
+        // Assert
+        assert.doesNotThrow(guard)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("tool guard rejects manual session creation for the fleet agent", async () => {
+    // Arrange
+    const h = await harness()
+    const hook = h.registrations.hook
+    if (!hook) throw new Error("expected the tool guard hook to be installed")
+    try {
+        // Act
+        const guard = () => hook({ agent: "fleet", tool: "bash", input: { command: "opencode run" } })
+
+        // Assert
+        assert.throws(guard, /Manual session creation/)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("announces plugin readiness to the panel", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        // Act
         const ready = h.loading.find((entry) => entry.event === "plugin_ready")
+
+        // Assert
         assert.ok(ready)
         assert.equal(ready.root, ROOT)
         assert.equal(ready.data?.pid, 4242)
         assert.equal(ready.data?.poll_ms, 15000)
         assert.match(h.logs.info[0] ?? "", /rpc=ok/)
+    } finally {
+        h.runCleanup()
+    }
+})
 
-        const content = await h.tool("fleet_status").execute({}, { sessionID: "ses_work" })
-        assert.equal(content.content, "tool output")
-        const toolCall = h.engineCalls.find((call) => call.method === "tool")
-        assert.equal(toolCall?.params.name, "fleet_status")
-        assert.equal(toolCall?.params.session, "ses_work")
+// ---------------------------------------------------------------------------
+// Tick admission
+// ---------------------------------------------------------------------------
 
-        assert.ok(h.registrations.hook)
-        h.registrations.hook({ agent: "build", tool: "bash", input: { command: "opencode" } })
-        assert.throws(
-            () => h.registrations.hook?.({ agent: "fleet", tool: "bash", input: { command: "opencode run" } }),
-            /Manual session creation/,
-        )
-
+test("admits a tick for the root", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        // Act
         h.interval()
         await flush()
+
+        // Assert
         const methods = engineMethods(h)
         assert.ok(methods.includes("loop_preflight"))
         assert.ok(methods.includes("loop_decision"))
         assert.ok(methods.includes("loop_tick"))
         assert.equal(h.sessionCalls.prompt[0]?.delivery, "queue")
-
-        h.runCleanup()
         assert.deepEqual(h.sessionCalls.wait, ["ses_created"])
-        assert.deepEqual(h.engineRoots.filter((root) => root === ROOT).length > 0, true)
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+// ---------------------------------------------------------------------------
+// Cleanup and unload
+// ---------------------------------------------------------------------------
+
+test("cleans up the ticker and loop session on unload", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        // Act
+        h.runCleanup()
+
+        // Assert
+        assert.equal(h.engineRoots.filter((root) => root === ROOT).length > 0, true)
         assert.deepEqual(h.clearIntervalCalls, [1 as unknown as ReturnType<typeof setInterval>])
         assert.equal(h.logs.error.length, 0)
         assert.deepEqual(h.sessionCalls.update.filter((entry) => entry.archived).length, 0)
-        await flush()
-
-        const unloading = (await h.handlers().tick({ root: ROOT })) as { started: boolean; reason: string }
-        assert.deepEqual(unloading, { started: false, reason: "plugin is unloading" })
     } finally {
-        h.runCleanup()
+        await flush()
     }
 })
+
+test("refuses tick admission while unloading", async () => {
+    // Arrange
+    const h = await harness()
+    h.runCleanup()
+    await flush()
+    try {
+        // Act
+        const admission = (await h.handlers().tick({ root: ROOT })) as { started: boolean; reason: string }
+
+        // Assert
+        assert.deepEqual(admission, { started: false, reason: "plugin is unloading" })
+    } finally {
+        await flush()
+    }
+})
+
+// ---------------------------------------------------------------------------
+// Composition root
+// ---------------------------------------------------------------------------
 
 test("default plugin definition wires the real composition root", async () => {
     const root = mkdtempSync(join(tmpdir(), "oc-fleet-server-"))
