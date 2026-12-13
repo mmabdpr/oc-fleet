@@ -629,7 +629,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var git = new FleetGitRunner();
+        var git = new FleetGitRunner(new SystemGitProbe());
 
         // Act
         var branch = git.Out(repo.Root, ["branch", "--show-current"]);
@@ -645,7 +645,7 @@ public sealed class EngineTests
         var plain = NewTempDirectory();
         try
         {
-            var git = new FleetGitRunner();
+            var git = new FleetGitRunner(new SystemGitProbe());
 
             // Act
             var branch = git.Out(plain, ["branch", "--show-current"]);
@@ -664,7 +664,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var git = new FleetGitRunner();
+        var git = new FleetGitRunner(new SystemGitProbe());
 
         // Act
         var listing = git.ListPaths(repo.Root, 10);
@@ -679,7 +679,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var git = new FleetGitRunner();
+        var git = new FleetGitRunner(new SystemGitProbe());
 
         // Act
         var inside = git.IsInsideWorkTree(repo.Root);
@@ -695,7 +695,7 @@ public sealed class EngineTests
         var plain = NewTempDirectory();
         try
         {
-            var git = new FleetGitRunner();
+            var git = new FleetGitRunner(new SystemGitProbe());
 
             // Act
             var inside = git.IsInsideWorkTree(plain);
@@ -2059,15 +2059,17 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
+        var git = new SystemGitProbe();
         var factory = new FleetEngineFactory(
             new FleetRootPaths(),
-            new FleetGitRunner(),
+            new FleetGitRunner(git),
             new SystemEngineProcesses(),
             new SystemEngineEnvironment(),
-            new FleetCapacityProbe(new SystemGitProbe()),
+            new FleetCapacityProbe(git),
             new FleetConfigLoader(),
             new SystemEngineClock(),
-            new SystemGitProbe());
+            git,
+            git);
         var engine = factory.Create(repo.Root);
 
         // Act
@@ -2389,15 +2391,17 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
+        var git = new SystemGitProbe();
         var factory = new FleetEngineFactory(
             new FleetRootPaths(),
-            new FleetGitRunner(),
+            new FleetGitRunner(git),
             new SystemEngineProcesses(),
             new SystemEngineEnvironment(),
-            new FleetCapacityProbe(new SystemGitProbe()),
+            new FleetCapacityProbe(git),
             new FleetConfigLoader(),
             new SystemEngineClock(),
-            new SystemGitProbe());
+            git,
+            git);
         var engine = factory.Create(repo.Root);
 
         // Act

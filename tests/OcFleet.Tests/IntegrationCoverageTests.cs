@@ -973,6 +973,8 @@ public sealed class IntegrationCoverageTests
 
         public string? CurrentBranch(string root) => CurrentBranchHandler(root);
 
+        public bool IsInsideWorkTree(string root) => true;
+
         public PathListing ListPaths(string root, int sampleLimit = 0, int timeoutMilliseconds = 60_000) =>
             new(0, []);
     }

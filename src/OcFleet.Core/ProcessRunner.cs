@@ -393,6 +393,8 @@ public interface IGit
 
     string? CurrentBranch(string root);
 
+    bool IsInsideWorkTree(string root);
+
     PathListing ListPaths(string root, int sampleLimit = 0, int timeoutMilliseconds = 60_000);
 }
 

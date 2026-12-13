@@ -1689,6 +1689,8 @@ public sealed class SyncProvidersCoverageTests
 
         public string? CurrentBranch(string root) => null;
 
+        public bool IsInsideWorkTree(string root) => false;
+
         public PathListing ListPaths(string root, int sampleLimit = 0, int timeoutMilliseconds = 60_000) =>
             new(0, []);
     }

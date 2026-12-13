@@ -144,6 +144,22 @@ public sealed class GitPortTests
     }
 
     [Fact]
+    public void DoctorProbeChecksTheWorkTreeThroughTheComposedGitPort()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var git = new FakeGit { IsInsideWorkTreeResult = true };
+        var probe = new OcFleet.Cli.SystemDoctorProbe(git);
+
+        // Act
+        var isWorkTree = probe.IsGitWorkTree(temp.Root);
+
+        // Assert
+        Assert.True(isWorkTree);
+        Assert.Equal([temp.Root], git.IsInsideWorkTreeCalls);
+    }
+
+    [Fact]
     public void SyncProviderFactoryUsesTheComposedGitPort()
     {
         // Arrange
@@ -155,6 +171,26 @@ public sealed class GitPortTests
 
         // Act
         var error = Assert.Throws<FleetException>(() => writer.Discover(config));
+
+        // Assert
+        Assert.Equal("sync_board_missing", error.Code);
+        var call = Assert.Single(git.OutCalls);
+        Assert.Equal(temp.Root, call.Root);
+        Assert.Equal(["remote", "get-url", "origin"], call.Arguments);
+    }
+
+    [Fact]
+    public void SyncProviderFactoryCreatesTheReaderWithTheComposedGitPort()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var git = new FakeGit();
+        var factory = new SyncProviderFactory(temp.Root, git);
+        var reader = factory.CreateReader("gitlab");
+        var config = new FleetSyncConfig { Provider = "gitlab" };
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => reader.Discover(config));
 
         // Assert
         Assert.Equal("sync_board_missing", error.Code);
@@ -336,6 +372,10 @@ public sealed class GitPortTests
 
         public PathListing ListPathsResult { get; init; }
 
+        public bool IsInsideWorkTreeResult { get; init; } = true;
+
+        public List<string> IsInsideWorkTreeCalls { get; } = [];
+
         public HashSet<string> ExistingBranches { get; } = new(StringComparer.Ordinal);
 
         public HashSet<string> ExistingRefs { get; } = new(StringComparer.Ordinal);
@@ -375,6 +415,12 @@ public sealed class GitPortTests
         }
 
         public string? CurrentBranch(string root) => "main";
+
+        public bool IsInsideWorkTree(string root)
+        {
+            IsInsideWorkTreeCalls.Add(root);
+            return IsInsideWorkTreeResult;
+        }
 
         public PathListing ListPaths(string root, int sampleLimit = 0, int timeoutMilliseconds = 60_000)
         {

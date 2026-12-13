@@ -14,7 +14,7 @@ internal static class Composition
         var environment = new SystemEngineEnvironment();
         var paths = new FleetRootPaths();
         var git = new SystemGitProbe();
-        var engineGit = new FleetGitRunner();
+        var engineGit = new FleetGitRunner(git);
         var processes = new SystemEngineProcesses();
         var capacity = new FleetCapacityProbe(git);
         var configs = new FleetConfigLoader();
@@ -34,6 +34,7 @@ internal static class Composition
                 new SqliteBoardSource(git),
                 new SqliteBoardStoreFactory(),
                 new SqliteBoardProbe(),
+                git,
                 git));
     }
 }

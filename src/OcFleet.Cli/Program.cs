@@ -947,7 +947,7 @@ internal interface IDoctorPort
 
 internal sealed class SystemDoctorProbe(IGit git) : IDoctorPort
 {
-    public bool IsGitWorkTree(string root) => GitRunner.IsInsideWorkTree(root);
+    public bool IsGitWorkTree(string root) => git.IsInsideWorkTree(root);
 
     public bool HasBoard(string root) => FleetRoot.HasBoard(root);
 

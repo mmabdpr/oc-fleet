@@ -208,7 +208,8 @@ internal sealed class FleetEngineFactory : IEngineFactory
     private readonly IBoardSource _boards;
     private readonly IBoardStoreFactory _stores;
     private readonly IBoardProbe _probe;
-    private readonly SystemGitProbe _boardGit;
+    private readonly IGit _boardGit;
+    private readonly IGitProbe _boardGitProbe;
 
     public FleetEngineFactory(
         IEnginePaths paths,
@@ -218,7 +219,8 @@ internal sealed class FleetEngineFactory : IEngineFactory
         IEngineCapacityPort capacity,
         IEngineConfigPort configs,
         IEngineClockPort clock,
-        SystemGitProbe boardGit)
+        IGit boardGit,
+        IGitProbe boardGitProbe)
         : this(
             paths,
             git,
@@ -230,7 +232,8 @@ internal sealed class FleetEngineFactory : IEngineFactory
             new SqliteBoardSource(boardGit),
             new SqliteBoardStoreFactory(),
             new SqliteBoardProbe(),
-            boardGit)
+            boardGit,
+            boardGitProbe)
     {
     }
 
@@ -245,7 +248,8 @@ internal sealed class FleetEngineFactory : IEngineFactory
         IBoardSource boards,
         IBoardStoreFactory stores,
         IBoardProbe probe,
-        SystemGitProbe boardGit)
+        IGit boardGit,
+        IGitProbe boardGitProbe)
     {
         _paths = paths;
         _git = git;
@@ -258,6 +262,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
         _stores = stores;
         _probe = probe;
         _boardGit = boardGit;
+        _boardGitProbe = boardGitProbe;
     }
 
     public IEngine Create(string root) => new FleetEngine(
@@ -278,7 +283,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
             new FleetPostmortemsPort(root),
             new FleetRuleReviewsPort(root),
             new FleetBoardReviewsPort(root, _boards, _probe),
-            new FleetInitializerPort(_stores, _boardGit),
+            new FleetInitializerPort(_stores, _boardGitProbe),
             new FleetQuotaPort()));
 }
 
@@ -1766,13 +1771,13 @@ internal interface IEngineGitPort
     bool IsInsideWorkTree(string root);
 }
 
-internal sealed class FleetGitRunner : IEngineGitPort
+internal sealed class FleetGitRunner(IGit git) : IEngineGitPort
 {
-    public string Out(string root, string[] arguments) => GitRunner.Out(root, arguments) ?? string.Empty;
+    public string Out(string root, string[] arguments) => git.Out(root, arguments) ?? string.Empty;
 
-    public PathListing ListPaths(string root, int sampleLimit) => GitRunner.ListPaths(root, sampleLimit);
+    public PathListing ListPaths(string root, int sampleLimit) => git.ListPaths(root, sampleLimit);
 
-    public bool IsInsideWorkTree(string root) => GitRunner.IsInsideWorkTree(root);
+    public bool IsInsideWorkTree(string root) => git.IsInsideWorkTree(root);
 }
 
 internal interface IEngineProcessPort

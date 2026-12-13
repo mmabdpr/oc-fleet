@@ -297,7 +297,7 @@ public sealed class EngineCoverageTests
                     new FleetBoardSource(paths, new SystemGitProbe()),
                     paths,
                     new SystemEngineEnvironment(),
-                    new FleetGitRunner(),
+                    new FleetGitRunner(new SystemGitProbe()),
                     new SystemEngineProcesses(),
                     new FleetCapacityProbe(new SystemGitProbe()),
                     new FleetConfigLoader(),
