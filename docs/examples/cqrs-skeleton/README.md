@@ -109,12 +109,13 @@ Every test is exactly one boundary kind:
 - **State-based unit / microtest** — the architecture guard rules and their
   negative controls.
 - **Collaboration** — each handler test uses an owned fake port and asserts the
-  one message or read model that crosses the boundary.
-- **Composition** — the composition-root test places an order through the
-  command handler and reads it through the query handler over the same adapter.
-
-There is no true external-boundary integration test because the fixture has no
-third-party or system boundary; the in-memory adapter is owned code.
+  one message or read model that crosses the boundary. The composition-root test
+  is a collaboration test: it asserts that the root supplies both handlers with
+  the same owned adapter.
+- **Contract** — not present because the fixture has one adapter per port. Add a
+  contract suite when a second implementation can be handed to clients.
+- **True external-boundary integration** — not present because the in-memory
+  adapter is owned code and there is no third-party or system boundary.
 
 ## Adapting the skeleton
 
