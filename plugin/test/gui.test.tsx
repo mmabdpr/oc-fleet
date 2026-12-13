@@ -215,6 +215,13 @@ function createHarness(handlers: Record<string, Handler> = {}) {
 
     const toasts: Array<{ title?: string; description?: string; variant?: string }> = []
     const tabs: Array<{ server: string; id: string }> = []
+    const openShellTabs: Array<{ key: string; session?: { id: string; server: { id: string } } }> = [
+        { key: "draft-1" },
+        { key: "tab-other", session: { id: "ses_other", server: { id: "srv_1" } } },
+        { key: "tab-other-server", session: { id: "ses_current", server: { id: "srv_2" } } },
+        { key: "tab-current", session: { id: "ses_current", server: { id: "srv_1" } } },
+    ]
+    const tabList = vi.fn(() => openShellTabs)
     const dialogs = {
         alert: vi.fn(async (_options: unknown) => undefined),
         prompt: vi.fn(async (_options: unknown): Promise<string | undefined> => undefined),
@@ -258,6 +265,7 @@ function createHarness(handlers: Record<string, Handler> = {}) {
     const setup = {
         ...shell,
         id: "oc-fleet",
+        tabs: { open: shell.tabs.open, list: tabList },
         sessions: {
             current: vi.fn(() => undefined as GuiSession | undefined),
             list: vi.fn<() => Array<{ id: string; location?: { directory: string } }>>(() => []),
@@ -304,7 +312,7 @@ function createHarness(handlers: Record<string, Handler> = {}) {
         },
     }
 
-    return { bridge, calls, toasts, tabs, dialogs, handles, layout, view, registrations, setup, shell }
+    return { bridge, calls, toasts, tabs, dialogs, handles, layout, view, registrations, setup, shell, tabList }
 }
 
 function registration(harness: ReturnType<typeof createHarness>, token: unknown) {
@@ -439,6 +447,80 @@ describe("gui shell", () => {
         expect(harness.layout.side.toggle).not.toHaveBeenCalled()
         expect(harness.layout.close).not.toHaveBeenCalled()
         expect(harness.toasts.at(-1)?.description).toBe("board.notInitializedDetail")
+    })
+
+    it("opens the board as a popup for an Inbox-routed session with no shell tab", async () => {
+        // Arrange: Inbox routes the session without a shell tab, so the host
+        // would drop every side-region write.
+        const harness = createHarness({
+            ensure: () => ({ result: { ok: true, initialized: true, version: "1", protocol: 1 } }),
+            board_tasks: () => ({ result: [boardTask()] }),
+            status: () => ({ result: status() }),
+            loop: () => loopInfo(),
+        })
+        harness.setup.sessions.current.mockReturnValue(session())
+        harness.tabList.mockReturnValue([{ key: "tab-other", session: { id: "ses_other", server: { id: "srv_1" } } }])
+        plugin.setup!(harness.setup as never)
+        const commands = harness.registrations
+            .filter((item) => item.token === Command)
+            .map((item) => item.factory() as { id: string; run: () => unknown })
+        const open = commands.find((item) => item.id === "open")!
+
+        // Act
+        open.run()
+        await flush()
+
+        // Assert
+        expect(harness.layout.side.toggle).not.toHaveBeenCalled()
+        expect(harness.layout.open).not.toHaveBeenCalled()
+        expect(harness.handles).toHaveLength(1)
+        const opened = harness.handles[0]
+        const mounted = mount(() => opened.render(opened.handle))
+        try {
+            await flush()
+            expect(mounted.container.textContent).toContain("Fleet board")
+            expect(mounted.container.textContent).toContain("T-0001")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("opens the Inbox board from the titlebar item without a shell tab", async () => {
+        // Arrange
+        const harness = createHarness({ ensure: () => ({ result: { ok: true, initialized: true } }) })
+        harness.setup.sessions.current.mockReturnValue(session())
+        harness.tabList.mockReturnValue([])
+        plugin.setup!(harness.setup as never)
+
+        // Act
+        await registration(harness, TitlebarItem).run!()
+        await flush()
+
+        // Assert
+        expect(harness.layout.side.toggle).not.toHaveBeenCalled()
+        expect(harness.handles).toHaveLength(1)
+    })
+
+    it("keeps the Inbox board in a popup when the view toggle cannot use a side region", async () => {
+        // Arrange
+        const harness = createHarness({ ensure: () => ({ result: { ok: true, initialized: true } }) })
+        harness.setup.sessions.current.mockReturnValue(session())
+        harness.tabList.mockReturnValue([])
+        harness.view.value = { mode: "popup" }
+        plugin.setup!(harness.setup as never)
+        const commands = harness.registrations
+            .filter((item) => item.token === Command)
+            .map((item) => item.factory() as { id: string; run: () => unknown })
+        const view = commands.find((item) => item.id === "view")!
+
+        // Act
+        view.run()
+        await flush()
+
+        // Assert
+        expect(harness.layout.side.toggle).not.toHaveBeenCalled()
+        expect(harness.handles).toHaveLength(1)
+        expect(harness.toasts.at(-1)?.description).toBe("board.popupLayout")
     })
 
     it("clears a stored board tab when the board is opened in a workspace without one", async () => {
