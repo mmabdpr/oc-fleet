@@ -959,11 +959,6 @@ internal sealed class FleetBoardStatusSource(
     OcFleet.Core.IBoardSource boards,
     IBoardStatusReadPort statusRead) : IBoardStatusSource
 {
-    public FleetBoardStatusSource(OcFleet.Core.IBoardSource boards)
-        : this(boards, new FleetBoardStatusReadPort(boards))
-    {
-    }
-
     public BoardStatus Status(string root)
     {
         var status = statusRead.ReadStatus(root).Status;

@@ -714,7 +714,9 @@ public sealed class LoopCoverageTests
         _ = loop.Pause("maintenance");
 
         // Act
-        var status = new FleetBoardStatusSource(new SqliteBoardSource(new SystemGitProbe())).Status(repo.Root);
+        var status = new FleetBoardStatusSource(
+            new SqliteBoardSource(new SystemGitProbe()),
+            new FleetBoardStatusReadPort(new SqliteBoardSource(new SystemGitProbe()))).Status(repo.Root);
 
         // Assert
         Assert.True(status.Paused);
@@ -815,7 +817,9 @@ public sealed class LoopCoverageTests
             processes,
             clock,
             new StopRequestState(),
-            new FleetBoardStatusSource(new SqliteBoardSource(new SystemGitProbe())),
+            new FleetBoardStatusSource(
+                new SqliteBoardSource(new SystemGitProbe()),
+                new FleetBoardStatusReadPort(new SqliteBoardSource(new SystemGitProbe()))),
             new FleetConfigLoader(),
             new DaemonStore(fileSystem, clock));
     }
