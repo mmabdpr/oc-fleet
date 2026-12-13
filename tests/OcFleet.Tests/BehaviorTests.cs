@@ -238,9 +238,9 @@ public sealed class BehaviorTests
     public void ClaimNextClaimsAnotherTaskWhenOneWorktreeCreationFails()
     {
         using var repo = new TestRepo();
-        var config = FleetConfig.Load(repo.Root);
+        var config = FleetConfig.Load(repo.Root, TestFiles.FileSystem);
         config.Wip.Doing = 2;
-        config.Save(repo.Root);
+        config.Save(repo.Root, TestFiles.FileSystem);
         var board = TestBoards.Open(repo.Root);
         var blocked = AddReady(board, "conflicting branch", "src/conflict.cs", priority: 10);
         var other = AddReady(board, "claimable", "src/claimable.cs", priority: 20);
@@ -290,7 +290,7 @@ public sealed class BehaviorTests
             repo.Root,
             "printf '%s' '{\"models\":{\"primary\":{\"status\":\"exhausted\"},\"secondary\":{\"status\":\"ok\"}}}'");
 
-        var config = FleetConfig.Load(repo.Root);
+        var config = FleetConfig.Load(repo.Root, TestFiles.FileSystem);
         config.QuotaProbe = ["/bin/sh", script];
         config.ReviewModels = new ReviewModels
         {
@@ -298,9 +298,9 @@ public sealed class BehaviorTests
             Secondary = "secondary-model",
             Fallback = "fallback-model",
         };
-        config.Save(repo.Root);
+        config.Save(repo.Root, TestFiles.FileSystem);
 
-        var plan = FleetQuota.Probe(repo.Root, TestClocks.Real(), TestProcesses.Runner(), refresh: true);
+        var plan = FleetQuota.Probe(repo.Root, TestClocks.Real(), TestProcesses.Runner(), TestFiles.FileSystem, refresh: true);
         Assert.True(plan.ProbeOk, plan.ProbeError);
         Assert.False(plan.Degraded);
         var selected = FleetQuota.PickReviewers(plan, 2);
@@ -324,7 +324,7 @@ public sealed class BehaviorTests
             repo.Root,
             $"touch \"{marker}\"\nprintf '%s' '{{\"models\":{{\"primary\":{{\"status\":\"ok\"}}}}}}'");
 
-        var config = FleetConfig.Load(repo.Root);
+        var config = FleetConfig.Load(repo.Root, TestFiles.FileSystem);
         config.QuotaProbe = ["/bin/sh", script];
         config.ReviewModels = new ReviewModels
         {
@@ -332,19 +332,19 @@ public sealed class BehaviorTests
             Secondary = "secondary-model",
             Fallback = "fallback-model",
         };
-        config.Save(repo.Root);
+        config.Save(repo.Root, TestFiles.FileSystem);
 
-        var unprobed = FleetQuota.Cached(repo.Root, TestClocks.Real());
+        var unprobed = FleetQuota.Cached(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
         Assert.False(File.Exists(marker));
         Assert.False(unprobed.Cached);
         Assert.Equal("quota has not been probed yet", unprobed.Reason);
 
-        var fresh = FleetQuota.Probe(repo.Root, TestClocks.Real(), TestProcesses.Runner(), refresh: true);
+        var fresh = FleetQuota.Probe(repo.Root, TestClocks.Real(), TestProcesses.Runner(), TestFiles.FileSystem, refresh: true);
         Assert.True(fresh.ProbeOk, fresh.ProbeError);
         Assert.True(File.Exists(marker));
         File.Delete(marker);
 
-        var cached = FleetQuota.Cached(repo.Root, TestClocks.Real());
+        var cached = FleetQuota.Cached(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
         Assert.True(cached.Cached);
         Assert.True(cached.ProbeOk);
         Assert.False(File.Exists(marker));
@@ -362,16 +362,16 @@ public sealed class BehaviorTests
         using var repo = new TestRepo();
         var script = WriteProbeScript(repo.Root, "printf '%s' '{\"models\":{\"primary\":{\"status\":\"ok\"}}}'");
 
-        var config = FleetConfig.Load(repo.Root);
+        var config = FleetConfig.Load(repo.Root, TestFiles.FileSystem);
         config.QuotaProbe = ["/bin/sh", script];
         config.ReviewModels = new ReviewModels
         {
             Primary = "primary-model",
             Fallback = "fallback-model",
         };
-        config.Save(repo.Root);
+        config.Save(repo.Root, TestFiles.FileSystem);
 
-        var plan = FleetQuota.Probe(repo.Root, TestClocks.Real(), TestProcesses.Runner(), refresh: true);
+        var plan = FleetQuota.Probe(repo.Root, TestClocks.Real(), TestProcesses.Runner(), TestFiles.FileSystem, refresh: true);
 
         Assert.True(plan.ProbeOk, plan.ProbeError);
         Assert.Equal(["primary"], plan.Healthy.Select(item => item.Family));

@@ -1193,7 +1193,7 @@ public sealed class FleetBoardCoverageTests
                 "oc-fleet-board-coverage-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(Root);
             Config = new FleetConfig { Wip = new WipConfig { Doing = wipDoing } };
-            Config.Save(Root);
+            Config.Save(Root, TestFiles.FileSystem);
             Factory = new FleetDbContextFactory(Root, create: true);
             Factory.EnsureCreated();
             if (seedMeta)
@@ -1330,7 +1330,7 @@ public sealed class FleetBoardCoverageTests
             string? mergeable = null,
             string? mergeState = null)
         {
-            _ = new FleetDeliveries(Root, TestClocks.Real()).Save(new DeliveryRecord
+            _ = new FleetDeliveries(Root, TestClocks.Real(), TestFiles.FileSystem).Save(new DeliveryRecord
             {
                 TaskId = taskId,
                 Branch = $"fleet/{taskId}",

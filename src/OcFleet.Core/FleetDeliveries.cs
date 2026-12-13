@@ -250,14 +250,9 @@ public sealed class FleetDeliveries : IDeliveryReadPort, IDeliveryWritePort
     private readonly string _path;
     private readonly string _lockPath;
     private readonly IClock _clock;
-    private readonly IDeliveryFileSystem _files;
+    private readonly IFleetFileSystem _files;
 
-    public FleetDeliveries(string root, IClock clock)
-        : this(root, clock, SystemDeliveryFileSystem.Instance)
-    {
-    }
-
-    internal FleetDeliveries(string root, IClock clock, IDeliveryFileSystem files)
+    public FleetDeliveries(string root, IClock clock, IFleetFileSystem files)
     {
         _clock = clock;
         _files = files;
@@ -312,7 +307,7 @@ public sealed class FleetDeliveries : IDeliveryReadPort, IDeliveryWritePort
 
     private DeliveryBook Load()
     {
-        if (!_files.Exists(_path))
+        if (!_files.FileExists(_path))
         {
             return new DeliveryBook();
         }

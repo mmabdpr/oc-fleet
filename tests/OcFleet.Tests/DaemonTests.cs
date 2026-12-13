@@ -1579,7 +1579,7 @@ public sealed class DaemonTests
         using var repo = new TempRepo();
         _ = FleetInitializer.Initialize(repo.Root, new SystemClock(), new SystemGitProbe(), TestFiles.FileSystem, "main", null, false);
 
-        Assert.Equal(repo.Root, new FleetRootLocator(new SystemGitProbe()).Find(repo.Root));
+        Assert.Equal(repo.Root, new FleetRootLocator(new SystemGitProbe(), TestFiles.FileSystem).Find(repo.Root));
     }
 
     [Fact]
@@ -1588,7 +1588,7 @@ public sealed class DaemonTests
         var directory = NewTempDirectory();
         try
         {
-            Assert.Equal(30, new FleetConfigLoader().Load(directory).PollSeconds);
+            Assert.Equal(30, new FleetConfigLoader(TestFiles.FileSystem).Load(directory).PollSeconds);
         }
         finally
         {

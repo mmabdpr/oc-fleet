@@ -102,7 +102,14 @@ internal sealed class RecordingFileSystem : IFleetFileSystem
         return _inner.OpenExclusive(path);
     }
 
-    public int ProcessId => _inner.ProcessId;
+    public int ProcessId
+    {
+        get
+        {
+            Calls.Add("process-id");
+            return _inner.ProcessId;
+        }
+    }
 
     public string NewLine => _inner.NewLine;
 

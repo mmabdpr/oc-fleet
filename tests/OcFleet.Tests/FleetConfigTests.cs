@@ -11,7 +11,7 @@ public sealed class FleetConfigTests : IDisposable
     [Fact]
     public void MissingConfigUsesDefaultsWithoutModelIds()
     {
-        var config = FleetConfig.Load(_root);
+        var config = FleetConfig.Load(_root, TestFiles.FileSystem);
 
         Assert.False(config.ReviewModels.IsConfigured);
         Assert.Null(config.ReviewModels.Primary);
@@ -50,8 +50,8 @@ public sealed class FleetConfigTests : IDisposable
             },
         };
 
-        config.Save(_root);
-        var loaded = FleetConfig.Load(_root);
+        config.Save(_root, TestFiles.FileSystem);
+        var loaded = FleetConfig.Load(_root, TestFiles.FileSystem);
 
         Assert.True(loaded.ReviewModels.IsConfigured);
         Assert.Equal("probe-primary", loaded.QuotaStatusKeys.Primary);

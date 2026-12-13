@@ -17,7 +17,7 @@ internal static class Composition
         var store = new DaemonStore(fileSystem, clock);
         var git = new SystemGitProbe();
         var processRunner = new SystemProcessRunner();
-        var roots = new FleetRootLocator(git);
+        var roots = new FleetRootLocator(git, fleetFiles);
         var boardSource = new SqliteBoardSource(
             git,
             processRunner,
@@ -26,7 +26,7 @@ internal static class Composition
             clock);
         var boardReads = new FleetBoardStatusReadPort(boardSource);
         var boards = new FleetBoardStatusSource(boardSource, boardReads, fleetFiles, clock);
-        var configs = new FleetConfigLoader();
+        var configs = new FleetConfigLoader(fleetFiles);
         var processes = new SystemProcessPort();
         return new DaemonHost(
             new SystemConsole(),

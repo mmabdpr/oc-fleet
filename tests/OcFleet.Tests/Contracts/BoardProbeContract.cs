@@ -103,7 +103,7 @@ public abstract class BoardProbeContract : IDisposable
 /// </summary>
 public sealed class SqliteBoardProbeContract : BoardProbeContract
 {
-    protected override IBoardProbe CreateProbe() => new SqliteBoardProbe();
+    protected override IBoardProbe CreateProbe() => new SqliteBoardProbe(TestFiles.FileSystem);
 
     protected override void ArrangeMissingBoard(string root)
     {
@@ -138,7 +138,7 @@ public sealed class SqliteBoardProbeContract : BoardProbeContract
         {
             return MemoryBoardState.Empty;
         }
-        return FleetRoot.HasBoard(root) ? MemoryBoardState.Initialized : MemoryBoardState.Corrupt;
+        return FleetRoot.HasBoard(root, TestFiles.FileSystem) ? MemoryBoardState.Initialized : MemoryBoardState.Corrupt;
     }
 }
 

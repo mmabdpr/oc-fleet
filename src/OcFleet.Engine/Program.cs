@@ -236,7 +236,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
             clock,
             new SqliteBoardSource(boardGit, processRunner, deliveryProcess, fileSystem, clock),
             new SqliteBoardStoreFactory(),
-            new SqliteBoardProbe(),
+            new SqliteBoardProbe(fileSystem),
             boardGit,
             boardGitProbe,
             processRunner,
@@ -279,7 +279,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
     public IEngine Create(string root) => new FleetEngine(
         root,
         new EnginePorts(
-            new FleetBoardSource(_paths, _boards, _clock),
+            new FleetBoardSource(_paths, _boards, _clock, _fileSystem),
             _paths,
             _environment,
             _git,
@@ -295,7 +295,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
             new FleetRuleReviewsPort(root, _clock, _fileSystem),
             new FleetBoardReviewsPort(root, _clock, _boards, _probe, _fileSystem),
             new FleetInitializerPort(_stores, _boardGitProbe, _fileSystem, _clock),
-            new FleetQuotaPort(_processRunner, _clock)));
+            new FleetQuotaPort(_processRunner, _clock, _fileSystem)));
 }
 
 internal sealed record EnginePorts(
@@ -1759,12 +1759,12 @@ internal interface IEnginePaths
     string BoardPath(string root);
 }
 
-internal sealed class FleetRootPaths : IEnginePaths
+internal sealed class FleetRootPaths(IFleetFileSystem files) : IEnginePaths
 {
     public string Resolve(string root) =>
         Path.TrimEndingDirectorySeparator(Path.GetFullPath(FleetRoot.ExpandHome(root)));
 
-    public bool HasBoard(string root) => FleetRoot.HasBoard(root);
+    public bool HasBoard(string root) => FleetRoot.HasBoard(root, files);
 
     public bool FileExists(string path) => File.Exists(path);
 
@@ -1825,9 +1825,9 @@ internal interface IEngineConfigPort
     FleetConfig Load(string root);
 }
 
-internal sealed class FleetConfigLoader : IEngineConfigPort
+internal sealed class FleetConfigLoader(IFleetFileSystem files) : IEngineConfigPort
 {
-    public FleetConfig Load(string root) => FleetConfig.Load(root);
+    public FleetConfig Load(string root) => FleetConfig.Load(root, files);
 }
 
 internal interface IEngineBoardSource
@@ -1840,12 +1840,18 @@ internal sealed class FleetBoardSource : IEngineBoardSource
     private readonly IEnginePaths _paths;
     private readonly IBoardSource _boards;
     private readonly IClock _clock;
+    private readonly IFleetFileSystem _files;
 
-    public FleetBoardSource(IEnginePaths paths, IBoardSource boards, IClock clock)
+    public FleetBoardSource(
+        IEnginePaths paths,
+        IBoardSource boards,
+        IClock clock,
+        IFleetFileSystem files)
     {
         _paths = paths;
         _boards = boards;
         _clock = clock;
+        _files = files;
     }
 
     public IEngineBoard? Open(string root)
@@ -1856,7 +1862,7 @@ internal sealed class FleetBoardSource : IEngineBoardSource
         }
 
         var board = _boards.Open(root);
-        var deliveryQueries = new DeliveryQueryHandler(new FleetDeliveries(root, _clock));
+        var deliveryQueries = new DeliveryQueryHandler(new FleetDeliveries(root, _clock, _files));
         var queries = new BoardQueryHandler(new FleetBoardReadAdapter(board));
         var commands = new BoardCommandHandler(new FleetBoardWriteAdapter(board));
         var taskCommands = new BoardTaskCommandHandler(new FleetBoardTaskCommandAdapter(board));
@@ -2525,7 +2531,7 @@ internal sealed class FleetBoardReviewsPort : IEngineBoardReviewsPort
         IClock clock,
         IBoardSource boards,
         IFleetFileSystem files)
-        : this(root, clock, boards, new SqliteBoardProbe(), files)
+        : this(root, clock, boards, new SqliteBoardProbe(files), files)
     {
     }
 
@@ -2587,7 +2593,7 @@ internal sealed class FleetLoopPort : IEngineLoopPort
     private readonly IFleetFileSystem _files;
 
     public FleetLoopPort(string root, IClock clock, IBoardSource boards, IFleetFileSystem files)
-        : this(root, clock, boards, new SqliteBoardProbe(), files)
+        : this(root, clock, boards, new SqliteBoardProbe(files), files)
     {
     }
 
@@ -2748,12 +2754,13 @@ internal interface IEngineQuotaPort
 
 internal sealed class FleetQuotaPort(
     IProcessRunner processes,
-    IClock clock) : IEngineQuotaPort
+    IClock clock,
+    IFleetFileSystem files) : IEngineQuotaPort
 {
     public QuotaPlan Probe(string root, bool refresh, int? maxAgeSeconds) =>
-        FleetQuota.Probe(root, clock, processes, refresh, maxAgeSeconds);
+        FleetQuota.Probe(root, clock, processes, files, refresh, maxAgeSeconds);
 
-    public QuotaPlan Cached(string root) => FleetQuota.Cached(root, clock);
+    public QuotaPlan Cached(string root) => FleetQuota.Cached(root, clock, files);
 
     public IReadOnlyList<ReviewerChoice> PickReviewers(QuotaPlan plan, int count) =>
         FleetQuota.PickReviewers(plan, count);

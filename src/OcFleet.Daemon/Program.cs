@@ -860,9 +860,9 @@ internal interface IRootLocator
     string Find(string? explicitRoot);
 }
 
-internal sealed class FleetRootLocator(IGitProbe git) : IRootLocator
+internal sealed class FleetRootLocator(IGitProbe git, IFleetFileSystem files) : IRootLocator
 {
-    public string Find(string? explicitRoot) => FleetRoot.Find(explicitRoot, git);
+    public string Find(string? explicitRoot) => FleetRoot.Find(explicitRoot, git, files);
 }
 
 internal interface IDaemonFileSystem
@@ -935,9 +935,9 @@ internal interface IConfigLoader
     FleetConfig Load(string root);
 }
 
-internal sealed class FleetConfigLoader : IConfigLoader
+internal sealed class FleetConfigLoader(IFleetFileSystem files) : IConfigLoader
 {
-    public FleetConfig Load(string root) => FleetConfig.Load(root);
+    public FleetConfig Load(string root) => FleetConfig.Load(root, files);
 }
 
 internal interface IBoardStatusSource
@@ -965,7 +965,7 @@ internal sealed class FleetBoardStatusSource(
     public BoardStatus Status(string root)
     {
         var status = statusRead.ReadStatus(root).Status;
-        var pause = new FleetLoop(root, clock, boards, new SqliteBoardProbe(), files).PauseState();
+        var pause = new FleetLoop(root, clock, boards, new SqliteBoardProbe(files), files).PauseState();
         if (!pause.Paused)
         {
             return status;

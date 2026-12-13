@@ -824,7 +824,7 @@ public sealed class LoopCoverageTests
                 new FleetBoardStatusReadPort(TestBoards.Source(new SystemGitProbe())),
                 TestFiles.FileSystem,
                 clock),
-            new FleetConfigLoader(),
+            new FleetConfigLoader(TestFiles.FileSystem),
             new DaemonStore(fileSystem, clock));
     }
 

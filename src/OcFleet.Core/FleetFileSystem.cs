@@ -98,67 +98,6 @@ public sealed class SystemFleetFileSystem : IFleetFileSystem
 }
 
 /// <summary>
-/// Narrow read port the config store needs; the real adapter delegates to the
-/// shared filesystem port so config reads stay on the same boundary.
-/// </summary>
-internal interface IConfigFile
-{
-    bool Exists(string path);
-
-    string ReadAllText(string path);
-}
-
-internal sealed class SystemConfigFile(IFleetFileSystem files) : IConfigFile
-{
-    public bool Exists(string path) => files.FileExists(path);
-
-    public string ReadAllText(string path) => files.ReadAllText(path);
-}
-
-/// <summary>
-/// Narrow filesystem port for the delivery book. It differs from
-/// <see cref="IFleetFileSystem"/> only by exposing the process id used to name
-/// the atomic temporary file, so the delivery store keeps its own small port.
-/// </summary>
-internal interface IDeliveryFileSystem
-{
-    bool Exists(string path);
-
-    string ReadAllText(string path);
-
-    void CreateDirectory(string directory);
-
-    void WriteAllText(string path, string contents);
-
-    void Move(string source, string destination);
-
-    Stream OpenExclusive(string path);
-
-    int ProcessId { get; }
-}
-
-internal sealed class SystemDeliveryFileSystem : IDeliveryFileSystem
-{
-    public static SystemDeliveryFileSystem Instance { get; } = new();
-
-    public bool Exists(string path) => File.Exists(path);
-
-    public string ReadAllText(string path) => File.ReadAllText(path);
-
-    public void CreateDirectory(string directory) => Directory.CreateDirectory(directory);
-
-    public void WriteAllText(string path, string contents) => File.WriteAllText(path, contents);
-
-    public void Move(string source, string destination) =>
-        File.Move(source, destination, overwrite: true);
-
-    public Stream OpenExclusive(string path) =>
-        new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-
-    public int ProcessId => Environment.ProcessId;
-}
-
-/// <summary>
 /// Narrow filesystem port for attachment bytes. The abstraction differs from
 /// <see cref="IFleetFileSystem"/> because attachment reads need byte access,
 /// metadata, atomic create-new writes, directory enumeration, and symlink
