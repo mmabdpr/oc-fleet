@@ -67,6 +67,7 @@ import {
     columnScrollLeft,
     detailHeader,
     detailStatusLine,
+    displayWidth,
     distributionLine,
     eventLine,
     fitLine,
@@ -446,7 +447,8 @@ function BoardPanel(props: {
     // The error text shares a row with the retry affordance, so it gets the
     // columns the action and the flex gap leave behind. The row also wraps as
     // a backstop for panes narrower than the action itself.
-    const errorWidth = () => Math.max(1, contentWidth() - "[ retry ]".length - 1)
+    const retryLabel = "[ retry ]"
+    const errorWidth = () => Math.max(1, contentWidth() - displayWidth(retryLabel) - 1)
     const tickColor = () => {
         const tone = needsTickTone(board().status)
         return tone === "success" ? successColor : tone === "warning" ? warningColor : muted
@@ -536,7 +538,7 @@ function BoardPanel(props: {
                         <box flexDirection="row" gap={1} flexWrap="wrap">
                             <text fg={errorColor}>{line(error(), errorWidth())}</text>
                             <text fg={accent} onMouseDown={() => void controller.ensureAndRefresh()}>
-                                [ retry ]
+                                {retryLabel}
                             </text>
                         </box>
                     )}
@@ -794,9 +796,10 @@ export function DetailView(props: {
     const heading = ctx.theme.text.feedback?.info?.base ?? text
     const accent = ctx.theme.text.feedback?.info?.base ?? text
     const errorColor = ctx.theme.text.feedback?.error?.base ?? text
-    // Detail rows are single display lines. Fit them to the panel width so a
-    // long title, path, or URL cannot overprint the scrollbox edge.
-    const fit = (value: string) => fitLine(value, props.width ?? Number(ctx.renderer.width))
+    // Detail rows are single display lines. Fit them to the panel width minus
+    // the scrollbox's right padding so the longest row cannot touch the
+    // scrollbar gutter.
+    const fit = (value: string) => fitLine(value, (props.width ?? Number(ctx.renderer.width)) - 1)
     // The blocked reason keeps its authored line breaks but each row is
     // bounded, so its intentional multi-line rendering cannot overflow.
     const fitMultiline = (value: string) =>

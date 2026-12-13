@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import type { BoardStatus, BoardTask, ReviewRecord, TaskEventRecord, VerificationRecord } from "../src/tui-types.ts"
+import { truncate } from "../src/tui-format.ts"
 import {
     attachmentLine,
     blockedRow,
@@ -178,6 +179,64 @@ test("a wide-character line that exactly fits is unchanged", () => {
     assert.equal(line, value)
 })
 
+test("wide and emoji presentation code points measure two columns", () => {
+    // Arrange
+    const glyphs = [
+        "\u231a",
+        "\u231b",
+        "\u23e9",
+        "\u23ec",
+        "\u25fd",
+        "\u25fe",
+        "\u2614",
+        "\u2615",
+        "\u2648",
+        "\u2653",
+        "\u26a1",
+        "\u2705",
+        "\u2728",
+        "\u274c",
+        "\u2b1b",
+        "\u2b1c",
+        "\u2b50",
+        "\u2b55",
+        "\u{1f000}",
+        "\u{1f02f}",
+        "\u{1f100}",
+        "\u{1f1ff}",
+        "\u{1f200}",
+        "\u{1f2ff}",
+        "\u{1f7e0}",
+        "\u{1f7eb}",
+        "\u4dc0",
+        "\u4dff",
+        "\u{16fe0}",
+        "\u{16fe3}",
+        "\u{17000}",
+        "\u{187ff}",
+    ]
+
+    // Act
+    const widths = glyphs.map((glyph) => displayWidth(glyph))
+
+    // Assert
+    assert.deepEqual(
+        widths,
+        glyphs.map(() => 2),
+    )
+})
+
+test("a combining mark inside a wide range still takes no display columns", () => {
+    // Arrange
+    const value = "\u{16fe4}"
+
+    // Act
+    const width = displayWidth(value)
+
+    // Assert
+    assert.equal(width, 0)
+})
+
 test("truncation never splits a surrogate pair", () => {
     // Arrange
     const value = "🚀🚀"
@@ -189,6 +248,87 @@ test("truncation never splits a surrogate pair", () => {
     assert.equal(line, "🚀…")
     assert.deepEqual(Array.from(line), ["🚀", "…"])
     assert.equal(displayWidth(line), 3)
+})
+
+test("truncate never splits a surrogate pair at a fixed limit", () => {
+    // Arrange
+    const value = "ab🚀cd"
+
+    // Act
+    const line = truncate(value, 4)
+
+    // Assert
+    assert.equal(line, "ab…")
+    assert.deepEqual(Array.from(line), ["a", "b", "…"])
+})
+
+test("truncate drops a trailing combining mark before the ellipsis", () => {
+    // Arrange
+    const value = "e\u0301xy"
+
+    // Act
+    const line = truncate(value, 2)
+
+    // Assert
+    assert.equal(line, "e…")
+    assert.equal(displayWidth(line), 2)
+})
+
+test("truncate drops a dangling joiner before the ellipsis", () => {
+    // Arrange
+    const value = "👩\u200d💻"
+
+    // Act
+    const line = truncate(value, 3)
+
+    // Assert
+    assert.equal(line, "👩…")
+    assert.equal(displayWidth(line), 3)
+})
+
+test("truncate leaves only the ellipsis when a wide glyph exceeds the budget", () => {
+    // Arrange
+    const value = "🚀x"
+
+    // Act
+    const line = truncate(value, 2)
+
+    // Assert
+    assert.equal(line, "…")
+})
+
+test("truncation drops a dangling joiner before the ellipsis", () => {
+    // Arrange
+    const value = "👩\u200d💻"
+
+    // Act
+    const line = fitLine(value, 3)
+
+    // Assert
+    assert.equal(line, "👩…")
+    assert.equal(displayWidth(line), 3)
+})
+
+test("a NaN width collapses to one column instead of returning the value", () => {
+    // Arrange
+    const value = "blocked"
+
+    // Act
+    const line = fitLine(value, Number.NaN)
+
+    // Assert
+    assert.equal(line, "…")
+})
+
+test("an infinite width collapses to one column instead of returning the value", () => {
+    // Arrange
+    const value = "blocked"
+
+    // Act
+    const line = fitLine(value, Number.POSITIVE_INFINITY)
+
+    // Assert
+    assert.equal(line, "…")
 })
 
 test("combining marks take no display columns", () => {
@@ -235,7 +375,17 @@ test("an empty value has zero display width", () => {
 
     // Assert
     assert.equal(width, 0)
-    assert.equal(fitLine(value, 4), "")
+})
+
+test("an empty value fits any pane unchanged", () => {
+    // Arrange
+    const value = ""
+
+    // Act
+    const line = fitLine(value, 4)
+
+    // Assert
+    assert.equal(line, "")
 })
 
 test("an idle board reports no pending tick", () => {
