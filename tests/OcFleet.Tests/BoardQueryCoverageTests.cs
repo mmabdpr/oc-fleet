@@ -258,9 +258,7 @@ public sealed class BoardQueryCoverageTests
         // Arrange
         using var repo = new TempRepo();
         var port = new FakeReadPort();
-        var adapter = new OcFleet.Cli.FleetBoardAdapter(
-            TestBoards.Open(repo.Root),
-            new BoardQueryHandler(port));
+        var adapter = CliAdapter(repo, port);
 
         // Act
         var status = adapter.StatusSummary();
@@ -276,9 +274,7 @@ public sealed class BoardQueryCoverageTests
         // Arrange
         using var repo = new TempRepo();
         var port = new FakeReadPort { Tasks = [FleetTaskFor("T-0007")] };
-        var adapter = new OcFleet.Cli.FleetBoardAdapter(
-            TestBoards.Open(repo.Root),
-            new BoardQueryHandler(port));
+        var adapter = CliAdapter(repo, port);
 
         // Act
         var tasks = adapter.ListTasks(TaskStatus.Ready, ready: true, limit: 1);
@@ -297,9 +293,7 @@ public sealed class BoardQueryCoverageTests
         // Arrange
         using var repo = new TempRepo();
         var port = new FakeReadPort();
-        var adapter = new OcFleet.Cli.FleetBoardAdapter(
-            TestBoards.Open(repo.Root),
-            new BoardQueryHandler(port));
+        var adapter = CliAdapter(repo, port);
 
         // Act
         var task = adapter.GetTask("T-0009", includeReviews: true);
@@ -317,9 +311,7 @@ public sealed class BoardQueryCoverageTests
         // Arrange
         using var repo = new TempRepo();
         var port = new FakeReadPort();
-        var adapter = new OcFleet.Cli.FleetBoardAdapter(
-            TestBoards.Open(repo.Root),
-            new BoardQueryHandler(port));
+        var adapter = CliAdapter(repo, port);
 
         // Act
         var output = adapter.Render("text");
@@ -335,9 +327,7 @@ public sealed class BoardQueryCoverageTests
         // Arrange
         using var repo = new TempRepo();
         var port = new FakeReadPort();
-        var adapter = new OcFleet.Engine.FleetBoardAdapter(
-            TestBoards.Open(repo.Root),
-            new BoardQueryHandler(port));
+        var adapter = EngineAdapter(repo, port);
 
         // Act
         var status = adapter.StatusSummary();
@@ -353,9 +343,7 @@ public sealed class BoardQueryCoverageTests
         // Arrange
         using var repo = new TempRepo();
         var port = new FakeReadPort { Tasks = [FleetTaskFor("T-0007")] };
-        var adapter = new OcFleet.Engine.FleetBoardAdapter(
-            TestBoards.Open(repo.Root),
-            new BoardQueryHandler(port));
+        var adapter = EngineAdapter(repo, port);
 
         // Act
         var tasks = adapter.ListTasks(
@@ -381,9 +369,7 @@ public sealed class BoardQueryCoverageTests
         // Arrange
         using var repo = new TempRepo();
         var port = new FakeReadPort();
-        var adapter = new OcFleet.Engine.FleetBoardAdapter(
-            TestBoards.Open(repo.Root),
-            new BoardQueryHandler(port));
+        var adapter = EngineAdapter(repo, port);
 
         // Act
         var task = adapter.GetTask("T-0009", includeReviews: true, includeAttachments: true);
@@ -402,9 +388,7 @@ public sealed class BoardQueryCoverageTests
         // Arrange
         using var repo = new TempRepo();
         var port = new FakeReadPort();
-        var adapter = new OcFleet.Engine.FleetBoardAdapter(
-            TestBoards.Open(repo.Root),
-            new BoardQueryHandler(port));
+        var adapter = EngineAdapter(repo, port);
 
         // Act
         var cards = adapter.BoardTasks();
@@ -420,9 +404,7 @@ public sealed class BoardQueryCoverageTests
         // Arrange
         using var repo = new TempRepo();
         var port = new FakeReadPort();
-        var adapter = new OcFleet.Engine.FleetBoardAdapter(
-            TestBoards.Open(repo.Root),
-            new BoardQueryHandler(port));
+        var adapter = EngineAdapter(repo, port);
 
         // Act
         var output = adapter.Render("text");
@@ -430,6 +412,24 @@ public sealed class BoardQueryCoverageTests
         // Assert
         Assert.Contains(repo.Root, output, StringComparison.Ordinal);
         Assert.Equal(["ReadStatus", "ReadBoardCards"], port.Calls);
+    }
+
+    private static OcFleet.Cli.FleetBoardAdapter CliAdapter(TempRepo repo, IBoardReadPort port)
+    {
+        var board = TestBoards.Open(repo.Root);
+        return new(
+            board,
+            new BoardQueryHandler(port),
+            new BoardCommandHandler(new FleetBoardWriteAdapter(board)));
+    }
+
+    private static OcFleet.Engine.FleetBoardAdapter EngineAdapter(TempRepo repo, IBoardReadPort port)
+    {
+        var board = TestBoards.Open(repo.Root);
+        return new(
+            board,
+            new BoardQueryHandler(port),
+            new BoardCommandHandler(new FleetBoardWriteAdapter(board)));
     }
 
     private static FleetTask FleetTaskFor(string id) => new()
