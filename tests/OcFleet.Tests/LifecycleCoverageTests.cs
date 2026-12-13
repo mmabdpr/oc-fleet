@@ -825,7 +825,7 @@ public sealed class LifecycleCoverageTests
         var board = TestBoards.Open(repo.Root);
         var claimed = ReviewNoCommitTask(board, "report only");
         var baseSha = GitRunner.Out(repo.Root, ["rev-parse", "origin/main"])!;
-        _ = new FleetDeliveries(repo.Root, TestClocks.Real()).Save(new DeliveryRecord
+        _ = new FleetDeliveries(repo.Root, TestClocks.Real(), TestFiles.FileSystem).Save(new DeliveryRecord
         {
             TaskId = claimed.Id,
             Branch = claimed.Branch!,
@@ -1430,9 +1430,9 @@ public sealed class LifecycleCoverageTests
 
     private static void Configure(string root, Action<FleetConfig> change)
     {
-        var config = FleetConfig.Load(root);
+        var config = FleetConfig.Load(root, TestFiles.FileSystem);
         change(config);
-        config.Save(root);
+        config.Save(root, TestFiles.FileSystem);
     }
 
     private static void SetState(string root, string taskId, Action<TaskEntity> mutate)

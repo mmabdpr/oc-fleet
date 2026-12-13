@@ -118,7 +118,7 @@ public sealed class GitPortTests
         var probe = new OcFleet.Engine.FleetCapacityProbe(git, TestFiles.FileSystem, TestClocks.Real());
 
         // Act
-        var plan = probe.Plan(temp.Root, FleetConfig.Load(temp.Root));
+        var plan = probe.Plan(temp.Root, FleetConfig.Load(temp.Root, TestFiles.FileSystem));
 
         // Assert
         Assert.Equal(3, plan.Snapshot.TrackedFiles);
@@ -135,7 +135,7 @@ public sealed class GitPortTests
         var probe = new OcFleet.Cli.SystemDoctorProbe(git, TestFiles.FileSystem, TestClocks.Real());
 
         // Act
-        var plan = probe.PlanCapacity(temp.Root, FleetConfig.Load(temp.Root));
+        var plan = probe.PlanCapacity(temp.Root, FleetConfig.Load(temp.Root, TestFiles.FileSystem));
 
         // Assert
         Assert.Equal(5, plan.Snapshot.TrackedFiles);

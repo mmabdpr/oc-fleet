@@ -31,7 +31,7 @@ public sealed class EngineTests
             new BoardQueryHandler(new FleetBoardReadAdapter(board)),
             new BoardCommandHandler(new FleetBoardWriteAdapter(board)),
             new DeliveryCommandHandler(board),
-            new DeliveryQueryHandler(new FleetDeliveries(board.Root, TestClocks.Real())),
+            new DeliveryQueryHandler(new FleetDeliveries(board.Root, TestClocks.Real(), TestFiles.FileSystem)),
             new BoardTaskCommandHandler(new FleetBoardTaskCommandAdapter(board)),
             new BoardDetailQueryHandler(new FleetBoardDetailReadAdapter(board)));
 
@@ -568,7 +568,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
-        var paths = new FleetRootPaths();
+        var paths = new FleetRootPaths(TestFiles.FileSystem);
 
         // Act
         var resolved = paths.Resolve(repo.Root + Path.DirectorySeparatorChar);
@@ -582,7 +582,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
-        var paths = new FleetRootPaths();
+        var paths = new FleetRootPaths(TestFiles.FileSystem);
 
         // Act
         var hasBoard = paths.HasBoard(repo.Root);
@@ -596,7 +596,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
-        var paths = new FleetRootPaths();
+        var paths = new FleetRootPaths(TestFiles.FileSystem);
         _ = FleetInitializer.Initialize(repo.Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
 
         // Act
@@ -611,7 +611,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
-        var paths = new FleetRootPaths();
+        var paths = new FleetRootPaths(TestFiles.FileSystem);
 
         // Act
         var boardPath = paths.BoardPath(repo.Root);
@@ -625,7 +625,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
-        var paths = new FleetRootPaths();
+        var paths = new FleetRootPaths(TestFiles.FileSystem);
 
         // Act
         var pausePath = paths.PausePath(repo.Root);
@@ -639,7 +639,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
-        var paths = new FleetRootPaths();
+        var paths = new FleetRootPaths(TestFiles.FileSystem);
         var markerDirectory = Path.Combine(repo.Root, FleetRoot.FleetDir);
         Directory.CreateDirectory(markerDirectory);
         var markerPath = Path.Combine(markerDirectory, "marker.txt");
@@ -742,7 +742,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var plain = new TempRepo(initialize: false);
-        var source = new FleetBoardSource(new FleetRootPaths(), TestBoards.Source(new SystemGitProbe()), TestClocks.Real());
+        var source = new FleetBoardSource(new FleetRootPaths(TestFiles.FileSystem), TestBoards.Source(new SystemGitProbe()), TestClocks.Real(), TestFiles.FileSystem);
 
         // Act
         var board = source.Open(plain.Root);
@@ -756,7 +756,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
-        var source = new FleetBoardSource(new FleetRootPaths(), TestBoards.Source(new SystemGitProbe()), TestClocks.Real());
+        var source = new FleetBoardSource(new FleetRootPaths(TestFiles.FileSystem), TestBoards.Source(new SystemGitProbe()), TestClocks.Real(), TestFiles.FileSystem);
         _ = FleetInitializer.Initialize(repo.Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
 
         // Act
@@ -2098,7 +2098,7 @@ public sealed class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var configs = new FleetConfigLoader();
+        var configs = new FleetConfigLoader(TestFiles.FileSystem);
 
         // Act
         var config = configs.Load(repo.Root);
@@ -2128,7 +2128,7 @@ public sealed class EngineTests
         var plain = NewTempDirectory();
         try
         {
-            var quota = new FleetQuotaPort(TestProcesses.Runner(), new SystemClock());
+            var quota = new FleetQuotaPort(TestProcesses.Runner(), new SystemClock(), TestFiles.FileSystem);
 
             // Act
             var plan = quota.Probe(plain, refresh: false, maxAgeSeconds: null);
@@ -2149,7 +2149,7 @@ public sealed class EngineTests
         var plain = NewTempDirectory();
         try
         {
-            var quota = new FleetQuotaPort(TestProcesses.Runner(), new SystemClock());
+            var quota = new FleetQuotaPort(TestProcesses.Runner(), new SystemClock(), TestFiles.FileSystem);
 
             // Act
             var plan = quota.Cached(plain);
@@ -2170,7 +2170,7 @@ public sealed class EngineTests
         var plain = NewTempDirectory();
         try
         {
-            var quota = new FleetQuotaPort(TestProcesses.Runner(), new SystemClock());
+            var quota = new FleetQuotaPort(TestProcesses.Runner(), new SystemClock(), TestFiles.FileSystem);
             var plan = quota.Probe(plain, refresh: false, maxAgeSeconds: null);
 
             // Act
@@ -2209,12 +2209,12 @@ public sealed class EngineTests
         var runner = TestProcesses.Runner();
         var clock = new SystemClock();
         var factory = new FleetEngineFactory(
-            new FleetRootPaths(),
+            new FleetRootPaths(TestFiles.FileSystem),
             new FleetGitRunner(git),
             new SystemEngineProcesses(runner),
             new SystemEngineEnvironment(),
             new FleetCapacityProbe(git, TestFiles.FileSystem, clock),
-            new FleetConfigLoader(),
+            new FleetConfigLoader(TestFiles.FileSystem),
             clock,
             runner,
             new SystemDeliveryProcess(runner, git),
@@ -2564,12 +2564,12 @@ public sealed class EngineTests
         var runner = TestProcesses.Runner();
         var clock = new SystemClock();
         var factory = new FleetEngineFactory(
-            new FleetRootPaths(),
+            new FleetRootPaths(TestFiles.FileSystem),
             new FleetGitRunner(git),
             new SystemEngineProcesses(runner),
             new SystemEngineEnvironment(),
             new FleetCapacityProbe(git, TestFiles.FileSystem, clock),
-            new FleetConfigLoader(),
+            new FleetConfigLoader(TestFiles.FileSystem),
             clock,
             runner,
             new SystemDeliveryProcess(runner, git),

@@ -25,23 +25,25 @@ public static class FleetRoot
     public const string SyncStateName = "state.json";
     public const string SyncLockName = "sync.lock";
 
-    public static string Find(string? explicitRoot, IGitProbe git) =>
+    public static string Find(string? explicitRoot, IGitProbe git, IFleetFileSystem files) =>
         Find(
             explicitRoot,
             Environment.GetEnvironmentVariable("FLEET_ROOT"),
             Environment.CurrentDirectory,
-            git);
+            git,
+            files);
 
     internal static string Find(
         string? explicitRoot,
         string? environmentRoot,
         string currentDirectory,
-        IGitProbe git)
+        IGitProbe git,
+        IFleetFileSystem files)
     {
         if (!string.IsNullOrWhiteSpace(explicitRoot))
         {
             var root = Path.GetFullPath(ExpandHome(explicitRoot));
-            if (!HasBoard(root))
+            if (!HasBoard(root, files))
             {
                 throw new FleetException(
                     $"no fleet board under {root} (run `fleetctl init`)",
@@ -54,7 +56,7 @@ public static class FleetRoot
         if (!string.IsNullOrWhiteSpace(environmentRoot))
         {
             var root = Path.GetFullPath(ExpandHome(environmentRoot));
-            if (HasBoard(root))
+            if (HasBoard(root, files))
             {
                 return root;
             }
@@ -64,7 +66,7 @@ public static class FleetRoot
         var directory = new DirectoryInfo(current);
         while (directory is not null)
         {
-            if (HasBoard(directory.FullName))
+            if (HasBoard(directory.FullName, files))
             {
                 return directory.FullName;
             }
@@ -76,7 +78,7 @@ public static class FleetRoot
         if (!string.IsNullOrWhiteSpace(common))
         {
             var candidate = Path.GetDirectoryName(Path.GetFullPath(common));
-            if (candidate is not null && HasBoard(candidate))
+            if (candidate is not null && HasBoard(candidate, files))
             {
                 return candidate;
             }
@@ -150,7 +152,8 @@ public static class FleetRoot
 
     public static string SyncLockPath(string root) => Path.Combine(SyncDir(root), SyncLockName);
 
-    public static bool HasBoard(string root) => HasBoard(root, new SqliteBoardProbe());
+    public static bool HasBoard(string root, IFleetFileSystem files) =>
+        HasBoard(root, new SqliteBoardProbe(files));
 
     internal static bool HasBoard(string root, IBoardProbe probe) => probe.HasBoard(root);
 

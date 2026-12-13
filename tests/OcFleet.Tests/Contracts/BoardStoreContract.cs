@@ -38,7 +38,7 @@ public abstract class BoardStoreContract : IDisposable
         store.EnsureCreated();
 
         // Assert
-        Assert.True(FleetRoot.HasBoard(Root));
+        Assert.True(FleetRoot.HasBoard(Root, TestFiles.FileSystem));
     }
 
     [Fact]

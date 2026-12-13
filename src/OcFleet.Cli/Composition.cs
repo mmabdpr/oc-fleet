@@ -16,7 +16,7 @@ internal static class Composition
         var fileSystem = new SystemFleetFileSystem();
         var processes = new SystemProcessRunner();
         var delivery = new SystemDeliveryProcess(processes, git);
-        var roots = new FleetRootLocator(git);
+        var roots = new FleetRootLocator(git, fileSystem);
         var clock = new SystemClock();
         var boards = new SqliteBoardSource(git, processes, delivery, fileSystem, clock);
         return new CliHost(
@@ -25,7 +25,7 @@ internal static class Composition
             roots,
             new FleetBoardSource(roots, boards),
             new FleetInitializerAdapter(git, fileSystem, clock),
-            new FleetQuotaProbe(processes, clock),
+            new FleetQuotaProbe(processes, clock, fileSystem),
             new SystemDoctorProbe(git, fileSystem, clock));
     }
 }

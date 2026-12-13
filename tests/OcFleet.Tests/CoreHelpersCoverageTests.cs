@@ -45,19 +45,19 @@ public sealed class FleetRootCoverageTests
     {
         using var temp = new TempDirectory();
 
-        Assert.False(FleetRoot.HasBoard(temp.Root));
+        Assert.False(FleetRoot.HasBoard(temp.Root, TestFiles.FileSystem));
 
         var board = FleetRoot.BoardPath(temp.Root);
         Directory.CreateDirectory(Path.GetDirectoryName(board)!);
         File.WriteAllText(board, string.Empty);
-        Assert.False(FleetRoot.HasBoard(temp.Root));
+        Assert.False(FleetRoot.HasBoard(temp.Root, TestFiles.FileSystem));
 
         File.WriteAllText(board, "not a sqlite database");
-        Assert.False(FleetRoot.HasBoard(temp.Root));
+        Assert.False(FleetRoot.HasBoard(temp.Root, TestFiles.FileSystem));
 
         File.Delete(board);
         CoreTestHelpers.CreateBoard(temp.Root);
-        Assert.True(FleetRoot.HasBoard(temp.Root));
+        Assert.True(FleetRoot.HasBoard(temp.Root, TestFiles.FileSystem));
     }
 
     [Fact]
@@ -75,7 +75,7 @@ public sealed class FleetRootCoverageTests
             _ = command.ExecuteNonQuery();
         }
 
-        Assert.False(FleetRoot.HasBoard(temp.Root));
+        Assert.False(FleetRoot.HasBoard(temp.Root, TestFiles.FileSystem));
     }
 
     [Fact]
@@ -108,10 +108,10 @@ public sealed class FleetRootCoverageTests
     {
         using var board = new TempDirectory();
         CoreTestHelpers.CreateBoard(board.Root);
-        Assert.Equal(board.Root, FleetRoot.Find(board.Root, new SystemGitProbe()));
+        Assert.Equal(board.Root, FleetRoot.Find(board.Root, new SystemGitProbe(), TestFiles.FileSystem));
 
         using var empty = new TempDirectory();
-        var error = Assert.Throws<FleetException>(() => FleetRoot.Find(empty.Root, new SystemGitProbe()));
+        var error = Assert.Throws<FleetException>(() => FleetRoot.Find(empty.Root, new SystemGitProbe(), TestFiles.FileSystem));
         Assert.Equal("not_initialized", error.Code);
     }
 
@@ -122,7 +122,7 @@ public sealed class FleetRootCoverageTests
         CoreTestHelpers.CreateBoard(board.Root);
         using var other = new TempDirectory();
 
-        var found = FleetRoot.Find(null, board.Root, other.Root, new FakeGitProbe { CommonDir = null });
+        var found = FleetRoot.Find(null, board.Root, other.Root, new FakeGitProbe { CommonDir = null }, TestFiles.FileSystem);
 
         Assert.Equal(board.Root, found);
     }
@@ -136,7 +136,7 @@ public sealed class FleetRootCoverageTests
         Directory.CreateDirectory(nested);
         using var other = new TempDirectory();
 
-        var found = FleetRoot.Find("   ", other.Root, nested, new FakeGitProbe { CommonDir = null });
+        var found = FleetRoot.Find("   ", other.Root, nested, new FakeGitProbe { CommonDir = null }, TestFiles.FileSystem);
 
         Assert.Equal(board.Root, found);
     }
@@ -152,7 +152,8 @@ public sealed class FleetRootCoverageTests
             null,
             null,
             current.Root,
-            new FakeGitProbe { CommonDir = Path.Combine(board.Root, ".git") });
+            new FakeGitProbe { CommonDir = Path.Combine(board.Root, ".git") },
+            TestFiles.FileSystem);
 
         Assert.Equal(board.Root, found);
     }
@@ -167,7 +168,8 @@ public sealed class FleetRootCoverageTests
             null,
             null,
             current.Root,
-            new FakeGitProbe { CommonDir = Path.Combine(other.Root, ".git") }));
+            new FakeGitProbe { CommonDir = Path.Combine(other.Root, ".git") },
+            TestFiles.FileSystem));
 
         Assert.Equal("not_initialized", error.Code);
     }
@@ -181,7 +183,8 @@ public sealed class FleetRootCoverageTests
             null,
             null,
             current.Root,
-            new FakeGitProbe { CommonDir = Path.GetPathRoot(current.Root) }));
+            new FakeGitProbe { CommonDir = Path.GetPathRoot(current.Root) },
+            TestFiles.FileSystem));
 
         Assert.Equal("not_initialized", error.Code);
     }
@@ -195,12 +198,14 @@ public sealed class FleetRootCoverageTests
             null,
             null,
             current.Root,
-            new FakeGitProbe { CommonDir = "   " }));
+            new FakeGitProbe { CommonDir = "   " },
+            TestFiles.FileSystem));
         Assert.Throws<FleetException>(() => FleetRoot.Find(
             null,
             null,
             current.Root,
-            new FakeGitProbe { CommonDir = null }));
+            new FakeGitProbe { CommonDir = null },
+            TestFiles.FileSystem));
     }
 
     [Fact]
@@ -256,7 +261,7 @@ public sealed class FleetConfigCoverageTests
         var path = FleetConfigPath(temp.Root);
         File.WriteAllText(path, "null");
 
-        var config = FleetConfig.Load(temp.Root);
+        var config = FleetConfig.Load(temp.Root, TestFiles.FileSystem);
 
         Assert.Equal(1, config.Schema);
         Assert.NotNull(config.Wip);
@@ -283,7 +288,7 @@ public sealed class FleetConfigCoverageTests
             }
             """);
 
-        var config = FleetConfig.Load(temp.Root);
+        var config = FleetConfig.Load(temp.Root, TestFiles.FileSystem);
 
         Assert.Equal(0, config.Wip.Doing);
         Assert.Equal("primary", config.QuotaStatusKeys.Primary);
@@ -294,12 +299,24 @@ public sealed class FleetConfigCoverageTests
     }
 
     [Fact]
+    public void LoadAddsTheDefaultQuotaProbeWhenThePropertyIsAbsent()
+    {
+        using var temp = new TempDirectory();
+        File.WriteAllText(FleetConfigPath(temp.Root), """{"schema": 2}""");
+
+        var config = FleetConfig.Load(temp.Root, TestFiles.FileSystem);
+
+        Assert.Equal(2, config.Schema);
+        Assert.Equal(6, config.QuotaProbe.Count);
+    }
+
+    [Fact]
     public void LoadRejectsInvalidJson()
     {
         using var temp = new TempDirectory();
         File.WriteAllText(FleetConfigPath(temp.Root), "{broken");
 
-        var error = Assert.Throws<FleetException>(() => FleetConfig.Load(temp.Root));
+        var error = Assert.Throws<FleetException>(() => FleetConfig.Load(temp.Root, TestFiles.FileSystem));
 
         Assert.Equal("invalid_config", error.Code);
     }
@@ -308,8 +325,15 @@ public sealed class FleetConfigCoverageTests
     public void LoadRejectsReadFailures()
     {
         using var temp = new TempDirectory();
+        var path = FleetConfigPath(temp.Root);
+        TestFiles.FileSystem.CreateDirectory(Path.GetDirectoryName(path)!);
+        TestFiles.FileSystem.WriteAllText(path, "{}");
+        var files = new RecordingFileSystem
+        {
+            BeforeReadAllText = _ => throw new IOException("simulated read failure"),
+        };
 
-        var error = Assert.Throws<FleetException>(() => FleetConfig.Load(temp.Root, new ThrowingConfigFile()));
+        var error = Assert.Throws<FleetException>(() => FleetConfig.Load(temp.Root, files));
 
         Assert.Equal("invalid_config", error.Code);
         Assert.Contains("simulated read failure", error.Message, StringComparison.Ordinal);
@@ -402,7 +426,7 @@ public sealed class FleetInitializerCoverageTests
 
         Assert.Equal("*\n", File.ReadAllText(Path.Combine(fleet, ".gitignore")));
 
-        var config = FleetConfig.Load(result.Root);
+        var config = FleetConfig.Load(result.Root, TestFiles.FileSystem);
         Assert.Equal("main", config.BaseBranch);
         Assert.Equal(0, config.Wip.Doing);
 
@@ -430,20 +454,20 @@ public sealed class FleetInitializerCoverageTests
 
         Assert.Equal("release", result.BaseBranch);
         Assert.Equal(4, result.WipDoing);
-        var config = FleetConfig.Load(result.Root);
+        var config = FleetConfig.Load(result.Root, TestFiles.FileSystem);
         Assert.Equal("release", config.BaseBranch);
         Assert.Equal(4, config.Wip.Doing);
 
         var forced = FleetInitializer.Initialize(repo.Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem, "release", -3, force: true);
         Assert.Equal(0, forced.WipDoing);
-        Assert.Equal(0, FleetConfig.Load(result.Root).Wip.Doing);
+        Assert.Equal(0, FleetConfig.Load(result.Root, TestFiles.FileSystem).Wip.Doing);
     }
 
     [Fact]
     public void InitializeUsesConfiguredBaseBranch()
     {
         using var repo = new TestRepository();
-        new FleetConfig { BaseBranch = "develop" }.Save(repo.Root);
+        new FleetConfig { BaseBranch = "develop" }.Save(repo.Root, TestFiles.FileSystem);
 
         var result = FleetInitializer.Initialize(repo.Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
 
@@ -1170,13 +1194,6 @@ file sealed class FakeClock(params DateTimeOffset[] values) : IClock
     public void Sleep(TimeSpan duration)
     {
     }
-}
-
-file sealed class ThrowingConfigFile : IConfigFile
-{
-    public bool Exists(string path) => true;
-
-    public string ReadAllText(string path) => throw new IOException("simulated read failure");
 }
 
 file static class CoreTestHelpers

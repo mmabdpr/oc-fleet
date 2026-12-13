@@ -870,9 +870,9 @@ internal interface IRootLocator
     string Find(string? explicitRoot);
 }
 
-internal sealed class FleetRootLocator(IGitProbe git) : IRootLocator
+internal sealed class FleetRootLocator(IGitProbe git, IFleetFileSystem files) : IRootLocator
 {
-    public string Find(string? explicitRoot) => FleetRoot.Find(explicitRoot, git);
+    public string Find(string? explicitRoot) => FleetRoot.Find(explicitRoot, git, files);
 }
 
 internal interface IBoardSource
@@ -920,10 +920,10 @@ internal interface IQuotaPort
     IReadOnlyList<ReviewerChoice> PickReviewers(QuotaPlan plan, int count);
 }
 
-internal sealed class FleetQuotaProbe(IProcessRunner processes, IClock clock) : IQuotaPort
+internal sealed class FleetQuotaProbe(IProcessRunner processes, IClock clock, IFleetFileSystem files) : IQuotaPort
 {
     public QuotaPlan Probe(string root, bool refresh, int? maxAgeSeconds) =>
-        FleetQuota.Probe(root, clock, processes, refresh, maxAgeSeconds);
+        FleetQuota.Probe(root, clock, processes, files, refresh, maxAgeSeconds);
 
     public IReadOnlyList<ReviewerChoice> PickReviewers(QuotaPlan plan, int count) =>
         FleetQuota.PickReviewers(plan, count);
@@ -948,13 +948,13 @@ internal sealed class SystemDoctorProbe(IGit git, IFleetFileSystem files, IClock
 {
     public bool IsGitWorkTree(string root) => git.IsInsideWorkTree(root);
 
-    public bool HasBoard(string root) => FleetRoot.HasBoard(root);
+    public bool HasBoard(string root) => FleetRoot.HasBoard(root, files);
 
     public string? Which(string command) => ProcessRunner.Which(command);
 
     public bool FileExists(string path) => files.FileExists(path);
 
-    public FleetConfig LoadConfig(string root) => FleetConfig.Load(root);
+    public FleetConfig LoadConfig(string root) => FleetConfig.Load(root, files);
 
     public CapacityPlan PlanCapacity(string root, FleetConfig config) =>
         FleetCapacity.Plan(config, CapacitySnapshot.Detect(root, git, files, clock), []);

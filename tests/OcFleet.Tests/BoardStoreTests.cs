@@ -41,11 +41,11 @@ public sealed class BoardStoreTests : IDisposable
         var root = NewRoot();
         var store = new SqliteBoardStore(root, create: true);
 
-        Assert.False(FleetRoot.HasBoard(root));
+        Assert.False(FleetRoot.HasBoard(root, TestFiles.FileSystem));
 
         store.EnsureCreated();
 
-        Assert.True(FleetRoot.HasBoard(root));
+        Assert.True(FleetRoot.HasBoard(root, TestFiles.FileSystem));
         Assert.Equal(FleetRoot.BoardPath(root), store.DatabasePath);
 
         using (var database = store.Create())
@@ -70,7 +70,7 @@ public sealed class BoardStoreTests : IDisposable
     public void ProbeDetectsMissingEmptyInvalidAndInitializedBoards()
     {
         var root = NewRoot();
-        var probe = new SqliteBoardProbe();
+        var probe = new SqliteBoardProbe(TestFiles.FileSystem);
 
         Assert.False(probe.HasBoard(root));
 
@@ -181,9 +181,10 @@ public sealed class BoardStoreTests : IDisposable
         CreateBoard(_root);
         var source = new CountingSource(TestBoards.Source(new SystemGitProbe()));
         var engine = new OcFleet.Engine.FleetBoardSource(
-            new OcFleet.Engine.FleetRootPaths(),
+            new OcFleet.Engine.FleetRootPaths(TestFiles.FileSystem),
             source,
-            TestClocks.Real());
+            TestClocks.Real(),
+            TestFiles.FileSystem);
 
         var board = engine.Open(_root);
 
