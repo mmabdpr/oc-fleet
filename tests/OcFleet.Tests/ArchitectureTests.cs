@@ -203,24 +203,28 @@ public sealed class ArchitectureTests
 
     // Boundary kind (R-0003): state-based unit test. It reads Core source text
     // and asserts wall-clock access stays behind the injected clock port. The
-    // adapter in FleetValues.cs is the only place allowed to read the system
+    // SystemClock adapter file is the only place allowed to read the system
     // clock; everything else receives IClock.
     [Fact]
     public void CoreReadsWallTimeOnlyThroughTheInjectedClock()
     {
         // Arrange
+        const string adapterFile = "SystemClock.cs";
         var tokens = new[]
         {
             "FleetTime.UtcNow",
             "FleetTime.MinutesFromNow",
             "DateTimeOffset.UtcNow",
+            "DateTimeOffset.Now",
             "DateTime.UtcNow",
+            "DateTime.Now",
+            "TimeProvider.System",
         };
         var sourceFiles = ProductionSourceFiles("OcFleet.Core").ToArray();
 
         // Act
         var violations = sourceFiles
-            .Where(path => !string.Equals(Path.GetFileName(path), "FleetValues.cs", StringComparison.Ordinal))
+            .Where(path => !string.Equals(Path.GetFileName(path), adapterFile, StringComparison.Ordinal))
             .SelectMany(path => File.ReadLines(path)
                 .Select((line, index) => (Line: line, Number: index + 1))
                 .Where(entry => tokens.Any(token => entry.Line.Contains(token, StringComparison.Ordinal)))
@@ -229,6 +233,9 @@ public sealed class ArchitectureTests
 
         // Assert
         Assert.NotEmpty(sourceFiles);
+        Assert.Contains(
+            sourceFiles,
+            path => string.Equals(Path.GetFileName(path), adapterFile, StringComparison.Ordinal));
         Assert.Empty(violations);
     }
 
