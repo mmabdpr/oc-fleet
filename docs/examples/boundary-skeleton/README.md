@@ -42,8 +42,13 @@ asserted in that order.
 | --- | --- |
 | State-based unit / microtest | `MoneyTests` / `money.test.ts` (canonical AAA example), and the guard tests |
 | Collaboration | `PriceConverterTests` uses an owned recording double and asserts the message sent and the result; `price-converter.test.ts` does the same |
-| Contract | `ExchangeRateSourceContract` / the `exchange rate source contract` suites run the same semantic cases against the fake and the file adapter |
-| True external-boundary integration | `CompositionRootTests` and `FileExchangeRateSourceContract` / their TypeScript equivalents. Each writes a real rates file and reads it through the production adapter. The stated reason: proving the adapter and the composition root against the filesystem and JSON format, a boundary the port double cannot exercise. |
+| Contract | `ExchangeRateSourceContract` / the `exchange rate source contract` suites run the same semantic cases against the fake and the file adapter. Both runs are contract tests: they pin the semantics every implementation of the port must honor. |
+| True external-boundary integration | `CompositionRootTests` / `composition-root.test.ts` only. Each test writes a real rates file and asserts through the production adapter the composition root wired. The stated reason: the composition root plus the production file adapter against the real filesystem and JSON format, a boundary the port double cannot exercise. |
+
+The file adapter participates in the contract suite as one implementation of the
+port. That run stays a contract test. It proves the adapter honors the port's
+semantics; it does not prove that the composition root wires the adapter, which
+is the one true external-boundary case.
 
 The fake and the recording double implement our port, never a third-party type.
 That is what keeps them inside the contract and inside the guard.
@@ -79,9 +84,10 @@ type metadata:
   The reference production assembly has none; `SingletonProbe` and
   `StaticStateProbe` are rejected.
 
-The guard skips compiler-generated backing fields and the unnamespaced
-`<assembly>_<guid>` type that the coverage tool injects, so the coverage command
-does not turn tool instrumentation into a false violation.
+The guard skips compiler-generated backing fields and the coverage tracker that
+coverlet injects: a type named `<assembly>_<guid>` in the
+`Coverlet.Core.Instrumentation.Tracker` namespace, so a coverage run does not
+turn tool instrumentation into a false violation.
 
 `UnownedTypeDouble`, `SingletonProbe`, and `StaticStateProbe` are deliberate
 negative controls. They are inputs to the guard tests only and are never part of
@@ -91,7 +97,11 @@ fail, add `public static int Calls;` to `PriceConverter` and rerun
 it afterward. The probe tests will keep rejecting the same shapes.
 
 Add each new port to the `OwnedPorts` catalog and each new double to
-`ReferenceDoubles`. The guard reads metadata only; method bodies, reflection, and
+`ReferenceDoubles`. Limitation: the unowned-double guard inspects only the
+doubles listed in `ReferenceDoubles`, so a double added to another test file is
+not scanned until it is registered there. Keep the list current in review; the
+static-mutable scan reads every type in the production assembly and needs no
+registration. The guard reads metadata only; method bodies, reflection, and
 service locators remain review concerns.
 
 ## TypeScript
@@ -108,9 +118,11 @@ Node's type stripping, so there is no build output and no bundler.
 
 The architecture guard is `src/architecture.ts`:
 
-- `unownedMockViolations` extracts `implements <Name>` declarations from a
-  source file and rejects any name outside the owned-port list. `test/fakes.ts`
-  passes; a probe that implements `EventEmitter` is rejected.
+- `unownedMockViolations` reads the whole `implements` clause of each class in a
+  source file, splits it on commas, and rejects any name outside the owned-port
+  list regardless of its position. `test/fakes.ts` passes; a probe that
+  implements `EventEmitter`, and a two-interface probe that lists an owned port
+  first, are both rejected.
 - `staticMutableViolations` rejects a non-readonly static field or static
   accessor. The reference production sources pass; a probe with
   `static instance` or a static getter is rejected.

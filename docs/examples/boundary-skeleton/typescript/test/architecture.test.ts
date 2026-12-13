@@ -55,6 +55,20 @@ describe("architecture guard", () => {
         ])
     })
 
+    it("rejects an unowned interface that follows an owned port", () => {
+        // Arrange
+        const probe =
+            "class MixedDouble implements ExchangeRateSource, EventEmitter {}"
+
+        // Act
+        const violations = unownedMockViolations(probe)
+
+        // Assert
+        assert.deepEqual(violations, [
+            "test double implements EventEmitter, which is not an owned port",
+        ])
+    })
+
     it("rejects static mutable state", () => {
         // Arrange
         const probe = "class Registry { static instance: Registry = new Registry() }"

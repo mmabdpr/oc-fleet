@@ -76,9 +76,10 @@ public sealed class FakeExchangeRateSourceContract : ExchangeRateSourceContract
 }
 
 /// <summary>
-/// Runs the contract against the real adapter. This is the true
-/// external-boundary integration case: it proves the adapter and our
-/// understanding of the filesystem and JSON format, not the application logic.
+/// Runs the contract suite against the real file adapter. This remains a
+/// contract test: it proves the adapter honors the port's semantics. The
+/// composition-root wiring is covered separately by
+/// <see cref="CompositionRootTests"/>, the one true external-boundary case.
 /// </summary>
 public sealed class FileExchangeRateSourceContract : ExchangeRateSourceContract
 {

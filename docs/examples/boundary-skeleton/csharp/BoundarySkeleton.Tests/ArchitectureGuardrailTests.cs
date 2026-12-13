@@ -9,6 +9,8 @@ namespace BoundarySkeleton.Tests;
 /// </summary>
 public sealed class ArchitectureGuardrailTests
 {
+    // Limitation: the unowned-double guard scans only this list, so a double
+    // added to another test file is not detected until it is registered here.
     private static readonly Type[] ReferenceDoubles =
         [typeof(FakeExchangeRateSource), typeof(RecordingExchangeRateSource)];
 

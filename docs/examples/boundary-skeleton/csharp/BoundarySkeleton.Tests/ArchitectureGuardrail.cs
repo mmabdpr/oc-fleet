@@ -82,9 +82,11 @@ internal static class ArchitectureGuardrail
     }
 
     /// <summary>
-    /// Coverage tools inject an unnamespaced type named
-    /// <c>&lt;assembly&gt;_&lt;guid&gt;</c> with mutable hit counters. It is test
-    /// tooling, not production state, so the scan ignores it.
+    /// Coverage tools inject a tracker type named
+    /// <c>&lt;assembly&gt;_&lt;guid&gt;</c> in the
+    /// <c>Coverlet.Core.Instrumentation.Tracker</c> namespace, with mutable hit
+    /// counters. It is test tooling, not production state, so the scan ignores
+    /// it.
     /// </summary>
     private static bool IsCoverageInstrumentationType(Type type)
     {
