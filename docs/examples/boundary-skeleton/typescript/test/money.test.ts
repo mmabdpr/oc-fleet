@@ -19,6 +19,30 @@ describe("convertToBase", () => {
         assert.equal(result, 12.49)
     })
 
+    it("rounds midpoints away from zero", () => {
+        // Arrange
+        const amount = 0.125
+        const rate = 1
+
+        // Act
+        const result = convertToBase(amount, rate)
+
+        // Assert
+        assert.equal(result, 0.13)
+    })
+
+    it("rounds negative midpoints away from zero", () => {
+        // Arrange
+        const amount = -0.125
+        const rate = 1
+
+        // Act
+        const result = convertToBase(amount, rate)
+
+        // Assert
+        assert.equal(result, -0.13)
+    })
+
     it("keeps an exact result", () => {
         // Arrange
         const amount = 4
