@@ -138,7 +138,8 @@ production assemblies:
    coordination port. Every relevant type must be one of the classified
    handlers, or one of the pinned coordination consumers (`FleetSyncService`,
    `GithubKanbanProvider`), so a new handler cannot enter the codebase without
-   being classified.
+   being classified. A pinned coordination consumer may take coordination ports
+   but not query or command ports.
 4. Every catalog port must be implemented by a concrete production type: the
    port interface itself and an abstract class do not count, so the catalog
    cannot become a list of dead types.

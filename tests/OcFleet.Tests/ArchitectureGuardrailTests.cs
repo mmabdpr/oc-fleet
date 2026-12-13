@@ -19,6 +19,8 @@ namespace OcFleet.Tests;
 ///   name declares a handler role or when its constructor takes a query,
 ///   command, or coordination port, so a new handler cannot be added without
 ///   being classified here;
+/// - a pinned coordination-port consumer may not depend on a query or command
+///   port, so pinning it cannot become a loophole around the handler rules;
 /// - every catalog port is implemented by a concrete production type, so the
 ///   catalog cannot drift into a list of dead types.
 ///
@@ -101,7 +103,7 @@ public sealed class ArchitectureGuardrailTests
     // Non-handler production types that take a coordination port. They are
     // classified here instead of being left invisible to the pinned set: the
     // sync facade owns the lock handshake and the GitHub provider owns its
-    // clock, and neither may quietly grow a query or command dependency.
+    // clock. They may take coordination ports, never query or command ports.
     private static readonly Type[] CoordinationConsumers =
     [
         typeof(FleetSyncService),
@@ -135,6 +137,23 @@ public sealed class ArchitectureGuardrailTests
         // Act
         var violations = handlers
             .SelectMany(CommandHandlerViolations)
+            .ToArray();
+
+        // Assert
+        Assert.Empty(violations);
+    }
+
+    // Boundary kind (R-0003): state-based unit test. Pinning a coordination
+    // consumer must not become a loophole around the handler rules.
+    [Fact]
+    public void CoordinationConsumersDoNotDependOnQueryOrCommandPorts()
+    {
+        // Arrange
+        var consumers = CoordinationConsumers;
+
+        // Act
+        var violations = consumers
+            .SelectMany(CoordinationConsumerViolations)
             .ToArray();
 
         // Assert
@@ -311,6 +330,16 @@ public sealed class ArchitectureGuardrailTests
         }
 
         return violations.ToArray();
+    }
+
+    private static string[] CoordinationConsumerViolations(Type consumer)
+    {
+        return ConstructorDependencies(consumer)
+            .Where(dependency => QueryPorts.Contains(dependency) || CommandPorts.Contains(dependency))
+            .Select(dependency =>
+                $"{consumer.Name} coordination consumer depends on {dependency.Name}, " +
+                "which is a query or command port")
+            .ToArray();
     }
 
     private static string[] UnclassifiedGuardrailTypes(IEnumerable<Type> types)
