@@ -164,6 +164,16 @@ the product, negotiate scope, delegate, push, or ask the user.
   task that changes an external read/write path or persistence, stop and report
   `BLOCKED`; do not invent a boundary. A task that changes no state needs no
   declaration.
+- If the task declares `Boundary:`, implement to it: classify every changed test
+  as state-based unit, collaboration, contract, or true external-boundary
+  integration; keep unowned APIs behind narrow owned ports and out of tests;
+  wire adapters only at the named composition root; back every stub or
+  expectation with a contract case and give each crash double a named failure
+  class; follow Arrange-Act-Assert with one Act; and make the named guardrail
+  exist. Do not add an integrated test for our own component's correctness. If
+  the declaration is missing for a task that adds or changes production code or
+  tests around an unowned boundary, stop and report `BLOCKED`; do not invent a
+  boundary. A task that touches no boundary needs no declaration.
 - If this change fixes a bug, record the concrete prevention in your submit
   evidence: rule, linter, test, or gate. The orchestrator records it durably.
 - Add or update tests for the behavior you change. Never weaken an existing test
