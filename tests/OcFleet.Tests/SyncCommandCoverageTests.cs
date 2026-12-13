@@ -1,3 +1,4 @@
+using System.Reflection;
 using OcFleet.Core;
 using TaskStatus = OcFleet.Core.TaskStatus;
 
@@ -20,7 +21,7 @@ public sealed class SyncCommandCoverageTests
         var config = EnabledConfig();
         var store = new FakeQueryStore { Config = config };
         var reader = new FakeReader();
-        var handler = new SyncQueryHandler(store, new FakeProviderFactory(reader), new ThrowingBoardReader());
+        var handler = new SyncQueryHandler(store, new FakeReaderFactory(reader), new ThrowingBoardReader());
 
         // Act
         var model = handler.Plan();
@@ -50,7 +51,7 @@ public sealed class SyncCommandCoverageTests
         };
         var handler = new SyncQueryHandler(
             store,
-            new FakeProviderFactory(new FakeReader()),
+            new FakeReaderFactory(new FakeReader()),
             new ThrowingBoardReader());
 
         // Act
@@ -73,18 +74,13 @@ public sealed class SyncCommandCoverageTests
             typeof(ISyncQueryStore),
             typeof(ISyncRemoteReader),
             typeof(ISyncBoardReader),
+            typeof(ISyncReaderFactory),
         };
 
         // Act
         var nonReadMembers = ports
             .SelectMany(port => port.GetMembers())
-            .Where(member => member.Name.StartsWith("Save", StringComparison.Ordinal)
-                             || member.Name.StartsWith("Append", StringComparison.Ordinal)
-                             || member.Name.StartsWith("Create", StringComparison.Ordinal)
-                             || member.Name.StartsWith("Update", StringComparison.Ordinal)
-                             || member.Name.StartsWith("Add", StringComparison.Ordinal)
-                             || member.Name.StartsWith("Block", StringComparison.Ordinal)
-                             || member.Name is "AcquireLock")
+            .Where(IsWriteMember)
             .ToArray();
 
         // Assert
@@ -105,7 +101,7 @@ public sealed class SyncCommandCoverageTests
 
         // Assert
         Assert.Equal(
-            [typeof(ISyncQueryStore), typeof(ISyncProviderFactory), typeof(ISyncBoardReader)],
+            [typeof(ISyncQueryStore), typeof(ISyncReaderFactory), typeof(ISyncBoardReader)],
             parameterTypes);
     }
 
@@ -176,7 +172,7 @@ public sealed class SyncCommandCoverageTests
         Assert.Equal(
             [
                 typeof(ISyncCommandStore),
-                typeof(ISyncProviderFactory),
+                typeof(ISyncWriterFactory),
                 typeof(ISyncBoardWriter),
                 typeof(ISyncClock),
                 typeof(ISyncLock),
@@ -222,6 +218,23 @@ public sealed class SyncCommandCoverageTests
         Mode = "bidirectional",
         Board = new SyncBoardRef { Owner = "acme", Repo = "repo", Number = 1 },
     };
+
+    private static bool IsWriteMember(MemberInfo member)
+    {
+        if (member is MethodInfo method
+            && method.ReturnType == typeof(ISyncRemoteReader))
+        {
+            return false;
+        }
+
+        return member.Name.StartsWith("Save", StringComparison.Ordinal)
+               || member.Name.StartsWith("Append", StringComparison.Ordinal)
+               || member.Name.StartsWith("Create", StringComparison.Ordinal)
+               || member.Name.StartsWith("Update", StringComparison.Ordinal)
+               || member.Name.StartsWith("Add", StringComparison.Ordinal)
+               || member.Name.StartsWith("Block", StringComparison.Ordinal)
+               || member.Name is "AcquireLock";
+    }
 
     private sealed class FakeQueryStore : ISyncQueryStore
     {
@@ -303,7 +316,12 @@ public sealed class SyncCommandCoverageTests
             throw new InvalidOperationException("the test must not update remote items");
     }
 
-    private sealed class FakeProviderFactory(ISyncRemoteReader reader) : ISyncProviderFactory
+    private sealed class FakeReaderFactory(ISyncRemoteReader reader) : ISyncReaderFactory
+    {
+        public ISyncRemoteReader CreateReader(string provider) => reader;
+    }
+
+    private sealed class FakeProviderFactory(ISyncRemoteReader reader) : ISyncWriterFactory
     {
         public ISyncRemoteReader CreateReader(string provider) => reader;
 

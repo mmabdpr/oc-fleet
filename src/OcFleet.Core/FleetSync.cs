@@ -80,14 +80,17 @@ internal interface ISyncBoardWriter : ISyncBoardReader
     FleetTask BlockTask(string taskId, string reason, string actor);
 }
 
-internal interface ISyncProviderFactory
+internal interface ISyncReaderFactory
 {
     ISyncRemoteReader CreateReader(string provider);
+}
 
+internal interface ISyncWriterFactory : ISyncReaderFactory
+{
     ISyncRemoteWriter CreateWriter(string provider);
 }
 
-internal sealed class SyncProviderFactory(string root) : ISyncProviderFactory
+internal sealed class SyncProviderFactory(string root) : ISyncWriterFactory
 {
     public ISyncRemoteReader CreateReader(string provider) =>
         new KanbanReader(KanbanProviders.Create(root, provider));
@@ -96,7 +99,7 @@ internal sealed class SyncProviderFactory(string root) : ISyncProviderFactory
         new KanbanWriter(KanbanProviders.Create(root, provider));
 }
 
-internal sealed class FixedSyncProviderFactory(IKanbanProvider provider) : ISyncProviderFactory
+internal sealed class FixedSyncProviderFactory(IKanbanProvider provider) : ISyncWriterFactory
 {
     public ISyncRemoteReader CreateReader(string _) => new KanbanReader(provider);
 
@@ -183,7 +186,7 @@ internal sealed class SyncBoardAccess(string root, IBoardSource boards) : ISyncB
 /// </summary>
 internal sealed class SyncQueryHandler(
     ISyncQueryStore store,
-    ISyncProviderFactory providers,
+    ISyncReaderFactory providers,
     ISyncBoardReader board)
 {
     /// <summary>
@@ -460,7 +463,7 @@ internal sealed class SyncQueryHandler(
 /// </summary>
 internal sealed class SyncCommandHandler(
     ISyncCommandStore store,
-    ISyncProviderFactory providers,
+    ISyncWriterFactory providers,
     ISyncBoardWriter board,
     ISyncClock clock,
     ISyncLock syncLock)
@@ -1255,7 +1258,7 @@ public sealed class FleetSyncService
     {
         var store = new FleetSyncStore(root);
         var stores = new SyncStoreAccess(store);
-        ISyncProviderFactory providers = provider is null
+        ISyncWriterFactory providers = provider is null
             ? new SyncProviderFactory(root)
             : new FixedSyncProviderFactory(provider);
         var board = new SyncBoardAccess(root, boards);

@@ -41,6 +41,9 @@ public sealed partial class FleetBoard
         _config = config;
         _attachmentReader = attachmentReader;
         _attachmentWriter = attachmentWriter;
+        var deliveries = new FleetDeliveries(root);
+        _deliveryQueries = new DeliveryQueryHandler(deliveries);
+        _deliveryStateCommands = new DeliveryStateCommandHandler(deliveries);
     }
 
     public string Root { get; }
@@ -317,7 +320,7 @@ public sealed partial class FleetBoard
         using var database = _store.Create();
         var task = GetTask(database, taskId, includeReviews);
         var archived = new FleetArchives(Root).Find(taskId);
-        var delivery = new FleetDeliveries(Root).Get(taskId);
+        var delivery = DeliveryQueries.Status(taskId).Delivery;
         var canFinish = CanFinishTask(task, delivery);
         var result = task with
         {
@@ -404,7 +407,7 @@ public sealed partial class FleetBoard
             return tasks;
         }
 
-        var deliveries = new FleetDeliveries(Root).All()
+        var deliveries = DeliveryQueries.List().Deliveries
             .GroupBy(static delivery => delivery.TaskId, StringComparer.Ordinal)
             .ToDictionary(static group => group.Key, static group => group.First(), StringComparer.Ordinal);
         return tasks
@@ -647,9 +650,11 @@ public sealed partial class FleetBoard
             .Select(static row => row.Id)
             .ToArray();
 
-        var deliveries = new FleetDeliveries(Root);
+        var deliveries = DeliveryQueries.List().Deliveries
+            .GroupBy(static delivery => delivery.TaskId, StringComparer.Ordinal)
+            .ToDictionary(static group => group.Key, static group => group.First(), StringComparer.Ordinal);
         var deliveryPending = review
-            .Select(row => new { Row = row, Delivery = deliveries.Get(row.Id) })
+            .Select(row => new { Row = row, Delivery = deliveries.GetValueOrDefault(row.Id) })
             .Where(static item => item.Delivery is { Merged: false, PullRequestNumber: not null })
             .Select(static item => new DeliveryPendingTask
             {
@@ -851,7 +856,9 @@ public sealed partial class FleetBoard
             .ToDictionary(static group => group.Key, static group => group.ToArray(), StringComparer.Ordinal);
 
         var now = DateTimeOffset.UtcNow;
-        var deliveries = new FleetDeliveries(Root);
+        var deliveries = DeliveryQueries.List().Deliveries
+            .GroupBy(static delivery => delivery.TaskId, StringComparer.Ordinal)
+            .ToDictionary(static group => group.Key, static group => group.First(), StringComparer.Ordinal);
         var tasks = new BoardTask[rows.Count];
         for (var index = 0; index < rows.Count; index++)
         {
@@ -871,7 +878,7 @@ public sealed partial class FleetBoard
                 FleetTime.Parse(row.IntegratedAt),
                 row.Owner,
                 row.UpdatedAt,
-                deliveries.Get(row.Id),
+                deliveries.GetValueOrDefault(row.Id),
                 row.CreatedAt,
                 row.CompletedAt,
                 startedByTask.GetValueOrDefault(row.Id));
