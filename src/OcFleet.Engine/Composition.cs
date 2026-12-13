@@ -19,9 +19,9 @@ internal static class Composition
         var processRunner = new SystemProcessRunner();
         var processes = new SystemEngineProcesses(processRunner);
         var delivery = new SystemDeliveryProcess(processRunner, git);
-        var capacity = new FleetCapacityProbe(git, fileSystem);
+        var clock = new SystemClock();
+        var capacity = new FleetCapacityProbe(git, fileSystem, clock);
         var configs = new FleetConfigLoader();
-        var clock = new SystemEngineClock();
         return new EngineHost(
             console,
             environment,
@@ -34,7 +34,7 @@ internal static class Composition
                 capacity,
                 configs,
                 clock,
-                new SqliteBoardSource(git, processRunner, delivery, fileSystem),
+                new SqliteBoardSource(git, processRunner, delivery, fileSystem, clock),
                 new SqliteBoardStoreFactory(),
                 new SqliteBoardProbe(),
                 git,

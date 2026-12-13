@@ -63,12 +63,13 @@ public sealed record PostmortemUpdate
     public IReadOnlyList<string>? GateTaskIds { get; init; }
 }
 
-public sealed class FleetPostmortems(string root, IFleetFileSystem files)
+public sealed class FleetPostmortems(string root, IClock clock, IFleetFileSystem files)
 {
     private static readonly string[] Severities = ["major", "critical"];
     private static readonly string[] Statuses = ["open", "closed"];
 
     private readonly string _root = root;
+    private readonly IClock _clock = clock;
     private readonly IFleetFileSystem _files = files;
     private readonly string _path = FleetRoot.PostmortemsPath(root);
     private readonly string _markdownPath = FleetRoot.PostmortemsMarkdownPath(root);
@@ -126,7 +127,7 @@ public sealed class FleetPostmortems(string root, IFleetFileSystem files)
         var resolution = Require(input.Resolution, "resolution");
         var severity = Allowed(input.Severity, Severities, "severity");
         var status = Allowed(input.Status, Statuses, "status");
-        var now = FleetTime.UtcNow();
+        var now = FleetTime.Format(_clock.UtcNow);
 
         var book = Load();
         var item = new Postmortem
@@ -166,7 +167,7 @@ public sealed class FleetPostmortems(string root, IFleetFileSystem files)
             ?? throw new FleetException($"unknown post-mortem: {NormalizeId(id)}", "not_found");
 
         var status = patch.Status is null ? current.Status : Allowed(patch.Status, Statuses, "status");
-        var now = FleetTime.UtcNow();
+        var now = FleetTime.Format(_clock.UtcNow);
         var updated = current with
         {
             Title = patch.Title is null ? current.Title : Require(patch.Title, "title"),
@@ -248,7 +249,7 @@ public sealed class FleetPostmortems(string root, IFleetFileSystem files)
             }
             catch (IOException) when (attempt < 59)
             {
-                Thread.Sleep(50);
+                _clock.Sleep(TimeSpan.FromMilliseconds(50));
             }
         }
     }

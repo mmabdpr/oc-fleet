@@ -17,13 +17,14 @@ public sealed record CapacitySnapshot
     public required long FreeDiskBytes { get; init; }
     public required int TrackedFiles { get; init; }
 
-    public static CapacitySnapshot Detect(string root, IGit git, IFleetFileSystem files) =>
-        Detect(root, git, files, new SystemCapacityHost());
+    public static CapacitySnapshot Detect(string root, IGit git, IFleetFileSystem files, IClock clock) =>
+        Detect(root, git, files, clock, new SystemCapacityHost());
 
     internal static CapacitySnapshot Detect(
         string root,
         IGit git,
         IFleetFileSystem files,
+        IClock clock,
         ICapacityHost host)
     {
         var memory = host.TotalAvailableMemoryBytes;
@@ -32,15 +33,19 @@ public sealed record CapacitySnapshot
             ProcessorCount = Math.Max(1, Environment.ProcessorCount),
             MemoryBytes = memory > 0 ? memory : -1,
             FreeDiskBytes = DetectFreeDisk(root, host),
-            TrackedFiles = TryDetectTrackedFiles(root, git, files),
+            TrackedFiles = TryDetectTrackedFiles(root, git, files, clock),
         };
     }
 
-    private static int TryDetectTrackedFiles(string root, IGit git, IFleetFileSystem files)
+    private static int TryDetectTrackedFiles(
+        string root,
+        IGit git,
+        IFleetFileSystem files,
+        IClock clock)
     {
         try
         {
-            return DetectTrackedFiles(root, git, files);
+            return DetectTrackedFiles(root, git, files, clock);
         }
         catch (FleetException)
         {
@@ -89,11 +94,15 @@ public sealed record CapacitySnapshot
         }
     }
 
-    private static int DetectTrackedFiles(string root, IGit git, IFleetFileSystem files)
+    private static int DetectTrackedFiles(
+        string root,
+        IGit git,
+        IFleetFileSystem files,
+        IClock clock)
     {
         var cachePath = Path.Combine(root, FleetRoot.FleetDir, "cache", "repo-scale.json");
         var head = git.Out(root, ["rev-parse", "HEAD"]);
-        var cached = ReadCache(cachePath, head, files);
+        var cached = ReadCache(cachePath, head, files, clock);
         if (cached is not null)
         {
             return cached.Value;
@@ -107,13 +116,17 @@ public sealed record CapacitySnapshot
             {
                 Head = head,
                 Files = trackedFiles,
-                CheckedAt = FleetTime.UtcNow(),
+                CheckedAt = FleetTime.Format(clock.UtcNow),
             },
             files);
         return trackedFiles;
     }
 
-    private static int? ReadCache(string path, string? head, IFleetFileSystem fileSystem)
+    private static int? ReadCache(
+        string path,
+        string? head,
+        IFleetFileSystem fileSystem,
+        IClock clock)
     {
         if (!fileSystem.FileExists(path))
         {
@@ -126,7 +139,7 @@ public sealed record CapacitySnapshot
             if (cache is null
                 || !string.Equals(cache.Head, head, StringComparison.Ordinal)
                 || FleetTime.Parse(cache.CheckedAt) is not { } checkedAt
-                || checkedAt < DateTimeOffset.UtcNow.AddMinutes(-10))
+                || checkedAt < clock.UtcNow.AddMinutes(-10))
             {
                 return null;
             }

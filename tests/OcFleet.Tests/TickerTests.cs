@@ -9,7 +9,7 @@ public sealed class TickerTests
     public void LeaseIsExclusiveAndCanBeReleased()
     {
         using var repo = new TestRepo();
-        var ticker = new FleetTicker(repo.Root, TestFiles.FileSystem);
+        var ticker = new FleetTicker(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
 
         Assert.True(ticker.Claim("first", 1));
         Assert.False(ticker.Claim("second", 2));
@@ -23,7 +23,7 @@ public sealed class TickerTests
     public void SameProcessCanTakeOverAfterPluginReload()
     {
         using var repo = new TestRepo();
-        var ticker = new FleetTicker(repo.Root, TestFiles.FileSystem);
+        var ticker = new FleetTicker(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
 
         Assert.True(ticker.Claim("old-plugin", 42));
         Assert.True(ticker.Claim("new-plugin", 42));
@@ -46,7 +46,7 @@ public sealed class TickerTests
                 Heartbeat = "2000-01-01T00:00:00Z",
             }, FleetJson.Options));
 
-        var ticker = new FleetTicker(repo.Root, TestFiles.FileSystem);
+        var ticker = new FleetTicker(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
         Assert.True(ticker.Claim("fresh", 2));
     }
 

@@ -174,7 +174,7 @@ public sealed class SyncCommandCoverageTests
                 typeof(ISyncCommandStore),
                 typeof(ISyncWriterFactory),
                 typeof(ISyncBoardWriter),
-                typeof(ISyncClock),
+                typeof(IClock),
                 typeof(ISyncLock),
             ],
             parameterTypes);
@@ -185,7 +185,7 @@ public sealed class SyncCommandCoverageTests
     {
         // Arrange
         using var temp = new TempDir();
-        var factory = new SyncProviderFactory(temp.Root, new SystemGitProbe(), TestProcesses.Runner());
+        var factory = new SyncProviderFactory(temp.Root, new SystemGitProbe(), TestProcesses.Runner(), TestClocks.Real());
 
         // Act
         var reader = factory.CreateReader("github");
@@ -201,7 +201,7 @@ public sealed class SyncCommandCoverageTests
     {
         // Arrange
         using var temp = new TempDir();
-        var access = new SyncStoreAccess(new FleetSyncStore(temp.Root, TestFiles.FileSystem));
+        var access = new SyncStoreAccess(new FleetSyncStore(temp.Root, TestClocks.Real(), TestFiles.FileSystem));
 
         // Act
         using (access.AcquireLock())
@@ -369,9 +369,13 @@ public sealed class SyncCommandCoverageTests
             throw new InvalidOperationException("the command must not block tasks");
     }
 
-    private sealed class FakeClock : ISyncClock
+    private sealed class FakeClock : IClock
     {
-        public string UtcNow() => "2026-01-01T00:00:00Z";
+        public DateTimeOffset UtcNow => new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+        public void Sleep(TimeSpan duration)
+        {
+        }
     }
 
     private sealed class FakeLock : ISyncLock

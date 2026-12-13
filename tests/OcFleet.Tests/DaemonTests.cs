@@ -1485,9 +1485,9 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void SystemClock_ReportsTimeSleepsAndTimers()
+    public void SystemClock_ReportsTimeAndSleeps()
     {
-        var clock = new OcFleet.Daemon.SystemClock();
+        var clock = new OcFleet.Core.SystemClock();
         var before = DateTimeOffset.UtcNow.AddMinutes(-1);
         var now = clock.UtcNow;
         var after = DateTimeOffset.UtcNow.AddMinutes(1);
@@ -1496,7 +1496,7 @@ public sealed class DaemonTests
 
         clock.Sleep(TimeSpan.Zero);
 
-        var timer = clock.StartTimer();
+        var timer = new SystemElapsedTimerFactory().Start();
         Assert.True(timer.Elapsed >= TimeSpan.Zero);
         timer.Stop();
     }
@@ -1577,7 +1577,7 @@ public sealed class DaemonTests
     public void FleetRootLocator_FindsAnInitializedRoot()
     {
         using var repo = new TempRepo();
-        _ = FleetInitializer.Initialize(repo.Root, new SystemGitProbe(), TestFiles.FileSystem, "main", null, false);
+        _ = FleetInitializer.Initialize(repo.Root, new SystemClock(), new SystemGitProbe(), TestFiles.FileSystem, "main", null, false);
 
         Assert.Equal(repo.Root, new FleetRootLocator(new SystemGitProbe()).Find(repo.Root));
     }
@@ -1600,11 +1600,20 @@ public sealed class DaemonTests
     public void FleetBoardStatusSource_ReadsAnInitializedBoard()
     {
         using var repo = new TempRepo();
-        _ = FleetInitializer.Initialize(repo.Root, new SystemGitProbe(), TestFiles.FileSystem, "main", null, false);
+        _ = FleetInitializer.Initialize(
+            repo.Root,
+            new SystemClock(),
+            new SystemGitProbe(),
+            TestFiles.FileSystem,
+            "main",
+            null,
+            false);
 
         var status = new FleetBoardStatusSource(
             TestBoards.Source(new SystemGitProbe()),
-            new FleetBoardStatusReadPort(TestBoards.Source(new SystemGitProbe())), TestFiles.FileSystem).Status(repo.Root);
+            new FleetBoardStatusReadPort(TestBoards.Source(new SystemGitProbe())),
+            TestFiles.FileSystem,
+            new SystemClock()).Status(repo.Root);
 
         Assert.Equal(repo.Root, status.Root);
         Assert.Empty(status.Reasons);
@@ -1828,6 +1837,7 @@ public sealed class DaemonTests
                 FileSystem,
                 Processes,
                 Clock,
+                new FakeElapsedTimerFactory(Clock.Timer),
                 Stop,
                 Boards,
                 Configs,
@@ -2106,7 +2116,7 @@ public sealed class DaemonTests
         public void Dispose() => Disposed = true;
     }
 
-    private sealed class FakeClock : IDaemonClock
+    private sealed class FakeClock : IClock
     {
         private DateTimeOffset _now = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
@@ -2144,8 +2154,11 @@ public sealed class DaemonTests
             _now += SleepStep;
             OnSleep?.Invoke();
         }
+    }
 
-        public IElapsedTimer StartTimer() => Timer;
+    private sealed class FakeElapsedTimerFactory(IElapsedTimer timer) : IElapsedTimerFactory
+    {
+        public IElapsedTimer Start() => timer;
     }
 
     private sealed class FakeTimer : IElapsedTimer

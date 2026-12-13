@@ -90,13 +90,17 @@ internal interface ISyncWriterFactory : ISyncReaderFactory
     ISyncRemoteWriter CreateWriter(string provider);
 }
 
-internal sealed class SyncProviderFactory(string root, IGit git, IProcessRunner processes) : ISyncWriterFactory
+internal sealed class SyncProviderFactory(
+    string root,
+    IGit git,
+    IProcessRunner processes,
+    IClock clock) : ISyncWriterFactory
 {
     public ISyncRemoteReader CreateReader(string provider) =>
-        new KanbanReader(KanbanProviders.Create(root, provider, git, processes));
+        new KanbanReader(KanbanProviders.Create(root, provider, git, processes, clock));
 
     public ISyncRemoteWriter CreateWriter(string provider) =>
-        new KanbanWriter(KanbanProviders.Create(root, provider, git, processes));
+        new KanbanWriter(KanbanProviders.Create(root, provider, git, processes, clock));
 }
 
 internal sealed class FixedSyncProviderFactory(IKanbanProvider provider) : ISyncWriterFactory
@@ -465,7 +469,7 @@ internal sealed class SyncCommandHandler(
     ISyncCommandStore store,
     ISyncWriterFactory providers,
     ISyncBoardWriter board,
-    ISyncClock clock,
+    IClock clock,
     ISyncLock syncLock)
 {
     public SyncStatus Enable(FleetSyncConfig config, bool confirmed)
@@ -482,7 +486,7 @@ internal sealed class SyncCommandHandler(
         store.SaveConfig(normalized);
         store.AppendEvent(new SyncEvent
         {
-            At = clock.UtcNow(),
+            At = FleetTime.Format(clock.UtcNow),
             Kind = "enable",
             Provider = normalized.Provider,
             Action = "enable",
@@ -525,7 +529,7 @@ internal sealed class SyncCommandHandler(
         var warnings = new List<string>();
         SyncRules.AddModeWarnings(config, remote, warnings);
 
-        var now = clock.UtcNow();
+        var now = FleetTime.Format(clock.UtcNow);
         var itemsById = SyncRules.IndexRemote(remote);
         var providerLinks = links.Links
             .Where(link => SyncRules.SameProvider(link.Provider, provider.Name))
@@ -982,7 +986,7 @@ internal sealed class SyncCommandHandler(
         store.SaveConfig(config with { Enabled = false });
         store.AppendEvent(new SyncEvent
         {
-            At = clock.UtcNow(),
+            At = FleetTime.Format(clock.UtcNow),
             Kind = "disable",
             Provider = config.Provider,
             Action = "disable",
@@ -1237,28 +1241,31 @@ public sealed class FleetSyncService
 
     public FleetSyncService(
         string root,
+        IClock clock,
         IGit git,
         IProcessRunner processes,
         IDeliveryProcess deliveryProcess,
         IFleetFileSystem files,
         IKanbanProvider? provider = null)
-        : this(root, provider, (ISyncLock?)null, git, processes, deliveryProcess, files)
+        : this(root, clock, provider, (ISyncLock?)null, git, processes, deliveryProcess, files)
     {
     }
 
     public FleetSyncService(
         string root,
+        IClock clock,
         IGit git,
         IProcessRunner processes,
         IFleetFileSystem files,
         IKanbanProvider? provider,
         IBoardSource boards)
-        : this(root, provider, null, boards, git, processes, files)
+        : this(root, clock, provider, null, boards, git, processes, files)
     {
     }
 
     internal FleetSyncService(
         string root,
+        IClock clock,
         IKanbanProvider? provider,
         ISyncLock? syncLock,
         IGit git,
@@ -1267,9 +1274,10 @@ public sealed class FleetSyncService
         IFleetFileSystem files)
         : this(
             root,
+            clock,
             provider,
             syncLock,
-            new SqliteBoardSource(git, processes, deliveryProcess, files),
+            new SqliteBoardSource(git, processes, deliveryProcess, files, clock),
             git,
             processes,
             files)
@@ -1278,6 +1286,7 @@ public sealed class FleetSyncService
 
     internal FleetSyncService(
         string root,
+        IClock clock,
         IKanbanProvider? provider,
         ISyncLock? syncLock,
         IBoardSource boards,
@@ -1285,10 +1294,10 @@ public sealed class FleetSyncService
         IProcessRunner processes,
         IFleetFileSystem files)
     {
-        var store = new FleetSyncStore(root, files);
+        var store = new FleetSyncStore(root, clock, files);
         var stores = new SyncStoreAccess(store);
         ISyncWriterFactory providers = provider is null
-            ? new SyncProviderFactory(root, git, processes)
+            ? new SyncProviderFactory(root, git, processes, clock)
             : new FixedSyncProviderFactory(provider);
         var board = new SyncBoardAccess(root, boards);
         _queries = new SyncQueryHandler(stores, providers, board);
@@ -1296,7 +1305,7 @@ public sealed class FleetSyncService
             stores,
             providers,
             board,
-            SystemSyncClock.Instance,
+            clock,
             syncLock ?? new StoreSyncLock(store));
     }
 

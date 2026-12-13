@@ -112,7 +112,7 @@ public sealed class BoardStoreTests : IDisposable
     public void BoardReviewsDoesNotOpenTheBoardWhenTheProbeReportsNone()
     {
         var source = new CountingSource(TestBoards.Source(new SystemGitProbe()));
-        var reviews = new FleetBoardReviews(_root, source, new RecordingProbe { Result = false }, TestFiles.FileSystem);
+        var reviews = new FleetBoardReviews(_root, TestClocks.Real(), source, new RecordingProbe { Result = false }, TestFiles.FileSystem);
 
         var status = reviews.Status();
 
@@ -125,7 +125,7 @@ public sealed class BoardStoreTests : IDisposable
     {
         CreateBoard(_root);
         var source = new CountingSource(TestBoards.Source(new SystemGitProbe()));
-        var reviews = new FleetBoardReviews(_root, source, new RecordingProbe { Result = true }, TestFiles.FileSystem);
+        var reviews = new FleetBoardReviews(_root, TestClocks.Real(), source, new RecordingProbe { Result = true }, TestFiles.FileSystem);
 
         var status = reviews.Status();
 
@@ -138,7 +138,7 @@ public sealed class BoardStoreTests : IDisposable
     {
         CreateBoard(_root);
         var source = new CountingSource(TestBoards.Source(new SystemGitProbe()));
-        var loop = new FleetLoop(_root, source, new RecordingProbe { Result = true }, TestFiles.FileSystem);
+        var loop = new FleetLoop(_root, TestClocks.Real(), source, new RecordingProbe { Result = true }, TestFiles.FileSystem);
 
         _ = loop.Status();
 
@@ -167,7 +167,8 @@ public sealed class BoardStoreTests : IDisposable
         var daemon = new OcFleet.Daemon.FleetBoardStatusSource(
             source,
             new OcFleet.Daemon.FleetBoardStatusReadPort(source),
-            TestFiles.FileSystem);
+            TestFiles.FileSystem,
+            TestClocks.Real());
 
         _ = daemon.Status(_root);
 
@@ -181,7 +182,8 @@ public sealed class BoardStoreTests : IDisposable
         var source = new CountingSource(TestBoards.Source(new SystemGitProbe()));
         var engine = new OcFleet.Engine.FleetBoardSource(
             new OcFleet.Engine.FleetRootPaths(),
-            source);
+            source,
+            TestClocks.Real());
 
         var board = engine.Open(_root);
 

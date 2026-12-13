@@ -35,10 +35,12 @@ internal static class TestBoards
         IDeliveryProcess deliveryProcess,
         IProcessRunner processes)
     {
-        var deliveries = new FleetDeliveries(root);
+        var clock = TestClocks.Real();
+        var deliveries = new FleetDeliveries(root, clock);
         return new(
             root,
             new SqliteBoardStore(root),
+            clock,
             FleetConfig.Load(root),
             attachments,
             deliveryProcess,
@@ -55,7 +57,9 @@ internal static class TestBoards
         return new SqliteBoardSource(
             git,
             processes,
-            new SystemDeliveryProcess(processes, git), TestFiles.FileSystem);
+            new SystemDeliveryProcess(processes, git),
+            TestFiles.FileSystem,
+            TestClocks.Real());
     }
 
     public static FleetSyncService SyncService(
@@ -66,6 +70,7 @@ internal static class TestBoards
         var processes = new SystemProcessRunner();
         return new FleetSyncService(
             root,
+            TestClocks.Real(),
             git,
             processes,
             new SystemDeliveryProcess(processes, git),
@@ -82,6 +87,7 @@ internal static class TestBoards
         var processes = new SystemProcessRunner();
         return new FleetSyncService(
             root,
+            TestClocks.Real(),
             provider,
             syncLock,
             git,

@@ -13,7 +13,7 @@ public sealed class LoopCoverageTests
     [Fact]
     public void SystemClockDelegatesToWallTimeAndSleep()
     {
-        var clock = new SystemFleetClock();
+        var clock = new SystemClock();
 
         Assert.True(clock.UtcNow > new DateTimeOffset(2020, 1, 1, 0, 0, 0, TimeSpan.Zero));
 
@@ -160,18 +160,18 @@ public sealed class LoopCoverageTests
         Assert.False(empty.NeedsTick);
         Assert.Empty(empty.Reasons);
 
-        _ = new FleetRules(repo.Root, TestFiles.FileSystem).Add("Rule", "text");
+        _ = new FleetRules(repo.Root, TestClocks.Real(), TestFiles.FileSystem).Add("Rule", "text");
         var rulesDue = loop.Status();
         Assert.Contains("project rules review due", rulesDue.Reasons);
 
-        _ = new FleetRuleReviews(repo.Root, TestFiles.FileSystem).MarkReviewed();
+        _ = new FleetRuleReviews(repo.Root, TestClocks.Real(), TestFiles.FileSystem).MarkReviewed();
         Assert.DoesNotContain("project rules review due", loop.Status().Reasons);
 
         _ = repo.AddReadyTask("work");
         var boardDue = loop.Status();
         Assert.Contains("board review due", boardDue.Reasons);
 
-        _ = new FleetBoardReviews(repo.Root, TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem).MarkReviewed();
+        _ = new FleetBoardReviews(repo.Root, TestClocks.Real(), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem).MarkReviewed();
         Assert.DoesNotContain("board review due", loop.Status().Reasons);
     }
 
@@ -180,7 +180,7 @@ public sealed class LoopCoverageTests
     {
         // Arrange
         using var repo = new LoopRepo();
-        _ = new FleetRules(repo.Root, TestFiles.FileSystem).Add("Rule", "text");
+        _ = new FleetRules(repo.Root, TestClocks.Real(), TestFiles.FileSystem).Add("Rule", "text");
         _ = repo.AddReadyTask("work");
         var loop = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
         _ = loop.Pause("maintenance");
@@ -199,7 +199,7 @@ public sealed class LoopCoverageTests
     {
         // Arrange
         using var repo = new LoopRepo();
-        _ = new FleetRules(repo.Root, TestFiles.FileSystem).Add("Rule", "text");
+        _ = new FleetRules(repo.Root, TestClocks.Real(), TestFiles.FileSystem).Add("Rule", "text");
         _ = repo.AddReadyTask("work");
         var loop = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
         _ = loop.Pause("maintenance");
@@ -715,7 +715,9 @@ public sealed class LoopCoverageTests
         // Act
         var status = new FleetBoardStatusSource(
             TestBoards.Source(new SystemGitProbe()),
-            new FleetBoardStatusReadPort(TestBoards.Source(new SystemGitProbe())), TestFiles.FileSystem).Status(repo.Root);
+            new FleetBoardStatusReadPort(TestBoards.Source(new SystemGitProbe())),
+            TestFiles.FileSystem,
+            TestClocks.Real()).Status(repo.Root);
 
         // Assert
         Assert.True(status.Paused);
@@ -809,16 +811,19 @@ public sealed class LoopCoverageTests
 
     private static DaemonTickRunner CreateTickRunner(IProcessPort processes)
     {
-        var fileSystem = new OcFleet.Daemon.SystemFileSystem();
-        var clock = new OcFleet.Daemon.SystemClock();
+        var fileSystem = new SystemFileSystem();
+        var clock = new SystemClock();
         return new DaemonTickRunner(
             fileSystem,
             processes,
             clock,
+            new SystemElapsedTimerFactory(),
             new StopRequestState(),
             new FleetBoardStatusSource(
                 TestBoards.Source(new SystemGitProbe()),
-                new FleetBoardStatusReadPort(TestBoards.Source(new SystemGitProbe())), TestFiles.FileSystem),
+                new FleetBoardStatusReadPort(TestBoards.Source(new SystemGitProbe())),
+                TestFiles.FileSystem,
+                clock),
             new FleetConfigLoader(),
             new DaemonStore(fileSystem, clock));
     }
@@ -873,7 +878,7 @@ public sealed class LoopCoverageTests
             FleetJson.Options));
     }
 
-    private sealed class FakeClock(DateTimeOffset start) : IFleetClock
+    private sealed class FakeClock(DateTimeOffset start) : IClock
     {
         public DateTimeOffset UtcNow { get; private set; } = start;
 

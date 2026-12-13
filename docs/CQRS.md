@@ -30,11 +30,12 @@ it:
 | `BoardTaskCommandHandler` (engine) | `IBoardTaskCommandPort` | the CLI set plus attachments, cancel, restore |
 | `SyncCommandHandler` | `ISyncCommandStore`, `ISyncWriterFactory`, `ISyncBoardWriter` | sync enable/disable/now, remote and local writes |
 
-A command handler must have at least one command port. It may also receive a
-coordination port (`ISyncClock`, `ISyncLock`) that neither reads a read model
-nor exposes a write path. It must not receive a query port or a concrete board,
-and no command port may extend a query port, except for the deliberate sync
-ports described under "Ports and shared stores".
+A command handler must have at least one command port. It may also receive the
+cross-process coordination port (`ISyncLock`) that neither reads a read model
+nor exposes a write path, plus the ambient `IClock` for timestamps. It must not
+receive a query port or a concrete board, and no command port may extend a query
+port, except for the deliberate sync ports described under "Ports and shared
+stores".
 
 ### Queries
 
@@ -120,10 +121,9 @@ business logic.
   `BoardQueryHandler` over `FleetBoardReadAdapter`; it has no board write path.
 - `src/OcFleet.Core/FleetSync.cs` — `FleetSyncService` is the sync composition
   point: it creates `SyncStoreAccess`, a provider factory, and `SyncBoardAccess`,
-  supplies the system clock (`SystemSyncClock.Instance`) and the lock, then
-  constructs `SyncQueryHandler` and `SyncCommandHandler`. Entry points may
-  construct the handlers directly; the facade exists only to preserve the older
-  service API.
+  receives the injected `IClock` and the lock, then constructs
+  `SyncQueryHandler` and `SyncCommandHandler`. Entry points may construct the
+  handlers directly; the facade exists only to preserve the older service API.
 
 The dispatch facades (`FleetBoardAdapter` in the CLI and engine) are not
 handlers. They map each public operation to exactly one handler and keep reads
