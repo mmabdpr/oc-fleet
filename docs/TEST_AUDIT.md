@@ -11,10 +11,10 @@ than one non-trivial behavior of our own code.
   `[Theory]`, including the four shared board-port contract suites under
   `tests/OcFleet.Tests/Contracts`; the raw directory count of 70 includes seven
   declaration-free support files. Plugin scope is 34 test files, excluding the
-  three shared contract modules whose contract cases are included in the 1,181
+  three shared contract modules whose contract cases are included in the 1,182
   plugin cases, plus setup/support files.
 - Verification: measured on this revision. `dotnet test --list-tests` lists
-  1,962 cases; the plugin node suite runs 1,007 cases and the JSX suite 174
+  1,962 cases; the plugin node suite runs 1,008 cases and the JSX suite 174
   cases. .NET inventory counts are declaration counts (`[Fact]` plus
   `[Theory]`); plugin inventory counts are run cases, with shared contract
   registrations counted on the contract rows and one-off contract-module cases
@@ -53,7 +53,7 @@ listed once and its groups are named in the group column.
 | Area | Files | Cases | Dominant kinds | Integrated clusters |
 | --- | --- | --- | --- | --- |
 | .NET tests | 63 | 1,962 | unit, collaboration, contract, thin boundary | 10 |
-| Plugin tests | 34 | 1,181 (1,007 node + 174 JSX) | unit, collaboration, contract, thin boundary | 2 |
+| Plugin tests | 34 | 1,182 (1,008 node + 174 JSX) | unit, collaboration, contract, thin boundary | 2 |
 
 The .NET integrated-cluster figure counts the open register: A1, A3–A10, and A12.
 The plugin figure counts A18 and A20. A13 is a deferred consolidation of
@@ -91,9 +91,11 @@ replacement. The assertions that remain at a real boundary are thin.
   `DetailReadAdapter_*` contract tests pin the two thin adapters.
   `AttachmentFileStoreTests` keeps real filesystem byte storage as its boundary.
 - **Plugin lifecycle composition (A16).** `server-boundary-lifecycle.test.ts`
-  now has one test per surface registration, tool delegation, guard decision,
-  readiness announcement, tick admission, cleanup, and unload refusal, plus the
-  single composition smoke.
+  now has focused collaboration tests for surface registration, readiness
+  logging through the injected pid and loading-log path, tool delegation through
+  the session and engine ports with injected-clock timing, guard decisions
+  (including normal tools for fleet agents), tick admission with persisted loop
+  storage, cleanup, and unload refusal, plus the single composition smoke.
 - **Plugin RPC and tool mega-tests (A17, A19).** Both files are split by method,
   outcome, and failure mode, and every original assertion survives in a focused
   test: RPC per-call outcomes in `server-boundary-rpc.test.ts`, and tool
@@ -457,7 +459,7 @@ rows reflect that, so they report 45 (41 own plus 4) and 14 (7 own plus 7),
 while their contract rows hold the 42 and 44 shared registrations. Where the
 host row reports only its own tests, the module one-offs stay on the contract
 row: `session-client.ts` reports 56 including its 12 one-off failure contracts,
-and `server-boundary-lifecycle.test.ts` reports only its own 15. Each case is
+and `server-boundary-lifecycle.test.ts` reports only its own 16. Each case is
 counted once.
 
 | File | Group / describe | Count | Kind(s) | Note |
@@ -483,7 +485,7 @@ counted once.
 | `loop-session.test.ts` | session migration, parent selection, eligibility | 50 | Unit / Collaboration | Fake session operations. |
 | `plugin-version.test.ts` | package metadata and version formatting | 9 | Unit / Contract | No model identifiers. |
 | `rpc.test.ts` | RPC wire schema | 6 | Contract | Methods, required/closed fields, replies. |
-| `server-boundary-lifecycle.test.ts` | registration, tool delegation, guard, readiness, tick admission, cleanup, composition | 15 | Collaboration | One behavior per surface; the single composition smoke stays. The imported shared contract suite is counted on the contract row. |
+| `server-boundary-lifecycle.test.ts` | registration, tool delegation, guard, readiness, tick admission, cleanup, composition | 16 | Collaboration | One behavior per surface, including both guard allow paths; the single composition smoke stays. The imported shared contract suite is counted on the contract row. |
 | `server-boundary-rpc.test.ts` | per-method and per-outcome RPC | 23 | Collaboration | Ping, ensure, call log/board/list/counts/status, pause/resume, and loop outcomes. |
 | `server-boundary-tick.test.ts` | preflight, pause, compaction, rotation, errors, timer, lease | 90 | Collaboration / Integrated | Focused scenarios; five multi-outcome rotation, compaction, archive, and lease scenarios remain (A18). |
 | `server-boundary-tool.test.ts` | root resolution, engine failures, ticker, pause, tick | 17 | Collaboration | One test per failure mode plus focused tick and pause tests. |
