@@ -475,6 +475,109 @@ public sealed record GcResult
     public bool DryRun { get; init; }
 }
 
+internal enum GcStepKind
+{
+    Clear,
+    Skip,
+    ReportOnly,
+    Remove,
+}
+
+internal sealed record GcStep
+{
+    public required string Id { get; init; }
+    public required string Worktree { get; init; }
+    public GcStepKind Kind { get; init; }
+    public string Branch { get; init; } = string.Empty;
+    public IReadOnlyList<string> RemoveArguments { get; init; } = [];
+    public string? SkipReason { get; init; }
+    public bool Removed { get; init; }
+}
+
+internal sealed record GcClearDecision(bool PersistWorktree, bool LogEvent);
+
+/// <summary>
+/// Pure garbage-collection decisions over a task row and the facts gathered
+/// from the filesystem and git ports. No collaborators are called here, so
+/// every policy branch is a state-based unit.
+/// </summary>
+internal static class GcPlanner
+{
+    public static GcStep Decide(
+        string id,
+        string worktree,
+        string? branch,
+        bool directoryExists,
+        string? status,
+        bool force,
+        bool dryRun)
+    {
+        if (!directoryExists)
+        {
+            return new GcStep
+            {
+                Id = id,
+                Worktree = worktree,
+                Kind = GcStepKind.Clear,
+            };
+        }
+
+        if (!string.IsNullOrWhiteSpace(status) && !force)
+        {
+            return new GcStep
+            {
+                Id = id,
+                Worktree = worktree,
+                Kind = GcStepKind.Skip,
+                SkipReason = "worktree is dirty",
+            };
+        }
+
+        if (dryRun)
+        {
+            return new GcStep
+            {
+                Id = id,
+                Worktree = worktree,
+                Kind = GcStepKind.ReportOnly,
+                Removed = true,
+            };
+        }
+
+        var arguments = new List<string> { "worktree", "remove", worktree };
+        if (force)
+        {
+            arguments.Add("--force");
+        }
+
+        return new GcStep
+        {
+            Id = id,
+            Worktree = worktree,
+            Kind = GcStepKind.Remove,
+            Branch = branch ?? FleetBoard.BranchName(id),
+            RemoveArguments = arguments,
+            Removed = true,
+        };
+    }
+
+    public static GcStep AfterRemoval(GcStep step, GitResult result) =>
+        result.ExitCode == 0
+            ? step
+            : new GcStep
+            {
+                Id = step.Id,
+                Worktree = step.Worktree,
+                Kind = GcStepKind.Skip,
+                SkipReason = result.Detail,
+            };
+
+    public static GcClearDecision Clear(bool taskExists, bool log) =>
+        taskExists
+            ? new GcClearDecision(PersistWorktree: true, LogEvent: log)
+            : new GcClearDecision(PersistWorktree: false, LogEvent: false);
+}
+
 public sealed record DoctorCheck
 {
     public required string Check { get; init; }
