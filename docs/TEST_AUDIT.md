@@ -11,17 +11,18 @@ than one non-trivial behavior of our own code.
   `[Theory]`, including the four shared board-port contract suites under
   `tests/OcFleet.Tests/Contracts`; the raw directory count of 70 includes seven
   declaration-free support files. Plugin scope is 34 test files, excluding the
-  three shared contract modules whose contract cases are included in the 1,182
+  three shared contract modules whose contract cases are included in the 1,186
   plugin cases, plus setup/support files.
 - Verification: measured on this revision. `dotnet test --list-tests` lists
-  2,025 cases; the plugin node suite runs 1,008 cases and the JSX suite 174
+  2,025 cases; the plugin node suite runs 1,008 cases and the JSX suite 178
   cases. .NET inventory counts are declaration counts (`[Fact]` plus
   `[Theory]`); plugin inventory counts are run cases, with shared contract
   registrations counted on the contract rows and one-off contract-module cases
   on the invoking host row where that row reports them.
-- This audit changes no production code and no test behavior. The only
-  test-file edit is a describe-title boundary-kind label; everything else is a
-  documentation change.
+- This audit records test inventory and migration status; it changes no
+  production code. Migration slices may edit tests while preserving every
+  observable assertion, and the inventory counts are reconciled against the
+  tree on each revision.
 - Follow-up owners are named by task title and scope, not by board identifier.
   The board link is intentionally kept off the tracked file because tracked
   files must not carry board or process metadata.
@@ -53,7 +54,7 @@ listed once and its groups are named in the group column.
 | Area | Files | Cases | Dominant kinds | Integrated clusters |
 | --- | --- | --- | --- | --- |
 | .NET tests | 63 | 2,025 | unit, collaboration, contract, thin boundary | 7 |
-| Plugin tests | 34 | 1,182 (1,008 node + 174 JSX) | unit, collaboration, contract, thin boundary | 2 |
+| Plugin tests | 34 | 1,186 (1,008 node + 178 JSX) | unit, collaboration, contract, thin boundary | 2 |
 
 The .NET integrated-cluster figure counts the open register: A1, A3, A5–A9.
 The plugin figure counts A18 and A20. A13 is a deferred consolidation of
@@ -340,14 +341,16 @@ verification, archive)
 ### A20 — Plugin render/wiring tests
 
 - Tests: `gui.test.tsx` bridge wiring, surface registration, setup action
-  sweep, and multi-region board render; `tui.test.tsx` populated-panel render.
+  sweep, and multi-region board render. The `tui.test.tsx` populated-panel
+  render is split into region-scoped microtests.
 - Coupled behaviors: bridge method wiring, panel/command/menu registration,
-  setup actions, and many rendered regions in one assertion.
+  setup actions, and many rendered regions in the remaining GUI tests.
 - Existing replacement: `gui-ipc`, `gui-controller`, `tui-view`, `tui-panel`,
-  and `tui.test.tsx` interaction wiring cover the individual behaviors.
+  and `tui.test.tsx` region-scoped render and interaction wiring cover the
+  individual behaviors.
 - Smallest slice: one collaboration test per bridge method and per
-  registration, region-scoped render tests modeled on the existing TUI render
-  tests, and one shell smoke per surface.
+  registration, region-scoped render tests for the remaining GUI render, and
+  one shell smoke per surface.
 - Owner: *Migrate remaining integrated tests to unit, collaboration, and
   contract tests*; prerequisites: *Extract plugin engine process, clock, and
   environment ports*, *Extract plugin filesystem ports for loading log and
@@ -475,7 +478,7 @@ counted once.
 | `tui-panel.test.ts` | panel actions, selection, scroll | 12 | Unit / Collaboration | Focused. |
 | `tui-parity.test.ts` | cross-surface parity | 8 | Contract | Shared format and model behavior. |
 | `tui-view.test.ts` | header, pause, tick, capacity, detail, footer | 76 | Unit | View models. |
-| `tui.test.tsx` | board shell, detail, interaction wiring, host wiring | 67 | Unit / Collaboration / Integrated | The populated-panel render is multi-region (A20). |
+| `tui.test.tsx` | board shell, detail, interaction wiring, host wiring | 71 | Unit / Collaboration / Integrated | The populated-panel render is split into region-scoped microtests; A20 remains open for the GUI, setup, and remaining render pieces. |
 | `ui-actions.test.ts` | task actions, menus, rules | 51 | Unit / Collaboration | Fake action API; refine tests split by field and abort path. |
 | `ui-model.test.ts` | detail, delivery, sync, loop, quota, stats | 50 | Unit | View models. |
 | `ui-parity.test.ts` | command registry, sync fields, detail sections | 6 | Contract | Cross-surface parity. |

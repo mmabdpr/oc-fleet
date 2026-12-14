@@ -680,7 +680,51 @@ afterEach(() => {
 })
 
 describe("TUI board shell (state-based render tests)", () => {
-    it("renders the populated panel with board, stats, delivery, and columns", async () => {
+    it("renders the header, view mode, and version line", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness)
+
+        // Act
+        const mounted = await mount(harness)
+
+        try {
+            // Assert
+            const body = text(mounted.container)
+            expect(body).toContain("Fleet board")
+            expect(body).toContain("[ view: panel ]")
+            expect(body).toContain("plugin 0.8.22 · engine 1.2.3 · protocol 4")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("renders the panel stats, loop, and blocked-reason summary", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness)
+
+        // Act
+        const mounted = await mount(harness)
+
+        try {
+            // Assert
+            const body = text(mounted.container)
+            expect(body).toContain("WIP")
+            expect(body).toContain("distribution")
+            expect(body).toContain("throughput 4/7d")
+            expect(body).toContain("quota primary")
+            expect(body).toContain("sync github/pull on")
+            expect(body).toContain("needs tick: yes — ready work")
+            expect(body).toContain("loop running · ticks 5")
+            expect(body).toContain("blocked reasons")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("renders delivery checks with review and stack context", async () => {
+        // Arrange
         const harness = createHarness()
         wireFullBoard(harness, {
             status: makeStatus({
@@ -704,30 +748,54 @@ describe("TUI board shell (state-based render tests)", () => {
                 ],
             }),
         })
+
+        // Act
         const mounted = await mount(harness)
+
         try {
+            // Assert
             const body = text(mounted.container)
-            expect(body).toContain("Fleet board")
-            expect(body).toContain("[ view: panel ]")
-            expect(body).toContain("plugin 0.8.22 · engine 1.2.3 · protocol 4")
-            expect(body).toContain("WIP")
-            expect(body).toContain("distribution")
-            expect(body).toContain("throughput 4/7d")
-            expect(body).toContain("quota primary")
-            expect(body).toContain("sync github/pull on")
-            expect(body).toContain("needs tick: yes — ready work")
-            expect(body).toContain("loop running · ticks 5")
-            expect(body).toContain("blocked reasons")
             expect(body).toContain("CI T-0300 Ready work")
             expect(body).toContain("CI T-0301 Pending checks")
             expect(body).toContain("base fleet/T-0300 · stack T-0300 #2")
             expect(body).toContain("review ?")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("renders board columns, cards, metadata, and archived work", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness)
+
+        // Act
+        const mounted = await mount(harness)
+
+        try {
+            // Assert
+            const body = text(mounted.container)
             expect(body).toContain("T-0300  Ready work")
             expect(body).toContain("P10 · S/standard · @worker")
             expect(body).toContain("PR #9")
             expect(body).toContain("Archived work")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("moves the board selection down with the board.down command", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness)
+        const mounted = await mount(harness)
+
+        try {
+            // Act
             await command(harness, "oc-fleet.board.down").run()
             await settle()
+
+            // Assert
             expect(text(mounted.container)).toContain("owner worker · deps 1")
         } finally {
             mounted.dispose()
