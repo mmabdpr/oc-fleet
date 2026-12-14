@@ -75,9 +75,13 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
 
         var previous = DeliveryQueries.Status(task.Id).Delivery;
         var head = Head(worktree);
+        // An interrupted delivery-time retarget leaves the worktree at the
+        // rebased head, which is neither the reviewed head nor the delivered
+        // head; accept it so the retry can resume at the push.
         if (!string.IsNullOrWhiteSpace(task.HeadSha)
             && !string.Equals(head, task.HeadSha, StringComparison.Ordinal)
-            && !string.Equals(head, previous?.HeadSha, StringComparison.Ordinal))
+            && !string.Equals(head, previous?.HeadSha, StringComparison.Ordinal)
+            && !string.Equals(head, previous?.PendingRetargetHeadSha, StringComparison.Ordinal))
         {
             throw new FleetException(
                 $"worktree HEAD {head} does not match reviewed HEAD {task.HeadSha}",
@@ -89,7 +93,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         var retarget = ShouldRetarget(previous, plan);
         if (retarget)
         {
-            head = RetargetStackedBranch(task, previous!, plan, worktree);
+            head = RebaseRetargetOrResume(task, previous!, plan, worktree, head);
         }
 
         var push = _deliveryProcess.Git(worktree, PushArguments(worktree, branch, retarget));
@@ -336,9 +340,10 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
     /// Retarget a child found by a refresh. The rebase and lease push move only
     /// the child branch, exactly like a delivery-time retarget, and the
     /// provider edit moves the request base before the cleared stack state is
-    /// persisted. The rebased head is recorded before the push, so a failed
-    /// push or provider edit leaves enough state for the next refresh to resume
-    /// the retarget instead of refusing the fleet's own head as unreviewed.
+    /// persisted. The rebased head and base are recorded before the push, so a
+    /// failed push or provider edit leaves enough state for the next attempt to
+    /// resume the retarget instead of refusing the fleet's own head as
+    /// unreviewed; a base that changed inside that window fails closed.
     /// </summary>
     private DeliveryRecord RetargetRefreshedDelivery(
         FleetTask task,
@@ -375,13 +380,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         }
 
         var branch = previous.Branch;
-        // An interrupted attempt already rebased this head, so resume at the
-        // push instead of replaying the rebase.
-        if (!string.Equals(head, pending, StringComparison.Ordinal))
-        {
-            head = RetargetStackedBranch(task, previous, plan, worktree);
-            PersistPendingRetargetHead(task.Id, head);
-        }
+        head = RebaseRetargetOrResume(task, previous, plan, worktree, head);
 
         var push = _deliveryProcess.Git(worktree, PushArguments(worktree, branch, retarget: true));
         if (push.ExitCode != 0)
@@ -402,6 +401,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             StackOrder = plan.StackOrder,
             StackBaseSha = null,
             PendingRetargetHeadSha = null,
+            PendingRetargetBaseBranch = null,
             HeadSha = head,
             PushedAt = FleetTime.Format(_clock.UtcNow),
             UpdatedAt = FleetTime.Format(_clock.UtcNow),
@@ -937,6 +937,43 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
     }
 
     /// <summary>
+    /// Rebase a stacked child unless the worktree already sits at the head an
+    /// interrupted retarget produced. The pending marker records both that head
+    /// and the base it was rebased onto, so resuming is safe only while the
+    /// requested base still matches: pushing an old-base head and moving the
+    /// request base without rebasing would publish a diff built on the wrong
+    /// base. A fresh rebase records both values before the lease push runs, so
+    /// a later attempt resumes at the push instead of replaying the rebase.
+    /// </summary>
+    private string RebaseRetargetOrResume(
+        FleetTask task,
+        DeliveryRecord previous,
+        DeliveryStackPlan plan,
+        string worktree,
+        string head)
+    {
+        if (string.Equals(head, previous.PendingRetargetHeadSha, StringComparison.Ordinal))
+        {
+            if (!string.Equals(
+                    previous.PendingRetargetBaseBranch,
+                    plan.BaseBranch,
+                    StringComparison.Ordinal))
+            {
+                throw new FleetException(
+                    $"{task.Id} retarget was interrupted after rebasing onto a base other than "
+                    + $"{plan.BaseBranch}; refusing to push the old-base head",
+                    "delivery_retarget_base_changed");
+            }
+
+            return head;
+        }
+
+        head = RetargetStackedBranch(task, previous, plan, worktree);
+        PersistPendingRetarget(task.Id, head, plan.BaseBranch);
+        return head;
+    }
+
+    /// <summary>
     /// A stacked child cannot retarget when its parent is closed or gone. The
     /// failure names the parent and branch and tells the operator exactly how to
     /// unblock the child without rewriting the parent. A parent request that
@@ -1018,16 +1055,19 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         ?? throw new FleetException("cannot read task HEAD", "git_failed");
 
     /// <summary>
-    /// Record the head produced by the retarget rebase before the lease push
-    /// runs. If the push or the provider edit then fails, the next refresh
-    /// recognizes the worktree as the fleet's own rebased head, skips the
-    /// rebase, and retries only the push and the base edit; without the marker
-    /// that head would look like unreviewed work and be refused.
+    /// Record the head and base produced by the retarget rebase before the
+    /// lease push runs. If the push or the provider edit then fails, the next
+    /// delivery or refresh recognizes the worktree as the fleet's own rebased
+    /// head, skips the rebase, and retries only the push and the base edit;
+    /// without the marker that head would look like unreviewed work and be
+    /// refused. The base is part of the marker because a head rebased onto the
+    /// old base must never be pushed under a different request base.
     /// </summary>
-    private void PersistPendingRetargetHead(string taskId, string head) =>
+    private void PersistPendingRetarget(string taskId, string head, string baseBranch) =>
         _ = DeliveryStateCommands.Update(taskId, record => record with
         {
             PendingRetargetHeadSha = head,
+            PendingRetargetBaseBranch = baseBranch,
             UpdatedAt = FleetTime.Format(_clock.UtcNow),
         });
 
@@ -1052,6 +1092,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             StackOrder = plan.StackOrder,
             StackBaseSha = null,
             PendingRetargetHeadSha = null,
+            PendingRetargetBaseBranch = null,
             HeadSha = head,
             PushedAt = stamp,
             UpdatedAt = stamp,
