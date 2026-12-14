@@ -447,50 +447,20 @@ public sealed partial class FleetBoard
         string actor = "worker")
     {
         var task = GetTask(taskId);
-        if (task.Status != TaskStatus.Doing)
-        {
-            throw new FleetException($"{taskId} is not in progress", "not_in_progress");
-        }
+        SubmitRules.RequireDoing(taskId, task.Status);
 
+        string? actualHead = null;
         if (task.Worktree is not null)
         {
-            if (!_fileSystem.DirectoryExists(task.Worktree))
-            {
-                throw new FleetException($"worktree {task.Worktree} is missing", "worktree_error");
-            }
-
+            SubmitRules.RequireWorktree(
+                task.Worktree,
+                _fileSystem.DirectoryExists(task.Worktree));
             var status = _git.Run(task.Worktree, "status", "--porcelain");
-            if (status.ExitCode != 0)
-            {
-                throw new FleetException($"cannot inspect worktree {task.Worktree}", "git_failed");
-            }
-
-            if (!string.IsNullOrWhiteSpace(status.StdOut))
-            {
-                throw new FleetException(
-                    $"worktree {task.Worktree} has uncommitted changes; commit them before submitting",
-                    "dirty_worktree");
-            }
-
-            var actualHead = _git.Out(task.Worktree, ["rev-parse", "HEAD"]) ?? string.Empty;
-            if (!string.IsNullOrWhiteSpace(head)
-                && actualHead.Length > 0
-                && !string.Equals(head.Trim(), actualHead.Trim(), StringComparison.Ordinal))
-            {
-                throw new FleetException(
-                    $"submitted head {head} does not match worktree HEAD {actualHead}",
-                    "head_mismatch");
-            }
-
-            head = actualHead;
+            SubmitRules.RequireClean(task.Worktree, status);
+            actualHead = _git.Out(task.Worktree, ["rev-parse", "HEAD"]);
         }
 
-        if (string.IsNullOrWhiteSpace(head))
-        {
-            throw new FleetException("a submit requires a commit HEAD", "missing_head");
-        }
-
-        var effectiveHead = head;
+        var effectiveHead = SubmitRules.ResolveHead(task.Worktree, head, actualHead);
         WriteWithRetry(_clock, () =>
         {
             using var database = _store.Create();
@@ -1193,5 +1163,74 @@ public sealed partial class FleetBoard
         {
             throw new FleetException(message, code);
         }
+    }
+}
+
+/// <summary>
+/// Pure submit decisions: each method checks observed state and either returns
+/// or raises the same <see cref="FleetException"/> the board has always raised,
+/// keeping submit policy independent of git, filesystem, and store boundaries.
+/// </summary>
+internal static class SubmitRules
+{
+    public static void RequireDoing(string taskId, TaskStatus status)
+    {
+        if (status != TaskStatus.Doing)
+        {
+            throw new FleetException($"{taskId} is not in progress", "not_in_progress");
+        }
+    }
+
+    public static void RequireWorktree(string worktree, bool directoryExists)
+    {
+        if (!directoryExists)
+        {
+            throw new FleetException($"worktree {worktree} is missing", "worktree_error");
+        }
+    }
+
+    public static void RequireClean(string worktree, GitResult status)
+    {
+        if (status.ExitCode != 0)
+        {
+            throw new FleetException($"cannot inspect worktree {worktree}", "git_failed");
+        }
+
+        if (!string.IsNullOrWhiteSpace(status.StdOut))
+        {
+            throw new FleetException(
+                $"worktree {worktree} has uncommitted changes; commit them before submitting",
+                "dirty_worktree");
+        }
+    }
+
+    public static string ResolveHead(string? worktree, string? suppliedHead, string? actualHead)
+    {
+        if (worktree is null)
+        {
+            return RequireHead(suppliedHead);
+        }
+
+        var actual = actualHead ?? string.Empty;
+        if (!string.IsNullOrWhiteSpace(suppliedHead)
+            && actual.Length > 0
+            && !string.Equals(suppliedHead.Trim(), actual.Trim(), StringComparison.Ordinal))
+        {
+            throw new FleetException(
+                $"submitted head {suppliedHead} does not match worktree HEAD {actual}",
+                "head_mismatch");
+        }
+
+        return RequireHead(actual);
+    }
+
+    private static string RequireHead(string? head)
+    {
+        if (string.IsNullOrWhiteSpace(head))
+        {
+            throw new FleetException("a submit requires a commit HEAD", "missing_head");
+        }
+
+        return head;
     }
 }
