@@ -796,6 +796,11 @@ describe("TUI board shell (state-based render tests)", () => {
             await settle()
 
             // Assert
+            const selectedCard = findByText(mounted.container, "T-0002  Sparse task")
+            expect(selectedCard.parentElement?.getAttribute("bordercolor")).toBe("#00ffff")
+            expect(findByText(mounted.container, "T-0300  Ready work").parentElement?.getAttribute("bordercolor")).toBe(
+                "#888888",
+            )
             expect(text(mounted.container)).toContain("owner worker · deps 1")
         } finally {
             mounted.dispose()
