@@ -1,3 +1,4 @@
+using System.Text;
 using OcFleet.Core;
 using TaskStatus = OcFleet.Core.TaskStatus;
 
@@ -612,81 +613,156 @@ public sealed class LifecycleCoverageTests
 
     // --------------------------------------------------------------- submit
 
+    // Boundary kind (R-0003): collaboration test. It drives the board's submit
+    // command through the injected git and filesystem ports and asserts the
+    // persisted review state and submitted event.
     [Fact]
-    public void SubmitRejectsTasksThatAreNotInProgressOrLackACleanWorktree()
+    public void SubmitPersistsReviewStateAndEventThroughFakePorts()
     {
+        // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-
-        var idle = AddTask(board, "idle submit");
-        var notInProgress = Assert.Throws<FleetException>(() => board.Submit(idle.Id, head: "abc"));
-        Assert.Equal("not_in_progress", notInProgress.Code);
-
-        var missing = AddTask(board, "missing worktree");
-        var missingPath = board.WorktreePath(missing.Id);
-        SetState(repo.Root, missing.Id, entity =>
+        var git = new SubmitGit { OutResult = "abc123" };
+        var files = new SubmitFileSystem(directoryExists: true);
+        var board = OpenSubmitBoard(repo.Root, git, files);
+        var task = AddTask(board, "submit collaboration");
+        var worktree = board.WorktreePath(task.Id);
+        SetState(repo.Root, task.Id, entity =>
         {
             entity.Status = TaskStatus.Doing;
-            entity.Worktree = missingPath;
+            entity.Worktree = worktree;
+            entity.Owner = "worker";
+            entity.OwnerSession = "session-submit";
+            entity.LeaseUntil = "2026-12-31T00:00:00Z";
         });
-        var missingError = Assert.Throws<FleetException>(() => board.Submit(missing.Id, head: "abc"));
-        Assert.Equal("worktree_error", missingError.Code);
+        var eventsBefore = board.GetTask(task.Id, includeReviews: true).Events!.Count;
 
-        var outside = Directory.CreateTempSubdirectory("oc-fleet-not-git-");
-        try
-        {
-            var notGit = AddTask(board, "not a git worktree");
-            SetState(repo.Root, notGit.Id, entity =>
-            {
-                entity.Status = TaskStatus.Doing;
-                entity.Worktree = outside.FullName;
-            });
-            var gitError = Assert.Throws<FleetException>(() => board.Submit(notGit.Id, head: "abc"));
-            Assert.Equal("git_failed", gitError.Code);
-        }
-        finally
-        {
-            outside.Delete(recursive: true);
-        }
+        // Act
+        var submitted = board.Submit(
+            task.Id,
+            "done",
+            head: " abc123 ",
+            evidence: "tests pass",
+            tests: ["dotnet test"]);
 
-        var unborn = AddTask(board, "unborn worktree");
-        var unbornPath = InitRepository(board.WorktreePath(unborn.Id));
-        SetState(repo.Root, unborn.Id, entity =>
-        {
-            entity.Status = TaskStatus.Doing;
-            entity.Worktree = unbornPath;
-        });
-        var headError = Assert.Throws<FleetException>(() => board.Submit(unborn.Id, head: "abc"));
-        Assert.Equal("missing_head", headError.Code);
+        // Assert
+        Assert.Equal(TaskStatus.Review, submitted.Status);
+        Assert.Equal("abc123", submitted.HeadSha);
+        Assert.Null(submitted.Owner);
+        Assert.Null(submitted.OwnerSession);
+        Assert.Null(submitted.LeaseUntil);
+        var events = board.GetTask(task.Id, includeReviews: true).Events!;
+        Assert.Equal(eventsBefore + 1, events.Count);
+        var submittedEvent = Assert.Single(events, item => item.Kind == "submitted");
+        Assert.Equal("worker", submittedEvent.Actor);
+        Assert.Equal("done", submittedEvent.Data.GetProperty("summary").GetString());
+        Assert.Equal("abc123", submittedEvent.Data.GetProperty("head_sha").GetString());
+        Assert.Equal("tests pass", submittedEvent.Data.GetProperty("evidence").GetString());
+        Assert.Equal(
+            ["dotnet test"],
+            submittedEvent.Data.GetProperty("tests")
+                .EnumerateArray()
+                .Select(item => item.GetString() ?? string.Empty)
+                .ToArray());
+        Assert.Equal([worktree], files.DirectoryChecks);
+        var statusCall = Assert.Single(git.RunCalls);
+        Assert.Equal(worktree, statusCall.Root);
+        Assert.Equal(["status", "--porcelain"], statusCall.Arguments);
+        var headCall = Assert.Single(git.OutCalls);
+        Assert.Equal(worktree, headCall.Root);
+        Assert.Equal(["rev-parse", "HEAD"], headCall.Arguments);
     }
 
-    [Fact]
-    public void SubmitChecksTheHeadAndMovesTheTaskToReview()
+    // Boundary kind (R-0003): collaboration tests. A rejected submit must leave
+    // persisted task state and events unchanged; the dirty row also proves the
+    // worktree status call is the only port interaction before the rejection.
+    [Theory]
+    [InlineData(false, "missing_head", "a submit requires a commit HEAD")]
+    [InlineData(true, "dirty_worktree", null)]
+    public void SubmitRejectionLeavesStateAndEventsUnchanged(
+        bool hasWorktree,
+        string expectedCode,
+        string? expectedMessage)
     {
+        // Arrange
+        using var repo = new Repo();
+        var git = new SubmitGit { RunResult = new GitResult(0, "?? dirty.txt\n", string.Empty) };
+        var files = new SubmitFileSystem(directoryExists: true);
+        var board = OpenSubmitBoard(repo.Root, git, files);
+        var task = AddTask(board, "submit rejection");
+        var worktree = board.WorktreePath(task.Id);
+        SetState(repo.Root, task.Id, entity =>
+        {
+            entity.Status = TaskStatus.Doing;
+            if (hasWorktree)
+            {
+                entity.Worktree = worktree;
+            }
+
+            entity.Owner = "worker";
+            entity.OwnerSession = "session-submit";
+            entity.LeaseUntil = "2026-12-31T00:00:00Z";
+        });
+        var before = board.GetTask(task.Id, includeReviews: true);
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => board.Submit(task.Id, head: null));
+
+        // Assert
+        Assert.Equal(expectedCode, error.Code);
+        Assert.Equal(
+            expectedMessage ?? $"worktree {worktree} has uncommitted changes; commit them before submitting",
+            error.Message);
+        var after = board.GetTask(task.Id, includeReviews: true);
+        Assert.Equal(TaskStatus.Doing, after.Status);
+        Assert.Null(after.HeadSha);
+        Assert.Equal("worker", after.Owner);
+        Assert.Equal("session-submit", after.OwnerSession);
+        Assert.Equal("2026-12-31T00:00:00Z", after.LeaseUntil);
+        Assert.Equal(before.Events!.Count, after.Events!.Count);
+        Assert.DoesNotContain(after.Events!, item => item.Kind == "submitted");
+        Assert.Empty(git.OutCalls);
+        if (hasWorktree)
+        {
+            Assert.Equal([worktree], files.DirectoryChecks);
+            var statusCall = Assert.Single(git.RunCalls);
+            Assert.Equal(worktree, statusCall.Root);
+            Assert.Equal(["status", "--porcelain"], statusCall.Arguments);
+        }
+        else
+        {
+            Assert.Empty(git.RunCalls);
+            Assert.Empty(files.DirectoryChecks);
+        }
+    }
+
+    // Boundary kind (R-0003): true external-boundary integration test. It keeps
+    // one thin real-git check that a dirty temporary worktree is rejected
+    // through the system git adapter; the decision itself is covered by
+    // SubmitRulesTests.
+    [Fact]
+    public void SubmitRejectsADirtyRealWorktree()
+    {
+        // Arrange
         using var repo = new Repo();
         var board = TestBoards.Open(repo.Root);
-        _ = AddReady(board, "submit");
-        var claimed = board.ClaimNext("worker")!;
+        var task = AddTask(board, "dirty real worktree");
+        var worktree = InitRepository(board.WorktreePath(task.Id));
+        File.WriteAllText(Path.Combine(worktree, "dirty.txt"), "uncommitted\n");
+        SetState(repo.Root, task.Id, entity =>
+        {
+            entity.Status = TaskStatus.Doing;
+            entity.Worktree = worktree;
+        });
 
-        File.WriteAllText(Path.Combine(claimed.Worktree!, "dirty.txt"), "uncommitted\n");
-        var dirty = Assert.Throws<FleetException>(() => board.Submit(claimed.Id, head: "abc"));
-        Assert.Equal("dirty_worktree", dirty.Code);
+        // Act
+        var error = Assert.Throws<FleetException>(() => board.Submit(task.Id, head: "abc"));
 
-        File.Delete(Path.Combine(claimed.Worktree!, "dirty.txt"));
-        var head = Commit(claimed.Worktree!, "change");
-
-        var mismatch = Assert.Throws<FleetException>(() => board.Submit(claimed.Id, head: "0000"));
-        Assert.Equal("head_mismatch", mismatch.Code);
-
-        var submitted = board.Submit(claimed.Id, "done", head, "tests pass", ["dotnet test"]);
-
-        Assert.Equal(TaskStatus.Review, submitted.Status);
-        Assert.Equal(head, submitted.HeadSha);
-        Assert.Null(submitted.Owner);
-        Assert.Null(submitted.LeaseUntil);
-        Assert.Contains(
-            board.GetTask(claimed.Id, includeReviews: true).Events!,
-            item => item.Kind == "submitted");
+        // Assert
+        Assert.Equal("dirty_worktree", error.Code);
+        Assert.Equal(
+            $"worktree {worktree} has uncommitted changes; commit them before submitting",
+            error.Message);
+        Assert.Equal(TaskStatus.Doing, board.GetTask(task.Id).Status);
     }
 
     // ---------------------------------------------------- review and finish
@@ -1492,6 +1568,97 @@ public sealed class LifecycleCoverageTests
     private static int CountOccurrences(string text, string value) =>
         text.Split(value, StringSplitOptions.None).Length - 1;
 
+    private static FleetBoard OpenSubmitBoard(string root, IGit git, IFleetFileSystem files)
+    {
+        var processes = new SystemProcessRunner();
+        return TestBoards.Open(
+            root,
+            new FileSystemAttachmentStore(root),
+            git,
+            new SystemDeliveryProcess(processes, git),
+            processes,
+            files);
+    }
+
+    private sealed class SubmitGit : IGit
+    {
+        public GitResult RunResult { get; init; } = new(0, string.Empty, string.Empty);
+
+        public string? OutResult { get; init; }
+
+        public List<(string Root, string[] Arguments)> RunCalls { get; } = [];
+
+        public List<(string Root, string[] Arguments)> OutCalls { get; } = [];
+
+        public GitResult Run(string root, params string[] arguments)
+        {
+            RunCalls.Add((root, arguments));
+            return RunResult;
+        }
+
+        public string? Out(string root, IReadOnlyList<string> arguments, string? fallback = null)
+        {
+            OutCalls.Add((root, [.. arguments]));
+            return OutResult ?? fallback;
+        }
+
+        public bool BranchExists(string root, string branch) => false;
+
+        public bool RefExists(string root, string reference) => false;
+
+        public string? CurrentBranch(string root) => "main";
+
+        public bool IsInsideWorkTree(string root) => true;
+
+        public PathListing ListPaths(string root, int sampleLimit = 0, int timeoutMilliseconds = 60_000) =>
+            new(0, []);
+    }
+
+    private sealed class SubmitFileSystem(bool directoryExists) : IFleetFileSystem
+    {
+        private readonly SystemFleetFileSystem _inner = new();
+
+        public List<string> DirectoryChecks { get; } = [];
+
+        public bool DirectoryExists(string path)
+        {
+            DirectoryChecks.Add(path);
+            return directoryExists;
+        }
+
+        public bool FileExists(string path) => _inner.FileExists(path);
+
+        public string ReadAllText(string path) => _inner.ReadAllText(path);
+
+        public string ReadAllText(string path, Encoding encoding) => _inner.ReadAllText(path, encoding);
+
+        public long GetFileLength(string path) => _inner.GetFileLength(path);
+
+        public void WriteAllText(string path, string contents) => _inner.WriteAllText(path, contents);
+
+        public void WriteAllText(string path, string contents, Encoding encoding) =>
+            _inner.WriteAllText(path, contents, encoding);
+
+        public void AppendAllText(string path, string contents, Encoding encoding) =>
+            _inner.AppendAllText(path, contents, encoding);
+
+        public void Move(string source, string destination) => _inner.Move(source, destination);
+
+        public void DeleteFile(string path) => _inner.DeleteFile(path);
+
+        public void DeleteDirectory(string path, bool recursive) => _inner.DeleteDirectory(path, recursive);
+
+        public void CreateDirectory(string path) => _inner.CreateDirectory(path);
+
+        public Stream OpenExclusive(string path) => _inner.OpenExclusive(path);
+
+        public int ProcessId => _inner.ProcessId;
+
+        public string NewLine => _inner.NewLine;
+
+        public string HomeDirectory => _inner.HomeDirectory;
+    }
+
     private sealed class Repo : IDisposable
     {
         public Repo(bool commit = true)
@@ -1530,5 +1697,147 @@ public sealed class LifecycleCoverageTests
                 // Best effort cleanup.
             }
         }
+    }
+}
+
+/// <summary>
+/// State-based unit tables for the pure submit decision helper. Every guard,
+/// error code, message, and head-trimming branch is a row, with no collaborator
+/// or external boundary involved.
+/// </summary>
+public sealed class SubmitRulesTests
+{
+    [Theory]
+    [InlineData(TaskStatus.Doing, null)]
+    [InlineData(TaskStatus.Ready, "not_in_progress")]
+    [InlineData(TaskStatus.Review, "not_in_progress")]
+    public void RequireDoingAcceptsOnlyDoingTasks(TaskStatus status, string? expectedCode)
+    {
+        // Arrange
+        var taskId = "T-0001";
+
+        // Act
+        var error = Record.Exception(() => SubmitRules.RequireDoing(taskId, status));
+
+        // Assert
+        if (expectedCode is null)
+        {
+            Assert.Null(error);
+        }
+        else
+        {
+            var fleetError = Assert.IsType<FleetException>(error);
+            Assert.Equal(expectedCode, fleetError.Code);
+            Assert.Equal("T-0001 is not in progress", fleetError.Message);
+        }
+    }
+
+    [Theory]
+    [InlineData(true, null)]
+    [InlineData(false, "worktree_error")]
+    public void RequireWorktreeAcceptsOnlyAnExistingDirectory(bool directoryExists, string? expectedCode)
+    {
+        // Arrange
+        var worktree = "wt";
+
+        // Act
+        var error = Record.Exception(() => SubmitRules.RequireWorktree(worktree, directoryExists));
+
+        // Assert
+        if (expectedCode is null)
+        {
+            Assert.Null(error);
+        }
+        else
+        {
+            var fleetError = Assert.IsType<FleetException>(error);
+            Assert.Equal(expectedCode, fleetError.Code);
+            Assert.Equal("worktree wt is missing", fleetError.Message);
+        }
+    }
+
+    [Theory]
+    [InlineData(0, "", null, null)]
+    [InlineData(0, "  \n\t", null, null)]
+    [InlineData(1, "", "git_failed", "cannot inspect worktree wt")]
+    [InlineData(2, " M file\n", "git_failed", "cannot inspect worktree wt")]
+    [InlineData(0, " M file\n", "dirty_worktree", "worktree wt has uncommitted changes; commit them before submitting")]
+    [InlineData(0, "?? file\n", "dirty_worktree", "worktree wt has uncommitted changes; commit them before submitting")]
+    public void RequireCleanAcceptsOnlyACleanZeroExitStatus(
+        int exitCode,
+        string stdOut,
+        string? expectedCode,
+        string? expectedMessage)
+    {
+        // Arrange
+        var worktree = "wt";
+        var status = new GitResult(exitCode, stdOut, string.Empty);
+
+        // Act
+        var error = Record.Exception(() => SubmitRules.RequireClean(worktree, status));
+
+        // Assert
+        if (expectedCode is null)
+        {
+            Assert.Null(error);
+        }
+        else
+        {
+            var fleetError = Assert.IsType<FleetException>(error);
+            Assert.Equal(expectedCode, fleetError.Code);
+            Assert.Equal(expectedMessage, fleetError.Message);
+        }
+    }
+
+    [Theory]
+    [InlineData(null, " abc ", null, " abc ")]
+    [InlineData("wt", null, "abc", "abc")]
+    [InlineData("wt", "   ", "abc", "abc")]
+    [InlineData("wt", "abc", "abc", "abc")]
+    [InlineData("wt", " abc ", "abc", "abc")]
+    [InlineData("wt", "abc", " abc ", " abc ")]
+    public void ResolveHeadReturnsTheEffectiveHeadForMatchingOrBlankInput(
+        string? worktree,
+        string? suppliedHead,
+        string? actualHead,
+        string expectedHead)
+    {
+        // Arrange
+        // The worktree, supplied head, actual head, and expected result come
+        // from the table row.
+
+        // Act
+        var head = SubmitRules.ResolveHead(worktree, suppliedHead, actualHead);
+
+        // Assert
+        Assert.Equal(expectedHead, head);
+    }
+
+    [Theory]
+    [InlineData(null, null, null, "missing_head", "a submit requires a commit HEAD")]
+    [InlineData(null, "   ", null, "missing_head", "a submit requires a commit HEAD")]
+    [InlineData("wt", "def", "abc", "head_mismatch", "submitted head def does not match worktree HEAD abc")]
+    [InlineData("wt", " def ", "abc", "head_mismatch", "submitted head  def  does not match worktree HEAD abc")]
+    [InlineData("wt", "def", "", "missing_head", "a submit requires a commit HEAD")]
+    [InlineData("wt", "def", null, "missing_head", "a submit requires a commit HEAD")]
+    [InlineData("wt", null, "", "missing_head", "a submit requires a commit HEAD")]
+    public void ResolveHeadRejectsMismatchedOrMissingHeads(
+        string? worktree,
+        string? suppliedHead,
+        string? actualHead,
+        string expectedCode,
+        string expectedMessage)
+    {
+        // Arrange
+        // The worktree, supplied head, actual head, and expected error come
+        // from the table row.
+
+        // Act
+        var error = Assert.Throws<FleetException>(
+            () => SubmitRules.ResolveHead(worktree, suppliedHead, actualHead));
+
+        // Assert
+        Assert.Equal(expectedCode, error.Code);
+        Assert.Equal(expectedMessage, error.Message);
     }
 }
