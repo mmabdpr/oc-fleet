@@ -9,6 +9,24 @@ internal sealed record MergeSkipped(string Id, string Reason);
 
 internal union MergeOutcome(MergedTask, MergeConflictOutcome, MergeSkipped);
 
+internal sealed class GcGitAdapter(IGit git, string root)
+{
+    public GitResult RemoveWorktreeAndBranch(GcStep step)
+    {
+        var result = git.Run(root, [.. step.RemoveArguments]);
+        if (result.ExitCode == 0)
+        {
+            DeleteBranch(step.Branch);
+        }
+
+        return result;
+    }
+
+    public void PruneWorktrees() => _ = git.Run(root, "worktree", "prune");
+
+    private void DeleteBranch(string branch) => _ = git.Run(root, "branch", "-d", branch);
+}
+
 public sealed partial class FleetBoard
 {
     private readonly IProcessRunner _processes;
@@ -139,51 +157,45 @@ public sealed partial class FleetBoard
                 .Where(task => task.Status == TaskStatus.Done
                                && task.IntegratedAt != null
                                && task.Worktree != null)
+                .OrderBy(task => task.Id)
                 .ToList();
         }
 
+        var git = new GcGitAdapter(_git, Root);
         foreach (var task in rows)
         {
             var path = task.Worktree!;
-            if (!_fileSystem.DirectoryExists(path))
+            var exists = _fileSystem.DirectoryExists(path);
+            var status = exists ? _git.Run(path, "status", "--porcelain").StdOut : null;
+            var step = GcPlanner.Decide(task.Id, path, task.Branch, exists, status, force, dryRun);
+            if (step.Kind == GcStepKind.Remove)
             {
-                ClearWorktree(task.Id);
-                continue;
+                step = GcPlanner.AfterRemoval(step, git.RemoveWorktreeAndBranch(step));
+                if (step.Kind == GcStepKind.Skip)
+                {
+                    skipped.Add(new GcSkipped { Id = step.Id, Reason = step.SkipReason! });
+                    continue;
+                }
+
+                ClearWorktree(step.Id, actor, true);
             }
 
-            var status = _git.Run(path, "status", "--porcelain");
-            if (!string.IsNullOrWhiteSpace(status.StdOut) && !force)
+            if (step.Kind == GcStepKind.Clear)
             {
-                skipped.Add(new GcSkipped { Id = task.Id, Reason = "worktree is dirty" });
-                continue;
+                ClearWorktree(step.Id);
             }
 
-            if (dryRun)
+            if (step.Kind == GcStepKind.Skip)
             {
-                removed.Add(task.Id);
-                continue;
+                skipped.Add(new GcSkipped { Id = step.Id, Reason = step.SkipReason! });
             }
-
-            var args = new List<string> { "worktree", "remove", path };
-            if (force)
+            else if (step.Removed)
             {
-                args.Add("--force");
+                removed.Add(step.Id);
             }
-
-            var result = _git.Run(Root, [.. args]);
-            if (result.ExitCode != 0)
-            {
-                skipped.Add(new GcSkipped { Id = task.Id, Reason = result.Detail });
-                continue;
-            }
-
-            var branch = task.Branch ?? BranchName(task.Id);
-            _ = _git.Run(Root, "branch", "-d", branch);
-            ClearWorktree(task.Id, actor, true);
-            removed.Add(task.Id);
         }
 
-        _ = _git.Run(Root, "worktree", "prune");
+        git.PruneWorktrees();
         return new GcResult { Removed = removed, Skipped = skipped, DryRun = dryRun };
     }
 
@@ -193,11 +205,12 @@ public sealed partial class FleetBoard
             using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
             var entity = database.Tasks.SingleOrDefault(task => task.Id == taskId);
-            if (entity is not null)
+            var decision = GcPlanner.Clear(entity is not null, log);
+            if (decision.PersistWorktree)
             {
-                entity.Worktree = null;
+                entity!.Worktree = null;
                 entity.UpdatedAt = FleetTime.Format(_clock.UtcNow);
-                if (log)
+                if (decision.LogEvent)
                 {
                     database.LogEvent(_clock, taskId, "gc", actor);
                 }
