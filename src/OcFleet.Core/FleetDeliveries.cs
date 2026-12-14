@@ -48,6 +48,15 @@ public sealed record DeliveryRecord
     /// </summary>
     public string? PendingRetargetHeadSha { get; init; }
 
+    /// <summary>
+    /// Base branch the pending retarget head was rebased onto. Recorded with
+    /// <see cref="PendingRetargetHeadSha"/> so a retry resumes only while the
+    /// requested base still matches; a changed base would push an old-base
+    /// head and move the request without rebasing. Cleared when the retarget
+    /// completes.
+    /// </summary>
+    public string? PendingRetargetBaseBranch { get; init; }
+
     public int? PullRequestNumber { get; init; }
     public string? Url { get; init; }
     public string? HeadSha { get; init; }
