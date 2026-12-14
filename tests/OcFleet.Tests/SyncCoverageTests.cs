@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using OcFleet.Core;
 using TaskStatus = OcFleet.Core.TaskStatus;
 
@@ -277,6 +279,39 @@ public sealed class SyncCoverageTests
     }
 
     [Fact]
+    public void PlanConflictsWhenRemoteDoneAndTaskIsAlreadyDoneWithoutDelivery()
+    {
+        // Arrange
+        using var repo = new TestRepo();
+        var provider = new FakeProvider();
+        provider.Items.Add(Issue("606", "already done") with { Status = "Done" });
+        var board = TestBoards.Open(repo.Root);
+        var task = board.AddTask(new AddTaskRequest { Title = "already done", Acceptance = "done" });
+        SetStatus(repo.Root, task.Id, TaskStatus.Done);
+        var store = new FleetSyncStore(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
+        var initial = ActiveLink(task.Id, "606", "already done", "already done") with
+        {
+            LastFleetHash = Hash("already done", "Done"),
+        };
+        store.SaveLinks(new SyncLinkBook { Links = [initial] });
+        store.SaveConfig(Config() with { Enabled = true });
+        var service = TestBoards.SyncService(repo.Root, new SystemGitProbe(), provider);
+
+        // Act
+        var plan = service.Plan(Config());
+
+        // Assert
+        var action = Assert.Single(plan.Actions, candidate => candidate.Action == "conflict");
+        Assert.Equal("606", action.RemoteId);
+        Assert.Contains("remote changed while Fleet did not", action.Reason, StringComparison.Ordinal);
+        Assert.Empty(provider.Updates);
+        Assert.Empty(provider.Creates);
+        var persisted = Assert.Single(store.LoadLinks().Links);
+        Assert.Equal("active", persisted.Status);
+        Assert.Equal(initial.LastRemoteHash, persisted.LastRemoteHash);
+    }
+
+    [Fact]
     public void StatusGroupsBlankLinkStatusAsActive()
     {
         using var repo = new TestRepo();
@@ -529,8 +564,99 @@ public sealed class SyncCoverageTests
     }
 
     [Fact]
-    public void NowMarksStaleLinkAndSkipsRepeatedly()
+    public void NowImportModeSkipsExportAndWarns()
     {
+        // Arrange
+        using var repo = new TestRepo();
+        var provider = new FakeProvider();
+        provider.Items.Add(Issue("501", "remote title"));
+        var board = TestBoards.Open(repo.Root);
+        var task = board.AddTask(new AddTaskRequest { Title = "local title", Acceptance = "done" });
+        var store = new FleetSyncStore(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
+        var initial = ActiveLink(task.Id, "501", "old title", "remote title");
+        store.SaveLinks(new SyncLinkBook { Links = [initial] });
+        store.SaveConfig(Config() with { Enabled = true, Mode = "import", ExportNew = true });
+        var service = TestBoards.SyncService(repo.Root, new SystemGitProbe(), provider);
+
+        // Act
+        var result = service.Now();
+
+        // Assert
+        Assert.Contains(
+            result.Actions,
+            action => action.Action == "noop"
+                      && action.TaskId == task.Id
+                      && action.Reason.Contains("export is disabled by import mode", StringComparison.Ordinal));
+        Assert.Contains(result.Warnings, warning => warning.Contains("export is disabled by import mode", StringComparison.Ordinal));
+        Assert.Contains(result.Warnings, warning => warning.Contains("export_new is ignored", StringComparison.Ordinal));
+        Assert.Empty(provider.Updates);
+        Assert.Empty(provider.Creates);
+        var persisted = Assert.Single(store.LoadLinks().Links);
+        Assert.Equal("active", persisted.Status);
+        Assert.Equal(initial.LastFleetHash, persisted.LastFleetHash);
+        Assert.Equal(initial.LastRemoteHash, persisted.LastRemoteHash);
+        Assert.Equal("Todo", persisted.RemoteColumn);
+        var state = store.LoadState();
+        Assert.NotNull(state.LastRunAt);
+        Assert.Equal("imported=0 pushed=0 pulled=0 conflicts=0 skipped=1", state.LastResult);
+    }
+
+    [Fact]
+    public void NowExportNewCreatesOnlyEligibleRemoteItems()
+    {
+        // Arrange
+        using var repo = new TestRepo();
+        var provider = new FakeProvider();
+        provider.Items.Add(Issue("409", "linked"));
+        var board = TestBoards.Open(repo.Root);
+        var eligible = board.AddTask(new AddTaskRequest { Title = "eligible", Acceptance = "done" });
+        var cancelled = board.AddTask(new AddTaskRequest { Title = "cancelled", Acceptance = "done" });
+        _ = board.CancelTask(cancelled.Id, "obsolete");
+        var done = board.AddTask(new AddTaskRequest { Title = "done", Acceptance = "done" });
+        SetStatus(repo.Root, done.Id, TaskStatus.Done);
+        var linked = board.AddTask(new AddTaskRequest { Title = "linked", Acceptance = "done" });
+        var store = new FleetSyncStore(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
+        var linkedLink = ActiveLink(linked.Id, "409", "linked", "linked");
+        store.SaveLinks(new SyncLinkBook { Links = [linkedLink] });
+        store.SaveConfig(Config() with { Enabled = true, ImportNew = false, ExportNew = true, Mode = "export" });
+        var service = TestBoards.SyncService(repo.Root, new SystemGitProbe(), provider);
+
+        // Act
+        var result = service.Now();
+
+        // Assert
+        Assert.Equal(1, result.Pushed);
+        var created = Assert.Single(provider.Creates);
+        Assert.Equal(eligible.Title, created.Title);
+        Assert.Equal("Todo", created.Status);
+        Assert.Empty(provider.Updates);
+        var links = store.LoadLinks().Links;
+        var createdLink = Assert.Single(links, link => link.TaskId == eligible.Id);
+        Assert.Equal("new-1", createdLink.RemoteId);
+        Assert.Equal("github", createdLink.Provider);
+        Assert.Equal("Todo", createdLink.RemoteColumn);
+        Assert.Equal("active", createdLink.Status);
+        Assert.Equal(Hash("eligible", "Todo"), createdLink.LastFleetHash);
+        Assert.Equal(Hash("eligible", "Todo"), createdLink.LastRemoteHash);
+        Assert.NotNull(createdLink.LastSyncedAt);
+        Assert.DoesNotContain(links, link => link.TaskId == cancelled.Id);
+        Assert.DoesNotContain(links, link => link.TaskId == done.Id);
+        var persistedLinked = Assert.Single(links, link => link.TaskId == linked.Id);
+        Assert.Equal(linkedLink.LastFleetHash, persistedLinked.LastFleetHash);
+        Assert.Equal(linkedLink.LastRemoteHash, persistedLinked.LastRemoteHash);
+        Assert.Equal("active", persistedLinked.Status);
+        var state = store.LoadState();
+        Assert.NotNull(state.LastRunAt);
+        Assert.Equal("imported=0 pushed=1 pulled=0 conflicts=0 skipped=2", state.LastResult);
+    }
+
+    [Theory]
+    [InlineData(true, "active", "active")]
+    [InlineData(false, "active", "stale")]
+    [InlineData(false, "stale", "stale")]
+    public void NowMarksStaleLinkOnce(bool dryRun, string initialStatus, string expectedStatus)
+    {
+        // Arrange
         using var repo = new TestRepo();
         var provider = new FakeProvider();
         provider.Items.Add(Issue("404", "stale link"));
@@ -539,30 +665,193 @@ public sealed class SyncCoverageTests
         {
             Links =
             [
-                new SyncLink { TaskId = "T-9999", Provider = "github", RemoteId = "404", RemoteNumber = "404" },
+                new SyncLink
+                {
+                    TaskId = "T-9999",
+                    Provider = "github",
+                    RemoteId = "404",
+                    RemoteNumber = "404",
+                    Status = initialStatus,
+                },
             ],
         });
+        store.SaveConfig(Config() with { Enabled = true, ImportNew = false });
         var service = TestBoards.SyncService(repo.Root, new SystemGitProbe(), provider);
-        _ = service.Enable(Config() with { ImportNew = false }, confirmed: true);
 
-        var dry = service.Now(dryRun: true);
-        Assert.Contains(dry.Actions, action => action.Reason.Contains("local task is missing", StringComparison.Ordinal));
-        Assert.Equal("active", Assert.Single(store.LoadLinks().Links).Status);
+        // Act
+        var result = service.Now(dryRun);
 
-        _ = service.Now();
-        Assert.Equal("stale", Assert.Single(store.LoadLinks().Links).Status);
+        // Assert
+        Assert.Contains(
+            result.Actions,
+            action => action.Action == "noop"
+                      && action.Reason.Contains("local task is missing", StringComparison.Ordinal));
+        Assert.Empty(provider.Updates);
+        Assert.Empty(provider.Creates);
+        var persisted = Assert.Single(store.LoadLinks().Links);
+        Assert.Equal(expectedStatus, persisted.Status);
+        Assert.Equal("T-9999", persisted.TaskId);
+        var state = store.LoadState();
+        if (dryRun)
+        {
+            Assert.Null(state.LastRunAt);
+            Assert.Null(state.LastResult);
+        }
+        else
+        {
+            Assert.NotNull(state.LastRunAt);
+            Assert.Equal("imported=0 pushed=0 pulled=0 conflicts=0 skipped=1", state.LastResult);
+        }
+    }
 
-        var repeated = service.Now();
-        Assert.Contains(repeated.Actions, action => action.Reason.Contains("local task is missing", StringComparison.Ordinal));
-        Assert.Equal("stale", Assert.Single(store.LoadLinks().Links).Status);
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void NowPullsRemoteDoneOnlyWhenDeliveryIsMerged(bool dryRun)
+    {
+        // Arrange
+        using var repo = new TestRepo();
+        var provider = new FakeProvider();
+        provider.Items.Add(Issue("601", "pull me") with { Status = "Done" });
+        provider.Items.Add(Issue("602", "blocked me") with { Status = "Done" });
+        var board = TestBoards.Open(repo.Root);
+        var merged = board.AddTask(new AddTaskRequest { Title = "pull me", Acceptance = "done" });
+        var unmerged = board.AddTask(new AddTaskRequest { Title = "blocked me", Acceptance = "done" });
+        SaveDelivery(repo.Root, merged.Id, merged: true);
+        SaveDelivery(repo.Root, unmerged.Id, merged: false);
+        var store = new FleetSyncStore(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
+        var mergedLink = ActiveLink(merged.Id, "601", "pull me", "pull me");
+        var unmergedLink = ActiveLink(unmerged.Id, "602", "blocked me", "blocked me");
+        store.SaveLinks(new SyncLinkBook { Links = [mergedLink, unmergedLink] });
+        store.SaveConfig(Config() with { Enabled = true });
+        var service = TestBoards.SyncService(repo.Root, new SystemGitProbe(), provider);
+
+        // Act
+        var result = service.Now(dryRun);
+
+        // Assert
+        Assert.Equal(1, result.Pulled);
+        Assert.Equal(1, result.Conflicts);
+        Assert.Contains(result.Actions, action => action.Action == "pull_remote" && action.TaskId == merged.Id);
+        Assert.Contains(result.Actions, action => action.Action == "conflict" && action.TaskId == unmerged.Id);
+        Assert.Empty(provider.Updates);
+        Assert.Empty(provider.Creates);
+        var links = store.LoadLinks().Links;
+        if (dryRun)
+        {
+            Assert.Equal([mergedLink, unmergedLink], links);
+            var state = store.LoadState();
+            Assert.Null(state.LastRunAt);
+            Assert.Null(state.LastResult);
+            Assert.Equal(0, state.Conflicts);
+        }
+        else
+        {
+            var pulled = Assert.Single(links, link => link.TaskId == merged.Id);
+            Assert.Equal("active", pulled.Status);
+            Assert.Equal("Done", pulled.RemoteColumn);
+            Assert.Equal(mergedLink.LastFleetHash, pulled.LastFleetHash);
+            Assert.Equal(Hash("pull me", "Done"), pulled.LastRemoteHash);
+            Assert.NotNull(pulled.LastSyncedAt);
+            var conflicted = Assert.Single(links, link => link.TaskId == unmerged.Id);
+            Assert.Equal("conflict", conflicted.Status);
+            Assert.Equal("Done", conflicted.RemoteColumn);
+            Assert.Equal(unmergedLink.LastFleetHash, conflicted.LastFleetHash);
+            Assert.Equal(unmergedLink.LastRemoteHash, conflicted.LastRemoteHash);
+            Assert.Null(conflicted.LastSyncedAt);
+            var state = store.LoadState();
+            Assert.NotNull(state.LastRunAt);
+            Assert.Equal(1, state.Conflicts);
+            Assert.Equal("imported=0 pushed=0 pulled=1 conflicts=1 skipped=0", state.LastResult);
+        }
     }
 
     [Fact]
-    public void NowEstablishesBaselineWithoutWritingAndRecordsBothHashes()
+    public void NowConflictsWhenOnlyRemoteChanged()
     {
+        // Arrange
         using var repo = new TestRepo();
         var provider = new FakeProvider();
-        provider.Items.Add(Issue("405", "baseline issue"));
+        provider.Items.Add(Issue("603", "remote changed"));
+        var board = TestBoards.Open(repo.Root);
+        var task = board.AddTask(new AddTaskRequest { Title = "local title", Acceptance = "done" });
+        var store = new FleetSyncStore(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
+        var initial = ActiveLink(task.Id, "603", "local title", "original remote");
+        store.SaveLinks(new SyncLinkBook { Links = [initial] });
+        store.SaveConfig(Config() with { Enabled = true });
+        var service = TestBoards.SyncService(repo.Root, new SystemGitProbe(), provider);
+
+        // Act
+        var result = service.Now();
+
+        // Assert
+        Assert.Equal(1, result.Conflicts);
+        Assert.Contains(
+            result.Actions,
+            action => action.Action == "conflict"
+                      && action.TaskId == task.Id
+                      && action.Reason.Contains("remote changed while Fleet did not", StringComparison.Ordinal));
+        Assert.Empty(provider.Updates);
+        Assert.Empty(provider.Creates);
+        var persisted = Assert.Single(store.LoadLinks().Links);
+        Assert.Equal("conflict", persisted.Status);
+        Assert.Equal("Todo", persisted.RemoteColumn);
+        Assert.Equal(initial.LastFleetHash, persisted.LastFleetHash);
+        Assert.Equal(initial.LastRemoteHash, persisted.LastRemoteHash);
+        Assert.Null(persisted.LastSyncedAt);
+        var state = store.LoadState();
+        Assert.Equal(1, state.Conflicts);
+        Assert.Equal("imported=0 pushed=0 pulled=0 conflicts=1 skipped=0", state.LastResult);
+        Assert.Contains(
+            File.ReadAllLines(FleetRoot.SyncEventsPath(repo.Root)),
+            line => line.Contains("\"kind\":\"conflict\"", StringComparison.Ordinal)
+                    && line.Contains("remote changed while Fleet did not", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void NowExportsCancelledLinkedTaskWithoutChangingRemoteColumn()
+    {
+        // Arrange
+        using var repo = new TestRepo();
+        var provider = new FakeProvider();
+        provider.Items.Add(Issue("604", "cancelled export"));
+        var board = TestBoards.Open(repo.Root);
+        var task = board.AddTask(new AddTaskRequest { Title = "cancelled export", Acceptance = "done" });
+        _ = board.CancelTask(task.Id, "obsolete");
+        var store = new FleetSyncStore(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
+        var initial = ActiveLink(task.Id, "604", "cancelled export", "cancelled export");
+        store.SaveLinks(new SyncLinkBook { Links = [initial] });
+        store.SaveConfig(Config() with { Enabled = true });
+        var service = TestBoards.SyncService(repo.Root, new SystemGitProbe(), provider);
+
+        // Act
+        var result = service.Now();
+
+        // Assert
+        Assert.Equal(1, result.Pushed);
+        Assert.Equal(0, result.Conflicts);
+        var update = Assert.Single(provider.Updates);
+        Assert.Equal("cancelled export", update.Title);
+        Assert.Equal("Todo", update.Status);
+        var persisted = Assert.Single(store.LoadLinks().Links);
+        Assert.Equal("active", persisted.Status);
+        Assert.Equal("Todo", persisted.RemoteColumn);
+        Assert.Equal(Hash("cancelled export", ""), persisted.LastFleetHash);
+        Assert.Equal(Hash("cancelled export", "Todo"), persisted.LastRemoteHash);
+        Assert.NotNull(persisted.LastSyncedAt);
+        var state = store.LoadState();
+        Assert.Equal("imported=0 pushed=1 pulled=0 conflicts=0 skipped=0", state.LastResult);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void NowEstablishesBaselineWithoutWritingAndPersistsHashes(bool dryRun)
+    {
+        // Arrange
+        using var repo = new TestRepo();
+        var provider = new FakeProvider();
+        provider.Items.Add(Issue("605", "baseline issue"));
         var board = TestBoards.Open(repo.Root);
         var task = board.AddTask(new AddTaskRequest { Title = "baseline issue", Acceptance = "done" });
         var store = new FleetSyncStore(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
@@ -570,193 +859,52 @@ public sealed class SyncCoverageTests
         {
             Links =
             [
-                new SyncLink { TaskId = task.Id, Provider = "github", RemoteId = "405", RemoteNumber = "405" },
                 new SyncLink
                 {
                     TaskId = task.Id,
                     Provider = "github",
-                    RemoteId = "405",
-                    RemoteNumber = "405",
+                    RemoteId = "605",
+                    RemoteNumber = "605",
+                    Status = "active",
                     LastFleetHash = "stale-fleet-hash",
                 },
             ],
         });
+        store.SaveConfig(Config() with { Enabled = true, ImportNew = false });
         var service = TestBoards.SyncService(repo.Root, new SystemGitProbe(), provider);
-        _ = service.Enable(Config() with { ImportNew = false }, confirmed: true);
 
-        var dry = service.Now(dryRun: true);
-        Assert.Equal(2, dry.Actions.Count(action => action.Reason.Contains("baseline established", StringComparison.Ordinal)));
-        var untouched = store.LoadLinks().Links;
-        Assert.Null(untouched[0].LastFleetHash);
-        Assert.Equal("stale-fleet-hash", untouched[1].LastFleetHash);
+        // Act
+        var result = service.Now(dryRun);
 
-        _ = service.Now();
-        var linked = store.LoadLinks().Links;
-        Assert.Equal(2, linked.Count);
-        Assert.All(linked, link =>
-        {
-            Assert.False(string.IsNullOrWhiteSpace(link.LastFleetHash));
-            Assert.False(string.IsNullOrWhiteSpace(link.LastRemoteHash));
-            Assert.Equal("active", link.Status);
-            Assert.NotNull(link.LastSyncedAt);
-        });
-
-        var settled = service.Now();
-        Assert.Equal(2, settled.Actions.Count(action => action.Reason == "in sync"));
-    }
-
-    [Fact]
-    public void NowPullsRemoteDoneWhenDeliveryIsMerged()
-    {
-        using var repo = new TestRepo();
-        var provider = new FakeProvider();
-        provider.Items.Add(Issue("406", "pull me"));
-        var service = TestBoards.SyncService(repo.Root, new SystemGitProbe(), provider);
-        _ = service.Enable(Config(), confirmed: true);
-        _ = service.Now();
-        var task = Assert.Single(TestBoards.Open(repo.Root).ListTasks());
-        SaveMergedDelivery(repo.Root, task.Id);
-        Replace(provider, "406", item => item with { Status = "Done" });
-        var store = new FleetSyncStore(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
-
-        var dry = service.Now(dryRun: true);
-        Assert.Equal(1, dry.Pulled);
-        Assert.Contains(dry.Actions, action => action.Action == "pull_remote");
-        Assert.Equal("Todo", Assert.Single(store.LoadLinks().Links).RemoteColumn);
-
-        var real = service.Now();
-        Assert.Equal(1, real.Pulled);
-        var link = Assert.Single(store.LoadLinks().Links);
-        Assert.Equal("Done", link.RemoteColumn);
-        Assert.Equal("active", link.Status);
-        Assert.Empty(provider.Updates);
-        var state = store.LoadState();
-        Assert.NotNull(state.LastRunAt);
-        Assert.Contains("pulled=1", state.LastResult, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void NowExportsDoneTaskAndConflictsWhenRemoteRenamesAfterwards()
-    {
-        using var repo = new TestRepo();
-        var provider = new FakeProvider();
-        provider.Items.Add(Issue("407", "done task"));
-        var service = TestBoards.SyncService(repo.Root, new SystemGitProbe(), provider);
-        _ = service.Enable(Config(), confirmed: true);
-        _ = service.Now();
-        var task = Assert.Single(TestBoards.Open(repo.Root).ListTasks());
-        SetStatus(repo.Root, task.Id, TaskStatus.Done);
-
-        var pushed = service.Now();
-        Assert.Equal(1, pushed.Pushed);
-        var update = Assert.Single(provider.Updates);
-        Assert.Equal("Done", update.Status);
-        provider.Updates.Clear();
-
-        Replace(provider, "407", item => item with { Title = "renamed remote" });
-        var conflict = service.Now();
-        Assert.Equal(1, conflict.Conflicts);
-        Assert.Contains(
-            conflict.Actions,
-            action => action.Action == "conflict"
-                      && action.Reason.Contains("remote changed while Fleet did not", StringComparison.Ordinal));
-        Assert.Empty(provider.Updates);
-
-        var plan = service.Plan(Config());
-        Assert.Contains(
-            plan.Actions,
-            action => action.Action == "conflict" && action.RemoteId == "407");
-    }
-
-    [Fact]
-    public void NowImportModeSkipsExportAndWarns()
-    {
-        using var repo = new TestRepo();
-        var provider = new FakeProvider();
-        provider.Items.Add(Issue("408", "import mode issue"));
-        var service = TestBoards.SyncService(repo.Root, new SystemGitProbe(), provider);
-        _ = service.Enable(Config() with { Mode = "import", ExportNew = true }, confirmed: true);
-        _ = service.Now();
-        var board = TestBoards.Open(repo.Root);
-        var task = Assert.Single(board.ListTasks());
-        _ = board.UpdateTask(task.Id, new UpdateTaskRequest { Title = "local change", Actor = "test" });
-
-        var result = service.Now();
-
+        // Assert
         Assert.Contains(
             result.Actions,
             action => action.Action == "noop"
-                      && action.Reason.Contains("export is disabled by import mode", StringComparison.Ordinal));
-        Assert.Contains(result.Warnings, warning => warning.Contains("export is disabled by import mode", StringComparison.Ordinal));
-        Assert.Contains(result.Warnings, warning => warning.Contains("export_new is ignored", StringComparison.Ordinal));
+                      && action.TaskId == task.Id
+                      && action.Reason == "baseline established; no write");
         Assert.Empty(provider.Updates);
         Assert.Empty(provider.Creates);
-    }
-
-    [Fact]
-    public void NowExportNewOnlyCreatesRemoteItemsForEligibleTasks()
-    {
-        using var repo = new TestRepo();
-        var provider = new FakeProvider();
-        provider.Items.Add(Issue("409", "linked issue"));
-        var board = TestBoards.Open(repo.Root);
-        var eligible = board.AddTask(new AddTaskRequest { Title = "eligible", Acceptance = "done" });
-        var cancelled = board.AddTask(new AddTaskRequest { Title = "cancelled", Acceptance = "done" });
-        _ = board.CancelTask(cancelled.Id, "obsolete");
-        var archived = board.AddTask(new AddTaskRequest { Title = "archived", Acceptance = "done" });
-        _ = board.CancelTask(archived.Id, "obsolete");
-        _ = board.ArchiveTask(archived.Id, "finished");
-        var done = board.AddTask(new AddTaskRequest { Title = "done", Acceptance = "done" });
-        SetStatus(repo.Root, done.Id, TaskStatus.Done);
-        var linked = board.AddTask(new AddTaskRequest { Title = "linked", Acceptance = "done" });
-        new FleetSyncStore(repo.Root, TestClocks.Real(), TestFiles.FileSystem).SaveLinks(new SyncLinkBook
+        var persisted = Assert.Single(store.LoadLinks().Links);
+        Assert.Equal("active", persisted.Status);
+        if (dryRun)
         {
-            Links =
-            [
-                new SyncLink
-                {
-                    TaskId = linked.Id,
-                    Provider = "github",
-                    RemoteId = "409",
-                    RemoteNumber = "409",
-                    Status = "active",
-                },
-            ],
-        });
-        var service = TestBoards.SyncService(repo.Root, new SystemGitProbe(), provider);
-        _ = service.Enable(Config() with { ImportNew = false, ExportNew = true, Mode = "export" }, confirmed: true);
-
-        var result = service.Now();
-
-        Assert.Equal(1, result.Pushed);
-        var created = Assert.Single(provider.Creates);
-        Assert.Equal(eligible.Title, created.Title);
-        Assert.Equal("Todo", created.Status);
-        var links = new FleetSyncStore(repo.Root, TestClocks.Real(), TestFiles.FileSystem).LoadLinks().Links;
-        Assert.Contains(links, link => link.TaskId == eligible.Id);
-        Assert.Contains(links, link => link.TaskId == linked.Id);
-        Assert.DoesNotContain(links, link => link.TaskId == cancelled.Id);
-        Assert.DoesNotContain(links, link => link.TaskId == archived.Id);
-        Assert.DoesNotContain(links, link => link.TaskId == done.Id);
-    }
-
-    [Fact]
-    public void NowExportsCancelledLinkedTaskWithoutChangingRemoteColumn()
-    {
-        using var repo = new TestRepo();
-        var provider = new FakeProvider();
-        provider.Items.Add(Issue("411", "cancelled export"));
-        var service = TestBoards.SyncService(repo.Root, new SystemGitProbe(), provider);
-        _ = service.Enable(Config(), confirmed: true);
-        _ = service.Now();
-        var task = Assert.Single(TestBoards.Open(repo.Root).ListTasks());
-        _ = TestBoards.Open(repo.Root).CancelTask(task.Id, "obsolete");
-
-        var result = service.Now();
-
-        Assert.Equal(1, result.Pushed);
-        var update = Assert.Single(provider.Updates);
-        Assert.Equal("Todo", update.Status);
+            Assert.Equal("stale-fleet-hash", persisted.LastFleetHash);
+            Assert.Null(persisted.LastRemoteHash);
+            Assert.Null(persisted.LastSyncedAt);
+            var state = store.LoadState();
+            Assert.Null(state.LastRunAt);
+            Assert.Null(state.LastResult);
+        }
+        else
+        {
+            Assert.Equal(Hash("baseline issue", "Todo"), persisted.LastFleetHash);
+            Assert.Equal(Hash("baseline issue", "Todo"), persisted.LastRemoteHash);
+            Assert.Equal("Todo", persisted.RemoteColumn);
+            Assert.NotNull(persisted.LastSyncedAt);
+            var state = store.LoadState();
+            Assert.NotNull(state.LastRunAt);
+            Assert.Equal("imported=0 pushed=0 pulled=0 conflicts=0 skipped=1", state.LastResult);
+        }
     }
 
     [Fact]
@@ -821,7 +969,27 @@ public sealed class SyncCoverageTests
         database.SaveChanges();
     }
 
-    private static void SaveMergedDelivery(string root, string taskId) =>
+    private static string Hash(string title, string column)
+    {
+        var text = $"{title.Trim()}\u001f{SyncMapping.Normalize(column)}";
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
+    }
+
+    private static SyncLink ActiveLink(string taskId, string remoteId, string localTitle, string remoteTitle) => new()
+    {
+        TaskId = taskId,
+        Provider = "github",
+        RemoteId = remoteId,
+        RemoteNumber = remoteId,
+        RemoteColumn = "Todo",
+        Status = "active",
+        LastFleetHash = Hash(localTitle, "Todo"),
+        LastRemoteHash = Hash(remoteTitle, "Todo"),
+    };
+
+    private static void SaveMergedDelivery(string root, string taskId) => SaveDelivery(root, taskId, merged: true);
+
+    private static void SaveDelivery(string root, string taskId, bool merged) =>
         new FleetDeliveries(root, TestClocks.Real(), TestFiles.FileSystem).Save(new DeliveryRecord
         {
             TaskId = taskId,
@@ -834,9 +1002,9 @@ public sealed class SyncCoverageTests
             ReviewState = "approved",
             Approvals = 1,
             Mergeable = "MERGEABLE",
-            Merged = true,
-            MergedAt = "2026-12-10T00:00:00Z",
-            MergeSha = "merge-sha",
+            Merged = merged,
+            MergedAt = merged ? "2026-12-10T00:00:00Z" : null,
+            MergeSha = merged ? "merge-sha" : null,
         });
 
     private sealed class FakeProvider : IKanbanProvider
@@ -955,5 +1123,206 @@ public sealed class SyncCoverageTests
                 // Best effort.
             }
         }
+    }
+}
+
+/// <summary>
+/// State-based unit tests for the pure sync policy in <see cref="SyncRules"/>.
+/// </summary>
+public sealed class SyncRulesTests
+{
+    [Theory]
+    [InlineData(null, null, false)]
+    [InlineData("fleet-hash", "remote-hash", true)]
+    [InlineData("fleet-hash", null, false)]
+    [InlineData(null, "remote-hash", false)]
+    [InlineData("fleet-hash", "", false)]
+    [InlineData("", "remote-hash", false)]
+    [InlineData("   ", "remote-hash", false)]
+    [InlineData("fleet-hash", "  \t ", false)]
+    public void HasBaselineRequiresBothNonWhitespaceHashes(string? fleetHash, string? remoteHash, bool expected)
+    {
+        // Arrange
+        var link = new SyncLink
+        {
+            TaskId = "T-0001",
+            Provider = "github",
+            RemoteId = "1",
+            LastFleetHash = fleetHash,
+            LastRemoteHash = remoteHash,
+        };
+
+        // Act
+        var actual = SyncRules.HasBaseline(link);
+
+        // Assert
+        Assert.Equal(expected, actual);
+    }
+
+    [Theory]
+    [InlineData("block", "reason; conflict_policy=block")]
+    [InlineData(" BLOCK ", "reason; conflict_policy=block")]
+    [InlineData("skip", "reason; conflict_policy=skip")]
+    [InlineData(null, "reason; conflict_policy=skip")]
+    public void ConflictReasonAppendsNormalizedPolicy(string? policy, string expected)
+    {
+        // Arrange
+        var config = new FleetSyncConfig { ConflictPolicy = policy! };
+
+        // Act
+        var actual = SyncRules.ConflictReason(config, "reason");
+
+        // Assert
+        Assert.Equal(expected, actual);
+    }
+
+    [Fact]
+    public void ExportCandidatesExcludeLinkedDoneAndCancelledTasks()
+    {
+        // Arrange
+        var board = new FakeBoardReader
+        {
+            Tasks =
+            [
+                TaskFor("T-0001", TaskStatus.Backlog),
+                TaskFor("T-0002", TaskStatus.Ready),
+                TaskFor("T-0003", TaskStatus.Done),
+                TaskFor("T-0004", TaskStatus.Cancelled),
+                TaskFor("T-0005", TaskStatus.Blocked),
+            ],
+        };
+        var linkedTaskIds = new HashSet<string>(StringComparer.Ordinal) { "T-0002" };
+
+        // Act
+        var candidates = SyncRules.ExportCandidates(board, linkedTaskIds).Select(task => task.Id).ToArray();
+
+        // Assert
+        Assert.Equal(["T-0001", "T-0005"], candidates);
+    }
+
+    [Fact]
+    public void ExportCandidatesOrderByPriorityCreatedAtThenId()
+    {
+        // Arrange
+        var board = new FakeBoardReader
+        {
+            Tasks =
+            [
+                TaskFor("T-0005", TaskStatus.Backlog, priority: 20, createdAt: "2026-01-01T00:00:00Z"),
+                TaskFor("T-0004", TaskStatus.Backlog, priority: 10, createdAt: "2026-01-03T00:00:00Z"),
+                TaskFor("T-0003", TaskStatus.Backlog, priority: 10, createdAt: "2026-01-02T00:00:00Z"),
+                TaskFor("T-0002", TaskStatus.Backlog, priority: 10, createdAt: "2026-01-01T00:00:00Z"),
+                TaskFor("T-0001", TaskStatus.Backlog, priority: 10, createdAt: "2026-01-01T00:00:00Z"),
+            ],
+        };
+
+        // Act
+        var candidates = SyncRules.ExportCandidates(board, []).Select(task => task.Id).ToArray();
+
+        // Assert
+        Assert.Equal(["T-0001", "T-0002", "T-0003", "T-0004", "T-0005"], candidates);
+    }
+
+    [Theory]
+    [InlineData("github", "github", true)]
+    [InlineData("GitHub", "github", true)]
+    [InlineData("GITLAB", "gitlab", true)]
+    [InlineData("gitlab", "github", false)]
+    [InlineData(null, "github", false)]
+    [InlineData("", "github", false)]
+    public void SameProviderIgnoresCase(string? linkProvider, string provider, bool expected)
+    {
+        // Arrange
+        // The provider pair and expected result are supplied by InlineData.
+
+        // Act
+        var actual = SyncRules.SameProvider(linkProvider, provider);
+
+        // Assert
+        Assert.Equal(expected, actual);
+    }
+
+    [Fact]
+    public void FleetHashUsesMappedColumnAndTrimsTitle()
+    {
+        // Arrange
+        var config = new FleetSyncConfig
+        {
+            Mapping = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["backlog"] = " Inbox ",
+            },
+        };
+        var task = TaskFor("T-0001", TaskStatus.Backlog, title: "  Local issue  ");
+
+        // Act
+        var hash = SyncRules.FleetHash(config, task);
+
+        // Assert
+        Assert.Equal("e969cacd092e2af2d0f89eaa3bca314a6f4acaadecc609fd23da169213d78ba4", hash);
+    }
+
+    [Theory]
+    [InlineData("Done", "ca63856acfb4edd538ef9bf63e3d68bc5b596f9879fe26cefa90465c7e0f16ae")]
+    [InlineData("  In Progress  ", "36c70ebc082237a1fabad84a7c4374ea2ba9047f2721d93fd3e290058f1e223f")]
+    [InlineData("", "5260ae1a056515782f28a0990b1aa928dba473c7183ab0d84194b9809c8ed37e")]
+    [InlineData("   ", "5260ae1a056515782f28a0990b1aa928dba473c7183ab0d84194b9809c8ed37e")]
+    public void RemoteHashUsesStatusOrDefaultMappedColumn(string status, string expected)
+    {
+        // Arrange
+        var config = new FleetSyncConfig
+        {
+            Mapping = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["backlog"] = "Inbox",
+            },
+        };
+        var item = new RemoteItem { Id = "1", Title = "  Issue  ", Status = status };
+
+        // Act
+        var hash = SyncRules.RemoteHash(config, item);
+
+        // Assert
+        Assert.Equal(expected, hash);
+    }
+
+    private static FleetTask TaskFor(
+        string id,
+        TaskStatus status,
+        string title = "task",
+        int priority = 50,
+        string createdAt = "2026-01-01T00:00:00Z") => new()
+    {
+        Id = id,
+        Title = title,
+        Status = status,
+        Priority = priority,
+        Size = TaskSize.S,
+        Risk = TaskRisk.Standard,
+        ReviewCount = 1,
+        VerifyRequired = false,
+        Iteration = 1,
+        Acceptance = "done",
+        Touches = [],
+        CreatedAt = createdAt,
+        UpdatedAt = createdAt,
+    };
+
+    private sealed class FakeBoardReader : ISyncBoardReader
+    {
+        public IReadOnlyList<FleetTask> Tasks { get; init; } = [];
+
+        public FleetTask GetTask(
+            string taskId,
+            bool includeReviews = false,
+            bool includeAttachments = false) =>
+            throw new InvalidOperationException("the export rule must not read a single task");
+
+        public IReadOnlyList<FleetTask> ListTasks(
+            TaskStatus? status = null,
+            bool readyOnly = false,
+            int? limit = null,
+            bool includeArchived = false,
+            int? offset = null) => Tasks;
     }
 }
