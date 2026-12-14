@@ -14,7 +14,7 @@ than one non-trivial behavior of our own code.
   three shared contract modules whose contract cases are included in the 1,182
   plugin cases, plus setup/support files.
 - Verification: measured on this revision. `dotnet test --list-tests` lists
-  1,996 cases; the plugin node suite runs 1,008 cases and the JSX suite 174
+  1,999 cases; the plugin node suite runs 1,008 cases and the JSX suite 174
   cases. .NET inventory counts are declaration counts (`[Fact]` plus
   `[Theory]`); plugin inventory counts are run cases, with shared contract
   registrations counted on the contract rows and one-off contract-module cases
@@ -52,10 +52,10 @@ listed once and its groups are named in the group column.
 
 | Area | Files | Cases | Dominant kinds | Integrated clusters |
 | --- | --- | --- | --- | --- |
-| .NET tests | 63 | 1,996 | unit, collaboration, contract, thin boundary | 9 |
+| .NET tests | 63 | 1,999 | unit, collaboration, contract, thin boundary | 8 |
 | Plugin tests | 34 | 1,182 (1,008 node + 174 JSX) | unit, collaboration, contract, thin boundary | 2 |
 
-The .NET integrated-cluster figure counts the open register: A1 and A3–A10.
+The .NET integrated-cluster figure counts the open register: A1 and A3–A9.
 The plugin figure counts A18 and A20. A13 is a deferred consolidation of
 contract-classified tests and is not an integrated cluster.
 
@@ -125,6 +125,13 @@ replacement. The assertions that remain at a real boundary are thin.
   linked-task mapped-status export, and baseline persistence. A read-model
   conflict test covers remote-done without delivery. The six focused `Now*`
   guards and the provider CLI boundary remain.
+- **Garbage collection (A10).** `IntegrationCoverageTests` no longer drives
+  `GarbageCollect` through seven integrated flows. Eight state-based unit cases
+  pin the pure `GcPlanner` decision table: clean removal, dirty skip, dirty with
+  force, missing-directory clear, dry run, removal failure, task-deleted
+  tolerance, and conventional branch fallback. One collaboration Act asserts
+  the exact git and filesystem port messages and clear effects, and one thin
+  real-git boundary test proves worktree and branch removal adapter semantics.
 
 ## Open migration register
 
@@ -132,19 +139,19 @@ Each entry below is still open. It is classified as integrated coverage under
 R-0003: a migration candidate, not a fifth boundary kind, whose replacement
 slices are state-based unit, collaboration, and contract tests. Each entry
 names the coupled non-trivial behaviors, the replacement coverage that already
-exists, the smallest replacement slice, and the owning follow-up. A1 and A3–A10
+exists, the smallest replacement slice, and the owning follow-up. A1 and A3–A9
 depend on the five C# port slices; A18 and A20 have their seams and are waiting
 for their own slice.
 
 | Item | Prerequisite | State |
 | --- | --- | --- |
-| A1, A3–A10 | *Complete the git port and remove static git access*; *Extract board store port and move board construction to composition roots*; *Add a process port for quota, delivery, and sync*; *Add a filesystem port for file-backed Core state*; *Unify the clock port and remove remaining singleton defaults* | git, store, process, and filesystem ports landed; clock port in progress |
+| A1, A3–A9 | *Complete the git port and remove static git access*; *Extract board store port and move board construction to composition roots*; *Add a process port for quota, delivery, and sync*; *Add a filesystem port for file-backed Core state*; *Unify the clock port and remove remaining singleton defaults* | git, store, process, and filesystem ports landed; clock port in progress |
 | A18, A20 | *Extract plugin engine process, clock, and environment ports*; *Extract plugin filesystem ports for loading log and version lookup*; *Extract plugin server, session-state, and loop ports* | landed; migration remaining |
 
 The port chain runs in order: the git, store, and process ports are landed;
 *Add a filesystem port for file-backed Core state* is landed; *Unify the clock
 port and remove remaining singleton defaults* is in progress. The filesystem and
-clock ports depend on the process port. The umbrella migration stays open: nine
+clock ports depend on the process port. The umbrella migration stays open: eight
 items still wait on the remaining C# port slices, and the other two have their
 seams and need their own slice.
 
@@ -314,19 +321,6 @@ verification, archive)
   contract tests*; prerequisite: *Add a process port for quota, delivery, and
   sync* (landed) alongside the git and store ports; see the register table.
 
-### A10 — `IntegrationCoverageTests` garbage-collection cluster
-
-- Tests: the `GarbageCollect*` group (7 declarations).
-- Coupled behaviors: eligibility selection, branch removal, worktree removal,
-  and status reporting across several tasks.
-- Existing replacement: fake-git scaffolding only.
-- Smallest slice: a pure GC-planner unit over a board and worktree snapshot
-  (which branches and worktrees are collectible), then a collaboration test for
-  the remove messages.
-- Owner: *Migrate remaining integrated tests to unit, collaboration, and
-  contract tests*; prerequisite: *Add a process port for quota, delivery, and
-  sync* (landed) alongside the git and store ports; see the register table.
-
 ### A18 — `plugin/test/server-boundary-tick.test.ts` decision scenarios
 
 - Tests: session rotation, compaction-before-decision, four failed compaction
@@ -372,7 +366,7 @@ verification, archive)
 
 Counts are `[Fact]` plus `[Theory]` declarations per file, measured with
 `rg -c '^\s*\[(Fact|Theory)'`; `dotnet test --list-tests` expands the theories
-and contract subclasses into the 1,996 cases in the summary.
+and contract subclasses into the 1,999 cases in the summary.
 
 | File | Group / class | Count | Kind(s) | Note |
 | --- | --- | --- | --- | --- |
@@ -417,7 +411,7 @@ and contract subclasses into the 1,996 cases in the summary.
 | `FleetSyncStoreTests.cs` | sync store | 14 | Unit | Real file fixture. |
 | `FleetValuesTests.cs` | value objects | 19 | Unit | Pure. |
 | `GitPortTests.cs` | injected git port and real adapter | 21 | Collaboration / Contract | Board, capacity, and board-source graphs use the injected port; the real adapter runs against a temporary repository. |
-| `IntegrationCoverageTests.cs` | planning, resolver, GC | 41 | Collaboration / Integrated | Twenty-nine `Integrate*` planning cases with fake git, including the two resolver cases (A9), plus five `MergeOne*` cases (A9) and seven `GarbageCollect*` cases (A10); 29 + 5 + 7 = 41. |
+| `IntegrationCoverageTests.cs` | planning, resolver, GC planner | 44 | Collaboration / Integrated / Unit / Boundary | Twenty-nine `Integrate*` planning cases with fake git, including the two resolver cases (A9), plus five `MergeOne*` cases (A9), eight pure GC-planner units, one GC collaboration Act, and one thin real-git GC boundary case; 29 + 5 + 8 + 1 + 1 = 44. |
 | `IntegrationTests.cs` | real-git merge and promote | 3 | Integrated | A7. |
 | `LifecycleCoverageTests.cs` | claim, submit, finish, review, projections | 58 | Integrated / Collaboration / Unit | `ClaimNext*` 14 (13 integrated in A3 plus the fixed-capacity admission collaboration), `ClaimTask*` 3 collaborations, `Submit*` 2 (A4), `Finish*` 16 and review/verification/archive (A5), plus status/list projections, recovery, and lifecycle guards. |
 | `LoopCoverageTests.cs` | loop decisions, ports, real files | 43 | Unit / Collaboration / Boundary | Clock, pause, decide, backoff, and status units; session and process-port collaborations; real pause/lease files and legacy producer spawn. |
@@ -498,10 +492,10 @@ Only the open items remain here.
 
 ### P0 — board lifecycle, delivery, and sync
 
-1. A1, A3–A10: claim, submit, finish, worktree recovery, delivery, and GC units
-   plus collaboration tests through the ported seams; keep two or three
-   real-git adapter tests. The git, store, process, and filesystem ports are in
-   place; the clock port follows them.
+1. A1, A3–A9: claim, submit, finish, worktree recovery, and delivery units plus
+   collaboration tests through the ported seams; keep two or three real-git
+   adapter tests. The git, store, process, and filesystem ports are in place;
+   the clock port follows them.
 
 ### P1 — plugin and GUI
 
@@ -518,7 +512,7 @@ Only the open items remain here.
 ### Sequencing constraints
 
 - The C# port slices have landed the git, store, process, and filesystem ports.
-  The clock port remains; it depends on the process port, and A1, A3–A10 wait on
+  The clock port remains; it depends on the process port, and A1, A3–A9 wait on
   that chain.
 - The three plugin port slices have landed, so A18 and A20 have their seams.
 - The contract-suite task has landed, so A8 and A13 have contract-backed
@@ -569,7 +563,7 @@ each claimed behavior also has its own assertion.
 
 | Owner (task title) | Scope | State |
 | --- | --- | --- |
-| *Migrate remaining integrated tests to unit, collaboration, and contract tests* | Executes the open A1, A3–A10, A18, and A20 slices in the priority order above. | Umbrella; eight completed migrations cover nine items (A2, A11, A12, A14, A15, A16, A17, A19, A21). |
+| *Migrate remaining integrated tests to unit, collaboration, and contract tests* | Executes the open A1, A3–A9, A18, and A20 slices in the priority order above. | Umbrella; nine completed migrations cover ten items (A2, A10, A11, A12, A14, A15, A16, A17, A19, A21). |
 | *Complete the git port and remove static git access* | Provides the injectable git seam needed by P0. | Landed. |
 | *Extract board store port and move board construction to composition roots* | Provides the board store seam and composition roots needed by P0. | Landed. |
 | *Add a process port for quota, delivery, and sync* | Provides the process seam needed by P0. | Landed. |

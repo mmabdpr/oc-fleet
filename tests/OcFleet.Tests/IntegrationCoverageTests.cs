@@ -6,9 +6,10 @@ using TaskStatus = OcFleet.Core.TaskStatus;
 namespace OcFleet.Tests;
 
 /// <summary>
-/// Collaboration tests for the integration partial. The git CLI is replaced by
-/// a narrow in-memory collaborator at the git/worktree boundary; the board,
-/// SQLite context, and filesystem remain real.
+/// Planning collaboration tests for the integration partial, pure GC planner
+/// units, and a thin real-git GC boundary test. The git CLI is replaced by a
+/// narrow in-memory collaborator at the git/worktree boundary; the board and
+/// SQLite context remain real.
 /// </summary>
 public sealed class IntegrationCoverageTests
 {
@@ -640,162 +641,329 @@ public sealed class IntegrationCoverageTests
         Assert.Equal(string.Empty, Assert.Single(result.Merged).Sha);
     }
 
+    // Boundary kind (R-0003): state-based unit test of the pure GC decision table.
     [Fact]
-    public void GarbageCollectRemovesCleanIntegratedWorktrees()
+    public void GcPlannerRemovesACleanIntegratedWorktree()
     {
-        using var harness = new BoardHarness();
-        var path = harness.CreateWorktreeDirectory("T-0001");
-        harness.SeedTask(
+        // Arrange
+        var worktree = Path.Combine("worktrees", "T-0001");
+
+        // Act
+        var step = GcPlanner.Decide(
             "T-0001",
-            worktree: path,
+            worktree,
+            "fleet/T-0001",
+            directoryExists: true,
+            status: string.Empty,
+            force: false,
+            dryRun: false);
+
+        // Assert
+        Assert.Equal(GcStepKind.Remove, step.Kind);
+        Assert.True(step.Removed);
+        Assert.Equal("fleet/T-0001", step.Branch);
+        Assert.Equal(["worktree", "remove", worktree], step.RemoveArguments);
+        Assert.Null(step.SkipReason);
+    }
+
+    // Boundary kind (R-0003): state-based unit test of the pure GC decision table.
+    [Fact]
+    public void GcPlannerSkipsADirtyWorktreeWithoutForce()
+    {
+        // Arrange
+        var worktree = Path.Combine("worktrees", "T-0001");
+
+        // Act
+        var step = GcPlanner.Decide(
+            "T-0001",
+            worktree,
+            "fleet/T-0001",
+            directoryExists: true,
+            status: " M README.md",
+            force: false,
+            dryRun: false);
+
+        // Assert
+        Assert.Equal(GcStepKind.Skip, step.Kind);
+        Assert.Equal("worktree is dirty", step.SkipReason);
+        Assert.False(step.Removed);
+        Assert.Empty(step.RemoveArguments);
+    }
+
+    // Boundary kind (R-0003): state-based unit test of the pure GC decision table.
+    [Fact]
+    public void GcPlannerRemovesADirtyWorktreeWithForce()
+    {
+        // Arrange
+        var worktree = Path.Combine("worktrees", "T-0001");
+
+        // Act
+        var step = GcPlanner.Decide(
+            "T-0001",
+            worktree,
+            "fleet/T-0001",
+            directoryExists: true,
+            status: " M README.md",
+            force: true,
+            dryRun: false);
+
+        // Assert
+        Assert.Equal(GcStepKind.Remove, step.Kind);
+        Assert.Equal(["worktree", "remove", worktree, "--force"], step.RemoveArguments);
+        Assert.Null(step.SkipReason);
+    }
+
+    // Boundary kind (R-0003): state-based unit test of the pure GC decision table.
+    [Fact]
+    public void GcPlannerClearsAMissingWorktreeWithoutGitRemoval()
+    {
+        // Arrange
+        var worktree = Path.Combine("worktrees", "T-0001");
+
+        // Act
+        var step = GcPlanner.Decide(
+            "T-0001",
+            worktree,
+            "fleet/T-0001",
+            directoryExists: false,
+            status: null,
+            force: false,
+            dryRun: false);
+
+        // Assert
+        Assert.Equal(GcStepKind.Clear, step.Kind);
+        Assert.Empty(step.RemoveArguments);
+        Assert.False(step.Removed);
+        Assert.Null(step.SkipReason);
+    }
+
+    // Boundary kind (R-0003): state-based unit test of the pure GC decision table.
+    [Fact]
+    public void GcPlannerReportsOnlyDuringADryRun()
+    {
+        // Arrange
+        var worktree = Path.Combine("worktrees", "T-0001");
+
+        // Act
+        var step = GcPlanner.Decide(
+            "T-0001",
+            worktree,
+            "fleet/T-0001",
+            directoryExists: true,
+            status: string.Empty,
+            force: false,
+            dryRun: true);
+
+        // Assert
+        Assert.Equal(GcStepKind.ReportOnly, step.Kind);
+        Assert.True(step.Removed);
+        Assert.Empty(step.RemoveArguments);
+        Assert.Null(step.SkipReason);
+    }
+
+    // Boundary kind (R-0003): state-based unit test of the pure GC decision table.
+    [Fact]
+    public void GcPlannerRecordsARemovalFailureAsSkipped()
+    {
+        // Arrange
+        var worktree = Path.Combine("worktrees", "T-0001");
+        var step = GcPlanner.Decide(
+            "T-0001",
+            worktree,
+            "fleet/T-0001",
+            directoryExists: true,
+            status: string.Empty,
+            force: false,
+            dryRun: false);
+
+        // Act
+        var outcome = GcPlanner.AfterRemoval(step, new GitResult(1, string.Empty, "cannot remove"));
+
+        // Assert
+        Assert.Equal(GcStepKind.Skip, outcome.Kind);
+        Assert.Equal("cannot remove", outcome.SkipReason);
+        Assert.False(outcome.Removed);
+    }
+
+    // Boundary kind (R-0003): state-based unit test of the pure GC decision table.
+    [Fact]
+    public void GcPlannerToleratesATaskDeletedDuringRemoval()
+    {
+        // Arrange
+        const bool taskExists = false;
+        const bool log = true;
+
+        // Act
+        var decision = GcPlanner.Clear(taskExists, log);
+
+        // Assert
+        Assert.False(decision.PersistWorktree);
+        Assert.False(decision.LogEvent);
+    }
+
+    // Boundary kind (R-0003): state-based unit test of the pure GC decision table.
+    [Fact]
+    public void GcPlannerFallsBackToTheConventionalBranchWhenTaskBranchIsUnset()
+    {
+        // Arrange
+        var worktree = Path.Combine("worktrees", "T-0001");
+
+        // Act
+        var step = GcPlanner.Decide(
+            "T-0001",
+            worktree,
+            branch: null,
+            directoryExists: true,
+            status: string.Empty,
+            force: false,
+            dryRun: false);
+
+        // Assert
+        Assert.Equal(GcStepKind.Remove, step.Kind);
+        Assert.Equal("fleet/T-0001", step.Branch);
+    }
+
+    // Boundary kind (R-0003): collaboration test. One GarbageCollect Act drives
+    // the board against recording git and filesystem ports; mixed rows cover
+    // clear, dirty skip, remove success, removal failure, task deletion, and
+    // branch fallback in row order.
+    [Fact]
+    public void GarbageCollectSendsExactGitAndFilesystemMessagesThroughRecordingPorts()
+    {
+        // Arrange
+        var files = new RecordingFileSystem();
+        using var harness = new BoardHarness(fileSystem: files);
+        var missing = Path.Combine(harness.Root, "missing", "T-0001");
+        var dirty = harness.CreateWorktreeDirectory("T-0002");
+        var clean = harness.CreateWorktreeDirectory("T-0003");
+        var failing = harness.CreateWorktreeDirectory("T-0004");
+        var deleted = harness.CreateWorktreeDirectory("T-0005");
+        harness.SeedTask("T-0001", worktree: missing, integratedAt: "2026-01-01T00:00:00Z");
+        harness.SeedTask(
+            "T-0002",
+            worktree: dirty,
             integratedAt: "2026-01-01T00:00:00Z",
-            branch: "fleet/T-0001");
-        harness.Git.RunHandler = static (_, _) => new GitResult(0, string.Empty, string.Empty);
-
-        var result = harness.Board.GarbageCollect();
-
-        Assert.Equal(["T-0001"], result.Removed);
-        Assert.Empty(result.Skipped);
-        Assert.False(result.DryRun);
-        Assert.Null(harness.ReadTask("T-0001")!.Worktree);
-        Assert.Contains(
-            harness.Git.Calls,
-            call => call.Arguments.SequenceEqual(["branch", "-d", "fleet/T-0001"]));
-        Assert.Contains(
-            harness.Git.Calls,
-            call => call.Arguments.SequenceEqual(["worktree", "prune"]));
-    }
-
-    [Fact]
-    public void GarbageCollectSkipsDirtyWorktreeUnlessForced()
-    {
-        using var harness = new BoardHarness();
-        var path = harness.CreateWorktreeDirectory("T-0001");
+            branch: "fleet/T-0002");
+        harness.SeedTask("T-0003", worktree: clean, integratedAt: "2026-01-01T00:00:00Z");
         harness.SeedTask(
-            "T-0001",
-            worktree: path,
-            integratedAt: "2026-01-01T00:00:00Z");
-        harness.Git.RunHandler = (root, arguments) => arguments[0] == "status"
-            ? new GitResult(0, " M README.md", string.Empty)
-            : new GitResult(0, string.Empty, string.Empty);
-
-        var skipped = harness.Board.GarbageCollect();
-
-        Assert.Equal("worktree is dirty", Assert.Single(skipped.Skipped).Reason);
-        Assert.Empty(skipped.Removed);
-        Assert.NotNull(harness.ReadTask("T-0001")!.Worktree);
-
-        var forced = harness.Board.GarbageCollect(force: true);
-
-        Assert.Equal(["T-0001"], forced.Removed);
-        Assert.Null(harness.ReadTask("T-0001")!.Worktree);
-        Assert.Contains(
-            harness.Git.Calls,
-            call => call.Arguments.SequenceEqual(["worktree", "remove", path, "--force"]));
-    }
-
-    [Fact]
-    public void GarbageCollectReportsWorktreeRemovalFailure()
-    {
-        using var harness = new BoardHarness();
-        var path = harness.CreateWorktreeDirectory("T-0001");
+            "T-0004",
+            worktree: failing,
+            integratedAt: "2026-01-01T00:00:00Z",
+            branch: "fleet/T-0004");
         harness.SeedTask(
-            "T-0001",
-            worktree: path,
-            integratedAt: "2026-01-01T00:00:00Z");
-        harness.Git.RunHandler = (root, arguments) => arguments[0] == "worktree"
-            && arguments[1] == "remove"
-            ? new GitResult(1, string.Empty, "cannot remove")
-            : new GitResult(0, string.Empty, string.Empty);
-
-        var result = harness.Board.GarbageCollect();
-
-        Assert.Equal("cannot remove", Assert.Single(result.Skipped).Reason);
-        Assert.Empty(result.Removed);
-        Assert.NotNull(harness.ReadTask("T-0001")!.Worktree);
-    }
-
-    [Fact]
-    public void GarbageCollectClearsMissingWorktreeDirectories()
-    {
-        using var harness = new BoardHarness();
-        var path = Path.Combine(harness.Root, "missing", "T-0001");
-        harness.SeedTask(
-            "T-0001",
-            worktree: path,
-            integratedAt: "2026-01-01T00:00:00Z");
-
-        var result = harness.Board.GarbageCollect();
-
-        Assert.Empty(result.Removed);
-        Assert.Empty(result.Skipped);
-        Assert.Null(harness.ReadTask("T-0001")!.Worktree);
-    }
-
-    [Fact]
-    public void GarbageCollectDryRunListsWithoutRemoving()
-    {
-        using var harness = new BoardHarness();
-        var path = harness.CreateWorktreeDirectory("T-0001");
-        harness.SeedTask(
-            "T-0001",
-            worktree: path,
-            integratedAt: "2026-01-01T00:00:00Z");
-        harness.Git.RunHandler = static (_, _) => new GitResult(0, string.Empty, string.Empty);
-
-        var result = harness.Board.GarbageCollect(dryRun: true);
-
-        Assert.True(result.DryRun);
-        Assert.Equal(["T-0001"], result.Removed);
-        Assert.NotNull(harness.ReadTask("T-0001")!.Worktree);
-        Assert.DoesNotContain(
-            harness.Git.Calls,
-            call => call.Arguments.Count > 1
-                    && call.Arguments[0] == "worktree"
-                    && call.Arguments[1] == "remove");
-    }
-
-    [Fact]
-    public void GarbageCollectToleratesTaskDeletedDuringRemoval()
-    {
-        using var harness = new BoardHarness();
-        var path = harness.CreateWorktreeDirectory("T-0001");
-        harness.SeedTask(
-            "T-0001",
-            worktree: path,
-            integratedAt: "2026-01-01T00:00:00Z");
-        harness.Git.RunHandler = (_, arguments) =>
+            "T-0005",
+            worktree: deleted,
+            integratedAt: "2026-01-01T00:00:00Z",
+            branch: "fleet/custom");
+        harness.Git.RunHandler = (root, arguments) =>
         {
             if (arguments[0] == "status")
             {
-                harness.DeleteTask("T-0001");
+                if (root == dirty)
+                {
+                    return new GitResult(0, " M README.md", string.Empty);
+                }
+
+                if (root == deleted)
+                {
+                    harness.DeleteTask("T-0005");
+                }
+
+                return new GitResult(0, string.Empty, string.Empty);
             }
 
-            return new GitResult(0, string.Empty, string.Empty);
+            return arguments[0] == "worktree"
+                   && arguments[1] == "remove"
+                   && arguments[2] == failing
+                ? new GitResult(1, string.Empty, "cannot remove")
+                : new GitResult(0, string.Empty, string.Empty);
         };
+        files.Calls.Clear();
+        harness.Git.Calls.Clear();
 
-        var result = harness.Board.GarbageCollect();
+        // Act
+        var result = harness.Board.GarbageCollect(actor: "tester");
 
-        Assert.Equal(["T-0001"], result.Removed);
-        Assert.Null(harness.ReadTask("T-0001"));
+        // Assert
+        Assert.False(result.DryRun);
+        Assert.Equal(["T-0003", "T-0005"], result.Removed);
+        Assert.Collection(
+            result.Skipped,
+            skip =>
+            {
+                Assert.Equal("T-0002", skip.Id);
+                Assert.Equal("worktree is dirty", skip.Reason);
+            },
+            skip =>
+            {
+                Assert.Equal("T-0004", skip.Id);
+                Assert.Equal("cannot remove", skip.Reason);
+            });
+        Assert.Equal(
+            new[]
+            {
+                $"directory-exists:{missing}",
+                $"directory-exists:{dirty}",
+                $"directory-exists:{clean}",
+                $"directory-exists:{failing}",
+                $"directory-exists:{deleted}",
+            },
+            files.Calls);
+        var expectedGitCalls = new (string Root, string[] Arguments)[]
+        {
+            (dirty, ["status", "--porcelain"]),
+            (clean, ["status", "--porcelain"]),
+            (harness.Root, ["worktree", "remove", clean]),
+            (harness.Root, ["branch", "-d", "fleet/T-0003"]),
+            (failing, ["status", "--porcelain"]),
+            (harness.Root, ["worktree", "remove", failing]),
+            (deleted, ["status", "--porcelain"]),
+            (harness.Root, ["worktree", "remove", deleted]),
+            (harness.Root, ["branch", "-d", "fleet/custom"]),
+            (harness.Root, ["worktree", "prune"]),
+        };
+        Assert.Equal(expectedGitCalls.Length, harness.Git.Calls.Count);
+        for (var index = 0; index < expectedGitCalls.Length; index++)
+        {
+            Assert.Equal(expectedGitCalls[index].Root, harness.Git.Calls[index].Root);
+            Assert.Equal(expectedGitCalls[index].Arguments, harness.Git.Calls[index].Arguments);
+        }
+
+        Assert.Null(harness.ReadTask("T-0001")!.Worktree);
+        Assert.NotNull(harness.ReadTask("T-0002")!.Worktree);
+        Assert.Null(harness.ReadTask("T-0003")!.Worktree);
+        Assert.NotNull(harness.ReadTask("T-0004")!.Worktree);
+        Assert.Null(harness.ReadTask("T-0005"));
+        Assert.Empty(harness.ReadEventLog("T-0001"));
+        Assert.Equal(["gc:tester"], harness.ReadEventLog("T-0003"));
     }
 
+    // Boundary kind (R-0003): thin real-git boundary test of the GC adapter.
     [Fact]
-    public void GarbageCollectDeletesConventionalBranchWhenTaskBranchIsUnset()
+    public void GcAdapterRemovesWorktreeAndDeletesBranchAtTheRealGitBoundary()
     {
-        using var harness = new BoardHarness();
-        var path = harness.CreateWorktreeDirectory("T-0001");
-        harness.SeedTask(
+        // Arrange
+        using var repo = new GitBoundaryFixture();
+        const string branch = "fleet/T-0001";
+        var worktree = repo.CreateWorktree(branch);
+        var git = new SystemGitProbe();
+        var adapter = new GcGitAdapter(git, repo.Root);
+        var step = GcPlanner.Decide(
             "T-0001",
-            worktree: path,
-            integratedAt: "2026-01-01T00:00:00Z");
-        harness.Git.RunHandler = static (_, _) => new GitResult(0, string.Empty, string.Empty);
+            worktree,
+            branch,
+            directoryExists: true,
+            status: string.Empty,
+            force: false,
+            dryRun: false);
 
-        _ = harness.Board.GarbageCollect();
+        // Act
+        var result = adapter.RemoveWorktreeAndBranch(step);
 
-        Assert.Contains(
-            harness.Git.Calls,
-            call => call.Arguments.SequenceEqual(["branch", "-d", "fleet/T-0001"]));
+        // Assert
+        Assert.Equal(0, result.ExitCode);
+        Assert.False(Directory.Exists(worktree));
+        Assert.False(git.BranchExists(repo.Root, branch));
     }
 
     private static GitResult MergeSuccess(string root, IReadOnlyList<string> arguments) => arguments[0] switch
@@ -818,7 +986,10 @@ public sealed class IntegrationCoverageTests
     {
         private readonly FleetDbContextFactory _factory;
 
-        public BoardHarness(Action<FleetConfig>? configure = null, IProcessRunner? processes = null)
+        public BoardHarness(
+            Action<FleetConfig>? configure = null,
+            IProcessRunner? processes = null,
+            IFleetFileSystem? fileSystem = null)
         {
             Root = Path.Combine(
                 Path.GetTempPath(),
@@ -841,7 +1012,8 @@ public sealed class IntegrationCoverageTests
             }
 
             Git = new FakeGit();
-            var deliveries = new FleetDeliveries(Root, TestClocks.Real(), TestFiles.FileSystem);
+            FileSystem = fileSystem ?? TestFiles.FileSystem;
+            var deliveries = new FleetDeliveries(Root, TestClocks.Real(), FileSystem);
             Board = new FleetBoard(
                 Root,
                 _factory,
@@ -852,10 +1024,12 @@ public sealed class IntegrationCoverageTests
                 processes ?? TestProcesses.Runner(),
                 new DeliveryQueryHandler(deliveries),
                 new DeliveryStateCommandHandler(deliveries),
-                TestFiles.FileSystem);
+                FileSystem);
         }
 
         public string Root { get; }
+
+        public IFleetFileSystem FileSystem { get; }
 
         public FleetConfig Config { get; }
 
@@ -904,6 +1078,17 @@ public sealed class IntegrationCoverageTests
         {
             using var database = _factory.Create();
             return database.Tasks.AsNoTracking().SingleOrDefault(task => task.Id == id);
+        }
+
+        public string[] ReadEventLog(string taskId)
+        {
+            using var database = _factory.Create();
+            return database.Events
+                .AsNoTracking()
+                .Where(item => item.TaskId == taskId)
+                .OrderBy(item => item.Id)
+                .Select(item => $"{item.Kind}:{item.Actor}")
+                .ToArray();
         }
 
         public void DeleteTask(string id)
@@ -1003,4 +1188,51 @@ public sealed class IntegrationCoverageTests
     }
 
     private sealed record GitCall(string Root, IReadOnlyList<string> Arguments);
+
+    private sealed class GitBoundaryFixture : IDisposable
+    {
+        public GitBoundaryFixture()
+        {
+            TempRoot = Path.Combine(
+                Path.GetTempPath(),
+                "oc-fleet-gc-boundary-" + Guid.NewGuid().ToString("N"));
+            Root = Path.Combine(TempRoot, "repo");
+            Directory.CreateDirectory(Root);
+            GitRunner.Ensure(Root, "init", "-q", "--initial-branch=main");
+            GitRunner.Ensure(Root, "config", "user.email", "fleet@example.test");
+            GitRunner.Ensure(Root, "config", "user.name", "Fleet Test");
+            GitRunner.Ensure(Root, "config", "commit.gpgsign", "false");
+            File.WriteAllText(Path.Combine(Root, "README.md"), "gc boundary\n");
+            GitRunner.Ensure(Root, "add", "README.md");
+            GitRunner.Ensure(Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
+        }
+
+        public string TempRoot { get; }
+
+        public string Root { get; }
+
+        public string CreateWorktree(string branch)
+        {
+            var path = Path.Combine(TempRoot, "worktrees", branch.Replace('/', '-'));
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            GitRunner.Ensure(Root, "worktree", "add", "-q", "-b", branch, path, "main");
+            return path;
+        }
+
+        public void Dispose()
+        {
+            try
+            {
+                Directory.Delete(TempRoot, recursive: true);
+            }
+            catch (IOException)
+            {
+                // Best effort cleanup.
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // Best effort cleanup.
+            }
+        }
+    }
 }
