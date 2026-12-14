@@ -11,10 +11,10 @@ than one non-trivial behavior of our own code.
   `[Theory]`, including the four shared board-port contract suites under
   `tests/OcFleet.Tests/Contracts`; the raw directory count of 70 includes seven
   declaration-free support files. Plugin scope is 34 test files, excluding the
-  three shared contract modules whose contract cases are included in the 1,186
+  three shared contract modules whose contract cases are included in the 1,197
   plugin cases, plus setup/support files.
 - Verification: measured on this revision. `dotnet test --list-tests` lists
-  2,025 cases; the plugin node suite runs 1,008 cases and the JSX suite 178
+  2,025 cases; the plugin node suite runs 1,008 cases and the JSX suite 189
   cases. .NET inventory counts are declaration counts (`[Fact]` plus
   `[Theory]`); plugin inventory counts are run cases, with shared contract
   registrations counted on the contract rows and one-off contract-module cases
@@ -54,7 +54,7 @@ listed once and its groups are named in the group column.
 | Area | Files | Cases | Dominant kinds | Integrated clusters |
 | --- | --- | --- | --- | --- |
 | .NET tests | 63 | 2,025 | unit, collaboration, contract, thin boundary | 7 |
-| Plugin tests | 34 | 1,186 (1,008 node + 178 JSX) | unit, collaboration, contract, thin boundary | 2 |
+| Plugin tests | 34 | 1,197 (1,008 node + 189 JSX) | unit, collaboration, contract, thin boundary | 2 |
 
 The .NET integrated-cluster figure counts the open register: A1, A3, A5–A9.
 The plugin figure counts A18 and A20. A13 is a deferred consolidation of
@@ -67,8 +67,8 @@ board lifecycle, integration planning, and delivery, and spans
 `IntegrationCoverageTests`, and `DeliveryCoverageTests`; the register below
 itemizes it. The plugin suite is mostly
 focused collaboration and unit tests; the remaining integrated clusters are the
-tick decision scenarios in `server-boundary-tick.test.ts` and the GUI/TUI render
-and wiring tests.
+tick decision scenarios in `server-boundary-tick.test.ts` and the
+`gui.test.tsx` setup action sweep and multi-region board render.
 
 ## Completed migrations
 
@@ -106,6 +106,12 @@ replacement. The assertions that remain at a real boundary are thin.
   metadata field groups into separate tests. `ui-actions.test.ts` splits the
   refine test by field and abort path. The refine field-list test stays single
   because the field list itself is the behavior.
+- **Plugin GUI bridge and registration (A20, partial).** `gui.test.tsx` splits
+  the IPC bridge wiring and surface registration into one-Act collaboration
+  tests: bridge token provision, per-method forwarding including tick defaults,
+  pause inbox clearing and failure logging, panel-list closed/open, and the
+  command, menu item, and titlebar titles. The setup action sweep and
+  multi-region board render in `gui.test.tsx` remain open under A20.
 - **Attachment board round-trips (A14).** `AttachmentTests` drives board
   attach/list/open/remove through `RecordingAttachmentStore`, one behavior per
   command; restart and schema-upgrade cases remain real database and filesystem
@@ -340,16 +346,17 @@ verification, archive)
 
 ### A20 — Plugin render/wiring tests
 
-- Tests: `gui.test.tsx` bridge wiring, surface registration, setup action
-  sweep, and multi-region board render. The `tui.test.tsx` populated-panel
-  render is split into region-scoped microtests.
-- Coupled behaviors: bridge method wiring, panel/command/menu registration,
-  setup actions, and many rendered regions in the remaining GUI tests.
+- Tests: `gui.test.tsx` setup action sweep and multi-region board render;
+  bridge wiring and surface registration are migrated to one-Act collaboration
+  tests (see Completed migrations). The `tui.test.tsx` populated-panel render is
+  split into region-scoped microtests.
+- Coupled behaviors: setup actions and many rendered regions in the remaining
+  GUI tests.
 - Existing replacement: `gui-ipc`, `gui-controller`, `tui-view`, `tui-panel`,
   and `tui.test.tsx` region-scoped render and interaction wiring cover the
-  individual behaviors.
-- Smallest slice: one collaboration test per bridge method and per
-  registration, region-scoped render tests for the remaining GUI render, and
+  individual behaviors; the `gui.test.tsx` bridge and registration
+  collaboration tests cover their surfaces.
+- Smallest slice: region-scoped render tests for the remaining GUI render, and
   one shell smoke per surface.
 - Owner: *Migrate remaining integrated tests to unit, collaboration, and
   contract tests*; prerequisites: *Extract plugin engine process, clock, and
@@ -461,7 +468,7 @@ counted once.
 | `gui-board.test.ts` | lanes, spinner, navigation, reset | 9 | Unit | Pure helpers. |
 | `gui-controller.test.ts` | controller helpers, detail, refresh, rules, setup | 76 | Unit / Collaboration | Fake ports; header-line and delivery-metadata tests are split by helper and field group. |
 | `gui-ipc.test.ts` | IPC bridge and schema | 12 | Collaboration / Contract | Injected HTTP and timer port; schema validation. |
-| `gui.test.tsx` | GUI shell | 42 | Collaboration / Integrated | Wiring and registration tests are integrated (A20). |
+| `gui.test.tsx` | GUI shell | 53 | Collaboration / Integrated | Bridge wiring and panel/command/menu/titlebar registration are one-Act collaboration tests; setup action sweep and multi-region board render remain integrated (A20 partial). |
 | `harness.test.tsx` | harness verification | 1 | Unit | Solid/DOM test harness. |
 | `loading-log.test.ts` | JSONL append/rotate/redaction | 14 | Boundary / Unit | Real filesystem and sanitization units. Includes seven one-off tests declared in the filesystem contract module; the shared contract suite registrations are counted on the contract row. |
 | `loop-session.test.ts` | session migration, parent selection, eligibility | 50 | Unit / Collaboration | Fake session operations. |
@@ -503,8 +510,8 @@ Only the open items remain here.
 
 2. A18: extract compaction and rotation policy units, collaboration-test each
    tick branch, and keep the real file lease as the boundary test.
-3. A20: bridge-method and registration collaboration tests, region-scoped
-   render tests, and one shell smoke per surface.
+3. A20 (partial): region-scoped render tests and one shell smoke per surface;
+   bridge-method and registration collaboration tests are landed.
 
 ### P2 — consolidation
 
