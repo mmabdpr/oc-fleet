@@ -843,6 +843,39 @@ public sealed class SyncCoverageTests
         Assert.Equal("imported=0 pushed=1 pulled=0 conflicts=0 skipped=0", state.LastResult);
     }
 
+    [Fact]
+    public void NowExportsLinkedTaskWithMappedStatus()
+    {
+        // Arrange
+        using var repo = new TestRepo();
+        var provider = new FakeProvider();
+        provider.Items.Add(Issue("607", "done export"));
+        var board = TestBoards.Open(repo.Root);
+        var task = board.AddTask(new AddTaskRequest { Title = "done export", Acceptance = "done" });
+        SetStatus(repo.Root, task.Id, TaskStatus.Done);
+        var store = new FleetSyncStore(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
+        var initial = ActiveLink(task.Id, "607", "done export", "done export");
+        store.SaveLinks(new SyncLinkBook { Links = [initial] });
+        store.SaveConfig(Config() with { Enabled = true });
+        var service = TestBoards.SyncService(repo.Root, new SystemGitProbe(), provider);
+
+        // Act
+        var result = service.Now();
+
+        // Assert
+        Assert.Equal(1, result.Pushed);
+        var update = Assert.Single(provider.Updates);
+        Assert.Equal("Done", update.Status);
+        var persisted = Assert.Single(store.LoadLinks().Links);
+        Assert.Equal("active", persisted.Status);
+        Assert.Equal("Done", persisted.RemoteColumn);
+        Assert.Equal(Hash("done export", "Done"), persisted.LastFleetHash);
+        Assert.Equal(Hash("done export", "Done"), persisted.LastRemoteHash);
+        Assert.NotNull(persisted.LastSyncedAt);
+        var state = store.LoadState();
+        Assert.Equal("imported=0 pushed=1 pulled=0 conflicts=0 skipped=0", state.LastResult);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -1292,21 +1325,21 @@ public sealed class SyncRulesTests
         string title = "task",
         int priority = 50,
         string createdAt = "2026-01-01T00:00:00Z") => new()
-    {
-        Id = id,
-        Title = title,
-        Status = status,
-        Priority = priority,
-        Size = TaskSize.S,
-        Risk = TaskRisk.Standard,
-        ReviewCount = 1,
-        VerifyRequired = false,
-        Iteration = 1,
-        Acceptance = "done",
-        Touches = [],
-        CreatedAt = createdAt,
-        UpdatedAt = createdAt,
-    };
+        {
+            Id = id,
+            Title = title,
+            Status = status,
+            Priority = priority,
+            Size = TaskSize.S,
+            Risk = TaskRisk.Standard,
+            ReviewCount = 1,
+            VerifyRequired = false,
+            Iteration = 1,
+            Acceptance = "done",
+            Touches = [],
+            CreatedAt = createdAt,
+            UpdatedAt = createdAt,
+        };
 
     private sealed class FakeBoardReader : ISyncBoardReader
     {

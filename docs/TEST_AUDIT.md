@@ -14,7 +14,7 @@ than one non-trivial behavior of our own code.
   three shared contract modules whose contract cases are included in the 1,182
   plugin cases, plus setup/support files.
 - Verification: measured on this revision. `dotnet test --list-tests` lists
-  1,995 cases; the plugin node suite runs 1,008 cases and the JSX suite 174
+  1,996 cases; the plugin node suite runs 1,008 cases and the JSX suite 174
   cases. .NET inventory counts are declaration counts (`[Fact]` plus
   `[Theory]`); plugin inventory counts are run cases, with shared contract
   registrations counted on the contract rows and one-off contract-module cases
@@ -52,7 +52,7 @@ listed once and its groups are named in the group column.
 
 | Area | Files | Cases | Dominant kinds | Integrated clusters |
 | --- | --- | --- | --- | --- |
-| .NET tests | 63 | 1,995 | unit, collaboration, contract, thin boundary | 9 |
+| .NET tests | 63 | 1,996 | unit, collaboration, contract, thin boundary | 9 |
 | Plugin tests | 34 | 1,182 (1,008 node + 174 JSX) | unit, collaboration, contract, thin boundary | 2 |
 
 The .NET integrated-cluster figure counts the open register: A1 and A3–A10.
@@ -372,7 +372,7 @@ verification, archive)
 
 Counts are `[Fact]` plus `[Theory]` declarations per file, measured with
 `rg -c '^\s*\[(Fact|Theory)'`; `dotnet test --list-tests` expands the theories
-and contract subclasses into the 1,995 cases in the summary.
+and contract subclasses into the 1,996 cases in the summary.
 
 | File | Group / class | Count | Kind(s) | Note |
 | --- | --- | --- | --- | --- |
@@ -432,7 +432,7 @@ and contract subclasses into the 1,995 cases in the summary.
 | `RuleReviewTests.cs` | rule review store | 2 | Unit | Persistence. |
 | `RuleTests.cs` | rule store | 2 | Unit | Persistence and corrupt file. |
 | `SyncCommandCoverageTests.cs` | sync read and command split | 9 | Unit / Collaboration / Boundary | Read-only port shape, recording stores and providers, real file-backed write store. |
-| `SyncCoverageTests.cs` | plan, status, enable; `SyncRules` units; `Now*` collaboration | 36 | Unit / Collaboration | `Plan*`, `Enable*`, and `Status*` 15; `SyncRulesTests` unit table 7 (baseline, conflicts, export eligibility and ordering, provider match, hashes); one-Act `Now*` collaboration tests 7 asserting persisted store state; six focused `Now*` guards; the disable event. |
+| `SyncCoverageTests.cs` | plan, status, enable; `SyncRules` units; `Now*` collaboration | 37 | Unit / Collaboration | `Plan*`, `Enable*`, and `Status*` 15; `SyncRulesTests` unit table 7 (baseline, conflicts, export eligibility and ordering, provider match, hashes); one-Act `Now*` collaboration tests 8 asserting persisted store state; six focused `Now*` guards; the disable event. |
 | `SyncProvidersCoverageTests.cs` | provider selection, CLI arguments, parsing | 70 | Unit / Collaboration / Boundary | Sixty-nine fake-CLI, git, and clock cases plus `SystemPortsDelegateToRealProcesses`. |
 | `TestClock.cs` | deterministic clock helper | 1 | Unit | State-based unit pinning that the fixed test clock advances by the slept duration; the clock is support for deadline loops. |
 | `TickerTests.cs` | file lease | 3 | Boundary | Exclusive, takeover, stale. Keep thin. |
