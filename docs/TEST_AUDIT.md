@@ -14,7 +14,7 @@ than one non-trivial behavior of our own code.
   three shared contract modules whose contract cases are included in the 1,182
   plugin cases, plus setup/support files.
 - Verification: measured on this revision. `dotnet test --list-tests` lists
-  1,962 cases; the plugin node suite runs 1,008 cases and the JSX suite 174
+  1,996 cases; the plugin node suite runs 1,008 cases and the JSX suite 174
   cases. .NET inventory counts are declaration counts (`[Fact]` plus
   `[Theory]`); plugin inventory counts are run cases, with shared contract
   registrations counted on the contract rows and one-off contract-module cases
@@ -52,19 +52,19 @@ listed once and its groups are named in the group column.
 
 | Area | Files | Cases | Dominant kinds | Integrated clusters |
 | --- | --- | --- | --- | --- |
-| .NET tests | 63 | 1,962 | unit, collaboration, contract, thin boundary | 10 |
+| .NET tests | 63 | 1,996 | unit, collaboration, contract, thin boundary | 9 |
 | Plugin tests | 34 | 1,182 (1,008 node + 174 JSX) | unit, collaboration, contract, thin boundary | 2 |
 
-The .NET integrated-cluster figure counts the open register: A1, A3–A10, and A12.
+The .NET integrated-cluster figure counts the open register: A1 and A3–A10.
 The plugin figure counts A18 and A20. A13 is a deferred consolidation of
 contract-classified tests and is not an integrated cluster.
 
 The .NET suite is mostly healthy microtests, collaboration tests, contract
 tests, and thin boundary tests. The remaining integrated coverage sits in
-board lifecycle, integration planning, delivery, and sync, and spans
+board lifecycle, integration planning, and delivery, and spans
 `LifecycleCoverageTests`, `BoardSmokeTests`, `BehaviorTests`, `IntegrationTests`,
-`IntegrationCoverageTests`, `DeliveryCoverageTests`, and the `Now*` cluster in
-`SyncCoverageTests`; the register below itemizes it. The plugin suite is mostly
+`IntegrationCoverageTests`, and `DeliveryCoverageTests`; the register below
+itemizes it. The plugin suite is mostly
 focused collaboration and unit tests; the remaining integrated clusters are the
 tick decision scenarios in `server-boundary-tick.test.ts` and the GUI/TUI render
 and wiring tests.
@@ -115,6 +115,16 @@ replacement. The assertions that remain at a real boundary are thin.
   review rework stay covered by their focused tests, and
   `BoardQueryCoverageTests.ReadAdapterShowReturnsExactlyTheDirectChildren` is
   the read-model contract test for the direct-children projection.
+- **Sync Now orchestration cluster (A12).** The seven integrated `Now*` flows in
+  `SyncCoverageTests` are replaced by a state-based `SyncRules` unit table
+  covering baseline presence, conflict reasons, export eligibility and ordering,
+  case-insensitive provider matching, and hash column mapping and defaults, plus
+  one-Act collaboration tests that assert persisted sync store state for
+  import-mode skip and warnings, export-new eligibility, stale-link marking,
+  merged-delivery remote-done pull, conflict detection, cancelled-task export,
+  linked-task mapped-status export, and baseline persistence. A read-model
+  conflict test covers remote-done without delivery. The six focused `Now*`
+  guards and the provider CLI boundary remain.
 
 ## Open migration register
 
@@ -123,20 +133,19 @@ R-0003: a migration candidate, not a fifth boundary kind, whose replacement
 slices are state-based unit, collaboration, and contract tests. Each entry
 names the coupled non-trivial behaviors, the replacement coverage that already
 exists, the smallest replacement slice, and the owning follow-up. A1 and A3–A10
-depend on the five C# port slices; A12, A18, and A20 have their seams and are waiting
+depend on the five C# port slices; A18 and A20 have their seams and are waiting
 for their own slice.
 
 | Item | Prerequisite | State |
 | --- | --- | --- |
 | A1, A3–A10 | *Complete the git port and remove static git access*; *Extract board store port and move board construction to composition roots*; *Add a process port for quota, delivery, and sync*; *Add a filesystem port for file-backed Core state*; *Unify the clock port and remove remaining singleton defaults* | git, store, process, and filesystem ports landed; clock port in progress |
-| A12 | *Extract board read models and query handlers* | landed; migration remaining |
 | A18, A20 | *Extract plugin engine process, clock, and environment ports*; *Extract plugin filesystem ports for loading log and version lookup*; *Extract plugin server, session-state, and loop ports* | landed; migration remaining |
 
 The port chain runs in order: the git, store, and process ports are landed;
 *Add a filesystem port for file-backed Core state* is landed; *Unify the clock
 port and remove remaining singleton defaults* is in progress. The filesystem and
 clock ports depend on the process port. The umbrella migration stays open: nine
-items still wait on the remaining C# port slices, and the other three have their
+items still wait on the remaining C# port slices, and the other two have their
 seams and need their own slice.
 
 ### A1 — `BoardSmokeTests.CanInitializeClaimSubmitReviewAndFinish`
@@ -318,29 +327,6 @@ verification, archive)
   contract tests*; prerequisite: *Add a process port for quota, delivery, and
   sync* (landed) alongside the git and store ports; see the register table.
 
-### A12 — `SyncCoverageTests` `Now*` cluster
-
-- Tests: the seven integrated flows — `NowMarksStaleLinkAndSkipsRepeatedly`,
-  `NowEstablishesBaselineWithoutWritingAndRecordsBothHashes`,
-  `NowPullsRemoteDoneWhenDeliveryIsMerged`,
-  `NowExportsDoneTaskAndConflictsWhenRemoteRenamesAfterwards`,
-  `NowImportModeSkipsExportAndWarns`,
-  `NowExportNewOnlyCreatesRemoteItemsForEligibleTasks`, and
-  `NowExportsCancelledLinkedTaskWithoutChangingRemoteColumn`.
-- Coupled behaviors: pull mapping, push mapping, conflict resolution, hash and
-  baseline decisions, and delivery-state coupling.
-- Existing replacement: `Plan*`, `Enable*`, and `Status*` tests cover the same
-  decisions individually; `BoardSyncTests` covers each plan outcome. The six
-  focused `Now*` guard tests (disabled, lock contention, missing board, dry run,
-  remote-missing recording, pull-request skip) are already single-behavior and
-  are not part of this cluster.
-- Smallest slice: extract the conflict and baseline decisions into units over a
-  snapshot, then keep one thin orchestration collaboration per `Now` mode with
-  a fake provider and store.
-- Owner: *Migrate remaining integrated tests to unit, collaboration, and
-  contract tests*; coordination: *Extract board read models and query handlers*
-  (landed) for the read-side projections.
-
 ### A18 — `plugin/test/server-boundary-tick.test.ts` decision scenarios
 
 - Tests: session rotation, compaction-before-decision, four failed compaction
@@ -386,7 +372,7 @@ verification, archive)
 
 Counts are `[Fact]` plus `[Theory]` declarations per file, measured with
 `rg -c '^\s*\[(Fact|Theory)'`; `dotnet test --list-tests` expands the theories
-and contract subclasses into the 1,962 cases in the summary.
+and contract subclasses into the 1,996 cases in the summary.
 
 | File | Group / class | Count | Kind(s) | Note |
 | --- | --- | --- | --- | --- |
@@ -411,7 +397,7 @@ and contract subclasses into the 1,962 cases in the summary.
 | `CoreHelpersCoverageTests.cs` | root, config, initializer, design factory, file stores | 63 | Unit / Collaboration / Boundary | Root helpers, config loading, initialization through real fixtures, EF design factory, and the file-backed archives and review stores. |
 | `DaemonDispatchCoverageTests.cs` | daemon dispatch read/write split | 5 | Collaboration / Contract | Recording board and tick ports plus the real status query adapter, including `BoardStatusSourceKeepsPauseStateFromQueryResult`. |
 | `DaemonTests.cs` | dispatch, parse, heartbeat, adapters | 107 | Unit / Collaboration / Boundary | Request handling and parsing units; fake process, filesystem, clock, signals, and tick runner; real environment, clock, filesystem, signal, process, handle, and store adapters. |
-| `DeliveryCoverageTests.cs` | delivery store; adapter; deliver, merge, refresh | 173 | Unit / Collaboration / Integrated | Delivery store units and thin adapter cases; `Deliver*` is 86 declarations, `MergeDelivery*` 26, and `RefreshDelivery*` 49, with the multi-outcome cases in A8. |
+| `DeliveryCoverageTests.cs` | delivery store; adapter; deliver, merge, refresh | 176 | Unit / Collaboration / Integrated | Delivery store units and thin adapter cases; `Deliver*` is 86 declarations, `MergeDelivery*` 26, `RefreshDelivery*` 49, and `RecordDelivery*` 7, with the multi-outcome cases in A8. |
 | `DeliveryQueryCoverageTests.cs` | delivery read and command split | 20 | Unit / Collaboration / Contract | Read-only port shape, recording handlers, and the real delivery adapter. |
 | `DeliveryTests.cs` | commit message, base/stack order, state | 29 | Unit / Boundary | Subject and reference formatting, pure ordering, state round-trip, and thin real-git subject extraction. |
 | `EngineCoverageTests.cs` | pause, resume, status, loop, ticker | 7 | Unit | Loop preflight and pause state. |
@@ -446,7 +432,7 @@ and contract subclasses into the 1,962 cases in the summary.
 | `RuleReviewTests.cs` | rule review store | 2 | Unit | Persistence. |
 | `RuleTests.cs` | rule store | 2 | Unit | Persistence and corrupt file. |
 | `SyncCommandCoverageTests.cs` | sync read and command split | 9 | Unit / Collaboration / Boundary | Read-only port shape, recording stores and providers, real file-backed write store. |
-| `SyncCoverageTests.cs` | plan, status, enable; `Now*` | 28 | Collaboration / Integrated | `Plan*`, `Enable*`, and `Status*` 14; `Now*` integrated flows 7 (A12); six focused `Now*` guards; the disable event. |
+| `SyncCoverageTests.cs` | plan, status, enable; `SyncRules` units; `Now*` collaboration | 37 | Unit / Collaboration | `Plan*`, `Enable*`, and `Status*` 15; `SyncRulesTests` unit table 7 (baseline, conflicts, export eligibility and ordering, provider match, hashes); one-Act `Now*` collaboration tests 8 asserting persisted store state; six focused `Now*` guards; the disable event. |
 | `SyncProvidersCoverageTests.cs` | provider selection, CLI arguments, parsing | 70 | Unit / Collaboration / Boundary | Sixty-nine fake-CLI, git, and clock cases plus `SystemPortsDelegateToRealProcesses`. |
 | `TestClock.cs` | deterministic clock helper | 1 | Unit | State-based unit pinning that the fixed test clock advances by the slept duration; the clock is support for deadline loops. |
 | `TickerTests.cs` | file lease | 3 | Boundary | Exclusive, takeover, stale. Keep thin. |
@@ -516,19 +502,17 @@ Only the open items remain here.
    plus collaboration tests through the ported seams; keep two or three
    real-git adapter tests. The git, store, process, and filesystem ports are in
    place; the clock port follows them.
-2. A12: sync conflict and baseline units; one collaboration test per `Now`
-   mode.
 
 ### P1 — plugin and GUI
 
-3. A18: extract compaction and rotation policy units, collaboration-test each
+2. A18: extract compaction and rotation policy units, collaboration-test each
    tick branch, and keep the real file lease as the boundary test.
-4. A20: bridge-method and registration collaboration tests, region-scoped
+3. A20: bridge-method and registration collaboration tests, region-scoped
    render tests, and one shell smoke per surface.
 
 ### P2 — consolidation
 
-5. A13: the board port contract suite replaces the per-member adapter
+4. A13: the board port contract suite replaces the per-member adapter
    forwarding cluster.
 
 ### Sequencing constraints
@@ -539,8 +523,6 @@ Only the open items remain here.
 - The three plugin port slices have landed, so A18 and A20 have their seams.
 - The contract-suite task has landed, so A8 and A13 have contract-backed
   doubles.
-- The read-model task has landed, so A12 read-side assertions can move out of
-  `Now*`.
 
 ## Coverage preservation (R-0001)
 
@@ -587,7 +569,7 @@ each claimed behavior also has its own assertion.
 
 | Owner (task title) | Scope | State |
 | --- | --- | --- |
-| *Migrate remaining integrated tests to unit, collaboration, and contract tests* | Executes the open A1, A3–A10, A12, A18, and A20 slices in the priority order above. | Umbrella; seven completed migrations cover eight items (A2, A11, A14, A15, A16, A17, A19, A21). |
+| *Migrate remaining integrated tests to unit, collaboration, and contract tests* | Executes the open A1, A3–A10, A18, and A20 slices in the priority order above. | Umbrella; eight completed migrations cover nine items (A2, A11, A12, A14, A15, A16, A17, A19, A21). |
 | *Complete the git port and remove static git access* | Provides the injectable git seam needed by P0. | Landed. |
 | *Extract board store port and move board construction to composition roots* | Provides the board store seam and composition roots needed by P0. | Landed. |
 | *Add a process port for quota, delivery, and sync* | Provides the process seam needed by P0. | Landed. |
@@ -598,7 +580,7 @@ each claimed behavior also has its own assertion.
 | *Extract plugin server, session-state, and loop ports* | Provides the injectable plugin session and loop seams needed by P1. | Landed. |
 | *Add reusable contract-test suites and crash-test doubles for shared ports* | Backs collaboration doubles with contract tests; enables A8 and A13. | Landed. |
 | *Add DIP and test-boundary architecture guardrails* | Prevents new integrated tests from entering CI. | Landed. |
-| *Extract board read models and query handlers* | Supplies the read-side projections used by A12. | Landed. |
+| *Extract board read models and query handlers* | Supplies the read-side projections used by A12. | Landed; A12 migrated. |
 
 One row remains: *Unify the clock port and remove remaining singleton defaults*,
 in progress, and it depends on the landed process port.
