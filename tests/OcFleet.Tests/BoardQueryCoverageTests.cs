@@ -215,6 +215,34 @@ public sealed class BoardQueryCoverageTests
     }
 
     [Fact]
+    public void ReadAdapterShowReturnsExactlyTheDirectChildren()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = TestBoards.Open(repo.Root);
+        var parent = board.AddTask(new AddTaskRequest { Title = "Parent" });
+        var first = board.AddTask(new AddTaskRequest { Title = "First child", ParentId = parent.Id });
+        var second = board.AddTask(new AddTaskRequest { Title = "Second child", ParentId = parent.Id });
+        var grandchild = board.AddTask(new AddTaskRequest { Title = "Grandchild", ParentId = first.Id });
+        var unrelated = board.AddTask(new AddTaskRequest { Title = "Unrelated" });
+        var handler = new BoardQueryHandler(new FleetBoardReadAdapter(board));
+
+        // Act
+        var detail = handler.Show(parent.Id);
+
+        // Assert
+        var children = Assert.IsAssignableFrom<IReadOnlyList<FleetTaskLink>>(detail.Task.Children);
+        Assert.Equal(
+            [first.Id, second.Id],
+            children.Select(child => child.Id).Order(StringComparer.Ordinal));
+        Assert.Equal(
+            ["First child", "Second child"],
+            children.Select(child => child.Title).Order(StringComparer.Ordinal));
+        Assert.DoesNotContain(children, child => child.Id == grandchild.Id || child.Id == unrelated.Id);
+        Assert.Equal(parent.Id, detail.Task.Id);
+    }
+
+    [Fact]
     public void ReadAdapterShowUnknownTaskThrows()
     {
         // Arrange
