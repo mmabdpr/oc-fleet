@@ -53,9 +53,31 @@ test("delegates a registered tool call to the engine with the tool name and sess
 
         // Assert
         assert.equal(content.content, "tool output")
+        assert.deepEqual(h.sessionCalls.get, ["ses_work"])
         const toolCall = h.engineCalls.find((call) => call.method === "tool")
         assert.equal(toolCall?.params.name, "fleet_status")
         assert.equal(toolCall?.params.session, "ses_work")
+        assert.deepEqual(
+            h.loading.filter((entry) => entry.event === "tool_start" || entry.event === "tool_end"),
+            [
+                {
+                    root: ROOT,
+                    event: "tool_start",
+                    data: { method: "fleet_status", session: "ses_work" },
+                },
+                {
+                    root: ROOT,
+                    event: "tool_end",
+                    data: {
+                        method: "fleet_status",
+                        session: "ses_work",
+                        ok: true,
+                        duration_ms: 0,
+                        content_chars: "tool output".length,
+                    },
+                },
+            ],
+        )
     } finally {
         h.runCleanup()
         await flush()
@@ -106,6 +128,22 @@ test("tool guard allows the opencode CLI for other agents", async () => {
     }
 })
 
+test("tool guard allows normal tools for fleet agents", async () => {
+    // Arrange
+    const h = await harness()
+    const hook = h.registrations.hook
+    if (!hook) throw new Error("expected the tool guard hook to be installed")
+    try {
+        // Act
+        const guard = () => hook({ agent: "fleet", tool: "bash", input: { command: "ls" } })
+
+        // Assert
+        assert.doesNotThrow(guard)
+    } finally {
+        h.runCleanup()
+    }
+})
+
 test("tool guard rejects manual session creation for the fleet agent", async () => {
     // Arrange
     const h = await harness()
@@ -134,7 +172,9 @@ test("announces plugin readiness to the panel", async () => {
         assert.equal(ready.root, ROOT)
         assert.equal(ready.data?.pid, 4242)
         assert.equal(ready.data?.poll_ms, 15000)
+        assert.equal(ready.data?.log, `${ROOT}/.fleet/logs/loading.jsonl`)
         assert.match(h.logs.info[0] ?? "", /rpc=ok/)
+        assert.match(h.logs.info[0] ?? "", /loading log \/repo\/\.fleet\/logs\/loading\.jsonl/)
     } finally {
         h.runCleanup()
     }
@@ -159,6 +199,7 @@ test("admits a tick for the root", async () => {
         assert.ok(methods.includes("loop_tick"))
         assert.equal(h.sessionCalls.prompt[0]?.delivery, "queue")
         assert.deepEqual(h.sessionCalls.wait, ["ses_created"])
+        assert.equal(h.storage.values.get(`fleet-loop-session:${ROOT}`), "ses_created")
         assert.equal(h.logs.error.length, 0)
     } finally {
         h.runCleanup()
@@ -181,6 +222,7 @@ test("unload stops the ticker without archiving the live loop session", async ()
         h.runCleanup()
 
         // Assert
+        assert.deepEqual(h.engineRoots.filter((root) => root === ROOT).length > 0, true)
         assert.deepEqual(h.clearIntervalCalls, [1 as unknown as ReturnType<typeof setInterval>])
         assert.equal(h.logs.error.length, 0)
         assert.deepEqual(
