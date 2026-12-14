@@ -129,6 +129,26 @@ public sealed class LifecycleCoverageTests
     }
 
     [Fact]
+    public void ClaimNextStopsAtTheFixedCapacityLimit()
+    {
+        // Arrange
+        using var repo = new Repo();
+        Configure(repo.Root, config => config.Wip.Doing = 1);
+        var board = TestBoards.Open(repo.Root);
+        var active = AddReady(board, "already doing");
+        SetState(repo.Root, active.Id, entity => entity.Status = TaskStatus.Doing);
+        var waiting = AddReady(board, "waiting for capacity");
+
+        // Act
+        var claimed = board.ClaimNext("worker");
+
+        // Assert
+        Assert.Null(claimed);
+        Assert.Equal(TaskStatus.Doing, board.GetTask(active.Id).Status);
+        Assert.Equal(TaskStatus.Ready, board.GetTask(waiting.Id).Status);
+    }
+
+    [Fact]
     public void StatusSummaryDoesNotStallWhenAReadyTaskIsClaimable()
     {
         // Arrange
