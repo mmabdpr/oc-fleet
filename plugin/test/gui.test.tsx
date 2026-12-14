@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { createSignal } from "solid-js"
 import type { JSX } from "solid-js"
 import { render } from "solid-js/web"
@@ -326,6 +326,27 @@ function registration(harness: ReturnType<typeof createHarness>, token: unknown)
     }
 }
 
+type BridgeMethod = (input: Record<string, unknown>) => Promise<unknown>
+type Bridge = Record<string, BridgeMethod>
+
+function bridgeHost() {
+    const provided: Array<{ token: unknown; value: Bridge }> = []
+    const host = {
+        provide: (token: unknown, value: Bridge) => {
+            provided.push({ token, value })
+        },
+    }
+    return { host, provided }
+}
+
+function providedBridge() {
+    const { host, provided } = bridgeHost()
+    plugin.main!(host as never)
+    const bridge = provided[0]?.value
+    if (!bridge) throw new Error("bridge not provided")
+    return { host, bridge }
+}
+
 function mount(element: () => JSX.Element) {
     const container = document.createElement("div")
     document.body.append(container)
@@ -362,70 +383,182 @@ describe("gui shell", () => {
         ipc.clearInbox.mockReset()
     })
 
-    it("wires the Fleet GUI IPC bridge from the plugin entry point", async () => {
-        type BridgeMethod = (input: Record<string, unknown>) => Promise<unknown>
-        const provided: Array<{ token: unknown; value: Record<string, BridgeMethod> }> = []
-        const host = {
-            provide: (token: unknown, value: Record<string, BridgeMethod>) => {
-                provided.push({ token, value })
-            },
-        }
+    afterEach(() => {
+        vi.restoreAllMocks()
+        ipc.callServer.mockReset()
+        ipc.clearInbox.mockReset()
+    })
+
+    it("provides the Fleet GUI IPC bridge from the plugin entry point", () => {
+        // Arrange
+        const { host, provided } = bridgeHost()
+
+        // Act
         plugin.main!(host as never)
 
+        // Assert
         expect(provided).toHaveLength(1)
         expect(provided[0].token).toBe(FleetGui)
-        const bridge = provided[0].value
+        expect(Object.keys(provided[0].value).sort()).toEqual(["call", "ensure", "loop", "pause", "resume", "tick"])
+    })
 
+    it("forwards ensure through the host IPC bridge", async () => {
+        // Arrange
+        const { host, bridge } = providedBridge()
         ipc.callServer.mockResolvedValueOnce({ ok: true })
-        await bridge.ensure({ root: "/repo" })
-        expect(ipc.callServer).toHaveBeenLastCalledWith(host, "/repo", "ensure", {})
 
+        // Act
+        const result = await bridge.ensure({ root: "/repo" })
+
+        // Assert
+        expect(ipc.callServer).toHaveBeenLastCalledWith(host, "/repo", "ensure", {})
+        expect(result).toEqual({ ok: true })
+    })
+
+    it("forwards call method and params through the host IPC bridge", async () => {
+        // Arrange
+        const { host, bridge } = providedBridge()
+
+        // Act
         await bridge.call({ root: "/repo", method: "board_tasks", params: { limit: 2 } })
+
+        // Assert
         expect(ipc.callServer).toHaveBeenLastCalledWith(host, "/repo", "call", {
             method: "board_tasks",
             params: { limit: 2 },
         })
+    })
 
+    it("defaults tick forwarding to force true and no parent", async () => {
+        // Arrange
+        const { host, bridge } = providedBridge()
+
+        // Act
         await bridge.tick({ root: "/repo" })
+
+        // Assert
         expect(ipc.callServer).toHaveBeenLastCalledWith(host, "/repo", "tick", {
             force: true,
             parent: undefined,
         })
+    })
+
+    it("forwards explicit tick force and parent options", async () => {
+        // Arrange
+        const { host, bridge } = providedBridge()
+
+        // Act
         await bridge.tick({ root: "/repo", force: false, parent: "ses_parent" })
+
+        // Assert
         expect(ipc.callServer).toHaveBeenLastCalledWith(host, "/repo", "tick", {
             force: false,
             parent: "ses_parent",
         })
+    })
 
+    it("forwards resume through the host IPC bridge", async () => {
+        // Arrange
+        const { host, bridge } = providedBridge()
+
+        // Act
         await bridge.resume({ root: "/repo" })
+
+        // Assert
         expect(ipc.callServer).toHaveBeenLastCalledWith(host, "/repo", "resume", {})
+    })
+
+    it("forwards loop through the host IPC bridge", async () => {
+        // Arrange
+        const { host, bridge } = providedBridge()
+
+        // Act
         await bridge.loop({ root: "/repo" })
+
+        // Assert
         expect(ipc.callServer).toHaveBeenLastCalledWith(host, "/repo", "loop", {})
+    })
 
+    it("pauses without clearing the inbox when no loop session was paused", async () => {
+        // Arrange
+        const { host, bridge } = providedBridge()
         ipc.callServer.mockResolvedValueOnce({})
-        await bridge.pause({ root: "/repo" })
-        expect(ipc.clearInbox).not.toHaveBeenCalled()
 
+        // Act
+        const result = await bridge.pause({ root: "/repo" })
+
+        // Assert
+        expect(ipc.callServer).toHaveBeenLastCalledWith(host, "/repo", "pause", {})
+        expect(ipc.clearInbox).not.toHaveBeenCalled()
+        expect(result).toEqual({})
+    })
+
+    it("clears the paused loop session inbox after a pause", async () => {
+        // Arrange
+        const { host, bridge } = providedBridge()
         ipc.callServer.mockResolvedValueOnce({ session: "ses_paused" })
         ipc.clearInbox.mockResolvedValueOnce(1)
-        await bridge.pause({ root: "/repo" })
-        expect(ipc.clearInbox).toHaveBeenCalledWith(host, "ses_paused")
 
+        // Act
+        const result = await bridge.pause({ root: "/repo" })
+
+        // Assert
+        expect(ipc.callServer).toHaveBeenLastCalledWith(host, "/repo", "pause", {})
+        expect(ipc.clearInbox).toHaveBeenCalledWith(host, "ses_paused")
+        expect(result).toEqual({ session: "ses_paused" })
+    })
+
+    it("logs and swallows an inbox clear failure after a pause", async () => {
+        // Arrange
+        const { host, bridge } = providedBridge()
         const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined)
         ipc.callServer.mockResolvedValueOnce({ session: "ses_broken" })
         ipc.clearInbox.mockRejectedValueOnce(new Error("inbox down"))
-        await bridge.pause({ root: "/repo" })
+
+        // Act
+        const result = await bridge.pause({ root: "/repo" })
+
+        // Assert
+        expect(ipc.callServer).toHaveBeenLastCalledWith(host, "/repo", "pause", {})
+        expect(ipc.clearInbox).toHaveBeenCalledWith(host, "ses_broken")
         expect(consoleError).toHaveBeenCalledWith("[oc-fleet] cannot clear paused loop inbox: inbox down")
-        consoleError.mockRestore()
+        expect(result).toEqual({ session: "ses_broken" })
     })
 
-    it("registers the panel, commands, menu item, and titlebar item", () => {
+    it("registers a panel surface that lists no tab while the board is closed", () => {
+        // Arrange
         const harness = createHarness()
         plugin.setup!(harness.setup as never)
-
         const panel = registration(harness, Panel)
-        expect(panel.list?.({ open: [] })).toEqual([])
-        expect(panel.list?.({ open: ["board"] })).toEqual([{ id: "board", title: "panel.title", closable: "hover" }])
+
+        // Act
+        const tabs = panel.list?.({ open: [] })
+
+        // Assert
+        expect(tabs).toEqual([])
+    })
+
+    it("registers a panel surface that lists the board tab while the board is open", () => {
+        // Arrange
+        const harness = createHarness()
+        plugin.setup!(harness.setup as never)
+        const panel = registration(harness, Panel)
+
+        // Act
+        const tabs = panel.list?.({ open: ["board"] })
+
+        // Assert
+        expect(tabs).toEqual([{ id: "board", title: "panel.title", closable: "hover" }])
+    })
+
+    it("registers the command, menu item, and titlebar surfaces with their titles", () => {
+        // Arrange
+        const harness = createHarness()
+
+        // Act
+        plugin.setup!(harness.setup as never)
+
+        // Assert
         expect(registration(harness, Command).title).toBe("command.open")
         expect(registration(harness, MenuItem).title).toBe("panel.title")
         expect(registration(harness, TitlebarItem).title).toBe("command.open")
