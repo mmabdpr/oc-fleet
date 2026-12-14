@@ -944,12 +944,12 @@ public sealed class IntegrationCoverageTests
     {
         // Arrange
         using var repo = new GitBoundaryFixture();
-        const string branch = "fleet/T-0202";
+        const string branch = "fleet/T-0001";
         var worktree = repo.CreateWorktree(branch);
         var git = new SystemGitProbe();
         var adapter = new GcGitAdapter(git, repo.Root);
         var step = GcPlanner.Decide(
-            "T-0202",
+            "T-0001",
             worktree,
             branch,
             directoryExists: true,

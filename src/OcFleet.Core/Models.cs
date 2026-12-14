@@ -488,7 +488,7 @@ internal sealed record GcStep
     public required string Id { get; init; }
     public required string Worktree { get; init; }
     public GcStepKind Kind { get; init; }
-    public string? Branch { get; init; }
+    public string Branch { get; init; } = string.Empty;
     public IReadOnlyList<string> RemoveArguments { get; init; } = [];
     public string? SkipReason { get; init; }
     public bool Removed { get; init; }

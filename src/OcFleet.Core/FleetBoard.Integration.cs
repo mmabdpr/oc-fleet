@@ -16,7 +16,7 @@ internal sealed class GcGitAdapter(IGit git, string root)
         var result = git.Run(root, [.. step.RemoveArguments]);
         if (result.ExitCode == 0)
         {
-            DeleteBranch(step.Branch!);
+            DeleteBranch(step.Branch);
         }
 
         return result;
@@ -157,6 +157,7 @@ public sealed partial class FleetBoard
                 .Where(task => task.Status == TaskStatus.Done
                                && task.IntegratedAt != null
                                && task.Worktree != null)
+                .OrderBy(task => task.Id)
                 .ToList();
         }
 
