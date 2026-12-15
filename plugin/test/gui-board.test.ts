@@ -6,12 +6,14 @@ import {
     createBoardNavigation,
     nextSpinnerIndex,
     resetBoardSession,
+    restoredSortState,
     spinnerFrame,
+    storedSortState,
 } from "../src/gui-board.ts"
 import type { LoopInfo } from "../src/gui-controller.ts"
 
-// State-based unit tests for the board lane, spinner, navigation, and session
-// reset helpers extracted from the GUI JSX shell.
+// State-based unit tests for the board lane, spinner, navigation, session
+// reset, and persisted sort-state helpers extracted from the GUI JSX shell.
 
 function loop(overrides: Partial<LoopInfo> = {}): LoopInfo {
     return { paused: false, ...overrides }
@@ -149,4 +151,67 @@ test("resetBoardSession clears every session read model before refreshing", () =
         "rules",
         "refresh /repo",
     ])
+})
+
+test("storedSortState converts active and per-column sorts into the persisted shape", () => {
+    // Arrange
+    const state = {
+        sync: false,
+        active: { key: "priority" as const, direction: "asc" as const },
+        columns: {
+            ready: { key: "priority" as const, direction: "asc" as const },
+            done: undefined,
+        },
+    }
+
+    // Act
+    const stored = storedSortState(state)
+
+    // Assert
+    assert.deepEqual(stored, {
+        sync: false,
+        active: { key: "priority", direction: "asc" },
+        columns: { ready: { key: "priority", direction: "asc" } },
+    })
+})
+
+test("storedSortState omits an inactive sort and empty columns", () => {
+    // Arrange
+    const state = { sync: true, active: undefined, columns: {} }
+
+    // Act
+    const stored = storedSortState(state)
+
+    // Assert
+    assert.deepEqual(stored, { sync: true, active: undefined, columns: {} })
+})
+
+test("restoredSortState rebuilds shared state from the persisted shape", () => {
+    // Arrange
+    const stored = {
+        sync: false,
+        active: { key: "title" as const, direction: "desc" as const },
+        columns: { ready: { key: "title" as const, direction: "desc" as const } },
+    }
+
+    // Act
+    const restored = restoredSortState(stored)
+
+    // Assert
+    assert.deepEqual(restored, {
+        sync: false,
+        active: { key: "title", direction: "desc" },
+        columns: { ready: { key: "title", direction: "desc" } },
+    })
+})
+
+test("restoredSortState restores an inactive sort with no columns", () => {
+    // Arrange
+    const stored = { sync: true, active: undefined, columns: {} }
+
+    // Act
+    const restored = restoredSortState(stored)
+
+    // Assert
+    assert.deepEqual(restored, { sync: true, active: undefined, columns: {} })
 })
