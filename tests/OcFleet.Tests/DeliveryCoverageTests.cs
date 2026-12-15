@@ -2815,13 +2815,28 @@ public sealed class DeliveryCoverageTests
         public void AppendAllText(string path, string contents, System.Text.Encoding encoding) =>
             throw new InvalidOperationException();
 
+        public byte[] ReadAllBytes(string path) => throw new InvalidOperationException();
+
+        public void WriteAllBytes(string path, byte[] content) => throw new InvalidOperationException();
+
         public void Move(string source, string destination) => throw new InvalidOperationException();
+
+        public void MoveWithoutOverwrite(string source, string destination) =>
+            throw new InvalidOperationException();
 
         public void DeleteFile(string path) => throw new InvalidOperationException();
 
         public void DeleteDirectory(string path, bool recursive) => throw new InvalidOperationException();
 
         public void CreateDirectory(string path) => CreateDirectoryCalls++;
+
+        public string NewTemporaryPath(string prefix, string extension) =>
+            throw new InvalidOperationException();
+
+        public IReadOnlyList<string> GetFileSystemEntries(string path) =>
+            throw new InvalidOperationException();
+
+        public void CreatePrivateDirectory(string path) => CreateDirectoryCalls++;
 
         public Stream OpenExclusive(string path) => throw new IOException("locked");
 

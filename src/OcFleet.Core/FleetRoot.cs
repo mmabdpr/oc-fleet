@@ -1,3 +1,6 @@
+using System.Security.Cryptography;
+using System.Text;
+
 namespace OcFleet.Core;
 
 public static class FleetRoot
@@ -24,6 +27,18 @@ public static class FleetRoot
     public const string SyncEventsName = "events.jsonl";
     public const string SyncStateName = "state.json";
     public const string SyncLockName = "sync.lock";
+
+    /// <summary>
+    /// Name of the per-user temporary lock directory. Lock files live outside
+    /// the target root so a failed validation leaves the target untouched.
+    /// </summary>
+    public const string BackupLockDirectoryName = "oc-fleet-backup-locks";
+
+    /// <summary>
+    /// Name of the temporary parent for private per-root import staging trees.
+    /// Staging never lives inside the target root.
+    /// </summary>
+    public const string BackupStagingDirectoryName = "oc-fleet-backup-staging";
 
     public static string Find(string? explicitRoot, IGitProbe git, IFleetFileSystem files) =>
         Find(
@@ -111,6 +126,100 @@ public static class FleetRoot
     }
 
     public static string BoardPath(string root) => Path.Combine(root, FleetDir, DbName);
+
+    public static string FleetDirPath(string root) => Path.Combine(root, FleetDir);
+
+    /// <summary>
+    /// Temporary directory holding stable per-root backup lock marker files.
+    /// Marker files are intentionally left in place after release so every
+    /// process acquires the same path without inode races; stale empty marker
+    /// files are harmless.
+    /// </summary>
+    public static string BackupLockDirectory =>
+        Path.Combine(Path.GetTempPath(), BackupLockDirectoryName);
+
+    /// <summary>
+    /// Temporary parent for private per-root import staging directories.
+    /// </summary>
+    public static string BackupStagingDirectory =>
+        Path.Combine(Path.GetTempPath(), BackupStagingDirectoryName);
+
+    /// <summary>
+    /// True when the default platform filesystem comparison folds ASCII case
+    /// (Windows and default macOS APFS volumes), so aliases of the same root
+    /// share one lock and staging key.
+    /// </summary>
+    internal static bool CaseInsensitivePaths =>
+        OperatingSystem.IsWindows() | OperatingSystem.IsMacOS();
+
+    /// <summary>Stable lock file path for <paramref name="root"/>.</summary>
+    public static string BackupLockPath(string root) =>
+        BackupLockPath(root, BackupLockDirectory, CaseInsensitivePaths);
+
+    internal static string BackupLockPath(string root, string lockDirectory) =>
+        BackupLockPath(root, lockDirectory, CaseInsensitivePaths);
+
+    internal static string BackupLockPath(string root, string lockDirectory, bool caseInsensitive) =>
+        Path.Combine(lockDirectory, RootKey(root, caseInsensitive) + ".lock");
+
+    /// <summary>Private staging directory path for importing into <paramref name="root"/>.</summary>
+    public static string BackupStagingPath(string root) =>
+        BackupStagingPath(root, BackupStagingDirectory, CaseInsensitivePaths);
+
+    internal static string BackupStagingPath(string root, string stagingDirectory, bool caseInsensitive) =>
+        Path.Combine(stagingDirectory, RootKey(root, caseInsensitive) + ".staging");
+
+    /// <summary>
+    /// Restricts an existing directory to the current user on Unix. Windows
+    /// callers rely on the platform's default ACL and skip the Unix chmod.
+    /// </summary>
+    internal static void RestrictDirectoryToOwner(string path, bool windows)
+    {
+        if (OperatingSystem.IsWindows() || windows)
+        {
+            return;
+        }
+
+        File.SetUnixFileMode(
+            path,
+            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+    }
+
+    private static string RootKey(string root, bool caseInsensitive)
+    {
+        var full = ResolveExistingPath(Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)));
+        if (caseInsensitive)
+        {
+            full = full.ToUpperInvariant();
+        }
+
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(full)));
+    }
+
+    private static string ResolveExistingPath(string fullPath)
+    {
+        var root = Path.GetPathRoot(fullPath)!;
+        var parts = fullPath[root.Length..].Split(
+            [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
+            StringSplitOptions.RemoveEmptyEntries);
+        var current = root;
+        foreach (var part in parts)
+        {
+            var candidate = Path.Combine(current, part);
+            if (Directory.Exists(candidate))
+            {
+                var resolved = new DirectoryInfo(candidate).ResolveLinkTarget(returnFinalTarget: true);
+                if (resolved is not null)
+                {
+                    candidate = ResolveExistingPath(Path.TrimEndingDirectorySeparator(resolved.FullName));
+                }
+            }
+
+            current = candidate;
+        }
+
+        return Path.TrimEndingDirectorySeparator(current);
+    }
 
     public static string ConfigPath(string root) => Path.Combine(root, FleetDir, ConfigName);
 

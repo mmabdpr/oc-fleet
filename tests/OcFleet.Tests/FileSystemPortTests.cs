@@ -139,6 +139,141 @@ public sealed class FileSystemPortTests
     }
 
     // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    [Fact]
+    public void SystemFileSystemCreatesPrivateDirectories()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var files = new SystemFleetFileSystem();
+        var privateDirectory = Path.Combine(temp.Root, "private");
+
+        // Act
+        files.CreatePrivateDirectory(privateDirectory);
+
+        // Assert
+        Assert.True(files.DirectoryExists(privateDirectory));
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Equal(
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute,
+                File.GetUnixFileMode(privateDirectory));
+        }
+    }
+
+    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    [Fact]
+    public void SystemFileSystemWritesBytes()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var files = new SystemFleetFileSystem();
+        var path = Path.Combine(temp.Root, "payload.bin");
+        var bytes = new byte[] { 0, 1, 2, 255 };
+
+        // Act
+        files.WriteAllBytes(path, bytes);
+
+        // Assert
+        Assert.Equal(bytes, File.ReadAllBytes(path));
+    }
+
+    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    [Fact]
+    public void SystemFileSystemReadsBytes()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var files = new SystemFleetFileSystem();
+        var path = Path.Combine(temp.Root, "payload.bin");
+        var bytes = new byte[] { 0, 1, 2, 255 };
+        File.WriteAllBytes(path, bytes);
+
+        // Act
+        var read = files.ReadAllBytes(path);
+
+        // Assert
+        Assert.Equal(bytes, read);
+    }
+
+    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    [Fact]
+    public void SystemFileSystemMovesWithoutOverwrite()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var files = new SystemFleetFileSystem();
+        var source = Path.Combine(temp.Root, "source.tmp");
+        var destination = Path.Combine(temp.Root, "destination.json");
+        files.WriteAllText(source, "new");
+
+        // Act
+        files.MoveWithoutOverwrite(source, destination);
+
+        // Assert
+        Assert.Equal("new", files.ReadAllText(destination));
+        Assert.False(files.FileExists(source));
+    }
+
+    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    [Fact]
+    public void SystemFileSystemRefusesToMoveOverAnExistingDestination()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var files = new SystemFleetFileSystem();
+        var source = Path.Combine(temp.Root, "source.tmp");
+        var destination = Path.Combine(temp.Root, "destination.json");
+        files.WriteAllText(source, "new");
+        files.WriteAllText(destination, "existing");
+
+        // Act
+        var error = Assert.Throws<IOException>(() => files.MoveWithoutOverwrite(source, destination));
+
+        // Assert
+        Assert.NotNull(error.Message);
+        Assert.Equal("new", files.ReadAllText(source));
+        Assert.Equal("existing", files.ReadAllText(destination));
+    }
+
+    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    [Fact]
+    public void SystemFileSystemBuildsUniqueTemporaryPaths()
+    {
+        // Arrange
+        var files = new SystemFleetFileSystem();
+
+        // Act
+        var path = files.NewTemporaryPath("oc-fleet-test-", ".sqlite3");
+
+        // Assert
+        Assert.StartsWith("oc-fleet-test-", Path.GetFileName(path), StringComparison.Ordinal);
+        Assert.EndsWith(".sqlite3", path, StringComparison.Ordinal);
+        Assert.False(files.FileExists(path));
+    }
+
+    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    [Fact]
+    public void SystemFileSystemListsDirectoryEntries()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var directory = Path.Combine(temp.Root, "entries");
+        var file = Path.Combine(directory, "file.txt");
+        var nested = Path.Combine(directory, "nested");
+        Directory.CreateDirectory(nested);
+        File.WriteAllText(file, "x");
+        var files = new SystemFleetFileSystem();
+
+        // Act
+        var entries = files.GetFileSystemEntries(directory);
+
+        // Assert
+        Assert.Equal(2, entries.Count);
+        Assert.Contains(file, entries);
+        Assert.Contains(nested, entries);
+    }
+
+    // Boundary kind (R-0003): contract test at the real filesystem boundary.
     // Every store's lock depends on a second open of the same file failing.
     [Fact]
     public void SystemFileSystemOpensAnExclusiveLockFile()
