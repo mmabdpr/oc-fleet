@@ -2,14 +2,19 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import type { BoardStatus, Delivery, LoopInfo, LoopState, QuotaPlan, Stats, SyncStatus } from "../src/tui-types.ts"
 import {
+    COLUMN_SORT_CHOICES,
+    DEFAULT_SORT,
     TASK_DETAIL_SECTIONS,
+    applyColumnSort,
     columnSort,
     defaultDirection,
+    defaultSortState,
     deliveryStack,
     deliveryView,
     detailMeta,
     detailSectionIds,
     directionGlyph,
+    flipColumnSort,
     loopView,
     otherDirection,
     quotaView,
@@ -22,12 +27,14 @@ import {
     statsView,
     statusView,
     syncView,
+    toggleSortSync,
     toggledColumnSorts,
     withColumnSort,
     type ColumnSort,
     type ColumnSorts,
     type DetailMetaTask,
     type SortKey,
+    type SortState,
     type SortableTask,
     type TaskDetailModel,
 } from "../src/ui-model.ts"
@@ -939,4 +946,265 @@ test("sortTasks keeps duplicate ids in a stable order", () => {
     assert.equal(sorted.length, 2)
     assert.equal(sorted[0]?.id, "T-a")
     assert.equal(sorted[1]?.id, "T-a")
+})
+
+test("column sort options filter to choices that make sense for each board column", () => {
+    // Arrange
+    const expected: Record<string, string[]> = {
+        backlog: ["default", "priority", "created", "updated", "title", "size"],
+        ready: ["default", "priority", "created", "updated", "title", "size"],
+        doing: ["default", "priority", "created", "updated", "started", "title", "size"],
+        review: ["default", "priority", "created", "updated", "started", "title", "size"],
+        blocked: ["default", "priority", "created", "updated", "started", "title", "size"],
+        done: ["default", "priority", "created", "updated", "completed", "started", "title", "size"],
+        cancelled: ["default", "priority", "created", "updated", "started", "title", "size"],
+        archived: ["default", "priority", "created", "updated", "completed", "started", "title", "size"],
+    }
+
+    // Act
+    const actual = Object.fromEntries(
+        Object.keys(COLUMN_SORT_CHOICES).map((column) => [
+            column,
+            sortChoiceOptions(column).map((option) => option.id),
+        ]),
+    )
+
+    // Assert
+    assert.deepEqual(actual, expected)
+    assert.equal(
+        sortChoiceOptions("backlog").some((option) => option.id === "completed"),
+        false,
+    )
+    assert.equal(
+        sortChoiceOptions("backlog").some((option) => option.id === "started"),
+        false,
+    )
+})
+
+test("column sort options allow every choice for an unknown column", () => {
+    // Arrange
+    const expected = ["default", "priority", "created", "updated", "completed", "started", "title", "size"]
+
+    // Act
+    const options = sortChoiceOptions("custom-view")
+
+    // Assert
+    assert.deepEqual(
+        options.map((option) => option.id),
+        expected,
+    )
+})
+
+test("default sort state enables sync and applies latest-change-first to every column", () => {
+    // Arrange
+    const columns = ["backlog", "ready", "doing", "review", "blocked", "done", "cancelled", "archived"]
+    const expectedSort: ColumnSort = { key: "updated", direction: "desc" }
+    const expectedColumns = Object.fromEntries(columns.map((column) => [column, expectedSort]))
+
+    // Act
+    const state = defaultSortState()
+
+    // Assert
+    assert.equal(state.sync, true)
+    assert.deepEqual(state.active, expectedSort)
+    assert.deepEqual(state.columns, expectedColumns)
+    assert.deepEqual(DEFAULT_SORT, expectedSort)
+})
+
+test("applying a key and direction while synced sorts every column the same way", () => {
+    // Arrange
+    const state = defaultSortState()
+    const expected: ColumnSort = { key: "priority", direction: "desc" }
+    const columns = ["backlog", "ready", "doing", "review", "blocked", "done", "cancelled", "archived"]
+    const expectedColumns = Object.fromEntries(columns.map((column) => [column, expected]))
+
+    // Act
+    const next = applyColumnSort(state, "ready", "priority", "desc")
+
+    // Assert
+    assert.equal(next.sync, true)
+    assert.deepEqual(next.active, expected)
+    assert.deepEqual(next.columns, expectedColumns)
+    assert.deepEqual(state.active, DEFAULT_SORT)
+})
+
+test("choosing a key while synced uses its sensible default direction on every column", () => {
+    // Arrange
+    const state = defaultSortState()
+    const expected: ColumnSort = { key: "priority", direction: "asc" }
+
+    // Act
+    const next = applyColumnSort(state, "blocked", "priority")
+
+    // Assert
+    assert.deepEqual(next.active, expected)
+    assert.deepEqual(next.columns.backlog, expected)
+    assert.deepEqual(next.columns.blocked, expected)
+    assert.deepEqual(next.columns.done, expected)
+})
+
+test("changing one column sort while unsynced leaves the other columns alone", () => {
+    // Arrange
+    const state: SortState = {
+        sync: false,
+        active: { key: "updated", direction: "desc" },
+        columns: {
+            ready: { key: "updated", direction: "desc" },
+            done: { key: "completed", direction: "desc" },
+        },
+    }
+    const chosen: ColumnSort = { key: "priority", direction: "desc" }
+
+    // Act
+    const next = applyColumnSort(state, "ready", "priority", "desc")
+
+    // Assert
+    assert.equal(next.sync, false)
+    assert.deepEqual(next.active, chosen)
+    assert.deepEqual(next.columns.ready, chosen)
+    assert.deepEqual(next.columns.done, { key: "completed", direction: "desc" })
+    assert.deepEqual(state.columns.ready, { key: "updated", direction: "desc" })
+})
+
+test("choosing default order while synced clears every column", () => {
+    // Arrange
+    const state = defaultSortState()
+
+    // Act
+    const next = applyColumnSort(state, "ready", "default")
+
+    // Assert
+    assert.equal(next.sync, true)
+    assert.equal(next.active, undefined)
+    assert.deepEqual(next.columns, {})
+    assert.deepEqual(state.columns.ready, DEFAULT_SORT)
+})
+
+test("choosing default order while unsynced clears only that column", () => {
+    // Arrange
+    const state: SortState = {
+        sync: false,
+        active: { key: "priority", direction: "asc" },
+        columns: {
+            ready: { key: "priority", direction: "asc" },
+            done: { key: "completed", direction: "desc" },
+        },
+    }
+
+    // Act
+    const next = applyColumnSort(state, "ready", "default")
+
+    // Assert
+    assert.equal(next.sync, false)
+    assert.equal(next.active, undefined)
+    assert.equal("ready" in next.columns, false)
+    assert.deepEqual(next.columns.done, { key: "completed", direction: "desc" })
+    assert.deepEqual(state.columns.ready, { key: "priority", direction: "asc" })
+})
+
+test("flipping a column direction while synced flips every column", () => {
+    // Arrange
+    const state = defaultSortState()
+    const columns = ["backlog", "ready", "doing", "review", "blocked", "done", "cancelled", "archived"]
+    const expected: ColumnSort = { key: "updated", direction: "asc" }
+    const expectedColumns = Object.fromEntries(columns.map((column) => [column, expected]))
+
+    // Act
+    const next = flipColumnSort(state, "ready")
+
+    // Assert
+    assert.equal(next.sync, true)
+    assert.deepEqual(next.active, expected)
+    assert.deepEqual(next.columns, expectedColumns)
+    assert.deepEqual(state.columns.ready, DEFAULT_SORT)
+})
+
+test("flipping a column direction while unsynced changes only that column", () => {
+    // Arrange
+    const state: SortState = {
+        sync: false,
+        active: { key: "priority", direction: "asc" },
+        columns: {
+            ready: { key: "priority", direction: "asc" },
+            done: { key: "completed", direction: "desc" },
+        },
+    }
+
+    // Act
+    const next = flipColumnSort(state, "ready")
+
+    // Assert
+    assert.equal(next.sync, false)
+    assert.deepEqual(next.active, { key: "priority", direction: "desc" })
+    assert.deepEqual(next.columns.ready, { key: "priority", direction: "desc" })
+    assert.deepEqual(next.columns.done, { key: "completed", direction: "desc" })
+    assert.deepEqual(state.columns.ready, { key: "priority", direction: "asc" })
+})
+
+test("flipping an unsorted column leaves the sort state unchanged", () => {
+    // Arrange
+    const state: SortState = { sync: false, active: undefined, columns: {} }
+
+    // Act
+    const next = flipColumnSort(state, "done")
+
+    // Assert
+    assert.equal(next, state)
+})
+
+test("toggling sync off preserves every column sort and the active sort", () => {
+    // Arrange
+    const state = defaultSortState()
+
+    // Act
+    const next = toggleSortSync(state)
+
+    // Assert
+    assert.equal(next.sync, false)
+    assert.deepEqual(next.active, state.active)
+    assert.deepEqual(next.columns, state.columns)
+    assert.equal(state.sync, true)
+})
+
+test("toggling sync on applies the active sort to every column", () => {
+    // Arrange
+    const active: ColumnSort = { key: "priority", direction: "desc" }
+    const state: SortState = {
+        sync: false,
+        active,
+        columns: {
+            backlog: { key: "updated", direction: "desc" },
+            ready: { key: "priority", direction: "asc" },
+            done: { key: "completed", direction: "desc" },
+            custom: { key: "title", direction: "asc" },
+        },
+    }
+    const columns = ["backlog", "ready", "doing", "review", "blocked", "done", "cancelled", "archived", "custom"]
+    const expectedColumns = Object.fromEntries(columns.map((column) => [column, active]))
+
+    // Act
+    const next = toggleSortSync(state)
+
+    // Assert
+    assert.equal(next.sync, true)
+    assert.deepEqual(next.active, active)
+    assert.deepEqual(next.columns, expectedColumns)
+    assert.deepEqual(state.columns.ready, { key: "priority", direction: "asc" })
+})
+
+test("toggling sync on without an active sort clears every column", () => {
+    // Arrange
+    const state: SortState = {
+        sync: false,
+        active: undefined,
+        columns: { ready: { key: "priority", direction: "asc" } },
+    }
+
+    // Act
+    const next = toggleSortSync(state)
+
+    // Assert
+    assert.equal(next.sync, true)
+    assert.equal(next.active, undefined)
+    assert.deepEqual(next.columns, {})
 })
