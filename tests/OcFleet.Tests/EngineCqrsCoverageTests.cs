@@ -1,3 +1,4 @@
+using System.Text.Json;
 using OcFleet.Core;
 using OcFleet.Engine;
 using TaskStatus = OcFleet.Core.TaskStatus;
@@ -197,6 +198,34 @@ public sealed class EngineCqrsCoverageTests
         var write = Assert.Single(writer.Calls);
         Assert.Equal("/exports/fleet.zip", write.Destination);
         Assert.Equal(result.Entries, write.Plan.Manifest.Entries);
+    }
+
+    // Boundary kind (R-0003): collaboration test.
+    [Fact]
+    public void CompositionRootRoutesImportThroughTheCommandImportPort()
+    {
+        // Arrange
+        var reader = new RecordingImportArchiveReader();
+        var target = new RecordingImportTarget();
+        var lockPort = new RecordingImportLock();
+        var handler = new ImportFleetHandler(
+            reader,
+            new BackupArchiveValidator(),
+            new RecordingStagedBoardValidator(),
+            target,
+            lockPort);
+        var port = new FleetImportPort(handler, "/repo");
+
+        // Act
+        var result = port.Import("/imports/fleet.zip");
+
+        // Assert
+        Assert.Equal("/imports/fleet.zip", result.Archive);
+        Assert.Equal(FleetBackupFormat.Schema, result.Schema);
+        Assert.Equal(["/imports/fleet.zip"], reader.Reads);
+        Assert.Equal(["/repo"], target.Inspected);
+        Assert.Equal(["/repo"], target.AppliedRoots);
+        Assert.Equal(1, lockPort.Released);
     }
 
     [Fact]
@@ -807,6 +836,82 @@ public sealed class EngineCqrsCoverageTests
         {
             Calls.Add((root, includeConfig));
             return Entries;
+        }
+    }
+
+    private sealed class RecordingImportArchiveReader : IBackupArchiveReader
+    {
+        public List<string> Reads { get; } = [];
+
+        public BackupArchiveContents Read(string archive)
+        {
+            Reads.Add(archive);
+            var entries = new[]
+            {
+                new BackupArchiveEntry("board.sqlite3", "board"u8.ToArray()),
+                new BackupArchiveEntry("rules.json", "rules"u8.ToArray()),
+            };
+            var manifest = new BackupManifest
+            {
+                Entries = entries
+                    .Select(static entry => new BackupManifestEntry
+                    {
+                        Path = entry.Path,
+                        ByteSize = entry.Content.LongLength,
+                        Sha256 = AttachmentRules.ComputeSha256(entry.Content),
+                    })
+                    .ToArray(),
+            };
+            return new BackupArchiveContents
+            {
+                ManifestBytes = JsonSerializer.SerializeToUtf8Bytes(manifest, FleetJson.Options),
+                Entries = entries,
+            };
+        }
+
+        public void Extract(BackupImportPlan plan, string stagingRoot)
+        {
+        }
+
+        public void CleanupStaging(string stagingRoot)
+        {
+        }
+    }
+
+    private sealed class RecordingStagedBoardValidator : IBackupStagedBoardValidator
+    {
+        public void Validate(string stagingRoot, BackupImportPlan plan)
+        {
+        }
+    }
+
+    private sealed class RecordingImportTarget : IBoardImportTarget
+    {
+        public List<string> Inspected { get; } = [];
+
+        public List<string> AppliedRoots { get; } = [];
+
+        public BackupImportTargetState Inspect(string root)
+        {
+            Inspected.Add(root);
+            return new BackupImportTargetState();
+        }
+
+        public void Apply(string root, string stagingRoot, BackupImportPlan plan)
+        {
+            AppliedRoots.Add(root);
+        }
+    }
+
+    private sealed class RecordingImportLock : IBackupLock
+    {
+        public int Released { get; private set; }
+
+        public IDisposable Acquire(string root) => new Release(this);
+
+        private sealed class Release(RecordingImportLock owner) : IDisposable
+        {
+            public void Dispose() => owner.Released++;
         }
     }
 

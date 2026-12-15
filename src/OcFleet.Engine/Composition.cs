@@ -41,6 +41,7 @@ internal static class Composition
                 git,
                 processRunner,
                 fileSystem,
-                root => FleetEngineFactory.CreateBackupPort(root)));
+                root => FleetEngineFactory.CreateBackupPort(root),
+                root => FleetEngineFactory.CreateImportPort(root, fileSystem)));
     }
 }
