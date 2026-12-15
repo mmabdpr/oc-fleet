@@ -22,26 +22,26 @@ import {
     storedFileOpener,
 } from "./ui-actions"
 import {
+    applyColumnSort,
     attachmentCount,
     columnSort,
-    defaultDirection,
+    defaultSortState,
     deliveryStack,
     deliveryView,
     detailMeta,
     detailSectionIds,
     directionGlyph,
+    flipColumnSort,
     loopView,
     quotaView,
     sortChoiceOptions,
-    sortDirectionOptions,
     sortKeyShort,
     statsView,
     syncView,
-    toggledColumnSorts,
-    withColumnSort,
+    toggleSortSync,
     TASK_DETAIL_SECTIONS,
 } from "./ui-model"
-import type { AttachmentMetadata, AttachmentTask, ColumnSort, ColumnSorts, SortChoice, SortDirection } from "./ui-model"
+import type { AttachmentMetadata, AttachmentTask, ColumnSorts, SortChoice, SortState } from "./ui-model"
 import {
     BOARD_LANES,
     PANEL,
@@ -282,8 +282,15 @@ function BoardPanel(props: {
     const dialog = dialogTracker.wrap(ctx.ui.dialog)
     const api = () => createActionApi({ root, call, dialog, toast })
 
-    const [sortStore, setSortStore] = ctx.storage.store<ColumnSorts>("oc-fleet-tui-sort", { initial: {} })
-    const [sorts, setSorts] = createSignal<ColumnSorts>({ ...sortStore })
+    const [sortStore, setSortStore] = ctx.storage.store<SortState>("oc-fleet-tui-sort", {
+        initial: defaultSortState(),
+    })
+    const storedSort = sortStore as Partial<SortState>
+    const [sortState, setSortState] = createSignal<SortState>(
+        storedSort.columns
+            ? { sync: Boolean(storedSort.sync), active: storedSort.active, columns: { ...storedSort.columns } }
+            : defaultSortState(),
+    )
 
     const controller = createBoardController({
         call,
@@ -299,46 +306,35 @@ function BoardPanel(props: {
             const route = ctx.ui.router.current()
             return route.type === "session" ? String(route.sessionID) : undefined
         },
-        sorts: () => sorts(),
+        sorts: () => sortState().columns,
     })
     const [board, setBoard] = createSignal(controller.state())
     const unsubscribe = controller.subscribe((next) => setBoard(next))
     onCleanup(unsubscribe)
 
-    const persistSort = (column: string, sort?: ColumnSort) => {
-        setSorts(withColumnSort(sorts(), column, sort))
+    const persistSortState = (next: SortState) => {
+        setSortState(next)
         void setSortStore((draft) => {
-            if (sort) draft[column] = sort
-            else delete draft[column]
+            draft.sync = next.sync
+            draft.active = next.active
+            draft.columns = next.columns
         })
     }
     const chooseSort = async (column: string) => {
-        const current = columnSort(sorts(), column)
+        const current = columnSort(sortState().columns, column)
         const choice = await dialog.select<SortChoice>({
             title: `Sort ${column}`,
-            options: sortChoiceOptions().map((item) => ({ title: item.label, value: item.id })),
+            options: sortChoiceOptions(column).map((item) => ({ title: item.label, value: item.id })),
             current: current?.key ?? "default",
         })
         if (!choice) return
-        if (choice === "default") {
-            persistSort(column)
-            return
-        }
-        const direction = await dialog.select<SortDirection>({
-            title: "Sort direction",
-            options: sortDirectionOptions().map((item) => ({ title: item.label, value: item.id })),
-            current: current?.direction ?? defaultDirection(choice),
-        })
-        if (!direction) return
-        persistSort(column, { key: choice, direction })
+        persistSortState(applyColumnSort(sortState(), column, choice))
     }
     const toggleSortDirection = (column: string) => {
-        const next = toggledColumnSorts(sorts(), column)
-        const sort = next[column]!
-        setSorts(next)
-        void setSortStore((draft) => {
-            draft[column] = sort
-        })
+        persistSortState(flipColumnSort(sortState(), column))
+    }
+    const toggleSync = () => {
+        persistSortState(toggleSortSync(sortState()))
     }
 
     const attachmentApi = api()
@@ -415,7 +411,7 @@ function BoardPanel(props: {
 
     const counts = () => board().status!.counts
     const laneCount = () => laneCounts(board().tasks)
-    const selectedTask = () => selectedTaskFor(board().tasks, board().query, board().selectedId, sorts())
+    const selectedTask = () => selectedTaskFor(board().tasks, board().query, board().selectedId, sortState().columns)
     const currentTask = () => selectedTask()
     const wip = () => board().status?.wip
     const deliveryPending = () => board().status?.delivery_pending
@@ -616,6 +612,9 @@ function BoardPanel(props: {
                         >
                             [ fleet actions ]
                         </text>
+                        <text fg={muted} onMouseDown={toggleSync}>
+                            {line(`[ sync: ${sortState().sync ? "on" : "off"} ]`)}
+                        </text>
                     </box>
 
                     <Show when={(deliveryPending()?.length ?? 0) > 0}>
@@ -638,7 +637,7 @@ function BoardPanel(props: {
                         query={board().query}
                         selectedId={board().selectedId}
                         focusLane={board().lane}
-                        sorts={sorts()}
+                        sorts={sortState().columns}
                         onFocusLane={(id) => controller.setLane(id)}
                         onSort={(id) => void chooseSort(id)}
                         onToggleDirection={toggleSortDirection}

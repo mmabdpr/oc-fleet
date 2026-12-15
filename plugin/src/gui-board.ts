@@ -1,11 +1,40 @@
 import { coordinatorId, coordinatorLabel, type LoopInfo } from "./gui-controller.ts"
-import type { ColumnSorts } from "./ui-model.ts"
+import type { ColumnSort, SortState } from "./ui-model.ts"
 
-/** The narrow persisting store the board uses for its per-column sort choices. */
+/** The persisted sort state shape a storage adapter stores and returns. */
+export type StoredSortState = {
+    readonly sync: boolean
+    readonly active?: ColumnSort | undefined
+    readonly columns: Readonly<Record<string, ColumnSort>>
+}
+
+/** The narrow persisting store the board uses for its shared sort state. */
 export type BoardSortStore = {
-    readonly value: ColumnSorts | undefined
+    readonly value: StoredSortState | undefined
     ready(): boolean
-    set(next: ColumnSorts): void
+    set(next: StoredSortState): void
+}
+
+/** Converts shared sort state into the persisted shape. */
+export function storedSortState(state: SortState): StoredSortState {
+    const columns: Record<string, ColumnSort> = {}
+    for (const [column, sort] of Object.entries(state.columns)) {
+        if (sort) columns[column] = { ...sort }
+    }
+    return {
+        sync: state.sync,
+        active: state.active ? { ...state.active } : undefined,
+        columns,
+    }
+}
+
+/** Restores shared sort state from the persisted shape. */
+export function restoredSortState(stored: StoredSortState): SortState {
+    return {
+        sync: stored.sync,
+        active: stored.active ? { ...stored.active } : undefined,
+        columns: { ...stored.columns },
+    }
 }
 
 /** The board lanes rendered by the GUI, in display order. */

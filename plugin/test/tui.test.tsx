@@ -8,7 +8,13 @@ import plugin from "../src/tui.tsx"
 import type { BoardStatus, BoardTask, LoopInfo, LoopState, QuotaPlan, Stats, SyncStatus } from "../src/tui-types.ts"
 import { createFleetActions, type DialogPort, type FleetActionPorts } from "../src/tui-controller.ts"
 import { displayWidth } from "../src/tui-view.ts"
-import type { AttachmentMetadata, SortKey } from "../src/ui-model.ts"
+import {
+    defaultSortState,
+    type AttachmentMetadata,
+    type ColumnSort,
+    type SortKey,
+    type SortState,
+} from "../src/ui-model.ts"
 
 const directEngine = vi.hoisted(() => {
     const calls: Array<{ method: string; params?: Record<string, unknown>; root: string }> = []
@@ -188,7 +194,7 @@ type HarnessOptions = {
     panelOpen?: boolean
     width?: number
     height?: number
-    sort?: Record<string, unknown>
+    sort?: SortState
 }
 
 function createHarness(options: HarnessOptions = {}) {
@@ -1744,11 +1750,62 @@ describe("TUI host wiring (collaboration tests)", () => {
     })
 })
 
-describe("TUI board column sorting (state-based render tests)", () => {
+describe("TUI board column sorting (collaboration and state-based render tests)", () => {
     const sortableTasks = [
         makeTask({ id: "T-1003", title: "Gamma", status: "ready", priority: 20, updated_at: "2026-01-01T00:00:00Z" }),
         makeTask({ id: "T-1001", title: "Alpha", status: "ready", priority: 30, updated_at: "2026-01-02T00:00:00Z" }),
         makeTask({ id: "T-1002", title: "Beta", status: "ready", priority: 10, updated_at: "2026-01-03T00:00:00Z" }),
+    ]
+
+    const multiColumnTasks = [
+        makeTask({
+            id: "T-3101",
+            title: "backlog one",
+            status: "backlog",
+            priority: 20,
+            updated_at: "2026-01-01T00:00:00Z",
+        }),
+        makeTask({
+            id: "T-3102",
+            title: "backlog two",
+            status: "backlog",
+            priority: 10,
+            updated_at: "2026-01-03T00:00:00Z",
+        }),
+        makeTask({
+            id: "T-3103",
+            title: "backlog three",
+            status: "backlog",
+            priority: 30,
+            updated_at: "2026-01-02T00:00:00Z",
+        }),
+        makeTask({
+            id: "T-3001",
+            title: "ready one",
+            status: "ready",
+            priority: 20,
+            updated_at: "2026-01-01T00:00:00Z",
+        }),
+        makeTask({
+            id: "T-3002",
+            title: "ready two",
+            status: "ready",
+            priority: 10,
+            updated_at: "2026-01-03T00:00:00Z",
+        }),
+        makeTask({
+            id: "T-3003",
+            title: "ready three",
+            status: "ready",
+            priority: 30,
+            updated_at: "2026-01-02T00:00:00Z",
+        }),
+    ]
+
+    const completedTasks = [
+        makeTask({ id: "T-4001", title: "done one", status: "done", completed_at: "2026-01-01T00:00:00Z" }),
+        makeTask({ id: "T-4002", title: "done two", status: "done", completed_at: "2026-01-03T00:00:00Z" }),
+        makeTask({ id: "T-4003", title: "done three", status: "done", completed_at: "2026-01-02T00:00:00Z" }),
     ]
 
     // Every key yields a distinct ascending order, so each column sort is proven
@@ -1817,7 +1874,38 @@ describe("TUI board column sorting (state-based render tests)", () => {
         expect([...positions].sort((left, right) => left - right)).toEqual(positions)
     }
 
-    it("renders a sort control on every column and keeps the engine order by default", async () => {
+    function columnsWith(sort: ColumnSort): Record<string, ColumnSort> {
+        return Object.fromEntries(
+            ["backlog", "ready", "doing", "review", "blocked", "done", "cancelled", "archived"].map((column) => [
+                column,
+                { ...sort },
+            ]),
+        )
+    }
+
+    function sortStateWith(overrides: Partial<SortState> = {}): SortState {
+        return { ...defaultSortState(), ...overrides }
+    }
+
+    function persistedReadySort(key: SortKey): SortState {
+        const sort: ColumnSort = { key, direction: "asc" }
+        return sortStateWith({
+            sync: false,
+            active: sort,
+            columns: { ...columnsWith({ key: "updated", direction: "desc" }), ready: sort },
+        })
+    }
+
+    function textCount(container: ParentNode, value: string): number {
+        return [...container.querySelectorAll("text")].filter((node) => node.textContent === value).length
+    }
+
+    function selectOptions(call: DialogCall | undefined): string[] {
+        const options = call?.options.options as Array<{ value: string }> | undefined
+        return (options ?? []).map((option) => option.value)
+    }
+
+    it("applies the latest-change-first default sort with compact controls on load", async () => {
         // Arrange
         const harness = createHarness()
         wireFullBoard(harness, { tasks: sortableTasks })
@@ -1826,51 +1914,124 @@ describe("TUI board column sorting (state-based render tests)", () => {
         const mounted = await mount(harness)
         try {
             // Assert
-            const sortLabels = [...mounted.container.querySelectorAll("text")].filter(
-                (node) => node.textContent === "Sort",
-            )
-            expect(sortLabels).toHaveLength(8)
-            expectOrder(mounted.container, ["T-1003", "T-1001", "T-1002"])
-            expect(mounted.harness.sort.ready).toBeUndefined()
+            expect(textCount(mounted.container, "Changed")).toBe(8)
+            expect(textCount(mounted.container, "↓")).toBe(8)
+            expect(textCount(mounted.container, "Sort")).toBe(0)
+            expect(text(mounted.container)).toContain("[ sync: on ]")
+            expectOrder(mounted.container, ["T-1002", "T-1001", "T-1003"])
+            expect(mounted.harness.dialogs.calls).toHaveLength(0)
         } finally {
             mounted.dispose()
         }
     })
 
-    it("sorts a column by a chosen key and direction", async () => {
+    it("opens one column-filtered dialog and syncs every column with the key default direction", async () => {
         // Arrange
         const harness = createHarness()
-        wireFullBoard(harness, { tasks: sortableTasks })
-        harness.dialogs.queue.selects.push("priority", "asc")
+        wireFullBoard(harness, { tasks: multiColumnTasks })
+        harness.dialogs.queue.selects.push("priority")
         const mounted = await mount(harness)
         try {
+            const callsBefore = harness.engine.calls.length
+
             // Act
-            pressNthExact(mounted.container, "Sort", 1)
+            pressNthExact(mounted.container, "Changed", 1)
             await settle()
 
             // Assert
-            expect(text(mounted.container)).toContain("↑")
-            expect(text(mounted.container)).toContain("P")
-            expectOrder(mounted.container, ["T-1002", "T-1003", "T-1001"])
-            expect(mounted.harness.sort.ready).toEqual({ key: "priority", direction: "asc" })
-            expect(mounted.harness.dialogs.calls.map((call) => call.options.title)).toContain("Sort ready")
-            expect(mounted.harness.dialogs.calls.map((call) => call.options.title)).toContain("Sort direction")
+            expect(harness.engine.calls).toHaveLength(callsBefore)
+            expect(mounted.harness.dialogs.calls).toHaveLength(1)
+            const call = mounted.harness.dialogs.calls[0]
+            expect(call?.options.title).toBe("Sort ready")
+            expect(selectOptions(call)).toEqual(["default", "priority", "created", "updated", "title", "size"])
+            expect(textCount(mounted.container, "P")).toBe(8)
+            expect(textCount(mounted.container, "↑")).toBe(8)
+            expectOrder(mounted.container, ["T-3002", "T-3001", "T-3003"])
+            expect(mounted.harness.sort.sync).toBe(true)
+            expect(mounted.harness.sort.active).toEqual({ key: "priority", direction: "asc" })
+            expect(mounted.harness.sort.columns).toEqual(columnsWith({ key: "priority", direction: "asc" }))
         } finally {
             mounted.dispose()
         }
     })
 
-    it("loads a persisted sort for a column", async () => {
+    it("offers backlog only applicable sort choices and keeps state when dismissed", async () => {
         // Arrange
-        const harness = createHarness({ sort: { ready: { key: "priority", direction: "asc" } } })
-        wireFullBoard(harness, { tasks: sortableTasks })
+        const harness = createHarness()
+        wireFullBoard(harness, { tasks: multiColumnTasks })
+        harness.dialogs.queue.selects.push(undefined)
+        const mounted = await mount(harness)
+        try {
+            // Act
+            pressNthExact(mounted.container, "Changed", 0)
+            await settle()
+
+            // Assert
+            expect(mounted.harness.dialogs.calls).toHaveLength(1)
+            const call = mounted.harness.dialogs.calls[0]
+            expect(call?.options.title).toBe("Sort backlog")
+            expect(selectOptions(call)).toEqual(["default", "priority", "created", "updated", "title", "size"])
+            expectOrder(mounted.container, ["T-3102", "T-3103", "T-3101"])
+            expect(mounted.harness.sort).toEqual({})
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("offers completed time for done and applies its descending default direction", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness, { tasks: completedTasks })
+        harness.dialogs.queue.selects.push("completed")
+        const mounted = await mount(harness)
+        try {
+            // Act
+            pressNthExact(mounted.container, "Changed", 5)
+            await settle()
+
+            // Assert
+            const call = mounted.harness.dialogs.calls[0]
+            expect(selectOptions(call)).toEqual([
+                "default",
+                "priority",
+                "created",
+                "updated",
+                "completed",
+                "started",
+                "title",
+                "size",
+            ])
+            expect(textCount(mounted.container, "Done")).toBe(9)
+            expect(textCount(mounted.container, "↓")).toBe(8)
+            expectOrder(mounted.container, ["T-4002", "T-4003", "T-4001"])
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("loads a persisted sort state", async () => {
+        // Arrange
+        const harness = createHarness({
+            sort: sortStateWith({
+                sync: false,
+                active: { key: "priority", direction: "asc" },
+                columns: {
+                    ...columnsWith({ key: "updated", direction: "desc" }),
+                    ready: { key: "priority", direction: "asc" },
+                },
+            }),
+        })
+        wireFullBoard(harness, { tasks: multiColumnTasks })
 
         // Act
         const mounted = await mount(harness)
 
         // Assert
         try {
-            expectOrder(mounted.container, ["T-1002", "T-1003", "T-1001"])
+            expectOrder(mounted.container, ["T-3002", "T-3001", "T-3003"])
+            expect(textCount(mounted.container, "P")).toBe(1)
+            expect(textCount(mounted.container, "↑")).toBe(1)
+            expect(text(mounted.container)).toContain("[ sync: off ]")
         } finally {
             mounted.dispose()
         }
@@ -1878,7 +2039,7 @@ describe("TUI board column sorting (state-based render tests)", () => {
 
     it.each(keyOrders)("sorts the ready column by the $key key", async ({ key, expected }) => {
         // Arrange
-        const harness = createHarness({ sort: { ready: { key, direction: "asc" } } })
+        const harness = createHarness({ sort: persistedReadySort(key) })
         wireFullBoard(harness, { tasks: keyedTasks })
 
         // Act
@@ -1895,13 +2056,14 @@ describe("TUI board column sorting (state-based render tests)", () => {
     it("focuses a sorted lane on its visually first card", async () => {
         // Arrange
         const backlog = makeTask({ id: "T-1000", title: "Backlog", status: "backlog", priority: 1 })
-        const harness = createHarness({ sort: { ready: { key: "priority", direction: "asc" } } })
+        const harness = createHarness({ sort: persistedReadySort("priority") })
         wireFullBoard(harness, { tasks: [backlog, ...sortableTasks] })
         const mounted = await mount(harness)
         try {
-            // Act
             pressExact(mounted.container, "Ready")
             await settle()
+
+            // Act
             await command(harness, "oc-fleet.board.open").run()
             await settle()
 
@@ -1916,7 +2078,7 @@ describe("TUI board column sorting (state-based render tests)", () => {
 
     it("navigates the displayed sorted order with the keyboard", async () => {
         // Arrange
-        const harness = createHarness({ sort: { ready: { key: "priority", direction: "asc" } } })
+        const harness = createHarness({ sort: persistedReadySort("priority") })
         wireFullBoard(harness, { tasks: sortableTasks })
         const mounted = await mount(harness)
         try {
@@ -1938,83 +2100,153 @@ describe("TUI board column sorting (state-based render tests)", () => {
         }
     })
 
-    it("toggles a column sort direction", async () => {
+    it("flips every column direction with the arrow while synced", async () => {
         // Arrange
-        const harness = createHarness({ sort: { ready: { key: "priority", direction: "asc" } } })
-        wireFullBoard(harness, { tasks: sortableTasks })
+        const harness = createHarness({ sort: sortStateWith() })
+        wireFullBoard(harness, { tasks: multiColumnTasks })
         const mounted = await mount(harness)
         try {
             // Act
-            pressExact(mounted.container, "↑")
+            pressExact(mounted.container, "↓")
             await settle()
 
             // Assert
-            expect(text(mounted.container)).toContain("↓")
-            expectOrder(mounted.container, ["T-1001", "T-1003", "T-1002"])
-            expect(mounted.harness.sort.ready).toEqual({ key: "priority", direction: "desc" })
+            expect(textCount(mounted.container, "↑")).toBe(8)
+            expectOrder(mounted.container, ["T-3001", "T-3003", "T-3002"])
+            expect(mounted.harness.sort.sync).toBe(true)
+            expect(mounted.harness.sort.active).toEqual({ key: "updated", direction: "asc" })
+            expect(mounted.harness.sort.columns).toEqual(columnsWith({ key: "updated", direction: "asc" }))
         } finally {
             mounted.dispose()
         }
     })
 
-    it("clears a column sort back to the default order", async () => {
+    it("turns sort sync off with the compact sync toggle", async () => {
         // Arrange
-        const harness = createHarness({ sort: { ready: { key: "priority", direction: "asc" } } })
-        wireFullBoard(harness, { tasks: sortableTasks })
+        const harness = createHarness({ sort: sortStateWith() })
+        wireFullBoard(harness, { tasks: multiColumnTasks })
+        const mounted = await mount(harness)
+        try {
+            // Act
+            pressExact(mounted.container, "[ sync: on ]")
+            await settle()
+
+            // Assert
+            expect(text(mounted.container)).toContain("[ sync: off ]")
+            expectOrder(mounted.container, ["T-3002", "T-3003", "T-3001"])
+            expect(mounted.harness.sort.sync).toBe(false)
+            expect(mounted.harness.sort.active).toEqual({ key: "updated", direction: "desc" })
+            expect(mounted.harness.sort.columns).toEqual(columnsWith({ key: "updated", direction: "desc" }))
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("preserves independent per-column sorts when sync is off", async () => {
+        // Arrange
+        const harness = createHarness({
+            sort: sortStateWith({
+                sync: false,
+                columns: columnsWith({ key: "updated", direction: "desc" }),
+            }),
+        })
+        wireFullBoard(harness, { tasks: multiColumnTasks })
+        harness.dialogs.queue.selects.push("priority")
+        const mounted = await mount(harness)
+        try {
+            // Act
+            pressNthExact(mounted.container, "Changed", 1)
+            await settle()
+
+            // Assert
+            expectOrder(mounted.container, ["T-3002", "T-3001", "T-3003"])
+            expect(mounted.harness.sort.sync).toBe(false)
+            expect(mounted.harness.sort.active).toEqual({ key: "priority", direction: "asc" })
+            expect(mounted.harness.sort.columns).toEqual({
+                ...columnsWith({ key: "updated", direction: "desc" }),
+                ready: { key: "priority", direction: "asc" },
+            })
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("re-enables sync and applies the active sort to every column", async () => {
+        // Arrange
+        const harness = createHarness({
+            sort: sortStateWith({
+                sync: false,
+                active: { key: "priority", direction: "asc" },
+                columns: {
+                    ...columnsWith({ key: "updated", direction: "desc" }),
+                    ready: { key: "priority", direction: "asc" },
+                },
+            }),
+        })
+        wireFullBoard(harness, { tasks: multiColumnTasks })
+        const mounted = await mount(harness)
+        try {
+            // Act
+            pressExact(mounted.container, "[ sync: off ]")
+            await settle()
+
+            // Assert
+            expect(text(mounted.container)).toContain("[ sync: on ]")
+            expectOrder(mounted.container, ["T-3102", "T-3101", "T-3103"])
+            expect(mounted.harness.sort.sync).toBe(true)
+            expect(mounted.harness.sort.columns).toEqual(columnsWith({ key: "priority", direction: "asc" }))
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("opens the sort dialog from the unsorted engine-order state", async () => {
+        // Arrange
+        const harness = createHarness({ sort: sortStateWith({ active: undefined, columns: {} }) })
+        wireFullBoard(harness, { tasks: multiColumnTasks })
+        harness.dialogs.queue.selects.push("priority")
+        const mounted = await mount(harness)
+        try {
+            // Act
+            pressNthExact(mounted.container, "Sort", 1)
+            await settle()
+
+            // Assert
+            expect(mounted.harness.dialogs.calls[0]?.options).toMatchObject({
+                title: "Sort ready",
+                current: "default",
+            })
+            expectOrder(mounted.container, ["T-3002", "T-3001", "T-3003"])
+            expect(textCount(mounted.container, "P")).toBe(8)
+            expect(textCount(mounted.container, "↑")).toBe(8)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("clears every column back to engine order with the default choice", async () => {
+        // Arrange
+        const harness = createHarness({
+            sort: sortStateWith({
+                active: { key: "priority", direction: "asc" },
+                columns: columnsWith({ key: "priority", direction: "asc" }),
+            }),
+        })
+        wireFullBoard(harness, { tasks: multiColumnTasks })
         harness.dialogs.queue.selects.push("default")
         const mounted = await mount(harness)
         try {
             // Act
-            pressExact(mounted.container, "P")
+            pressNthExact(mounted.container, "P", 1)
             await settle()
 
             // Assert
-            expectOrder(mounted.container, ["T-1003", "T-1001", "T-1002"])
-            expect(mounted.harness.sort.ready).toBeUndefined()
-            expect(
-                [...mounted.container.querySelectorAll("text")].filter((node) => node.textContent === "↑"),
-            ).toHaveLength(0)
-            expect(
-                [...mounted.container.querySelectorAll("text")].filter((node) => node.textContent === "Sort"),
-            ).toHaveLength(8)
-        } finally {
-            mounted.dispose()
-        }
-    })
-
-    it("leaves the column unsorted when the key dialog is dismissed", async () => {
-        // Arrange
-        const harness = createHarness()
-        wireFullBoard(harness, { tasks: sortableTasks })
-        harness.dialogs.queue.selects.push(undefined)
-        const mounted = await mount(harness)
-        try {
-            // Act
-            pressNthExact(mounted.container, "Sort", 1)
-            await settle()
-
-            // Assert
-            expectOrder(mounted.container, ["T-1003", "T-1001", "T-1002"])
-            expect(mounted.harness.sort.ready).toBeUndefined()
-        } finally {
-            mounted.dispose()
-        }
-    })
-
-    it("leaves the column unsorted when the direction dialog is dismissed", async () => {
-        // Arrange
-        const harness = createHarness()
-        wireFullBoard(harness, { tasks: sortableTasks })
-        harness.dialogs.queue.selects.push("priority", undefined)
-        const mounted = await mount(harness)
-        try {
-            // Act
-            pressNthExact(mounted.container, "Sort", 1)
-            await settle()
-
-            // Assert
-            expectOrder(mounted.container, ["T-1003", "T-1001", "T-1002"])
-            expect(mounted.harness.sort.ready).toBeUndefined()
+            expectOrder(mounted.container, ["T-3001", "T-3002", "T-3003"])
+            expect(textCount(mounted.container, "Sort")).toBe(8)
+            expect(textCount(mounted.container, "↑")).toBe(0)
+            expect(textCount(mounted.container, "↓")).toBe(0)
+            expect(mounted.harness.sort.active).toBeUndefined()
+            expect(mounted.harness.sort.columns).toEqual({})
         } finally {
             mounted.dispose()
         }
