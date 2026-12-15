@@ -22,23 +22,80 @@ fi
 
 version="$(cd "$repo/plugin" && node -p "JSON.parse(require('node:fs').readFileSync('package.json','utf8')).version")"
 release_dir="$release_root/oc-fleet-$version"
+release_archive="$release_root/oc-fleet-$version.tar.gz"
 plugin_install_dir="$config_dir/plugins/oc-fleet"
 data_install_dir="$HOME/.local/share/oc-fleet"
 engine_install_dir="$data_install_dir/engine"
 agents_install_dir="$data_install_dir/agents"
+installed_release_archive="$data_install_dir/releases/oc-fleet-$version.tar.gz"
+build_stamp="$(date -u +%Y%m%dT%H%M%SZ)"
 
+staging_dir=""
+backup_dir=""
+swap_dest=""
+
+cleanup_install() {
+  local status=$?
+  set +e
+  if [ -n "$staging_dir" ] && [ -e "$staging_dir" ]; then
+    rm -rf "$staging_dir"
+  fi
+  if [ -n "$backup_dir" ] && [ -e "$backup_dir" ]; then
+    if [ -e "$backup_dir/previous" ] && [ ! -e "$swap_dest" ] && [ ! -L "$swap_dest" ]; then
+      mv "$backup_dir/previous" "$swap_dest"
+      rmdir "$backup_dir" 2>/dev/null
+    else
+      rm -rf "$backup_dir"
+    fi
+  fi
+  exit "$status"
+}
+trap cleanup_install EXIT
+
+# Remove hidden staging directories left by an interrupted or older install.
+# Older versions staged under plugins/, where discovery could see the remnants.
+remove_stale_install_dirs() {
+  local dir
+  for dir in "$config_dir"/.oc-fleet-install.* \
+    "$config_dir/plugins"/.oc-fleet-install.* \
+    "$data_install_dir"/.oc-fleet-install.*; do
+    if [ -e "$dir" ] || [ -L "$dir" ]; then
+      rm -rf "$dir"
+    fi
+  done
+}
+
+# Prepare the new copy outside the destination and then swap it in. OpenCode
+# auto-discovers packages under the plugins directory, so staging and backups
+# must live in a sibling directory it does not scan. The previous copy is kept
+# until the new one is renamed into place and is restored if the swap fails.
 replace_dir() {
   local src="$1"
   local dest="$2"
-  local parent staging
+  local staging_root="$3"
+  local parent
   parent="$(dirname "$dest")"
-  mkdir -p "$parent"
-  staging="$(mktemp -d "$parent/.oc-fleet-install.XXXXXX")"
-  cp -R "$src/." "$staging/"
-  chmod 755 "$staging"
-  rm -rf "$dest"
-  mv "$staging" "$dest"
+  mkdir -p "$parent" "$staging_root"
+  staging_dir="$(mktemp -d "$staging_root/.oc-fleet-install.XXXXXX")"
+  if ! cp -R "$src/." "$staging_dir/"; then
+    return 1
+  fi
+  chmod 755 "$staging_dir"
+  swap_dest="$dest"
+  if [ -e "$dest" ] || [ -L "$dest" ]; then
+    backup_dir="$(mktemp -d "$staging_root/.oc-fleet-backup.XXXXXX")"
+    mv "$dest" "$backup_dir/previous"
+  fi
+  mv "$staging_dir" "$dest"
+  staging_dir=""
+  if [ -n "$backup_dir" ]; then
+    rm -rf "$backup_dir"
+    backup_dir=""
+  fi
+  swap_dest=""
 }
+
+remove_stale_install_dirs
 
 echo "publishing the oc-fleet engine…"
 dotnet publish "$repo/src/OcFleet.Engine/OcFleet.Engine.csproj" -c Release -o "$repo/artifacts/engine" --nologo
@@ -49,6 +106,14 @@ echo "building the OpenCode plugin…"
 echo "packaging local release oc-fleet-${version}…"
 rm -rf "$release_dir"
 mkdir -p "$release_dir/plugin" "$release_dir/engine" "$release_dir/agents"
+mkdir -p "$data_install_dir/releases"
+# Keep a superseded build for rollback when the version has not changed.
+if [ -f "$release_archive" ]; then
+  mv "$release_archive" "$release_root/oc-fleet-$version-$build_stamp.tar.gz"
+fi
+if [ -f "$installed_release_archive" ]; then
+  mv "$installed_release_archive" "$data_install_dir/releases/oc-fleet-$version-$build_stamp.tar.gz"
+fi
 cp "$repo/plugin/package.json" "$repo/plugin/package-lock.json" "$release_dir/plugin/"
 cp -R "$repo/plugin/src" "$release_dir/plugin/src"
 cp -R "$repo/plugin/dist" "$release_dir/plugin/dist"
@@ -63,17 +128,16 @@ cat > "$release_dir/RELEASE.json" <<EOF
   "version": "$version"
 }
 EOF
-tar -czf "$release_root/oc-fleet-$version.tar.gz" -C "$release_root" "oc-fleet-$version"
-mkdir -p "$data_install_dir/releases"
-cp "$release_root/oc-fleet-$version.tar.gz" "$data_install_dir/releases/oc-fleet-$version.tar.gz"
+tar -czf "$release_archive" -C "$release_root" "oc-fleet-$version"
+cp "$release_archive" "$installed_release_archive"
 
 echo "installing the OpenCode plugin…"
-replace_dir "$release_dir/plugin" "$plugin_install_dir"
+replace_dir "$release_dir/plugin" "$plugin_install_dir" "$config_dir"
 
 engine_installed=0
 if [ -f "$release_dir/engine/oc-fleet-engine.dll" ]; then
   echo "installing the oc-fleet engine…"
-  replace_dir "$release_dir/engine" "$engine_install_dir"
+  replace_dir "$release_dir/engine" "$engine_install_dir" "$data_install_dir"
   engine_installed=1
 fi
 
@@ -87,10 +151,24 @@ for agent in "$release_dir"/agents/*.md; do
 done
 
 echo "installing the oc-fleet agents…"
-replace_dir "$release_dir/agents" "$agents_install_dir"
+replace_dir "$release_dir/agents" "$agents_install_dir" "$data_install_dir"
 for agent in "$agents_install_dir"/*.md; do
   target="$config_dir/agents/$(basename "$agent")"
   ln -sfn "$agent" "$target"
+done
+
+# Prune links to prompts that were removed since the previous install.
+for link in "$config_dir/agents"/*.md; do
+  if [ -L "$link" ]; then
+    target="$(readlink "$link")"
+    case "$target" in
+      "$agents_install_dir"/*)
+        if [ ! -e "$target" ]; then
+          rm -f "$link"
+        fi
+        ;;
+    esac
+  fi
 done
 
 # Remove old CLI symlinks from earlier installations. The plugin does not use them.
