@@ -85,62 +85,101 @@ public sealed class IntegrationCoverageTests
         Assert.Contains("is dirty", exception.Message, StringComparison.Ordinal);
     }
 
+    // Boundary kind (R-0003): collaboration test. One Integrate Act drives the
+    // board through the fake git port and asserts the conflict report, the
+    // blocked task state, and that no test or promotion runs after a conflict.
     [Fact]
-    public void IntegrateCreatesResolverForMergeConflict()
+    public void IntegrateConflictReportsConflictedFilesAndBlocksTask()
     {
+        // Arrange
         using var harness = new BoardHarness();
         harness.CreateExistingIntegrationWorktree();
         harness.SeedTask("T-0001", branch: "fleet/T-0001", title: "conflicting task");
-        harness.Git.RunHandler = (root, arguments) => arguments[0] switch
-        {
-            "merge" when arguments[1] == "--no-ff" => new GitResult(1, string.Empty, "conflict"),
-            "merge" when arguments[1] == "--abort" => new GitResult(0, string.Empty, string.Empty),
-            "diff" => new GitResult(0, "src/a.cs\nsrc/b.cs\n", string.Empty),
-            _ => new GitResult(0, string.Empty, string.Empty),
-        };
+        harness.Git.RunHandler = ConflictGit;
 
+        // Act
         var result = harness.Board.Integrate(["T-0001"], promote: true);
 
+        // Assert
         var conflict = Assert.Single(result.Conflicts);
         Assert.Equal("T-0001", conflict.Id);
         Assert.Equal(["src/a.cs", "src/b.cs"], conflict.Files);
-        Assert.NotNull(conflict.Resolver);
         Assert.Null(result.Test);
         Assert.Null(result.Promoted);
+        var task = harness.Board.GetTask("T-0001");
+        Assert.Equal(TaskStatus.Blocked, task.Status);
+        Assert.Contains("merge conflict: src/a.cs, src/b.cs", task.BlockedReason, StringComparison.Ordinal);
+    }
 
+    // Boundary kind (R-0003): collaboration test. One Integrate Act drives the
+    // board through the fake git port and the injected board store, asserting
+    // the persisted resolver task created from the conflict-resolver message.
+    [Fact]
+    public void IntegrateCreatesResolverForMergeConflict()
+    {
+        // Arrange
+        using var harness = new BoardHarness();
+        harness.CreateExistingIntegrationWorktree();
+        harness.SeedTask("T-0001", branch: "fleet/T-0001", title: "conflicting task");
+        harness.Git.RunHandler = ConflictGit;
+
+        // Act
+        var result = harness.Board.Integrate(["T-0001"], promote: true, actor: "tester");
+
+        // Assert
+        var conflict = Assert.Single(result.Conflicts);
+        Assert.NotNull(conflict.Resolver);
         var resolver = harness.Board.GetTask(conflict.Resolver!);
+        Assert.Equal("Resolve integration conflict for T-0001: conflicting task", resolver.Title);
         Assert.Equal(TaskStatus.Ready, resolver.Status);
         Assert.Equal("T-0001", resolver.ParentId);
         Assert.Equal(["src/a.cs", "src/b.cs"], resolver.Touches);
-        Assert.Equal(TaskStatus.Blocked, harness.Board.GetTask("T-0001").Status);
-        Assert.Contains("merge conflict: src/a.cs, src/b.cs", harness.Board.GetTask("T-0001").BlockedReason, StringComparison.Ordinal);
+        Assert.Equal(TaskSize.S, resolver.Size);
+        Assert.Equal(TaskRisk.Standard, resolver.Risk);
+        Assert.Equal(50, resolver.Priority);
+        Assert.Contains("Conflicted files: src/a.cs, src/b.cs", resolver.Body, StringComparison.Ordinal);
+        Assert.Contains("`git -C " + harness.IntegrationPath + " status --porcelain`", resolver.Acceptance, StringComparison.Ordinal);
+        Assert.Equal(["added:tester"], harness.ReadEventLog(resolver.Id));
     }
 
+    // Boundary kind (R-0003): collaboration test. One Integrate Act with an
+    // unknown-conflict file list and resolver creation disabled drives the
+    // board through the fake git port and asserts the reported outcome.
     [Fact]
     public void IntegrateReportsUnknownConflictFilesWithoutCreatingResolver()
     {
+        // Arrange
         using var harness = new BoardHarness();
         harness.CreateExistingIntegrationWorktree();
         harness.SeedTask("T-0001", branch: "fleet/T-0001");
-        harness.Git.RunHandler = (root, arguments) => arguments[0] switch
-        {
-            "merge" when arguments[1] == "--no-ff" => new GitResult(1, string.Empty, "conflict"),
-            "merge" when arguments[1] == "--abort" => new GitResult(0, string.Empty, string.Empty),
-            "diff" => new GitResult(0, "\n", string.Empty),
-            _ => new GitResult(0, string.Empty, string.Empty),
-        };
+        harness.Git.RunHandler = UnknownConflictGit;
 
+        // Act
         var result = harness.Board.Integrate(["T-0001"], createConflictTasks: false);
 
+        // Assert
         var conflict = Assert.Single(result.Conflicts);
         Assert.Null(conflict.Resolver);
         Assert.Empty(conflict.Files!);
         Assert.Contains("merge conflict: unknown files", harness.Board.GetTask("T-0001").BlockedReason, StringComparison.Ordinal);
+    }
 
-        harness.SeedTask("T-0002", branch: "fleet/T-0002");
+    // Boundary kind (R-0003): collaboration test. One Integrate Act with an
+    // unknown-conflict file list and resolver creation enabled drives the
+    // board through the fake git port and asserts the persisted resolver body.
+    [Fact]
+    public void IntegrateCreatesResolverForUnknownConflictFiles()
+    {
+        // Arrange
+        using var harness = new BoardHarness();
+        harness.CreateExistingIntegrationWorktree();
+        harness.SeedTask("T-0001", branch: "fleet/T-0001");
+        harness.Git.RunHandler = UnknownConflictGit;
 
-        var withResolver = harness.Board.Integrate(["T-0002"], createConflictTasks: true);
+        // Act
+        var withResolver = harness.Board.Integrate(["T-0001"], createConflictTasks: true);
 
+        // Assert
         var resolved = Assert.Single(withResolver.Conflicts);
         Assert.NotNull(resolved.Resolver);
         Assert.Empty(resolved.Files!);
@@ -531,9 +570,13 @@ public sealed class IntegrationCoverageTests
         Assert.Equal("before-sha", result.Promoted.Sha);
     }
 
+    // Boundary kind (R-0003): collaboration test. One Integrate Act drives the
+    // board through the fake git port and the injected board store, asserting
+    // the merged sha and the parent completion transition.
     [Fact]
     public void MergeOneMarksBlockedParentDoneWhenResolverBranchIsAncestor()
     {
+        // Arrange
         using var harness = new BoardHarness();
         harness.CreateExistingIntegrationWorktree();
         harness.SeedTask(
@@ -549,8 +592,10 @@ public sealed class IntegrationCoverageTests
             _ => new GitResult(0, string.Empty, string.Empty),
         };
 
+        // Act
         var result = harness.Board.Integrate(["T-0001"]);
 
+        // Assert
         Assert.Equal("resolver-sha", Assert.Single(result.Merged).Sha);
         var parent = harness.ReadTask("T-0000")!;
         Assert.Equal(TaskStatus.Done, parent.Status);
@@ -558,9 +603,14 @@ public sealed class IntegrationCoverageTests
         Assert.Null(parent.BlockedReason);
     }
 
+    // Boundary kind (R-0003): collaboration test. One Integrate Act drives the
+    // board through the fake git port and the injected board store, asserting
+    // the parent merge-base query uses the conventional branch and completes
+    // the parent.
     [Fact]
     public void MergeOneUsesParentBranchNameWhenParentHasNoBranch()
     {
+        // Arrange
         using var harness = new BoardHarness();
         harness.CreateExistingIntegrationWorktree();
         harness.SeedTask(
@@ -572,8 +622,10 @@ public sealed class IntegrationCoverageTests
             ? new GitResult(0, string.Empty, string.Empty)
             : MergeSuccess(root, arguments);
 
+        // Act
         _ = harness.Board.Integrate(["T-0001"]);
 
+        // Assert
         Assert.Contains(
             harness.Git.Calls,
             call => call.Arguments.SequenceEqual(
@@ -581,9 +633,13 @@ public sealed class IntegrationCoverageTests
         Assert.Equal(TaskStatus.Done, harness.ReadTask("T-0000")!.Status);
     }
 
+    // Boundary kind (R-0003): collaboration test. One Integrate Act drives the
+    // board through the fake git port and the injected board store, asserting
+    // a failed merge-base check leaves the parent conflict block unchanged.
     [Fact]
     public void MergeOneDoesNotUpdateParentWhenMergeBaseFails()
     {
+        // Arrange
         using var harness = new BoardHarness();
         harness.CreateExistingIntegrationWorktree();
         harness.SeedTask(
@@ -596,8 +652,10 @@ public sealed class IntegrationCoverageTests
             ? new GitResult(1, string.Empty, "not ancestor")
             : MergeSuccess(root, arguments);
 
+        // Act
         var result = harness.Board.Integrate(["T-0001"]);
 
+        // Assert
         Assert.Single(result.Merged);
         var parent = harness.ReadTask("T-0000")!;
         Assert.Equal(TaskStatus.Blocked, parent.Status);
@@ -605,9 +663,13 @@ public sealed class IntegrationCoverageTests
         Assert.Null(parent.IntegrationSha);
     }
 
+    // Boundary kind (R-0003): collaboration test. One Integrate Act drives the
+    // board through the fake git port and the injected board store, asserting
+    // parents that are not blocked for a merge conflict are left unchanged.
     [Fact]
     public void MergeOneDoesNotUpdateParentsThatAreNotBlockedForConflicts()
     {
+        // Arrange
         using var harness = new BoardHarness();
         harness.CreateExistingIntegrationWorktree();
         harness.SeedTask("T-0000", status: TaskStatus.Blocked, blockedReason: "obsolete per user");
@@ -618,17 +680,23 @@ public sealed class IntegrationCoverageTests
         harness.SeedTask("T-0005", branch: "fleet/T-0005", parentId: "T-0004");
         harness.Git.RunHandler = MergeSuccess;
 
+        // Act
         var result = harness.Board.Integrate(["T-0001", "T-0003", "T-0005"]);
 
+        // Assert
         Assert.Equal(3, result.Merged.Count);
         Assert.Equal(TaskStatus.Blocked, harness.ReadTask("T-0000")!.Status);
         Assert.Equal(TaskStatus.Ready, harness.ReadTask("T-0002")!.Status);
         Assert.Equal(TaskStatus.Blocked, harness.ReadTask("T-0004")!.Status);
     }
 
+    // Boundary kind (R-0003): collaboration test. One Integrate Act drives the
+    // board through the fake git port and the injected board store, asserting
+    // a failed rev-parse persists the empty integration sha.
     [Fact]
     public void MergeOneUsesEmptyShaWhenRevParseFails()
     {
+        // Arrange
         using var harness = new BoardHarness();
         harness.CreateExistingIntegrationWorktree();
         harness.SeedTask("T-0001", branch: "fleet/T-0001");
@@ -636,9 +704,12 @@ public sealed class IntegrationCoverageTests
             ? new GitResult(1, string.Empty, "no head")
             : MergeSuccess(root, arguments);
 
+        // Act
         var result = harness.Board.Integrate(["T-0001"]);
 
+        // Assert
         Assert.Equal(string.Empty, Assert.Single(result.Merged).Sha);
+        Assert.Equal(string.Empty, harness.ReadTask("T-0001")!.IntegrationSha);
     }
 
     // Boundary kind (R-0003): state-based unit test of the pure GC decision table.
@@ -972,6 +1043,22 @@ public sealed class IntegrationCoverageTests
         _ => new GitResult(0, string.Empty, string.Empty),
     };
 
+    private static GitResult ConflictGit(string root, IReadOnlyList<string> arguments) => arguments[0] switch
+    {
+        "merge" when arguments[1] == "--no-ff" => new GitResult(1, string.Empty, "conflict"),
+        "merge" when arguments[1] == "--abort" => new GitResult(0, string.Empty, string.Empty),
+        "diff" => new GitResult(0, "src/a.cs\nsrc/b.cs\n", string.Empty),
+        _ => new GitResult(0, string.Empty, string.Empty),
+    };
+
+    private static GitResult UnknownConflictGit(string root, IReadOnlyList<string> arguments) => arguments[0] switch
+    {
+        "merge" when arguments[1] == "--no-ff" => new GitResult(1, string.Empty, "conflict"),
+        "merge" when arguments[1] == "--abort" => new GitResult(0, string.Empty, string.Empty),
+        "diff" => new GitResult(0, "\n", string.Empty),
+        _ => new GitResult(0, string.Empty, string.Empty),
+    };
+
     private static Func<string, IReadOnlyList<string>, GitResult> PromotionSuccess(string sha) =>
         (root, arguments) => arguments[0] switch
         {
@@ -1235,4 +1322,204 @@ public sealed class IntegrationCoverageTests
             }
         }
     }
+}
+
+/// <summary>
+/// State-based unit tables for the pure conflict-resolver factory and its
+/// parent-completion rules. No collaborator or external boundary is involved.
+/// </summary>
+public sealed class ConflictResolverFactoryTests
+{
+    public static TheoryData<string[], string?, string, string> CreateTaskRows => new()
+    {
+        { ["src/a.cs", "src/b.cs"], "fleet/T-0001", "fleet/T-0001", "src/a.cs, src/b.cs" },
+        { [], "fleet/T-0001", "fleet/T-0001", "unknown" },
+        { ["README.md"], null, "fleet/T-0001", "README.md" },
+    };
+
+    public static TheoryData<string[], string> BlockedReasonRows => new()
+    {
+        { ["src/a.cs", "src/b.cs"], "merge conflict: src/a.cs, src/b.cs" },
+        { [], "merge conflict: unknown files" },
+    };
+
+    // Boundary kind (R-0003): state-based unit table. Exercises both conflict
+    // file branches and both task-branch branches of the resolver task factory
+    // and asserts the exact AddTaskRequest output.
+    [Theory]
+    [MemberData(nameof(CreateTaskRows))]
+    public void CreateTaskReturnsTheExactResolverTaskRequest(
+        string[] files,
+        string? branch,
+        string expectedBranch,
+        string expectedFiles)
+    {
+        // Arrange
+        var task = NewTask("T-0001", title: "conflicting task", branch: branch, priority: 70);
+        var expectedBody = $"""
+            Integration of `{expectedBranch}` into `fleet/integration` conflicted.
+
+            Conflicted files: {expectedFiles}
+
+            Merge or rebase the task branch onto the integration branch, resolve the
+            conflict, run the acceptance checks, and submit the resolution.
+            """;
+
+        // Act
+        var request = ConflictResolverFactory.CreateTask(
+            task,
+            integrationBranch: "fleet/integration",
+            integrationPath: "integration-wt",
+            files,
+            actor: "worker");
+
+        // Assert
+        Assert.Equal("Resolve integration conflict for T-0001: conflicting task", request.Title);
+        Assert.Equal(expectedBody, request.Body);
+        Assert.Equal(
+            "`git -C integration-wt status --porcelain` is clean and the integration branch contains T-0001",
+            request.Acceptance);
+        Assert.Equal(files, request.Touches);
+        Assert.Equal(TaskSize.S, request.Size);
+        Assert.Equal(TaskRisk.Standard, request.Risk);
+        Assert.Equal(70, request.Priority);
+        Assert.Null(request.Iteration);
+        Assert.Equal("T-0001", request.ParentId);
+        Assert.Null(request.DependsOn);
+        Assert.Null(request.ReviewCount);
+        Assert.Null(request.VerifyRequired);
+        Assert.True(request.Ready);
+        Assert.Equal("worker", request.Actor);
+    }
+
+    // Boundary kind (R-0003): state-based unit table. Pins both branches of the
+    // task-branch fallback used by conflict reporting and resolver creation.
+    [Theory]
+    [InlineData("fleet/custom", "fleet/custom")]
+    [InlineData(null, "fleet/T-0001")]
+    public void TaskBranchUsesTaskBranchOrConventionalFallback(string? branch, string expected)
+    {
+        // Arrange
+        var task = NewTask("T-0001", branch: branch);
+
+        // Act
+        var actual = ConflictResolverFactory.TaskBranch(task);
+
+        // Assert
+        Assert.Equal(expected, actual);
+    }
+
+    // Boundary kind (R-0003): state-based unit table. Pins the exact blocked
+    // reason for listed conflict files and for an unknown file list.
+    [Theory]
+    [MemberData(nameof(BlockedReasonRows))]
+    public void BlockedReasonNamesConflictFilesOrUnknownFiles(string[] files, string expected)
+    {
+        // Arrange
+        // The conflict file list and expected reason come from the table row.
+
+        // Act
+        var reason = ConflictResolverFactory.BlockedReason(files);
+
+        // Assert
+        Assert.Equal(expected, reason);
+    }
+
+    // Boundary kind (R-0003): state-based unit table. Covers a missing parent,
+    // an explicit parent branch, and the conventional parent branch fallback.
+    [Theory]
+    [InlineData(false, null, null)]
+    [InlineData(true, "fleet/custom", "fleet/custom")]
+    [InlineData(true, null, "fleet/T-0000")]
+    public void ParentBranchUsesParentBranchOrConventionalFallback(
+        bool hasParent,
+        string? branch,
+        string? expected)
+    {
+        // Arrange
+        var parent = hasParent ? NewTask("T-0000", branch: branch) : null;
+
+        // Act
+        var actual = ConflictResolverFactory.ParentBranch(parent);
+
+        // Assert
+        Assert.Equal(expected, actual);
+    }
+
+    // Boundary kind (R-0003): state-based unit table. Only a blocked parent
+    // with a merge-conflict reason is eligible; every other state is rejected.
+    [Theory]
+    [InlineData(false, TaskStatus.Ready, null, false)]
+    [InlineData(true, TaskStatus.Ready, "merge conflict: README.md", false)]
+    [InlineData(true, TaskStatus.Blocked, null, false)]
+    [InlineData(true, TaskStatus.Blocked, "obsolete per user", false)]
+    [InlineData(true, TaskStatus.Blocked, "merge conflict: README.md", true)]
+    public void IsBlockedForConflictAcceptsOnlyBlockedTasksWithAMergeConflictReason(
+        bool hasParent,
+        TaskStatus status,
+        string? blockedReason,
+        bool expected)
+    {
+        // Arrange
+        var parent = hasParent
+            ? NewTask("T-0000", status: status, blockedReason: blockedReason)
+            : null;
+
+        // Act
+        var actual = ConflictResolverFactory.IsBlockedForConflict(parent);
+
+        // Assert
+        Assert.Equal(expected, actual);
+    }
+
+    // Boundary kind (R-0003): state-based unit table. Completing a parent
+    // requires both a conflict-blocked parent and an ancestor merge-base.
+    [Theory]
+    [InlineData(false, TaskStatus.Ready, null, true, false)]
+    [InlineData(true, TaskStatus.Ready, "merge conflict: README.md", true, false)]
+    [InlineData(true, TaskStatus.Blocked, "merge conflict: README.md", false, false)]
+    [InlineData(true, TaskStatus.Blocked, "merge conflict: README.md", true, true)]
+    public void ShouldCompleteParentRequiresAConflictBlockParentAndAncestorMergeBase(
+        bool hasParent,
+        TaskStatus status,
+        string? blockedReason,
+        bool mergeBaseIsAncestor,
+        bool expected)
+    {
+        // Arrange
+        var parent = hasParent
+            ? NewTask("T-0000", status: status, blockedReason: blockedReason)
+            : null;
+
+        // Act
+        var actual = ConflictResolverFactory.ShouldCompleteParent(parent, mergeBaseIsAncestor);
+
+        // Assert
+        Assert.Equal(expected, actual);
+    }
+
+    private static FleetTask NewTask(
+        string id,
+        string title = "task",
+        string? branch = null,
+        TaskStatus status = TaskStatus.Done,
+        string? blockedReason = null,
+        int priority = 50) => new()
+        {
+            Id = id,
+            Title = title,
+            Status = status,
+            Priority = priority,
+            Size = TaskSize.S,
+            Risk = TaskRisk.Standard,
+            ReviewCount = 1,
+            VerifyRequired = false,
+            Iteration = 1,
+            Acceptance = "done",
+            Touches = [],
+            Branch = branch,
+            BlockedReason = blockedReason,
+            CreatedAt = "2026-01-01T00:00:00Z",
+            UpdatedAt = "2026-01-01T00:00:00Z",
+        };
 }
