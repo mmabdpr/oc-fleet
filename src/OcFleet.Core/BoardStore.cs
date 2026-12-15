@@ -1,4 +1,7 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
 
 namespace OcFleet.Core;
 
@@ -127,5 +130,293 @@ public sealed class SqliteBoardSource : IBoardSource
             new DeliveryStateCommandHandler(deliveries),
             _git,
             _fileSystem);
+    }
+}
+
+
+/// <summary>
+/// Captures a consistent snapshot of the board database through SQLite's backup
+/// API, then removes live coordination fields (owners, leases, sessions, and
+/// worktree paths) from the snapshot copy. The source database is opened
+/// read-only and is never modified.
+/// </summary>
+public sealed class SqliteBoardSnapshotPort : IBoardSnapshotPort
+{
+    private readonly IBackupFileSystem _files;
+
+    public SqliteBoardSnapshotPort()
+        : this(new SystemBackupFileSystem())
+    {
+    }
+
+    internal SqliteBoardSnapshotPort(IBackupFileSystem files) => _files = files;
+
+    private static readonly string[] SensitiveEventKeys =
+    [
+        "session",
+        "session_id",
+        "owner",
+        "owner_session",
+        "lease_until",
+        "worktree",
+        "worktree_path",
+    ];
+
+    public byte[] Capture(string root)
+    {
+        var sourcePath = FleetRoot.BoardPath(root);
+        if (!_files.FileExists(sourcePath))
+        {
+            throw new FleetException(
+                $"no fleet board at {sourcePath}; run `fleetctl init`",
+                "not_initialized");
+        }
+
+        var temporary = _files.NewTemporaryPath("oc-fleet-snapshot-", ".sqlite3");
+        try
+        {
+            CopySnapshot(sourcePath, temporary);
+            SanitizeSnapshot(temporary);
+            return _files.ReadAllBytes(temporary);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            throw new FleetException(
+                $"cannot snapshot board: {exception.Message}",
+                "backup_snapshot_failed");
+        }
+        finally
+        {
+            _files.DeleteFile(temporary);
+        }
+    }
+
+    private static void CopySnapshot(string sourcePath, string destinationPath)
+    {
+        var sourceConnectionString = ReadOnlyConnectionString(sourcePath);
+        var destinationConnectionString = new SqliteConnectionStringBuilder
+        {
+            DataSource = destinationPath,
+            Mode = SqliteOpenMode.ReadWriteCreate,
+            Pooling = false,
+        }.ToString();
+        using var source = new SqliteConnection(sourceConnectionString);
+        source.Open();
+        using var destination = new SqliteConnection(destinationConnectionString);
+        destination.Open();
+        source.BackupDatabase(destination);
+    }
+
+    private static void SanitizeSnapshot(string path)
+    {
+        var connectionString = new SqliteConnectionStringBuilder
+        {
+            DataSource = path,
+            Mode = SqliteOpenMode.ReadWrite,
+            Pooling = false,
+        }.ToString();
+        using var connection = new SqliteConnection(connectionString);
+        connection.Open();
+        Execute(connection, null, "PRAGMA journal_mode=DELETE");
+        var sensitiveValues = new HashSet<string>(StringComparer.Ordinal);
+        CollectValues(
+            connection,
+            "SELECT owner FROM tasks UNION ALL SELECT owner_session FROM tasks UNION ALL SELECT session FROM reviews UNION ALL SELECT session FROM verifications",
+            sensitiveValues);
+        using (var transaction = connection.BeginTransaction())
+        {
+            Execute(
+                connection,
+                transaction,
+                "UPDATE tasks SET owner = NULL, owner_session = NULL, lease_until = NULL, worktree = NULL");
+            Execute(connection, transaction, "UPDATE reviews SET session = NULL");
+            Execute(connection, transaction, "UPDATE verifications SET session = NULL");
+            SanitizeEvents(connection, transaction, sensitiveValues);
+            transaction.Commit();
+        }
+
+        Execute(connection, null, "VACUUM");
+    }
+
+    private static void CollectValues(
+        SqliteConnection connection,
+        string sql,
+        HashSet<string> values)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+        {
+            if (!reader.IsDBNull(0))
+            {
+                values.Add(reader.GetString(0));
+            }
+        }
+    }
+
+    private static readonly string[] OwnerBearingEventKinds =
+    [
+        "claimed",
+        "promoted",
+        "claim_reverted",
+        "promotion_reverted",
+        "promotion_blocked",
+        "worktree_ready",
+    ];
+
+    private static void SanitizeEvents(
+        SqliteConnection connection,
+        SqliteTransaction transaction,
+        HashSet<string> sensitiveValues)
+    {
+        var rows = new List<(long Id, string Kind, string? Actor, string Data)>();
+        using (var select = connection.CreateCommand())
+        {
+            select.Transaction = transaction;
+            select.CommandText = "SELECT id, kind, actor, data FROM events";
+            using var reader = select.ExecuteReader();
+            while (reader.Read())
+            {
+                rows.Add((
+                    reader.GetInt64(0),
+                    reader.GetString(1),
+                    reader.IsDBNull(2) ? null : reader.GetString(2),
+                    reader.GetString(3)));
+            }
+        }
+
+        // Owner identifiers and session handles live only in the coordination
+        // columns of tasks, reviews, and verifications after sanitization, but
+        // history rows keep the owner string they were recorded with. Collect
+        // those historical actors before scrubbing so cleared owners do not
+        // survive in event actor columns.
+        foreach (var row in rows)
+        {
+            if (row.Actor is not null && OwnerBearingEventKinds.Contains(row.Kind, StringComparer.Ordinal))
+            {
+                _ = sensitiveValues.Add(row.Actor);
+            }
+        }
+
+        foreach (var row in rows)
+        {
+            var sanitizedActor = row.Actor is not null && sensitiveValues.Contains(row.Actor) ? null : row.Actor;
+            using var update = connection.CreateCommand();
+            update.Transaction = transaction;
+            update.CommandText = "UPDATE events SET actor = $actor, data = $data WHERE id = $id";
+            update.Parameters.AddWithValue("$actor", (object?)sanitizedActor ?? DBNull.Value);
+            update.Parameters.AddWithValue("$data", SanitizeEventData(row.Data));
+            update.Parameters.AddWithValue("$id", row.Id);
+            _ = update.ExecuteNonQuery();
+        }
+    }
+
+    private static string SanitizeEventData(string json)
+    {
+        try
+        {
+            var node = JsonNode.Parse(json);
+            if (node is not JsonObject root)
+            {
+                return "{}";
+            }
+
+            RemoveSensitiveProperties(root);
+            return root.ToJsonString(FleetJson.Options);
+        }
+        catch (JsonException)
+        {
+            return "{}";
+        }
+    }
+
+    private static void RemoveSensitiveProperties(JsonObject item)
+    {
+        foreach (var property in item.ToList())
+        {
+            if (SensitiveEventKeys.Contains(property.Key, StringComparer.OrdinalIgnoreCase))
+            {
+                _ = item.Remove(property.Key);
+                continue;
+            }
+
+            if (property.Value is JsonObject child)
+            {
+                RemoveSensitiveProperties(child);
+            }
+            else if (property.Value is JsonArray array)
+            {
+                foreach (var element in array)
+                {
+                    if (element is JsonObject childObject)
+                    {
+                        RemoveSensitiveProperties(childObject);
+                    }
+                }
+            }
+        }
+    }
+
+    internal static string ReadOnlyConnectionString(string path) =>
+        new SqliteConnectionStringBuilder
+        {
+            DataSource = path,
+            Mode = SqliteOpenMode.ReadOnly,
+            Pooling = false,
+            DefaultTimeout = 5,
+        }.ToString();
+
+    private static void Execute(
+        SqliteConnection connection,
+        SqliteTransaction? transaction,
+        string sql)
+    {
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = sql;
+        _ = command.ExecuteNonQuery();
+    }
+}
+
+/// <summary>
+/// Reads every attachment record and its bytes through the existing attachment
+/// store, verifying the expected storage path, byte size, and SHA-256 digest.
+/// </summary>
+public sealed class SqliteBackupAttachmentReader : IBackupAttachmentReader
+{
+    private readonly IBackupFileSystem _files;
+
+    public SqliteBackupAttachmentReader()
+        : this(new SystemBackupFileSystem())
+    {
+    }
+
+    internal SqliteBackupAttachmentReader(IBackupFileSystem files) => _files = files;
+
+    public IReadOnlyList<BackupArchiveEntry> ReadAll(string root, byte[] snapshot)
+    {
+        var temporary = _files.NewTemporaryPath("oc-fleet-attachments-", ".sqlite3");
+        try
+        {
+            _files.WriteAllBytes(temporary, snapshot);
+            using var database = OpenReadOnly(temporary);
+            return FleetBoard.ReadAllAttachmentEntries(
+                database,
+                new FileSystemAttachmentStore(root));
+        }
+        finally
+        {
+            _files.DeleteFile(temporary);
+        }
+    }
+
+    private static FleetDbContext OpenReadOnly(string path)
+    {
+        var connectionString = SqliteBoardSnapshotPort.ReadOnlyConnectionString(path);
+        var options = new DbContextOptionsBuilder<FleetDbContext>()
+            .UseSqlite(connectionString)
+            .Options;
+        return new FleetDbContext(options);
     }
 }
