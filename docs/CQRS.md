@@ -1,10 +1,12 @@
 # Command/query separation (CQRS)
 
-This document records how the oc-fleet codebase separates read paths from write
-paths, how the handlers are wired, and how the guardrail in
-`tests/OcFleet.Tests/ArchitectureGuardrailTests.cs` keeps the separation from
-eroding. It is normative for new and changed code, together with
-[TESTING.md](TESTING.md).
+Audience: oc-fleet contributors and reviewers adding or changing handlers,
+ports, or persistence. This document records how the oc-fleet codebase
+separates read paths from write paths, how handlers are wired, and how the
+guardrail in `tests/OcFleet.Tests/ArchitectureGuardrailTests.cs` keeps the
+separation from eroding. It is normative for new and changed code, together with
+[TESTING.md](TESTING.md). For a portable, project-neutral version of the same
+practices, see [CQRS-PLAYBOOK.md](CQRS-PLAYBOOK.md).
 
 CQRS here means a narrow, in-process split, not an event-sourced system and not
 a second architecture layered beside the testing program. Commands mutate state
@@ -195,45 +197,42 @@ architecture. The same dependency direction serves both:
   handler; it is testing several non-trivial behaviors at once. Use the port
   doubles and the contract suites instead.
 
-The project runs engineering-practice adoption on two tracks: this codebase and
-the external systems the fleet designs or modifies. This document covers the
-oc-fleet track. The external track maintains its own portable playbook,
-reference skeleton, and pilot so the same boundaries are applied outside this
-repository; the two tracks share the vocabulary and the four test kinds, not
-just this one implementation.
+The same separation applies to any repository, not only oc-fleet. This document
+describes the concrete oc-fleet implementation and
+[CQRS-PLAYBOOK.md](CQRS-PLAYBOOK.md) is the portable, language-agnostic form.
+Both share the vocabulary and the four test kinds.
 
-## External-system tasks
+## CQRS declarations for a change
 
-The fleet also designs and modifies systems outside this repository. The same
-separation applies there, but the vocabulary and the tools differ per language
-and framework. The requirement is a short, risk-based declaration in the task
-itself, not a document per change.
+The vocabulary and tools differ per language and framework, but the separation
+is the same. A change can record its boundary through a short, risk-based
+declaration instead of a separate design document.
 
 ### When the declaration is required
 
-A task declares CQRS when it adds or changes a write path, a read path, or
-persistent state in an external system. That includes a new endpoint that
-persists, a background job that repairs data, a migration, a cache, a queue
-consumer, and a report that reads stored state.
+A change declares CQRS when it adds or changes a write path, a read path, or
+persistent state in any system. That includes a new endpoint that persists, a
+background job that repairs data, a migration, a cache, a queue consumer, and a
+report that reads stored state.
 
-A task records `CQRS: not applicable — <reason>` when it touches no external
-system and no persistence: docs, copy, styling, build metadata, a read-only
-investigation, or a pure refactor that moves no state. The reason is one line;
-it is not a checklist. Do not add a declaration to every task, and do not treat
+A change records `CQRS: not applicable — <reason>` when it touches no
+persistence: docs, copy, styling, build metadata, a read-only investigation, or
+a pure refactor that moves no state. The reason is one line; it is not a
+checklist. Do not add a declaration to every change, and do not treat
 "not applicable" as a judgment call that needs a reviewer debate when the diff
 plainly changes no state.
 
 ### The declaration
 
-Put this block in the task body, next to acceptance. Keep it to one line per
-field. Use the repository's own words for handlers and ports; C# is not
-required.
+Put this block in the change description or task, next to its acceptance
+criteria. Keep it to one line per field. Use the repository's own words for
+handlers and ports; C# is not required.
 
 ```text
 CQRS:
 Read/write impact: <state read; state mutated; external calls that read vs write>
 Command/query boundary: <commands and their write port; queries and their read port>
-Read-model plan: <projection shape and source; freshness; separate read store? no, or its own task>
+Read-model plan: <projection shape and source; freshness; separate read store? no, or its own change>
 Guardrail: <test or check that proves queries cannot write and commands use the write port>
 ```
 
@@ -248,23 +247,23 @@ Guardrail: <test or check that proves queries cannot write and commands use the 
 - **Read-model plan** states the projection returned by the query, where it is
   built from, and whether it is fresh or derived. An in-process projection is
   the default. A separate read store, cache, or out-of-process projection is its
-  own task with its own consistency and migration decisions; it is never added
-  as a detail of a handler.
+  own change with its own consistency and migration decisions; it is never
+  added as a detail of a handler.
 - **Guardrail** names the check that keeps the split from eroding. In a
   repository with architecture tests, that is the existing guardrail test plus
   any new assertion. In a repository without one, it is the smallest
-  task-specific test that fails if a query gains a write dependency or a
-  command bypasses its write port. A manual review is accepted only when no
+  focused test that fails if a query gains a write dependency or a command
+  bypasses its write port. A manual review is accepted only when no
   automatable check is practical, and the reviewer records why.
 
 Risk decides depth. A single read-only endpoint needs the boundary and
 read-model lines and can say "no write path". A migration or a multi-writer
 service needs all four lines and a real guardrail.
 
-### Sample task (documented example, not a board item)
+### Example declaration
 
 A TypeScript storefront service adds an order-status endpoint and a cancellation
-command. The task body carries:
+command. Its change description carries:
 
 ```text
 CQRS:
@@ -284,18 +283,18 @@ Guardrail: tests/architecture/order-ports.test.ts fails if a query handler
 The same shape works in Go (`OrderWritePort` interface), Python (a protocol), or
 Rust (a trait): the declaration names the boundary, not a framework.
 
-### Review exercise
+### Reviewing a declaration
 
-A reviewer reads the declaration against the diff and records one of:
+A reviewer compares the declaration with the diff and records one of:
 
 - **Accept**: the diff matches the declared boundary, the query path has no
   write dependency, the command path reaches state only through its write port,
   and the named guardrail exists and covers the split.
-- **Block (S1)**: a query handler imports or injects a write port, repository,
+- **Block**: a query handler imports or injects a write port, repository,
   or store write method; a command handler writes through a concrete store,
   ORM session, or third-party client without its write port; the read model
-  exposes mutation; or an external-system task with a write path has no
-  guardrail and no recorded reason.
+  exposes mutation; or a change with a write path has no guardrail and no
+  recorded reason.
 
 Worked example. A pull request declares `GetOrderStatusQuery ->
 OrderReadPort`, but the diff imports `orderRepository.save` inside the query
@@ -307,10 +306,10 @@ name. A second example: a command handler is declared over `OrderWritePort`, but
 the diff opens its own database client. The write port is bypassed, so the
 reviewer blocks and points at the composition root where the port is wired.
 
-The verifier does not re-review the design. It runs the declared guardrail
-command and confirms the architecture test or task-specific test is present and
-green, then reports the exact command and exit code. A missing or skipped
-guardrail on a task that declares a write path is a FAIL, not a note.
+Verification does not re-review the design. It runs the declared guardrail
+command and confirms the architecture test or focused test is present and
+green, then reports the exact command and exit code. For a change that declares
+a write path, a missing or skipped guardrail is a blocking failure, not a note.
 
 ## Changing a slice
 

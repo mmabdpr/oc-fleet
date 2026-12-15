@@ -1,10 +1,11 @@
 # Testing doctrine
 
-This document records the testing and dependency-inversion doctrine the project
-uses. It is normative for new and changed tests and for production code that
-those tests exercise. It follows J.B. Rainsberger's boundary-test series and
-Dependency Inversion Principle (DIP) series; the primary sources are listed at
-the end.
+Audience: oc-fleet contributors and reviewers writing or changing production
+code and tests. This document records the testing and dependency-inversion
+doctrine the project uses. It is normative for new and changed tests and for
+production code that those tests exercise. It follows J.B. Rainsberger's
+boundary-test series and Dependency Inversion Principle (DIP) series; the
+primary sources are listed at the end.
 
 The short version:
 
