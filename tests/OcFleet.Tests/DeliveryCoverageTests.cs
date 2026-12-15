@@ -21,6 +21,42 @@ public sealed class DeliveryCoverageTests
     private const string Head = "reviewed-head";
     private const string GithubRemote = "https://github.com/acme/repo.git";
     private const string GitlabRemote = "https://gitlab.com/acme/repo.git";
+    private static readonly IReadOnlyDictionary<string, string?> IsolatedGitEnvironment =
+        new Dictionary<string, string?>
+        {
+            ["GIT_CONFIG_COUNT"] = "0",
+            ["GIT_CONFIG_NOSYSTEM"] = "1",
+            ["GIT_CONFIG_GLOBAL"] = OperatingSystem.IsWindows() ? "NUL" : "/dev/null",
+            ["GIT_CONFIG_PARAMETERS"] = string.Empty,
+            ["GIT_TERMINAL_PROMPT"] = "0",
+        };
+
+    private static GitResult IsolatedGit(string root, params string[] arguments)
+    {
+        var result = ProcessRunner.Run(
+            "git",
+            ["-C", root, "-c", "commit.gpgsign=false", "-c", "push.gpgSign=false", .. arguments],
+            root,
+            environment: IsolatedGitEnvironment);
+        return new GitResult(result.ExitCode, result.StdOut.Trim(), result.StdErr.Trim());
+    }
+
+    private static void EnsureIsolatedGit(string root, params string[] arguments)
+    {
+        var result = IsolatedGit(root, arguments);
+        if (result.ExitCode != 0)
+        {
+            throw new FleetException(
+                $"git {string.Join(' ', arguments)} failed: {result.Detail}",
+                "git_failed");
+        }
+    }
+
+    private static string? IsolatedGitOut(string root, params string[] arguments)
+    {
+        var result = IsolatedGit(root, arguments);
+        return result.ExitCode == 0 ? result.StdOut : null;
+    }
 
     // ---------------------------------------------------------------- store
 
@@ -33,11 +69,12 @@ public sealed class DeliveryCoverageTests
         Assert.Null(store.Get("T-0001"));
         Assert.Empty(store.All());
 
-        var invalid = Assert.Throws<FleetException>(() => store.Save(new DeliveryRecord
+        var invalidException = Xunit.Record.Exception(() => store.Save(new DeliveryRecord
         {
             TaskId = " ",
             Branch = "fleet/T-0001",
         }));
+        var invalid = Assert.IsType<FleetException>(invalidException);
         Assert.Equal("invalid_params", invalid.Code);
 
         var first = store.Save(Record("T-0001", number: 3));
@@ -50,8 +87,9 @@ public sealed class DeliveryCoverageTests
         Assert.Single(store.All());
         Assert.Equal(9, store.Get("T-0001")!.PullRequestNumber);
 
-        var missing = Assert.Throws<FleetException>(
+        var missingException = Xunit.Record.Exception(
             () => store.Update("T-9999", item => item));
+        var missing = Assert.IsType<FleetException>(missingException);
         Assert.Equal("delivery_missing", missing.Code);
 
         var updated = store.Update("T-0001", item => item with { Merged = true, MergeSha = "merge" });
@@ -68,7 +106,8 @@ public sealed class DeliveryCoverageTests
 
         File.WriteAllText(path, "{ not json");
         var store = new FleetDeliveries(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
-        var invalid = Assert.Throws<FleetException>(() => store.Get("T-0001"));
+        var invalidException = Xunit.Record.Exception(() => store.Get("T-0001"));
+        var invalid = Assert.IsType<FleetException>(invalidException);
         Assert.Equal("invalid_deliveries", invalid.Code);
         Assert.Contains(path, invalid.Message, StringComparison.Ordinal);
 
@@ -84,8 +123,9 @@ public sealed class DeliveryCoverageTests
         var files = new AlwaysLockedFileSystem();
         var store = new FleetDeliveries(repo.Root, TestClocks.Real(), files);
 
-        var locked = Assert.Throws<FleetException>(
+        var lockedException = Xunit.Record.Exception(
             () => store.Save(Record("T-0001", number: 1)));
+        var locked = Assert.IsType<FleetException>(lockedException);
         Assert.Equal("deliveries_locked", locked.Code);
         Assert.True(files.CreateDirectoryCalls > 0);
     }
@@ -580,7 +620,9 @@ public sealed class DeliveryCoverageTests
         var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
         _ = harness.Store.Save(StackedDelivery(child, parent));
 
-        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(child));
+        var exception = Xunit.Record.Exception(() => harness.Board.Deliver(child));
+
+        var error = Assert.IsType<FleetException>(exception);
 
         Assert.Equal("delivery_parent_unavailable", error.Code);
         Assert.Contains(parent, error.Message, StringComparison.Ordinal);
@@ -598,7 +640,9 @@ public sealed class DeliveryCoverageTests
                 ? new GitResult(1, string.Empty, "conflict")
                 : new GitResult(0, string.Empty, string.Empty);
 
-        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(child));
+        var exception = Xunit.Record.Exception(() => harness.Board.Deliver(child));
+
+        var error = Assert.IsType<FleetException>(exception);
 
         Assert.Equal("delivery_rebase_failed", error.Code);
         Assert.Contains("conflict", error.Message, StringComparison.Ordinal);
@@ -847,7 +891,9 @@ public sealed class DeliveryCoverageTests
             Ok(GithubView(state: "MERGED", headRefOid: "parent-head")),
             Ok(GithubView()));
 
-        var error = Assert.Throws<FleetException>(() => harness.Board.RefreshDelivery(child));
+        var exception = Xunit.Record.Exception(() => harness.Board.RefreshDelivery(child));
+
+        var error = Assert.IsType<FleetException>(exception);
 
         Assert.Equal("no_worktree", error.Code);
         Assert.Empty(harness.Process.GitCalls);
@@ -870,7 +916,9 @@ public sealed class DeliveryCoverageTests
             Ok(GithubView(state: "MERGED", headRefOid: "parent-head")),
             Ok(GithubView()));
 
-        var error = Assert.Throws<FleetException>(() => harness.Board.RefreshDelivery(child));
+        var exception = Xunit.Record.Exception(() => harness.Board.RefreshDelivery(child));
+
+        var error = Assert.IsType<FleetException>(exception);
 
         Assert.Equal("no_worktree", error.Code);
         Assert.Empty(harness.Process.GitCalls);
@@ -893,7 +941,9 @@ public sealed class DeliveryCoverageTests
             Ok(GithubView(state: "MERGED", headRefOid: "parent-head")),
             Ok(GithubView()));
 
-        var error = Assert.Throws<FleetException>(() => harness.Board.RefreshDelivery(child));
+        var exception = Xunit.Record.Exception(() => harness.Board.RefreshDelivery(child));
+
+        var error = Assert.IsType<FleetException>(exception);
 
         Assert.Equal("dirty_worktree", error.Code);
         Assert.Contains("status --porcelain", harness.Process.GitCalls);
@@ -915,6 +965,7 @@ public sealed class DeliveryCoverageTests
         var child = harness.NewTask(harness.Worktree, branch: null, title: "child");
         _ = harness.Store.Save(StackedDelivery(child, parent));
         var rebased = false;
+        DeliveryRecord? snapshot = null;
         harness.Process.GitHandler = (_, arguments) =>
         {
             if (arguments[0] == "rebase")
@@ -923,9 +974,13 @@ public sealed class DeliveryCoverageTests
                 return new GitResult(0, string.Empty, string.Empty);
             }
 
-            return arguments[0] == "push"
-                ? new GitResult(1, string.Empty, "remote rejected")
-                : new GitResult(0, string.Empty, string.Empty);
+            if (arguments[0] == "push")
+            {
+                snapshot = harness.Store.Get(child);
+                return new GitResult(1, string.Empty, "remote rejected");
+            }
+
+            return new GitResult(0, string.Empty, string.Empty);
         };
         harness.Process.GitOutputHandler = (_, arguments) => arguments[0] switch
         {
@@ -939,18 +994,19 @@ public sealed class DeliveryCoverageTests
             Ok(GithubView()));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => harness.Board.RefreshDelivery(child));
+        var exception = Xunit.Record.Exception(() => harness.Board.RefreshDelivery(child));
 
         // Assert
+        var error = Assert.IsType<FleetException>(exception);
         Assert.Equal("delivery_push_failed", error.Code);
         Assert.Contains("remote rejected", error.Message, StringComparison.Ordinal);
         Assert.Contains("rebase --onto origin/main parent-head", harness.Process.GitCalls);
         Assert.Equal(2, harness.Process.ProviderCalls.Count);
         Assert.Equal(0, RetargetEvents(harness, child));
-        var saved = harness.Store.Get(child)!;
-        Assert.Equal("rebased-head", saved.PendingRetargetHeadSha);
-        Assert.Equal("main", saved.PendingRetargetBaseBranch);
-        Assert.Equal(Head, saved.HeadSha);
+        Assert.NotNull(snapshot);
+        Assert.Equal("rebased-head", snapshot!.PendingRetargetHeadSha);
+        Assert.Equal("main", snapshot.PendingRetargetBaseBranch);
+        Assert.Equal(Head, snapshot.HeadSha);
     }
 
     [Fact]
@@ -1193,7 +1249,9 @@ public sealed class DeliveryCoverageTests
                 reviewDecision: "APPROVED")),
             Fail("gh: could not resolve to a pull request"));
 
-        var error = Assert.Throws<FleetException>(() => harness.Board.MergeDelivery(child));
+        var exception = Xunit.Record.Exception(() => harness.Board.MergeDelivery(child));
+
+        var error = Assert.IsType<FleetException>(exception);
 
         Assert.Equal("delivery_refresh_failed", error.Code);
         Assert.Contains(parent, error.Message, StringComparison.Ordinal);
@@ -1246,7 +1304,9 @@ public sealed class DeliveryCoverageTests
                 """),
             Fail("edit denied"));
 
-        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(id));
+        var exception = Xunit.Record.Exception(() => harness.Board.Deliver(id));
+
+        var error = Assert.IsType<FleetException>(exception);
 
         Assert.Equal("delivery_unsafe", error.Code);
         Assert.Contains("edit denied", error.Message, StringComparison.Ordinal);
@@ -1280,7 +1340,9 @@ public sealed class DeliveryCoverageTests
         Directory.CreateDirectory(configPath);
         var id = harness.NewTask(harness.Worktree);
 
-        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(id));
+        var exception = Xunit.Record.Exception(() => harness.Board.Deliver(id));
+
+        var error = Assert.IsType<FleetException>(exception);
 
         Assert.Equal("delivery_unsafe", error.Code);
         Assert.Empty(harness.Process.ProviderCalls);
@@ -1307,7 +1369,9 @@ public sealed class DeliveryCoverageTests
         WriteConfig(harness.Root, "{ not json");
         var id = harness.NewTask(harness.Worktree);
 
-        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(id));
+        var exception = Xunit.Record.Exception(() => harness.Board.Deliver(id));
+
+        var error = Assert.IsType<FleetException>(exception);
 
         Assert.Equal("delivery_unsafe", error.Code);
         Assert.Empty(harness.Process.ProviderCalls);
@@ -1321,7 +1385,9 @@ public sealed class DeliveryCoverageTests
             readConfig: _ => throw new IOException("config denied"));
         var id = harness.NewTask(harness.Worktree);
 
-        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(id));
+        var exception = Xunit.Record.Exception(() => harness.Board.Deliver(id));
+
+        var error = Assert.IsType<FleetException>(exception);
 
         Assert.Equal("delivery_unsafe", error.Code);
         Assert.Contains("config denied", error.Message, StringComparison.Ordinal);
@@ -1336,7 +1402,9 @@ public sealed class DeliveryCoverageTests
             readConfig: _ => throw new UnauthorizedAccessException("config denied"));
         var id = harness.NewTask(harness.Worktree);
 
-        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(id));
+        var exception = Xunit.Record.Exception(() => harness.Board.Deliver(id));
+
+        var error = Assert.IsType<FleetException>(exception);
 
         Assert.Equal("delivery_unsafe", error.Code);
         Assert.Contains("config denied", error.Message, StringComparison.Ordinal);
@@ -1351,7 +1419,9 @@ public sealed class DeliveryCoverageTests
             readConfig: _ => throw new SecurityException("config denied"));
         var id = harness.NewTask(harness.Worktree);
 
-        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(id));
+        var exception = Xunit.Record.Exception(() => harness.Board.Deliver(id));
+
+        var error = Assert.IsType<FleetException>(exception);
 
         Assert.Equal("delivery_unsafe", error.Code);
         Assert.Contains("config denied", error.Message, StringComparison.Ordinal);
@@ -1366,7 +1436,9 @@ public sealed class DeliveryCoverageTests
             readConfig: _ => throw new InvalidOperationException("unexpected config failure"));
         var id = harness.NewTask(harness.Worktree);
 
-        var error = Assert.Throws<InvalidOperationException>(() => harness.Board.Deliver(id));
+        var exception = Xunit.Record.Exception(() => harness.Board.Deliver(id));
+
+        var error = Assert.IsType<InvalidOperationException>(exception);
 
         Assert.Equal("unexpected config failure", error.Message);
         Assert.Empty(harness.Process.ProviderCalls);
@@ -1382,7 +1454,9 @@ public sealed class DeliveryCoverageTests
             ? new GitResult(0, " M src/file.cs", string.Empty)
             : new GitResult(0, string.Empty, string.Empty);
 
-        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(id));
+        var exception = Xunit.Record.Exception(() => harness.Board.Deliver(id));
+
+        var error = Assert.IsType<FleetException>(exception);
 
         Assert.Equal("dirty_worktree", error.Code);
     }
@@ -1395,7 +1469,9 @@ public sealed class DeliveryCoverageTests
         harness.Process.GitOutputHandler = (_, arguments) =>
             arguments[0] == "remote" ? GithubRemote : null;
 
-        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(id));
+        var exception = Xunit.Record.Exception(() => harness.Board.Deliver(id));
+
+        var error = Assert.IsType<FleetException>(exception);
 
         Assert.Equal("git_failed", error.Code);
     }
@@ -1409,7 +1485,9 @@ public sealed class DeliveryCoverageTests
             ? new GitResult(1, string.Empty, "denied")
             : new GitResult(0, string.Empty, string.Empty);
 
-        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(id));
+        var exception = Xunit.Record.Exception(() => harness.Board.Deliver(id));
+
+        var error = Assert.IsType<FleetException>(exception);
 
         Assert.Equal("delivery_push_failed", error.Code);
         Assert.Contains("denied", error.Message, StringComparison.Ordinal);
@@ -1423,7 +1501,9 @@ public sealed class DeliveryCoverageTests
         harness.Process.HasCommandHandler = command => command != "gh";
         Script(harness.Process, Ok("[]"));
 
-        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(id));
+        var exception = Xunit.Record.Exception(() => harness.Board.Deliver(id));
+
+        var error = Assert.IsType<FleetException>(exception);
 
         Assert.Equal("provider_missing", error.Code);
         Assert.Contains("gh", error.Message, StringComparison.Ordinal);
@@ -1437,7 +1517,9 @@ public sealed class DeliveryCoverageTests
         harness.Process.HasCommandHandler = command => command != "glab";
         Script(harness.Process, Ok("[]"));
 
-        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(id));
+        var exception = Xunit.Record.Exception(() => harness.Board.Deliver(id));
+
+        var error = Assert.IsType<FleetException>(exception);
 
         Assert.Equal("provider_missing", error.Code);
         Assert.Contains("glab", error.Message, StringComparison.Ordinal);
@@ -1457,7 +1539,11 @@ public sealed class DeliveryCoverageTests
                 """),
             Ok());
 
-        Assert.Equal("trunk", harness.Board.Deliver(id).BaseBranch);
+        // Act
+        var record = harness.Board.Deliver(id);
+
+        // Assert
+        Assert.Equal("trunk", record.BaseBranch);
     }
 
     [Fact]
@@ -1474,7 +1560,11 @@ public sealed class DeliveryCoverageTests
                 """),
             Ok());
 
-        Assert.Equal("main", harness.Board.Deliver(id).BaseBranch);
+        // Act
+        var record = harness.Board.Deliver(id);
+
+        // Assert
+        Assert.Equal("main", record.BaseBranch);
     }
 
     [Fact]
@@ -1484,7 +1574,9 @@ public sealed class DeliveryCoverageTests
         var id = harness.NewTask(harness.Worktree);
         Script(harness.Process, Ok("""[{"state":"OPEN"}]"""));
 
-        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(id));
+        var exception = Xunit.Record.Exception(() => harness.Board.Deliver(id));
+
+        var error = Assert.IsType<FleetException>(exception);
 
         Assert.Equal("delivery_unsafe", error.Code);
         Assert.Contains("without a number", error.Message, StringComparison.Ordinal);
@@ -1590,7 +1682,9 @@ public sealed class DeliveryCoverageTests
         clock.FailOnRead = true;
 
         // Act
-        var error = Assert.Throws<FleetException>(() => harness.Board.MergeDelivery(id));
+        var exception = Xunit.Record.Exception(() => harness.Board.MergeDelivery(id));
+
+        var error = Assert.IsType<FleetException>(exception);
 
         // Assert
         Assert.Equal("delivery_unsafe", error.Code);
@@ -1669,7 +1763,9 @@ public sealed class DeliveryCoverageTests
             [{"url":"https://github.com/acme/repo/pull/1","headRefOid":"reviewed-head","state":"OPEN"}]
             """));
 
-        var error = Assert.Throws<FleetException>(() => harness.Board.RefreshDelivery(task));
+        var exception = Xunit.Record.Exception(() => harness.Board.RefreshDelivery(task));
+
+        var error = Assert.IsType<FleetException>(exception);
 
         Assert.Equal("delivery_incomplete", error.Code);
         Assert.Contains(task, error.Message, StringComparison.Ordinal);
@@ -1682,7 +1778,9 @@ public sealed class DeliveryCoverageTests
         var task = harness.NewTask(harness.Worktree);
         _ = harness.Store.Save(Delivery(task) with { PullRequestNumber = null });
 
-        var error = Assert.Throws<FleetException>(() => harness.Board.RefreshDelivery(task));
+        var exception = Xunit.Record.Exception(() => harness.Board.RefreshDelivery(task));
+
+        var error = Assert.IsType<FleetException>(exception);
 
         Assert.Equal("delivery_incomplete", error.Code);
     }
@@ -1702,10 +1800,11 @@ public sealed class DeliveryCoverageTests
         var reviewer = scenario == "reviewer" ? " " : "primary";
 
         // Act
-        var act = () => harness.Board.RecordDeliveryReview(id, ReviewVerdict.Approve, reviewer);
+        var exception = Xunit.Record.Exception(
+            () => harness.Board.RecordDeliveryReview(id, ReviewVerdict.Approve, reviewer));
 
         // Assert
-        var error = Assert.Throws<FleetException>(act);
+        var error = Assert.IsType<FleetException>(exception);
         Assert.Equal(expectedCode, error.Code);
     }
 
@@ -1760,10 +1859,11 @@ public sealed class DeliveryCoverageTests
         _ = harness.Store.Save(Delivery(id, head: missingHead ? null : "old-head"));
 
         // Act
-        var act = () => harness.Board.RecordDeliveryReview(id, ReviewVerdict.Approve, "primary");
+        var exception = Xunit.Record.Exception(
+            () => harness.Board.RecordDeliveryReview(id, ReviewVerdict.Approve, "primary"));
 
         // Assert
-        var error = Assert.Throws<FleetException>(act);
+        var error = Assert.IsType<FleetException>(exception);
         Assert.Equal(expectedCode, error.Code);
     }
 
@@ -1948,13 +2048,56 @@ public sealed class DeliveryCoverageTests
             Ok(),
             Fail("merge exploded"));
 
-        var error = Assert.Throws<FleetException>(() => harness.Board.MergeDelivery(id));
+        var exception = Xunit.Record.Exception(() => harness.Board.MergeDelivery(id));
+
+        var error = Assert.IsType<FleetException>(exception);
 
         Assert.Equal("delivery_merge_failed", error.Code);
         Assert.Contains(
             "merge exploded",
             harness.Store.Get(id)!.LastError,
             StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("checks", "delivery_checks")]
+    [InlineData("review", "delivery_review")]
+    [InlineData("mergeable", "delivery_not_mergeable")]
+    public void MergeDeliveryRefusesToWriteWhenAGateIsNotSatisfied(string gate, string expectedCode)
+    {
+        // Arrange
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree, headSha: null);
+        _ = harness.Store.Save(Delivery(id));
+        var view = gate switch
+        {
+            "checks" => GithubView(
+                statusCheckRollup: new object[] { Check("FAILURE") },
+                reviewDecision: "APPROVED"),
+            "review" => GithubView(
+                statusCheckRollup: new object[] { Check("SUCCESS") },
+                reviewDecision: "CHANGES_REQUESTED"),
+            _ => GithubView(
+                statusCheckRollup: new object[] { Check("SUCCESS") },
+                reviewDecision: "APPROVED",
+                mergeable: "CONFLICTING",
+                mergeState: "DIRTY"),
+        };
+        Script(harness.Process, Ok(view));
+
+        // Act
+        var exception = Xunit.Record.Exception(() => harness.Board.MergeDelivery(id));
+
+        // Assert
+        var error = Assert.IsType<FleetException>(exception);
+        Assert.Equal(expectedCode, error.Code);
+        Assert.Single(harness.Process.ProviderCalls);
+        Assert.DoesNotContain(
+            harness.Process.ProviderCalls,
+            call => call.Contains(" edit ", StringComparison.Ordinal)
+                    || call.Contains(" merge ", StringComparison.Ordinal)
+                    || call.Contains(" create ", StringComparison.Ordinal));
+        Assert.Equal(TaskStatus.Review, harness.Board.GetTask(id).Status);
     }
 
     [Theory]
@@ -1977,10 +2120,10 @@ public sealed class DeliveryCoverageTests
         };
 
         // Act
-        var act = () => harness.Board.Deliver(id);
+        var exception = Xunit.Record.Exception(() => harness.Board.Deliver(id));
 
         // Assert
-        var error = Assert.Throws<FleetException>(act);
+        var error = Assert.IsType<FleetException>(exception);
         Assert.Equal(expectedCode, error.Code);
     }
 
@@ -2016,10 +2159,10 @@ public sealed class DeliveryCoverageTests
         var id = harness.NewTask(worktree);
 
         // Act
-        var act = () => harness.Board.Deliver(id);
+        var exception = Xunit.Record.Exception(() => harness.Board.Deliver(id));
 
         // Assert
-        var error = Assert.Throws<FleetException>(act);
+        var error = Assert.IsType<FleetException>(exception);
         Assert.Equal("no_worktree", error.Code);
     }
 
@@ -2099,10 +2242,10 @@ public sealed class DeliveryCoverageTests
             Ok("[]"));
 
         // Act
-        var act = () => harness.Board.Deliver(id);
+        var exception = Xunit.Record.Exception(() => harness.Board.Deliver(id));
 
         // Assert
-        var error = Assert.Throws<FleetException>(act);
+        var error = Assert.IsType<FleetException>(exception);
         Assert.Equal("delivery_create_failed", error.Code);
         Assert.Contains("create failed", error.Message, StringComparison.Ordinal);
     }
@@ -2123,10 +2266,10 @@ public sealed class DeliveryCoverageTests
             Ok("[]"));
 
         // Act
-        var act = () => harness.Board.Deliver(id);
+        var exception = Xunit.Record.Exception(() => harness.Board.Deliver(id));
 
         // Assert
-        var error = Assert.Throws<FleetException>(act);
+        var error = Assert.IsType<FleetException>(exception);
         Assert.Equal("delivery_create_failed", error.Code);
         Assert.Contains(
             isGitlab ? "glab mr create did not return" : "gh pr create did not return",
@@ -2261,10 +2404,10 @@ public sealed class DeliveryCoverageTests
             StackedDelivery(child, parent) with { BaseBranchOverride = "release" });
 
         // Act
-        var act = () => harness.Board.Deliver(child);
+        var exception = Xunit.Record.Exception(() => harness.Board.Deliver(child));
 
         // Assert
-        var error = Assert.Throws<FleetException>(act);
+        var error = Assert.IsType<FleetException>(exception);
         Assert.Equal("delivery_parent_unknown", error.Code);
         Assert.Contains("has no delivery state", error.Message, StringComparison.Ordinal);
     }
@@ -2308,29 +2451,34 @@ public sealed class DeliveryCoverageTests
         {
             // Arrange
             static string RequireOut(string root, string[] arguments) =>
-                GitRunner.Out(root, arguments)
+                IsolatedGitOut(root, arguments)
                 ?? throw new InvalidOperationException("git output was empty");
 
             using var repo = new RepoFixture();
+            // Mirror a developer machine that requests signed commits and
+            // pushes: the fixture and delivery adapter must explicitly override
+            // both settings instead of inheriting ambient configuration.
+            EnsureIsolatedGit(repo.Root, "config", "commit.gpgsign", "true");
+            EnsureIsolatedGit(repo.Root, "config", "push.gpgSign", "true");
             Directory.CreateDirectory(remote);
-            GitRunner.Ensure(remote, "init", "--bare", "-q", "--initial-branch=main");
+            EnsureIsolatedGit(remote, "init", "--bare", "-q", "--initial-branch=main");
             File.AppendAllText(
                 Path.Combine(repo.Root, ".git", "info", "exclude"),
                 "\n.fleet/\nworktree/\n");
-            GitRunner.Ensure(repo.Root, "remote", "add", "origin", remote);
-            GitRunner.Ensure(repo.Root, "push", "-q", "origin", "main");
+            EnsureIsolatedGit(repo.Root, "remote", "add", "origin", remote);
+            EnsureIsolatedGit(repo.Root, "push", "-q", "origin", "main");
             var mainSha = RequireOut(repo.Root, ["rev-parse", "main"]);
-            GitRunner.Ensure(repo.Root, "checkout", "-q", "-b", "fleet/parent");
+            EnsureIsolatedGit(repo.Root, "checkout", "-q", "-b", "fleet/parent");
             File.WriteAllText(Path.Combine(repo.Root, "parent.txt"), "parent\n");
-            GitRunner.Ensure(repo.Root, "add", "parent.txt");
-            GitRunner.Ensure(repo.Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "parent");
+            EnsureIsolatedGit(repo.Root, "add", "parent.txt");
+            EnsureIsolatedGit(repo.Root, "commit", "-q", "-m", "parent");
             var parentSha = RequireOut(repo.Root, ["rev-parse", "HEAD"]);
-            GitRunner.Ensure(repo.Root, "checkout", "-q", "-b", "fleet/child");
+            EnsureIsolatedGit(repo.Root, "checkout", "-q", "-b", "fleet/child");
             File.WriteAllText(Path.Combine(repo.Root, "child.txt"), "child\n");
-            GitRunner.Ensure(repo.Root, "add", "child.txt");
-            GitRunner.Ensure(repo.Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "child");
+            EnsureIsolatedGit(repo.Root, "add", "child.txt");
+            EnsureIsolatedGit(repo.Root, "commit", "-q", "-m", "child");
             var childSha = RequireOut(repo.Root, ["rev-parse", "HEAD"]);
-            GitRunner.Ensure(repo.Root, "push", "-q", "-u", "origin", "fleet/child");
+            EnsureIsolatedGit(repo.Root, "push", "-q", "-u", "origin", "fleet/child");
 
             var store = new InMemoryDeliveryStore();
             var process = new RealGitFakeProvider
@@ -2742,7 +2890,7 @@ public sealed class DeliveryCoverageTests
             _repo = new RepoFixture();
             if (recordRemote)
             {
-                GitRunner.Ensure(_repo.Root, "remote", "add", "origin", remoteUrl);
+                EnsureIsolatedGit(_repo.Root, "remote", "add", "origin", remoteUrl);
             }
 
             Config = FleetConfig.Load(_repo.Root, TestFiles.FileSystem);
@@ -2921,12 +3069,6 @@ public sealed class DeliveryCoverageTests
 
     private sealed class RealGitFakeProvider : IDeliveryProcess
     {
-        private static readonly IReadOnlyDictionary<string, string?> IsolatedGitEnvironment =
-            new Dictionary<string, string?>
-            {
-                ["GIT_CONFIG_COUNT"] = "0",
-            };
-
         private readonly SystemDeliveryProcess _commands =
             new(new SystemProcessRunner(), new SystemGitProbe());
 
@@ -2935,15 +3077,8 @@ public sealed class DeliveryCoverageTests
 
         public List<string> ProviderCalls { get; } = [];
 
-        public GitResult Git(string root, IReadOnlyList<string> arguments)
-        {
-            var result = ProcessRunner.Run(
-                "git",
-                ["-C", root, .. arguments],
-                root,
-                environment: IsolatedGitEnvironment);
-            return new GitResult(result.ExitCode, result.StdOut.Trim(), result.StdErr.Trim());
-        }
+        public GitResult Git(string root, IReadOnlyList<string> arguments) =>
+            IsolatedGit(root, [.. arguments]);
 
         public string? GitOutput(string root, IReadOnlyList<string> arguments)
         {
@@ -3026,13 +3161,14 @@ public sealed class DeliveryCoverageTests
                 Path.GetTempPath(),
                 "oc-fleet-delivery-coverage-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(Root);
-            GitRunner.Ensure(Root, "init", "-q", "--initial-branch=main");
-            GitRunner.Ensure(Root, "config", "user.email", "fleet@example.test");
-            GitRunner.Ensure(Root, "config", "user.name", "Fleet Test");
-            GitRunner.Ensure(Root, "config", "commit.gpgsign", "false");
+            EnsureIsolatedGit(Root, "init", "-q", "--initial-branch=main");
+            EnsureIsolatedGit(Root, "config", "user.email", "fleet@example.test");
+            EnsureIsolatedGit(Root, "config", "user.name", "Fleet Test");
+            EnsureIsolatedGit(Root, "config", "commit.gpgsign", "false");
+            EnsureIsolatedGit(Root, "config", "push.gpgSign", "false");
             File.WriteAllText(Path.Combine(Root, "README.md"), "test\n");
-            GitRunner.Ensure(Root, "add", "README.md");
-            GitRunner.Ensure(Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
+            EnsureIsolatedGit(Root, "add", "README.md");
+            EnsureIsolatedGit(Root, "commit", "-q", "-m", "initial");
             _ = FleetInitializer.Initialize(Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
             Worktree = Path.Combine(Root, "worktree");
             Directory.CreateDirectory(Worktree);
@@ -3142,18 +3278,19 @@ public sealed class DeliveryRetargetPlannerTests
             : null;
 
         // Act
-        var act = () => DeliveryRetargetPlanner.RequireReviewedHead(taskHead, previous, actual);
+        var exception = Xunit.Record.Exception(
+            () => DeliveryRetargetPlanner.RequireReviewedHead(taskHead, previous, actual));
 
         // Assert
         if (throws)
         {
-            var error = Assert.Throws<FleetException>(act);
+            var error = Assert.IsType<FleetException>(exception);
             Assert.Equal("candidate_moved", error.Code);
             Assert.Contains($"worktree HEAD {actual} does not match reviewed HEAD {taskHead}", error.Message, StringComparison.Ordinal);
         }
         else
         {
-            act();
+            Assert.Null(exception);
         }
     }
 
@@ -3379,22 +3516,23 @@ public sealed class DeliveryRetargetPlannerTests
         };
 
         // Act
-        var act = () => DeliveryRetargetPlanner.RequireStackParentAvailable(
-            "T-0002",
-            "T-0001",
-            previousBase,
-            requireRetargetable,
-            parentTask,
-            parent);
+        var exception = Xunit.Record.Exception(
+            () => DeliveryRetargetPlanner.RequireStackParentAvailable(
+                "T-0002",
+                "T-0001",
+                previousBase,
+                requireRetargetable,
+                parentTask,
+                parent));
 
         // Assert
         if (expectedDetail is null)
         {
-            act();
+            Assert.Null(exception);
         }
         else
         {
-            var error = Assert.Throws<FleetException>(act);
+            var error = Assert.IsType<FleetException>(exception);
             Assert.Equal("delivery_parent_unavailable", error.Code);
             Assert.Contains($"stack parent T-0001 ({expectedBranch}) of T-0002 {expectedDetail};", error.Message, StringComparison.Ordinal);
             Assert.Contains(expectedHint!, error.Message, StringComparison.Ordinal);
@@ -3499,16 +3637,17 @@ public sealed class DeliveryRetargetPlannerTests
         // Arrange - inputs above describe one git fetch result.
 
         // Act
-        var act = () => DeliveryRetargetPlanner.RequireFetch("main", exit, "boom");
+        var exception = Xunit.Record.Exception(
+            () => DeliveryRetargetPlanner.RequireFetch("main", exit, "boom"));
 
         // Assert
         if (expectedMessage is null)
         {
-            act();
+            Assert.Null(exception);
         }
         else
         {
-            var error = Assert.Throws<FleetException>(act);
+            var error = Assert.IsType<FleetException>(exception);
             Assert.Equal("delivery_rebase_failed", error.Code);
             Assert.Equal(expectedMessage, error.Message);
         }
@@ -3563,16 +3702,17 @@ public sealed class DeliveryRetargetPlannerTests
         // Arrange - inputs above describe one ancestry check.
 
         // Act
-        var act = () => DeliveryRetargetPlanner.RequireBaseAncestry("main", "parent-head", exit);
+        var exception = Xunit.Record.Exception(
+            () => DeliveryRetargetPlanner.RequireBaseAncestry("main", "parent-head", exit));
 
         // Assert
         if (expectedError is null)
         {
-            act();
+            Assert.Null(exception);
         }
         else
         {
-            var error = Assert.Throws<FleetException>(act);
+            var error = Assert.IsType<FleetException>(exception);
             Assert.Equal("delivery_rebase_failed", error.Code);
             Assert.Equal(expectedError, error.Message);
         }
@@ -3601,16 +3741,17 @@ public sealed class DeliveryRetargetPlannerTests
         // Arrange - inputs above describe one git rebase result.
 
         // Act
-        var act = () => DeliveryRetargetPlanner.RequireRebase("main", exit, "boom");
+        var exception = Xunit.Record.Exception(
+            () => DeliveryRetargetPlanner.RequireRebase("main", exit, "boom"));
 
         // Assert
         if (expectedMessage is null)
         {
-            act();
+            Assert.Null(exception);
         }
         else
         {
-            var error = Assert.Throws<FleetException>(act);
+            var error = Assert.IsType<FleetException>(exception);
             Assert.Equal("delivery_rebase_failed", error.Code);
             Assert.Equal(expectedMessage, error.Message);
         }
@@ -3777,16 +3918,17 @@ public sealed class DeliveryMergePolicyTests
         };
 
         // Act
-        var act = () => DeliveryMergePolicy.RequireChecks("T-0001", record);
+        var exception = Xunit.Record.Exception(
+            () => DeliveryMergePolicy.RequireChecks("T-0001", record));
 
         // Assert
         if (expectedMessage is null)
         {
-            act();
+            Assert.Null(exception);
         }
         else
         {
-            var error = Assert.Throws<FleetException>(act);
+            var error = Assert.IsType<FleetException>(exception);
             Assert.Equal("delivery_checks", error.Code);
             Assert.Equal(expectedMessage, error.Message);
         }
@@ -3805,16 +3947,17 @@ public sealed class DeliveryMergePolicyTests
         var record = Record("T-0001") with { ReviewState = review };
 
         // Act
-        var act = () => DeliveryMergePolicy.RequireReview("T-0001", record);
+        var exception = Xunit.Record.Exception(
+            () => DeliveryMergePolicy.RequireReview("T-0001", record));
 
         // Assert
         if (expectedMessage is null)
         {
-            act();
+            Assert.Null(exception);
         }
         else
         {
-            var error = Assert.Throws<FleetException>(act);
+            var error = Assert.IsType<FleetException>(exception);
             Assert.Equal("delivery_review", error.Code);
             Assert.Equal(expectedMessage, error.Message);
         }
@@ -3835,16 +3978,17 @@ public sealed class DeliveryMergePolicyTests
         var record = Record("T-0001") with { Mergeable = mergeable, MergeState = mergeState };
 
         // Act
-        var act = () => DeliveryMergePolicy.RequireMergeable("T-0001", record);
+        var exception = Xunit.Record.Exception(
+            () => DeliveryMergePolicy.RequireMergeable("T-0001", record));
 
         // Assert
         if (expectedMessage is null)
         {
-            act();
+            Assert.Null(exception);
         }
         else
         {
-            var error = Assert.Throws<FleetException>(act);
+            var error = Assert.IsType<FleetException>(exception);
             Assert.Equal("delivery_not_mergeable", error.Code);
             Assert.Equal(expectedMessage, error.Message);
         }
@@ -3906,16 +4050,17 @@ public sealed class DeliveryMergePolicyTests
         var record = Record("T-0001") with { Merged = merged };
 
         // Act
-        var act = () => DeliveryMergePolicy.RequireMerged("T-0001", record);
+        var exception = Xunit.Record.Exception(
+            () => DeliveryMergePolicy.RequireMerged("T-0001", record));
 
         // Assert
         if (expectedMessage is null)
         {
-            act();
+            Assert.Null(exception);
         }
         else
         {
-            var error = Assert.Throws<FleetException>(act);
+            var error = Assert.IsType<FleetException>(exception);
             Assert.Equal("delivery_not_merged", error.Code);
             Assert.Equal(expectedMessage, error.Message);
         }
@@ -4137,16 +4282,19 @@ public sealed class DeliveryRefreshMapperTests
         var json = Json($$"""{"state":{{(state is null ? "null" : JsonSerializer.Serialize(state))}}}""");
 
         // Act
-        var act = () => DeliveryRefreshMapper.MapGithub(json, previous, () => Now, requireOpen: true);
+        DeliveryRecord? mapped = null;
+        var exception = Xunit.Record.Exception(
+            () => mapped = DeliveryRefreshMapper.MapGithub(json, previous, () => Now, requireOpen: true));
 
         // Assert
         if (expectedCode is null)
         {
-            act();
+            Assert.Null(exception);
+            Assert.NotNull(mapped);
         }
         else
         {
-            var error = Assert.Throws<FleetException>(act);
+            var error = Assert.IsType<FleetException>(exception);
             Assert.Equal(expectedCode, error.Code);
             Assert.Contains("is not open", error.Message, StringComparison.Ordinal);
         }
@@ -4282,16 +4430,19 @@ public sealed class DeliveryRefreshMapperTests
         var json = Json($$"""{"state":{{(state is null ? "null" : JsonSerializer.Serialize(state))}}}""");
 
         // Act
-        var act = () => DeliveryRefreshMapper.MapGitlab(json, previous, requireOpen: true);
+        DeliveryRecord? mapped = null;
+        var exception = Xunit.Record.Exception(
+            () => mapped = DeliveryRefreshMapper.MapGitlab(json, previous, requireOpen: true));
 
         // Assert
         if (expectedCode is null)
         {
-            act();
+            Assert.Null(exception);
+            Assert.NotNull(mapped);
         }
         else
         {
-            var error = Assert.Throws<FleetException>(act);
+            var error = Assert.IsType<FleetException>(exception);
             Assert.Equal(expectedCode, error.Code);
             Assert.Contains("is not open", error.Message, StringComparison.Ordinal);
         }
@@ -4427,10 +4578,11 @@ public sealed class DeliveryRefreshMapperTests
         using var document = JsonDocument.Parse(payload);
 
         // Act
-        var act = () => DeliveryRefreshMapper.MapGithubList(document.RootElement, "fleet/T-0001");
+        var exception = Xunit.Record.Exception(
+            () => DeliveryRefreshMapper.MapGithubList(document.RootElement, "fleet/T-0001"));
 
         // Assert
-        var error = Assert.Throws<FleetException>(act);
+        var error = Assert.IsType<FleetException>(exception);
         Assert.Equal("delivery_unsafe", error.Code);
         Assert.Contains(expectedMessage, error.Message, StringComparison.Ordinal);
     }
@@ -4483,10 +4635,11 @@ public sealed class DeliveryRefreshMapperTests
         using var document = JsonDocument.Parse("""[{"state":"closed"}]""");
 
         // Act
-        var act = () => DeliveryRefreshMapper.MapGitlabList(document.RootElement, "fleet/T-0001");
+        var exception = Xunit.Record.Exception(
+            () => DeliveryRefreshMapper.MapGitlabList(document.RootElement, "fleet/T-0001"));
 
         // Assert
-        var error = Assert.Throws<FleetException>(act);
+        var error = Assert.IsType<FleetException>(exception);
         Assert.Equal("delivery_unsafe", error.Code);
         Assert.Contains("state closed cannot be reused", error.Message, StringComparison.Ordinal);
     }
@@ -4547,10 +4700,11 @@ public sealed class DeliveryRefreshMapperTests
         const string invalid = "{ not json";
 
         // Act
-        var act = () => DeliveryRefreshMapper.ParseJson(invalid, "gh pr view");
+        var exception = Xunit.Record.Exception(
+            () => DeliveryRefreshMapper.ParseJson(invalid, "gh pr view"));
 
         // Assert
-        var error = Assert.Throws<FleetException>(act);
+        var error = Assert.IsType<FleetException>(exception);
         Assert.Equal("provider_failed", error.Code);
         Assert.Contains("gh pr view returned invalid JSON:", error.Message, StringComparison.Ordinal);
     }
@@ -4587,16 +4741,17 @@ public sealed class DeliveryRefreshMapperTests
         // Arrange - inputs above describe one refreshed state.
 
         // Act
-        var act = () => DeliveryRefreshMapper.RequireOpenOrMerged(state);
+        var exception = Xunit.Record.Exception(
+            () => DeliveryRefreshMapper.RequireOpenOrMerged(state));
 
         // Assert
         if (expectedMessage is null)
         {
-            act();
+            Assert.Null(exception);
         }
         else
         {
-            var error = Assert.Throws<FleetException>(act);
+            var error = Assert.IsType<FleetException>(exception);
             Assert.Equal("delivery_unsafe", error.Code);
             Assert.Equal(expectedMessage, error.Message);
         }
@@ -4635,25 +4790,28 @@ public sealed class DeliveryRefreshMapperTests
         var record = Record();
 
         // Act
-        var act = () => DeliveryRefreshMapper.HandleProviderFailure(
-            label,
-            record,
-            requireOpen,
-            failOnProviderError,
-            "boom",
-            () => Now);
+        DeliveryRecord? handled = null;
+        var exception = Xunit.Record.Exception(
+            () => handled = DeliveryRefreshMapper.HandleProviderFailure(
+                label,
+                record,
+                requireOpen,
+                failOnProviderError,
+                "boom",
+                () => Now));
 
         // Assert
         if (expectedCode is not null)
         {
-            var error = Assert.Throws<FleetException>(act);
+            var error = Assert.IsType<FleetException>(exception);
             Assert.Equal(expectedCode, error.Code);
             Assert.Equal(expectedMessage, error.Message);
         }
         else
         {
-            var handled = act();
-            Assert.Equal(expectedLastError, handled.LastError);
+            Assert.Null(exception);
+            Assert.NotNull(handled);
+            Assert.Equal(expectedLastError, handled!.LastError);
             Assert.Equal(Now, handled.UpdatedAt);
         }
     }
@@ -4671,19 +4829,25 @@ public sealed class DeliveryRefreshMapperTests
         // Arrange - inputs above describe one origin remote URL.
 
         // Act
-        var act = () => DeliveryRefreshMapper.MapRemoteProvider(remote);
+        (string Provider, string Remote)? actual = null;
+        var exception = Xunit.Record.Exception(
+            () => actual = DeliveryRefreshMapper.MapRemoteProvider(remote));
 
         // Assert
         if (expectedCode is not null)
         {
-            var error = Assert.Throws<FleetException>(() => { _ = act(); });
+            var error = Assert.IsType<FleetException>(exception);
             Assert.Equal(expectedCode, error.Code);
             Assert.Equal(expectedMessage, error.Message);
         }
         else
         {
-            var (provider, mappedRemote) = act();
-            Assert.Equal(remote!.ToLowerInvariant().Contains("github", StringComparison.Ordinal) ? "github" : "gitlab", provider);
+            Assert.Null(exception);
+            Assert.NotNull(actual);
+            var (provider, mappedRemote) = actual!.Value;
+            Assert.Equal(
+                remote!.ToLowerInvariant().Contains("github", StringComparison.Ordinal) ? "github" : "gitlab",
+                provider);
             Assert.Equal(remote, mappedRemote);
         }
     }

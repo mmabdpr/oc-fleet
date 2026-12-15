@@ -14,7 +14,7 @@ than one non-trivial behavior of our own code.
   three shared contract modules whose contract cases are included in the 1,306
   plugin cases, plus setup/support files.
 - Verification: measured on this revision. `dotnet test --list-tests` lists
-  2,242 cases; the plugin node suite runs 1,016 cases and the JSX suite 290
+  2,245 cases; the plugin node suite runs 1,016 cases and the JSX suite 290
   cases. .NET inventory counts are declaration counts (`[Fact]` plus
   `[Theory]`); plugin inventory counts are run cases, with shared contract
   registrations counted on the contract rows and one-off contract-module cases
@@ -53,7 +53,7 @@ listed once and its groups are named in the group column.
 
 | Area | Files | Cases | Dominant kinds | Integrated clusters |
 | --- | --- | --- | --- | --- |
-| .NET tests | 63 | 2,242 | unit, collaboration, contract, thin boundary | 4 |
+| .NET tests | 63 | 2,245 | unit, collaboration, contract, thin boundary | 4 |
 | Plugin tests | 37 | 1,306 (1,016 node + 290 JSX) | unit, collaboration, contract, thin boundary | 0 |
 
 The .NET integrated-cluster figure counts the open register: A1, A3, A5, A6.
@@ -198,8 +198,9 @@ replacement. The assertions that remain at a real boundary are thin.
   codes/messages. The remaining `Deliver`, `MergeDelivery`, and
   `RefreshDelivery` scenarios are one-Act collaboration tests through the fake
   delivery process and in-memory delivery store ports over the real SQLite
-  fixture; the delivery-store units, `SystemDeliveryProcess` contract tests,
-  and `RecordDeliveryReview` units remain, and one thin real-git retarget
+  fixture, including the merge checks/review/mergeability gate refusals before
+  any provider write; the delivery-store units, `SystemDeliveryProcess` contract
+  tests, and `RecordDeliveryReview` units remain, and one thin real-git retarget
   boundary test exercises fetch, replay, lease push, and base edit.
 - **Conflict-resolver cluster (A9).** `IntegrationCoverageTests` no longer
   drives conflict handling through broad integrated flows. A pure
@@ -332,7 +333,7 @@ verification, archive)
 
 Counts are `[Fact]` plus `[Theory]` declarations per file, measured with
 `rg -c '^\s*\[(Fact|Theory)'`; `dotnet test --list-tests` expands the theories
-and contract subclasses into the 2,242 cases in the summary.
+and contract subclasses into the 2,245 cases in the summary.
 
 | File | Group / class | Count | Kind(s) | Note |
 | --- | --- | --- | --- | --- |
@@ -357,7 +358,7 @@ and contract subclasses into the 2,242 cases in the summary.
 | `CoreHelpersCoverageTests.cs` | root, config, initializer, design factory, file stores | 63 | Unit / Collaboration / Boundary | Root helpers, config loading, initialization through real fixtures, EF design factory, and the file-backed archives and review stores. |
 | `DaemonDispatchCoverageTests.cs` | daemon dispatch read/write split | 5 | Collaboration / Contract | Recording board and tick ports plus the real status query adapter, including `BoardStatusSourceKeepsPauseStateFromQueryResult`. |
 | `DaemonTests.cs` | dispatch, parse, heartbeat, adapters | 107 | Unit / Collaboration / Boundary | Request handling and parsing units; fake process, filesystem, clock, signals, and tick runner; real environment, clock, filesystem, signal, process, handle, and store adapters. |
-| `DeliveryCoverageTests.cs` | delivery store; adapter; deliver, merge, refresh; pure decision tables | 147 | Unit / Collaboration / Contract / Boundary | `DeliveryCoverageTests` 91: 3 delivery-store units, 3 `SystemDeliveryProcess` contract tests, 8 `RecordDeliveryReview*` units, 74 one-Act Deliver/Merge/Refresh/clock collaboration declarations through the fake process and in-memory delivery store ports, one status-summary collaboration declaration, one `ReadConfigFile` microtest, and one thin real-git retarget boundary. `DeliveryRetargetPlannerTests` 19, `DeliveryMergePolicyTests` 6, and `DeliveryRefreshMapperTests` 31 are pure state-based unit tables. |
+| `DeliveryCoverageTests.cs` | delivery store; adapter; deliver, merge, refresh; pure decision tables | 148 | Unit / Collaboration / Contract / Boundary | `DeliveryCoverageTests` 92: 3 delivery-store units, 3 `SystemDeliveryProcess` contract tests, 8 `RecordDeliveryReview*` units, 75 one-Act Deliver/Merge/Refresh/clock collaboration declarations through the fake process and in-memory delivery store ports, one status-summary collaboration declaration, one `ReadConfigFile` microtest, and one thin real-git retarget boundary. `DeliveryRetargetPlannerTests` 19, `DeliveryMergePolicyTests` 6, and `DeliveryRefreshMapperTests` 31 are pure state-based unit tables. |
 | `DeliveryQueryCoverageTests.cs` | delivery read and command split | 20 | Unit / Collaboration / Contract | Read-only port shape, recording handlers, and the real delivery adapter. |
 | `DeliveryTests.cs` | commit message, base/stack order, state | 29 | Unit / Boundary | Subject and reference formatting, pure ordering, state round-trip, and thin real-git subject extraction. |
 | `EngineCoverageTests.cs` | pause, resume, status, loop, ticker | 7 | Unit | Loop preflight and pause state. |
