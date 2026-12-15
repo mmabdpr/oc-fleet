@@ -81,6 +81,7 @@ public sealed class FleetBackupRestoreTests
                 "config.json",
                 "rules.json",
             ],
+            BackedUpPaths = ["attachments", "board.sqlite3", "rules.json"],
         };
         var json = BackupRestoreJournalCodec.Serialize(journal);
 
@@ -89,9 +90,27 @@ public sealed class FleetBackupRestoreTests
 
         // Assert
         Assert.Contains($"\"phase\": \"{code}\"", json, StringComparison.Ordinal);
+        Assert.Contains("\"backed_up\"", json, StringComparison.Ordinal);
         Assert.Equal(phase, parsed.Phase);
         Assert.Equal(journal.Paths, parsed.Paths);
+        Assert.Equal(journal.BackedUpPaths, parsed.BackedUpPaths);
         Assert.Equal(BackupRestoreJournal.CurrentSchema, parsed.Schema);
+    }
+
+    // Boundary kind (R-0003): state-based unit test.
+    [Fact]
+    public void JournalCodecParsesLegacySchemaWithoutBackedUpPaths()
+    {
+        // Arrange
+        const string json = """{"schema":1,"phase":"stashed","paths":["board.sqlite3"]}""";
+
+        // Act
+        var parsed = BackupRestoreJournalCodec.Parse(json);
+
+        // Assert
+        Assert.Equal(RestorePhase.Stashed, parsed.Phase);
+        Assert.Equal(["board.sqlite3"], parsed.Paths);
+        Assert.Empty(parsed.BackedUpPaths);
     }
 
     // Boundary kind (R-0003): state-based unit test.
@@ -142,10 +161,18 @@ public sealed class FleetBackupRestoreTests
     [InlineData("""{"schema":1,"phase":"prepared","paths":["loop/state.json"]}""")]
     [InlineData("""{"schema":1,"phase":"prepared","paths":["board.sqlite3","board.sqlite3"]}""")]
     [InlineData("""{"schema":1,"phase":"prepared","paths":[]}""")]
+    [InlineData("""{"schema":1,"phase":"prepared","paths":["board.sqlite3"],"backed_up":{}}""")]
+    [InlineData("""{"schema":1,"phase":"prepared","paths":["board.sqlite3"],"backed_up":[1]}""")]
+    [InlineData("""{"schema":1,"phase":"prepared","paths":["board.sqlite3"],"backed_up":["../escape"]}""")]
+    [InlineData("""{"schema":1,"phase":"prepared","paths":["board.sqlite3"],"backed_up":["board.sqlite3","board.sqlite3"]}""")]
+    [InlineData("""{"schema":1,"phase":"prepared","paths":["board.sqlite3"],"backed_up":["rules.json"]}""")]
     public void JournalCodecRejectsMalformedJournalText(string json)
     {
+        // Arrange
+        var text = json;
+
         // Act
-        var error = Assert.Throws<FleetException>(() => BackupRestoreJournalCodec.Parse(json));
+        var error = Assert.Throws<FleetException>(() => BackupRestoreJournalCodec.Parse(text));
 
         // Assert
         Assert.Equal("restore_failed", error.Code);
@@ -153,7 +180,7 @@ public sealed class FleetBackupRestoreTests
 
     // Boundary kind (R-0003): state-based unit test.
     [Fact]
-    public void DefaultRestoreJournalPathStaysOutsideTheTargetAndHasAStableName()
+    public void DefaultRestoreJournalPathLivesOnTheTargetVolumeBesideTheFleetDirectory()
     {
         // Arrange
         using var temp = new TempDirectory();
@@ -163,14 +190,17 @@ public sealed class FleetBackupRestoreTests
         var journalPath = FleetRoot.BackupRestoreJournalPath(root);
 
         // Assert
-        Assert.StartsWith(FleetRoot.BackupRestoreDirectory, journalPath, StringComparison.Ordinal);
+        var restoreDirectory = FleetRoot.BackupRestoreDirectory(root);
+        Assert.Equal(Path.Combine(root, FleetRoot.BackupRestoreDirectoryName), restoreDirectory);
+        Assert.Equal(restoreDirectory, Path.GetDirectoryName(journalPath));
+        Assert.Equal(Path.GetPathRoot(root), Path.GetPathRoot(journalPath));
+        Assert.False(restoreDirectory.StartsWith(FleetRoot.FleetDirPath(root), StringComparison.Ordinal));
         Assert.EndsWith(".journal", journalPath, StringComparison.Ordinal);
-        Assert.False(journalPath.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.Ordinal));
     }
 
     // Boundary kind (R-0003): state-based unit test.
     [Fact]
-    public void DefaultRestoreRollbackPathStaysOutsideTheTargetAndHasAStableName()
+    public void DefaultRestoreRollbackPathLivesOnTheTargetVolumeBesideTheFleetDirectory()
     {
         // Arrange
         using var temp = new TempDirectory();
@@ -180,9 +210,12 @@ public sealed class FleetBackupRestoreTests
         var rollbackPath = FleetRoot.BackupRollbackPath(root);
 
         // Assert
-        Assert.StartsWith(FleetRoot.BackupRestoreDirectory, rollbackPath, StringComparison.Ordinal);
+        var restoreDirectory = FleetRoot.BackupRestoreDirectory(root);
+        Assert.Equal(Path.Combine(root, FleetRoot.BackupRestoreDirectoryName), restoreDirectory);
+        Assert.Equal(restoreDirectory, Path.GetDirectoryName(rollbackPath));
+        Assert.Equal(Path.GetPathRoot(root), Path.GetPathRoot(rollbackPath));
+        Assert.False(restoreDirectory.StartsWith(FleetRoot.FleetDirPath(root), StringComparison.Ordinal));
         Assert.EndsWith(".rollback", rollbackPath, StringComparison.Ordinal);
-        Assert.False(rollbackPath.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.Ordinal));
     }
 
     // Boundary kind (R-0003): state-based unit test.
@@ -333,6 +366,7 @@ public sealed class FleetBackupRestoreTests
         {
             Phase = RestorePhase.Stashed,
             Paths = ["attachments", "board.sqlite3", "rules.json"],
+            BackedUpPaths = ["attachments", "board.sqlite3"],
         };
         store.Write(root, expected);
 
@@ -343,6 +377,7 @@ public sealed class FleetBackupRestoreTests
         Assert.NotNull(journal);
         Assert.Equal(expected.Phase, journal.Phase);
         Assert.Equal(expected.Paths, journal.Paths);
+        Assert.Equal(expected.BackedUpPaths, journal.BackedUpPaths);
         var journalPath = FleetRoot.BackupRestoreJournalPath(root, restoreDirectory);
         Assert.True(File.Exists(journalPath));
     }
@@ -1402,6 +1437,188 @@ public sealed class FleetBackupRestoreTests
         Assert.Contains("rollback failed", error.Message, StringComparison.Ordinal);
         Assert.True(File.Exists(FleetRoot.BackupRestoreJournalPath(root, restoreDirectory, false)));
         Assert.True(Directory.Exists(rollbackPath));
+    }
+
+    // Boundary kind (R-0003): collaboration failure-injection test at the filesystem boundary.
+    [Fact]
+    public void RecoverAfterPartialRollbackRestoresRemainingBackupAndPreservesRestoredPaths()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var root = Path.Combine(temp.Root, "target");
+        WriteText(root, ".fleet/board.sqlite3", "old board");
+        WriteText(root, ".fleet/attachments/T-0001/A-old", "old attachment");
+        WriteText(root, ".fleet/postmortems.json", "old postmortems");
+        var restoreDirectory = Path.Combine(temp.Root, "restore");
+        var rollbackPath = FleetRoot.BackupRollbackPath(root, restoreDirectory, false);
+        WriteText(rollbackPath, "rules.json", "old rules");
+        var files = TestFiles.FileSystem;
+        var store = new FileBackupRestoreJournalStore(files, restoreDirectory, false);
+        store.Write(root, new BackupRestoreJournal
+        {
+            Phase = RestorePhase.Stashed,
+            Paths = ["attachments", "board.sqlite3", "postmortems.json", "rules.json"],
+            BackedUpPaths = ["attachments", "board.sqlite3", "postmortems.json", "rules.json"],
+        });
+        var target = CreateTarget(files, store, temp, root, restoreDirectory);
+
+        // Act
+        target.RecoverInterruptedRestore(root);
+
+        // Assert
+        Assert.Equal("old board", File.ReadAllText(FleetRoot.BoardPath(root)));
+        Assert.Equal("old attachment", File.ReadAllText(J(root, "attachments/T-0001/A-old")));
+        Assert.Equal("old postmortems", File.ReadAllText(J(root, "postmortems.json")));
+        Assert.Equal("old rules", File.ReadAllText(FleetRoot.RulesPath(root)));
+        Assert.False(Directory.Exists(rollbackPath));
+        Assert.False(File.Exists(FleetRoot.BackupRestoreJournalPath(root, restoreDirectory, false)));
+    }
+
+    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    [Fact]
+    public void RecoverAfterPartialRollbackPreservesAllRestoredPathsWhenBackupsAreAlreadyConsumed()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var root = Path.Combine(temp.Root, "target");
+        WriteText(root, ".fleet/board.sqlite3", "old board");
+        WriteText(root, ".fleet/attachments/T-0001/A-old", "old attachment");
+        var restoreDirectory = Path.Combine(temp.Root, "restore");
+        var rollbackPath = FleetRoot.BackupRollbackPath(root, restoreDirectory, false);
+        Directory.CreateDirectory(rollbackPath);
+        var files = TestFiles.FileSystem;
+        var store = new FileBackupRestoreJournalStore(files, restoreDirectory, false);
+        store.Write(root, new BackupRestoreJournal
+        {
+            Phase = RestorePhase.Stashed,
+            Paths = ["attachments", "board.sqlite3"],
+            BackedUpPaths = ["attachments", "board.sqlite3"],
+        });
+        var target = CreateTarget(files, store, temp, root, restoreDirectory);
+
+        // Act
+        target.RecoverInterruptedRestore(root);
+
+        // Assert
+        Assert.Equal("old board", File.ReadAllText(FleetRoot.BoardPath(root)));
+        Assert.Equal("old attachment", File.ReadAllText(J(root, "attachments/T-0001/A-old")));
+        Assert.False(Directory.Exists(rollbackPath));
+        Assert.False(File.Exists(FleetRoot.BackupRestoreJournalPath(root, restoreDirectory, false)));
+    }
+
+    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    [Fact]
+    public void RecoverAfterInjectedRollbackFailureRestoresOriginalBoardAttachmentsAndDurableState()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var root = Path.Combine(temp.Root, "target");
+        var staging = Path.Combine(temp.Root, "staging");
+        WriteText(root, ".fleet/board.sqlite3", "old board");
+        WriteText(root, ".fleet/attachments/T-0001/A-old", "old attachment");
+        WriteText(root, ".fleet/rules.json", "old rules");
+        WriteText(root, ".fleet/postmortems.json", "old postmortems");
+        var boardBytes = CreateMinimalBoardBytes(temp.Root);
+        WriteBytes(staging, "board.sqlite3", boardBytes);
+        WriteText(staging, "rules.json", "new rules");
+        WriteText(staging, "attachments/T-0002/A-new", "new attachment");
+        var plan = Plan(
+            new BackupArchiveEntry("board.sqlite3", boardBytes),
+            new BackupArchiveEntry("rules.json", "new rules"u8.ToArray()),
+            new BackupArchiveEntry("attachments/T-0002/A-new", "new attachment"u8.ToArray()));
+        var rulesPath = FleetRoot.RulesPath(root);
+        var installFailed = false;
+        var rollbackFailed = false;
+        var restoreDirectory = Path.Combine(temp.Root, "restore");
+        var rollbackPath = FleetRoot.BackupRollbackPath(root, restoreDirectory, false);
+        var files = new BackupTestFileSystem
+        {
+            BeforeMoveWithoutOverwrite = (source, destination) =>
+            {
+                if (!installFailed && string.Equals(destination, rulesPath, StringComparison.Ordinal))
+                {
+                    installFailed = true;
+                    return new IOException("injected swap failure");
+                }
+
+                if (!rollbackFailed
+                    && source.StartsWith(rollbackPath, StringComparison.Ordinal)
+                    && string.Equals(destination, rulesPath, StringComparison.Ordinal))
+                {
+                    rollbackFailed = true;
+                    return new IOException("injected rollback failure");
+                }
+
+                return null;
+            },
+        };
+        var store = new FileBackupRestoreJournalStore(files, restoreDirectory, false);
+        var target = CreateTarget(files, store, temp, root, restoreDirectory);
+        _ = Record.Exception(() => target.ApplyReplace(root, staging, plan));
+
+        // Act
+        target.RecoverInterruptedRestore(root);
+
+        // Assert
+        Assert.Equal("old board", File.ReadAllText(FleetRoot.BoardPath(root)));
+        Assert.Equal("old attachment", File.ReadAllText(J(root, "attachments/T-0001/A-old")));
+        Assert.Equal("old rules", File.ReadAllText(FleetRoot.RulesPath(root)));
+        Assert.Equal("old postmortems", File.ReadAllText(J(root, "postmortems.json")));
+        Assert.False(File.Exists(J(root, "attachments/T-0002/A-new")));
+        Assert.False(Directory.Exists(rollbackPath));
+        Assert.False(File.Exists(FleetRoot.BackupRestoreJournalPath(root, restoreDirectory, false)));
+    }
+
+    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    [Fact]
+    public void RecoverWithoutJournalAndRestoreDirectoryIsANoOp()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var root = Path.Combine(temp.Root, "target");
+        Directory.CreateDirectory(root);
+        var target = new SqliteBoardReplaceTarget(TestFiles.FileSystem);
+
+        // Act
+        target.RecoverInterruptedRestore(root);
+
+        // Assert
+        Assert.False(Directory.Exists(FleetRoot.BackupRestoreDirectory(root)));
+        Assert.False(Directory.Exists(FleetRoot.BackupRollbackPath(root)));
+    }
+
+    // Boundary kind (R-0003): collaboration failure-injection test at the filesystem boundary.
+    [Fact]
+    public void ApplyReplaceSwallowsDefaultRestoreDirectoryCleanupFailure()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var root = Path.Combine(temp.Root, "target");
+        var staging = Path.Combine(temp.Root, "staging");
+        Directory.CreateDirectory(root);
+        var boardBytes = CreateMinimalBoardBytes(temp.Root);
+        WriteBytes(staging, "board.sqlite3", boardBytes);
+        var plan = Plan(new BackupArchiveEntry("board.sqlite3", boardBytes));
+        var restoreDirectory = FleetRoot.BackupRestoreDirectory(root);
+        var files = new BackupTestFileSystem
+        {
+            BeforeDeleteDirectory = (path, recursive) =>
+                recursive && string.Equals(path, restoreDirectory, StringComparison.Ordinal)
+                    ? new IOException("injected restore directory cleanup failure")
+                    : null,
+        };
+        var target = new SqliteBoardReplaceTarget(
+            files,
+            new FileBackupRestoreJournalStore(files),
+            new StubStagedBoardValidator());
+
+        // Act
+        target.ApplyReplace(root, staging, plan);
+
+        // Assert
+        Assert.True(File.Exists(FleetRoot.BoardPath(root)));
+        Assert.False(File.Exists(FleetRoot.BackupRestoreJournalPath(root)));
+        Assert.True(Directory.Exists(restoreDirectory));
     }
 
     // Boundary kind (R-0003): collaboration failure-injection test with a journal store.

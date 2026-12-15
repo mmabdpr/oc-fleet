@@ -1579,6 +1579,8 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
         return import.Import(Required(parameters, "archive"), ReplaceRequested(parameters));
     }
 
+    // The plugin tool exposes only the canonical replace option; force stays
+    // an accepted engine-dispatch alias for existing command-line callers.
     private static bool ReplaceRequested(JsonElement parameters) =>
         (ParamBool(parameters, "replace") ?? false) || (ParamBool(parameters, "force") ?? false);
 

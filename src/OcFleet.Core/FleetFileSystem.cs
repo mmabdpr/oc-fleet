@@ -178,17 +178,20 @@ public sealed class SystemFleetFileSystem : IFleetFileSystem
 
     private void CopyAndDeleteDirectory(string source, string destination)
     {
-        var created = false;
+        // Copy into a sibling temporary directory on the destination volume and
+        // rename only after the copy is complete. Recovery can then never mistake
+        // a partial copy for a complete backup or restored directory.
+        var partial = $"{destination}.partial-{Guid.NewGuid():N}";
         try
         {
-            Directory.CreateDirectory(destination);
-            created = true;
-            CopyDirectoryContents(source, destination);
+            Directory.CreateDirectory(partial);
+            CopyDirectoryContents(source, partial);
+            Directory.Move(partial, destination);
             Directory.Delete(source, recursive: true);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
-            TryDeletePartialDirectory(destination, created);
+            TryDeletePartialDirectory(partial);
             throw;
         }
     }
@@ -210,15 +213,12 @@ public sealed class SystemFleetFileSystem : IFleetFileSystem
         }
     }
 
-    private void TryDeletePartialDirectory(string destination, bool created)
+    private void TryDeletePartialDirectory(string partial)
     {
         try
         {
-            _beforePartialMoveDelete?.Invoke(destination);
-            if (created)
-            {
-                Directory.Delete(destination, recursive: true);
-            }
+            _beforePartialMoveDelete?.Invoke(partial);
+            Directory.Delete(partial, recursive: true);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {

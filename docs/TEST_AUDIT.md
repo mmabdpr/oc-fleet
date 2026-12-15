@@ -14,7 +14,7 @@ than one non-trivial behavior of our own code.
   three shared contract modules whose contract cases are included in the 1,310
   plugin cases, plus setup/support files.
 - Verification: measured on this revision. `dotnet test --list-tests` lists
-  2,767 cases; the plugin node suite runs 1,020 cases and the JSX suite 290
+  2,778 cases; the plugin node suite runs 1,020 cases and the JSX suite 290
   cases. .NET inventory counts are declaration counts (`[Fact]` plus
   `[Theory]`); plugin inventory counts are run cases, with shared contract
   registrations counted on the contract rows and one-off contract-module cases
@@ -53,7 +53,7 @@ listed once and its groups are named in the group column.
 
 | Area | Files | Cases | Dominant kinds | Integrated clusters |
 | --- | --- | --- | --- | --- |
-| .NET tests | 71 | 2,767 | unit, collaboration, contract, thin boundary | 0 |
+| .NET tests | 71 | 2,778 | unit, collaboration, contract, thin boundary | 0 |
 | Plugin tests | 37 | 1,310 (1,020 node + 290 JSX) | unit, collaboration, contract, thin boundary | 0 |
 
 The .NET suite has no open integrated cluster: A1, A3, A6, and A8 are closed.
@@ -268,7 +268,7 @@ ownership map below.
 
 Counts are `[Fact]` plus `[Theory]` declarations per file, measured with
 `rg -c '^\s*\[(Fact|Theory)'`; `dotnet test --list-tests` expands the theories
-and contract subclasses into the 2,767 cases in the summary.
+and contract subclasses into the 2,778 cases in the summary.
 
 | File | Group / class | Count | Kind(s) | Note |
 | --- | --- | --- | --- | --- |
@@ -307,7 +307,7 @@ and contract subclasses into the 2,767 cases in the summary.
 | `FleetBackupImportTests.cs` | validator, preconditions, path/checksum/schema, apply | 55 | Unit / Collaboration / Boundary | Manifest and entry validation units, archive path canonicalization and containment units, target-state inspection, apply-time non-empty target refusal, adapter contract cases over real filesystem and SQLite, failure-injection rollback cleanup that preserves concurrent foreign files and directories, and import wrapper preconditions. |
 | `FleetBackupIntegrationTests.cs` | export/import round-trip, staging, SQLite, attachments, replace restore | 37 | Boundary | Real zip, staging filesystem, SQLite snapshot/migration, attachment store round-trip, deterministic archive, concurrent lock rejection, rejected-import cleanup, composition-root injected-filesystem wiring, explicit replace restore with lock, rollback, interrupted-restore recovery, and cross-volume directory moves. |
 | `FleetBackupRestoreHandlerTests.cs` | replace restore handler pipeline and guardrails | 12 | Collaboration / Contract | Recording archive, validator, replace-target, lock, and recovery ports drive replace ordering, non-empty target guard, failure cleanup, wrapper delegation, and plain-import recovery under lock; one guardrail asserts failure-injection rollback ordering. |
-| `FleetBackupRestoreTests.cs` | restore journal, paths, lock, and replace adapter | 54 | Unit / Collaboration / Contract | State-based unit transitions and codec for the restore journal, stable restore paths outside the target, safe optional reads, error mapping, lock behavior, export journal refusal, replace-target failure injection, and real SQLite/filesystem swap, rollback, and recovery contracts. |
+| `FleetBackupRestoreTests.cs` | restore journal, paths, lock, and replace adapter | 60 | Unit / Collaboration / Contract | State-based unit transitions and codec for the restore journal, same-volume restore paths beside `.fleet`, safe optional reads, error mapping, lock behavior, export journal refusal, replace-target failure injection, and real SQLite/filesystem swap, rollback, and idempotent recovery contracts. |
 | `FleetBackupTests.cs` | backup path and plan rules | 12 | Unit | Pure path safety, allowlists, path length, sorted manifest planning, and duplicate or empty-entry rejection. |
 | `FleetBoardCoverageTests.cs` | board write/read | 34 | Unit | Add/update/refine/dependencies/list/get on a real SQLite fixture. |
 | `FleetCapacityTests.cs` | capacity decisions; real OS facts | 35 | Unit / Boundary | Thirty-four pure decisions plus `DetectMapsRealMemoryAndDriveFreeSpace`. |

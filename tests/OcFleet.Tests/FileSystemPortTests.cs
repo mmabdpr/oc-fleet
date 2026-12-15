@@ -278,8 +278,8 @@ public sealed class FileSystemPortTests
     }
 
     // Boundary kind (R-0003): contract test at the real filesystem boundary.
-    // Staging, rollback, and backup trees live outside the target root, so a
-    // directory swap must fall back to copying when the OS reports EXDEV.
+    // A directory swap that cannot rename atomically must fall back to copying
+    // when the OS reports EXDEV.
     [Fact]
     public void SystemFileSystemMoveDirectoryFallsBackToCopyWhenRenameFailsAcrossVolumes()
     {
@@ -373,6 +373,9 @@ public sealed class FileSystemPortTests
         Assert.Equal("injected copy failure", error.Message);
         Assert.Equal("attachment", File.ReadAllText(Path.Combine(source, "A-1")));
         Assert.False(files.DirectoryExists(destination));
+        Assert.DoesNotContain(
+            Directory.EnumerateFileSystemEntries(temp.Root),
+            entry => Path.GetFileName(entry).StartsWith("attachments.partial-", StringComparison.Ordinal));
     }
 
     // Boundary kind (R-0003): contract test at the real filesystem boundary.

@@ -159,7 +159,7 @@ public sealed class FleetBackupIntegrationTests
         WriteFile(root, ".fleet/sync/sync.lock", string.Empty);
         WriteFile(root, ".fleet/fleet.sock", "socket");
 
-        SqliteConnection.ClearAllPools();
+        ClearBoardPool(FleetRoot.BoardPath(root));
         var before = HashTree(Path.Combine(root, FleetRoot.FleetDir));
         var archive = Path.Combine(root, "exports", "fleet.zip");
         var handler = CreateHandler();
@@ -177,7 +177,7 @@ public sealed class FleetBackupIntegrationTests
         Assert.Equal(FleetBackupFormat.Format, result.Format);
         Assert.False(result.IncludesConfig);
         Assert.Empty(result.Warnings);
-        SqliteConnection.ClearAllPools();
+        ClearBoardPool(FleetRoot.BoardPath(root));
         Assert.Equal(
             before,
             HashTree(Path.Combine(root, FleetRoot.FleetDir)));
@@ -301,6 +301,7 @@ public sealed class FleetBackupIntegrationTests
         new FleetConfig { BaseBranch = "main", OpencodeBin = "/workspace/tools/opencode" }.Save(root, files);
         var archive = Path.Combine(root, "exports", "configured.zip");
         var handler = CreateHandler();
+        ClearBoardPool(FleetRoot.BoardPath(root));
 
         // Act
         var result = FleetBackupExport.Execute(
@@ -422,7 +423,7 @@ public sealed class FleetBackupIntegrationTests
             MediaType = "text/plain",
             Content = "missing bytes"u8.ToArray(),
         });
-        SqliteConnection.ClearAllPools();
+        ClearBoardPool(FleetRoot.BoardPath(root));
         File.Delete(Path.Combine(root, attachment.StoragePath));
         var before = HashTree(Path.Combine(root, FleetRoot.FleetDir));
         var archive = Path.Combine(root, "missing.zip");
@@ -457,7 +458,7 @@ public sealed class FleetBackupIntegrationTests
             MediaType = "text/plain",
             Content = "attachment bytes"u8.ToArray(),
         });
-        SqliteConnection.ClearAllPools();
+        ClearBoardPool(FleetRoot.BoardPath(root));
         File.WriteAllBytes(Path.Combine(root, attachment.StoragePath), "tampered bytes!!"u8.ToArray());
         var before = HashTree(Path.Combine(root, FleetRoot.FleetDir));
         var archive = Path.Combine(root, "corrupt.zip");
@@ -618,11 +619,11 @@ public sealed class FleetBackupIntegrationTests
         using var temp = new TempDirectory();
         var root = temp.Root;
         _ = CreateBoard(root).AddTask(new AddTaskRequest { Title = "Empty wal" });
-        SqliteConnection.ClearAllPools();
         var databasePath = FleetRoot.BoardPath(root);
+        ClearBoardPool(databasePath);
         var emptyWal = databasePath + "-wal";
         File.WriteAllBytes(emptyWal, []);
-        SqliteConnection.ClearAllPools();
+        ClearBoardPool(databasePath);
         var before = HashTree(Path.Combine(root, FleetRoot.FleetDir));
 
         // Act
@@ -644,8 +645,8 @@ public sealed class FleetBackupIntegrationTests
         using var temp = new TempDirectory();
         var root = temp.Root;
         _ = CreateBoard(root).AddTask(new AddTaskRequest { Title = "Wal task" });
-        SqliteConnection.ClearAllPools();
         var databasePath = FleetRoot.BoardPath(root);
+        ClearBoardPool(databasePath);
         byte[] snapshotBytes;
         using (var writer = new SqliteConnection($"Data Source={databasePath};Pooling=False"))
         {
@@ -701,6 +702,7 @@ public sealed class FleetBackupIntegrationTests
 
         var archive = Path.Combine(root, "exports", "cleared-owner.zip");
         var handler = CreateHandler();
+        ClearBoardPool(FleetRoot.BoardPath(root));
 
         // Act
         _ = FleetBackupExport.Execute(
@@ -902,6 +904,7 @@ public sealed class FleetBackupIntegrationTests
         }
 
         var archive = Path.Combine(temp.Root, "exports", "fleet.zip");
+        ClearBoardPool(FleetRoot.BoardPath(sourceRoot));
         var exportResult = FleetBackupExport.Execute(
             archive,
             new ExportFleetQuery { Root = sourceRoot, IncludeConfig = true },
@@ -1072,7 +1075,7 @@ public sealed class FleetBackupIntegrationTests
             _ = database.SaveChanges();
         }
 
-        SqliteConnection.ClearAllPools();
+        ClearBoardPool(FleetRoot.BoardPath(sourceRoot));
         var archive = Path.Combine(temp.Root, "legacy.zip");
         var sourceDatabase = Path.Combine(temp.Root, "legacy.sqlite3");
         File.Copy(FleetRoot.BoardPath(sourceRoot), sourceDatabase);
@@ -1255,6 +1258,7 @@ public sealed class FleetBackupIntegrationTests
             Content = "attachment bytes"u8.ToArray(),
         });
         var exportArchive = Path.Combine(temp.Root, "export.zip");
+        ClearBoardPool(FleetRoot.BoardPath(sourceRoot));
         _ = FleetBackupExport.Execute(
             exportArchive,
             new ExportFleetQuery { Root = sourceRoot },
@@ -1369,6 +1373,7 @@ public sealed class FleetBackupIntegrationTests
         _ = new FleetRules(sourceRoot, TestClocks.Real(), TestFiles.FileSystem)
             .Add("Replacement rule", "Replacement rule text.");
         var archive = Path.Combine(temp.Root, "replace.zip");
+        ClearBoardPool(FleetRoot.BoardPath(sourceRoot));
         _ = FleetBackupExport.Execute(
             archive,
             new ExportFleetQuery { Root = sourceRoot },
@@ -1431,6 +1436,7 @@ public sealed class FleetBackupIntegrationTests
 
         Assert.False(File.Exists(FleetRoot.BackupRestoreJournalPath(targetRoot)));
         Assert.False(Directory.Exists(FleetRoot.BackupRollbackPath(targetRoot)));
+        Assert.False(Directory.Exists(FleetRoot.BackupRestoreDirectory(targetRoot)));
         Assert.False(Directory.Exists(FleetRoot.BackupStagingPath(targetRoot)));
     }
 
@@ -1446,6 +1452,7 @@ public sealed class FleetBackupIntegrationTests
         WriteFile(sourceRoot, ".fleet/config.json", """{"source":true}""");
         WriteFile(sourceRoot, ".fleet/sync/config.json", """{"sync":"source"}""");
         var archive = Path.Combine(temp.Root, "with-config.zip");
+        ClearBoardPool(FleetRoot.BoardPath(sourceRoot));
         _ = FleetBackupExport.Execute(
             archive,
             new ExportFleetQuery { Root = sourceRoot, IncludeConfig = true },
@@ -1803,6 +1810,7 @@ public sealed class FleetBackupIntegrationTests
             Path.Combine(FleetRoot.FleetDirPath(targetRoot), AttachmentRules.DirectoryName),
             Path.Combine(rollbackPath, AttachmentRules.DirectoryName));
         File.Move(FleetRoot.RulesPath(targetRoot), Path.Combine(rollbackPath, FleetRoot.RulesName));
+        ClearBoardPool(FleetRoot.BoardPath(newRoot));
         File.Copy(FleetRoot.BoardPath(newRoot), FleetRoot.BoardPath(targetRoot));
         CopyDirectory(
             Path.Combine(FleetRoot.FleetDirPath(newRoot), AttachmentRules.DirectoryName),
@@ -1924,6 +1932,7 @@ public sealed class FleetBackupIntegrationTests
             Path.Combine(FleetRoot.FleetDirPath(targetRoot), AttachmentRules.DirectoryName),
             Path.Combine(rollbackPath, AttachmentRules.DirectoryName));
         File.Move(FleetRoot.RulesPath(targetRoot), Path.Combine(rollbackPath, FleetRoot.RulesName));
+        ClearBoardPool(FleetRoot.BoardPath(newRoot));
         File.Copy(FleetRoot.BoardPath(newRoot), FleetRoot.BoardPath(targetRoot));
         CopyDirectory(
             Path.Combine(FleetRoot.FleetDirPath(newRoot), AttachmentRules.DirectoryName),
@@ -1990,6 +1999,7 @@ public sealed class FleetBackupIntegrationTests
         var board = CreateBoard(sourceRoot);
         _ = board.AddTask(new AddTaskRequest { Title = "Base task", Acceptance = "base", Ready = true });
         _ = new FleetRules(sourceRoot, TestClocks.Real(), TestFiles.FileSystem).Add("Base rule", "Base rule text.");
+        ClearBoardPool(FleetRoot.BoardPath(sourceRoot));
         var archive = Path.Combine(directory, "valid-" + Guid.NewGuid().ToString("N") + ".zip");
         _ = FleetBackupExport.Execute(
             archive,
@@ -2026,6 +2036,7 @@ public sealed class FleetBackupIntegrationTests
             Content = "new attachment"u8.ToArray(),
         });
         _ = new FleetRules(sourceRoot, TestClocks.Real(), TestFiles.FileSystem).Add("Replacement rule", "Replacement rule text.");
+        ClearBoardPool(FleetRoot.BoardPath(sourceRoot));
         var archive = Path.Combine(directory, "replace-" + Guid.NewGuid().ToString("N") + ".zip");
         _ = FleetBackupExport.Execute(
             archive,
@@ -2247,7 +2258,6 @@ public sealed class FleetBackupIntegrationTests
         public void Dispose()
         {
             Connection.Dispose();
-            SqliteConnection.ClearAllPools();
             try
             {
                 Directory.Delete(_directory, recursive: true);
@@ -2277,7 +2287,7 @@ public sealed class FleetBackupIntegrationTests
 
         public void Dispose()
         {
-            SqliteConnection.ClearAllPools();
+            ClearBoardPool(FleetRoot.BoardPath(Root));
             try
             {
                 Directory.Delete(Root, recursive: true);

@@ -41,9 +41,9 @@ public static class FleetRoot
     public const string BackupStagingDirectoryName = "oc-fleet-backup-staging";
 
     /// <summary>
-    /// Name of the temporary parent for per-root restore journals and rollback
-    /// trees. Both live outside the target root so recovery never relies on a
-    /// partially replaced target tree for bookkeeping.
+    /// Name of the per-root restore directory placed beside <c>.fleet</c>.
+    /// Keeping journals and rollback trees inside the target root keeps stash
+    /// and restore moves on the same volume as the live state.
     /// </summary>
     public const string BackupRestoreDirectoryName = "oc-fleet-backup-restore";
 
@@ -152,10 +152,13 @@ public static class FleetRoot
         Path.Combine(Path.GetTempPath(), BackupStagingDirectoryName);
 
     /// <summary>
-    /// Temporary parent for per-root restore journals and rollback trees.
+    /// Per-root directory holding restore journals and rollback trees. It is
+    /// placed beside <c>.fleet</c> inside the target root so journal writes and
+    /// stash moves stay on the same filesystem as the live board and can use
+    /// atomic renames instead of cross-volume copies.
     /// </summary>
-    public static string BackupRestoreDirectory =>
-        Path.Combine(Path.GetTempPath(), BackupRestoreDirectoryName);
+    public static string BackupRestoreDirectory(string root) =>
+        Path.Combine(root, BackupRestoreDirectoryName);
 
     /// <summary>
     /// True when the default platform filesystem comparison folds ASCII case
@@ -184,7 +187,7 @@ public static class FleetRoot
 
     /// <summary>Journal marker path for a replace restore into <paramref name="root"/>.</summary>
     public static string BackupRestoreJournalPath(string root) =>
-        BackupRestoreJournalPath(root, BackupRestoreDirectory, CaseInsensitivePaths);
+        BackupRestoreJournalPath(root, BackupRestoreDirectory(root), CaseInsensitivePaths);
 
     internal static string BackupRestoreJournalPath(string root, string restoreDirectory) =>
         BackupRestoreJournalPath(root, restoreDirectory, CaseInsensitivePaths);
@@ -197,7 +200,7 @@ public static class FleetRoot
 
     /// <summary>Rollback tree path for a replace restore into <paramref name="root"/>.</summary>
     public static string BackupRollbackPath(string root) =>
-        BackupRollbackPath(root, BackupRestoreDirectory, CaseInsensitivePaths);
+        BackupRollbackPath(root, BackupRestoreDirectory(root), CaseInsensitivePaths);
 
     internal static string BackupRollbackPath(string root, string restoreDirectory) =>
         BackupRollbackPath(root, restoreDirectory, CaseInsensitivePaths);

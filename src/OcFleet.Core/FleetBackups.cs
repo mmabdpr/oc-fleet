@@ -810,8 +810,13 @@ public sealed record BackupRestoreJournal
 
     public IReadOnlyList<string> Paths { get; init; } = [];
 
+    public IReadOnlyList<string> BackedUpPaths { get; init; } = [];
+
     public BackupRestoreJournal Advance(RestorePhase next)
     {
+        // Schema 1 stays backward compatible: older journals without backed_up
+        // parse with an empty list, and new journals always persist the paths
+        // that existed before stashing so recovery is idempotent.
         var allowed = (Phase, next) switch
         {
             (RestorePhase.Prepared, RestorePhase.Stashed or RestorePhase.RolledBack) => true,
@@ -834,6 +839,7 @@ public sealed record BackupRestoreJournal
 public static class BackupRestoreJournalCodec
 {
     private static readonly string[] JournalProperties = ["schema", "phase", "paths"];
+    private static readonly string[] OptionalJournalProperties = ["backed_up"];
 
     public static string Serialize(BackupRestoreJournal journal)
     {
@@ -847,6 +853,7 @@ public static class BackupRestoreJournalCodec
             schema = journal.Schema,
             phase = PhaseCode(journal.Phase),
             paths = journal.Paths,
+            backed_up = journal.BackedUpPaths,
         };
         return JsonSerializer.Serialize(payload, FleetJson.Options);
     }
@@ -927,11 +934,48 @@ public static class BackupRestoreJournalCodec
                 throw Invalid("restore paths are required");
             }
 
+            var backedUpPaths = new List<string>();
+            if (root.TryGetProperty("backed_up", out var backedUpElement))
+            {
+                if (backedUpElement.ValueKind != JsonValueKind.Array)
+                {
+                    throw Invalid("restore backed_up paths must be an array");
+                }
+
+                var backedUpSeen = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var item in backedUpElement.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.String)
+                    {
+                        throw Invalid("restore backed_up paths must contain strings");
+                    }
+
+                    var path = item.GetString()!;
+                    if (!IsJournalPath(path))
+                    {
+                        throw Invalid($"restore backed_up path is not allowed: {path}");
+                    }
+
+                    if (!backedUpSeen.Add(path))
+                    {
+                        throw Invalid($"duplicate restore backed_up path: {path}");
+                    }
+
+                    if (!seen.Contains(path))
+                    {
+                        throw Invalid($"restore backed_up path is not listed in paths: {path}");
+                    }
+
+                    backedUpPaths.Add(path);
+                }
+            }
+
             return new BackupRestoreJournal
             {
                 Schema = schema,
                 Phase = phase,
                 Paths = paths,
+                BackedUpPaths = backedUpPaths,
             };
         }
     }
@@ -983,7 +1027,8 @@ public static class BackupRestoreJournalCodec
     {
         foreach (var property in element.EnumerateObject())
         {
-            if (!JournalProperties.Contains(property.Name, StringComparer.Ordinal))
+            if (!JournalProperties.Contains(property.Name, StringComparer.Ordinal)
+                && !OptionalJournalProperties.Contains(property.Name, StringComparer.Ordinal))
             {
                 throw Invalid($"unexpected restore journal property: {property.Name}");
             }
@@ -1014,11 +1059,11 @@ public interface IBackupRestoreJournalStore
 public sealed class FileBackupRestoreJournalStore : IBackupRestoreJournalStore
 {
     private readonly IFleetFileSystem _files;
-    private readonly string _restoreDirectory;
+    private readonly string? _restoreDirectory;
     private readonly bool _caseInsensitive;
 
     public FileBackupRestoreJournalStore(IFleetFileSystem files)
-        : this(files, FleetRoot.BackupRestoreDirectory, FleetRoot.CaseInsensitivePaths)
+        : this(files, null, FleetRoot.CaseInsensitivePaths)
     {
     }
 
@@ -1029,7 +1074,7 @@ public sealed class FileBackupRestoreJournalStore : IBackupRestoreJournalStore
 
     internal FileBackupRestoreJournalStore(
         IFleetFileSystem files,
-        string restoreDirectory,
+        string? restoreDirectory,
         bool caseInsensitive)
     {
         _files = files;
@@ -1037,20 +1082,24 @@ public sealed class FileBackupRestoreJournalStore : IBackupRestoreJournalStore
         _caseInsensitive = caseInsensitive;
     }
 
+    private string RestoreDirectory(string root) =>
+        _restoreDirectory ?? FleetRoot.BackupRestoreDirectory(root);
+
     public BackupRestoreJournal? Read(string root)
     {
-        var path = FleetRoot.BackupRestoreJournalPath(root, _restoreDirectory, _caseInsensitive);
+        var path = FleetRoot.BackupRestoreJournalPath(root, RestoreDirectory(root), _caseInsensitive);
         var text = OptionalReads.ReadAllText(_files, path);
         return text is null ? null : BackupRestoreJournalCodec.Parse(text);
     }
 
     public void Write(string root, BackupRestoreJournal journal)
     {
-        var path = FleetRoot.BackupRestoreJournalPath(root, _restoreDirectory, _caseInsensitive);
+        var restoreDirectory = RestoreDirectory(root);
+        var path = FleetRoot.BackupRestoreJournalPath(root, restoreDirectory, _caseInsensitive);
         var temporary = $"{path}.tmp-{Guid.NewGuid():N}";
         try
         {
-            _files.CreatePrivateDirectory(_restoreDirectory);
+            _files.CreatePrivateDirectory(restoreDirectory);
             _files.WriteAllText(temporary, BackupRestoreJournalCodec.Serialize(journal));
             _files.Move(temporary, path);
         }
@@ -1065,7 +1114,7 @@ public sealed class FileBackupRestoreJournalStore : IBackupRestoreJournalStore
 
     public void Delete(string root)
     {
-        var path = FleetRoot.BackupRestoreJournalPath(root, _restoreDirectory, _caseInsensitive);
+        var path = FleetRoot.BackupRestoreJournalPath(root, RestoreDirectory(root), _caseInsensitive);
         try
         {
             _files.DeleteFile(path);

@@ -1062,7 +1062,7 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
     private readonly IFleetFileSystem _files;
     private readonly IBackupRestoreJournalStore _journal;
     private readonly IBackupStagedBoardValidator _validator;
-    private readonly string _restoreDirectory;
+    private readonly string? _restoreDirectory;
     private readonly bool _caseInsensitive;
 
     public SqliteBoardReplaceTarget()
@@ -1075,7 +1075,7 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
             files,
             new FileBackupRestoreJournalStore(files),
             new ReplaceStagedBoardValidator(new SystemBackupFileSystem(files)),
-            FleetRoot.BackupRestoreDirectory,
+            null,
             FleetRoot.CaseInsensitivePaths)
     {
     }
@@ -1102,7 +1102,7 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
             files,
             journal,
             validator,
-            FleetRoot.BackupRestoreDirectory,
+            null,
             FleetRoot.CaseInsensitivePaths)
     {
     }
@@ -1111,7 +1111,7 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
         IFleetFileSystem files,
         IBackupRestoreJournalStore journal,
         IBackupStagedBoardValidator validator,
-        string restoreDirectory,
+        string? restoreDirectory,
         bool caseInsensitive)
     {
         _files = files;
@@ -1158,6 +1158,7 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
         if (journal is null)
         {
             RecoverStaleRollback(rollbackPath);
+            TryDeleteRestoreDirectory(root);
             return;
         }
 
@@ -1196,10 +1197,14 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
         }
 
         var rollbackPath = RollbackPath(root);
+        var managedPaths = ManagedPaths(plan);
         var journal = new BackupRestoreJournal
         {
             Phase = RestorePhase.Prepared,
-            Paths = ManagedPaths(plan),
+            Paths = managedPaths,
+            BackedUpPaths = managedPaths
+                .Where(path => PathExists(TargetPath(root, path)))
+                .ToList(),
         };
         var journalWritten = false;
         var createdDirectories = new List<string>();
@@ -1207,13 +1212,13 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
         {
             _journal.Write(root, journal);
             journalWritten = true;
-            _files.CreatePrivateDirectory(_restoreDirectory);
+            _files.CreatePrivateDirectory(RestoreDirectory(root));
             _files.CreateDirectory(rollbackPath);
             ClearBoardConnectionPool(root);
             foreach (var path in journal.Paths)
             {
                 var target = TargetPath(root, path);
-                if (!_files.DirectoryExists(target) && !_files.FileExists(target))
+                if (!PathExists(target))
                 {
                     continue;
                 }
@@ -1236,6 +1241,7 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
         {
             if (!journalWritten)
             {
+                TryDeleteRestoreDirectory(root);
                 throw RestoreFailed(exception);
             }
 
@@ -1355,7 +1361,8 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
                 RemovePath(target);
                 MovePath(backup, target);
             }
-            else if (deleteUnbacked)
+            else if (deleteUnbacked
+                     && !journal.BackedUpPaths.Contains(path, StringComparer.Ordinal))
             {
                 RemovePath(target);
             }
@@ -1431,6 +1438,9 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
         }
     }
 
+    private bool PathExists(string path) =>
+        _files.DirectoryExists(path) || _files.FileExists(path);
+
     private void CleanupArtifacts(string root, string rollbackPath)
     {
         if (_files.DirectoryExists(rollbackPath))
@@ -1439,6 +1449,28 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
         }
 
         _journal.Delete(root);
+        TryDeleteRestoreDirectory(root);
+    }
+
+    private void TryDeleteRestoreDirectory(string root)
+    {
+        if (_restoreDirectory is not null)
+        {
+            return;
+        }
+
+        var restoreDirectory = FleetRoot.BackupRestoreDirectory(root);
+        try
+        {
+            if (_files.DirectoryExists(restoreDirectory))
+            {
+                _files.DeleteDirectory(restoreDirectory, recursive: true);
+            }
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            // A leftover empty restore directory is harmless; never mask restore results.
+        }
     }
 
     private void CleanupCreatedDirectories(List<string> createdDirectories)
@@ -1468,8 +1500,11 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
         }
     }
 
+    private string RestoreDirectory(string root) =>
+        _restoreDirectory ?? FleetRoot.BackupRestoreDirectory(root);
+
     private string RollbackPath(string root) =>
-        FleetRoot.BackupRollbackPath(root, _restoreDirectory, _caseInsensitive);
+        FleetRoot.BackupRollbackPath(root, RestoreDirectory(root), _caseInsensitive);
 
     private static FleetException RestoreFailed(Exception exception) =>
         new($"cannot replace fleet state: {exception.Message}", "restore_failed");
