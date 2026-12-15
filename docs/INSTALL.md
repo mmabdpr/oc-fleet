@@ -1,0 +1,120 @@
+# Local installation
+
+The repository checkout is for development only. The OpenCode plugin that
+actually runs must be a local release installed outside the checkout, so a
+branch switch, worktree removal, or uncommitted edit cannot change the running
+plugin.
+
+## Milestone release and install
+
+At a relatively safe milestone, run this from the repository root:
+
+```sh
+./install.sh
+```
+
+The script is repeatable and performs the full local release/install:
+
+1. Publishes the C# engine to `artifacts/engine`.
+2. Installs plugin dependencies and builds the plugin GUI bundle
+   (`plugin/dist/gui-experimental.cjs`).
+3. Packages the version from `plugin/package.json` as
+   `artifacts/releases/oc-fleet-<version>/` with a matching
+   `artifacts/releases/oc-fleet-<version>.tar.gz` archive. The release contains
+   the plugin sources and built assets with production dependencies, the
+   published engine, the agent prompts, and a `RELEASE.json` version marker.
+4. Atomically replaces the installed plugin, engine, and agent prompt copies
+   under the standard local locations below, and stores the release archive in
+   the local oc-fleet data directory.
+5. Links the installed agent prompts into the OpenCode config `agents/`
+   directory and removes obsolete `fleetctl`/`fleetd` symlinks from earlier
+   installations.
+
+`install.sh` never edits `opencode.json(c)`, changes the default agent, or
+touches an existing board. It requires .NET SDK 11, Node.js 25+/npm 11+, and
+git.
+
+## Standard locations
+
+| Artifact | Standard location |
+| --- | --- |
+| Plugin | `${XDG_CONFIG_HOME:-$HOME/.config}/opencode/plugins/oc-fleet` (or `$OPENCODE_CONFIG_DIR/plugins/oc-fleet` when set) |
+| Engine | `$HOME/.local/share/oc-fleet/engine` |
+| Agent prompts | `$HOME/.local/share/oc-fleet/agents` |
+| Agent links | `${XDG_CONFIG_HOME:-$HOME/.config}/opencode/agents/` (or under `$OPENCODE_CONFIG_DIR`) |
+| Installed release archive | `$HOME/.local/share/oc-fleet/releases/oc-fleet-<version>.tar.gz` |
+| Build release archive | `artifacts/releases/oc-fleet-<version>.tar.gz` in the checkout |
+
+OpenCode discovers package directories under the global plugin directory. Keep
+the explicit entry in the global config as well so the installed package is
+selected consistently by the TUI and desktop app.
+
+## Global OpenCode configuration
+
+Configure the installed copy in your global `opencode.json(c)` using a path
+relative to the OpenCode config directory:
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": [
+    { "package": "./plugins/oc-fleet" }
+  ]
+}
+```
+
+Do not point `plugins` at the repository checkout (for example a `.../plugin`
+path inside a clone). Relative plugin paths resolve from the config file that
+contains them, so `./plugins/oc-fleet` means
+`<opencode-config-dir>/plugins/oc-fleet`.
+
+If an older global config points at the checkout, replace that entry with the
+installed relative path above. Keep a reversible backup of the config before
+editing it:
+
+```sh
+config="${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/opencode.jsonc"
+cp -p "$config" "$config.bak"
+```
+
+Change only the plugin entry and preserve unrelated settings. If your config
+uses `opencode.json` instead of `opencode.jsonc`, back up and edit that file.
+
+## Reload and verify
+
+After installing a new local release:
+
+1. Run `/reload` in OpenCode to reload plugins, commands, and agents.
+2. If the background service keeps the previous plugin modules, restart it
+   with `opencode service restart` or restart the OpenCode app. A fresh session
+   then loads the installed release.
+3. Confirm the installed package is present and complete:
+
+   ```sh
+   config_dir="${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}"
+   ls "$config_dir/plugins/oc-fleet/package.json" \
+     "$config_dir/plugins/oc-fleet/src/server.ts" \
+     "$config_dir/plugins/oc-fleet/src/tui.tsx" \
+     "$config_dir/plugins/oc-fleet/src/rpc.ts" \
+     "$config_dir/plugins/oc-fleet/dist/gui-experimental.cjs" \
+     "$HOME/.local/share/oc-fleet/engine/oc-fleet-engine.dll"
+   ```
+
+4. Confirm the config still parses and its `plugins` entry is
+   `./plugins/oc-fleet`.
+5. In the server log (`$HOME/.local/share/opencode/log/opencode.log`), the
+   oc-fleet plugin entrypoint should resolve inside the installed plugin
+   directory, not inside the repository checkout.
+
+The script itself only creates/updates files and prints the config shape; the
+manual `/reload` or service restart is the rollout step.
+
+## Rollback
+
+- Restore the backed-up OpenCode config if the plugin entry needs to revert.
+- Install a previous release by checking out the matching revision and running
+  `./install.sh`, or extract a saved
+  `$HOME/.local/share/oc-fleet/releases/oc-fleet-<version>.tar.gz` and place
+  its `plugin/` contents at the installed plugin location.
+- Remove the installed plugin directory and the `fleet*.md` links from the
+  OpenCode config `agents/` directory to uninstall locally.

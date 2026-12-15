@@ -56,37 +56,52 @@ there is no separate Python runtime or SQL package to install.
 
 ## Install
 
+The repository checkout is for development only. The running plugin is a local
+release installed outside the checkout.
+
 ```sh
 ./install.sh
 ```
 
-`install.sh` publishes the C# engine, builds the OpenCode plugin, and links the
-`fleet-*` agents into your OpenCode config. It never edits `opencode.jsonc`,
-changes your default agent, or touches any existing board.
+`install.sh` publishes the C# engine, builds the OpenCode plugin and its GUI,
+packages a versioned local release under `artifacts/releases/`, and installs
+that release into the standard local OpenCode locations:
 
-Make sure the plugin is configured in the global `opencode.json(c)`:
+- plugin: `${XDG_CONFIG_HOME:-$HOME/.config}/opencode/plugins/oc-fleet` (or
+  under `$OPENCODE_CONFIG_DIR` when set)
+- engine: `$HOME/.local/share/oc-fleet/engine`
+- agents: `$HOME/.local/share/oc-fleet/agents`, linked into the OpenCode config
+  `agents/` directory
+- release archive: `$HOME/.local/share/oc-fleet/releases/oc-fleet-<version>.tar.gz`
+
+It never edits `opencode.jsonc`, changes your default agent, or touches any
+existing board. Point the global `opencode.json(c)` at the installed copy with
+a path relative to the config directory:
 
 ```jsonc
 {
   "plugins": [
-    { "package": "/absolute/path/to/oc-fleet/plugin" }
+    { "package": "./plugins/oc-fleet" }
   ]
 }
 ```
 
-Reload OpenCode after installing. The plugin appears as `oc-fleet` in the
-plugin list and provides the board panel, commands, agents, and tools.
+Do not point `plugins` at the repository checkout. After a release install,
+reload OpenCode (`/reload`) so the updated plugin and prompts load; if the
+service keeps the previous plugin modules, restart the OpenCode service. See
+[`docs/INSTALL.md`](docs/INSTALL.md) for the full local release/install,
+verification, and rollback steps.
 
-`install.sh` links each prompt in `agents/*.md` into
+`install.sh` installs each prompt in `agents/*.md` into
+`$HOME/.local/share/oc-fleet/agents` and links it into
 `${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/agents/`,
-so the installed copy is the checkout's file. There is no separate CLI install
-subcommand: `./install.sh` is the rollout command for these prompts. A
-`git pull` that changes a prompt is visible through the link; re-run
-`./install.sh` after moving the checkout or to repair a missing link, then
-reload OpenCode. The installed `fleet.md` and `fleet-loop.md` root agents are
-coordinator-only: they keep the board moving, dispatch work, review, integrate,
-and delegate every investigation, fix, test, and root-cause analysis to workers
-and scouts.
+so the config directory does not reference the checkout. There is no separate
+CLI install subcommand: `./install.sh` is the rollout command for these
+prompts. Re-run `./install.sh` after pulling prompt changes or to repair a
+missing link, then reload OpenCode. The installed `fleet.md` and
+`fleet-loop.md` root agents are coordinator-only: they keep the board moving,
+dispatch work, review, integrate, and delegate every investigation, fix, test,
+and root-cause analysis to workers and scouts.
 
 ### Model configuration
 
