@@ -49,7 +49,7 @@ public sealed class BoardSmokeTests : IDisposable
         Assert.False(status.Capacity.HardBlock);
     }
 
-    // Boundary kind (R-0003): collaboration through injected git and filesystem
+    // Test kind: collaboration through injected git and filesystem
     // ports; the worktree provisioning decision and git arguments are pinned by
     // pure units and the real-git claim smoke stays in LifecycleCoverageTests.
     [Fact]

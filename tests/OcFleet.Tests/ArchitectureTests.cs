@@ -23,7 +23,7 @@ namespace OcFleet.Tests;
 ///   narrow port (<c>IGit</c>/<c>IGitProbe</c>) wired once by each composition
 ///   root; Core has no default <c>SystemGitProbe</c> construction.
 ///
-/// Deferred with rationale:
+/// Documented exceptions and limitations:
 /// - Generated <c>OcFleet.Core.CompiledModels</c> types are excluded from the
 ///   static-state and sealing checks. They are EF Core generated code, matching
 ///   the generated-code exclusion already documented in docs/COVERAGE.md;
@@ -34,7 +34,7 @@ namespace OcFleet.Tests;
 ///   <c>GitlabKanbanProvider</c> in Core, and their public constructors wrap the
 ///   injected <c>IProcessRunner</c> in <c>SyncCli</c>. That static factory is
 ///   Core's current composition point for sync providers, and moving it to an
-///   entry point requires a production refactor outside this guardrail task. The
+///   entry point requires a production refactor beyond this guard's scope. The
 ///   direct-construction scan pins the known occurrences instead of ignoring
 ///   the types, so the deferral is visible and any additional construction
 ///   fails.
@@ -61,8 +61,8 @@ public sealed class ArchitectureTests
 
     // KanbanProviders.Create is Core's documented composition point for sync
     // providers. The two providers hold effectful gh/glab ports, but moving
-    // their construction to an entry point is a production refactor outside
-    // this guardrail task. Pinning the exact file:adapter counts keeps the
+    // their construction to an entry point is a production refactor beyond
+    // this guard's scope. Pinning the exact file:adapter counts keeps the
     // deferral explicit: any additional direct construction fails the test.
     private static readonly string[] DeferredAdapterConstructions =
     [
@@ -213,7 +213,7 @@ public sealed class ArchitectureTests
         Assert.Equal(allowed.Order(StringComparer.Ordinal), actual);
     }
 
-    // Boundary kind (R-0003): state-based unit test. It reads Core source text
+    // Test kind: state-based unit test. It reads Core source text
     // and asserts wall-clock access stays behind the injected clock port. The
     // adapter at the exact repository-relative path src/OcFleet.Core/SystemClock.cs
     // is the only place allowed to read the system clock; everything else
@@ -239,7 +239,7 @@ public sealed class ArchitectureTests
         Assert.Empty(violations);
     }
 
-    // Boundary kind (R-0003): state-based unit test. Direct OS moves and
+    // Test kind: state-based unit test. Direct OS moves and
     // exclusive lock streams must stay inside the filesystem and archive
     // adapters; command and query code uses the injected ports instead.
     [Fact]
@@ -262,7 +262,7 @@ public sealed class ArchitectureTests
         Assert.Empty(violations);
     }
 
-    // Boundary kind (R-0003): state-based unit test proving the guard rejects
+    // Test kind: state-based unit test proving the guard rejects
     // direct moves and exclusive locks outside the allowlisted adapters.
     [Fact]
     public void DirectFilesystemMoveAndLockGuardRejectsCallsOutsideAdapters()
@@ -310,7 +310,7 @@ public sealed class ArchitectureTests
             .ToArray();
     }
 
-    // Boundary kind (R-0003): state-based unit test of the guard's path pin. A
+    // Test kind: state-based unit test of the guard's path pin. A
     // second file named SystemClock.cs under Core must not inherit the adapter
     // exemption, or a wall-clock read could hide behind a same-named file.
     [Fact]
@@ -364,7 +364,7 @@ public sealed class ArchitectureTests
         Assert.Empty(violations);
     }
 
-    // Boundary kind (R-0003): state-based unit test. It reads production
+    // Test kind: state-based unit test. It reads production
     // source text as an input and asserts the pinned construction counts; no
     // collaborator or external boundary is involved.
     [Fact]

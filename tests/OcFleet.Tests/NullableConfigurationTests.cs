@@ -4,7 +4,7 @@ using System.Xml.Linq;
 namespace OcFleet.Tests;
 
 /// <summary>
-/// Enforce nullable reference types in every C# project (R-0017).
+/// Enforce nullable reference types in every C# project.
 ///
 /// The repository enables nullable centrally in Directory.Build.props. These
 /// guards read the real build files, source, and .editorconfig at test time so
@@ -39,7 +39,7 @@ namespace OcFleet.Tests;
 /// string literal, so review still owns those cases.
 /// </summary>
 /// <remarks>
-/// R-0003 boundary kind: contract test. The real-repository facts assert the
+/// Test kinds: the real-repository facts are contract tests. They assert the
 /// semantic contract the build depends on - nullable is enabled for every
 /// project and nullable diagnostics cannot be suppressed - by reading the
 /// repository's own build files, source, and .editorconfig. The detector

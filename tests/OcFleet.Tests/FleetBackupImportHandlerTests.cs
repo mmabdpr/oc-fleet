@@ -9,7 +9,7 @@ namespace OcFleet.Tests;
 /// </summary>
 public sealed class FleetBackupImportHandlerTests
 {
-    // Boundary kind (R-0003): collaboration test.
+    // Test kind: collaboration test.
     [Fact]
     public void ExecuteRunsTheImportPipelineInOrderAndReleasesTheLock()
     {
@@ -51,7 +51,7 @@ public sealed class FleetBackupImportHandlerTests
         Assert.Equal(["rules.json", "board.sqlite3"], result.Entries.Select(entry => entry.Path));
     }
 
-    // Boundary kind (R-0003): collaboration test. Guardrail for the CQRS
+    // Test kind: collaboration test. Guardrail for the CQRS
     // declaration: validation failure performs zero target writes through the
     // write port and leaves the target bytes untouched.
     [Fact]
@@ -90,7 +90,7 @@ public sealed class FleetBackupImportHandlerTests
         Assert.Equal(1, lockPort.Released);
     }
 
-    // Boundary kind (R-0003): collaboration test.
+    // Test kind: collaboration test.
     [Fact]
     public void StagedBoardValidationFailureNeverAppliesAndCleansStaging()
     {
@@ -119,7 +119,7 @@ public sealed class FleetBackupImportHandlerTests
         Assert.Equal(1, lockPort.Released);
     }
 
-    // Boundary kind (R-0003): collaboration test.
+    // Test kind: collaboration test.
     [Fact]
     public void ReadFailureCleansStagingAndReleasesTheLock()
     {
@@ -149,7 +149,7 @@ public sealed class FleetBackupImportHandlerTests
         Assert.Equal(1, lockPort.Released);
     }
 
-    // Boundary kind (R-0003): collaboration test.
+    // Test kind: collaboration test.
     [Fact]
     public void ExtractFailureCleansStagingAndNeverApplies()
     {
@@ -179,7 +179,7 @@ public sealed class FleetBackupImportHandlerTests
         Assert.Equal(1, lockPort.Released);
     }
 
-    // Boundary kind (R-0003): collaboration test.
+    // Test kind: collaboration test.
     [Fact]
     public void ApplyFailureStillCleansStagingAndReleasesTheLock()
     {
@@ -211,7 +211,7 @@ public sealed class FleetBackupImportHandlerTests
         Assert.Equal(1, lockPort.Released);
     }
 
-    // Boundary kind (R-0003): collaboration test.
+    // Test kind: collaboration test.
     [Fact]
     public void CleanupFailureAfterSuccessfulApplyStillReturnsTheResult()
     {
@@ -242,7 +242,7 @@ public sealed class FleetBackupImportHandlerTests
         Assert.Equal(1, lockPort.Released);
     }
 
-    // Boundary kind (R-0003): collaboration test.
+    // Test kind: collaboration test.
     [Fact]
     public void CleanupFailureDoesNotMaskTheApplyFailure()
     {
@@ -276,7 +276,7 @@ public sealed class FleetBackupImportHandlerTests
         Assert.Equal(1, lockPort.Released);
     }
 
-    // Boundary kind (R-0003): collaboration test.
+    // Test kind: collaboration test.
     [Fact]
     public void NonEmptyTargetIsRefusedBeforeReadingTheArchive()
     {
@@ -308,7 +308,7 @@ public sealed class FleetBackupImportHandlerTests
         Assert.Equal(1, lockPort.Released);
     }
 
-    // Boundary kind (R-0003): collaboration test.
+    // Test kind: collaboration test.
     [Fact]
     public void ExecuteRejectsABlankRootBeforeAcquiringTheLock()
     {
@@ -334,7 +334,7 @@ public sealed class FleetBackupImportHandlerTests
         Assert.Empty(target.Applied);
     }
 
-    // Boundary kind (R-0003): collaboration test.
+    // Test kind: collaboration test.
     [Fact]
     public void WrapperRejectsABlankArchiveBeforeRunningTheHandler()
     {
@@ -360,7 +360,7 @@ public sealed class FleetBackupImportHandlerTests
         Assert.Empty(target.Applied);
     }
 
-    // Boundary kind (R-0003): state-based unit test pinning the command boundary.
+    // Test kind: state-based unit test pinning the command boundary.
     [Fact]
     public void CommandHandlerDependsOnWritePortsAndReadOnlyCollaborators()
     {

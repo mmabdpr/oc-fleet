@@ -10,7 +10,7 @@ namespace OcFleet.Tests;
 /// </summary>
 public sealed class FleetBackupTests
 {
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Theory]
     [InlineData(null)]
     [InlineData("")]
@@ -38,7 +38,7 @@ public sealed class FleetBackupTests
         Assert.False(valid);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void RelativePathRulesRejectPathsOverTheMaximumLength()
     {
@@ -52,7 +52,7 @@ public sealed class FleetBackupTests
         Assert.False(valid);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Theory]
     [InlineData("boards/state.sqlite3")]
     [InlineData("rules.json")]
@@ -70,7 +70,7 @@ public sealed class FleetBackupTests
         Assert.True(valid);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void RelativePathRulesAcceptTheMaximumLength()
     {
@@ -84,7 +84,7 @@ public sealed class FleetBackupTests
         Assert.True(valid);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Theory]
     [InlineData("board.sqlite3", false, true)]
     [InlineData("rules.json", false, true)]
@@ -109,7 +109,7 @@ public sealed class FleetBackupTests
         Assert.Equal(expected, allowed);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Theory]
     [InlineData("rules.json", false)]
     [InlineData("attachments/T-0001", false)]
@@ -129,7 +129,7 @@ public sealed class FleetBackupTests
         Assert.Equal(expected, valid);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void AttachmentEntryPathBuildsTheRelativeArchivePath()
     {
@@ -144,7 +144,7 @@ public sealed class FleetBackupTests
         Assert.Equal("attachments/T-0001/A-abc123", path);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void PlanBuildsASortedManifestWithSizesAndChecksums()
     {
@@ -196,7 +196,7 @@ public sealed class FleetBackupTests
         Assert.Equal(3, document.RootElement.GetProperty("entries").GetArrayLength());
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void PlanCarriesTheConfigFlagAndWarning()
     {
@@ -224,7 +224,7 @@ public sealed class FleetBackupTests
             document.RootElement.GetProperty("warnings")[0].GetString());
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Theory]
     [InlineData("worktrees/T-0001")]
     [InlineData("../rules.json")]
@@ -243,7 +243,7 @@ public sealed class FleetBackupTests
         Assert.Equal("invalid_backup_entry", error.Code);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void PlanRejectsAnEntryWithoutContent()
     {
@@ -258,7 +258,7 @@ public sealed class FleetBackupTests
         Assert.Equal("invalid_backup_entry", error.Code);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void PlanRejectsDuplicateEntryPaths()
     {

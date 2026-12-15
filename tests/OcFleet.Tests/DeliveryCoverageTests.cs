@@ -2590,7 +2590,7 @@ public sealed class DeliveryCoverageTests
             harness.Process.GitCalls);
     }
 
-    // Boundary kind (R-0003): true external-boundary integration test of the
+    // Test kind: true external-boundary integration test of the
     // retarget path against the real git executable and a local bare remote.
     [Fact]
     public void RefreshDeliveryRetargetsAndForcePushesAtTheRealGitBoundary()

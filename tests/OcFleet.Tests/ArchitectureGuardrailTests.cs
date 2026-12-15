@@ -6,8 +6,8 @@ using EngineTaskCommandPort = OcFleet.Engine.IBoardTaskCommandPort;
 namespace OcFleet.Tests;
 
 /// <summary>
-/// CQRS architecture guardrail. The guard enforces the dependency direction that
-/// the board, delivery, sync, CLI, and engine slices established:
+/// CQRS architecture guardrail. The guard enforces the dependency direction
+/// across the board, delivery, sync, CLI, and engine components:
 ///
 /// - a query handler may depend only on query ports, so it cannot reach a write
 ///   port, a command handler, or a concrete read/write store;
@@ -118,7 +118,7 @@ public sealed class ArchitectureGuardrailTests
         typeof(FleetSyncService),
     ];
 
-    // Boundary kind (R-0003): state-based unit test. It reads the production
+    // Test kind: state-based unit test. It reads the production
     // dependency graph through reflection; no collaborator is involved.
     [Fact]
     public void QueryHandlersDependOnlyOnQueryPorts()
@@ -135,7 +135,7 @@ public sealed class ArchitectureGuardrailTests
         Assert.Empty(violations);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void CommandHandlersDependOnCommandPortsAndCoordinationPorts()
     {
@@ -151,7 +151,7 @@ public sealed class ArchitectureGuardrailTests
         Assert.Empty(violations);
     }
 
-    // Boundary kind (R-0003): state-based unit test. Pinning a coordination
+    // Test kind: state-based unit test. Pinning a coordination
     // consumer must not become a loophole around the handler rules.
     [Fact]
     public void CoordinationConsumersDoNotDependOnQueryOrCommandPorts()
@@ -168,7 +168,7 @@ public sealed class ArchitectureGuardrailTests
         Assert.Empty(violations);
     }
 
-    // Boundary kind (R-0003): state-based unit test. The deliberate probe runs
+    // Test kind: state-based unit test. The deliberate probe runs
     // through the same rule that guards production, so it proves the guard
     // fails on a pinned coordination consumer that reaches a command port.
     [Fact]
@@ -189,7 +189,7 @@ public sealed class ArchitectureGuardrailTests
             violations);
     }
 
-    // Boundary kind (R-0003): state-based unit test. The pinned set is the
+    // Test kind: state-based unit test. The pinned set is the
     // review gate for new handlers; dependency inspection is the rule.
     [Fact]
     public void CqrsHandlerAndCoordinationSetIsPinnedToTheCompositionRoots()
@@ -213,7 +213,7 @@ public sealed class ArchitectureGuardrailTests
         Assert.Equal(expected, discovered);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void EveryCatalogPortIsImplementedByConcreteProductionCode()
     {
@@ -228,7 +228,7 @@ public sealed class ArchitectureGuardrailTests
         Assert.Empty(unimplemented);
     }
 
-    // Boundary kind (R-0003): state-based unit test. The deliberate probe runs
+    // Test kind: state-based unit test. The deliberate probe runs
     // through the same rule that guards production, so it proves the guard
     // fails on a query-to-write dependency.
     [Fact]
@@ -246,7 +246,7 @@ public sealed class ArchitectureGuardrailTests
             violations);
     }
 
-    // Boundary kind (R-0003): state-based unit test. The deliberate probe runs
+    // Test kind: state-based unit test. The deliberate probe runs
     // through the same rule that guards production, so it proves the guard
     // fails on a command handler that bypasses its write port.
     [Fact]
@@ -268,7 +268,7 @@ public sealed class ArchitectureGuardrailTests
             violations);
     }
 
-    // Boundary kind (R-0003): state-based unit test. Negative control: a narrow
+    // Test kind: state-based unit test. Negative control: a narrow
     // read port must not be flagged as a write dependency.
     [Fact]
     public void GuardrailAcceptsAQueryHandlerThatDependsOnAReadPort()
@@ -283,7 +283,7 @@ public sealed class ArchitectureGuardrailTests
         Assert.Empty(violations);
     }
 
-    // Boundary kind (R-0003): state-based unit test. Negative control: a narrow
+    // Test kind: state-based unit test. Negative control: a narrow
     // write port is the shape the command rule requires.
     [Fact]
     public void GuardrailAcceptsACommandHandlerThatDependsOnAWritePort()
@@ -298,7 +298,7 @@ public sealed class ArchitectureGuardrailTests
         Assert.Empty(violations);
     }
 
-    // Boundary kind (R-0003): state-based unit test. Mutation-style probe: the
+    // Test kind: state-based unit test. Mutation-style probe: the
     // port itself is not a concrete implementer, so a catalog entry with no
     // implementer must be reported instead of passing through
     // Type.IsAssignableFrom.
@@ -316,7 +316,7 @@ public sealed class ArchitectureGuardrailTests
         Assert.Equal([port.Name], unimplemented);
     }
 
-    // Boundary kind (R-0003): state-based unit test. Mutation-style probe: a
+    // Test kind: state-based unit test. Mutation-style probe: a
     // handler-shaped type whose constructor takes a concrete store instead of a
     // catalog port must still be discovered and reported as unclassified.
     [Fact]
