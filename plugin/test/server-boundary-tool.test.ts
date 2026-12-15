@@ -157,7 +157,7 @@ test("fleet_export requires an archive path and routes generic workspace roots t
     }
 })
 
-test("fleet_import requires an archive path, accepts explicit replace, and routes generic workspace roots through the tool dispatcher", async () => {
+test("fleet_import requires an archive path, accepts explicit replace and verify_only, and routes generic workspace roots through the tool dispatcher", async () => {
     // Boundary kind (R-0003): contract test pinning the fleet_import tool schema.
     // Arrange
     const genericRoot = "/workspace/generic-app"
@@ -170,13 +170,17 @@ test("fleet_import requires an archive path, accepts explicit replace, and route
         // Act
         const result = await h
             .tool("fleet_import")
-            .execute({ archive: "/workspace/imports/fleet.zip", replace: true }, { sessionID: "ses_import" })
+            .execute(
+                { archive: "/workspace/imports/fleet.zip", replace: true, verify_only: false },
+                { sessionID: "ses_import" },
+            )
 
         // Assert
         assert.equal(registration.input.type, "object")
-        assert.deepEqual(Object.keys(registration.input.properties), ["archive", "replace"])
+        assert.deepEqual(Object.keys(registration.input.properties), ["archive", "replace", "verify_only"])
         assert.equal((registration.input.properties.archive as { type?: string }).type, "string")
         assert.equal((registration.input.properties.replace as { type?: string }).type, "boolean")
+        assert.equal((registration.input.properties.verify_only as { type?: string }).type, "boolean")
         assert.deepEqual(registration.input.required, ["archive"])
         assert.equal(registration.input.additionalProperties, false)
         assert.equal(result.content, '{"archive":"/workspace/imports/fleet.zip"}')
@@ -184,8 +188,41 @@ test("fleet_import requires an archive path, accepts explicit replace, and route
         assert.equal(call?.root, genericRoot)
         assert.deepEqual(call?.params, {
             name: "fleet_import",
-            input: { archive: "/workspace/imports/fleet.zip", replace: true },
+            input: { archive: "/workspace/imports/fleet.zip", replace: true, verify_only: false },
             session: "ses_import",
+        })
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("fleet_import verify_only routes manifest, checksum, and attachment verification through the tool dispatcher", async () => {
+    // Boundary kind (R-0003): contract test pinning verify-only dispatch.
+    // Arrange
+    const genericRoot = "/workspace/generic-app"
+    const h = await harness({ root: genericRoot, canonical: genericRoot })
+    try {
+        h.behavior.get = async (sessionID) => sessionInfo(sessionID, { location: { directory: genericRoot } })
+        h.setEngine("tool", () => ({
+            content: '{"status":{"manifest":"valid","checksums":"valid","attachments":"none"}}',
+        }))
+        const registration = h.tool("fleet_import")
+
+        // Act
+        const result = await h
+            .tool("fleet_import")
+            .execute({ archive: "/workspace/imports/fleet.zip", verify_only: true }, { sessionID: "ses_verify" })
+
+        // Assert
+        assert.ok(registration.description.includes("verify_only"))
+        assert.equal(result.content, '{"status":{"manifest":"valid","checksums":"valid","attachments":"none"}}')
+        const call = h.engineCalls.findLast((entry) => entry.method === "tool")
+        assert.equal(call?.root, genericRoot)
+        assert.deepEqual(call?.params, {
+            name: "fleet_import",
+            input: { archive: "/workspace/imports/fleet.zip", verify_only: true },
+            session: "ses_verify",
         })
     } finally {
         h.runCleanup()

@@ -790,6 +790,74 @@ public static class FleetBackupImport
 }
 
 
+public sealed record VerifyFleetQuery
+{
+    public required string Archive { get; init; }
+}
+
+public sealed record BackupVerifyStatus
+{
+    public required string Manifest { get; init; }
+    public required string Checksums { get; init; }
+    public required string Attachments { get; init; }
+}
+
+public sealed record VerifyFleetResult
+{
+    public required string Archive { get; init; }
+    public required int Schema { get; init; }
+    public required string Format { get; init; }
+    public bool IncludesConfig { get; init; }
+    public IReadOnlyList<string> Warnings { get; init; } = [];
+    public required BackupVerifyStatus Status { get; init; }
+    public int EntryCount { get; init; }
+    public IReadOnlyList<string> Attachments { get; init; } = [];
+    public IReadOnlyList<BackupManifestEntry> Entries { get; init; } = [];
+}
+
+public sealed class VerifyFleetHandler(
+    IBackupArchiveReader reader,
+    BackupArchiveValidator validator)
+{
+    public VerifyFleetResult Execute(VerifyFleetQuery query)
+    {
+        if (string.IsNullOrWhiteSpace(query.Archive))
+        {
+            throw new FleetException("archive path is required", "invalid_params");
+        }
+
+        var contents = reader.Read(query.Archive);
+        var plan = validator.Validate(contents);
+        var attachments = plan.Manifest.Entries
+            .Where(static entry => BackupPaths.IsAttachmentEntryPath(entry.Path))
+            .Select(static entry => entry.Path)
+            .ToArray();
+        return new VerifyFleetResult
+        {
+            Archive = query.Archive,
+            Schema = plan.Manifest.Schema,
+            Format = plan.Manifest.Format,
+            IncludesConfig = plan.Manifest.IncludesConfig,
+            Warnings = plan.Manifest.Warnings,
+            Status = new BackupVerifyStatus
+            {
+                Manifest = "valid",
+                Checksums = "valid",
+                Attachments = attachments.Length == 0 ? "none" : "valid",
+            },
+            EntryCount = plan.Manifest.Entries.Count,
+            Attachments = attachments,
+            Entries = plan.Manifest.Entries,
+        };
+    }
+}
+
+public static class FleetBackupVerify
+{
+    public static VerifyFleetResult Execute(string archive, VerifyFleetHandler handler) =>
+        handler.Execute(new VerifyFleetQuery { Archive = archive });
+}
+
 public enum RestorePhase
 {
     Prepared,

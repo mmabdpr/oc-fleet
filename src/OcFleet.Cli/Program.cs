@@ -23,7 +23,9 @@ internal sealed class CliHost(
     IBoardSource boards,
     IFleetInitializerPort initializer,
     IQuotaPort quota,
-    IDoctorPort doctor)
+    IDoctorPort doctor,
+    IBackupQueryPort backupQueries,
+    IBackupCommandPort backupCommands)
 {
     private static readonly HashSet<string> ValueOptions = new(StringComparer.Ordinal)
     {
@@ -38,7 +40,7 @@ internal sealed class CliHost(
     {
         "json", "force", "ready", "no-ready", "reviews", "auto", "promote",
         "no-promote", "no-conflict-tasks", "dry-run", "irreversible", "list",
-        "refresh", "help", "version", "no-extend",
+        "refresh", "help", "version", "no-extend", "include-config", "replace", "verify-only",
     };
 
     internal int Run(string[] args)
@@ -88,6 +90,8 @@ internal sealed class CliHost(
                 "quota" => Quota(parsed),
                 "status" => Status(parsed),
                 "doctor" => Doctor(parsed),
+                "export" => Export(parsed),
+                "import" => Import(parsed),
                 _ => throw new FleetException($"unknown command {parsed.Command}", "unknown_command"),
             };
         }
@@ -581,6 +585,35 @@ internal sealed class CliHost(
         return ok ? 0 : 1;
     }
 
+    private int Export(Parsed parsed)
+    {
+        var archive = parsed.Positional(0, "archive");
+        var root = roots.Find(parsed.Get("root"));
+        var result = backupQueries.Export(root, archive, parsed.GetFlag("include-config"));
+        Emit(parsed, result, BackupHuman("exported", result.Archive, result.Entries.Count, result.Warnings));
+        return 0;
+    }
+
+    private int Import(Parsed parsed)
+    {
+        var archive = parsed.Positional(0, "archive");
+        if (parsed.GetFlag("verify-only"))
+        {
+            var verification = backupQueries.Verify(archive);
+            Emit(parsed, verification, VerifyHuman(verification));
+            return 0;
+        }
+
+        var root = parsed.Get("root") is { } explicitRoot
+            ? Path.GetFullPath(FleetRoot.ExpandHome(explicitRoot))
+            : Path.GetFullPath(environment.CurrentDirectory);
+        var result = parsed.GetFlag("replace")
+            ? backupCommands.Replace(root, archive)
+            : backupCommands.Import(root, archive);
+        Emit(parsed, result, BackupHuman("imported", result.Archive, result.Entries.Count, result.Warnings));
+        return 0;
+    }
+
     private IBoard OpenBoard(Parsed parsed) => boards.Open(parsed.Get("root"));
 
     private void Emit(Parsed parsed, object data, string human)
@@ -597,6 +630,29 @@ internal sealed class CliHost(
 
     private void EmitJson(object data) =>
         console.WriteLine(JsonSerializer.Serialize(data, FleetJson.Options));
+
+    private static string BackupHuman(
+        string action,
+        string archive,
+        int entries,
+        IReadOnlyList<string> warnings)
+    {
+        var lines = new List<string> { $"{action} {entries} entries: {archive}" };
+        lines.AddRange(warnings.Select(static warning => $"warning: {warning}"));
+        return string.Join(Environment.NewLine, lines);
+    }
+
+    private static string VerifyHuman(VerifyFleetResult result)
+    {
+        var lines = new List<string>
+        {
+            $"verified {result.Archive}: schema {result.Schema}, format {result.Format}",
+            $"manifest: {result.Status.Manifest}  checksums: {result.Status.Checksums}  "
+            + $"attachments: {result.Status.Attachments} ({result.Attachments.Count})",
+        };
+        lines.AddRange(result.Warnings.Select(static warning => $"warning: {warning}"));
+        return string.Join(Environment.NewLine, lines);
+    }
 
     private static string TaskHuman(FleetTask task, bool reviews = false)
     {
@@ -779,7 +835,12 @@ internal sealed class CliHost(
               init add refine dep list show board
               claim-next claim attach heartbeat checkpoint handoff submit
               review verify finish integrate gc block unblock retry recover
-              assume stats quota status doctor
+              assume stats quota status doctor export import
+
+            export options: [--include-config]
+            import options: [--replace] [--verify-only]
+            import/verify-only operate on the archive alone when verifying; import
+            writes to --root PATH (default current directory).
 
             run `fleetctl init` in a git repository to create .fleet/board.sqlite3.
             """);
@@ -958,6 +1019,53 @@ internal sealed class SystemDoctorProbe(IGit git, IFleetFileSystem files, IClock
 
     public CapacityPlan PlanCapacity(string root, FleetConfig config) =>
         FleetCapacity.Plan(config, CapacitySnapshot.Detect(root, git, files, clock), []);
+}
+
+internal interface IBackupQueryPort
+{
+    ExportFleetResult Export(string root, string archive, bool includeConfig);
+
+    VerifyFleetResult Verify(string archive);
+}
+
+internal sealed class FleetBackupQueryAdapter(
+    ExportFleetHandler export,
+    VerifyFleetHandler verify,
+    IBackupArchiveWriter writer,
+    IBackupLock locks,
+    IBackupRestoreJournalStore journal) : IBackupQueryPort
+{
+    public ExportFleetResult Export(string root, string archive, bool includeConfig) =>
+        FleetBackupExport.Execute(
+            archive,
+            new ExportFleetQuery { Root = root, IncludeConfig = includeConfig },
+            export,
+            writer,
+            locks,
+            journal);
+
+    public VerifyFleetResult Verify(string archive) => FleetBackupVerify.Execute(archive, verify);
+}
+
+internal interface IBackupCommandPort
+{
+    ImportFleetResult Import(string root, string archive);
+
+    ImportFleetResult Replace(string root, string archive);
+}
+
+internal sealed class FleetBackupCommandAdapter(
+    ImportFleetHandler import,
+    RestoreFleetHandler replace) : IBackupCommandPort
+{
+    public ImportFleetResult Import(string root, string archive) =>
+        FleetBackupImport.Execute(archive, new ImportFleetQuery { Root = root }, import);
+
+    public ImportFleetResult Replace(string root, string archive) =>
+        FleetBackupRestore.Execute(
+            archive,
+            new RestoreFleetQuery { Root = root, Replace = true },
+            replace);
 }
 
 internal interface IBoard

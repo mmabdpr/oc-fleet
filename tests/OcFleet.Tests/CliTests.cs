@@ -1320,6 +1320,263 @@ public sealed class CliTests
     }
 
     [Fact]
+    public void Run_HelpListsBackupCommandsAndOptions()
+    {
+        // Boundary kind (R-0003): contract test for CLI help output.
+        // Arrange
+        var harness = new Harness();
+
+        // Act
+        var code = harness.Run("--help");
+
+        // Assert
+        Assert.Equal(0, code);
+        Assert.Contains("export import", harness.Console.Output);
+        Assert.Contains("export options: [--include-config]", harness.Console.Output);
+        Assert.Contains("import options: [--replace] [--verify-only]", harness.Console.Output);
+    }
+
+    [Fact]
+    public void Export_IncludeConfig_RoutesToQueryPortAndShowsConfigWarning()
+    {
+        // Boundary kind (R-0003): collaboration test for CLI backup query dispatch.
+        // Arrange
+        var harness = new Harness();
+
+        // Act
+        var code = harness.Run("export", "/tmp/out.zip", "--include-config", "--root", "/repo");
+
+        // Assert
+        Assert.Equal(0, code);
+        var call = Assert.Single(harness.BackupQueries.Exports);
+        Assert.Equal(("/resolved", "/tmp/out.zip", true), call);
+        Assert.Equal("/repo", Assert.Single(harness.Roots.Calls));
+        Assert.Empty(harness.BackupCommands.Imports);
+        Assert.Empty(harness.BackupCommands.Replaces);
+        Assert.Equal(
+            $"exported 1 entries: /tmp/out.zip{Environment.NewLine}warning: {FleetBackupFormat.ConfigWarning}",
+            harness.Console.Output);
+    }
+
+    [Fact]
+    public void Export_Defaults_ReportsSummaryWithoutWarning()
+    {
+        // Boundary kind (R-0003): state-based unit test for CLI backup option defaults.
+        // Arrange
+        var harness = new Harness();
+
+        // Act
+        var code = harness.Run("export", "/tmp/out.zip");
+
+        // Assert
+        Assert.Equal(0, code);
+        Assert.Equal(("/resolved", "/tmp/out.zip", false), Assert.Single(harness.BackupQueries.Exports));
+        Assert.Equal("exported 1 entries: /tmp/out.zip", harness.Console.Lines.Single());
+    }
+
+    [Fact]
+    public void Export_Json_EmitsStructuredResult()
+    {
+        // Boundary kind (R-0003): contract test for CLI JSON output.
+        // Arrange
+        var harness = new Harness();
+
+        // Act
+        var code = harness.Run("export", "/tmp/out.zip", "--json");
+
+        // Assert
+        Assert.Equal(0, code);
+        Assert.Contains("\"archive\": \"/tmp/out.zip\"", harness.Console.Output);
+        Assert.Contains("\"schema\": 1", harness.Console.Output);
+        Assert.Contains("\"format\": \"oc-fleet-backup\"", harness.Console.Output);
+    }
+
+    [Fact]
+    public void Export_MissingArchive_ReportsUsageErrorWithoutCallingPorts()
+    {
+        // Boundary kind (R-0003): state-based unit test for CLI argument validation.
+        // Arrange
+        var harness = new Harness();
+
+        // Act
+        var code = harness.Run("export");
+
+        // Assert
+        Assert.Equal(1, code);
+        Assert.Equal("fleetctl: missing archive", harness.Console.Errors.Single());
+        Assert.Empty(harness.BackupQueries.Exports);
+        Assert.Empty(harness.Roots.Calls);
+    }
+
+    [Fact]
+    public void Export_QueryFailureWithJson_EmitsStableErrorCode()
+    {
+        // Boundary kind (R-0003): contract test for CLI error output.
+        // Arrange
+        var harness = new Harness();
+        harness.BackupQueries.ExportFailure = new FleetException(
+            "backup checksum mismatch for rules.json",
+            "backup_checksum_mismatch");
+
+        // Act
+        var code = harness.Run("--json", "export", "/tmp/out.zip");
+
+        // Assert
+        Assert.Equal(1, code);
+        Assert.Contains("\"error\": \"backup checksum mismatch for rules.json\"", harness.Console.Output);
+        Assert.Contains("\"code\": \"backup_checksum_mismatch\"", harness.Console.Output);
+        Assert.Empty(harness.Console.Errors);
+    }
+
+    [Fact]
+    public void Import_DefaultRoot_UsesCurrentDirectoryAndCallsImportCommand()
+    {
+        // Boundary kind (R-0003): collaboration test for CLI backup command dispatch.
+        // Arrange
+        var harness = new Harness();
+        harness.Environment.CurrentDirectory = "/work/app";
+
+        // Act
+        var code = harness.Run("import", "/tmp/in.zip");
+
+        // Assert
+        Assert.Equal(0, code);
+        Assert.Equal(
+            (Path.GetFullPath("/work/app"), "/tmp/in.zip"),
+            Assert.Single(harness.BackupCommands.Imports));
+        Assert.Empty(harness.BackupCommands.Replaces);
+        Assert.Empty(harness.BackupQueries.Verifications);
+        Assert.Empty(harness.Roots.Calls);
+        Assert.Equal("imported 1 entries: /tmp/in.zip", harness.Console.Lines.Single());
+    }
+
+    [Fact]
+    public void Import_ExplicitRootAndReplace_CallsReplaceCommandWithFullPath()
+    {
+        // Boundary kind (R-0003): collaboration test for CLI backup replace dispatch.
+        // Arrange
+        var harness = new Harness();
+
+        // Act
+        var code = harness.Run("import", "/tmp/in.zip", "--root", "/dest/root", "--replace");
+
+        // Assert
+        Assert.Equal(0, code);
+        Assert.Equal(
+            (Path.GetFullPath("/dest/root"), "/tmp/in.zip"),
+            Assert.Single(harness.BackupCommands.Replaces));
+        Assert.Empty(harness.BackupCommands.Imports);
+        Assert.Empty(harness.Roots.Calls);
+    }
+
+    [Fact]
+    public void Import_VerifyOnly_RoutesToQueryPortWithoutTouchingTargetOrCommandPort()
+    {
+        // Boundary kind (R-0003): collaboration test proving verify-only is read-only.
+        // Arrange
+        var harness = new Harness();
+        harness.BackupQueries.AttachmentPaths = ["attachments/T-0001/A-1"];
+        harness.BackupQueries.VerifyWarnings = [FleetBackupFormat.ConfigWarning];
+
+        // Act
+        var code = harness.Run(
+            "import",
+            "/tmp/in.zip",
+            "--verify-only",
+            "--replace",
+            "--root",
+            "/dest/root");
+
+        // Assert
+        Assert.Equal(0, code);
+        Assert.Equal("/tmp/in.zip", Assert.Single(harness.BackupQueries.Verifications));
+        Assert.Empty(harness.BackupCommands.Imports);
+        Assert.Empty(harness.BackupCommands.Replaces);
+        Assert.Empty(harness.Roots.Calls);
+        Assert.Empty(harness.Source.Calls);
+        Assert.Contains("verified /tmp/in.zip: schema 1, format oc-fleet-backup", harness.Console.Output);
+        Assert.Contains("manifest: valid  checksums: valid  attachments: valid (1)", harness.Console.Output);
+        Assert.Contains("warning: " + FleetBackupFormat.ConfigWarning, harness.Console.Output);
+    }
+
+    [Fact]
+    public void Import_VerifyOnlyJson_EmitsStructuredVerification()
+    {
+        // Boundary kind (R-0003): contract test for CLI verify JSON output.
+        // Arrange
+        var harness = new Harness();
+
+        // Act
+        var code = harness.Run("import", "/tmp/in.zip", "--verify-only", "--json");
+
+        // Assert
+        Assert.Equal(0, code);
+        Assert.Contains("\"archive\": \"/tmp/in.zip\"", harness.Console.Output);
+        Assert.Contains("\"manifest\": \"valid\"", harness.Console.Output);
+        Assert.Contains("\"checksums\": \"valid\"", harness.Console.Output);
+        Assert.Contains("\"attachments\": \"none\"", harness.Console.Output);
+    }
+
+    [Fact]
+    public void Import_VerifyOnlyFailure_ReportsStableErrorCode()
+    {
+        // Boundary kind (R-0003): contract test for CLI verify error mapping.
+        // Arrange
+        var harness = new Harness();
+        harness.BackupQueries.VerifyFailure = new FleetException(
+            "unsupported backup schema 9; supported schema is 1",
+            "unsupported_backup_schema");
+
+        // Act
+        var code = harness.Run("--json", "import", "/tmp/bad.zip", "--verify-only");
+
+        // Assert
+        Assert.Equal(1, code);
+        Assert.Contains("\"code\": \"unsupported_backup_schema\"", harness.Console.Output);
+        Assert.Empty(harness.BackupCommands.Imports);
+        Assert.Empty(harness.BackupCommands.Replaces);
+    }
+
+    [Fact]
+    public void Import_CommandFailure_ReportsErrorAndExitCode()
+    {
+        // Boundary kind (R-0003): contract test for CLI import error output.
+        // Arrange
+        var harness = new Harness();
+        harness.BackupCommands.Failure = new FleetException(
+            "target fleet root is not empty; replace mode is not supported",
+            "target_not_empty");
+
+        // Act
+        var code = harness.Run("import", "/tmp/in.zip", "--root", "/dest/root");
+
+        // Assert
+        Assert.Equal(1, code);
+        Assert.Equal(
+            "fleetctl: target fleet root is not empty; replace mode is not supported",
+            harness.Console.Errors.Single());
+        Assert.Single(harness.BackupCommands.Imports);
+        Assert.Empty(harness.BackupCommands.Replaces);
+    }
+
+    [Fact]
+    public void Import_MissingArchive_ReportsUsageError()
+    {
+        // Boundary kind (R-0003): state-based unit test for CLI argument validation.
+        // Arrange
+        var harness = new Harness();
+
+        // Act
+        var code = harness.Run("import", "--verify-only");
+
+        // Assert
+        Assert.Equal(1, code);
+        Assert.Equal("fleetctl: missing archive", harness.Console.Errors.Single());
+        Assert.Empty(harness.BackupQueries.Verifications);
+        Assert.Empty(harness.BackupCommands.Imports);
+    }
+
+    [Fact]
     public void ProgramMain_Version_WritesToStandardOutput()
     {
         var (code, output, _) = RunMain("--version");
@@ -1668,7 +1925,16 @@ public sealed class CliTests
         public Harness()
         {
             Source = new FakeBoardSource(Board);
-            Host = new CliHost(Console, Environment, Roots, Source, Initializer, Quota, Doctor);
+            Host = new CliHost(
+                Console,
+                Environment,
+                Roots,
+                Source,
+                Initializer,
+                Quota,
+                Doctor,
+                BackupQueries,
+                BackupCommands);
         }
 
         public FakeConsole Console { get; } = new();
@@ -1684,6 +1950,10 @@ public sealed class CliTests
         public FakeQuota Quota { get; } = new();
 
         public FakeDoctor Doctor { get; } = new();
+
+        public FakeBackupQueries BackupQueries { get; } = new();
+
+        public FakeBackupCommands BackupCommands { get; } = new();
 
         public FakeBoardSource Source { get; }
 
@@ -1859,6 +2129,120 @@ public sealed class CliTests
             LastCapacityRoot = root;
             return Capacity;
         }
+    }
+
+    private sealed class FakeBackupQueries : IBackupQueryPort
+    {
+        public List<(string Root, string Archive, bool IncludeConfig)> Exports { get; } = [];
+
+        public List<string> Verifications { get; } = [];
+
+        public IReadOnlyList<string> VerifyWarnings { get; set; } = [];
+
+        public IReadOnlyList<string> AttachmentPaths { get; set; } = [];
+
+        public FleetException? ExportFailure { get; set; }
+
+        public FleetException? VerifyFailure { get; set; }
+
+        public ExportFleetResult Export(string root, string archive, bool includeConfig)
+        {
+            Exports.Add((root, archive, includeConfig));
+            if (ExportFailure is not null)
+            {
+                throw ExportFailure;
+            }
+
+            return new ExportFleetResult
+            {
+                Archive = archive,
+                Schema = FleetBackupFormat.Schema,
+                Format = FleetBackupFormat.Format,
+                IncludesConfig = includeConfig,
+                Warnings = includeConfig ? [FleetBackupFormat.ConfigWarning] : [],
+                Entries = [new BackupManifestEntry
+                {
+                    Path = FleetBackupFormat.BoardSnapshotPath,
+                    ByteSize = 4,
+                    Sha256 = new string('a', 64),
+                }],
+            };
+        }
+
+        public VerifyFleetResult Verify(string archive)
+        {
+            Verifications.Add(archive);
+            if (VerifyFailure is not null)
+            {
+                throw VerifyFailure;
+            }
+
+            return new VerifyFleetResult
+            {
+                Archive = archive,
+                Schema = FleetBackupFormat.Schema,
+                Format = FleetBackupFormat.Format,
+                Warnings = VerifyWarnings,
+                Status = new BackupVerifyStatus
+                {
+                    Manifest = "valid",
+                    Checksums = "valid",
+                    Attachments = AttachmentPaths.Count == 0 ? "none" : "valid",
+                },
+                EntryCount = 1,
+                Attachments = AttachmentPaths,
+                Entries = [new BackupManifestEntry
+                {
+                    Path = FleetBackupFormat.BoardSnapshotPath,
+                    ByteSize = 4,
+                    Sha256 = new string('a', 64),
+                }],
+            };
+        }
+    }
+
+    private sealed class FakeBackupCommands : IBackupCommandPort
+    {
+        public List<(string Root, string Archive)> Imports { get; } = [];
+
+        public List<(string Root, string Archive)> Replaces { get; } = [];
+
+        public FleetException? Failure { get; set; }
+
+        public ImportFleetResult Import(string root, string archive)
+        {
+            Imports.Add((root, archive));
+            if (Failure is not null)
+            {
+                throw Failure;
+            }
+
+            return Result(archive);
+        }
+
+        public ImportFleetResult Replace(string root, string archive)
+        {
+            Replaces.Add((root, archive));
+            if (Failure is not null)
+            {
+                throw Failure;
+            }
+
+            return Result(archive);
+        }
+
+        private static ImportFleetResult Result(string archive) => new()
+        {
+            Archive = archive,
+            Schema = FleetBackupFormat.Schema,
+            Format = FleetBackupFormat.Format,
+            Entries = [new BackupManifestEntry
+            {
+                Path = FleetBackupFormat.BoardSnapshotPath,
+                ByteSize = 4,
+                Sha256 = new string('a', 64),
+            }],
+        };
     }
 
     private sealed class FakeBoard : IBoard
