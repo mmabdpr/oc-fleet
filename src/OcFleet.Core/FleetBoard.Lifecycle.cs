@@ -614,62 +614,32 @@ public sealed partial class FleetBoard
         string actor = "fleet")
     {
         var task = GetTask(taskId);
-        if (task.Status != TaskStatus.Review)
-        {
-            throw new FleetException(
-                $"cannot finish {taskId} in status {task.Status.ToDb()}",
-                "invalid_state");
-        }
+        FinishRules.RequireReview(taskId, task.Status);
 
         var delivery = task.Delivery;
         var remoteDeliveryMissing = HasRemote && delivery?.Merged != true;
         string? noDiffDetail = null;
         var noDiff = remoteDeliveryMissing ? NoDiffBase(task, delivery, out noDiffDetail) : null;
-        if (remoteDeliveryMissing && noDiff is null)
-        {
-            throw new FleetException(
-                $"{taskId} has no merged remote delivery; {noDiffDetail}. "
-                + "Push the branch, open a PR/MR, wait for green CI and approval, "
-                + "then merge it before finishing",
-                "delivery_incomplete");
-        }
+        FinishRules.RequireMergedDeliveryOrNoDiff(
+            taskId,
+            remoteDeliveryMissing,
+            noDiff is not null,
+            noDiffDetail);
 
-        if (task.ReviewCount > 0 && task.Approvals < task.ReviewCount)
-        {
-            if (task.Approvals < 1 || string.IsNullOrWhiteSpace(degradedReason))
-            {
-                throw new FleetException(
-                    $"{taskId} has {task.Approvals}/{task.ReviewCount} approving reviewers; "
-                    + "wait for review or record a degraded-review reason",
-                    "review_incomplete");
-            }
-        }
-
-        if (task.VerifyRequired && !task.Verified)
-        {
-            throw new FleetException($"{taskId} requires a PASS verification", "verify_incomplete");
-        }
-
-        if (force && task.Risk != TaskRisk.Trivial)
-        {
-            throw new FleetException("--force is only allowed on trivial-risk tasks", "invalid_force");
-        }
+        FinishRules.RequireReviews(
+            taskId,
+            task.ReviewCount,
+            task.Approvals,
+            degradedReason);
+        FinishRules.RequireVerification(taskId, task.VerifyRequired, task.Verified);
+        FinishRules.RequireForce(force, task.Risk);
 
         if (!string.IsNullOrWhiteSpace(task.Worktree) && _fileSystem.DirectoryExists(task.Worktree))
         {
             var status = _git.Run(task.Worktree, "status", "--porcelain");
-            if (!string.IsNullOrWhiteSpace(status.StdOut))
-            {
-                throw new FleetException("worktree has uncommitted changes", "dirty_worktree");
-            }
-
+            FinishRules.RequireCleanWorktree(status.StdOut);
             var actual = _git.Out(task.Worktree, ["rev-parse", "HEAD"]) ?? string.Empty;
-            if (!string.IsNullOrWhiteSpace(task.HeadSha)
-                && actual.Length > 0
-                && !string.Equals(actual, task.HeadSha, StringComparison.Ordinal))
-            {
-                throw new FleetException("worktree moved after review", "candidate_moved");
-            }
+            FinishRules.RequireHeadUnmoved(task.HeadSha, actual);
         }
 
         var stamp = FleetTime.Format(_clock.UtcNow);
@@ -1232,5 +1202,93 @@ internal static class SubmitRules
         }
 
         return head;
+    }
+}
+
+/// <summary>
+/// Pure finish decisions: each method checks observed state and either returns
+/// or raises the same <see cref="FleetException"/> the board has always raised,
+/// keeping finish policy independent of git, filesystem, and store boundaries.
+/// </summary>
+internal static class FinishRules
+{
+    public static void RequireReview(string taskId, TaskStatus status)
+    {
+        if (status != TaskStatus.Review)
+        {
+            throw new FleetException(
+                $"cannot finish {taskId} in status {status.ToDb()}",
+                "invalid_state");
+        }
+    }
+
+    public static void RequireMergedDeliveryOrNoDiff(
+        string taskId,
+        bool remoteDeliveryMissing,
+        bool noDiffProven,
+        string? noDiffDetail)
+    {
+        if (!remoteDeliveryMissing || noDiffProven)
+        {
+            return;
+        }
+
+        throw new FleetException(
+            $"{taskId} has no merged remote delivery; {noDiffDetail}. "
+            + "Push the branch, open a PR/MR, wait for green CI and approval, "
+            + "then merge it before finishing",
+            "delivery_incomplete");
+    }
+
+    public static void RequireReviews(
+        string taskId,
+        int reviewCount,
+        int approvals,
+        string? degradedReason)
+    {
+        if (reviewCount > 0
+            && approvals < reviewCount
+            && (approvals < 1 || string.IsNullOrWhiteSpace(degradedReason)))
+        {
+            throw new FleetException(
+                $"{taskId} has {approvals}/{reviewCount} approving reviewers; "
+                + "wait for review or record a degraded-review reason",
+                "review_incomplete");
+        }
+    }
+
+    public static void RequireVerification(string taskId, bool verifyRequired, bool verified)
+    {
+        if (verifyRequired && !verified)
+        {
+            throw new FleetException($"{taskId} requires a PASS verification", "verify_incomplete");
+        }
+    }
+
+    public static void RequireForce(bool force, TaskRisk risk)
+    {
+        if (force && risk != TaskRisk.Trivial)
+        {
+            throw new FleetException("--force is only allowed on trivial-risk tasks", "invalid_force");
+        }
+    }
+
+    public static void RequireCleanWorktree(string? porcelainStatus)
+    {
+        if (!string.IsNullOrWhiteSpace(porcelainStatus))
+        {
+            throw new FleetException("worktree has uncommitted changes", "dirty_worktree");
+        }
+    }
+
+    public static void RequireHeadUnmoved(string? reviewedHead, string? actualHead)
+    {
+        var actual = actualHead ?? string.Empty;
+        if (!string.IsNullOrWhiteSpace(reviewedHead)
+            && actual.Length > 0
+            && !string.Equals(actual, reviewedHead, StringComparison.Ordinal))
+        {
+            throw new FleetException("worktree moved after review", "candidate_moved");
+        }
     }
 }
