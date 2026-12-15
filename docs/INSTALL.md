@@ -22,17 +22,22 @@ The script is repeatable and performs the full local release/install:
    `artifacts/releases/oc-fleet-<version>/` with a matching
    `artifacts/releases/oc-fleet-<version>.tar.gz` archive. The release contains
    the plugin sources and built assets with production dependencies, the
-   published engine, the agent prompts, and a `RELEASE.json` version marker.
-4. Atomically replaces the installed plugin, engine, and agent prompt copies
-   under the standard local locations below, and stores the release archive in
-   the local oc-fleet data directory.
+   published engine, the agent prompts, and a `RELEASE.json` version marker. If
+   an archive for the same version already exists, it is kept as
+   `oc-fleet-<version>-<timestamp>.tar.gz` before the new archive is written.
+4. Replaces the installed plugin, engine, and agent prompt copies under the
+   standard local locations below, and stores the release archive in the local
+   oc-fleet data directory. Each new copy is prepared outside OpenCode's plugin
+   discovery directory. The previous copy is kept until the new one is renamed
+   into place and is restored if the swap fails; staging and backup directories
+   are removed on failure, so discovery never sees a staging or partial
+   duplicate plugin.
 5. Links the installed agent prompts into the OpenCode config `agents/`
-   directory and removes obsolete `fleetctl`/`fleetd` symlinks from earlier
-   installations.
+   directory, prunes links to prompts that are no longer installed, and removes
+   obsolete `fleetctl`/`fleetd` symlinks from earlier installations.
 
 `install.sh` never edits `opencode.json(c)`, changes the default agent, or
-touches an existing board. It requires .NET SDK 11, Node.js 25+/npm 11+, and
-git.
+touches an existing board. It requires .NET SDK 11 and Node.js 25+/npm 11+.
 
 ## Standard locations
 
@@ -48,6 +53,12 @@ git.
 OpenCode discovers package directories under the global plugin directory. Keep
 the explicit entry in the global config as well so the installed package is
 selected consistently by the TUI and desktop app.
+
+The installer prepares temporary staging and backup directories under the
+OpenCode config directory (for the plugin) and the oc-fleet data directory (for
+the engine and prompts). It never stages under `plugins/`; every temporary
+directory is removed after a successful swap or on failure, and stale staging
+directories from an interrupted earlier install are removed at startup.
 
 ## Global OpenCode configuration
 
@@ -115,6 +126,8 @@ manual `/reload` or service restart is the rollout step.
 - Install a previous release by checking out the matching revision and running
   `./install.sh`, or extract a saved
   `$HOME/.local/share/oc-fleet/releases/oc-fleet-<version>.tar.gz` and place
-  its `plugin/` contents at the installed plugin location.
+  its `plugin/` contents at the installed plugin location. Superseded archives
+  for a repeated version are kept as
+  `oc-fleet-<version>-<timestamp>.tar.gz` beside it.
 - Remove the installed plugin directory and the `fleet*.md` links from the
   OpenCode config `agents/` directory to uninstall locally.
