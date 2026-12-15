@@ -157,6 +157,41 @@ test("fleet_export requires an archive path and routes generic workspace roots t
     }
 })
 
+test("fleet_import requires only an archive path and routes generic workspace roots through the tool dispatcher", async () => {
+    // Boundary kind (R-0003): contract test pinning the fleet_import tool schema.
+    // Arrange
+    const genericRoot = "/workspace/generic-app"
+    const h = await harness({ root: genericRoot, canonical: genericRoot })
+    try {
+        h.behavior.get = async (sessionID) => sessionInfo(sessionID, { location: { directory: genericRoot } })
+        h.setEngine("tool", () => ({ content: '{"archive":"/workspace/imports/fleet.zip"}' }))
+        const registration = h.tool("fleet_import")
+
+        // Act
+        const result = await h
+            .tool("fleet_import")
+            .execute({ archive: "/workspace/imports/fleet.zip" }, { sessionID: "ses_import" })
+
+        // Assert
+        assert.equal(registration.input.type, "object")
+        assert.deepEqual(Object.keys(registration.input.properties), ["archive"])
+        assert.equal((registration.input.properties.archive as { type?: string }).type, "string")
+        assert.deepEqual(registration.input.required, ["archive"])
+        assert.equal(registration.input.additionalProperties, false)
+        assert.equal(result.content, '{"archive":"/workspace/imports/fleet.zip"}')
+        const call = h.engineCalls.findLast((entry) => entry.method === "tool")
+        assert.equal(call?.root, genericRoot)
+        assert.deepEqual(call?.params, {
+            name: "fleet_import",
+            input: { archive: "/workspace/imports/fleet.zip" },
+            session: "ses_import",
+        })
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
 test("tool execution remembers a second project root for ticker release", async () => {
     const h = await harness()
     try {

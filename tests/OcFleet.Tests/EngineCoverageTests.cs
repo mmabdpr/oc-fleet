@@ -214,6 +214,121 @@ public sealed class EngineCoverageTests
         Assert.Equal("backup_unavailable", error.Code);
     }
 
+    // Boundary kind (R-0003): true external-boundary integration test at the engine composition root.
+    [Fact]
+    public void CompositionHostBuildsAnEngineThatImportsAnArchiveThroughRealAdapters()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var host = Composition.CreateHost();
+        var archive = Path.Combine(harness.Root, "portable.zip");
+        var snapshot = new SqliteBoardSnapshotPort().Capture(harness.Root);
+        var plan = BackupArchivePlan.Create(
+            [new BackupArchiveEntry(FleetBackupFormat.BoardSnapshotPath, snapshot)],
+            includesConfig: false,
+            warnings: []);
+        new ZipBackupArchive().Write(archive, plan);
+        var targetRoot = Path.Combine(harness.Root, "imported-target");
+        Directory.CreateDirectory(targetRoot);
+        var engine = host.Factory.Create(targetRoot);
+        using var parameters = JsonDocument.Parse(JsonSerializer.Serialize(new { archive }));
+
+        // Act
+        var result = Json(engine.Dispatch("import", parameters.RootElement));
+
+        // Assert
+        Assert.Equal(archive, result.GetProperty("archive").GetString());
+        Assert.Equal(FleetBackupFormat.Schema, result.GetProperty("schema").GetInt32());
+        Assert.Equal(FleetBackupFormat.Format, result.GetProperty("format").GetString());
+        Assert.True(File.Exists(FleetRoot.BoardPath(targetRoot)));
+        Assert.Equal(targetRoot, TestBoards.Open(targetRoot).StatusSummary().Root);
+    }
+
+    // Boundary kind (R-0003): collaboration test.
+    [Fact]
+    public void ImportDispatchesArchiveToImportPort()
+    {
+        // Arrange
+        using var harness = new Harness();
+
+        // Act
+        var result = Json(harness.Dispatch("import", """{"archive":"/imports/fleet.zip"}"""));
+
+        // Assert
+        Assert.Equal(["/imports/fleet.zip"], harness.Import.Calls);
+        Assert.Equal("/imports/fleet.zip", result.GetProperty("archive").GetString());
+        Assert.Equal(FleetBackupFormat.Schema, result.GetProperty("schema").GetInt32());
+    }
+
+    // Boundary kind (R-0003): collaboration test.
+    [Fact]
+    public void ImportRequiresAnArchivePath()
+    {
+        // Arrange
+        using var harness = new Harness();
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => harness.Dispatch("import", "{}"));
+
+        // Assert
+        Assert.Equal("invalid_params", error.Code);
+        Assert.Empty(harness.Import.Calls);
+    }
+
+    // Boundary kind (R-0003): collaboration test.
+    [Fact]
+    public void ImportToolRoutesThroughTheGenericToolPipeline()
+    {
+        // Arrange
+        using var harness = new Harness();
+
+        // Act
+        var result = Json(harness.Dispatch(
+            "tool",
+            """{"name":"fleet_import","session":"ses_import","input":{"archive":"/imports/tool.zip"}}"""));
+
+        // Assert
+        Assert.Equal(["/imports/tool.zip"], harness.Import.Calls);
+        var content = result.GetProperty("content").GetString()!;
+        using var document = JsonDocument.Parse(content);
+        Assert.Equal("/imports/tool.zip", document.RootElement.GetProperty("archive").GetString());
+        Assert.Equal(FleetBackupFormat.Schema, document.RootElement.GetProperty("schema").GetInt32());
+    }
+
+    // Boundary kind (R-0003): collaboration test.
+    [Fact]
+    public void FactoryUsesTheInjectedImportPortFactory()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var import = new RecordingImportPort();
+        var engine = harness.CreateEngine(importPorts: _ => import);
+        using var parameters = JsonDocument.Parse("""{"archive":"/imports/factory.zip"}""");
+
+        // Act
+        var result = Json(engine.Dispatch("import", parameters.RootElement));
+
+        // Assert
+        Assert.Equal(["/imports/factory.zip"], import.Calls);
+        Assert.Equal("/imports/factory.zip", result.GetProperty("archive").GetString());
+    }
+
+    // Boundary kind (R-0003): collaboration test.
+    [Fact]
+    public void ImportFailsCleanlyWhenNoImportPortIsConfigured()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var engine = harness.CreateEngineWithoutImport();
+        using var parameters = JsonDocument.Parse("""{"archive":"/imports/fleet.zip"}""");
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => engine.Dispatch("import", parameters.RootElement));
+
+        // Assert
+        Assert.Equal("backup_unavailable", error.Code);
+    }
+
     [Fact]
     public void LoopTickerDeniesAClaimWhilePaused()
     {
@@ -246,6 +361,23 @@ public sealed class EngineCoverageTests
                 Format = FleetBackupFormat.Format,
                 IncludesConfig = includeConfig,
                 Warnings = includeConfig ? [FleetBackupFormat.ConfigWarning] : [],
+                Entries = [],
+            };
+        }
+    }
+
+    private sealed class RecordingImportPort : IEngineImportPort
+    {
+        public List<string> Calls { get; } = [];
+
+        public ImportFleetResult Import(string archive)
+        {
+            Calls.Add(archive);
+            return new ImportFleetResult
+            {
+                Archive = archive,
+                Schema = FleetBackupFormat.Schema,
+                Format = FleetBackupFormat.Format,
                 Entries = [],
             };
         }
@@ -299,13 +431,18 @@ public sealed class EngineCoverageTests
                     TestFiles.FileSystem),
                 new FleetInitializerPort(new SystemGitProbe(), TestFiles.FileSystem, clock),
                 new FleetQuotaPort(TestProcesses.Runner(), clock, TestFiles.FileSystem),
-                Backup);
+                Backup,
+                Import);
             _engine = new FleetEngine(Root, _ports);
         }
 
         public FleetEngine CreateEngineWithoutBackup() => new(Root, _ports with { Backup = null });
 
-        public IEngine CreateEngine(Func<string, IEngineBackupPort> backupPorts)
+        public FleetEngine CreateEngineWithoutImport() => new(Root, _ports with { Import = null });
+
+        public IEngine CreateEngine(
+            Func<string, IEngineBackupPort>? backupPorts = null,
+            Func<string, IEngineImportPort>? importPorts = null)
         {
             var git = new SystemGitProbe();
             var runner = TestProcesses.Runner();
@@ -330,7 +467,8 @@ public sealed class EngineCoverageTests
                 git,
                 runner,
                 TestFiles.FileSystem,
-                backupPorts);
+                backupPorts,
+                importPorts);
             return factory.Create(Root);
         }
 
@@ -339,6 +477,8 @@ public sealed class EngineCoverageTests
         public FleetLoop Loop { get; }
 
         public RecordingBackupPort Backup { get; } = new();
+
+        public RecordingImportPort Import { get; } = new();
 
         public object Dispatch(string method, string? parameters = null)
         {

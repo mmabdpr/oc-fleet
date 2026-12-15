@@ -104,6 +104,7 @@ const COMMAND_TOOLS = [
     "fleet_retry",
     "fleet_gc",
     "fleet_recover",
+    "fleet_import",
 ] as const
 
 // Independent model of the engine dispatcher's classification. This is
@@ -153,6 +154,7 @@ const ENGINE_COMMAND_METHODS = new Set<string>([
     "gc",
     "handoff",
     "heartbeat",
+    "import",
     "init",
     "integrate",
     "merge_pr",
