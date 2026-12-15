@@ -277,6 +277,7 @@ function createHarness(handlers: Record<string, Handler> = {}) {
     }
     const handles: Array<{ render: (dialog: DialogHandle) => JSX.Element; handle: DialogHandle }> = []
     const layout = {
+        narrow: vi.fn(() => false),
         close: vi.fn(),
         open: vi.fn(),
         stored: vi.fn<(target: unknown) => readonly string[]>(() => []),
@@ -672,6 +673,28 @@ describe("gui shell", () => {
         } finally {
             mounted.dispose()
         }
+    })
+
+    it("opens the board as a popup in a narrow window even with a matching shell tab", async () => {
+        // Collaboration test: below 768px the host does not mount the side
+        // region, and the board has no mobile panel view, so a shell tab alone
+        // would still send the open to a hidden side panel.
+        const harness = createHarness({
+            ensure: () => ({ result: { ok: true, initialized: true, version: "1", protocol: 1 } }),
+        })
+        harness.setup.sessions.current.mockReturnValue(session())
+        harness.layout.narrow.mockReturnValue(true)
+        plugin.setup!(harness.setup as never)
+        const open = commandRegistration(harness, "open")
+
+        // Act
+        open.run()
+        await flush()
+
+        // Assert
+        expect(harness.layout.side.toggle).not.toHaveBeenCalled()
+        expect(harness.layout.open).not.toHaveBeenCalled()
+        expect(harness.handles).toHaveLength(1)
     })
 
     it("opens the Inbox board from the titlebar item without a shell tab", async () => {
