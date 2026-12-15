@@ -1,6 +1,9 @@
-// Tick decision collaboration tests: each tick path drives the real handler
-// with a fake host, storage, engine, and session ports; decisions are scripted
-// through the narrow engine port.
+// Boundary kind (R-0003): collaboration tests for tick decision, compaction,
+// rotation, maintenance, and lease orchestration through fake host, storage,
+// engine, session, and lease ports; the real filesystem maintenance lease
+// adapter cases are thin true external-boundary integration tests.
+// Each tick path drives the real handler with a fake host, storage, engine,
+// and session ports; decisions are scripted through the narrow engine port.
 import assert from "node:assert/strict"
 import {
     chmodSync,
@@ -18,7 +21,7 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import test from "node:test"
 import { LOOP_SESSION_KEY, LOOP_TITLE, loopSessionKey } from "../src/loop-session.ts"
-import { nodeClock, nodeFilesystem } from "../src/ports.ts"
+import { nodeFilesystem } from "../src/ports.ts"
 import { createFileMaintenanceLease } from "../src/server.ts"
 import type { MaintenanceLease } from "../src/server.ts"
 import {
@@ -34,7 +37,7 @@ import {
 } from "./support/server-boundary.ts"
 
 // ---------------------------------------------------------------------------
-// Tick decisions and loop session resolution
+// Tick decisions and loop session resolution (collaboration tests)
 // ---------------------------------------------------------------------------
 
 test("tick fails fast when preflight rejects or the board is not initialized", async () => {
@@ -134,19 +137,36 @@ test("tick fails when the second preflight rejects", async () => {
     }
 })
 
-test("tick fails when no loop parent exists or the session cannot be created", async () => {
+test("tick fails when no loop parent exists", async () => {
+    // Arrange
     const h = await harness()
     try {
         h.behavior.list = async () => ({ data: [] })
+
+        // Act
         const parentless = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
         assert.equal(parentless.started, false)
         assert.match(String(parentless.reason), /must be a subagent of a fleet session/)
+    } finally {
+        h.runCleanup()
+    }
+})
 
+test("tick fails when the loop session cannot be created", async () => {
+    // Arrange
+    const h = await harness()
+    try {
         h.behavior.list = async () => ({ data: [sessionInfo(PARENT)] })
         h.behavior.create = async () => {
             throw new Error("agent missing")
         }
+
+        // Act
         const createFailed = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
         assert.equal(createFailed.started, false)
         assert.match(String(createFailed.reason), /require agent fleet-loop and a parent fleet session: agent missing/)
     } finally {
@@ -155,14 +175,23 @@ test("tick fails when no loop parent exists or the session cannot be created", a
 })
 
 test("tick archives a created parentless session before failing", async () => {
+    // Arrange
     const h = await harness()
     try {
         h.behavior.create = async (input) => sessionInfo("ses_top", { parentID: null, agent: input.agent })
+
+        // Act
         const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
         assert.equal(result.started, false)
         assert.match(String(result.reason), /refusing to run a top-level loop/)
         // ensureLoopSession archives through ctx.session.update({archived:true}).
-        assert.ok(h.sessionCalls.update.some((entry) => entry.sessionID === "ses_top" && entry.archived === true))
+        assert.equal(h.sessionCalls.create.length, 1)
+        assert.deepEqual(
+            h.sessionCalls.update.filter((entry) => entry.archived === true),
+            [{ sessionID: "ses_top", archived: true }],
+        )
         assert.ok(h.logs.error.some((line) => line.includes("without a parent")))
     } finally {
         h.runCleanup()
@@ -170,10 +199,15 @@ test("tick archives a created parentless session before failing", async () => {
 })
 
 test("tick compacts successfully before deciding again", async () => {
+    // Arrange
     const h = await harness()
     try {
         h.setEngine("loop_decision", decisionSequence([{ action: "compact", reason: "full" }, { action: "tick" }]))
+
+        // Act
         const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
         assert.equal(result.started, true)
         assert.deepEqual(h.sessionCalls.compact, ["ses_created"])
         assert.deepEqual(h.sessionCalls.wait, ["ses_created", "ses_created"])
@@ -189,14 +223,20 @@ test("tick compacts successfully before deciding again", async () => {
 })
 
 test("tick reports compaction failure to the next decision", async () => {
+    // Arrange
     const h = await harness()
     try {
         h.behavior.compact = async () => {
             throw new Error("compact denied")
         }
         h.setEngine("loop_decision", decisionSequence([{ action: "compact" }, { action: "tick" }]))
+
+        // Act
         const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
         assert.equal(result.started, true)
+        assert.deepEqual(h.sessionCalls.compact, ["ses_created"])
         const decisions = h.engineCalls.filter((call) => call.method === "loop_decision")
         assert.equal(decisions[0]?.params.compaction_failed, false)
         assert.equal(decisions[1]?.params.compaction_failed, true)
@@ -208,25 +248,36 @@ test("tick reports compaction failure to the next decision", async () => {
 })
 
 test("tick gives up after four failed compaction decisions", async () => {
+    // Arrange
     const h = await harness()
     try {
         h.behavior.compact = async () => {
             throw new Error("compact denied")
         }
         h.setEngine("loop_decision", () => ({ action: "compact", reason: "still full" }))
+
+        // Act
         const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
         assert.deepEqual(result, { started: false, reason: "still full" })
         assert.equal(h.engineCalls.filter((call) => call.method === "loop_decision").length, 4)
+        assert.equal(h.sessionCalls.compact.length, 4)
     } finally {
         h.runCleanup()
     }
 })
 
 test("tick rotates through a new loop session", async () => {
+    // Arrange
     const h = await harness()
     try {
         h.setEngine("loop_decision", decisionSequence([{ action: "rotate", reason: "overflow" }, { action: "tick" }]))
+
+        // Act
         const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
         assert.equal(result.started, true)
         assert.ok(engineMethods(h).includes("loop_reset"))
         assert.deepEqual(h.sessionCalls.remove, ["ses_created"])
@@ -239,6 +290,7 @@ test("tick rotates through a new loop session", async () => {
 })
 
 test("tick surfaces an archive failure while replacing an orphan", async () => {
+    // Arrange
     const h = await harness()
     try {
         h.storage.values.set(loopSessionKey(ROOT), "ses_orphan")
@@ -247,9 +299,14 @@ test("tick surfaces an archive failure while replacing an orphan", async () => {
         h.behavior.update = async () => {
             throw new Error("archive denied")
         }
+
+        // Act
         const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
         assert.equal(result.started, false)
         assert.match(String(result.reason), /cannot be archived; refusing to replace it: archive denied/)
+        assert.equal(h.sessionCalls.create.length, 0)
     } finally {
         h.runCleanup()
     }
@@ -268,6 +325,7 @@ test("tick surfaces an uncaught decision read failure through the RPC handler", 
 })
 
 test("tick fails when the replacement session cannot be created after rotation", async () => {
+    // Arrange
     const h = await harness()
     try {
         let creates = 0
@@ -277,9 +335,14 @@ test("tick fails when the replacement session cannot be created after rotation",
             return loopInfo("ses_created", { parentID: input.parentID })
         }
         h.setEngine("loop_decision", decisionSequence([{ action: "rotate" }, { action: "tick" }]))
+
+        // Act
         const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
         assert.equal(result.started, false)
         assert.match(String(result.reason), /create denied/)
+        assert.equal(h.sessionCalls.create.length, 2)
     } finally {
         h.runCleanup()
     }
@@ -1337,10 +1400,12 @@ test("paused maintenance logs unexpected failures instead of rejecting the poll"
 })
 
 // ---------------------------------------------------------------------------
-// Maintenance serialization (collaboration): the timer, a manual paused tick,
-// and separate plugin instances must not compact the same root concurrently.
-// The file lease tests below are true external-boundary integration: they use
-// the real filesystem in a temporary directory.
+// Maintenance serialization (collaboration) and lease boundary tests
+// Boundary kind (R-0003): the timer, manual paused tick, and injected-lease
+// scenarios drive the handler through fake host, engine, and lease ports. The
+// real filesystem lease adapter cases below are thin true external-boundary
+// integration tests over a temporary directory, limited to lease exclusion
+// and persistence semantics.
 // ---------------------------------------------------------------------------
 
 test("concurrent paused maintenance triggers compact once per root", async () => {
@@ -1373,155 +1438,114 @@ test("concurrent paused maintenance triggers compact once per root", async () =>
     }
 })
 
-test("two plugin instances compact once while the maintenance lease is held", async () => {
+test("paused maintenance holds the maintenance lease across compaction and releases it", async () => {
     // Arrange
-    const root = mkdtempSync(join(tmpdir(), "oc-fleet-maintenance-"))
-    const held = new Set<string>()
+    const events: string[] = []
     const lease: MaintenanceLease = {
-        tryAcquire: (projectRoot) => {
-            if (held.has(projectRoot)) {
-                return false
-            }
-            held.add(projectRoot)
+        tryAcquire: (projectRoot, owner) => {
+            events.push(`acquire:${projectRoot}:${owner}`)
             return true
         },
-        release: (projectRoot) => {
-            held.delete(projectRoot)
+        release: (projectRoot, owner) => {
+            events.push(`release:${projectRoot}:${owner}`)
         },
     }
-    const gate = deferred<void>()
-    let compacts = 0
-    const first = await harness({ root, canonical: root, lease })
-    const second = await harness({ root, canonical: root, lease })
+    const h = await harness({ lease })
     try {
-        for (const h of [first, second]) {
-            h.setEngine("loop_ticker", () => false)
-            h.setEngine("loop_status", () => ({ paused: true, context_limit: 350_000 }))
-            h.setEngine("loop_decision", () => ({ action: "compact", reason: "context is full" }))
-            h.storage.values.set(loopSessionKey(root), "ses_shared")
-            h.behavior.get = async (sessionID) => loopInfo(sessionID, { location: { directory: root } })
-            h.behavior.context = async () => [{ type: "assistant", text: "", tokens: { input: 350_000 } }]
-            h.behavior.compact = async () => {
-                compacts += 1
-                await gate.promise
-            }
+        h.setEngine("loop_ticker", () => false)
+        h.setEngine("loop_status", () => ({ paused: true, context_limit: 350_000 }))
+        h.setEngine("loop_decision", () => ({ action: "compact", reason: "context is full" }))
+        h.storage.values.set(loopSessionKey(ROOT), "ses_shared")
+        h.behavior.get = async (sessionID) => loopInfo(sessionID)
+        h.behavior.context = async () => [{ type: "assistant", text: "", tokens: { input: 350_000 } }]
+        h.behavior.compact = async () => {
+            events.push("compact")
         }
 
         // Act
-        first.interval()
-        second.interval()
+        h.interval()
         await flush()
 
         // Assert
-        assert.equal(compacts, 1)
-        assert.equal(held.has(root), true)
-        assert.equal(
-            first.engineCalls.filter((call) => call.method === "loop_decision").length +
-                second.engineCalls.filter((call) => call.method === "loop_decision").length,
-            2,
-        )
-        gate.resolve()
-        await flush()
-        assert.equal(held.has(root), false)
+        assert.deepEqual(h.sessionCalls.compact, ["ses_shared"])
+        assert.deepEqual(events, [`acquire:${ROOT}:ticker-owner`, "compact", `release:${ROOT}:ticker-owner`])
     } finally {
-        first.runCleanup()
-        second.runCleanup()
-        rmSync(root, { recursive: true, force: true })
+        h.runCleanup()
+        await flush()
     }
 })
 
-test("two plugin instances compact once through the real file lease", async () => {
+test("tick fails compaction while another plugin instance holds the maintenance lease", async () => {
     // Arrange
-    const root = mkdtempSync(join(tmpdir(), "oc-fleet-maintenance-"))
-    const warnings: string[] = []
-    const firstLease = createFileMaintenanceLease(nodeFilesystem, nodeClock, (line) => warnings.push(line))
-    const secondLease = createFileMaintenanceLease(nodeFilesystem, nodeClock, (line) => warnings.push(line))
-    const gate = deferred<void>()
-    let compacts = 0
-    const first = await harness({ root, canonical: root, lease: firstLease })
-    const second = await harness({ root, canonical: root, lease: secondLease })
-    try {
-        for (const h of [first, second]) {
-            h.setEngine("loop_ticker", () => false)
-            h.setEngine("loop_status", () => ({ paused: true, context_limit: 350_000 }))
-            h.setEngine("loop_decision", () => ({ action: "compact", reason: "context is full" }))
-            h.storage.values.set(loopSessionKey(root), "ses_shared")
-            h.behavior.get = async (sessionID) => loopInfo(sessionID, { location: { directory: root } })
-            h.behavior.context = async () => [{ type: "assistant", text: "", tokens: { input: 350_000 } }]
-            h.behavior.compact = async () => {
-                compacts += 1
-                await gate.promise
-            }
-        }
-
-        // Act
-        first.interval()
-        second.interval()
-        await flush()
-
-        // Assert
-        assert.equal(compacts, 1)
-        gate.resolve()
-        await flush()
-        assert.equal(existsSync(join(root, ".fleet", "loop", "maintenance.lock")), false)
-        assert.deepEqual(warnings, [])
-    } finally {
-        first.runCleanup()
-        second.runCleanup()
-        rmSync(root, { recursive: true, force: true })
-    }
-})
-
-test("two plugin instances serialize an admission compaction through the lease", async () => {
-    // Arrange
-    const held = new Set<string>()
+    let releases = 0
     const lease: MaintenanceLease = {
-        tryAcquire: (projectRoot) => {
-            if (held.has(projectRoot)) {
-                return false
-            }
-            held.add(projectRoot)
-            return true
-        },
-        release: (projectRoot) => {
-            held.delete(projectRoot)
+        tryAcquire: () => false,
+        release: () => {
+            releases += 1
         },
     }
-    const gate = deferred<void>()
-    let compacts = 0
-    const first = await harness({ lease })
-    const second = await harness({ lease })
+    const h = await harness({ lease })
     try {
-        for (const h of [first, second]) {
-            h.setEngine("loop_preflight", () => ({ initialized: true }))
-            h.setEngine("loop_decision", () => ({ action: "compact", reason: "context is full" }))
-            h.storage.values.set(loopSessionKey(ROOT), "ses_shared")
-            h.behavior.get = async (sessionID) => loopInfo(sessionID)
-            h.behavior.context = async () => [{ type: "assistant", text: "", tokens: { input: 350_000 } }]
-            h.behavior.compact = async () => {
-                compacts += 1
-                await gate.promise
-            }
-        }
+        h.setEngine("loop_preflight", () => ({ initialized: true }))
+        h.setEngine("loop_decision", () => ({ action: "compact", reason: "context is full" }))
+        h.storage.values.set(loopSessionKey(ROOT), "ses_shared")
+        h.behavior.get = async (sessionID) => loopInfo(sessionID)
 
         // Act
-        const running = first.handlers().tick({ root: ROOT })
-        await flush()
-        const blocked = (await second.handlers().tick({ root: ROOT })) as Record<string, unknown>
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
 
         // Assert
-        assert.deepEqual(blocked, {
+        assert.deepEqual(result, {
             started: false,
             reason: "the loop context is being compacted by another plugin instance",
         })
-        assert.equal(compacts, 1)
-        assert.equal(held.has(ROOT), true)
-        gate.resolve()
-        await running
-        await flush()
+        assert.deepEqual(h.sessionCalls.compact, [])
+        assert.equal(releases, 0)
     } finally {
-        first.runCleanup()
-        second.runCleanup()
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("tick holds the maintenance lease across admission compaction and releases it", async () => {
+    // Arrange
+    const events: string[] = []
+    const lease: MaintenanceLease = {
+        tryAcquire: (projectRoot) => {
+            events.push(`acquire:${projectRoot}`)
+            return true
+        },
+        release: (projectRoot) => {
+            events.push(`release:${projectRoot}`)
+        },
+    }
+    const h = await harness({ lease })
+    try {
+        h.setEngine("loop_preflight", () => ({ initialized: true }))
+        h.setEngine(
+            "loop_decision",
+            decisionSequence([
+                { action: "compact", reason: "context is full" },
+                { action: "tick", reason: "ready" },
+            ]),
+        )
+        h.storage.values.set(loopSessionKey(ROOT), "ses_shared")
+        h.behavior.get = async (sessionID) => loopInfo(sessionID)
+        h.behavior.context = async () => [{ type: "assistant", text: "", tokens: { input: 350_000 } }]
+        h.behavior.compact = async () => {
+            events.push("compact")
+        }
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.started, true)
+        assert.deepEqual(h.sessionCalls.compact, ["ses_shared"])
+        assert.deepEqual(events, [`acquire:${ROOT}`, "compact", `release:${ROOT}`])
+        assert.equal(h.sessionCalls.prompt.length, 1)
+    } finally {
+        h.runCleanup()
         await flush()
     }
 })

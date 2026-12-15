@@ -10,11 +10,11 @@ than one non-trivial behavior of our own code.
 - Scope: 63 .NET test files — files that declare at least one `[Fact]` or
   `[Theory]`, including the four shared board-port contract suites under
   `tests/OcFleet.Tests/Contracts`; the raw directory count of 70 includes seven
-  declaration-free support files. Plugin scope is 34 test files, excluding the
-  three shared contract modules whose contract cases are included in the 1,229
+  declaration-free support files. Plugin scope is 35 test files, excluding the
+  three shared contract modules whose contract cases are included in the 1,237
   plugin cases, plus setup/support files.
 - Verification: measured on this revision. `dotnet test --list-tests` lists
-  2,025 cases; the plugin node suite runs 1,008 cases and the JSX suite 221
+  2,025 cases; the plugin node suite runs 1,016 cases and the JSX suite 221
   cases. .NET inventory counts are declaration counts (`[Fact]` plus
   `[Theory]`); plugin inventory counts are run cases, with shared contract
   registrations counted on the contract rows and one-off contract-module cases
@@ -54,10 +54,10 @@ listed once and its groups are named in the group column.
 | Area | Files | Cases | Dominant kinds | Integrated clusters |
 | --- | --- | --- | --- | --- |
 | .NET tests | 63 | 2,025 | unit, collaboration, contract, thin boundary | 7 |
-| Plugin tests | 34 | 1,229 (1,008 node + 221 JSX) | unit, collaboration, contract, thin boundary | 2 |
+| Plugin tests | 35 | 1,237 (1,016 node + 221 JSX) | unit, collaboration, contract, thin boundary | 1 |
 
 The .NET integrated-cluster figure counts the open register: A1, A3, A5–A9.
-The plugin figure counts A18 and A20. A13 is a deferred consolidation of
+The plugin figure counts A20. A13 is a deferred consolidation of
 contract-classified tests and is not an integrated cluster.
 
 The .NET suite is mostly healthy microtests, collaboration tests, contract
@@ -66,9 +66,8 @@ board lifecycle, integration planning, and delivery, and spans
 `LifecycleCoverageTests`, `BoardSmokeTests`, `BehaviorTests`, `IntegrationTests`,
 `IntegrationCoverageTests`, and `DeliveryCoverageTests`; the register below
 itemizes it. The plugin suite is mostly
-focused collaboration and unit tests; the remaining integrated clusters are the
-tick decision scenarios in `server-boundary-tick.test.ts` and the rules panel
-and task detail flows in `gui.test.tsx`.
+focused collaboration and unit tests; the remaining integrated cluster is the
+rules panel and task detail flows in `gui.test.tsx`.
 
 ## Completed migrations
 
@@ -101,6 +100,15 @@ replacement. The assertions that remain at a real boundary are thin.
   outcome, and failure mode, and every original assertion survives in a focused
   test: RPC per-call outcomes in `server-boundary-rpc.test.ts`, and tool
   root-resolution and engine-failure outcomes in `server-boundary-tool.test.ts`.
+- **Plugin tick decision policy (A18).** `loop-policy.ts` isolates the pure
+  admission decision loop: attempt limit, carried and reset compaction failure,
+  rotation-versus-compaction transitions, next-decision requests, and the
+  maintenance compaction check. `loop-policy.test.ts` covers every branch with
+  state-based unit tables. `server-boundary-tick.test.ts` converts the listed
+  decision, rotation, archive, and lease scenarios into one-Act collaboration
+  tests through fake ports. The real filesystem maintenance lease stays at the
+  thin boundary, with adapter cases for exclusion, handoff, and failure
+  semantics. The multi-instance orchestration tests are removed.
 - **Plugin GUI helper aggregates (A21).** `gui-controller.test.ts` splits the
   header-line helpers (`countsLine`, `loadLine`, `tickLine`) and the delivery
   metadata field groups into separate tests. `ui-actions.test.ts` splits the
@@ -162,20 +170,20 @@ R-0003: a migration candidate, not a fifth boundary kind, whose replacement
 slices are state-based unit, collaboration, and contract tests. Each entry
 names the coupled non-trivial behaviors, the replacement coverage that already
 exists, the smallest replacement slice, and the owning follow-up. A1, A3, A5–A9
-depend on the five C# port slices; A18 and A20 have their seams and their
-remaining slices are in progress.
+depend on the five C# port slices; A20 has its seams and its remaining slice is
+in progress.
 
 | Item | Prerequisite | State |
 | --- | --- | --- |
 | A1, A3, A5–A9 | *Complete the git port and remove static git access*; *Extract board store port and move board construction to composition roots*; *Add a process port for quota, delivery, and sync*; *Add a filesystem port for file-backed Core state*; *Unify the clock port and remove remaining singleton defaults* | git, store, process, and filesystem ports landed; clock port in progress |
-| A18, A20 | *Extract plugin engine process, clock, and environment ports*; *Extract plugin filesystem ports for loading log and version lookup*; *Extract plugin server, session-state, and loop ports* | landed; migration remaining |
+| A20 | *Extract plugin engine process, clock, and environment ports*; *Extract plugin filesystem ports for loading log and version lookup*; *Extract plugin server, session-state, and loop ports* | landed; migration remaining |
 
 The port chain runs in order: the git, store, and process ports are landed;
 *Add a filesystem port for file-backed Core state* is landed; *Unify the clock
 port and remove remaining singleton defaults* is in progress. The filesystem and
 clock ports depend on the process port. The umbrella migration stays open: seven
-items still wait on the remaining C# port slices, and the other two have their
-seams and need their own slice.
+items still wait on the remaining C# port slices, and the remaining plugin
+cluster has its seams and its remaining slice is in progress.
 
 ### A1 — `BoardSmokeTests.CanInitializeClaimSubmitReviewAndFinish`
 
@@ -331,23 +339,6 @@ verification, archive)
   contract tests*; prerequisite: *Add a process port for quota, delivery, and
   sync* (landed) alongside the git and store ports; see the register table.
 
-### A18 — `plugin/test/server-boundary-tick.test.ts` decision scenarios
-
-- Tests: session rotation, compaction-before-decision, four failed compaction
-  attempts, parentless-session archive, and the two-instance real file lease.
-- Coupled behaviors: tick orchestration, compaction policy, session rotation
-  and archive, logging, and file-lease maintenance.
-- Existing replacement: preflight, pause, compaction, rotation, error, and
-  timer groups in the same file are focused.
-- Smallest slice: extract compaction and rotation policy into pure units, then
-  collaboration-test each tick branch with the existing fake ports. Keep the
-  real file lease as a true boundary test.
-- Owner: *Migrate remaining integrated tests to unit, collaboration, and
-  contract tests*; prerequisites: *Extract plugin engine process, clock, and
-  environment ports*, *Extract plugin filesystem ports for loading log and
-  version lookup*, and *Extract plugin server, session-state, and loop ports*
-  (all landed; the migration itself remains).
-
 ### A20 — Plugin render/wiring tests
 
 - Tests: `gui.test.tsx` rules panel, task detail flows, and remaining shell
@@ -478,12 +469,13 @@ counted once.
 | `gui.test.tsx` | GUI shell | 85 | Collaboration / Unit / Integrated | Bridge wiring and panel/command/menu/titlebar registration, setup actions, and board render are split into one-Act collaboration and region-scoped render microtests; remaining rules, task detail, and interaction tests are integrated (A20). |
 | `harness.test.tsx` | harness verification | 1 | Unit | Solid/DOM test harness. |
 | `loading-log.test.ts` | JSONL append/rotate/redaction | 14 | Boundary / Unit | Real filesystem and sanitization units. Includes seven one-off tests declared in the filesystem contract module; the shared contract suite registrations are counted on the contract row. |
+| `loop-policy.test.ts` | tick decision state, attempt limit, compaction carry/reset, rotation transitions | 7 | Unit | State-based unit tables for the pure tick policy; no collaborators. |
 | `loop-session.test.ts` | session migration, parent selection, eligibility | 50 | Unit / Collaboration | Fake session operations. |
 | `plugin-version.test.ts` | package metadata and version formatting | 9 | Unit / Contract | No model identifiers. |
 | `rpc.test.ts` | RPC wire schema | 6 | Contract | Methods, required/closed fields, replies. |
 | `server-boundary-lifecycle.test.ts` | registration, tool delegation, guard, readiness, tick admission, cleanup, composition | 16 | Collaboration | One behavior per surface, including both guard allow paths; the single composition smoke stays. The imported shared contract suite is counted on the contract row. |
 | `server-boundary-rpc.test.ts` | per-method and per-outcome RPC | 23 | Collaboration | Ping, ensure, call log/board/list/counts/status, pause/resume, and loop outcomes. |
-| `server-boundary-tick.test.ts` | preflight, pause, compaction, rotation, errors, timer, lease | 90 | Collaboration / Integrated | Focused scenarios; five multi-outcome rotation, compaction, archive, and lease scenarios remain (A18). |
+| `server-boundary-tick.test.ts` | preflight, pause, compaction, rotation, errors, timer, lease | 91 | Collaboration / Boundary | Listed decision, rotation, archive, and lease-wiring scenarios are one-Act collaboration tests through fake ports; real filesystem maintenance lease adapter cases are thin boundary tests. |
 | `server-boundary-tool.test.ts` | root resolution, engine failures, ticker, pause, tick | 17 | Collaboration | One test per failure mode plus focused tick and pause tests. |
 | `server-boundary.test.ts` | RPC/tool read-write separation | 79 | Contract / Collaboration | Classifies each RPC method and proves query tools mutate no board or session state. |
 | `tui-controller.test.ts` | dialog tracker, route, dispatch, action API | 58 | Unit / Collaboration | Fake ports. |
@@ -515,15 +507,13 @@ Only the open items remain here.
 
 ### P1 — plugin and GUI
 
-2. A18: extract compaction and rotation policy units, collaboration-test each
-   tick branch, and keep the real file lease as the boundary test.
-3. A20 (partial): region-scoped render tests for the remaining rules and task
+2. A20 (partial): region-scoped render tests for the remaining rules and task
    detail GUI render and one shell smoke per surface; bridge/registration
    collaboration tests and setup-action/board-render splits are landed.
 
 ### P2 — consolidation
 
-4. A13: the board port contract suite replaces the per-member adapter
+3. A13: the board port contract suite replaces the per-member adapter
    forwarding cluster.
 
 ### Sequencing constraints
@@ -531,7 +521,7 @@ Only the open items remain here.
 - The C# port slices have landed the git, store, process, and filesystem ports.
   The clock port remains; it depends on the process port, and A1, A3, A5–A9
   wait on that chain.
-- The three plugin port slices have landed, so A18 and A20 have their seams.
+- The three plugin port slices have landed, so A20 has its seams.
 - The contract-suite task has landed, so A8 and A13 have contract-backed
   doubles.
 
@@ -580,7 +570,7 @@ each claimed behavior also has its own assertion.
 
 | Owner (task title) | Scope | State |
 | --- | --- | --- |
-| *Migrate remaining integrated tests to unit, collaboration, and contract tests* | Executes the open A1, A3, A5–A9, A18, and A20 slices in the priority order above. | Umbrella; ten completed migrations cover eleven items (A2, A4, A10, A11, A12, A14, A15, A16, A17, A19, A21). |
+| *Migrate remaining integrated tests to unit, collaboration, and contract tests* | Executes the open A1, A3, A5–A9, and A20 slices in the priority order above. | Umbrella; eleven completed migrations cover twelve items (A2, A4, A10, A11, A12, A14, A15, A16, A17, A18, A19, A21). |
 | *Complete the git port and remove static git access* | Provides the injectable git seam needed by P0. | Landed. |
 | *Extract board store port and move board construction to composition roots* | Provides the board store seam and composition roots needed by P0. | Landed. |
 | *Add a process port for quota, delivery, and sync* | Provides the process seam needed by P0. | Landed. |
