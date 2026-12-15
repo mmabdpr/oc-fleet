@@ -280,10 +280,18 @@ public static class FleetBackupExport
         ExportFleetQuery query,
         ExportFleetHandler handler,
         IBackupArchiveWriter writer,
-        IBackupLock locks)
+        IBackupLock locks,
+        IBackupRestoreJournalStore? journal = null)
     {
         ValidateArchive(archive);
         using var held = locks.Acquire(query.Root);
+        if (journal?.Read(query.Root) is not null)
+        {
+            throw new FleetException(
+                "an interrupted restore is pending; run replace restore to recover it",
+                "restore_failed");
+        }
+
         var plan = handler.Execute(query);
         return WriteResult(archive, plan, writer);
     }
@@ -348,6 +356,11 @@ public interface IBoardImportTarget
     BackupImportTargetState Inspect(string root);
 
     void Apply(string root, string stagingRoot, BackupImportPlan plan);
+}
+
+public interface IBackupRestoreRecovery
+{
+    void RecoverInterruptedRestore(string root);
 }
 
 public interface IBackupLock
@@ -715,6 +728,11 @@ public sealed class ImportFleetHandler(
         }
 
         using var held = locks.Acquire(query.Root);
+        if (target is IBackupRestoreRecovery recovery)
+        {
+            recovery.RecoverInterruptedRestore(query.Root);
+        }
+
         var state = target.Inspect(query.Root);
         if (!state.IsEmpty)
         {
@@ -1022,21 +1040,8 @@ public sealed class FileBackupRestoreJournalStore : IBackupRestoreJournalStore
     public BackupRestoreJournal? Read(string root)
     {
         var path = FleetRoot.BackupRestoreJournalPath(root, _restoreDirectory, _caseInsensitive);
-        string text;
-        try
-        {
-            text = _files.ReadAllText(path);
-        }
-        catch (FileNotFoundException)
-        {
-            return null;
-        }
-        catch (DirectoryNotFoundException)
-        {
-            return null;
-        }
-
-        return BackupRestoreJournalCodec.Parse(text);
+        var text = OptionalReads.ReadAllText(_files, path);
+        return text is null ? null : BackupRestoreJournalCodec.Parse(text);
     }
 
     public void Write(string root, BackupRestoreJournal journal)

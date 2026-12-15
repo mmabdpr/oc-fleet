@@ -83,6 +83,25 @@ public interface IFleetFileSystem
 /// </summary>
 public sealed class SystemFleetFileSystem : IFleetFileSystem
 {
+    private readonly Action<string, string>? _beforeMoveDirectory;
+    private readonly Action<string>? _beforePartialMoveDelete;
+    private readonly Action<string, string>? _beforeCopyFile;
+
+    public SystemFleetFileSystem()
+        : this(null, null, null)
+    {
+    }
+
+    internal SystemFleetFileSystem(
+        Action<string, string>? beforeMoveDirectory,
+        Action<string>? beforePartialMoveDelete = null,
+        Action<string, string>? beforeCopyFile = null)
+    {
+        _beforeMoveDirectory = beforeMoveDirectory;
+        _beforePartialMoveDelete = beforePartialMoveDelete;
+        _beforeCopyFile = beforeCopyFile;
+    }
+
     public bool FileExists(string path) => File.Exists(path);
 
     public bool DirectoryExists(string path) => Directory.Exists(path);
@@ -111,7 +130,23 @@ public sealed class SystemFleetFileSystem : IFleetFileSystem
     public void MoveWithoutOverwrite(string source, string destination) =>
         File.Move(source, destination, overwrite: false);
 
-    public void MoveDirectory(string source, string destination) => Directory.Move(source, destination);
+    public void MoveDirectory(string source, string destination)
+    {
+        try
+        {
+            _beforeMoveDirectory?.Invoke(source, destination);
+            Directory.Move(source, destination);
+        }
+        catch (IOException)
+        {
+            if (Directory.Exists(destination) || File.Exists(destination))
+            {
+                throw;
+            }
+
+            CopyAndDeleteDirectory(source, destination);
+        }
+    }
 
     public void DeleteFile(string path) => File.Delete(path);
 
@@ -140,6 +175,79 @@ public sealed class SystemFleetFileSystem : IFleetFileSystem
 
     public string HomeDirectory =>
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
+    private void CopyAndDeleteDirectory(string source, string destination)
+    {
+        var created = false;
+        try
+        {
+            Directory.CreateDirectory(destination);
+            created = true;
+            CopyDirectoryContents(source, destination);
+            Directory.Delete(source, recursive: true);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            TryDeletePartialDirectory(destination, created);
+            throw;
+        }
+    }
+
+    private void CopyDirectoryContents(string source, string destination)
+    {
+        foreach (var file in Directory.GetFiles(source))
+        {
+            var target = Path.Combine(destination, Path.GetFileName(file));
+            _beforeCopyFile?.Invoke(file, target);
+            File.Copy(file, target, overwrite: false);
+        }
+
+        foreach (var directory in Directory.GetDirectories(source))
+        {
+            var target = Path.Combine(destination, Path.GetFileName(directory));
+            Directory.CreateDirectory(target);
+            CopyDirectoryContents(directory, target);
+        }
+    }
+
+    private void TryDeletePartialDirectory(string destination, bool created)
+    {
+        try
+        {
+            _beforePartialMoveDelete?.Invoke(destination);
+            if (created)
+            {
+                Directory.Delete(destination, recursive: true);
+            }
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            // Preserve the original directory move failure when cleanup also fails.
+        }
+    }
+}
+
+/// <summary>
+/// Reads optional marker files without a check-then-read race. Missing files
+/// and missing parent directories are both absent values, not errors.
+/// </summary>
+internal static class OptionalReads
+{
+    public static string? ReadAllText(IFleetFileSystem files, string path)
+    {
+        try
+        {
+            return files.ReadAllText(path);
+        }
+        catch (FileNotFoundException)
+        {
+            return null;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return null;
+        }
+    }
 }
 
 /// <summary>

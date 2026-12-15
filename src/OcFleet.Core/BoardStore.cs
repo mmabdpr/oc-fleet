@@ -816,7 +816,7 @@ public sealed class SqliteBackupStagedBoardValidator : IBackupStagedBoardValidat
 /// and moves validated staged artifacts into place, rolling back every moved
 /// artifact and created directory when a move fails.
 /// </summary>
-public sealed class SqliteBoardImportTarget : IBoardImportTarget
+public sealed class SqliteBoardImportTarget : IBoardImportTarget, IBackupRestoreRecovery
 {
     private const string CreateAttachmentsTableSql =
         """
@@ -845,18 +845,36 @@ public sealed class SqliteBoardImportTarget : IBoardImportTarget
         """;
 
     private readonly IBackupFileSystem _files;
+    private readonly IBackupRestoreRecovery? _recovery;
 
     public SqliteBoardImportTarget()
-        : this(new SystemBackupFileSystem())
+        : this(new SystemBackupFileSystem(), null)
     {
     }
 
     public SqliteBoardImportTarget(IFleetFileSystem files)
-        : this(new SystemBackupFileSystem(files))
+        : this(new SystemBackupFileSystem(files), null)
     {
     }
 
-    internal SqliteBoardImportTarget(IBackupFileSystem files) => _files = files;
+    public SqliteBoardImportTarget(IFleetFileSystem files, IBackupRestoreRecovery recovery)
+        : this(new SystemBackupFileSystem(files), recovery)
+    {
+    }
+
+    internal SqliteBoardImportTarget(IBackupFileSystem files)
+        : this(files, null)
+    {
+    }
+
+    internal SqliteBoardImportTarget(IBackupFileSystem files, IBackupRestoreRecovery? recovery)
+    {
+        _files = files;
+        _recovery = recovery;
+    }
+
+    public void RecoverInterruptedRestore(string root) =>
+        _recovery?.RecoverInterruptedRestore(root);
 
     public BackupImportTargetState Inspect(string root)
     {
@@ -1024,11 +1042,9 @@ public sealed class SqliteBoardImportTarget : IBoardImportTarget
 }
 
 
-public interface IBoardReplaceTarget
+public interface IBoardReplaceTarget : IBackupRestoreRecovery
 {
     BackupImportTargetState Inspect(string root);
-
-    void RecoverInterruptedRestore(string root);
 
     void ApplyReplace(string root, string stagingRoot, BackupImportPlan plan);
 }
@@ -1059,6 +1075,33 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
             files,
             new FileBackupRestoreJournalStore(files),
             new ReplaceStagedBoardValidator(new SystemBackupFileSystem(files)),
+            FleetRoot.BackupRestoreDirectory,
+            FleetRoot.CaseInsensitivePaths)
+    {
+    }
+
+    internal SqliteBoardReplaceTarget(
+        IFleetFileSystem files,
+        IBackupRestoreJournalStore journal,
+        string restoreDirectory,
+        bool caseInsensitive)
+        : this(
+            files,
+            journal,
+            new ReplaceStagedBoardValidator(new SystemBackupFileSystem(files)),
+            restoreDirectory,
+            caseInsensitive)
+    {
+    }
+
+    public SqliteBoardReplaceTarget(
+        IFleetFileSystem files,
+        IBackupRestoreJournalStore journal,
+        IBackupStagedBoardValidator validator)
+        : this(
+            files,
+            journal,
+            validator,
             FleetRoot.BackupRestoreDirectory,
             FleetRoot.CaseInsensitivePaths)
     {
@@ -1126,6 +1169,7 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
                 return;
             }
 
+            ClearBoardConnectionPool(root);
             RestoreBackups(root, journal, rollbackPath);
             var rolledBack = journal.Advance(RestorePhase.RolledBack);
             _journal.Write(root, rolledBack);
@@ -1165,6 +1209,7 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
             journalWritten = true;
             _files.CreatePrivateDirectory(_restoreDirectory);
             _files.CreateDirectory(rollbackPath);
+            ClearBoardConnectionPool(root);
             foreach (var path in journal.Paths)
             {
                 var target = TargetPath(root, path);
@@ -1196,6 +1241,7 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
 
             try
             {
+                ClearBoardConnectionPool(root);
                 RestoreBackups(root, journal, rollbackPath);
                 CleanupCreatedDirectories(createdDirectories);
                 var rolledBack = journal.Advance(RestorePhase.RolledBack);

@@ -205,9 +205,9 @@ public sealed class EngineCoverageTests
         // Arrange
         using var harness = new Harness();
         var archive = Path.Combine(harness.Root, "default-backup.zip");
+        var port = FleetEngineFactory.CreateBackupPort(harness.Root);
 
         // Act
-        var port = FleetEngineFactory.CreateBackupPort(harness.Root);
         var result = port.Export(archive, includeConfig: false);
 
         // Assert

@@ -307,15 +307,19 @@ internal sealed class FleetEngineFactory : IEngineFactory
             _backupPorts is null ? CreateBackupPort(root, _fileSystem) : _backupPorts(root),
             _importPorts is null ? CreateImportPort(root, _fileSystem) : _importPorts(root)));
 
-    internal static IEngineBackupPort CreateBackupPort(string root, IFleetFileSystem? fileSystem = null) =>
-        new FleetBackupPort(
+    internal static IEngineBackupPort CreateBackupPort(string root, IFleetFileSystem? fileSystem = null)
+    {
+        var files = fileSystem ?? new SystemFleetFileSystem();
+        return new FleetBackupPort(
             new ExportFleetHandler(
                 new FleetBackupSource(),
                 new SqliteBoardSnapshotPort(),
                 new SqliteBackupAttachmentReader()),
             new ZipBackupArchive(),
             root,
-            new FileBackupLock(fileSystem ?? new SystemFleetFileSystem()));
+            new FileBackupLock(files),
+            new FileBackupRestoreJournalStore(files));
+    }
 
     internal static IEngineImportPort CreateImportPort(string root, IFleetFileSystem fileSystem)
     {
@@ -323,19 +327,21 @@ internal sealed class FleetEngineFactory : IEngineFactory
         var validator = new BackupArchiveValidator();
         var stagedBoards = new SqliteBackupStagedBoardValidator(fileSystem);
         var locks = new FileBackupLock(fileSystem);
+        var journal = new FileBackupRestoreJournalStore(fileSystem);
+        var replaceTarget = new SqliteBoardReplaceTarget(fileSystem, journal, stagedBoards);
         return new FleetImportPort(
             new ImportFleetHandler(
                 reader,
                 validator,
                 stagedBoards,
-                new SqliteBoardImportTarget(fileSystem),
+                new SqliteBoardImportTarget(fileSystem, replaceTarget),
                 locks),
             root,
             new RestoreFleetHandler(
                 reader,
                 validator,
                 stagedBoards,
-                new SqliteBoardReplaceTarget(fileSystem),
+                replaceTarget,
                 locks));
     }
 }
@@ -2840,7 +2846,8 @@ internal sealed class FleetBackupPort(
     ExportFleetHandler handler,
     IBackupArchiveWriter writer,
     string root,
-    IBackupLock? locks = null) : IEngineBackupPort
+    IBackupLock? locks = null,
+    IBackupRestoreJournalStore? journal = null) : IEngineBackupPort
 {
     public ExportFleetResult Export(string archive, bool includeConfig) =>
         locks is null
@@ -2854,7 +2861,8 @@ internal sealed class FleetBackupPort(
                 new ExportFleetQuery { Root = root, IncludeConfig = includeConfig },
                 handler,
                 writer,
-                locks);
+                locks,
+                journal);
 }
 
 internal interface IEngineImportPort

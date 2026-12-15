@@ -153,7 +153,41 @@ public sealed class FleetBackupRestoreTests
 
     // Boundary kind (R-0003): state-based unit test.
     [Fact]
-    public void RestorePathsStayOutsideTheTargetAndHaveStableNames()
+    public void DefaultRestoreJournalPathStaysOutsideTheTargetAndHasAStableName()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var root = Path.Combine(temp.Root, "target");
+
+        // Act
+        var journalPath = FleetRoot.BackupRestoreJournalPath(root);
+
+        // Assert
+        Assert.StartsWith(FleetRoot.BackupRestoreDirectory, journalPath, StringComparison.Ordinal);
+        Assert.EndsWith(".journal", journalPath, StringComparison.Ordinal);
+        Assert.False(journalPath.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.Ordinal));
+    }
+
+    // Boundary kind (R-0003): state-based unit test.
+    [Fact]
+    public void DefaultRestoreRollbackPathStaysOutsideTheTargetAndHasAStableName()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var root = Path.Combine(temp.Root, "target");
+
+        // Act
+        var rollbackPath = FleetRoot.BackupRollbackPath(root);
+
+        // Assert
+        Assert.StartsWith(FleetRoot.BackupRestoreDirectory, rollbackPath, StringComparison.Ordinal);
+        Assert.EndsWith(".rollback", rollbackPath, StringComparison.Ordinal);
+        Assert.False(rollbackPath.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.Ordinal));
+    }
+
+    // Boundary kind (R-0003): state-based unit test.
+    [Fact]
+    public void CustomRestoreJournalPathUsesTheProvidedDirectory()
     {
         // Arrange
         using var temp = new TempDirectory();
@@ -161,21 +195,28 @@ public sealed class FleetBackupRestoreTests
         var restoreDirectory = Path.Combine(temp.Root, "restore");
 
         // Act
-        var journalPath = FleetRoot.BackupRestoreJournalPath(root);
-        var rollbackPath = FleetRoot.BackupRollbackPath(root);
         var customJournal = FleetRoot.BackupRestoreJournalPath(root, restoreDirectory);
+
+        // Assert
+        Assert.StartsWith(restoreDirectory, customJournal, StringComparison.Ordinal);
+        Assert.EndsWith(".journal", customJournal, StringComparison.Ordinal);
+    }
+
+    // Boundary kind (R-0003): state-based unit test.
+    [Fact]
+    public void CustomRestoreRollbackPathUsesTheProvidedDirectory()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var root = Path.Combine(temp.Root, "target");
+        var restoreDirectory = Path.Combine(temp.Root, "restore");
+
+        // Act
         var customRollback = FleetRoot.BackupRollbackPath(root, restoreDirectory);
 
         // Assert
-        Assert.StartsWith(FleetRoot.BackupRestoreDirectory, journalPath, StringComparison.Ordinal);
-        Assert.StartsWith(FleetRoot.BackupRestoreDirectory, rollbackPath, StringComparison.Ordinal);
-        Assert.NotEqual(journalPath, rollbackPath);
-        Assert.EndsWith(".journal", journalPath, StringComparison.Ordinal);
-        Assert.EndsWith(".rollback", rollbackPath, StringComparison.Ordinal);
-        Assert.StartsWith(restoreDirectory, customJournal, StringComparison.Ordinal);
         Assert.StartsWith(restoreDirectory, customRollback, StringComparison.Ordinal);
-        Assert.False(journalPath.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.Ordinal));
-        Assert.False(rollbackPath.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.Ordinal));
+        Assert.EndsWith(".rollback", customRollback, StringComparison.Ordinal);
     }
 
     // Boundary kind (R-0003): state-based unit test.
@@ -221,6 +262,56 @@ public sealed class FleetBackupRestoreTests
         var root = Path.Combine(temp.Root, "target");
         var restoreDirectory = Path.Combine(temp.Root, "missing-restore");
         var store = new FileBackupRestoreJournalStore(TestFiles.FileSystem, restoreDirectory);
+
+        // Act
+        var journal = store.Read(root);
+
+        // Assert
+        Assert.Null(journal);
+    }
+
+    // Boundary kind (R-0003): collaboration test with an injected missing-file race.
+    [Fact]
+    public void JournalStoreTreatsAFileNotFoundRaceAsAnAbsentJournal()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var root = Path.Combine(temp.Root, "target");
+        var restoreDirectory = Path.Combine(temp.Root, "restore");
+        Directory.CreateDirectory(restoreDirectory);
+        var journalPath = FleetRoot.BackupRestoreJournalPath(root, restoreDirectory);
+        File.WriteAllText(journalPath, BackupRestoreJournalCodec.Serialize(
+            new BackupRestoreJournal { Paths = ["board.sqlite3"] }));
+        var files = new BackupTestFileSystem
+        {
+            BeforeReadAllText = _ => new FileNotFoundException("journal raced away"),
+        };
+        var store = new FileBackupRestoreJournalStore(files, restoreDirectory);
+
+        // Act
+        var journal = store.Read(root);
+
+        // Assert
+        Assert.Null(journal);
+    }
+
+    // Boundary kind (R-0003): collaboration test with an injected missing-directory race.
+    [Fact]
+    public void JournalStoreTreatsADirectoryNotFoundRaceAsAnAbsentJournal()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var root = Path.Combine(temp.Root, "target");
+        var restoreDirectory = Path.Combine(temp.Root, "restore");
+        Directory.CreateDirectory(restoreDirectory);
+        var journalPath = FleetRoot.BackupRestoreJournalPath(root, restoreDirectory);
+        File.WriteAllText(journalPath, BackupRestoreJournalCodec.Serialize(
+            new BackupRestoreJournal { Paths = ["board.sqlite3"] }));
+        var files = new BackupTestFileSystem
+        {
+            BeforeReadAllText = _ => new DirectoryNotFoundException("restore directory raced away"),
+        };
+        var store = new FileBackupRestoreJournalStore(files, restoreDirectory);
 
         // Act
         var journal = store.Read(root);
@@ -423,26 +514,121 @@ public sealed class FleetBackupRestoreTests
         Assert.Empty(writer.Destinations);
     }
 
+    // Boundary kind (R-0003): collaboration test for the locked export journal guard.
+    [Fact]
+    public void ExportWithLockRefusesWhileAnInterruptedRestoreJournalIsPending()
+    {
+        // Arrange
+        var log = new List<string>();
+        var handler = new ExportFleetHandler(
+            new EmptyBackupSource(),
+            new FixedSnapshotPort(),
+            new EmptyAttachmentReader());
+        var writer = new RecordingPlanWriter();
+        var lockPort = new RecordingExportLock(log);
+        var journal = new RecordingExportJournalStore(
+            log,
+            new BackupRestoreJournal { Phase = RestorePhase.Installed, Paths = ["board.sqlite3"] });
+
+        // Act
+        var error = Assert.Throws<FleetException>(
+            () => FleetBackupExport.Execute(
+                "/exports/fleet.zip",
+                new ExportFleetQuery { Root = "/repo" },
+                handler,
+                writer,
+                lockPort,
+                journal));
+
+        // Assert
+        Assert.Equal("restore_failed", error.Code);
+        Assert.Equal(["acquire:/repo", "read_journal", "release"], log);
+        Assert.Equal(1, lockPort.Released);
+        Assert.Empty(writer.Destinations);
+    }
+
+    // Boundary kind (R-0003): collaboration test for the locked export journal guard.
+    [Fact]
+    public void ExportWithLockProceedsWhenNoRestoreJournalIsPending()
+    {
+        // Arrange
+        var log = new List<string>();
+        var handler = new ExportFleetHandler(
+            new EmptyBackupSource(),
+            new FixedSnapshotPort(),
+            new EmptyAttachmentReader());
+        var writer = new RecordingPlanWriter();
+        var lockPort = new RecordingExportLock(log);
+        var journal = new RecordingExportJournalStore(log, null);
+
+        // Act
+        var result = FleetBackupExport.Execute(
+            "/exports/fleet.zip",
+            new ExportFleetQuery { Root = "/repo" },
+            handler,
+            writer,
+            lockPort,
+            journal);
+
+        // Assert
+        Assert.Equal("/exports/fleet.zip", result.Archive);
+        Assert.Equal(["/exports/fleet.zip"], writer.Destinations);
+        Assert.Equal(["acquire:/repo", "read_journal", "release"], log);
+        Assert.Equal(1, lockPort.Released);
+    }
+
+    // Boundary kind (R-0003): state-based unit test for the import target recovery port.
+    [Fact]
+    public void ImportTargetRecoveryWithoutARecoveryPortIsANoOp()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var root = Path.Combine(temp.Root, "target");
+        var target = new SqliteBoardImportTarget();
+
+        // Act
+        var exception = Record.Exception(() => target.RecoverInterruptedRestore(root));
+
+        // Assert
+        Assert.Null(exception);
+    }
+
+    // Boundary kind (R-0003): state-based unit test for the target inspection.
+    [Fact]
+    public void ReplaceTargetInspectReportsAnEmptyRoot()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var emptyRoot = Path.Combine(temp.Root, "empty");
+        Directory.CreateDirectory(emptyRoot);
+        var target = new SqliteBoardReplaceTarget();
+
+        // Act
+        var empty = target.Inspect(emptyRoot);
+
+        // Assert
+        Assert.True(empty.IsEmpty);
+        Assert.False(empty.BoardExists);
+        Assert.False(empty.AttachmentsExist);
+        Assert.False(empty.DurableStateExists);
+    }
+
     // Boundary kind (R-0003): state-based unit test for the target inspection.
     [Fact]
     public void ReplaceTargetInspectReportsEveryPartWithoutModifyingTheRoot()
     {
         // Arrange
         using var temp = new TempDirectory();
-        var emptyRoot = Path.Combine(temp.Root, "empty");
         var populatedRoot = Path.Combine(temp.Root, "populated");
-        Directory.CreateDirectory(emptyRoot);
         WriteText(populatedRoot, ".fleet/board.sqlite3", "board");
         WriteText(populatedRoot, ".fleet/attachments/T-0001/A-1", "bytes");
         WriteText(populatedRoot, ".fleet/config.json", "{}");
         var target = new SqliteBoardReplaceTarget();
 
         // Act
-        var empty = target.Inspect(emptyRoot);
         var populated = target.Inspect(populatedRoot);
 
         // Assert
-        Assert.True(empty.IsEmpty);
         Assert.True(populated.BoardExists);
         Assert.True(populated.AttachmentsExist);
         Assert.True(populated.DurableStateExists);
@@ -892,6 +1078,34 @@ public sealed class FleetBackupRestoreTests
         Assert.Equal("local notes", File.ReadAllText(J(root, "notes.txt")));
         Assert.False(Directory.Exists(FleetRoot.BackupRollbackPath(root, restoreDirectory, false)));
         Assert.False(File.Exists(FleetRoot.BackupRestoreJournalPath(root, restoreDirectory, false)));
+    }
+
+    // Boundary kind (R-0003): contract test at the real SQLite and filesystem boundary.
+    [Fact]
+    public void ApplyReplaceValidatesTheStagedBoardThroughTheDefaultValidator()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var root = Path.Combine(temp.Root, "target");
+        var staging = Path.Combine(temp.Root, "staging");
+        WriteText(root, ".fleet/board.sqlite3", "old board");
+        var boardBytes = CreateMinimalBoardBytes(temp.Root);
+        WriteBytes(staging, "board.sqlite3", boardBytes);
+        WriteText(staging, "rules.json", "new rules");
+        var plan = Plan(
+            new BackupArchiveEntry("board.sqlite3", boardBytes),
+            new BackupArchiveEntry("rules.json", "new rules"u8.ToArray()));
+        var files = TestFiles.FileSystem;
+        var restoreDirectory = Path.Combine(temp.Root, "restore");
+        var store = new FileBackupRestoreJournalStore(files, restoreDirectory, false);
+        var target = new SqliteBoardReplaceTarget(files, store, restoreDirectory, false);
+
+        // Act
+        target.ApplyReplace(root, staging, plan);
+
+        // Assert
+        Assert.True(new FileInfo(FleetRoot.BoardPath(root)).Length > 0);
+        Assert.Equal("new rules", File.ReadAllText(FleetRoot.RulesPath(root)));
     }
 
     // Boundary kind (R-0003): contract test at the real SQLite and filesystem boundary.
@@ -1454,6 +1668,31 @@ public sealed class FleetBackupRestoreTests
         }
     }
 
+    private sealed class RecordingExportJournalStore(
+        List<string> log,
+        BackupRestoreJournal? journal) : IBackupRestoreJournalStore
+    {
+        public BackupRestoreJournal? Read(string root)
+        {
+            _ = root;
+            log.Add("read_journal");
+            return journal;
+        }
+
+        public void Write(string root, BackupRestoreJournal value)
+        {
+            _ = root;
+            _ = value;
+            throw new NotSupportedException();
+        }
+
+        public void Delete(string root)
+        {
+            _ = root;
+            throw new NotSupportedException();
+        }
+    }
+
     private sealed class RecordingExportLock(List<string> log) : IBackupLock
     {
         public List<string> Acquired { get; } = [];
@@ -1488,6 +1727,8 @@ internal sealed class BackupTestFileSystem : IFleetFileSystem
 
     public Func<string, string, Exception?>? BeforeMoveDirectory { get; init; }
 
+    public Func<string, Exception?>? BeforeReadAllText { get; init; }
+
     public Func<string, Exception?>? BeforeWriteAllText { get; init; }
 
     public Func<string, Exception?>? BeforeDeleteFile { get; init; }
@@ -1498,9 +1739,17 @@ internal sealed class BackupTestFileSystem : IFleetFileSystem
 
     public bool DirectoryExists(string path) => _inner.DirectoryExists(path);
 
-    public string ReadAllText(string path) => _inner.ReadAllText(path);
+    public string ReadAllText(string path)
+    {
+        Throw(BeforeReadAllText?.Invoke(path));
+        return _inner.ReadAllText(path);
+    }
 
-    public string ReadAllText(string path, Encoding encoding) => _inner.ReadAllText(path, encoding);
+    public string ReadAllText(string path, Encoding encoding)
+    {
+        Throw(BeforeReadAllText?.Invoke(path));
+        return _inner.ReadAllText(path, encoding);
+    }
 
     public long GetFileLength(string path) => _inner.GetFileLength(path);
 

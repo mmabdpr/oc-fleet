@@ -278,6 +278,127 @@ public sealed class FileSystemPortTests
     }
 
     // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    // Staging, rollback, and backup trees live outside the target root, so a
+    // directory swap must fall back to copying when the OS reports EXDEV.
+    [Fact]
+    public void SystemFileSystemMoveDirectoryFallsBackToCopyWhenRenameFailsAcrossVolumes()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var files = new SystemFleetFileSystem(
+            static (_, _) => throw new IOException("cross-device link"));
+        var source = Path.Combine(temp.Root, "staged-attachments");
+        var destination = Path.Combine(temp.Root, "attachments");
+        Directory.CreateDirectory(Path.Combine(source, "T-0001"));
+        Directory.CreateDirectory(Path.Combine(source, "empty"));
+        File.WriteAllText(Path.Combine(source, "root.txt"), "root");
+        File.WriteAllText(Path.Combine(source, "T-0001", "A-1"), "attachment");
+
+        // Act
+        files.MoveDirectory(source, destination);
+
+        // Assert
+        Assert.False(files.DirectoryExists(source));
+        Assert.Equal("root", File.ReadAllText(Path.Combine(destination, "root.txt")));
+        Assert.Equal("attachment", File.ReadAllText(Path.Combine(destination, "T-0001", "A-1")));
+        Assert.True(files.DirectoryExists(Path.Combine(destination, "empty")));
+    }
+
+    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    [Fact]
+    public void SystemFileSystemMoveDirectoryRefusesAnExistingDestinationFile()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var files = new SystemFleetFileSystem(
+            static (_, _) => throw new IOException("cross-device link"));
+        var source = Path.Combine(temp.Root, "staged-attachments");
+        var destination = Path.Combine(temp.Root, "attachments");
+        Directory.CreateDirectory(source);
+        File.WriteAllText(Path.Combine(source, "A-1"), "attachment");
+        File.WriteAllText(destination, "existing");
+
+        // Act
+        var error = Assert.Throws<IOException>(() => files.MoveDirectory(source, destination));
+
+        // Assert
+        Assert.NotNull(error.Message);
+        Assert.Equal("attachment", File.ReadAllText(Path.Combine(source, "A-1")));
+        Assert.Equal("existing", File.ReadAllText(destination));
+    }
+
+    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    [Fact]
+    public void SystemFileSystemMoveDirectoryFallbackPreservesSourceWhenDestinationCannotBeCreated()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var files = new SystemFleetFileSystem(
+            static (_, _) => throw new IOException("cross-device link"));
+        var source = Path.Combine(temp.Root, "staged-attachments");
+        var blocker = Path.Combine(temp.Root, "blocker");
+        var destination = Path.Combine(blocker, "attachments");
+        Directory.CreateDirectory(source);
+        File.WriteAllText(Path.Combine(source, "A-1"), "attachment");
+        File.WriteAllText(blocker, "not a directory");
+
+        // Act
+        var error = Assert.ThrowsAny<IOException>(() => files.MoveDirectory(source, destination));
+
+        // Assert
+        Assert.NotNull(error.Message);
+        Assert.Equal("attachment", File.ReadAllText(Path.Combine(source, "A-1")));
+        Assert.False(files.DirectoryExists(destination));
+        Assert.Equal("not a directory", File.ReadAllText(blocker));
+    }
+
+    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    [Fact]
+    public void SystemFileSystemMoveDirectoryFallbackCleansAPartialDestination()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var files = new SystemFleetFileSystem(
+            static (_, _) => throw new IOException("cross-device link"),
+            beforeCopyFile: static (_, _) => throw new IOException("injected copy failure"));
+        var source = Path.Combine(temp.Root, "staged-attachments");
+        var destination = Path.Combine(temp.Root, "attachments");
+        Directory.CreateDirectory(source);
+        File.WriteAllText(Path.Combine(source, "A-1"), "attachment");
+
+        // Act
+        var error = Assert.Throws<IOException>(() => files.MoveDirectory(source, destination));
+
+        // Assert
+        Assert.Equal("injected copy failure", error.Message);
+        Assert.Equal("attachment", File.ReadAllText(Path.Combine(source, "A-1")));
+        Assert.False(files.DirectoryExists(destination));
+    }
+
+    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    [Fact]
+    public void SystemFileSystemMoveDirectoryFallbackCleanupFailurePreservesTheCopyError()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var files = new SystemFleetFileSystem(
+            static (_, _) => throw new IOException("cross-device link"),
+            static _ => throw new InvalidOperationException("injected cleanup failure"),
+            static (_, _) => throw new IOException("injected copy failure"));
+        var source = Path.Combine(temp.Root, "staged-attachments");
+        var destination = Path.Combine(temp.Root, "attachments");
+        Directory.CreateDirectory(source);
+        File.WriteAllText(Path.Combine(source, "A-1"), "attachment");
+
+        // Act
+        var error = Assert.Throws<IOException>(() => files.MoveDirectory(source, destination));
+
+        // Assert
+        Assert.Equal("injected copy failure", error.Message);
+        Assert.Equal("attachment", File.ReadAllText(Path.Combine(source, "A-1")));
+    }
+
+    // Boundary kind (R-0003): contract test at the real filesystem boundary.
     [Fact]
     public void SystemFileSystemBuildsUniqueTemporaryPaths()
     {

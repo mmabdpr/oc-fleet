@@ -6,15 +6,15 @@ and `plugin/test`, classifies each by the boundary kinds defined in
 that are integrated in the sense used there: a test whose result depends on more
 than one non-trivial behavior of our own code.
 
-- Baseline: `dev` at `72f1fd7`, the merged tree measured for this revision.
-- Scope: 69 .NET test files — files that declare at least one `[Fact]` or
+- Baseline: `dev` at `1b8fc61`, the merged tree measured for this revision.
+- Scope: 71 .NET test files — files that declare at least one `[Fact]` or
   `[Theory]`, including the four shared board-port contract suites under
-  `tests/OcFleet.Tests/Contracts`; the raw directory count of 76 includes seven
+  `tests/OcFleet.Tests/Contracts`; the raw directory count of 78 includes seven
   declaration-free support files. Plugin scope is 37 test files, excluding the
   three shared contract modules whose contract cases are included in the 1,310
   plugin cases, plus setup/support files.
 - Verification: measured on this revision. `dotnet test --list-tests` lists
-  2,638 cases; the plugin node suite runs 1,020 cases and the JSX suite 290
+  2,767 cases; the plugin node suite runs 1,020 cases and the JSX suite 290
   cases. .NET inventory counts are declaration counts (`[Fact]` plus
   `[Theory]`); plugin inventory counts are run cases, with shared contract
   registrations counted on the contract rows and one-off contract-module cases
@@ -53,7 +53,7 @@ listed once and its groups are named in the group column.
 
 | Area | Files | Cases | Dominant kinds | Integrated clusters |
 | --- | --- | --- | --- | --- |
-| .NET tests | 69 | 2,638 | unit, collaboration, contract, thin boundary | 0 |
+| .NET tests | 71 | 2,767 | unit, collaboration, contract, thin boundary | 0 |
 | Plugin tests | 37 | 1,310 (1,020 node + 290 JSX) | unit, collaboration, contract, thin boundary | 0 |
 
 The .NET suite has no open integrated cluster: A1, A3, A6, and A8 are closed.
@@ -268,14 +268,14 @@ ownership map below.
 
 Counts are `[Fact]` plus `[Theory]` declarations per file, measured with
 `rg -c '^\s*\[(Fact|Theory)'`; `dotnet test --list-tests` expands the theories
-and contract subclasses into the 2,638 cases in the summary.
+and contract subclasses into the 2,767 cases in the summary.
 
 | File | Group / class | Count | Kind(s) | Note |
 | --- | --- | --- | --- | --- |
 | `AgentPromptTests.cs` | prompt content contract; install script | 10 | Contract / Boundary | Five prompt-boundary declarations plus five install-script boundary runs against a temporary home: prompt linking, staging and backup location outside plugin discovery, copy-failure and swap-failure restore/cleanup, and startup stale-staging sweep. |
 | `AllocationTests.cs` | allocation and disposal guards | 3 | Unit | Path sampling, bounded output, touch globs, dispose. |
 | `ArchitectureGuardrailTests.cs` | CQRS dependency-direction guard | 12 | Contract | Reads production types and pins handler dependencies to query, command, and coordination ports. |
-| `ArchitectureTests.cs` | project graph and DIP guards | 11 | Contract | Project references, static state, singleton allowlist, sealed classes, the git port wiring, and the wall-clock adapter path pin. |
+| `ArchitectureTests.cs` | project graph and DIP guards | 13 | Contract | Project references, static state, singleton allowlist, sealed classes, the git port wiring, the wall-clock adapter path pin, and the filesystem move/exclusive-lock adapter allowlist with a fixture proof. |
 | `AttachmentFileStoreTests.cs` | filesystem adapter | 53 | Boundary | Real temporary filesystem: symlinks, oversize, integrity. Keep thin. |
 | `AttachmentTests.cs` | validation; board commands; restart and upgrade | 60 | Unit / Collaboration / Boundary | Validation helpers are unit; attach/list/open/remove and cleanup run through a recording store (collaboration); restart and legacy-schema upgrade use a real database and filesystem (boundary). |
 | `BehaviorTests.cs` | lifecycle smoke; status/list read models; quota and cache | 7 | Unit / Boundary | One thin real-git stale-worktree recovery smoke; three status/list read-model units; three quota/cache units. The integrated lifecycle flows are replaced under A6; the concurrent-claim regression is covered in `LifecycleCoverageTests`. |
@@ -296,16 +296,18 @@ and contract subclasses into the 2,638 cases in the summary.
 | `DeliveryCoverageTests.cs` | delivery store; adapter; deliver, merge, refresh; pure decision tables | 157 | Unit / Collaboration / Contract / Boundary | `DeliveryCoverageTests` 101: 11 delivery-store units, 3 `SystemDeliveryProcess` contract tests, 8 `RecordDeliveryReview*` units, 76 one-Act Deliver/Merge/Refresh/clock collaboration declarations through the fake process and in-memory delivery store ports, one status-summary collaboration declaration, one `ReadConfigFile` microtest, and one thin real-git retarget boundary. `DeliveryRetargetPlannerTests` 19, `DeliveryMergePolicyTests` 6, and `DeliveryRefreshMapperTests` 31 are pure state-based unit tables. |
 | `DeliveryQueryCoverageTests.cs` | delivery read and command split | 20 | Unit / Collaboration / Contract | Read-only port shape, recording handlers, and the real delivery adapter. |
 | `DeliveryTests.cs` | commit message, base/stack order, state | 29 | Unit / Boundary | Subject and reference formatting, pure ordering, state round-trip, and thin real-git subject extraction. |
-| `EngineCoverageTests.cs` | pause, resume, status, loop, ticker, backup dispatch | 19 | Unit / Collaboration / Contract / Boundary | Loop preflight and pause state; export/import dispatch, tool routing, injected port factory and missing-port contracts; one composition-root boundary test imports through the real adapters; ticker pause admission. |
+| `EngineCoverageTests.cs` | pause, resume, status, loop, ticker, backup dispatch | 22 | Unit / Collaboration / Contract / Boundary | Loop preflight and pause state; export/import dispatch, tool routing, injected port factory and missing-port contracts; one composition-root boundary test imports through the real adapters; ticker pause admission. |
 | `EngineCqrsCoverageTests.cs` | engine dispatch read/write split, backup routes | 6 | Collaboration / Contract | Recording query and command ports plus the real composition root, including export and import route contracts. |
 | `EngineTests.cs` | host, dispatch, adapters | 322 | Unit / Collaboration / Contract / Boundary | `Host_*` 19, `Dispatch_*` 191, `BoardAdapter_*` 39, the thin attachment and detail adapters 5, `ProgramMain*` 3, and 65 remaining adapter contract and boundary cases. |
 | `EngineVisibilityTests.cs` | engine field visibility | 2 | Unit | Fields omitted until populated. |
-| `FileSystemPortTests.cs` | filesystem port slice: adapter, collaborators, and guard | 30 | Contract / Collaboration / Unit | Seventeen real-filesystem adapter contract cases for `SystemFleetFileSystem`; eleven collaboration cases drive the ticker, the loop, a board query, the board integration path, config save/load, quota probe, board probe, attachment write/read, and delivery write through `RecordingFileSystem`; two state-based unit guards pin the file-backed stores and prove the guard rejects direct filesystem calls. |
+| `FileSystemPortTests.cs` | filesystem port slice: adapter, collaborators, and guard | 37 | Contract / Collaboration / Unit | Twenty-four real-filesystem adapter contract cases for `SystemFleetFileSystem`, including cross-volume move fallback, refusal, and cleanup; eleven collaboration cases drive the ticker, the loop, a board query, the board integration path, config save/load, quota probe, board probe, attachment write/read, and delivery write through `RecordingFileSystem`; two state-based unit guards pin the file-backed stores and prove the guard rejects direct filesystem calls. |
 | `FleetBackupContractTests.cs` | archive, validator, lock, and adapter contracts | 76 | Contract / Unit / Collaboration / Boundary | Real zip reader/writer, staged SQLite validator including required columns and malformed attachment fields, backup lock with private permissions, symlink aliases, case-insensitive root aliases, and stable non-unlinked path, filesystem move fallback, no-overwrite refusal, and cleanup, private extraction parent through the filesystem port, bounded stream copy unit, and attachment-row null-field theory. |
 | `FleetBackupExportHandlerTests.cs` | export query handler | 9 | Collaboration / Unit | Recording read ports drive plan ordering, config warning, validation, writer delegation, and failure isolation; one unit pins the read-port-only constructor. |
 | `FleetBackupImportHandlerTests.cs` | import handler pipeline and write-path guards | 12 | Collaboration / Contract | Fake archive reader, validator, staged-board validator, target, and lock ports; failed validation guardrail asserts zero target writes, staging cleanup, and lock release; cleanup failures neither mask results nor failures. |
 | `FleetBackupImportTests.cs` | validator, preconditions, path/checksum/schema, apply | 55 | Unit / Collaboration / Boundary | Manifest and entry validation units, archive path canonicalization and containment units, target-state inspection, apply-time non-empty target refusal, adapter contract cases over real filesystem and SQLite, failure-injection rollback cleanup that preserves concurrent foreign files and directories, and import wrapper preconditions. |
-| `FleetBackupIntegrationTests.cs` | export/import round-trip, staging, SQLite, attachments | 26 | Boundary | Real zip, staging filesystem, SQLite snapshot/migration, attachment store round-trip, deterministic archive, concurrent lock rejection, rejected-import cleanup, and composition-root injected-filesystem wiring cases. |
+| `FleetBackupIntegrationTests.cs` | export/import round-trip, staging, SQLite, attachments, replace restore | 37 | Boundary | Real zip, staging filesystem, SQLite snapshot/migration, attachment store round-trip, deterministic archive, concurrent lock rejection, rejected-import cleanup, composition-root injected-filesystem wiring, explicit replace restore with lock, rollback, interrupted-restore recovery, and cross-volume directory moves. |
+| `FleetBackupRestoreHandlerTests.cs` | replace restore handler pipeline and guardrails | 12 | Collaboration / Contract | Recording archive, validator, replace-target, lock, and recovery ports drive replace ordering, non-empty target guard, failure cleanup, wrapper delegation, and plain-import recovery under lock; one guardrail asserts failure-injection rollback ordering. |
+| `FleetBackupRestoreTests.cs` | restore journal, paths, lock, and replace adapter | 54 | Unit / Collaboration / Contract | State-based unit transitions and codec for the restore journal, stable restore paths outside the target, safe optional reads, error mapping, lock behavior, export journal refusal, replace-target failure injection, and real SQLite/filesystem swap, rollback, and recovery contracts. |
 | `FleetBackupTests.cs` | backup path and plan rules | 12 | Unit | Pure path safety, allowlists, path length, sorted manifest planning, and duplicate or empty-entry rejection. |
 | `FleetBoardCoverageTests.cs` | board write/read | 34 | Unit | Add/update/refine/dependencies/list/get on a real SQLite fixture. |
 | `FleetCapacityTests.cs` | capacity decisions; real OS facts | 35 | Unit / Boundary | Thirty-four pure decisions plus `DetectMapsRealMemoryAndDriveFreeSpace`. |

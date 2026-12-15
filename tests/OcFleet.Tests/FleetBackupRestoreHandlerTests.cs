@@ -310,6 +310,67 @@ public sealed class FleetBackupRestoreHandlerTests
         Assert.Equal(1, lockPort.Released);
     }
 
+    // Boundary kind (R-0003): collaboration test for plain import recovery.
+    [Fact]
+    public void ImportRunsInterruptedRestoreRecoveryUnderTheLockBeforeInspection()
+    {
+        // Arrange
+        var log = new List<string>();
+        var reader = new RecordingRestoreArchiveReader(log, ValidContents());
+        var target = new RecordingRecoveringImportTarget(log);
+        var lockPort = new RecordingRestoreLock(log);
+        var handler = new ImportFleetHandler(
+            reader,
+            new BackupArchiveValidator(),
+            new RecordingRestoreStagedBoardValidator(log),
+            target,
+            lockPort);
+
+        // Act
+        var result = handler.Execute("/exports/fleet.zip", new ImportFleetQuery { Root = "/repo" });
+
+        // Assert
+        Assert.Equal(
+            ["acquire", "recover", "inspect", "read", "extract", "validate_staged", "apply", "cleanup", "release"],
+            log);
+        Assert.Equal(["/repo"], target.Recovered);
+        Assert.Equal(["/repo"], target.Inspected);
+        Assert.Equal("/exports/fleet.zip", result.Archive);
+        Assert.Equal(1, lockPort.Released);
+    }
+
+    // Boundary kind (R-0003): collaboration test for plain import recovery failure.
+    [Fact]
+    public void ImportRecoveryFailureReleasesTheLockBeforeReadingTheArchive()
+    {
+        // Arrange
+        var log = new List<string>();
+        var reader = new RecordingRestoreArchiveReader(log, ValidContents());
+        var target = new RecordingRecoveringImportTarget(log)
+        {
+            RecoverFailure = new FleetException("cannot recover", "restore_failed"),
+        };
+        var lockPort = new RecordingRestoreLock(log);
+        var handler = new ImportFleetHandler(
+            reader,
+            new BackupArchiveValidator(),
+            new RecordingRestoreStagedBoardValidator(log),
+            target,
+            lockPort);
+
+        // Act
+        var error = Assert.Throws<FleetException>(
+            () => handler.Execute("/exports/fleet.zip", new ImportFleetQuery { Root = "/repo" }));
+
+        // Assert
+        Assert.Equal("restore_failed", error.Code);
+        Assert.Equal(["acquire", "recover", "release"], log);
+        Assert.Empty(target.Inspected);
+        Assert.Empty(target.Applied);
+        Assert.Empty(reader.Reads);
+        Assert.Equal(1, lockPort.Released);
+    }
+
     private static BackupArchiveContents ValidContents()
     {
         BackupArchiveEntry[] entries =
@@ -416,6 +477,42 @@ public sealed class FleetBackupRestoreHandlerTests
             {
                 throw ApplyFailure;
             }
+        }
+    }
+
+    private sealed class RecordingRecoveringImportTarget(List<string> log) : IBoardImportTarget, IBackupRestoreRecovery
+    {
+        public List<string> Recovered { get; } = [];
+
+        public List<string> Inspected { get; } = [];
+
+        public List<(string Root, string StagingRoot, BackupImportPlan Plan)> Applied { get; } = [];
+
+        public BackupImportTargetState State { get; init; } = new();
+
+        public Exception? RecoverFailure { get; init; }
+
+        public BackupImportTargetState Inspect(string root)
+        {
+            log.Add("inspect");
+            Inspected.Add(root);
+            return State;
+        }
+
+        public void RecoverInterruptedRestore(string root)
+        {
+            log.Add("recover");
+            Recovered.Add(root);
+            if (RecoverFailure is not null)
+            {
+                throw RecoverFailure;
+            }
+        }
+
+        public void Apply(string root, string stagingRoot, BackupImportPlan plan)
+        {
+            log.Add("apply");
+            Applied.Add((root, stagingRoot, plan));
         }
     }
 
