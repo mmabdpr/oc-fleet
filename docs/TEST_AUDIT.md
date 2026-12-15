@@ -483,7 +483,7 @@ counted once.
 | `tui-panel.test.ts` | panel actions, selection, scroll | 12 | Unit / Collaboration | Focused. |
 | `tui-parity.test.ts` | cross-surface parity | 8 | Contract | Shared format and model behavior. |
 | `tui-view.test.ts` | header, pause, tick, capacity, detail, footer | 76 | Unit | View models. |
-| `tui.test.tsx` | board shell, detail, interaction wiring, host wiring | 71 | Unit / Collaboration / Integrated | The populated-panel render is split into region-scoped microtests; A20 remains open for the remaining GUI rules, detail, and shell smoke pieces. |
+| `tui.test.tsx` | board shell, detail, interaction wiring, host wiring | 71 | Unit / Collaboration / Integrated | The populated-panel render is split into region-scoped microtests; A20 remains open for the remaining GUI task detail render sweep and shell smoke pieces. |
 | `ui-actions.test.ts` | task actions, menus, rules | 51 | Unit / Collaboration | Fake action API; refine tests split by field and abort path. |
 | `ui-model.test.ts` | detail, delivery, sync, loop, quota, stats | 50 | Unit | View models. |
 | `ui-parity.test.ts` | command registry, sync fields, detail sections | 6 | Contract | Cross-surface parity. |
