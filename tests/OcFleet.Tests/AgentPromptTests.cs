@@ -156,42 +156,143 @@ public sealed class AgentPromptTests
 
         // Arrange
         var repositoryRoot = RepositoryRoot();
-        var home = Path.Combine(Path.GetTempPath(), "oc-fleet-install-" + Guid.NewGuid().ToString("N"));
-        var stubBin = Path.Combine(home, "stub-bin");
-        Directory.CreateDirectory(stubBin);
-        WriteExecutable(stubBin, "dotnet");
-        WriteExecutable(stubBin, "npm");
-        var environment = new Dictionary<string, string?>
+        using var harness = new InstallHarness();
+
+        // Act
+        var result = harness.RunInstall(repositoryRoot);
+
+        // Assert
+        Assert.True(result.ExitCode == 0, result.StdErr);
+        var installedAgents = Path.Combine(harness.Home, ".config", "opencode", "agents");
+        foreach (var name in new[] { "fleet.md", "fleet-loop.md" })
         {
-            ["HOME"] = home,
-            ["XDG_CONFIG_HOME"] = string.Empty,
-            ["OPENCODE_CONFIG_DIR"] = string.Empty,
-            ["FLEET_BIN_DIR"] = Path.Combine(home, "bin"),
-            ["PATH"] = stubBin + Path.PathSeparator + (Environment.GetEnvironmentVariable("PATH") ?? string.Empty),
+            var installed = Path.Combine(installedAgents, name);
+            Assert.True(File.Exists(installed), $"install.sh did not link {name}");
+            var prompt = NormalizeWhitespace(File.ReadAllText(installed));
+            Assert.Contains("coordinator, manager, and team lead", prompt, StringComparison.Ordinal);
+            Assert.Contains("must not investigate", prompt, StringComparison.Ordinal);
+            Assert.DoesNotContain("Delegation is the default, not a restriction", prompt, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void InstallScriptStagesAndBacksUpOutsidePluginDiscoveryDirectory()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        var repositoryRoot = RepositoryRoot();
+        using var harness = new InstallHarness();
+        Directory.CreateDirectory(harness.PluginDirectory);
+        var previousMarker = Path.Combine(harness.PluginDirectory, "previous.txt");
+        File.WriteAllText(previousMarker, "previous-version");
+
+        // Act
+        var result = harness.RunInstall(repositoryRoot);
+
+        // Assert
+        Assert.True(result.ExitCode == 0, result.StdErr);
+        Assert.True(File.Exists(Path.Combine(harness.PluginDirectory, "package.json")));
+        Assert.False(File.Exists(previousMarker));
+        Assert.Contains(
+            ReadStubLog(harness.StubLog),
+            path => path.Contains(".oc-fleet-backup.", StringComparison.Ordinal));
+        AssertTransientPathsOutsidePluginDiscovery(harness);
+    }
+
+    [Fact]
+    public void InstallScriptCopyFailurePreservesPreviousPluginAndCleansStaging()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        var repositoryRoot = RepositoryRoot();
+        using var harness = new InstallHarness(failPluginCopy: true);
+        Directory.CreateDirectory(harness.PluginDirectory);
+        var previousMarker = Path.Combine(harness.PluginDirectory, "previous.txt");
+        File.WriteAllText(previousMarker, "previous-version");
+
+        // Act
+        var result = harness.RunInstall(repositoryRoot);
+
+        // Assert
+        Assert.NotEqual(0, result.ExitCode);
+        Assert.True(File.Exists(previousMarker));
+        Assert.Equal("previous-version", File.ReadAllText(previousMarker));
+        Assert.False(File.Exists(Path.Combine(harness.PluginDirectory, "package.json")));
+        AssertTransientPathsOutsidePluginDiscovery(harness);
+    }
+
+    [Fact]
+    public void InstallScriptSwapFailureRestoresPreviousPluginAndCleansStagingAndBackup()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        var repositoryRoot = RepositoryRoot();
+        using var harness = new InstallHarness(failPluginSwap: true);
+        Directory.CreateDirectory(harness.PluginDirectory);
+        var previousMarker = Path.Combine(harness.PluginDirectory, "previous.txt");
+        File.WriteAllText(previousMarker, "previous-version");
+
+        // Act
+        var result = harness.RunInstall(repositoryRoot);
+
+        // Assert
+        Assert.NotEqual(0, result.ExitCode);
+        Assert.True(File.Exists(previousMarker));
+        Assert.Equal("previous-version", File.ReadAllText(previousMarker));
+        Assert.False(File.Exists(Path.Combine(harness.PluginDirectory, "package.json")));
+        Assert.Contains(
+            ReadStubLog(harness.StubLog),
+            path => path.Contains(".oc-fleet-backup.", StringComparison.Ordinal));
+        AssertTransientPathsOutsidePluginDiscovery(harness);
+    }
+
+    [Fact]
+    public void InstallScriptStartupSweepRemovesStaleStagingDirectories()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        var repositoryRoot = RepositoryRoot();
+        using var harness = new InstallHarness();
+        var stalePaths = new[]
+        {
+            Path.Combine(harness.ConfigDirectory, ".oc-fleet-install.stale-config"),
+            Path.Combine(harness.ConfigDirectory, "plugins", ".oc-fleet-install.stale-legacy"),
+            Path.Combine(harness.DataDirectory, ".oc-fleet-install.stale-data"),
         };
-
-        try
+        foreach (var stalePath in stalePaths)
         {
-            // Act
-            var result = ProcessRunner.Run("/bin/bash", ["install.sh"], repositoryRoot, 60_000, environment);
+            Directory.CreateDirectory(stalePath);
+            File.WriteAllText(Path.Combine(stalePath, "partial.txt"), "partial");
+        }
 
-            // Assert
-            Assert.True(result.ExitCode == 0, result.StdErr);
-            var installedAgents = Path.Combine(home, ".config", "opencode", "agents");
-            foreach (var name in new[] { "fleet.md", "fleet-loop.md" })
-            {
-                var installed = Path.Combine(installedAgents, name);
-                Assert.True(File.Exists(installed), $"install.sh did not link {name}");
-                var prompt = NormalizeWhitespace(File.ReadAllText(installed));
-                Assert.Contains("coordinator, manager, and team lead", prompt, StringComparison.Ordinal);
-                Assert.Contains("must not investigate", prompt, StringComparison.Ordinal);
-                Assert.DoesNotContain("Delegation is the default, not a restriction", prompt, StringComparison.Ordinal);
-            }
-        }
-        finally
+        // Act
+        var result = harness.RunInstall(repositoryRoot);
+
+        // Assert
+        Assert.True(result.ExitCode == 0, result.StdErr);
+        foreach (var stalePath in stalePaths)
         {
-            DeleteTree(home);
+            Assert.False(Directory.Exists(stalePath), $"stale staging directory remained: {stalePath}");
         }
+
+        Assert.True(File.Exists(Path.Combine(harness.PluginDirectory, "package.json")));
+        AssertNoTransientLeftovers(harness.Home);
     }
 
     private static string RepositoryRoot()
@@ -230,23 +331,43 @@ public sealed class AgentPromptTests
         return prompt[(start + BoundaryStart.Length)..end];
     }
 
-    private static void WriteExecutable(string directory, string name)
+    private static void AssertTransientPathsOutsidePluginDiscovery(InstallHarness harness)
     {
-        var path = Path.Combine(directory, name);
-        File.WriteAllText(path, "#!/bin/sh\nexit 0\n");
-        if (!OperatingSystem.IsWindows())
+        var transientPaths = ReadStubLog(harness.StubLog)
+            .Where(path => path.Contains(".oc-fleet-install.", StringComparison.Ordinal)
+                || path.Contains(".oc-fleet-backup.", StringComparison.Ordinal))
+            .ToArray();
+        var pluginDiscoveryDirectory = Path.Combine(harness.ConfigDirectory, "plugins");
+        foreach (var path in transientPaths)
         {
-            File.SetUnixFileMode(
-                path,
-                UnixFileMode.UserRead
-                | UnixFileMode.UserWrite
-                | UnixFileMode.UserExecute
-                | UnixFileMode.GroupRead
-                | UnixFileMode.GroupExecute
-                | UnixFileMode.OtherRead
-                | UnixFileMode.OtherExecute);
+            Assert.False(
+                path.StartsWith(pluginDiscoveryDirectory + Path.DirectorySeparatorChar, StringComparison.Ordinal),
+                $"transient install path appeared under plugin discovery: {path}");
+            Assert.True(
+                path.StartsWith(harness.ConfigDirectory + Path.DirectorySeparatorChar, StringComparison.Ordinal)
+                || path.StartsWith(harness.DataDirectory + Path.DirectorySeparatorChar, StringComparison.Ordinal),
+                $"transient install path was outside config and data roots: {path}");
         }
+
+        Assert.NotEmpty(transientPaths);
+        AssertNoTransientLeftovers(harness.Home);
     }
+
+    private static void AssertNoTransientLeftovers(string home)
+    {
+        var leftovers = Directory.EnumerateFileSystemEntries(home, "*", SearchOption.AllDirectories)
+            .Where(path =>
+            {
+                var name = Path.GetFileName(path);
+                return name.StartsWith(".oc-fleet-install.", StringComparison.Ordinal)
+                    || name.StartsWith(".oc-fleet-backup.", StringComparison.Ordinal);
+            })
+            .ToArray();
+        Assert.Empty(leftovers);
+    }
+
+    private static string[] ReadStubLog(string path) =>
+        File.Exists(path) ? File.ReadAllLines(path) : [];
 
     private static void DeleteTree(string directory)
     {
@@ -265,5 +386,90 @@ public sealed class AgentPromptTests
         }
 
         Directory.Delete(directory, recursive: true);
+    }
+
+    private sealed class InstallHarness : IDisposable
+    {
+        public InstallHarness(bool failPluginCopy = false, bool failPluginSwap = false)
+        {
+            Home = Path.Combine(Path.GetTempPath(), "oc-fleet-install-" + Guid.NewGuid().ToString("N"));
+            ConfigDirectory = Path.Combine(Home, ".config", "opencode");
+            PluginDirectory = Path.Combine(ConfigDirectory, "plugins", "oc-fleet");
+            DataDirectory = Path.Combine(Home, ".local", "share", "oc-fleet");
+            StubLog = Path.Combine(Home, "install-stub.log");
+            BashEnv = Path.Combine(Home, "fake-tools.sh");
+            Directory.CreateDirectory(Home);
+            WriteFakeTools(failPluginCopy, failPluginSwap);
+        }
+
+        public string Home { get; }
+
+        public string ConfigDirectory { get; }
+
+        public string PluginDirectory { get; }
+
+        public string DataDirectory { get; }
+
+        public string StubLog { get; }
+
+        public string BashEnv { get; }
+
+        public ProcessResult RunInstall(string repositoryRoot)
+        {
+            var environment = new Dictionary<string, string?>
+            {
+                ["HOME"] = Home,
+                ["XDG_CONFIG_HOME"] = string.Empty,
+                ["OPENCODE_CONFIG_DIR"] = string.Empty,
+                ["FLEET_BIN_DIR"] = Path.Combine(Home, "bin"),
+                ["BASH_ENV"] = BashEnv,
+                ["INSTALL_STUB_LOG"] = StubLog,
+                ["PATH"] = Environment.GetEnvironmentVariable("PATH") ?? string.Empty,
+            };
+            return ProcessRunner.Run("/bin/bash", ["install.sh"], repositoryRoot, 60_000, environment);
+        }
+
+        public void Dispose() => DeleteTree(Home);
+
+        private void WriteFakeTools(bool failPluginCopy, bool failPluginSwap)
+        {
+            var script = new List<string>
+            {
+                "dotnet() { return 0; }",
+                "npm() { return 0; }",
+                "record_install_arg() {",
+                "  for arg in \"$@\"; do printf '%s\\n' \"$arg\" >> \"$INSTALL_STUB_LOG\"; done",
+                "}",
+                "cp() {",
+                "  record_install_arg \"$@\"",
+            };
+            if (failPluginCopy)
+            {
+                script.Add("  case \"$*\" in");
+                script.Add("    *\"/plugin/. \"*\".oc-fleet-install.\"*) return 1 ;;");
+                script.Add("  esac");
+            }
+
+            script.Add("  command -p cp \"$@\"");
+            script.Add("}");
+            script.Add("mv() {");
+            script.Add("  record_install_arg \"$@\"");
+            if (failPluginSwap)
+            {
+                script.Add("  if [ \"$#\" -eq 2 ]; then");
+                script.Add("    case \"$1\" in");
+                script.Add("      *.oc-fleet-install.*)");
+                script.Add("        case \"$2\" in");
+                script.Add("          */plugins/oc-fleet) return 1 ;;");
+                script.Add("        esac");
+                script.Add("        ;;");
+                script.Add("    esac");
+                script.Add("  fi");
+            }
+
+            script.Add("  command -p mv \"$@\"");
+            script.Add("}");
+            File.WriteAllText(BashEnv, string.Join('\n', script) + "\n");
+        }
     }
 }
