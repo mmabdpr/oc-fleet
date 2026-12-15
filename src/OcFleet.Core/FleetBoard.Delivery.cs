@@ -78,19 +78,11 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         // An interrupted delivery-time retarget leaves the worktree at the
         // rebased head, which is neither the reviewed head nor the delivered
         // head; accept it so the retry can resume at the push.
-        if (!string.IsNullOrWhiteSpace(task.HeadSha)
-            && !string.Equals(head, task.HeadSha, StringComparison.Ordinal)
-            && !string.Equals(head, previous?.HeadSha, StringComparison.Ordinal)
-            && !string.Equals(head, previous?.PendingRetargetHeadSha, StringComparison.Ordinal))
-        {
-            throw new FleetException(
-                $"worktree HEAD {head} does not match reviewed HEAD {task.HeadSha}",
-                "candidate_moved");
-        }
+        DeliveryRetargetPlanner.RequireReviewedHead(task.HeadSha, previous, head);
 
         var plan = ResolveDeliveryPlan(task, previous);
         EnsureStackParentAvailable(task, previous, plan);
-        var retarget = ShouldRetarget(previous, plan);
+        var retarget = DeliveryRetargetPlanner.ShouldRetarget(previous, plan);
         if (retarget)
         {
             head = RebaseRetargetOrResume(task, previous!, plan, worktree, head);
@@ -163,35 +155,24 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
     /// </summary>
     private string[] PushArguments(string worktree, string branch, bool retarget)
     {
-        if (retarget)
+        var remoteHead = retarget ? null : RemoteBranchHead(worktree, branch);
+        var ancestorExit = 0;
+        var ancestorDetail = string.Empty;
+        if (remoteHead is not null)
         {
-            return ["push", "--force-with-lease", "-u", "origin", branch];
+            var ancestor = _deliveryProcess.Git(
+                worktree,
+                ["merge-base", "--is-ancestor", remoteHead, "HEAD"]);
+            ancestorExit = ancestor.ExitCode;
+            ancestorDetail = ancestor.Detail;
         }
 
-        var remoteHead = RemoteBranchHead(worktree, branch);
-        if (remoteHead is null)
-        {
-            return ["push", "-u", "origin", branch];
-        }
-
-        var ancestor = _deliveryProcess.Git(
-            worktree,
-            ["merge-base", "--is-ancestor", remoteHead, "HEAD"]);
-        if (ancestor.ExitCode == 1)
-        {
-            // Lease against the exact remote head that was just read, so a
-            // remote branch that moved in between still rejects the force push.
-            return ["push", $"--force-with-lease=refs/heads/{branch}:{remoteHead}", "-u", "origin", branch];
-        }
-
-        if (ancestor.ExitCode != 0)
-        {
-            throw new FleetException(
-                $"cannot compare remote head {remoteHead} with HEAD: {ancestor.Detail}",
-                "delivery_remote_unreadable");
-        }
-
-        return ["push", "-u", "origin", branch];
+        return DeliveryRetargetPlanner.PushArguments(
+            branch,
+            retarget,
+            remoteHead,
+            ancestorExit,
+            ancestorDetail);
     }
 
     /// <summary>
@@ -207,36 +188,11 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         var listing = _deliveryProcess.Git(
             worktree,
             ["ls-remote", "--heads", "origin", branch]);
-        if (listing.ExitCode != 0)
-        {
-            throw new FleetException(
-                $"cannot read the remote branch {branch}: {listing.Detail}",
-                "delivery_remote_unreadable");
-        }
-
-        // Only a successful read with no output means the remote branch does
-        // not exist yet.
-        if (string.IsNullOrWhiteSpace(listing.StdOut))
-        {
-            return null;
-        }
-
-        var reference = "refs/heads/" + branch;
-        var heads = listing.StdOut
-            .Split('\n')
-            .Select(line => line.Trim().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
-            .Where(tokens => tokens.Length == 2
-                             && string.Equals(tokens[1], reference, StringComparison.Ordinal))
-            .Select(tokens => tokens[0])
-            .ToArray();
-        if (heads.Length != 1)
-        {
-            throw new FleetException(
-                $"cannot identify a unique remote head for {branch}",
-                "delivery_remote_unreadable");
-        }
-
-        return heads[0];
+        return DeliveryRetargetPlanner.ReadRemoteBranchHead(
+            branch,
+            listing.ExitCode,
+            listing.StdOut,
+            listing.Detail);
     }
 
     /// <summary>
@@ -308,10 +264,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         DeliveryRecord record,
         string actor)
     {
-        if (record.StackParentId is null
-            || record.Merged
-            || record.Closed
-            || !string.IsNullOrWhiteSpace(record.BaseBranchOverride))
+        if (!DeliveryRetargetPlanner.CanRetargetOnRefresh(record))
         {
             return (record, false);
         }
@@ -320,7 +273,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         RefreshStackParent(record, actor);
         var plan = ResolveDeliveryPlan(task, record);
         EnsureStackParentAvailable(task, record, plan);
-        if (!ShouldRetarget(record, plan))
+        if (!DeliveryRetargetPlanner.ShouldRetarget(record, plan))
         {
             return (record, false);
         }
@@ -367,17 +320,8 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         // submitted head, or the head a previous attempt rebased before its
         // push failed. Anything else is unreviewed work that must never be
         // force-pushed under the request.
-        var pending = previous.PendingRetargetHeadSha;
         var head = Head(worktree);
-        if (!string.IsNullOrWhiteSpace(task.HeadSha)
-            && !string.Equals(head, task.HeadSha, StringComparison.Ordinal)
-            && !string.Equals(head, previous.HeadSha, StringComparison.Ordinal)
-            && !string.Equals(head, pending, StringComparison.Ordinal))
-        {
-            throw new FleetException(
-                $"worktree HEAD {head} does not match reviewed HEAD {task.HeadSha}",
-                "candidate_moved");
-        }
+        DeliveryRetargetPlanner.RequireReviewedHead(task.HeadSha, previous, head);
 
         var branch = previous.Branch;
         head = RebaseRetargetOrResume(task, previous, plan, worktree, head);
@@ -503,30 +447,9 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         RefreshStackParent(record, actor);
         EnsureStackParentAvailable(task, record, requireRetargetableParent: true);
 
-        if (!string.Equals(record.ChecksState, "success", StringComparison.Ordinal))
-        {
-            throw new FleetException(
-                $"{taskId} delivery checks are {record.ChecksState}: "
-                + $"{record.ChecksPassing}/{record.ChecksTotal} passing, {record.ChecksFailing} failing, "
-                + $"{record.ChecksPending} pending",
-                "delivery_checks");
-        }
-
-        if (!string.Equals(record.ReviewState, "approved", StringComparison.Ordinal)
-            && !string.Equals(record.ReviewState, "fleet_approved", StringComparison.Ordinal))
-        {
-            throw new FleetException(
-                $"{taskId} delivery review is {record.ReviewState}; "
-                + "record an approving fleet delivery review or wait for an approved PR/MR",
-                "delivery_review");
-        }
-
-        if (!string.Equals(record.Mergeable, "MERGEABLE", StringComparison.OrdinalIgnoreCase))
-        {
-            throw new FleetException(
-                $"{taskId} delivery is not mergeable ({record.Mergeable ?? record.MergeState ?? "unknown"})",
-                "delivery_not_mergeable");
-        }
+        DeliveryMergePolicy.RequireChecks(taskId, record);
+        DeliveryMergePolicy.RequireReview(taskId, record);
+        DeliveryMergePolicy.RequireMergeable(taskId, record);
 
         var number = DeliveryNumber(record);
         var publicText = PublicDelivery.Compose(task, _config, DeliveryConfigText());
@@ -536,20 +459,14 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         // reconcile also moves the request onto the override base when one was
         // set directly on the record without a Deliver rerun; otherwise it
         // keeps the recorded base, matching the remote.
-        var targetBase = string.IsNullOrWhiteSpace(record.BaseBranchOverride)
-            ? record.BaseBranch
-            : record.BaseBranchOverride;
+        var targetBase = DeliveryMergePolicy.TargetBase(record);
         record = ReconcileExistingDelivery(record.Provider, record, publicText, targetBase);
         // The provider now serves the reconciled base, so persist it before the
         // merge and the post-merge refresh read the same target.
         record = DeliveryStateCommands.Save(
             record with { UpdatedAt = FleetTime.Format(_clock.UtcNow) });
-        var subject = publicText.Title;
-        var merge = record.Provider == "gitlab"
-            ? Provider("glab", Root, "mr", "merge", number.ToString(CultureInfo.InvariantCulture),
-                "--yes", "--squash", "--squash-message", subject, "--remove-source-branch")
-            : Provider("gh", Root, "pr", "merge", number.ToString(CultureInfo.InvariantCulture),
-                "--squash", "--delete-branch", "--subject", subject, "--body", "See pull request for details.");
+        var mergePlan = DeliveryMergePolicy.PlanMerge(record.Provider, number, publicText.Title);
+        var merge = Provider(mergePlan.Command, Root, mergePlan.Arguments);
         if (merge.ExitCode != 0)
         {
             var failed = record with
@@ -564,12 +481,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         // The merge command already rewrote the request; read the final state
         // without retargeting the request that just merged.
         record = RefreshDeliveryCore(taskId, actor, requireOpen: false, retargetStack: false);
-        if (!record.Merged)
-        {
-            throw new FleetException(
-                $"{taskId} was merged remotely but the PR/MR state is not merged yet",
-                "delivery_not_merged");
-        }
+        DeliveryMergePolicy.RequireMerged(taskId, record);
 
         var finished = Finish(taskId, "remote delivery merged", actor: actor);
         RetargetStackedDependents(taskId, actor);
@@ -663,16 +575,6 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
     }
 
     /// <summary>
-    /// A recorded stack becomes a retarget as soon as the derived plan no
-    /// longer has a stack parent, even when an explicit override kept the base
-    /// name unchanged. The retarget clears the persisted stack parent, so a
-    /// rerun never retargets again.
-    /// </summary>
-    private static bool ShouldRetarget(DeliveryRecord? previous, DeliveryStackPlan plan) =>
-        previous is { StackParentId: not null }
-        && plan.StackParentId is null;
-
-    /// <summary>
     /// Capture the commit the child was built on when its stack is created and
     /// reuse it on reruns. The parent's delivery head is mutable because the
     /// parent may itself be retargeted, so it is only a fallback for legacy
@@ -685,26 +587,20 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         DeliveryRecord? previous,
         string worktree)
     {
-        if (plan.StackParentId is null)
+        var stackBase = DeliveryRetargetPlanner.PlanStackBase(plan, previous);
+        if (stackBase.ParentId is null || stackBase.RecordedSha is not null)
         {
-            return null;
+            return stackBase.RecordedSha;
         }
 
-        var sameParent = previous is not null
-            && string.Equals(previous.StackParentId, plan.StackParentId, StringComparison.Ordinal);
-        if (sameParent && previous!.StackBaseSha is { } recorded)
-        {
-            return recorded;
-        }
-
-        var parentHead = DeliveryQueries.Status(plan.StackParentId).Delivery?.HeadSha;
+        var parentHead = DeliveryQueries.Status(stackBase.ParentId).Delivery?.HeadSha;
         if (string.IsNullOrWhiteSpace(parentHead))
         {
             return null;
         }
 
         var mergeBase = _deliveryProcess.GitOutput(worktree, ["merge-base", parentHead, "HEAD"]);
-        return string.IsNullOrWhiteSpace(mergeBase) ? parentHead : mergeBase;
+        return DeliveryRetargetPlanner.SelectCapturedStackBase(parentHead, mergeBase);
     }
 
     /// <summary>
@@ -761,21 +657,8 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         DeliveryStackPlan? plan = null,
         bool requireRetargetableParent = false)
     {
-        if (previous?.StackParentId is not { } parentId)
-        {
-            return;
-        }
-
-        // An explicit base override means the child deliberately targets its
-        // own base instead of the parent branch, so the parent's availability
-        // is irrelevant to this delivery.
-        if (!string.IsNullOrWhiteSpace(previous.BaseBranchOverride))
-        {
-            return;
-        }
-
-        if (plan?.StackParentId is { } plannedParent
-            && !string.Equals(plannedParent, parentId, StringComparison.Ordinal))
+        var parentId = DeliveryRetargetPlanner.StackParentToCheck(previous, plan);
+        if (parentId is null)
         {
             return;
         }
@@ -783,115 +666,13 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         var parentTask = ListTasks(includeArchived: true)
             .FirstOrDefault(candidate => string.Equals(candidate.Id, parentId, StringComparison.Ordinal));
         var parent = DeliveryQueries.Status(parentId).Delivery;
-
-        var parentBranch = parentTask?.Branch;
-        if (string.IsNullOrWhiteSpace(parentBranch))
-        {
-            parentBranch = parent?.Branch;
-        }
-
-        if (string.IsNullOrWhiteSpace(parentBranch))
-        {
-            parentBranch = previous.BaseBranch;
-        }
-
-        var branch = parentBranch ?? "unknown branch";
-
-        // The merge path opts out of the refresh retarget, so a parent task
-        // deleted or cancelled after it merged would otherwise merge the child
-        // onto a stale base. Require a refresh retarget instead.
-        if (requireRetargetableParent && parentTask is null)
-        {
-            throw ParentUnavailable(
-                task.Id,
-                parentId,
-                branch,
-                "has been deleted from the board",
-                parent);
-        }
-
-        if (requireRetargetableParent && parentTask is { Status: TaskStatus.Cancelled })
-        {
-            throw ParentUnavailable(
-                task.Id,
-                parentId,
-                branch,
-                "was cancelled",
-                parent);
-        }
-
-        // A merged request is already in the configured base even when the
-        // parent task was archived or lost its branch after the merge. The
-        // child can therefore retarget without the branch.
-        if (parent is { Merged: true })
-        {
-            return;
-        }
-
-        if (parentTask is null)
-        {
-            throw ParentUnavailable(
-                task.Id,
-                parentId,
-                branch,
-                "has been deleted from the board",
-                parent);
-        }
-
-        if (parentTask.Status == TaskStatus.Cancelled)
-        {
-            throw ParentUnavailable(
-                task.Id,
-                parentId,
-                branch,
-                "was cancelled",
-                parent);
-        }
-
-        if (string.IsNullOrWhiteSpace(parentTask.Branch))
-        {
-            throw ParentUnavailable(
-                task.Id,
-                parentId,
-                branch,
-                "has no branch left",
-                parent);
-        }
-
-        if (parent is null)
-        {
-            if (parentTask.Status is TaskStatus.Done or TaskStatus.Blocked)
-            {
-                throw ParentUnavailable(
-                    task.Id,
-                    parentId,
-                    branch,
-                    "has no delivery state",
-                    parent);
-            }
-
-            return;
-        }
-
-        if (!parent.Merged && parent.Closed)
-        {
-            throw ParentUnavailable(
-                task.Id,
-                parentId,
-                branch,
-                "has a closed pull/merge request that never merged",
-                parent);
-        }
-
-        if (!parent.Merged && parentTask.Status is TaskStatus.Done or TaskStatus.Blocked)
-        {
-            throw ParentUnavailable(
-                task.Id,
-                parentId,
-                branch,
-                $"has no merged pull/merge request (parent status {parentTask.Status.ToDb()})",
-                parent);
-        }
+        DeliveryRetargetPlanner.RequireStackParentAvailable(
+            task.Id,
+            parentId,
+            previous!.BaseBranch,
+            requireRetargetableParent,
+            parentTask,
+            parent);
     }
 
     /// <summary>
@@ -911,29 +692,10 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
                      ?? throw new FleetException(
                          $"stack parent {parentId} of {task.Id} has no delivery state",
                          "delivery_parent_unknown");
-        if (!parent.Merged)
-        {
-            // Availability was enforced before this method runs, so only an
-            // explicit base override reaches here: the child was never cut
-            // from the parent branch. The stale stack metadata is cleared with
-            // no rebase and no rewrite of the parent.
-            return Head(worktree);
-        }
-
-        var baseSha = previous.StackBaseSha;
-        if (string.IsNullOrWhiteSpace(baseSha))
-        {
-            baseSha = parent.HeadSha;
-        }
-
-        if (string.IsNullOrWhiteSpace(baseSha))
-        {
-            throw new FleetException(
-                $"stack parent {parentId} of {task.Id} has no recorded base to rebase from",
-                "delivery_parent_unknown");
-        }
-
-        return RebaseOntoBase(worktree, plan.BaseBranch, baseSha);
+        var baseSha = DeliveryRetargetPlanner.RetargetBaseSha(task.Id, parentId, previous, parent);
+        return baseSha is null
+            ? Head(worktree)
+            : RebaseOntoBase(worktree, plan.BaseBranch, baseSha);
     }
 
     /// <summary>
@@ -952,19 +714,8 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         string worktree,
         string head)
     {
-        if (string.Equals(head, previous.PendingRetargetHeadSha, StringComparison.Ordinal))
+        if (DeliveryRetargetPlanner.ShouldResumeRetarget(task.Id, previous, plan.BaseBranch, head))
         {
-            if (!string.Equals(
-                    previous.PendingRetargetBaseBranch,
-                    plan.BaseBranch,
-                    StringComparison.Ordinal))
-            {
-                throw new FleetException(
-                    $"{task.Id} retarget was interrupted after rebasing onto a base other than "
-                    + $"{plan.BaseBranch}; refusing to push the old-base head",
-                    "delivery_retarget_base_changed");
-            }
-
             return head;
         }
 
@@ -972,27 +723,6 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         PersistPendingRetarget(task.Id, head, plan.BaseBranch);
         return head;
     }
-
-    /// <summary>
-    /// A stacked child cannot retarget when its parent is closed or gone. The
-    /// failure names the parent and branch and tells the operator exactly how to
-    /// unblock the child without rewriting the parent. A parent request that
-    /// already merged cannot be restored or reopened, so that case points at
-    /// refreshing the child instead: the refresh retarget moves it onto the
-    /// configured base.
-    /// </summary>
-    private static FleetException ParentUnavailable(
-        string taskId,
-        string parentId,
-        string parentBranch,
-        string detail,
-        DeliveryRecord? parent) =>
-        new(
-            $"stack parent {parentId} ({parentBranch}) of {taskId} {detail}; "
-            + (parent is { Merged: true }
-                ? "refresh the child so the retarget moves it onto the configured base"
-                : "restore or reopen the parent and merge it, or set an explicit base branch override on the child and rerun"),
-            "delivery_parent_unavailable");
 
     /// <summary>
     /// Fetch the new base and replay the child commits that sit above the old
@@ -1003,50 +733,33 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
     private string RebaseOntoBase(string worktree, string baseBranch, string parentHead)
     {
         var fetch = _deliveryProcess.Git(worktree, ["fetch", "origin", baseBranch]);
-        if (fetch.ExitCode != 0)
-        {
-            throw new FleetException(
-                $"cannot fetch {baseBranch}: {fetch.Detail}",
-                "delivery_rebase_failed");
-        }
+        DeliveryRetargetPlanner.RequireFetch(baseBranch, fetch.ExitCode, fetch.Detail);
 
         var ancestor = _deliveryProcess.Git(
             worktree,
             ["merge-base", "--is-ancestor", parentHead, "HEAD"]);
-        if (ancestor.ExitCode == 1)
+        var step = DeliveryRetargetPlanner.AfterParentAncestry(
+            parentHead,
+            ancestor.ExitCode,
+            ancestor.Detail);
+        if (step == RetargetAncestry.CheckBaseAncestor)
         {
             var baseAncestor = _deliveryProcess.Git(
                 worktree,
                 ["merge-base", "--is-ancestor", "origin/" + baseBranch, "HEAD"]);
-            if (baseAncestor.ExitCode == 0)
-            {
-                return Head(worktree);
-            }
-
-            throw new FleetException(
-                $"cannot rebase onto {baseBranch}: {parentHead} is not in HEAD history "
-                + "and HEAD is not already based on the new base",
-                "delivery_rebase_failed");
-        }
-
-        if (ancestor.ExitCode != 0)
-        {
-            throw new FleetException(
-                $"cannot compare {parentHead} with HEAD: {ancestor.Detail}",
-                "delivery_rebase_failed");
+            DeliveryRetargetPlanner.RequireBaseAncestry(baseBranch, parentHead, baseAncestor.ExitCode);
+            return Head(worktree);
         }
 
         var rebase = _deliveryProcess.Git(
             worktree,
             ["rebase", "--onto", "origin/" + baseBranch, parentHead]);
-        if (rebase.ExitCode != 0)
+        if (DeliveryRetargetPlanner.RebaseFailed(rebase.ExitCode))
         {
             _ = _deliveryProcess.Git(worktree, ["rebase", "--abort"]);
-            throw new FleetException(
-                $"cannot rebase onto {baseBranch}: {rebase.Detail}",
-                "delivery_rebase_failed");
         }
 
+        DeliveryRetargetPlanner.RequireRebase(baseBranch, rebase.ExitCode, rebase.Detail);
         return Head(worktree);
     }
 
@@ -1129,17 +842,14 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
     /// </summary>
     private void RetargetStackedDependents(string parentId, string actor)
     {
-        var children = DeliveryQueries.List().Deliveries
-            .Where(record => string.Equals(record.StackParentId, parentId, StringComparison.Ordinal)
-                             && !record.Merged
-                             && record.PullRequestNumber is not null)
-            .Select(record => (record.TaskId, record.Provider))
-            .ToArray();
-        foreach (var (childId, provider) in children)
+        var children = DeliveryRetargetPlanner.SelectRetargetDependents(
+            DeliveryQueries.List().Deliveries,
+            parentId);
+        foreach (var child in children)
         {
             try
             {
-                _ = Deliver(childId, actor);
+                _ = Deliver(child.TaskId, actor);
             }
             catch (Exception exception)
             {
@@ -1148,11 +858,11 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
                 // still isolates the already-merged parent. Recording the
                 // failure is best effort: the parent already merged, so a
                 // failed write must not surface as a parent delivery failure.
-                if (!TryRecordChildFailure(childId, exception))
+                if (!TryRecordChildFailure(child.TaskId, exception))
                 {
                     // The child record could not be updated. Surface the lost
                     // failure on the board event log instead of dropping it.
-                    _ = TryLogChildFailure(childId, provider, exception, actor);
+                    _ = TryLogChildFailure(child.TaskId, child.Provider, exception, actor);
                 }
             }
         }
@@ -1310,27 +1020,9 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
                ?? "main";
     }
 
-    private (string Provider, string Remote) RemoteProvider()
-    {
-        var remote = _deliveryProcess.GitOutput(Root, ["remote", "get-url", "origin"]);
-        if (string.IsNullOrWhiteSpace(remote))
-        {
-            throw new FleetException("this repository has no origin remote", "no_remote");
-        }
-
-        var lower = remote.ToLowerInvariant();
-        if (lower.Contains("github", StringComparison.Ordinal))
-        {
-            return ("github", remote);
-        }
-
-        if (lower.Contains("gitlab", StringComparison.Ordinal))
-        {
-            return ("gitlab", remote);
-        }
-
-        throw new FleetException($"unsupported origin remote: {remote}", "unsupported_remote");
-    }
+    private (string Provider, string Remote) RemoteProvider() =>
+        DeliveryRefreshMapper.MapRemoteProvider(
+            _deliveryProcess.GitOutput(Root, ["remote", "get-url", "origin"]));
 
     private DeliveryRecord? FindGithubPullRequest(string branch)
     {
@@ -1347,36 +1039,8 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             return null;
         }
 
-        using var document = ParseJson(result.StdOut, "gh pr list");
-        if (document.RootElement.ValueKind != JsonValueKind.Array
-            || document.RootElement.GetArrayLength() == 0)
-        {
-            return null;
-        }
-
-        var item = document.RootElement
-            .EnumerateArray()
-            .FirstOrDefault(candidate => IsOpenState(Text(candidate, "state")));
-        if (item.ValueKind == JsonValueKind.Undefined)
-        {
-            // Everything for this head branch is closed or merged; fail
-            // closed rather than reusing a terminal request.
-            throw UnsafeRequest(Text(document.RootElement[0], "state"));
-        }
-
-        return new DeliveryRecord
-        {
-            TaskId = string.Empty,
-            Branch = branch,
-            Provider = "github",
-            BaseBranch = Text(item, "baseRefName"),
-            PullRequestNumber = Int(item, "number"),
-            Url = Text(item, "url"),
-            HeadSha = Text(item, "headRefOid"),
-            ReviewState = "pending",
-            ChecksState = "pending",
-            Mergeable = "UNKNOWN",
-        };
+        using var document = DeliveryRefreshMapper.ParseJson(result.StdOut, "gh pr list");
+        return DeliveryRefreshMapper.MapGithubList(document.RootElement, branch);
     }
 
     private DeliveryRecord CreateGithubPullRequest(
@@ -1410,8 +1074,8 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             throw new FleetException($"gh pr create failed: {result.Combined}", "delivery_create_failed");
         }
 
-        var url = ExtractUrl(result.StdOut);
-        var number = NumberFromUrl(url);
+        var url = DeliveryRefreshMapper.ExtractUrl(result.StdOut);
+        var number = DeliveryRefreshMapper.NumberFromUrl(url);
         if (number is null)
         {
             var existing = FindGithubPullRequest(branch);
@@ -1449,43 +1113,672 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         var result = Provider("gh", Root, [.. args]);
         if (result.ExitCode != 0)
         {
-            if (requireOpen)
-            {
-                throw new FleetException(
-                    $"cannot confirm the pull request is open: {result.Combined}",
-                    "delivery_unsafe");
-            }
-
-            if (failOnProviderError)
-            {
-                throw new FleetException(
-                    $"cannot refresh pull request state for {record.TaskId}: {result.Combined}",
-                    "delivery_refresh_failed");
-            }
-
-            return record with
-            {
-                LastError = result.Combined,
-                UpdatedAt = FleetTime.Format(_clock.UtcNow),
-            };
+            return DeliveryRefreshMapper.HandleProviderFailure(
+                "pull request",
+                record,
+                requireOpen,
+                failOnProviderError,
+                result.Combined,
+                () => FleetTime.Format(_clock.UtcNow));
         }
 
-        using var document = ParseJson(result.StdOut, "gh pr view");
-        var item = document.RootElement;
+        using var document = DeliveryRefreshMapper.ParseJson(result.StdOut, "gh pr view");
+        return DeliveryRefreshMapper.MapGithub(
+            document.RootElement,
+            record,
+            () => FleetTime.Format(_clock.UtcNow),
+            requireOpen);
+    }
+
+    private DeliveryRecord RefreshGitlab(DeliveryRecord record, bool requireOpen, bool failOnProviderError)
+    {
+        var result = Provider(
+            "glab",
+            Root,
+            "mr", "view", DeliveryNumber(record).ToString(CultureInfo.InvariantCulture),
+            "--output", "json");
+        if (result.ExitCode != 0)
+        {
+            return DeliveryRefreshMapper.HandleProviderFailure(
+                "merge request",
+                record,
+                requireOpen,
+                failOnProviderError,
+                result.Combined,
+                () => FleetTime.Format(_clock.UtcNow));
+        }
+
+        using var document = DeliveryRefreshMapper.ParseJson(result.StdOut, "glab mr view");
+        return DeliveryRefreshMapper.MapGitlab(document.RootElement, record, requireOpen);
+    }
+
+    private DeliveryRecord? FindGitlabMergeRequest(string branch)
+    {
+        var result = Provider(
+            "glab",
+            Root,
+            "mr", "list",
+            "--source-branch", branch,
+            "--state", "all",
+            "--output", "json");
+        if (result.ExitCode != 0)
+        {
+            return null;
+        }
+
+        using var document = DeliveryRefreshMapper.ParseJson(result.StdOut, "glab mr list");
+        return DeliveryRefreshMapper.MapGitlabList(document.RootElement, branch);
+    }
+
+    private DeliveryRecord CreateGitlabMergeRequest(
+        FleetTask task,
+        string branch,
+        string baseBranch,
+        PublicDeliveryText publicText)
+    {
+        if (!_deliveryProcess.HasCommand("glab"))
+        {
+            throw new FleetException("glab is required for GitLab delivery", "provider_missing");
+        }
+
+        var result = Provider(
+            "glab",
+            Root,
+            "mr", "create",
+            "--source-branch", branch,
+            "--target-branch", baseBranch,
+            "--title", publicText.Title,
+            "--description", publicText.Body,
+            "--yes");
+        if (result.ExitCode != 0)
+        {
+            var existing = FindGitlabMergeRequest(branch);
+            if (existing is not null)
+            {
+                return ReconcileExistingDelivery("gitlab", existing, publicText, baseBranch);
+            }
+
+            throw new FleetException($"glab mr create failed: {result.Combined}", "delivery_create_failed");
+        }
+
+        var url = DeliveryRefreshMapper.ExtractUrl(result.StdOut);
+        var number = DeliveryRefreshMapper.NumberFromUrl(url);
+        if (number is null)
+        {
+            var existing = FindGitlabMergeRequest(branch);
+            if (existing is not null)
+            {
+                return ReconcileExistingDelivery("gitlab", existing, publicText, baseBranch);
+            }
+
+            throw new FleetException("glab mr create did not return a merge request URL", "delivery_create_failed");
+        }
+
+        return new DeliveryRecord
+        {
+            TaskId = task.Id,
+            Branch = branch,
+            Provider = "gitlab",
+            PullRequestNumber = number,
+            Url = url,
+            HeadSha = task.HeadSha,
+            ReviewState = "pending",
+            ChecksState = "pending",
+            Mergeable = "UNKNOWN",
+        };
+    }
+
+    private ProcessResult Provider(string command, string cwd, params string[] arguments) =>
+        _deliveryProcess.Provider(command, cwd, arguments);
+
+    private static int DeliveryNumber(DeliveryRecord record) => record.PullRequestNumber!.Value;
+
+    private void LogDelivery(string taskId, string kind, string actor, DeliveryRecord record) =>
+        WriteWithRetry(_clock, () =>
+        {
+            using var database = _store.Create();
+            using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+            database.LogEvent(_clock, taskId, kind, actor, new
+            {
+                provider = record.Provider,
+                url = record.Url,
+                checks = record.ChecksState,
+                review = record.ReviewState,
+                mergeable = record.Mergeable,
+                merged = record.Merged,
+                merge_sha = record.MergeSha,
+                error = record.LastError,
+            });
+            database.SaveChanges();
+            transaction.Commit();
+            return true;
+        });
+}
+
+
+internal readonly record struct StackBasePlan(string? ParentId, string? RecordedSha);
+
+internal enum RetargetAncestry
+{
+    Rebase,
+    CheckBaseAncestor,
+}
+
+internal readonly record struct RetargetDependent(string TaskId, string Provider);
+
+/// <summary>
+/// Pure delivery stack and retarget decisions. Inputs and observed values go in
+/// and either a decision or the same <see cref="FleetException"/> comes out,
+/// keeping the retarget guard and rebase policy independent of git and stores.
+/// </summary>
+internal static class DeliveryRetargetPlanner
+{
+    public static bool ShouldRetarget(DeliveryRecord? previous, DeliveryStackPlan plan) =>
+        previous is { StackParentId: not null }
+        && plan.StackParentId is null;
+
+    public static bool CanRetargetOnRefresh(DeliveryRecord record) =>
+        record.StackParentId is not null
+        && !record.Merged
+        && !record.Closed
+        && string.IsNullOrWhiteSpace(record.BaseBranchOverride);
+
+    public static void RequireReviewedHead(string? taskHead, DeliveryRecord? previous, string head)
+    {
+        if (!string.IsNullOrWhiteSpace(taskHead)
+            && !string.Equals(head, taskHead, StringComparison.Ordinal)
+            && !string.Equals(head, previous?.HeadSha, StringComparison.Ordinal)
+            && !string.Equals(head, previous?.PendingRetargetHeadSha, StringComparison.Ordinal))
+        {
+            throw new FleetException(
+                $"worktree HEAD {head} does not match reviewed HEAD {taskHead}",
+                "candidate_moved");
+        }
+    }
+
+    public static StackBasePlan PlanStackBase(DeliveryStackPlan plan, DeliveryRecord? previous)
+    {
+        if (plan.StackParentId is null)
+        {
+            return default;
+        }
+
+        var sameParent = previous is not null
+            && string.Equals(previous.StackParentId, plan.StackParentId, StringComparison.Ordinal);
+        return sameParent && previous!.StackBaseSha is { } recorded
+            ? new StackBasePlan(plan.StackParentId, recorded)
+            : new StackBasePlan(plan.StackParentId, null);
+    }
+
+    public static string? SelectCapturedStackBase(string parentHead, string? mergeBase) =>
+        string.IsNullOrWhiteSpace(mergeBase) ? parentHead : mergeBase;
+
+    public static string[] PushArguments(
+        string branch,
+        bool retarget,
+        string? remoteHead,
+        int ancestorExitCode,
+        string ancestorDetail)
+    {
+        if (retarget)
+        {
+            return ["push", "--force-with-lease", "-u", "origin", branch];
+        }
+
+        if (remoteHead is null)
+        {
+            return ["push", "-u", "origin", branch];
+        }
+
+        if (ancestorExitCode == 1)
+        {
+            // Lease against the exact remote head that was just read, so a
+            // remote branch that moved in between still rejects the force push.
+            return ["push", $"--force-with-lease=refs/heads/{branch}:{remoteHead}", "-u", "origin", branch];
+        }
+
+        if (ancestorExitCode != 0)
+        {
+            throw new FleetException(
+                $"cannot compare remote head {remoteHead} with HEAD: {ancestorDetail}",
+                "delivery_remote_unreadable");
+        }
+
+        return ["push", "-u", "origin", branch];
+    }
+
+    public static string? ReadRemoteBranchHead(
+        string branch,
+        int exitCode,
+        string? stdout,
+        string? detail)
+    {
+        if (exitCode != 0)
+        {
+            throw new FleetException(
+                $"cannot read the remote branch {branch}: {detail}",
+                "delivery_remote_unreadable");
+        }
+
+        // Only a successful read with no output means the remote branch does
+        // not exist yet.
+        if (string.IsNullOrWhiteSpace(stdout))
+        {
+            return null;
+        }
+
+        var reference = "refs/heads/" + branch;
+        var heads = stdout
+            .Split('\n')
+            .Select(line => line.Trim().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+            .Where(tokens => tokens.Length == 2
+                             && string.Equals(tokens[1], reference, StringComparison.Ordinal))
+            .Select(tokens => tokens[0])
+            .ToArray();
+        if (heads.Length != 1)
+        {
+            throw new FleetException(
+                $"cannot identify a unique remote head for {branch}",
+                "delivery_remote_unreadable");
+        }
+
+        return heads[0];
+    }
+
+    public static string? StackParentToCheck(DeliveryRecord? previous, DeliveryStackPlan? plan)
+    {
+        if (previous?.StackParentId is not { } parentId)
+        {
+            return null;
+        }
+
+        // An explicit base override means the child deliberately targets its
+        // own base instead of the parent branch, so the parent's availability
+        // is irrelevant to this delivery.
+        if (!string.IsNullOrWhiteSpace(previous.BaseBranchOverride))
+        {
+            return null;
+        }
+
+        if (plan?.StackParentId is { } plannedParent
+            && !string.Equals(plannedParent, parentId, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        return parentId;
+    }
+
+    public static void RequireStackParentAvailable(
+        string taskId,
+        string parentId,
+        string? previousBaseBranch,
+        bool requireRetargetableParent,
+        FleetTask? parentTask,
+        DeliveryRecord? parent)
+    {
+        var parentBranch = parentTask?.Branch;
+        if (string.IsNullOrWhiteSpace(parentBranch))
+        {
+            parentBranch = parent?.Branch;
+        }
+
+        if (string.IsNullOrWhiteSpace(parentBranch))
+        {
+            parentBranch = previousBaseBranch;
+        }
+
+        var branch = parentBranch ?? "unknown branch";
+
+        // The merge path opts out of the refresh retarget, so a parent task
+        // deleted or cancelled after it merged would otherwise merge the child
+        // onto a stale base. Require a refresh retarget instead.
+        if (requireRetargetableParent)
+        {
+            if (parentTask is null)
+            {
+                throw ParentUnavailable(taskId, parentId, branch, "has been deleted from the board", parent);
+            }
+
+            if (parentTask.Status == TaskStatus.Cancelled)
+            {
+                throw ParentUnavailable(taskId, parentId, branch, "was cancelled", parent);
+            }
+        }
+
+        // A merged request is already in the configured base even when the
+        // parent task was archived or lost its branch after the merge. The
+        // child can therefore retarget without the branch.
+        if (parent is { Merged: true })
+        {
+            return;
+        }
+
+        if (parentTask is null)
+        {
+            throw ParentUnavailable(taskId, parentId, branch, "has been deleted from the board", parent);
+        }
+
+        if (parentTask.Status == TaskStatus.Cancelled)
+        {
+            throw ParentUnavailable(taskId, parentId, branch, "was cancelled", parent);
+        }
+
+        if (string.IsNullOrWhiteSpace(parentTask.Branch))
+        {
+            throw ParentUnavailable(taskId, parentId, branch, "has no branch left", parent);
+        }
+
+        if (parent is null)
+        {
+            if (parentTask.Status is TaskStatus.Done or TaskStatus.Blocked)
+            {
+                throw ParentUnavailable(taskId, parentId, branch, "has no delivery state", parent);
+            }
+
+            return;
+        }
+
+        if (parent.Closed)
+        {
+            throw ParentUnavailable(
+                taskId,
+                parentId,
+                branch,
+                "has a closed pull/merge request that never merged",
+                parent);
+        }
+
+        if (parentTask.Status is TaskStatus.Done or TaskStatus.Blocked)
+        {
+            throw ParentUnavailable(
+                taskId,
+                parentId,
+                branch,
+                $"has no merged pull/merge request (parent status {parentTask.Status.ToDb()})",
+                parent);
+        }
+    }
+
+    public static string? RetargetBaseSha(
+        string taskId,
+        string parentId,
+        DeliveryRecord previous,
+        DeliveryRecord parent)
+    {
+        if (!parent.Merged)
+        {
+            // Availability was enforced before this method runs, so only an
+            // explicit base override reaches here: the child was never cut
+            // from the parent branch. The stale stack metadata is cleared with
+            // no rebase and no rewrite of the parent.
+            return null;
+        }
+
+        var baseSha = previous.StackBaseSha;
+        if (string.IsNullOrWhiteSpace(baseSha))
+        {
+            baseSha = parent.HeadSha;
+        }
+
+        if (string.IsNullOrWhiteSpace(baseSha))
+        {
+            throw new FleetException(
+                $"stack parent {parentId} of {taskId} has no recorded base to rebase from",
+                "delivery_parent_unknown");
+        }
+
+        return baseSha;
+    }
+
+    public static bool ShouldResumeRetarget(
+        string taskId,
+        DeliveryRecord previous,
+        string baseBranch,
+        string head)
+    {
+        if (!string.Equals(head, previous.PendingRetargetHeadSha, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (!string.Equals(
+                previous.PendingRetargetBaseBranch,
+                baseBranch,
+                StringComparison.Ordinal))
+        {
+            throw new FleetException(
+                $"{taskId} retarget was interrupted after rebasing onto a base other than "
+                + $"{baseBranch}; refusing to push the old-base head",
+                "delivery_retarget_base_changed");
+        }
+
+        return true;
+    }
+
+    public static void RequireFetch(string baseBranch, int exitCode, string detail)
+    {
+        if (exitCode != 0)
+        {
+            throw new FleetException(
+                $"cannot fetch {baseBranch}: {detail}",
+                "delivery_rebase_failed");
+        }
+    }
+
+    public static RetargetAncestry AfterParentAncestry(
+        string parentHead,
+        int exitCode,
+        string detail)
+    {
+        if (exitCode == 0)
+        {
+            return RetargetAncestry.Rebase;
+        }
+
+        if (exitCode == 1)
+        {
+            return RetargetAncestry.CheckBaseAncestor;
+        }
+
+        throw new FleetException(
+            $"cannot compare {parentHead} with HEAD: {detail}",
+            "delivery_rebase_failed");
+    }
+
+    public static void RequireBaseAncestry(string baseBranch, string parentHead, int exitCode)
+    {
+        if (exitCode == 0)
+        {
+            return;
+        }
+
+        throw new FleetException(
+            $"cannot rebase onto {baseBranch}: {parentHead} is not in HEAD history "
+            + "and HEAD is not already based on the new base",
+            "delivery_rebase_failed");
+    }
+
+    public static bool RebaseFailed(int exitCode) => exitCode != 0;
+
+    public static void RequireRebase(string baseBranch, int exitCode, string detail)
+    {
+        if (exitCode != 0)
+        {
+            throw new FleetException(
+                $"cannot rebase onto {baseBranch}: {detail}",
+                "delivery_rebase_failed");
+        }
+    }
+
+    public static IReadOnlyList<RetargetDependent> SelectRetargetDependents(
+        IReadOnlyList<DeliveryRecord> deliveries,
+        string parentId) =>
+        deliveries
+            .Where(record => string.Equals(record.StackParentId, parentId, StringComparison.Ordinal)
+                             && !record.Merged
+                             && record.PullRequestNumber is not null)
+            .Select(record => new RetargetDependent(record.TaskId, record.Provider))
+            .ToArray();
+
+    private static FleetException ParentUnavailable(
+        string taskId,
+        string parentId,
+        string parentBranch,
+        string detail,
+        DeliveryRecord? parent) =>
+        new(
+            $"stack parent {parentId} ({parentBranch}) of {taskId} {detail}; "
+            + (parent is { Merged: true }
+                ? "refresh the child so the retarget moves it onto the configured base"
+                : "restore or reopen the parent and merge it, or set an explicit base branch override on the child and rerun"),
+            "delivery_parent_unavailable");
+}
+
+internal sealed record MergeRequestPlan(string Command, string[] Arguments);
+
+/// <summary>
+/// Pure merge gate decisions and provider merge-command mapping.
+/// </summary>
+internal static class DeliveryMergePolicy
+{
+    public static void RequireChecks(string taskId, DeliveryRecord record)
+    {
+        if (string.Equals(record.ChecksState, "success", StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        throw new FleetException(
+            $"{taskId} delivery checks are {record.ChecksState}: "
+            + $"{record.ChecksPassing}/{record.ChecksTotal} passing, {record.ChecksFailing} failing, "
+            + $"{record.ChecksPending} pending",
+            "delivery_checks");
+    }
+
+    public static void RequireReview(string taskId, DeliveryRecord record)
+    {
+        if (string.Equals(record.ReviewState, "approved", StringComparison.Ordinal)
+            || string.Equals(record.ReviewState, "fleet_approved", StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        throw new FleetException(
+            $"{taskId} delivery review is {record.ReviewState}; "
+            + "record an approving fleet delivery review or wait for an approved PR/MR",
+            "delivery_review");
+    }
+
+    public static void RequireMergeable(string taskId, DeliveryRecord record)
+    {
+        if (string.Equals(record.Mergeable, "MERGEABLE", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        throw new FleetException(
+            $"{taskId} delivery is not mergeable ({record.Mergeable ?? record.MergeState ?? "unknown"})",
+            "delivery_not_mergeable");
+    }
+
+    public static string? TargetBase(DeliveryRecord record) =>
+        string.IsNullOrWhiteSpace(record.BaseBranchOverride)
+            ? record.BaseBranch
+            : record.BaseBranchOverride;
+
+    public static MergeRequestPlan PlanMerge(string provider, int number, string subject)
+    {
+        var id = number.ToString(CultureInfo.InvariantCulture);
+        return provider == "gitlab"
+            ? new MergeRequestPlan(
+                "glab",
+                ["mr", "merge", id, "--yes", "--squash", "--squash-message", subject, "--remove-source-branch"])
+            : new MergeRequestPlan(
+                "gh",
+                ["pr", "merge", id, "--squash", "--delete-branch", "--subject", subject,
+                 "--body", "See pull request for details."]);
+    }
+
+    public static void RequireMerged(string taskId, DeliveryRecord record)
+    {
+        if (record.Merged)
+        {
+            return;
+        }
+
+        throw new FleetException(
+            $"{taskId} was merged remotely but the PR/MR state is not merged yet",
+            "delivery_not_merged");
+    }
+}
+
+/// <summary>
+/// Pure provider payload and discovery mapping for delivery refreshes,
+/// including checks, reviews, merge state, and fleet-review preservation.
+/// </summary>
+internal static class DeliveryRefreshMapper
+{
+    public static (string Provider, string Remote) MapRemoteProvider(string? remote)
+    {
+        if (string.IsNullOrWhiteSpace(remote))
+        {
+            throw new FleetException("this repository has no origin remote", "no_remote");
+        }
+
+        var lower = remote.ToLowerInvariant();
+        if (lower.Contains("github", StringComparison.Ordinal))
+        {
+            return ("github", remote);
+        }
+
+        if (lower.Contains("gitlab", StringComparison.Ordinal))
+        {
+            return ("gitlab", remote);
+        }
+
+        throw new FleetException($"unsupported origin remote: {remote}", "unsupported_remote");
+    }
+
+    public static DeliveryRecord HandleProviderFailure(
+        string requestLabel,
+        DeliveryRecord record,
+        bool requireOpen,
+        bool failOnProviderError,
+        string detail,
+        Func<string> now)
+    {
+        if (requireOpen)
+        {
+            throw new FleetException(
+                $"cannot confirm the {requestLabel} is open: {detail}",
+                "delivery_unsafe");
+        }
+
+        if (failOnProviderError)
+        {
+            throw new FleetException(
+                $"cannot refresh {requestLabel} state for {record.TaskId}: {detail}",
+                "delivery_refresh_failed");
+        }
+
+        return record with
+        {
+            LastError = detail,
+            UpdatedAt = now(),
+        };
+    }
+
+    public static DeliveryRecord MapGithub(
+        JsonElement item,
+        DeliveryRecord record,
+        Func<string> now,
+        bool requireOpen)
+    {
         var checks = ReadChecks(item);
         var (approvals, changes) = ReadReviews(item);
         var reviewDecision = Text(item, "reviewDecision");
-        var reviewState = changes > 0
-            ? "changes_requested"
-            : string.Equals(reviewDecision, "APPROVED", StringComparison.OrdinalIgnoreCase)
-                ? "approved"
-                : string.Equals(reviewDecision, "CHANGES_REQUESTED", StringComparison.OrdinalIgnoreCase)
-                    ? "changes_requested"
-                    : string.Equals(reviewDecision, "REVIEW_REQUIRED", StringComparison.OrdinalIgnoreCase)
-                        ? "pending"
-                        : approvals > 0
-                            ? "approved"
-                            : "pending";
+        var reviewState = GithubReviewState(reviewDecision, approvals, changes);
         var state = Text(item, "state");
         if (requireOpen)
         {
@@ -1517,55 +1810,22 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             Mergeable = Text(item, "mergeable"),
             MergeState = Text(item, "mergeStateStatus"),
             Merged = merged,
-            MergedAt = merged ? mergedAt ?? FleetTime.Format(_clock.UtcNow) : null,
+            MergedAt = merged ? mergedAt ?? now() : null,
             MergeSha = mergeSha,
             Closed = closed,
         }, record);
     }
 
-    private DeliveryRecord RefreshGitlab(DeliveryRecord record, bool requireOpen, bool failOnProviderError)
+    public static DeliveryRecord MapGitlab(
+        JsonElement item,
+        DeliveryRecord record,
+        bool requireOpen)
     {
-        var result = Provider(
-            "glab",
-            Root,
-            "mr", "view", DeliveryNumber(record).ToString(CultureInfo.InvariantCulture),
-            "--output", "json");
-        if (result.ExitCode != 0)
-        {
-            if (requireOpen)
-            {
-                throw new FleetException(
-                    $"cannot confirm the merge request is open: {result.Combined}",
-                    "delivery_unsafe");
-            }
-
-            if (failOnProviderError)
-            {
-                throw new FleetException(
-                    $"cannot refresh merge request state for {record.TaskId}: {result.Combined}",
-                    "delivery_refresh_failed");
-            }
-
-            return record with
-            {
-                LastError = result.Combined,
-                UpdatedAt = FleetTime.Format(_clock.UtcNow),
-            };
-        }
-
-        using var document = ParseJson(result.StdOut, "glab mr view");
-        var item = document.RootElement;
         var pipeline = item.TryGetProperty("head_pipeline", out var headPipeline)
                        && headPipeline.ValueKind == JsonValueKind.Object
             ? Text(headPipeline, "status")
             : null;
-        var checksState = pipeline?.ToLowerInvariant() switch
-        {
-            "success" => "success",
-            "failed" => "failure",
-            "running" or "pending" or "created" => "pending",
-            _ => "none",
-        };
+        var checksState = GitlabChecksState(pipeline);
         var approvedBy = item.TryGetProperty("approved_by", out var approvals)
                          && approvals.ValueKind == JsonValueKind.Array
             ? approvals.GetArrayLength()
@@ -1606,111 +1866,29 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         }, record);
     }
 
-    private DeliveryRecord? FindGitlabMergeRequest(string branch)
-    {
-        var result = Provider(
-            "glab",
-            Root,
-            "mr", "list",
-            "--source-branch", branch,
-            "--state", "all",
-            "--output", "json");
-        if (result.ExitCode != 0)
-        {
-            return null;
-        }
+    public static string GithubReviewState(string? reviewDecision, int approvals, int changes) =>
+        changes > 0
+            ? "changes_requested"
+            : string.Equals(reviewDecision, "APPROVED", StringComparison.OrdinalIgnoreCase)
+                ? "approved"
+                : string.Equals(reviewDecision, "CHANGES_REQUESTED", StringComparison.OrdinalIgnoreCase)
+                    ? "changes_requested"
+                    : string.Equals(reviewDecision, "REVIEW_REQUIRED", StringComparison.OrdinalIgnoreCase)
+                        ? "pending"
+                        : approvals > 0
+                            ? "approved"
+                            : "pending";
 
-        using var document = ParseJson(result.StdOut, "glab mr list");
-        if (document.RootElement.ValueKind != JsonValueKind.Array
-            || document.RootElement.GetArrayLength() == 0)
+    public static string GitlabChecksState(string? pipeline) =>
+        pipeline?.ToLowerInvariant() switch
         {
-            return null;
-        }
-
-        var item = document.RootElement
-            .EnumerateArray()
-            .FirstOrDefault(candidate => IsOpenState(Text(candidate, "state")));
-        if (item.ValueKind == JsonValueKind.Undefined)
-        {
-            // Everything for this source branch is closed or merged; fail
-            // closed rather than reusing a terminal request.
-            throw UnsafeRequest(Text(document.RootElement[0], "state"));
-        }
-
-        return new DeliveryRecord
-        {
-            TaskId = string.Empty,
-            Branch = branch,
-            Provider = "gitlab",
-            BaseBranch = Text(item, "target_branch"),
-            PullRequestNumber = Int(item, "iid"),
-            Url = Text(item, "web_url"),
-            HeadSha = Text(item, "sha"),
-            ReviewState = "pending",
-            ChecksState = "pending",
-            Mergeable = "UNKNOWN",
+            "success" => "success",
+            "failed" => "failure",
+            "running" or "pending" or "created" => "pending",
+            _ => "none",
         };
-    }
 
-    private DeliveryRecord CreateGitlabMergeRequest(
-        FleetTask task,
-        string branch,
-        string baseBranch,
-        PublicDeliveryText publicText)
-    {
-        if (!_deliveryProcess.HasCommand("glab"))
-        {
-            throw new FleetException("glab is required for GitLab delivery", "provider_missing");
-        }
-
-        var result = Provider(
-            "glab",
-            Root,
-            "mr", "create",
-            "--source-branch", branch,
-            "--target-branch", baseBranch,
-            "--title", publicText.Title,
-            "--description", publicText.Body,
-            "--yes");
-        if (result.ExitCode != 0)
-        {
-            var existing = FindGitlabMergeRequest(branch);
-            if (existing is not null)
-            {
-                return ReconcileExistingDelivery("gitlab", existing, publicText, baseBranch);
-            }
-
-            throw new FleetException($"glab mr create failed: {result.Combined}", "delivery_create_failed");
-        }
-
-        var url = ExtractUrl(result.StdOut);
-        var number = NumberFromUrl(url);
-        if (number is null)
-        {
-            var existing = FindGitlabMergeRequest(branch);
-            if (existing is not null)
-            {
-                return ReconcileExistingDelivery("gitlab", existing, publicText, baseBranch);
-            }
-
-            throw new FleetException("glab mr create did not return a merge request URL", "delivery_create_failed");
-        }
-
-        return new DeliveryRecord
-        {
-            TaskId = task.Id,
-            Branch = branch,
-            Provider = "gitlab",
-            PullRequestNumber = number,
-            Url = url,
-            HeadSha = task.HeadSha,
-            ReviewState = "pending",
-            ChecksState = "pending",
-            Mergeable = "UNKNOWN",
-        };
-    }
-
-    private static DeliveryRecord PreserveFleetReview(
+    public static DeliveryRecord PreserveFleetReview(
         DeliveryRecord updated,
         DeliveryRecord previous)
     {
@@ -1744,7 +1922,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         };
     }
 
-    private static (string State, int Total, int Passing, int Failing, int Pending) ReadChecks(
+    public static (string State, int Total, int Passing, int Failing, int Pending) ReadChecks(
         JsonElement item)
     {
         if (!item.TryGetProperty("statusCheckRollup", out var rollup)
@@ -1780,7 +1958,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         return (state, total, passing, failing, pending);
     }
 
-    private static (int Approvals, int ChangesRequested) ReadReviews(JsonElement item)
+    public static (int Approvals, int ChangesRequested) ReadReviews(JsonElement item)
     {
         if (!item.TryGetProperty("reviews", out var reviews)
             || reviews.ValueKind != JsonValueKind.Array)
@@ -1807,7 +1985,73 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         return (approvals, changes);
     }
 
-    private static string? ExtractUrl(string output)
+    public static DeliveryRecord? MapGithubList(JsonElement root, string branch)
+    {
+        if (root.ValueKind != JsonValueKind.Array
+            || root.GetArrayLength() == 0)
+        {
+            return null;
+        }
+
+        var item = root
+            .EnumerateArray()
+            .FirstOrDefault(candidate => IsOpenState(Text(candidate, "state")));
+        if (item.ValueKind == JsonValueKind.Undefined)
+        {
+            // Everything for this head branch is closed or merged; fail
+            // closed rather than reusing a terminal request.
+            throw UnsafeRequest(Text(root[0], "state"));
+        }
+
+        return new DeliveryRecord
+        {
+            TaskId = string.Empty,
+            Branch = branch,
+            Provider = "github",
+            BaseBranch = Text(item, "baseRefName"),
+            PullRequestNumber = Int(item, "number"),
+            Url = Text(item, "url"),
+            HeadSha = Text(item, "headRefOid"),
+            ReviewState = "pending",
+            ChecksState = "pending",
+            Mergeable = "UNKNOWN",
+        };
+    }
+
+    public static DeliveryRecord? MapGitlabList(JsonElement root, string branch)
+    {
+        if (root.ValueKind != JsonValueKind.Array
+            || root.GetArrayLength() == 0)
+        {
+            return null;
+        }
+
+        var item = root
+            .EnumerateArray()
+            .FirstOrDefault(candidate => IsOpenState(Text(candidate, "state")));
+        if (item.ValueKind == JsonValueKind.Undefined)
+        {
+            // Everything for this source branch is closed or merged; fail
+            // closed rather than reusing a terminal request.
+            throw UnsafeRequest(Text(root[0], "state"));
+        }
+
+        return new DeliveryRecord
+        {
+            TaskId = string.Empty,
+            Branch = branch,
+            Provider = "gitlab",
+            BaseBranch = Text(item, "target_branch"),
+            PullRequestNumber = Int(item, "iid"),
+            Url = Text(item, "web_url"),
+            HeadSha = Text(item, "sha"),
+            ReviewState = "pending",
+            ChecksState = "pending",
+            Mergeable = "UNKNOWN",
+        };
+    }
+
+    public static string? ExtractUrl(string output)
     {
         foreach (var line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
@@ -1821,7 +2065,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         return null;
     }
 
-    private static int? NumberFromUrl(string? url)
+    public static int? NumberFromUrl(string? url)
     {
         if (string.IsNullOrWhiteSpace(url))
         {
@@ -1834,7 +2078,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             : null;
     }
 
-    private static JsonDocument ParseJson(string output, string command)
+    public static JsonDocument ParseJson(string output, string command)
     {
         try
         {
@@ -1846,23 +2090,18 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         }
     }
 
-    private ProcessResult Provider(string command, string cwd, params string[] arguments) =>
-        _deliveryProcess.Provider(command, cwd, arguments);
-
-    private static int DeliveryNumber(DeliveryRecord record) => record.PullRequestNumber!.Value;
-
     /// <summary>
     /// Only an open request can be reused. Discovery scans for an open
     /// candidate first and reaches this factory only when every request for
     /// the branch is closed or merged, so the failure is explicit instead of
     /// relying on the provider command to fail later.
     /// </summary>
-    private static FleetException UnsafeRequest(string? state) =>
+    public static FleetException UnsafeRequest(string? state) =>
         new(
             $"an existing pull/merge request in state {state ?? "unknown"} cannot be reused",
             "delivery_unsafe");
 
-    private static bool IsOpenState(string? state) =>
+    public static bool IsOpenState(string? state) =>
         string.Equals(state, "OPEN", StringComparison.OrdinalIgnoreCase)
         || string.Equals(state, "OPENED", StringComparison.OrdinalIgnoreCase);
 
@@ -1872,7 +2111,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
     /// finish; a closed request fails closed before any rewrite or merge
     /// command runs.
     /// </summary>
-    private static void RequireOpenOrMerged(string? state)
+    public static void RequireOpenOrMerged(string? state)
     {
         if (IsOpenState(state)
             || string.Equals(state, "MERGED", StringComparison.OrdinalIgnoreCase))
@@ -1898,27 +2137,6 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         && value.TryGetInt32(out var number)
             ? number
             : null;
-
-    private void LogDelivery(string taskId, string kind, string actor, DeliveryRecord record) =>
-        WriteWithRetry(_clock, () =>
-        {
-            using var database = _store.Create();
-            using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
-            database.LogEvent(_clock, taskId, kind, actor, new
-            {
-                provider = record.Provider,
-                url = record.Url,
-                checks = record.ChecksState,
-                review = record.ReviewState,
-                mergeable = record.Mergeable,
-                merged = record.Merged,
-                merge_sha = record.MergeSha,
-                error = record.LastError,
-            });
-            database.SaveChanges();
-            transaction.Commit();
-            return true;
-        });
 }
 
 /// <summary>
