@@ -572,6 +572,11 @@ public sealed class SqliteBackupStagedBoardValidator : IBackupStagedBoardValidat
     {
     }
 
+    public SqliteBackupStagedBoardValidator(IFleetFileSystem files)
+        : this(new SystemBackupFileSystem(files))
+    {
+    }
+
     internal SqliteBackupStagedBoardValidator(IBackupFileSystem files) => _files = files;
 
     public void Validate(string stagingRoot, BackupImportPlan plan)
@@ -842,6 +847,11 @@ public sealed class SqliteBoardImportTarget : IBoardImportTarget
     {
     }
 
+    public SqliteBoardImportTarget(IFleetFileSystem files)
+        : this(new SystemBackupFileSystem(files))
+    {
+    }
+
     internal SqliteBoardImportTarget(IBackupFileSystem files) => _files = files;
 
     public BackupImportTargetState Inspect(string root)
@@ -896,9 +906,14 @@ public sealed class SqliteBoardImportTarget : IBoardImportTarget
         {
             foreach (var move in moves)
             {
+                if (_files.FileExists(move.Destination) || _files.DirectoryExists(move.Destination))
+                {
+                    throw new IOException($"import destination already exists: {move.Destination}");
+                }
+
                 EnsureDirectory(Path.GetDirectoryName(move.Destination)!, createdDirectories);
-                moved.Add(move.Destination);
                 _files.Move(move.Source, move.Destination);
+                moved.Add(move.Destination);
             }
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
@@ -952,11 +967,13 @@ public sealed class SqliteBoardImportTarget : IBoardImportTarget
     {
         try
         {
-            _files.DeleteDirectory(destination);
+            _files.DeleteEmptyDirectory(destination);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
             // Rollback is best effort and must not mask the original apply failure.
+            // Empty-only deletion removes directories created by this apply without
+            // ever touching files a concurrent writer placed inside them.
         }
     }
 

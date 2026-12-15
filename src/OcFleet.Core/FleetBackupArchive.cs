@@ -36,6 +36,8 @@ internal interface IBackupFileSystem
 
     void DeleteDirectory(string path);
 
+    void DeleteEmptyDirectory(string path);
+
     void Move(string source, string destination);
 
     IReadOnlyList<string> GetFileSystemEntries(string path);
@@ -43,51 +45,64 @@ internal interface IBackupFileSystem
 
 internal sealed class SystemBackupFileSystem : IBackupFileSystem
 {
+    private readonly IFleetFileSystem _files;
     private readonly Action<string, string>? _beforeMove;
     private readonly Action<string>? _beforePartialDelete;
 
     public SystemBackupFileSystem()
-        : this(null, null)
+        : this(new SystemFleetFileSystem(), null, null)
+    {
+    }
+
+    internal SystemBackupFileSystem(IFleetFileSystem files)
+        : this(files, null, null)
     {
     }
 
     internal SystemBackupFileSystem(
         Action<string, string>? beforeMove,
         Action<string>? beforePartialDelete = null)
+        : this(new SystemFleetFileSystem(), beforeMove, beforePartialDelete)
     {
+    }
+
+    internal SystemBackupFileSystem(
+        IFleetFileSystem files,
+        Action<string, string>? beforeMove,
+        Action<string>? beforePartialDelete)
+    {
+        _files = files;
         _beforeMove = beforeMove;
         _beforePartialDelete = beforePartialDelete;
     }
 
-    public bool FileExists(string path) => File.Exists(path);
+    public bool FileExists(string path) => _files.FileExists(path);
 
-    public bool DirectoryExists(string path) => Directory.Exists(path);
+    public bool DirectoryExists(string path) => _files.DirectoryExists(path);
 
     public string NewTemporaryPath(string prefix, string extension) =>
-        Path.Combine(Path.GetTempPath(), $"{prefix}{Guid.NewGuid():N}{extension}");
+        _files.NewTemporaryPath(prefix, extension);
 
-    public byte[] ReadAllBytes(string path) => File.ReadAllBytes(path);
+    public byte[] ReadAllBytes(string path) => _files.ReadAllBytes(path);
 
-    public void WriteAllBytes(string path, byte[] content) => File.WriteAllBytes(path, content);
+    public void WriteAllBytes(string path, byte[] content) => _files.WriteAllBytes(path, content);
 
-    public void DeleteFile(string path) => File.Delete(path);
+    public void DeleteFile(string path) => _files.DeleteFile(path);
 
-    public void CreateDirectory(string path) => Directory.CreateDirectory(path);
+    public void CreateDirectory(string path) => _files.CreateDirectory(path);
 
-    public void CreatePrivateDirectory(string path)
-    {
-        Directory.CreateDirectory(path);
-        FleetRoot.RestrictDirectoryToOwner(path, OperatingSystem.IsWindows());
-    }
+    public void CreatePrivateDirectory(string path) => _files.CreatePrivateDirectory(path);
 
-    public void DeleteDirectory(string path) => Directory.Delete(path, recursive: true);
+    public void DeleteDirectory(string path) => _files.DeleteDirectory(path, recursive: true);
+
+    public void DeleteEmptyDirectory(string path) => _files.DeleteDirectory(path, recursive: false);
 
     public void Move(string source, string destination)
     {
         try
         {
             _beforeMove?.Invoke(source, destination);
-            File.Move(source, destination, overwrite: false);
+            _files.MoveWithoutOverwrite(source, destination);
         }
         catch (IOException)
         {
@@ -96,7 +111,7 @@ internal sealed class SystemBackupFileSystem : IBackupFileSystem
     }
 
     public IReadOnlyList<string> GetFileSystemEntries(string path) =>
-        Directory.GetFileSystemEntries(path);
+        _files.GetFileSystemEntries(path);
 
     private void CopyAndDelete(string source, string destination)
     {
@@ -208,6 +223,11 @@ public sealed class ZipBackupArchiveReader : IBackupArchiveReader
 
     public ZipBackupArchiveReader()
         : this(new BackupLimits())
+    {
+    }
+
+    public ZipBackupArchiveReader(IFleetFileSystem files)
+        : this(new BackupLimits(), new SystemBackupFileSystem(files))
     {
     }
 

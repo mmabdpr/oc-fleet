@@ -319,10 +319,10 @@ internal sealed class FleetEngineFactory : IEngineFactory
     internal static IEngineImportPort CreateImportPort(string root, IFleetFileSystem fileSystem) =>
         new FleetImportPort(
             new ImportFleetHandler(
-                new ZipBackupArchiveReader(),
+                new ZipBackupArchiveReader(fileSystem),
                 new BackupArchiveValidator(),
-                new SqliteBackupStagedBoardValidator(),
-                new SqliteBoardImportTarget(),
+                new SqliteBackupStagedBoardValidator(fileSystem),
+                new SqliteBoardImportTarget(fileSystem),
                 new FileBackupLock(fileSystem)),
             root);
 }

@@ -1315,16 +1315,46 @@ public sealed class FleetBackupIntegrationTests
         Assert.Empty(Directory.EnumerateFileSystemEntries(targetRoot));
     }
 
+    // Boundary kind (R-0003): true external-boundary integration test at the engine composition root.
+    [Fact]
+    public void ImportPortWiresTheInjectedFileSystemThroughEveryBackupAdapter()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var archive = CreateValidArchive(temp.Root);
+        var targetRoot = Path.Combine(temp.Root, "target");
+        Directory.CreateDirectory(targetRoot);
+        var files = new RecordingFileSystem();
+        var stagingBoard = Path.Combine(
+            FleetRoot.BackupStagingPath(targetRoot),
+            FleetBackupFormat.BoardSnapshotPath);
+        var port = OcFleet.Engine.FleetEngineFactory.CreateImportPort(targetRoot, files);
+
+        // Act
+        _ = port.Import(archive);
+
+        // Assert
+        Assert.Contains($"write-bytes:{stagingBoard}", files.Calls);
+        Assert.Contains($"exists:{stagingBoard}", files.Calls);
+        Assert.Contains(
+            files.Calls,
+            call => call.StartsWith("move-new:", StringComparison.Ordinal)
+                    && call.EndsWith($"->{FleetRoot.BoardPath(targetRoot)}", StringComparison.Ordinal));
+        Assert.Contains(files.Calls, call => call.StartsWith("lock:", StringComparison.Ordinal));
+        Assert.True(File.Exists(FleetRoot.BoardPath(targetRoot)));
+    }
+
     private static ImportFleetResult ExecuteImport(string archive, string root, string? lockDirectory = null)
     {
         var resolvedLockDirectory = lockDirectory
                                    ?? Path.Combine(Path.GetDirectoryName(root)!, "backup-locks");
+        var files = TestFiles.FileSystem;
         var handler = new ImportFleetHandler(
-            new ZipBackupArchiveReader(),
+            new ZipBackupArchiveReader(files),
             new BackupArchiveValidator(),
-            new SqliteBackupStagedBoardValidator(),
-            new SqliteBoardImportTarget(),
-            new FileBackupLock(TestFiles.FileSystem, resolvedLockDirectory));
+            new SqliteBackupStagedBoardValidator(files),
+            new SqliteBoardImportTarget(files),
+            new FileBackupLock(files, resolvedLockDirectory));
         return FleetBackupImport.Execute(archive, new ImportFleetQuery { Root = root }, handler);
     }
 

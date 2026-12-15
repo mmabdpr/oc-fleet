@@ -72,10 +72,28 @@ internal sealed class RecordingFileSystem : IFleetFileSystem
         _inner.AppendAllText(path, contents, encoding);
     }
 
+    public byte[] ReadAllBytes(string path)
+    {
+        Calls.Add($"read-bytes:{path}");
+        return _inner.ReadAllBytes(path);
+    }
+
+    public void WriteAllBytes(string path, byte[] content)
+    {
+        Calls.Add($"write-bytes:{path}");
+        _inner.WriteAllBytes(path, content);
+    }
+
     public void Move(string source, string destination)
     {
         Calls.Add($"move:{source}->{destination}");
         _inner.Move(source, destination);
+    }
+
+    public void MoveWithoutOverwrite(string source, string destination)
+    {
+        Calls.Add($"move-new:{source}->{destination}");
+        _inner.MoveWithoutOverwrite(source, destination);
     }
 
     public void DeleteFile(string path)
@@ -94,6 +112,18 @@ internal sealed class RecordingFileSystem : IFleetFileSystem
     {
         Calls.Add($"create-directory:{path}");
         _inner.CreateDirectory(path);
+    }
+
+    public string NewTemporaryPath(string prefix, string extension)
+    {
+        Calls.Add($"temporary:{prefix}:{extension}");
+        return _inner.NewTemporaryPath(prefix, extension);
+    }
+
+    public IReadOnlyList<string> GetFileSystemEntries(string path)
+    {
+        Calls.Add($"entries:{path}");
+        return _inner.GetFileSystemEntries(path);
     }
 
     public void CreatePrivateDirectory(string path)

@@ -1879,6 +1879,12 @@ public sealed class FleetBackupContractTests
             _inner.DeleteDirectory(path);
         }
 
+        public void DeleteEmptyDirectory(string path)
+        {
+            Calls.Add($"delete-empty-directory:{path}");
+            _inner.DeleteEmptyDirectory(path);
+        }
+
         public void Move(string source, string destination)
         {
             Calls.Add($"move:{source}->{destination}");
@@ -1913,6 +1919,8 @@ public sealed class FleetBackupContractTests
         public void CreatePrivateDirectory(string path) => _inner.CreatePrivateDirectory(path);
 
         public void DeleteDirectory(string path) => throw new IOException("injected cleanup failure");
+
+        public void DeleteEmptyDirectory(string path) => throw new IOException("injected cleanup failure");
 
         public void Move(string source, string destination) => _inner.Move(source, destination);
 

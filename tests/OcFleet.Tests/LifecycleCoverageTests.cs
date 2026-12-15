@@ -2347,13 +2347,26 @@ public sealed class LifecycleCoverageTests
         public void AppendAllText(string path, string contents, Encoding encoding) =>
             _inner.AppendAllText(path, contents, encoding);
 
+        public byte[] ReadAllBytes(string path) => _inner.ReadAllBytes(path);
+
+        public void WriteAllBytes(string path, byte[] content) => _inner.WriteAllBytes(path, content);
+
         public void Move(string source, string destination) => _inner.Move(source, destination);
+
+        public void MoveWithoutOverwrite(string source, string destination) =>
+            _inner.MoveWithoutOverwrite(source, destination);
 
         public void DeleteFile(string path) => _inner.DeleteFile(path);
 
         public void DeleteDirectory(string path, bool recursive) => _inner.DeleteDirectory(path, recursive);
 
         public void CreateDirectory(string path) => _inner.CreateDirectory(path);
+
+        public string NewTemporaryPath(string prefix, string extension) =>
+            _inner.NewTemporaryPath(prefix, extension);
+
+        public IReadOnlyList<string> GetFileSystemEntries(string path) =>
+            _inner.GetFileSystemEntries(path);
 
         public void CreatePrivateDirectory(string path) => _inner.CreatePrivateDirectory(path);
 
@@ -2471,11 +2484,24 @@ public sealed class LifecycleCoverageTests
         public void AppendAllText(string path, string contents, Encoding encoding) =>
             _inner.AppendAllText(path, contents, encoding);
 
+        public byte[] ReadAllBytes(string path) => _inner.ReadAllBytes(path);
+
+        public void WriteAllBytes(string path, byte[] content) => _inner.WriteAllBytes(path, content);
+
         public void Move(string source, string destination) => _inner.Move(source, destination);
+
+        public void MoveWithoutOverwrite(string source, string destination) =>
+            _inner.MoveWithoutOverwrite(source, destination);
 
         public void DeleteFile(string path) => _inner.DeleteFile(path);
 
         public void DeleteDirectory(string path, bool recursive) => _inner.DeleteDirectory(path, recursive);
+
+        public string NewTemporaryPath(string prefix, string extension) =>
+            _inner.NewTemporaryPath(prefix, extension);
+
+        public IReadOnlyList<string> GetFileSystemEntries(string path) =>
+            _inner.GetFileSystemEntries(path);
 
         public void CreateDirectory(string path)
         {
@@ -2589,7 +2615,14 @@ public sealed class LifecycleCoverageTests
         public void AppendAllText(string path, string contents, Encoding encoding) =>
             _inner.AppendAllText(path, contents, encoding);
 
+        public byte[] ReadAllBytes(string path) => _inner.ReadAllBytes(path);
+
+        public void WriteAllBytes(string path, byte[] content) => _inner.WriteAllBytes(path, content);
+
         public void Move(string source, string destination) => _inner.Move(source, destination);
+
+        public void MoveWithoutOverwrite(string source, string destination) =>
+            _inner.MoveWithoutOverwrite(source, destination);
 
         public void DeleteFile(string path)
         {
@@ -2607,6 +2640,12 @@ public sealed class LifecycleCoverageTests
             DeletedDirectories.Add(path);
             _inner.DeleteDirectory(path, recursive);
         }
+
+        public string NewTemporaryPath(string prefix, string extension) =>
+            _inner.NewTemporaryPath(prefix, extension);
+
+        public IReadOnlyList<string> GetFileSystemEntries(string path) =>
+            _inner.GetFileSystemEntries(path);
 
         public void CreateDirectory(string path)
         {

@@ -966,8 +966,131 @@ public sealed class FleetBackupImportTests
         // Assert
         Assert.Equal("backup_import_failed", error.Code);
         Assert.Contains("injected move failure", error.Message, StringComparison.Ordinal);
-        Assert.Equal(3, files.DeleteFileAttempts.Count);
-        Assert.Equal(3, files.DeleteDirectoryAttempts.Count);
+        Assert.Equal(2, files.DeleteFileAttempts.Count);
+        Assert.Equal(3, files.DeleteEmptyDirectoryAttempts.Count);
+    }
+
+    // Boundary kind (R-0003): collaboration test with failure-injection filesystem port.
+    [Fact]
+    public void ApplyRejectsAForeignFileThatAppearsAtTheDestinationWithoutDeletingIt()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var targetRoot = Path.Combine(temp.Root, "target");
+        var staging = Path.Combine(temp.Root, "staging");
+        Directory.CreateDirectory(targetRoot);
+        var boardBytes = CreateMinimalBoardBytes();
+        WriteBytes(staging, "board.sqlite3", boardBytes);
+        WriteFile(staging, "rules.json", "archived rules");
+        BackupArchiveEntry[] entries =
+        [
+            new("board.sqlite3", boardBytes),
+            new("rules.json", "archived rules"u8.ToArray()),
+        ];
+        var plan = Plan(entries);
+        var rulesDestination = FleetRoot.RulesPath(targetRoot);
+        var foreignBytes = "concurrent foreign rules"u8.ToArray();
+        var files = new SystemBackupFileSystem(
+            (_, destination) =>
+            {
+                if (string.Equals(destination, rulesDestination, StringComparison.Ordinal))
+                {
+                    File.WriteAllBytes(destination, foreignBytes);
+                }
+            });
+        var target = new SqliteBoardImportTarget(files);
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => target.Apply(targetRoot, staging, plan));
+
+        // Assert
+        Assert.Equal("backup_import_failed", error.Code);
+        Assert.Equal(foreignBytes, File.ReadAllBytes(rulesDestination));
+        Assert.False(File.Exists(FleetRoot.BoardPath(targetRoot)));
+    }
+
+    // Boundary kind (R-0003): collaboration test through the filesystem port.
+    [Fact]
+    public void ApplyRejectsAForeignDirectoryAtADestinationWithoutDeletingItsContents()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var targetRoot = Path.Combine(temp.Root, "target");
+        var staging = Path.Combine(temp.Root, "staging");
+        Directory.CreateDirectory(targetRoot);
+        var rulesDestination = FleetRoot.RulesPath(targetRoot);
+        Directory.CreateDirectory(rulesDestination);
+        var foreignPath = Path.Combine(rulesDestination, "foreign.txt");
+        var foreignBytes = "concurrent foreign file"u8.ToArray();
+        File.WriteAllBytes(foreignPath, foreignBytes);
+        var boardBytes = CreateMinimalBoardBytes();
+        WriteBytes(staging, "board.sqlite3", boardBytes);
+        WriteFile(staging, "rules.json", "archived rules");
+        BackupArchiveEntry[] entries =
+        [
+            new("rules.json", "archived rules"u8.ToArray()),
+            new("board.sqlite3", boardBytes),
+        ];
+        var plan = Plan(entries);
+        var target = new SqliteBoardImportTarget();
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => target.Apply(targetRoot, staging, plan));
+
+        // Assert
+        Assert.Equal("backup_import_failed", error.Code);
+        Assert.Equal(foreignBytes, File.ReadAllBytes(foreignPath));
+        Assert.True(Directory.Exists(rulesDestination));
+        Assert.False(File.Exists(FleetRoot.BoardPath(targetRoot)));
+    }
+
+    // Boundary kind (R-0003): collaboration test with failure-injection filesystem port.
+    [Fact]
+    public void ApplyRollbackDoesNotDeleteAConcurrentForeignFileInACreatedDirectory()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var targetRoot = Path.Combine(temp.Root, "target");
+        var staging = Path.Combine(temp.Root, "staging");
+        Directory.CreateDirectory(targetRoot);
+        var boardBytes = CreateMinimalBoardBytes();
+        WriteBytes(staging, "board.sqlite3", boardBytes);
+        WriteFile(staging, "attachments/T-0001/A-1", "one");
+        WriteFile(staging, "attachments/T-0001/A-2", "two");
+        BackupArchiveEntry[] entries =
+        [
+            new("board.sqlite3", boardBytes),
+            new("attachments/T-0001/A-1", "one"u8.ToArray()),
+            new("attachments/T-0001/A-2", "two"u8.ToArray()),
+        ];
+        var plan = Plan(entries);
+        var attachmentDirectory = Path.Combine(
+            targetRoot,
+            FleetRoot.FleetDir,
+            AttachmentRules.DirectoryName,
+            "T-0001");
+        var foreignPath = Path.Combine(attachmentDirectory, "foreign.txt");
+        var foreignBytes = "foreign bytes"u8.ToArray();
+        var files = new FailingMoveFileSystem(
+            new SystemBackupFileSystem(),
+            failOnMove: 3,
+            beforeMove: (move, _, _) =>
+            {
+                if (move == 2)
+                {
+                    File.WriteAllBytes(foreignPath, foreignBytes);
+                }
+            });
+        var target = new SqliteBoardImportTarget(files);
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => target.Apply(targetRoot, staging, plan));
+
+        // Assert
+        Assert.Equal("backup_import_failed", error.Code);
+        Assert.Equal(foreignBytes, File.ReadAllBytes(foreignPath));
+        Assert.False(File.Exists(FleetRoot.BoardPath(targetRoot)));
+        Assert.False(File.Exists(Path.Combine(attachmentDirectory, "A-1")));
     }
 
     private static BackupArchiveContents Contents(
@@ -1062,7 +1185,10 @@ public sealed class FleetBackupImportTests
             .ToArray();
     }
 
-    private sealed class FailingMoveFileSystem(IBackupFileSystem inner, int failOnMove) : IBackupFileSystem
+    private sealed class FailingMoveFileSystem(
+        IBackupFileSystem inner,
+        int failOnMove,
+        Action<int, string, string>? beforeMove = null) : IBackupFileSystem
     {
         private int _moves;
 
@@ -1086,9 +1212,12 @@ public sealed class FleetBackupImportTests
 
         public void DeleteDirectory(string path) => inner.DeleteDirectory(path);
 
+        public void DeleteEmptyDirectory(string path) => inner.DeleteEmptyDirectory(path);
+
         public void Move(string source, string destination)
         {
             _moves++;
+            beforeMove?.Invoke(_moves, source, destination);
             if (_moves == failOnMove)
             {
                 throw new IOException("injected move failure");
@@ -1107,7 +1236,7 @@ public sealed class FleetBackupImportTests
 
         public List<string> DeleteFileAttempts { get; } = [];
 
-        public List<string> DeleteDirectoryAttempts { get; } = [];
+        public List<string> DeleteEmptyDirectoryAttempts { get; } = [];
 
         public bool FileExists(string path) => _inner.FileExists(path);
 
@@ -1129,9 +1258,11 @@ public sealed class FleetBackupImportTests
 
         public void CreatePrivateDirectory(string path) => _inner.CreatePrivateDirectory(path);
 
-        public void DeleteDirectory(string path)
+        public void DeleteDirectory(string path) => throw new IOException("injected rollback directory failure");
+
+        public void DeleteEmptyDirectory(string path)
         {
-            DeleteDirectoryAttempts.Add(path);
+            DeleteEmptyDirectoryAttempts.Add(path);
             throw new IOException("injected rollback directory failure");
         }
 

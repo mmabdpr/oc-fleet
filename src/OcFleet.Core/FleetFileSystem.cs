@@ -28,14 +28,29 @@ public interface IFleetFileSystem
 
     void AppendAllText(string path, string contents, Encoding encoding);
 
+    /// <summary>Reads all bytes from an existing file.</summary>
+    byte[] ReadAllBytes(string path);
+
+    /// <summary>Writes bytes to a file, creating or replacing it.</summary>
+    void WriteAllBytes(string path, byte[] content);
+
     /// <summary>Moves <paramref name="source"/> over <paramref name="destination"/>.</summary>
     void Move(string source, string destination);
+
+    /// <summary>Moves <paramref name="source"/> without overwriting an existing destination.</summary>
+    void MoveWithoutOverwrite(string source, string destination);
 
     void DeleteFile(string path);
 
     void DeleteDirectory(string path, bool recursive);
 
     void CreateDirectory(string path);
+
+    /// <summary>Returns a unique scratch path under the temporary directory.</summary>
+    string NewTemporaryPath(string prefix, string extension);
+
+    /// <summary>Lists file and directory entries directly inside a directory.</summary>
+    IReadOnlyList<string> GetFileSystemEntries(string path);
 
     /// <summary>
     /// Creates a directory and restricts it to the current user on Unix. Used
@@ -83,14 +98,27 @@ public sealed class SystemFleetFileSystem : IFleetFileSystem
     public void AppendAllText(string path, string contents, Encoding encoding) =>
         File.AppendAllText(path, contents, encoding);
 
+    public byte[] ReadAllBytes(string path) => File.ReadAllBytes(path);
+
+    public void WriteAllBytes(string path, byte[] content) => File.WriteAllBytes(path, content);
+
     public void Move(string source, string destination) =>
         File.Move(source, destination, overwrite: true);
+
+    public void MoveWithoutOverwrite(string source, string destination) =>
+        File.Move(source, destination, overwrite: false);
 
     public void DeleteFile(string path) => File.Delete(path);
 
     public void DeleteDirectory(string path, bool recursive) => Directory.Delete(path, recursive);
 
     public void CreateDirectory(string path) => Directory.CreateDirectory(path);
+
+    public string NewTemporaryPath(string prefix, string extension) =>
+        Path.Combine(Path.GetTempPath(), $"{prefix}{Guid.NewGuid():N}{extension}");
+
+    public IReadOnlyList<string> GetFileSystemEntries(string path) =>
+        Directory.GetFileSystemEntries(path);
 
     public void CreatePrivateDirectory(string path)
     {
