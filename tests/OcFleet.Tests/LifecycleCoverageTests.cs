@@ -2355,6 +2355,8 @@ public sealed class LifecycleCoverageTests
 
         public void CreateDirectory(string path) => _inner.CreateDirectory(path);
 
+        public void CreatePrivateDirectory(string path) => _inner.CreatePrivateDirectory(path);
+
         public Stream OpenExclusive(string path) => _inner.OpenExclusive(path);
 
         public int ProcessId => _inner.ProcessId;
@@ -2480,6 +2482,8 @@ public sealed class LifecycleCoverageTests
             CreatedDirectories.Add(path);
             _inner.CreateDirectory(path);
         }
+
+        public void CreatePrivateDirectory(string path) => _inner.CreatePrivateDirectory(path);
 
         public Stream OpenExclusive(string path) => _inner.OpenExclusive(path);
 

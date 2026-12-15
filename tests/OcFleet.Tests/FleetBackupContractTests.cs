@@ -239,6 +239,52 @@ public sealed class FleetBackupContractTests
         // Assert
         Assert.Equal("board", File.ReadAllText(Path.Combine(staging, "board.sqlite3")));
         Assert.Equal("bytes", File.ReadAllText(Path.Combine(staging, "attachments", "T-0001", "A-1")));
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Equal(
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute,
+                File.GetUnixFileMode(staging));
+        }
+    }
+
+    // Boundary kind (R-0003): collaboration test between the extractor and its
+    // filesystem port. Extraction must route all staging work through the port.
+    [Fact]
+    public void ArchiveReaderExtractRoutesStagingWorkThroughTheInjectedPort()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var staging = Path.Combine(temp.Root, "staging");
+        Directory.CreateDirectory(staging);
+        var files = new RecordingBackupFileSystem();
+        var exportPlan = BackupArchivePlan.Create(
+            [
+                new BackupArchiveEntry("board.sqlite3", "board"u8.ToArray()),
+                new BackupArchiveEntry("attachments/T-0001/A-1", "bytes"u8.ToArray()),
+            ],
+            includesConfig: false,
+            warnings: []);
+        var plan = new BackupImportPlan
+        {
+            Manifest = exportPlan.Manifest,
+            Entries = exportPlan.Entries,
+        };
+        var reader = new ZipBackupArchiveReader(new BackupLimits(), files);
+
+        // Act
+        reader.Extract(plan, staging);
+
+        // Assert
+        Assert.Contains($"directory-exists:{staging}", files.Calls);
+        Assert.Contains($"delete-directory:{staging}", files.Calls);
+        Assert.Contains($"create-private-directory:{staging}", files.Calls);
+        Assert.Contains(
+            $"create-directory:{Path.GetDirectoryName(Path.Combine(staging, "board.sqlite3"))!}",
+            files.Calls);
+        Assert.Contains($"write-bytes:{Path.Combine(staging, "board.sqlite3")}", files.Calls);
+        Assert.Contains(
+            $"write-bytes:{Path.Combine(staging, "attachments", "T-0001", "A-1")}",
+            files.Calls);
     }
 
     // Boundary kind (R-0003): contract test for the archive reader cleanup.
@@ -637,6 +683,112 @@ public sealed class FleetBackupContractTests
         // Assert
         Assert.Equal("backup_extract_failed", error.Code);
         Assert.True(File.Exists(stagingFile));
+    }
+
+    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    [Fact]
+    public void BackupFileSystemMoveFallsBackToCopyWhenRenameFails()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var source = Path.Combine(temp.Root, "source.bin");
+        var destination = Path.Combine(temp.Root, "destination.bin");
+        var bytes = Enumerable.Range(0, 10_000).Select(static value => (byte)(value % 251)).ToArray();
+        File.WriteAllBytes(source, bytes);
+        var files = new SystemBackupFileSystem(static (_, _) => throw new IOException("cross-device link"));
+
+        // Act
+        files.Move(source, destination);
+
+        // Assert
+        Assert.Equal(bytes, File.ReadAllBytes(destination));
+        Assert.False(File.Exists(source));
+    }
+
+    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    [Fact]
+    public void BackupFileSystemMoveFailurePreservesTheSourceAndSwallowsCleanupErrors()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var source = Path.Combine(temp.Root, "source.bin");
+        var destination = Path.Combine(temp.Root, "missing", "destination.bin");
+        var bytes = "source bytes"u8.ToArray();
+        File.WriteAllBytes(source, bytes);
+        var files = new SystemBackupFileSystem(
+            static (_, _) => throw new IOException("cross-device link"),
+            static _ => throw new InvalidOperationException("injected cleanup failure"));
+
+        // Act
+        var error = Assert.ThrowsAny<Exception>(() => files.Move(source, destination));
+
+        // Assert
+        Assert.IsNotType<InvalidOperationException>(error);
+        Assert.DoesNotContain("injected cleanup failure", error.Message, StringComparison.Ordinal);
+        Assert.Equal(bytes, File.ReadAllBytes(source));
+        Assert.False(File.Exists(destination));
+    }
+
+    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    [Fact]
+    public void BackupFileSystemMoveFailureLeavesNoPartialDestination()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var source = Path.Combine(temp.Root, "source.bin");
+        var destination = Path.Combine(temp.Root, "missing", "destination.bin");
+        var bytes = "source bytes"u8.ToArray();
+        File.WriteAllBytes(source, bytes);
+        var files = new SystemBackupFileSystem(static (_, _) => throw new IOException("cross-device link"));
+
+        // Act
+        var error = Assert.Throws<DirectoryNotFoundException>(() => files.Move(source, destination));
+
+        // Assert
+        Assert.Equal(bytes, File.ReadAllBytes(source));
+        Assert.False(File.Exists(destination));
+        Assert.NotNull(error.Message);
+    }
+
+    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    [Fact]
+    public void BackupFileSystemMoveFallbackCleanupRemovesAPartialDestination()
+    {
+        // Arrange
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        using var temp = new TempDirectory();
+        var sourceDirectory = Path.Combine(temp.Root, "source");
+        var destinationDirectory = Path.Combine(temp.Root, "destination");
+        Directory.CreateDirectory(sourceDirectory);
+        Directory.CreateDirectory(destinationDirectory);
+        var source = Path.Combine(sourceDirectory, "source.bin");
+        var destination = Path.Combine(destinationDirectory, "destination.bin");
+        var bytes = "source bytes"u8.ToArray();
+        File.WriteAllBytes(source, bytes);
+        var files = new SystemBackupFileSystem(static (_, _) => throw new IOException("cross-device link"));
+        var originalMode = File.GetUnixFileMode(sourceDirectory);
+        try
+        {
+            File.SetUnixFileMode(
+                sourceDirectory,
+                UnixFileMode.UserRead | UnixFileMode.UserExecute);
+
+            // Act
+            var error = Assert.ThrowsAny<Exception>(() => files.Move(source, destination));
+
+            // Assert
+            Assert.NotNull(error.Message);
+            Assert.Equal(bytes, File.ReadAllBytes(source));
+            Assert.False(File.Exists(destination));
+        }
+        finally
+        {
+            File.SetUnixFileMode(sourceDirectory, originalMode);
+        }
     }
 
     // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
@@ -1063,6 +1215,44 @@ public sealed class FleetBackupContractTests
         Assert.Equal("invalid_backup_attachment", error.Code);
     }
 
+    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    [Fact]
+    public void StagedBoardValidatorRejectsARequiredTableMissingAColumn()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        CreateStagingBoard(temp.Root);
+        ExecuteSql(Path.Combine(temp.Root, "board.sqlite3"), "ALTER TABLE tasks DROP COLUMN body");
+        var validator = new SqliteBackupStagedBoardValidator();
+        var plan = new BackupImportPlan { Manifest = new BackupManifest(), Entries = [] };
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
+
+        // Assert
+        Assert.Equal("invalid_backup_board", error.Code);
+        Assert.Contains("missing column body", error.Message, StringComparison.Ordinal);
+    }
+
+    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    [Fact]
+    public void StagedBoardValidatorRejectsAnAttachmentsTableMissingAColumn()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        CreateStagingBoard(temp.Root);
+        ExecuteSql(Path.Combine(temp.Root, "board.sqlite3"), "ALTER TABLE attachments DROP COLUMN media_type");
+        var validator = new SqliteBackupStagedBoardValidator();
+        var plan = new BackupImportPlan { Manifest = new BackupManifest(), Entries = [] };
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
+
+        // Assert
+        Assert.Equal("invalid_backup_board", error.Code);
+        Assert.Contains("missing column media_type", error.Message, StringComparison.Ordinal);
+    }
+
     // Boundary kind (R-0003): contract test for the backup lock adapter.
     [Fact]
     public void BackupLockWritesItsLockFileOutsideTheTargetRoot()
@@ -1072,6 +1262,7 @@ public sealed class FleetBackupContractTests
         var targetRoot = Path.Combine(temp.Root, "target");
         Directory.CreateDirectory(targetRoot);
         var lockDirectory = Path.Combine(temp.Root, "locks");
+        Directory.CreateDirectory(lockDirectory);
         var lockPort = new FileBackupLock(TestFiles.FileSystem, lockDirectory);
         var lockPath = FleetRoot.BackupLockPath(targetRoot, lockDirectory);
 
@@ -1083,6 +1274,12 @@ public sealed class FleetBackupContractTests
         Assert.False(lockPath.StartsWith(targetRoot, StringComparison.Ordinal));
         Assert.False(Directory.Exists(FleetRoot.FleetDirPath(targetRoot)));
         Assert.Empty(Directory.EnumerateFileSystemEntries(targetRoot));
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Equal(
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute,
+                File.GetUnixFileMode(lockDirectory));
+        }
     }
 
     // Boundary kind (R-0003): contract test for the backup lock adapter.
@@ -1222,6 +1419,73 @@ public sealed class FleetBackupContractTests
 
         // Assert
         Assert.Equal("backup_locked", error.Code);
+    }
+
+    // Boundary kind (R-0003): contract test for the backup lock adapter.
+    [Fact]
+    public void BackupLockTreatsASymlinkAliasAsTheSameRoot()
+    {
+        // Arrange
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        using var temp = new TempDirectory();
+        var targetRoot = Path.Combine(temp.Root, "target");
+        Directory.CreateDirectory(targetRoot);
+        var alias = Path.Combine(temp.Root, "alias");
+        Directory.CreateSymbolicLink(alias, targetRoot);
+        var lockDirectory = Path.Combine(temp.Root, "locks");
+        var lockPort = new FileBackupLock(TestFiles.FileSystem, lockDirectory);
+        using var held = lockPort.Acquire(targetRoot);
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => lockPort.Acquire(alias));
+
+        // Assert
+        Assert.Equal("backup_locked", error.Code);
+    }
+
+    // Boundary kind (R-0003): state-based unit test for the backup path helpers.
+    [Fact]
+    public void BackupStagingPathResolvesSymlinkAliases()
+    {
+        // Arrange
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        using var temp = new TempDirectory();
+        var targetRoot = Path.Combine(temp.Root, "target");
+        Directory.CreateDirectory(targetRoot);
+        var alias = Path.Combine(temp.Root, "alias");
+        Directory.CreateSymbolicLink(alias, targetRoot);
+        var canonical = FleetRoot.BackupStagingPath(targetRoot);
+
+        // Act
+        var viaAlias = FleetRoot.BackupStagingPath(alias);
+
+        // Assert
+        Assert.Equal(canonical, viaAlias);
+    }
+
+    // Boundary kind (R-0003): state-based unit test for the ownership helper.
+    [Fact]
+    public void RestrictDirectoryToOwnerSkipsUnixModeChangesWhenRequested()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var directory = Path.Combine(temp.Root, "owned");
+        Directory.CreateDirectory(directory);
+
+        // Act
+        var exception = Record.Exception(() => FleetRoot.RestrictDirectoryToOwner(directory, windows: true));
+
+        // Assert
+        Assert.Null(exception);
+        Assert.True(Directory.Exists(directory));
     }
 
     // Boundary kind (R-0003): state-based unit test for the backup path helpers.
@@ -1441,6 +1705,79 @@ public sealed class FleetBackupContractTests
         output.Write(content, 0, content.Length);
     }
 
+    private sealed class RecordingBackupFileSystem : IBackupFileSystem
+    {
+        private readonly SystemBackupFileSystem _inner = new();
+
+        public List<string> Calls { get; } = [];
+
+        public bool FileExists(string path)
+        {
+            Calls.Add($"file-exists:{path}");
+            return _inner.FileExists(path);
+        }
+
+        public bool DirectoryExists(string path)
+        {
+            Calls.Add($"directory-exists:{path}");
+            return _inner.DirectoryExists(path);
+        }
+
+        public string NewTemporaryPath(string prefix, string extension)
+        {
+            Calls.Add($"temporary:{prefix}:{extension}");
+            return _inner.NewTemporaryPath(prefix, extension);
+        }
+
+        public byte[] ReadAllBytes(string path)
+        {
+            Calls.Add($"read-bytes:{path}");
+            return _inner.ReadAllBytes(path);
+        }
+
+        public void WriteAllBytes(string path, byte[] content)
+        {
+            Calls.Add($"write-bytes:{path}");
+            _inner.WriteAllBytes(path, content);
+        }
+
+        public void DeleteFile(string path)
+        {
+            Calls.Add($"delete-file:{path}");
+            _inner.DeleteFile(path);
+        }
+
+        public void CreateDirectory(string path)
+        {
+            Calls.Add($"create-directory:{path}");
+            _inner.CreateDirectory(path);
+        }
+
+        public void CreatePrivateDirectory(string path)
+        {
+            Calls.Add($"create-private-directory:{path}");
+            _inner.CreatePrivateDirectory(path);
+        }
+
+        public void DeleteDirectory(string path)
+        {
+            Calls.Add($"delete-directory:{path}");
+            _inner.DeleteDirectory(path);
+        }
+
+        public void Move(string source, string destination)
+        {
+            Calls.Add($"move:{source}->{destination}");
+            _inner.Move(source, destination);
+        }
+
+        public IReadOnlyList<string> GetFileSystemEntries(string path)
+        {
+            Calls.Add($"entries:{path}");
+            return _inner.GetFileSystemEntries(path);
+        }
+    }
+
     private sealed class FailingCleanupFileSystem : IBackupFileSystem
     {
         private readonly SystemBackupFileSystem _inner = new();
@@ -1458,6 +1795,8 @@ public sealed class FleetBackupContractTests
         public void DeleteFile(string path) => _inner.DeleteFile(path);
 
         public void CreateDirectory(string path) => _inner.CreateDirectory(path);
+
+        public void CreatePrivateDirectory(string path) => _inner.CreatePrivateDirectory(path);
 
         public void DeleteDirectory(string path) => throw new IOException("injected cleanup failure");
 

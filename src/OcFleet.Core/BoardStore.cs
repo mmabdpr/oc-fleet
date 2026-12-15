@@ -422,6 +422,14 @@ public sealed class SqliteBackupAttachmentReader : IBackupAttachmentReader
     }
 }
 
+/// <summary>
+/// Cross-process lock for imports into a root. Lock directories and marker
+/// files live under the temporary directory and are never created inside the
+/// target root. Marker files are intentionally not unlinked on release: every
+/// process serializes on the same stable path, stale empty markers are
+/// harmless, and unlinking would reintroduce an inode race with a concurrent
+/// acquirer.
+/// </summary>
 public sealed class FileBackupLock : IBackupLock
 {
     private readonly IFleetFileSystem _files;
@@ -450,7 +458,7 @@ public sealed class FileBackupLock : IBackupLock
         var lockPath = FleetRoot.BackupLockPath(root, _lockDirectory, _windows);
         try
         {
-            _files.CreateDirectory(_lockDirectory);
+            _files.CreatePrivateDirectory(_lockDirectory);
             var handle = _files.OpenExclusive(lockPath);
             return new Held(handle);
         }
@@ -487,6 +495,75 @@ public sealed class SqliteBackupStagedBoardValidator : IBackupStagedBoardValidat
 {
     private static readonly string[] RequiredTables =
         ["meta", "tasks", "deps", "events", "reviews", "verifications", "assumptions"];
+
+    private static readonly (string Table, string[] Columns)[] RequiredColumns =
+    [
+        ("meta", ["key", "value"]),
+        (
+            "tasks",
+            [
+                "id",
+                "title",
+                "body",
+                "status",
+                "priority",
+                "size",
+                "risk",
+                "review_count",
+                "verify_required",
+                "iteration",
+                "acceptance",
+                "touches",
+                "parent_id",
+                "owner",
+                "owner_session",
+                "lease_until",
+                "worktree",
+                "branch",
+                "head_sha",
+                "checkpoint",
+                "attempts",
+                "blocked_reason",
+                "integrated_at",
+                "integration_sha",
+                "created_at",
+                "updated_at",
+                "completed_at",
+            ]
+        ),
+        ("deps", ["task_id", "depends_on"]),
+        ("events", ["id", "task_id", "at", "kind", "actor", "data"]),
+        (
+            "reviews",
+            [
+                "id",
+                "task_id",
+                "at",
+                "model_family",
+                "model_id",
+                "verdict",
+                "summary",
+                "findings",
+                "session",
+                "head_sha",
+            ]
+        ),
+        ("verifications", ["id", "task_id", "at", "status", "evidence", "session", "head_sha"]),
+        ("assumptions", ["id", "task_id", "at", "text", "rationale", "reversible", "status"]),
+    ];
+
+    private static readonly string[] RequiredAttachmentColumns =
+    [
+        "id",
+        "task_id",
+        "original_file_name",
+        "display_name",
+        "media_type",
+        "byte_size",
+        "sha256",
+        "created_at",
+        "storage_path",
+    ];
 
     private readonly IBackupFileSystem _files;
 
@@ -525,6 +602,11 @@ public sealed class SqliteBackupStagedBoardValidator : IBackupStagedBoardValidat
                 }
             }
 
+            foreach (var requirement in RequiredColumns)
+            {
+                ValidateRequiredColumns(connection, requirement.Table, requirement.Columns);
+            }
+
             var schema = ReadSchemaVersion(connection);
             if (schema > FleetInitializer.SchemaVersion)
             {
@@ -546,12 +628,42 @@ public sealed class SqliteBackupStagedBoardValidator : IBackupStagedBoardValidat
                 return;
             }
 
+            ValidateRequiredColumns(connection, "attachments", RequiredAttachmentColumns);
             ValidateAttachmentRows(connection, stagingRoot, attachments);
         }
         catch (SqliteException exception)
         {
             throw InvalidBoard($"staged board database is invalid: {exception.Message}");
         }
+    }
+
+    private static void ValidateRequiredColumns(
+        SqliteConnection connection,
+        string table,
+        IReadOnlyList<string> required)
+    {
+        var columns = ReadColumns(connection, table);
+        foreach (var column in required)
+        {
+            if (!columns.Contains(column))
+            {
+                throw InvalidBoard($"staged board table {table} is missing column {column}");
+            }
+        }
+    }
+
+    private static HashSet<string> ReadColumns(SqliteConnection connection, string table)
+    {
+        var columns = new HashSet<string>(StringComparer.Ordinal);
+        using var command = connection.CreateCommand();
+        command.CommandText = $"PRAGMA table_info(\"{table}\")";
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+        {
+            _ = columns.Add(reader.GetString(1));
+        }
+
+        return columns;
     }
 
     private static void ValidateIntegrity(SqliteConnection connection)
@@ -771,8 +883,8 @@ public sealed class SqliteBoardImportTarget : IBoardImportTarget
             foreach (var move in moves)
             {
                 EnsureDirectory(Path.GetDirectoryName(move.Destination)!, createdDirectories);
-                _files.Move(move.Source, move.Destination);
                 moved.Add(move.Destination);
+                _files.Move(move.Source, move.Destination);
             }
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
@@ -801,12 +913,36 @@ public sealed class SqliteBoardImportTarget : IBoardImportTarget
     {
         foreach (var destination in moved)
         {
-            _files.DeleteFile(destination);
+            TryDeleteFile(destination);
         }
 
         for (var index = createdDirectories.Count - 1; index >= 0; index--)
         {
-            _files.DeleteDirectory(createdDirectories[index]);
+            TryDeleteDirectory(createdDirectories[index]);
+        }
+    }
+
+    private void TryDeleteFile(string destination)
+    {
+        try
+        {
+            _files.DeleteFile(destination);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            // Rollback is best effort and must not mask the original apply failure.
+        }
+    }
+
+    private void TryDeleteDirectory(string destination)
+    {
+        try
+        {
+            _files.DeleteDirectory(destination);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            // Rollback is best effort and must not mask the original apply failure.
         }
     }
 

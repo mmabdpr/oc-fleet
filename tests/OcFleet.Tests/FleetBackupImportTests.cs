@@ -900,6 +900,39 @@ public sealed class FleetBackupImportTests
         Assert.False(Directory.Exists(Path.Combine(targetRoot, ".fleet")));
     }
 
+    // Boundary kind (R-0003): collaboration test with failure-injection filesystem port.
+    [Fact]
+    public void ApplyRollbackSwallowsCleanupErrorsWithoutMaskingTheMoveFailure()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var targetRoot = Path.Combine(temp.Root, "target");
+        var staging = Path.Combine(temp.Root, "staging");
+        Directory.CreateDirectory(targetRoot);
+        var boardBytes = CreateMinimalBoardBytes();
+        WriteBytes(staging, "board.sqlite3", boardBytes);
+        WriteFile(staging, "attachments/T-0001/A-1", "one");
+        WriteFile(staging, "attachments/T-0001/A-2", "two");
+        BackupArchiveEntry[] entries =
+        [
+            new("board.sqlite3", boardBytes),
+            new("attachments/T-0001/A-1", "one"u8.ToArray()),
+            new("attachments/T-0001/A-2", "two"u8.ToArray()),
+        ];
+        var plan = Plan(entries);
+        var files = new FailingRollbackFileSystem(failOnMove: 3);
+        var target = new SqliteBoardImportTarget(files);
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => target.Apply(targetRoot, staging, plan));
+
+        // Assert
+        Assert.Equal("backup_import_failed", error.Code);
+        Assert.Contains("injected move failure", error.Message, StringComparison.Ordinal);
+        Assert.Equal(3, files.DeleteFileAttempts.Count);
+        Assert.Equal(3, files.DeleteDirectoryAttempts.Count);
+    }
+
     private static BackupArchiveContents Contents(
         IReadOnlyList<BackupArchiveEntry> entries,
         bool includesConfig = false,
@@ -1010,6 +1043,8 @@ public sealed class FleetBackupImportTests
 
         public void CreateDirectory(string path) => inner.CreateDirectory(path);
 
+        public void CreatePrivateDirectory(string path) => inner.CreatePrivateDirectory(path);
+
         public void DeleteDirectory(string path) => inner.DeleteDirectory(path);
 
         public void Move(string source, string destination)
@@ -1024,6 +1059,55 @@ public sealed class FleetBackupImportTests
         }
 
         public IReadOnlyList<string> GetFileSystemEntries(string path) => inner.GetFileSystemEntries(path);
+    }
+
+    private sealed class FailingRollbackFileSystem(int failOnMove) : IBackupFileSystem
+    {
+        private readonly SystemBackupFileSystem _inner = new();
+        private int _moves;
+
+        public List<string> DeleteFileAttempts { get; } = [];
+
+        public List<string> DeleteDirectoryAttempts { get; } = [];
+
+        public bool FileExists(string path) => _inner.FileExists(path);
+
+        public bool DirectoryExists(string path) => _inner.DirectoryExists(path);
+
+        public string NewTemporaryPath(string prefix, string extension) => _inner.NewTemporaryPath(prefix, extension);
+
+        public byte[] ReadAllBytes(string path) => _inner.ReadAllBytes(path);
+
+        public void WriteAllBytes(string path, byte[] content) => _inner.WriteAllBytes(path, content);
+
+        public void DeleteFile(string path)
+        {
+            DeleteFileAttempts.Add(path);
+            throw new IOException("injected rollback file failure");
+        }
+
+        public void CreateDirectory(string path) => _inner.CreateDirectory(path);
+
+        public void CreatePrivateDirectory(string path) => _inner.CreatePrivateDirectory(path);
+
+        public void DeleteDirectory(string path)
+        {
+            DeleteDirectoryAttempts.Add(path);
+            throw new IOException("injected rollback directory failure");
+        }
+
+        public void Move(string source, string destination)
+        {
+            _moves++;
+            if (_moves == failOnMove)
+            {
+                throw new IOException("injected move failure");
+            }
+
+            _inner.Move(source, destination);
+        }
+
+        public IReadOnlyList<string> GetFileSystemEntries(string path) => _inner.GetFileSystemEntries(path);
     }
 
     private sealed class TempDirectory : IDisposable

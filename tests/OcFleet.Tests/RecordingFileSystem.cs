@@ -96,6 +96,12 @@ internal sealed class RecordingFileSystem : IFleetFileSystem
         _inner.CreateDirectory(path);
     }
 
+    public void CreatePrivateDirectory(string path)
+    {
+        Calls.Add($"create-private-directory:{path}");
+        _inner.CreatePrivateDirectory(path);
+    }
+
     public Stream OpenExclusive(string path)
     {
         Calls.Add($"lock:{path}");

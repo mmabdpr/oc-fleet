@@ -38,6 +38,12 @@ public interface IFleetFileSystem
     void CreateDirectory(string path);
 
     /// <summary>
+    /// Creates a directory and restricts it to the current user on Unix. Used
+    /// for private lock and staging directories outside the target root.
+    /// </summary>
+    void CreatePrivateDirectory(string path);
+
+    /// <summary>
     /// Opens an exclusive lock file, creating it when absent. Callers translate
     /// the thrown <see cref="IOException"/> into their own retry or lock error.
     /// </summary>
@@ -85,6 +91,12 @@ public sealed class SystemFleetFileSystem : IFleetFileSystem
     public void DeleteDirectory(string path, bool recursive) => Directory.Delete(path, recursive);
 
     public void CreateDirectory(string path) => Directory.CreateDirectory(path);
+
+    public void CreatePrivateDirectory(string path)
+    {
+        Directory.CreateDirectory(path);
+        FleetRoot.RestrictDirectoryToOwner(path, OperatingSystem.IsWindows());
+    }
 
     public Stream OpenExclusive(string path) =>
         new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);

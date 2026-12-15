@@ -139,6 +139,28 @@ public sealed class FileSystemPortTests
     }
 
     // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    [Fact]
+    public void SystemFileSystemCreatesPrivateDirectories()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var files = new SystemFleetFileSystem();
+        var privateDirectory = Path.Combine(temp.Root, "private");
+
+        // Act
+        files.CreatePrivateDirectory(privateDirectory);
+
+        // Assert
+        Assert.True(files.DirectoryExists(privateDirectory));
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Equal(
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute,
+                File.GetUnixFileMode(privateDirectory));
+        }
+    }
+
+    // Boundary kind (R-0003): contract test at the real filesystem boundary.
     // Every store's lock depends on a second open of the same file failing.
     [Fact]
     public void SystemFileSystemOpensAnExclusiveLockFile()

@@ -2823,6 +2823,8 @@ public sealed class DeliveryCoverageTests
 
         public void CreateDirectory(string path) => CreateDirectoryCalls++;
 
+        public void CreatePrivateDirectory(string path) => CreateDirectoryCalls++;
+
         public Stream OpenExclusive(string path) => throw new IOException("locked");
 
         public int ProcessId => 0;

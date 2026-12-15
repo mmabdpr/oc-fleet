@@ -32,6 +32,8 @@ internal interface IBackupFileSystem
 
     void CreateDirectory(string path);
 
+    void CreatePrivateDirectory(string path);
+
     void DeleteDirectory(string path);
 
     void Move(string source, string destination);
@@ -41,6 +43,22 @@ internal interface IBackupFileSystem
 
 internal sealed class SystemBackupFileSystem : IBackupFileSystem
 {
+    private readonly Action<string, string>? _beforeMove;
+    private readonly Action<string>? _beforePartialDelete;
+
+    public SystemBackupFileSystem()
+        : this(null, null)
+    {
+    }
+
+    internal SystemBackupFileSystem(
+        Action<string, string>? beforeMove,
+        Action<string>? beforePartialDelete = null)
+    {
+        _beforeMove = beforeMove;
+        _beforePartialDelete = beforePartialDelete;
+    }
+
     public bool FileExists(string path) => File.Exists(path);
 
     public bool DirectoryExists(string path) => Directory.Exists(path);
@@ -56,13 +74,66 @@ internal sealed class SystemBackupFileSystem : IBackupFileSystem
 
     public void CreateDirectory(string path) => Directory.CreateDirectory(path);
 
+    public void CreatePrivateDirectory(string path)
+    {
+        Directory.CreateDirectory(path);
+        FleetRoot.RestrictDirectoryToOwner(path, OperatingSystem.IsWindows());
+    }
+
     public void DeleteDirectory(string path) => Directory.Delete(path, recursive: true);
 
-    public void Move(string source, string destination) =>
-        File.Move(source, destination, overwrite: true);
+    public void Move(string source, string destination)
+    {
+        try
+        {
+            _beforeMove?.Invoke(source, destination);
+            File.Move(source, destination, overwrite: true);
+        }
+        catch (IOException)
+        {
+            CopyAndDelete(source, destination);
+        }
+    }
 
     public IReadOnlyList<string> GetFileSystemEntries(string path) =>
         Directory.GetFileSystemEntries(path);
+
+    private void CopyAndDelete(string source, string destination)
+    {
+        try
+        {
+            using (var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (var output = new FileStream(destination, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                var buffer = new byte[81920];
+                int read;
+                while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    output.Write(buffer, 0, read);
+                }
+            }
+
+            File.Delete(source);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            TryDeletePartial(destination);
+            throw;
+        }
+    }
+
+    private void TryDeletePartial(string destination)
+    {
+        try
+        {
+            _beforePartialDelete?.Invoke(destination);
+            File.Delete(destination);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            // Preserve the original move failure when partial cleanup also fails.
+        }
+    }
 }
 
 /// <summary>
@@ -182,12 +253,12 @@ public sealed class ZipBackupArchiveReader : IBackupArchiveReader
         var root = Path.GetFullPath(stagingRoot);
         try
         {
-            if (Directory.Exists(root))
+            if (_files.DirectoryExists(root))
             {
-                Directory.Delete(root, recursive: true);
+                _files.DeleteDirectory(root);
             }
 
-            Directory.CreateDirectory(root);
+            _files.CreatePrivateDirectory(root);
             var seen = new HashSet<string>(StringComparer.Ordinal);
             foreach (var entry in plan.Entries)
             {
@@ -203,8 +274,8 @@ public sealed class ZipBackupArchiveReader : IBackupArchiveReader
                 }
 
                 var target = Path.Combine(root, path.Replace('/', Path.DirectorySeparatorChar));
-                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-                File.WriteAllBytes(target, entry.Content);
+                _files.CreateDirectory(Path.GetDirectoryName(target)!);
+                _files.WriteAllBytes(target, entry.Content);
             }
         }
         catch (FleetException)
