@@ -213,6 +213,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
     private readonly IProcessRunner _processRunner;
     private readonly IFleetFileSystem _fileSystem;
     private readonly Func<string, IEngineBackupPort>? _backupPorts;
+    private readonly Func<string, IEngineImportPort>? _importPorts;
 
     public FleetEngineFactory(
         IEnginePaths paths,
@@ -260,7 +261,8 @@ internal sealed class FleetEngineFactory : IEngineFactory
         IGitProbe boardGitProbe,
         IProcessRunner processRunner,
         IFleetFileSystem fileSystem,
-        Func<string, IEngineBackupPort>? backupPorts = null)
+        Func<string, IEngineBackupPort>? backupPorts = null,
+        Func<string, IEngineImportPort>? importPorts = null)
     {
         _paths = paths;
         _git = git;
@@ -277,6 +279,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
         _processRunner = processRunner;
         _fileSystem = fileSystem;
         _backupPorts = backupPorts;
+        _importPorts = importPorts;
     }
 
     public IEngine Create(string root) => new FleetEngine(
@@ -299,7 +302,8 @@ internal sealed class FleetEngineFactory : IEngineFactory
             new FleetBoardReviewsPort(root, _clock, _boards, _probe, _fileSystem),
             new FleetInitializerPort(_stores, _boardGitProbe, _fileSystem, _clock),
             new FleetQuotaPort(_processRunner, _clock, _fileSystem),
-            _backupPorts is null ? CreateBackupPort(root) : _backupPorts(root)));
+            _backupPorts is null ? CreateBackupPort(root) : _backupPorts(root),
+            _importPorts is null ? CreateImportPort(root, _fileSystem) : _importPorts(root)));
 
     internal static IEngineBackupPort CreateBackupPort(string root) =>
         new FleetBackupPort(
@@ -308,6 +312,16 @@ internal sealed class FleetEngineFactory : IEngineFactory
                 new SqliteBoardSnapshotPort(),
                 new SqliteBackupAttachmentReader()),
             new ZipBackupArchive(),
+            root);
+
+    internal static IEngineImportPort CreateImportPort(string root, IFleetFileSystem fileSystem) =>
+        new FleetImportPort(
+            new ImportFleetHandler(
+                new ZipBackupArchiveReader(),
+                new BackupArchiveValidator(),
+                new SqliteBackupStagedBoardValidator(),
+                new SqliteBoardImportTarget(),
+                new FileBackupLock(fileSystem)),
             root);
 }
 
@@ -329,7 +343,8 @@ internal sealed record EnginePorts(
     IEngineBoardReviewsPort BoardReviews,
     IEngineInitializerPort Initializer,
     IEngineQuotaPort Quota,
-    IEngineBackupPort? Backup = null);
+    IEngineBackupPort? Backup = null,
+    IEngineImportPort? Import = null);
 
 internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
 {
@@ -429,6 +444,7 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
         "archive" => Archive(parameters),
         "restore" => Restore(parameters),
         "export" => Export(parameters),
+        "import" => Import(parameters),
         "stats" => Board().Stats(),
         "quota" => Quota(parameters),
         "doctor" => Doctor(),
@@ -1533,6 +1549,13 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
         return backup.Export(
             Required(parameters, "archive"),
             ParamBool(parameters, "include_config") ?? false);
+    }
+
+    private ImportFleetResult Import(JsonElement parameters)
+    {
+        var import = ports.Import
+                     ?? throw new FleetException("backup import is not configured", "backup_unavailable");
+        return import.Import(Required(parameters, "archive"));
     }
 
     private static bool Has(JsonElement parameters, string name) =>
@@ -2806,4 +2829,20 @@ internal sealed class FleetBackupPort(
             new ExportFleetQuery { Root = root, IncludeConfig = includeConfig },
             handler,
             writer);
+}
+
+internal interface IEngineImportPort
+{
+    ImportFleetResult Import(string archive);
+}
+
+internal sealed class FleetImportPort(
+    ImportFleetHandler handler,
+    string root) : IEngineImportPort
+{
+    public ImportFleetResult Import(string archive) =>
+        FleetBackupImport.Execute(
+            archive,
+            new ImportFleetQuery { Root = root },
+            handler);
 }

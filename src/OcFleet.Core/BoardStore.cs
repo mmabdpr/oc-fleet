@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Data.Sqlite;
@@ -419,4 +420,385 @@ public sealed class SqliteBackupAttachmentReader : IBackupAttachmentReader
             .Options;
         return new FleetDbContext(options);
     }
+}
+
+public sealed class FileBackupLock(IFleetFileSystem files) : IBackupLock
+{
+    public IDisposable Acquire(string root)
+    {
+        files.CreateDirectory(FleetRoot.FleetDirPath(root));
+        try
+        {
+            return files.OpenExclusive(FleetRoot.BackupLockPath(root));
+        }
+        catch (IOException exception)
+        {
+            throw new FleetException($"backup lock is already held: {exception.Message}", "backup_locked");
+        }
+    }
+}
+
+/// <summary>
+/// Read-only validation of the extracted staging tree. The SQLite snapshot is
+/// opened read-only and checked for integrity, required tables, schema version,
+/// and attachment rows aligned with the validated archive entries and staged
+/// attachment files. It never mutates staging or the target.
+/// </summary>
+public sealed class SqliteBackupStagedBoardValidator : IBackupStagedBoardValidator
+{
+    private static readonly string[] RequiredTables =
+        ["meta", "tasks", "deps", "events", "reviews", "verifications", "assumptions"];
+
+    private readonly IBackupFileSystem _files;
+
+    public SqliteBackupStagedBoardValidator()
+        : this(new SystemBackupFileSystem())
+    {
+    }
+
+    internal SqliteBackupStagedBoardValidator(IBackupFileSystem files) => _files = files;
+
+    public void Validate(string stagingRoot, BackupImportPlan plan)
+    {
+        if (string.IsNullOrWhiteSpace(stagingRoot))
+        {
+            throw new FleetException("staging root is required", "invalid_params");
+        }
+
+        var boardPath = Path.Combine(stagingRoot, FleetBackupFormat.BoardSnapshotPath);
+        if (!_files.FileExists(boardPath))
+        {
+            throw InvalidBoard("staged board snapshot is missing");
+        }
+
+        try
+        {
+            var connectionString = SqliteBoardSnapshotPort.ReadOnlyConnectionString(boardPath);
+            using var connection = new SqliteConnection(connectionString);
+            connection.Open();
+            ValidateIntegrity(connection);
+            var tables = ReadTables(connection);
+            foreach (var table in RequiredTables)
+            {
+                if (!tables.Contains(table))
+                {
+                    throw InvalidBoard($"staged board is missing table {table}");
+                }
+            }
+
+            var schema = ReadSchemaVersion(connection);
+            if (schema > FleetInitializer.SchemaVersion)
+            {
+                throw new FleetException(
+                    $"backup board schema {schema} is newer than supported schema {FleetInitializer.SchemaVersion}",
+                    "unsupported_board_schema");
+            }
+
+            var attachments = plan.Entries
+                .Where(static entry => BackupPaths.IsAttachmentEntryPath(entry.Path))
+                .ToArray();
+            if (!tables.Contains("attachments"))
+            {
+                if (attachments.Length > 0)
+                {
+                    throw InvalidAttachment("archive contains attachments but the staged board has no attachments table");
+                }
+
+                return;
+            }
+
+            ValidateAttachmentRows(connection, stagingRoot, attachments);
+        }
+        catch (SqliteException exception)
+        {
+            throw InvalidBoard($"staged board database is invalid: {exception.Message}");
+        }
+    }
+
+    private static void ValidateIntegrity(SqliteConnection connection)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = "PRAGMA quick_check";
+        var result = command.ExecuteScalar() as string;
+        if (!string.Equals(result, "ok", StringComparison.Ordinal))
+        {
+            throw InvalidBoard("staged board failed its integrity check");
+        }
+    }
+
+    private static HashSet<string> ReadTables(SqliteConnection connection)
+    {
+        var tables = new HashSet<string>(StringComparer.Ordinal);
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT name FROM sqlite_master WHERE type = 'table'";
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+        {
+            _ = tables.Add(reader.GetString(0));
+        }
+
+        return tables;
+    }
+
+    private static int ReadSchemaVersion(SqliteConnection connection)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT value FROM meta WHERE key = 'schema'";
+        var raw = command.ExecuteScalar() as string;
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return 0;
+        }
+
+        if (!int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var version) || version < 0)
+        {
+            throw InvalidBoard("staged board schema value is invalid");
+        }
+
+        return version;
+    }
+
+    private void ValidateAttachmentRows(
+        SqliteConnection connection,
+        string stagingRoot,
+        IReadOnlyList<BackupArchiveEntry> attachments)
+    {
+        var expected = attachments.ToDictionary(static entry => entry.Path, StringComparer.Ordinal);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        using var command = connection.CreateCommand();
+        command.CommandText =
+            "SELECT id, task_id, byte_size, sha256, storage_path FROM attachments ORDER BY task_id, id";
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+        {
+            var id = reader.GetString(0);
+            var taskId = reader.GetString(1);
+            var byteSize = reader.GetInt64(2);
+            var sha256 = reader.GetString(3);
+            var storagePath = reader.GetString(4);
+            if (!AttachmentRules.IsSafeSegment(taskId))
+            {
+                throw InvalidAttachment("attachment row has an invalid task id");
+            }
+
+            if (!AttachmentRules.IsSafeSegment(id))
+            {
+                throw InvalidAttachment("attachment row has an invalid attachment id");
+            }
+
+            if (!string.Equals(storagePath, AttachmentRules.StoragePath(taskId, id), StringComparison.Ordinal))
+            {
+                throw InvalidAttachment($"attachment {id} has an unexpected storage path");
+            }
+
+            var archivePath = BackupPaths.AttachmentEntryPath(taskId, id);
+            if (!expected.TryGetValue(archivePath, out var entry))
+            {
+                throw InvalidAttachment($"staged board references missing attachment {archivePath}");
+            }
+
+            _ = seen.Add(archivePath);
+            if (byteSize != entry.Content.LongLength)
+            {
+                throw InvalidAttachment($"attachment {archivePath} size does not match its database row");
+            }
+
+            if (!string.Equals(sha256, AttachmentRules.ComputeSha256(entry.Content), StringComparison.Ordinal))
+            {
+                throw InvalidAttachment($"attachment {archivePath} checksum does not match its database row");
+            }
+
+            var stagedPath = Path.Combine(stagingRoot, "attachments", taskId, id);
+            if (!_files.FileExists(stagedPath))
+            {
+                throw InvalidAttachment($"staged attachment is missing: {archivePath}");
+            }
+
+            if (!_files.ReadAllBytes(stagedPath).AsSpan().SequenceEqual(entry.Content))
+            {
+                throw InvalidAttachment($"staged attachment bytes do not match the archive: {archivePath}");
+            }
+        }
+
+        if (seen.Count != expected.Count)
+        {
+            var missing = expected.Keys.First(path => !seen.Contains(path));
+            throw InvalidAttachment($"staged board has no row for attachment {missing}");
+        }
+    }
+
+    private static FleetException InvalidBoard(string message) =>
+        new(message, "invalid_backup_board");
+
+    private static FleetException InvalidAttachment(string message) =>
+        new(message, "invalid_backup_attachment");
+}
+
+/// <summary>
+/// Target adapter for import. Inspection is read-only; apply migrates the
+/// staged board (attachments schema, schema marker, and active lease reset)
+/// and moves validated staged artifacts into place, rolling back every moved
+/// artifact and created directory when a move fails.
+/// </summary>
+public sealed class SqliteBoardImportTarget : IBoardImportTarget
+{
+    private const string CreateAttachmentsTableSql =
+        """
+        CREATE TABLE IF NOT EXISTS "attachments" (
+            "id" TEXT NOT NULL CONSTRAINT "PK_attachments" PRIMARY KEY,
+            "task_id" TEXT NOT NULL,
+            "original_file_name" TEXT NOT NULL,
+            "display_name" TEXT NOT NULL,
+            "media_type" TEXT NOT NULL,
+            "byte_size" INTEGER NOT NULL,
+            "sha256" TEXT NOT NULL,
+            "created_at" TEXT NOT NULL,
+            "storage_path" TEXT NOT NULL
+        )
+        """;
+
+    private const string CreateAttachmentsIndexSql =
+        """CREATE INDEX IF NOT EXISTS "idx_attachments_task" ON "attachments" ("task_id")""";
+
+    private const string ResetClaimsSql =
+        """
+        UPDATE tasks SET status = 'ready' WHERE status = 'doing';
+        UPDATE tasks SET owner = NULL, owner_session = NULL, lease_until = NULL, worktree = NULL;
+        UPDATE reviews SET session = NULL;
+        UPDATE verifications SET session = NULL
+        """;
+
+    private readonly IBackupFileSystem _files;
+
+    public SqliteBoardImportTarget()
+        : this(new SystemBackupFileSystem())
+    {
+    }
+
+    internal SqliteBoardImportTarget(IBackupFileSystem files) => _files = files;
+
+    public BackupImportTargetState Inspect(string root)
+    {
+        var boardExists = _files.FileExists(FleetRoot.BoardPath(root));
+        var attachmentsDirectory = Path.Combine(root, FleetRoot.FleetDir, AttachmentRules.DirectoryName);
+        var attachmentsExist = _files.DirectoryExists(attachmentsDirectory)
+                               && _files.GetFileSystemEntries(attachmentsDirectory).Count > 0;
+        var durableStateExists = FleetBackupFormat.DurableFiles.Any(name =>
+                                     _files.FileExists(TargetPath(root, name)))
+                                 || _files.FileExists(FleetRoot.ConfigPath(root));
+        return new BackupImportTargetState
+        {
+            BoardExists = boardExists,
+            AttachmentsExist = attachmentsExist,
+            DurableStateExists = durableStateExists,
+        };
+    }
+
+    public void Apply(string root, string stagingRoot, BackupImportPlan plan)
+    {
+        var moves = new List<(string Source, string Destination)>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var entry in plan.Entries)
+        {
+            var path = BackupPaths.RequireAllowedEntryPath(entry.Path, plan.Manifest.IncludesConfig);
+            if (!seen.Add(path))
+            {
+                throw new FleetException($"duplicate backup entry: {path}", "invalid_backup_entry");
+            }
+
+            var source = Path.Combine(stagingRoot, path.Replace('/', Path.DirectorySeparatorChar));
+            if (!_files.FileExists(source))
+            {
+                throw new FleetException($"staged backup entry is missing: {path}", "backup_import_failed");
+            }
+
+            moves.Add((source, TargetPath(root, path)));
+        }
+
+        MigrateStagedBoard(stagingRoot);
+        var moved = new List<string>();
+        var createdDirectories = new List<string>();
+        try
+        {
+            foreach (var move in moves)
+            {
+                EnsureDirectory(Path.GetDirectoryName(move.Destination)!, createdDirectories);
+                _files.Move(move.Source, move.Destination);
+                moved.Add(move.Destination);
+            }
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            Rollback(moved, createdDirectories);
+            throw new FleetException($"cannot apply backup import: {exception.Message}", "backup_import_failed");
+        }
+    }
+
+    private void EnsureDirectory(string directory, List<string> createdDirectories)
+    {
+        var parent = Path.GetDirectoryName(directory);
+        if (parent is not null && !_files.DirectoryExists(parent))
+        {
+            EnsureDirectory(parent, createdDirectories);
+        }
+
+        if (!_files.DirectoryExists(directory))
+        {
+            _files.CreateDirectory(directory);
+            createdDirectories.Add(directory);
+        }
+    }
+
+    private void Rollback(List<string> moved, List<string> createdDirectories)
+    {
+        foreach (var destination in moved)
+        {
+            _files.DeleteFile(destination);
+        }
+
+        for (var index = createdDirectories.Count - 1; index >= 0; index--)
+        {
+            _files.DeleteDirectory(createdDirectories[index]);
+        }
+    }
+
+    private static void MigrateStagedBoard(string stagingRoot)
+    {
+        var boardPath = Path.Combine(stagingRoot, FleetBackupFormat.BoardSnapshotPath);
+        try
+        {
+            var connectionString = new SqliteConnectionStringBuilder
+            {
+                DataSource = boardPath,
+                Mode = SqliteOpenMode.ReadWrite,
+                Pooling = false,
+            }.ToString();
+            using var connection = new SqliteConnection(connectionString);
+            connection.Open();
+            using var transaction = connection.BeginTransaction();
+            Execute(connection, transaction, CreateAttachmentsTableSql);
+            Execute(connection, transaction, CreateAttachmentsIndexSql);
+            Execute(connection, transaction, ResetClaimsSql);
+            Execute(
+                connection,
+                transaction,
+                $"INSERT INTO meta (key, value) VALUES ('schema', '{FleetInitializer.SchemaVersion.ToString(CultureInfo.InvariantCulture)}') ON CONFLICT(key) DO UPDATE SET value = excluded.value");
+            transaction.Commit();
+        }
+        catch (SqliteException exception)
+        {
+            throw new FleetException($"cannot migrate staged board: {exception.Message}", "backup_import_failed");
+        }
+    }
+
+    private static void Execute(SqliteConnection connection, SqliteTransaction transaction, string sql)
+    {
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = sql;
+        _ = command.ExecuteNonQuery();
+    }
+
+    private static string TargetPath(string root, string archivePath) =>
+        Path.Combine(root, FleetRoot.FleetDir, archivePath.Replace('/', Path.DirectorySeparatorChar));
 }

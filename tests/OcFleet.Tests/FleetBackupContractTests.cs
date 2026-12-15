@@ -1,4 +1,7 @@
+using System.IO.Compression;
+using System.Text;
 using System.Text.Json;
+using Microsoft.Data.Sqlite;
 using OcFleet.Core;
 
 namespace OcFleet.Tests;
@@ -163,6 +166,11 @@ public sealed class FleetBackupContractTests
             "new SqliteBoardSnapshotPort(",
             "new SqliteBackupAttachmentReader(",
             "new ZipBackupArchive(",
+            "new ZipBackupArchiveReader(",
+            "new BackupArchiveValidator(",
+            "new SqliteBackupStagedBoardValidator(",
+            "new SqliteBoardImportTarget(",
+            "new FileBackupLock(",
         };
 
         // Act
@@ -177,6 +185,976 @@ public sealed class FleetBackupContractTests
 
         // Assert
         Assert.Equal(["src/OcFleet.Engine/Program.cs"], owners);
+    }
+
+    // Boundary kind (R-0003): contract test for the archive reader adapter.
+    [Fact]
+    public void ArchiveReaderReadsManifestAndPayloadEntriesFromARealArchive()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        BackupArchiveEntry[] entries =
+        [
+            new("rules.json", "rules"u8.ToArray()),
+            new("board.sqlite3", "board"u8.ToArray()),
+        ];
+        var plan = BackupArchivePlan.Create(entries, includesConfig: false, warnings: []);
+        var archive = Path.Combine(temp.Root, "fleet.zip");
+        new ZipBackupArchive().Write(archive, plan);
+        var reader = new ZipBackupArchiveReader();
+
+        // Act
+        var contents = reader.Read(archive);
+
+        // Assert
+        Assert.Equal(plan.ManifestBytes, contents.ManifestBytes);
+        Assert.Equal(["board.sqlite3", "rules.json"], contents.Entries.Select(entry => entry.Path));
+        Assert.Equal("board"u8.ToArray(), contents.Entries[0].Content);
+    }
+
+    // Boundary kind (R-0003): contract test for the archive reader extractor.
+    [Fact]
+    public void ArchiveReaderExtractsPlannedEntriesUnderTheStagingRoot()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var staging = Path.Combine(temp.Root, "staging");
+        var exportPlan = BackupArchivePlan.Create(
+            [
+                new BackupArchiveEntry("board.sqlite3", "board"u8.ToArray()),
+                new BackupArchiveEntry("attachments/T-0001/A-1", "bytes"u8.ToArray()),
+            ],
+            includesConfig: false,
+            warnings: []);
+        var plan = new BackupImportPlan
+        {
+            Manifest = exportPlan.Manifest,
+            Entries = exportPlan.Entries,
+        };
+        var reader = new ZipBackupArchiveReader();
+
+        // Act
+        reader.Extract(plan, staging);
+
+        // Assert
+        Assert.Equal("board", File.ReadAllText(Path.Combine(staging, "board.sqlite3")));
+        Assert.Equal("bytes", File.ReadAllText(Path.Combine(staging, "attachments", "T-0001", "A-1")));
+    }
+
+    // Boundary kind (R-0003): contract test for the archive reader cleanup.
+    [Fact]
+    public void ArchiveReaderCleanupRemovesTheStagingTreeAndIgnoresMissingTrees()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var staging = Path.Combine(temp.Root, "staging");
+        Directory.CreateDirectory(Path.Combine(staging, "nested"));
+        File.WriteAllText(Path.Combine(staging, "nested", "file.txt"), "x");
+        var reader = new ZipBackupArchiveReader();
+
+        // Act
+        reader.CleanupStaging(staging);
+
+        // Assert
+        Assert.False(Directory.Exists(staging));
+    }
+
+    // Boundary kind (R-0003): contract test for the archive reader cleanup.
+    [Fact]
+    public void ArchiveReaderCleanupAcceptsAnAbsentStagingTree()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var staging = Path.Combine(temp.Root, "missing");
+        var reader = new ZipBackupArchiveReader();
+
+        // Act
+        var exception = Record.Exception(() => reader.CleanupStaging(staging));
+
+        // Assert
+        Assert.Null(exception);
+    }
+
+    // Boundary kind (R-0003): contract test for the archive reader adapter.
+    [Fact]
+    public void ArchiveReaderRejectsABlankArchivePath()
+    {
+        // Arrange
+        var reader = new ZipBackupArchiveReader();
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => reader.Read("  "));
+
+        // Assert
+        Assert.Equal("invalid_params", error.Code);
+    }
+
+    // Boundary kind (R-0003): contract test for the archive reader adapter.
+    [Fact]
+    public void ArchiveReaderRejectsABlankStagingRoot()
+    {
+        // Arrange
+        var reader = new ZipBackupArchiveReader();
+        var exportPlan = BackupArchivePlan.Create(
+            [new BackupArchiveEntry("board.sqlite3", "board"u8.ToArray())],
+            includesConfig: false,
+            warnings: []);
+        var plan = new BackupImportPlan { Manifest = exportPlan.Manifest, Entries = exportPlan.Entries };
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => reader.Extract(plan, "  "));
+
+        // Assert
+        Assert.Equal("invalid_params", error.Code);
+    }
+
+    // Boundary kind (R-0003): contract test for the archive reader adapter.
+    [Fact]
+    public void ArchiveReaderCleanupRejectsABlankStagingRoot()
+    {
+        // Arrange
+        var reader = new ZipBackupArchiveReader();
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => reader.CleanupStaging("  "));
+
+        // Assert
+        Assert.Equal("invalid_params", error.Code);
+    }
+
+    // Boundary kind (R-0003): contract test for the archive reader adapter.
+    [Fact]
+    public void ArchiveReaderWrapsNonZipFilesAsReadFailures()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var archive = Path.Combine(temp.Root, "not.zip");
+        File.WriteAllText(archive, "not a zip file");
+        var reader = new ZipBackupArchiveReader();
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => reader.Read(archive));
+
+        // Assert
+        Assert.Equal("backup_read_failed", error.Code);
+    }
+
+    // Boundary kind (R-0003): contract test for the archive reader adapter.
+    [Fact]
+    public void ArchiveReaderRejectsAnArchiveWithoutManifest()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var archive = Path.Combine(temp.Root, "missing-manifest.zip");
+        WriteZip(archive, ("rules.json", "rules"u8.ToArray(), 0));
+        var reader = new ZipBackupArchiveReader();
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => reader.Read(archive));
+
+        // Assert
+        Assert.Equal("invalid_backup_manifest", error.Code);
+    }
+
+    // Boundary kind (R-0003): contract test for the archive reader adapter.
+    [Theory]
+    [InlineData("path")]
+    [InlineData("directory")]
+    [InlineData("symlink")]
+    public void ArchiveReaderRejectsUnsafeArchiveEntries(string kind)
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var archive = Path.Combine(temp.Root, $"{kind}.zip");
+        if (kind == "path")
+        {
+            WriteZip(archive, ("../escape.txt", "x"u8.ToArray(), 0));
+        }
+        else if (kind == "directory")
+        {
+            WriteZip(archive, ("folder", "x"u8.ToArray(), 0x4000 << 16));
+        }
+        else
+        {
+            WriteZip(archive, ("link", "target"u8.ToArray(), unchecked((int)(0xA000u << 16))));
+        }
+
+        var reader = new ZipBackupArchiveReader();
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => reader.Read(archive));
+
+        // Assert
+        Assert.Equal("invalid_backup_entry", error.Code);
+    }
+
+    // Boundary kind (R-0003): contract test for the archive reader adapter.
+    [Fact]
+    public void ArchiveReaderRejectsDuplicateZipEntryNames()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var archive = Path.Combine(temp.Root, "duplicate.zip");
+        using (var stream = File.Create(archive))
+        using (var zip = new ZipArchive(stream, ZipArchiveMode.Create))
+        {
+            WriteEntry(zip, "rules.json", "one"u8.ToArray());
+            WriteEntry(zip, "rules.json", "two"u8.ToArray());
+        }
+
+        var reader = new ZipBackupArchiveReader();
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => reader.Read(archive));
+
+        // Assert
+        Assert.Equal("invalid_backup_entry", error.Code);
+    }
+
+    // Boundary kind (R-0003): contract test for the archive reader adapter.
+    [Fact]
+    public void ArchiveReaderRejectsTooManyZipEntries()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var archive = Path.Combine(temp.Root, "many.zip");
+        WriteZip(
+            archive,
+            ("manifest.json", "{}"u8.ToArray(), 0),
+            ("rules.json", "a"u8.ToArray(), 0),
+            ("RULES.md", "b"u8.ToArray(), 0));
+        var reader = new ZipBackupArchiveReader(new BackupLimits { MaxEntries = 1 });
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => reader.Read(archive));
+
+        // Assert
+        Assert.Equal("backup_limit_exceeded", error.Code);
+    }
+
+    // Boundary kind (R-0003): contract test for the archive reader adapter.
+    [Fact]
+    public void ArchiveReaderRejectsAnOversizedZipEntry()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var archive = Path.Combine(temp.Root, "large.zip");
+        WriteZip(archive, ("rules.json", "abc"u8.ToArray(), 0));
+        var reader = new ZipBackupArchiveReader(new BackupLimits { MaxEntryBytes = 2 });
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => reader.Read(archive));
+
+        // Assert
+        Assert.Equal("backup_limit_exceeded", error.Code);
+    }
+
+    // Boundary kind (R-0003): contract test for the archive reader adapter.
+    [Fact]
+    public void ArchiveReaderRejectsATotalSizeOverflow()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var archive = Path.Combine(temp.Root, "total.zip");
+        WriteZip(
+            archive,
+            ("rules.json", "ab"u8.ToArray(), 0),
+            ("RULES.md", "cd"u8.ToArray(), 0));
+        var reader = new ZipBackupArchiveReader(
+            new BackupLimits { MaxEntryBytes = 10, MaxTotalBytes = 3 });
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => reader.Read(archive));
+
+        // Assert
+        Assert.Equal("backup_limit_exceeded", error.Code);
+    }
+
+    // Boundary kind (R-0003): contract test for the archive reader extractor.
+    [Fact]
+    public void ArchiveReaderExtractReplacesAnExistingStaleStagingTree()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var staging = Path.Combine(temp.Root, "staging");
+        Directory.CreateDirectory(staging);
+        File.WriteAllText(Path.Combine(staging, "stale.txt"), "stale");
+        var exportPlan = BackupArchivePlan.Create(
+            [new BackupArchiveEntry("board.sqlite3", "board"u8.ToArray())],
+            includesConfig: false,
+            warnings: []);
+        var plan = new BackupImportPlan { Manifest = exportPlan.Manifest, Entries = exportPlan.Entries };
+        var reader = new ZipBackupArchiveReader();
+
+        // Act
+        reader.Extract(plan, staging);
+
+        // Assert
+        Assert.False(File.Exists(Path.Combine(staging, "stale.txt")));
+        Assert.Equal("board", File.ReadAllText(Path.Combine(staging, "board.sqlite3")));
+    }
+
+    // Boundary kind (R-0003): contract test for the archive reader extractor.
+    [Fact]
+    public void ArchiveReaderExtractRejectsAnUnsafePlanEntryAndCleansStaging()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var staging = Path.Combine(temp.Root, "staging");
+        var plan = new BackupImportPlan
+        {
+            Manifest = new BackupManifest(),
+            Entries = [new BackupArchiveEntry("../escape", "x"u8.ToArray())],
+        };
+        var reader = new ZipBackupArchiveReader();
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => reader.Extract(plan, staging));
+
+        // Assert
+        Assert.Equal("invalid_backup_entry", error.Code);
+        Assert.False(Directory.Exists(staging));
+    }
+
+    // Boundary kind (R-0003): contract test for the archive extractor adapter.
+    [Fact]
+    public void ArchiveReaderExtractRejectsDuplicatePlanEntries()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var staging = Path.Combine(temp.Root, "staging");
+        var entry = new BackupArchiveEntry("rules.json", "x"u8.ToArray());
+        var plan = new BackupImportPlan
+        {
+            Manifest = new BackupManifest(),
+            Entries = [entry, entry],
+        };
+        var reader = new ZipBackupArchiveReader();
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => reader.Extract(plan, staging));
+
+        // Assert
+        Assert.Equal("invalid_backup_entry", error.Code);
+        Assert.False(Directory.Exists(staging));
+    }
+
+    // Boundary kind (R-0003): contract test for the archive extractor adapter.
+    [Fact]
+    public void ArchiveReaderExtractRejectsAnEntryWithoutContent()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var staging = Path.Combine(temp.Root, "staging");
+        var plan = new BackupImportPlan
+        {
+            Manifest = new BackupManifest(),
+            Entries = [new BackupArchiveEntry("rules.json", null!)],
+        };
+        var reader = new ZipBackupArchiveReader();
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => reader.Extract(plan, staging));
+
+        // Assert
+        Assert.Equal("invalid_backup_entry", error.Code);
+        Assert.False(Directory.Exists(staging));
+    }
+
+    // Boundary kind (R-0003): contract test for the archive extractor adapter.
+    [Fact]
+    public void ArchiveReaderExtractWrapsIoFailuresAndCleansUp()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var stagingFile = Path.Combine(temp.Root, "staging-file");
+        File.WriteAllText(stagingFile, "occupied");
+        var exportPlan = BackupArchivePlan.Create(
+            [new BackupArchiveEntry("board.sqlite3", "board"u8.ToArray())],
+            includesConfig: false,
+            warnings: []);
+        var plan = new BackupImportPlan { Manifest = exportPlan.Manifest, Entries = exportPlan.Entries };
+        var reader = new ZipBackupArchiveReader();
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => reader.Extract(plan, stagingFile));
+
+        // Assert
+        Assert.Equal("backup_extract_failed", error.Code);
+        Assert.True(File.Exists(stagingFile));
+    }
+
+    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    [Fact]
+    public void StagedBoardValidatorAcceptsAValidBoardAndMatchingAttachment()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var bytes = "attachment bytes"u8.ToArray();
+        CreateStagingBoard(temp.Root);
+        InsertAttachment(temp.Root, "T-0001", "A-1", bytes);
+        WriteStagedBytes(temp.Root, "attachments/T-0001/A-1", bytes);
+        var plan = ImportPlan(AttachmentEntry("T-0001", "A-1", bytes));
+        var validator = new SqliteBackupStagedBoardValidator();
+
+        // Act
+        var exception = Record.Exception(() => validator.Validate(temp.Root, plan));
+
+        // Assert
+        Assert.Null(exception);
+    }
+
+    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    [Fact]
+    public void StagedBoardValidatorAcceptsALegacyBoardWithoutAttachmentsTable()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        CreateStagingBoard(temp.Root);
+        ExecuteSql(Path.Combine(temp.Root, "board.sqlite3"), "DROP TABLE attachments");
+        var plan = new BackupImportPlan { Manifest = new BackupManifest(), Entries = [] };
+        var validator = new SqliteBackupStagedBoardValidator();
+
+        // Act
+        var exception = Record.Exception(() => validator.Validate(temp.Root, plan));
+
+        // Assert
+        Assert.Null(exception);
+    }
+
+    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    [Fact]
+    public void StagedBoardValidatorAcceptsLegacyMetaWithoutSchemaVersion()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        CreateStagingBoard(temp.Root);
+        ExecuteSql(Path.Combine(temp.Root, "board.sqlite3"), "DELETE FROM meta WHERE key = 'schema'");
+        var plan = new BackupImportPlan { Manifest = new BackupManifest(), Entries = [] };
+        var validator = new SqliteBackupStagedBoardValidator();
+
+        // Act
+        var exception = Record.Exception(() => validator.Validate(temp.Root, plan));
+
+        // Assert
+        Assert.Null(exception);
+    }
+
+    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    [Fact]
+    public void StagedBoardValidatorAcceptsBlankSchemaMetaAsLegacy()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        CreateStagingBoard(temp.Root);
+        ExecuteSql(Path.Combine(temp.Root, "board.sqlite3"), "UPDATE meta SET value = '  ' WHERE key = 'schema'");
+        var plan = new BackupImportPlan { Manifest = new BackupManifest(), Entries = [] };
+        var validator = new SqliteBackupStagedBoardValidator();
+
+        // Act
+        var exception = Record.Exception(() => validator.Validate(temp.Root, plan));
+
+        // Assert
+        Assert.Null(exception);
+    }
+
+    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    [Fact]
+    public void StagedBoardValidatorRejectsABlankStagingRoot()
+    {
+        // Arrange
+        var validator = new SqliteBackupStagedBoardValidator();
+        var plan = new BackupImportPlan { Manifest = new BackupManifest(), Entries = [] };
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => validator.Validate("  ", plan));
+
+        // Assert
+        Assert.Equal("invalid_params", error.Code);
+    }
+
+    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    [Fact]
+    public void StagedBoardValidatorRejectsAMissingBoardFile()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var validator = new SqliteBackupStagedBoardValidator();
+        var plan = new BackupImportPlan { Manifest = new BackupManifest(), Entries = [] };
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
+
+        // Assert
+        Assert.Equal("invalid_backup_board", error.Code);
+    }
+
+    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    [Fact]
+    public void StagedBoardValidatorRejectsCorruptSqliteFiles()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        File.WriteAllText(Path.Combine(temp.Root, "board.sqlite3"), "not a database");
+        var validator = new SqliteBackupStagedBoardValidator();
+        var plan = new BackupImportPlan { Manifest = new BackupManifest(), Entries = [] };
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
+
+        // Assert
+        Assert.Equal("invalid_backup_board", error.Code);
+    }
+
+    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    [Fact]
+    public void StagedBoardValidatorRejectsCorruptedDatabasePages()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        CreateStagingBoard(temp.Root);
+        var boardPath = Path.Combine(temp.Root, "board.sqlite3");
+        ExecuteSql(
+            boardPath,
+            "CREATE TABLE filler(x BLOB); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 120) INSERT INTO filler SELECT zeroblob(1000) FROM n;");
+        var page = Convert.ToInt32(Scalar(boardPath, "SELECT rootpage FROM sqlite_master WHERE name = 'filler'"), System.Globalization.CultureInfo.InvariantCulture);
+        var bytes = File.ReadAllBytes(boardPath);
+        var offset = ((page - 1) * 4096) + 10;
+        for (var index = 0; index < 100; index++)
+        {
+            bytes[offset + index] = 0xFF;
+        }
+
+        File.WriteAllBytes(boardPath, bytes);
+        var validator = new SqliteBackupStagedBoardValidator();
+        var plan = new BackupImportPlan { Manifest = new BackupManifest(), Entries = [] };
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
+
+        // Assert
+        Assert.Equal("invalid_backup_board", error.Code);
+    }
+
+    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    [Fact]
+    public void StagedBoardValidatorRejectsAMissingRequiredTable()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        CreateStagingBoard(temp.Root);
+        ExecuteSql(Path.Combine(temp.Root, "board.sqlite3"), "DROP TABLE tasks");
+        var validator = new SqliteBackupStagedBoardValidator();
+        var plan = new BackupImportPlan { Manifest = new BackupManifest(), Entries = [] };
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
+
+        // Assert
+        Assert.Equal("invalid_backup_board", error.Code);
+    }
+
+    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    [Fact]
+    public void StagedBoardValidatorRejectsAFutureBoardSchemaVersion()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        CreateStagingBoard(temp.Root);
+        ExecuteSql(Path.Combine(temp.Root, "board.sqlite3"), "UPDATE meta SET value = '999' WHERE key = 'schema'");
+        var validator = new SqliteBackupStagedBoardValidator();
+        var plan = new BackupImportPlan { Manifest = new BackupManifest(), Entries = [] };
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
+
+        // Assert
+        Assert.Equal("unsupported_board_schema", error.Code);
+    }
+
+    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    [Theory]
+    [InlineData("not-a-number")]
+    [InlineData("-1")]
+    public void StagedBoardValidatorRejectsInvalidSchemaMetaValues(string value)
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        CreateStagingBoard(temp.Root);
+        ExecuteSql(Path.Combine(temp.Root, "board.sqlite3"), $"UPDATE meta SET value = '{value}' WHERE key = 'schema'");
+        var validator = new SqliteBackupStagedBoardValidator();
+        var plan = new BackupImportPlan { Manifest = new BackupManifest(), Entries = [] };
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
+
+        // Assert
+        Assert.Equal("invalid_backup_board", error.Code);
+    }
+
+    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    [Fact]
+    public void StagedBoardValidatorRejectsAttachmentsOnALegacyBoardWithoutTheTable()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        CreateStagingBoard(temp.Root);
+        ExecuteSql(Path.Combine(temp.Root, "board.sqlite3"), "DROP TABLE attachments");
+        var entry = AttachmentEntry("T-0001", "A-1", "bytes"u8.ToArray());
+        var plan = ImportPlan(entry);
+        var validator = new SqliteBackupStagedBoardValidator();
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
+
+        // Assert
+        Assert.Equal("invalid_backup_attachment", error.Code);
+    }
+
+    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    [Fact]
+    public void StagedBoardValidatorRejectsARowWithAnUnsafeTaskId()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        CreateStagingBoard(temp.Root);
+        InsertRawAttachment(temp.Root, "A-1", "../bad", ".fleet/attachments/../bad/A-1", 1, new string('0', 64));
+        var validator = new SqliteBackupStagedBoardValidator();
+        var plan = new BackupImportPlan { Manifest = new BackupManifest(), Entries = [] };
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
+
+        // Assert
+        Assert.Equal("invalid_backup_attachment", error.Code);
+    }
+
+    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    [Fact]
+    public void StagedBoardValidatorRejectsARowWithAnUnsafeAttachmentId()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        CreateStagingBoard(temp.Root);
+        InsertRawAttachment(temp.Root, "../bad", "T-0001", ".fleet/attachments/T-0001/A-1", 1, new string('0', 64));
+        var validator = new SqliteBackupStagedBoardValidator();
+        var plan = new BackupImportPlan { Manifest = new BackupManifest(), Entries = [] };
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
+
+        // Assert
+        Assert.Equal("invalid_backup_attachment", error.Code);
+    }
+
+    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    [Fact]
+    public void StagedBoardValidatorRejectsAnUnexpectedStoragePath()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var bytes = "bytes"u8.ToArray();
+        CreateStagingBoard(temp.Root);
+        InsertRawAttachment(temp.Root, "A-1", "T-0001", ".fleet/attachments/T-0001/other", bytes.LongLength, AttachmentRules.ComputeSha256(bytes));
+        WriteStagedBytes(temp.Root, "attachments/T-0001/A-1", bytes);
+        var validator = new SqliteBackupStagedBoardValidator();
+        var plan = ImportPlan(AttachmentEntry("T-0001", "A-1", bytes));
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
+
+        // Assert
+        Assert.Equal("invalid_backup_attachment", error.Code);
+    }
+
+    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    [Fact]
+    public void StagedBoardValidatorRejectsAttachmentRowWithoutArchiveEntry()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var bytes = "bytes"u8.ToArray();
+        CreateStagingBoard(temp.Root);
+        InsertAttachment(temp.Root, "T-0001", "A-1", bytes);
+        var validator = new SqliteBackupStagedBoardValidator();
+        var plan = new BackupImportPlan { Manifest = new BackupManifest(), Entries = [] };
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
+
+        // Assert
+        Assert.Equal("invalid_backup_attachment", error.Code);
+    }
+
+    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    [Fact]
+    public void StagedBoardValidatorRejectsAttachmentRowSizeMismatch()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var bytes = "bytes"u8.ToArray();
+        CreateStagingBoard(temp.Root);
+        InsertRawAttachment(temp.Root, "A-1", "T-0001", ".fleet/attachments/T-0001/A-1", bytes.LongLength + 1, AttachmentRules.ComputeSha256(bytes));
+        WriteStagedBytes(temp.Root, "attachments/T-0001/A-1", bytes);
+        var validator = new SqliteBackupStagedBoardValidator();
+        var plan = ImportPlan(AttachmentEntry("T-0001", "A-1", bytes));
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
+
+        // Assert
+        Assert.Equal("invalid_backup_attachment", error.Code);
+    }
+
+    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    [Fact]
+    public void StagedBoardValidatorRejectsAttachmentRowChecksumMismatch()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var bytes = "bytes"u8.ToArray();
+        CreateStagingBoard(temp.Root);
+        InsertRawAttachment(temp.Root, "A-1", "T-0001", ".fleet/attachments/T-0001/A-1", bytes.LongLength, new string('0', 64));
+        WriteStagedBytes(temp.Root, "attachments/T-0001/A-1", bytes);
+        var validator = new SqliteBackupStagedBoardValidator();
+        var plan = ImportPlan(AttachmentEntry("T-0001", "A-1", bytes));
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
+
+        // Assert
+        Assert.Equal("invalid_backup_attachment", error.Code);
+    }
+
+    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    [Fact]
+    public void StagedBoardValidatorRejectsMissingStagedAttachmentFile()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var bytes = "bytes"u8.ToArray();
+        CreateStagingBoard(temp.Root);
+        InsertAttachment(temp.Root, "T-0001", "A-1", bytes);
+        var validator = new SqliteBackupStagedBoardValidator();
+        var plan = ImportPlan(AttachmentEntry("T-0001", "A-1", bytes));
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
+
+        // Assert
+        Assert.Equal("invalid_backup_attachment", error.Code);
+    }
+
+    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    [Fact]
+    public void StagedBoardValidatorRejectsStagedAttachmentByteMismatch()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var bytes = "bytes"u8.ToArray();
+        CreateStagingBoard(temp.Root);
+        InsertAttachment(temp.Root, "T-0001", "A-1", bytes);
+        WriteStagedBytes(temp.Root, "attachments/T-0001/A-1", "other"u8.ToArray());
+        var validator = new SqliteBackupStagedBoardValidator();
+        var plan = ImportPlan(AttachmentEntry("T-0001", "A-1", bytes));
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
+
+        // Assert
+        Assert.Equal("invalid_backup_attachment", error.Code);
+    }
+
+    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    [Fact]
+    public void StagedBoardValidatorRejectsArchiveAttachmentWithoutBoardRow()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var bytes = "bytes"u8.ToArray();
+        CreateStagingBoard(temp.Root);
+        WriteStagedBytes(temp.Root, "attachments/T-0001/A-1", bytes);
+        var validator = new SqliteBackupStagedBoardValidator();
+        var plan = ImportPlan(AttachmentEntry("T-0001", "A-1", bytes));
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
+
+        // Assert
+        Assert.Equal("invalid_backup_attachment", error.Code);
+    }
+
+    // Boundary kind (R-0003): contract test for the backup lock adapter.
+    [Fact]
+    public void BackupLockRejectsAConcurrentAcquisition()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var lockPort = new FileBackupLock(TestFiles.FileSystem);
+        using var held = lockPort.Acquire(temp.Root);
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => lockPort.Acquire(temp.Root));
+
+        // Assert
+        Assert.Equal("backup_locked", error.Code);
+        Assert.True(File.Exists(FleetRoot.BackupLockPath(temp.Root)));
+    }
+
+    // Boundary kind (R-0003): contract test for the backup lock adapter.
+    [Fact]
+    public void BackupLockIsAcquiredAgainAfterDispose()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var lockPort = new FileBackupLock(TestFiles.FileSystem);
+        lockPort.Acquire(temp.Root).Dispose();
+
+        // Act
+        using var reacquired = lockPort.Acquire(temp.Root);
+
+        // Assert
+        Assert.NotNull(reacquired);
+        Assert.True(File.Exists(FleetRoot.BackupLockPath(temp.Root)));
+    }
+
+    private static BackupImportPlan ImportPlan(params BackupArchiveEntry[] entries) =>
+        new()
+        {
+            Manifest = new BackupManifest
+            {
+                Entries = entries
+                    .Select(static entry => new BackupManifestEntry
+                    {
+                        Path = entry.Path,
+                        ByteSize = entry.Content.LongLength,
+                        Sha256 = AttachmentRules.ComputeSha256(entry.Content),
+                    })
+                    .ToArray(),
+            },
+            Entries = entries,
+        };
+
+    private static BackupArchiveEntry AttachmentEntry(string taskId, string attachmentId, byte[] content) =>
+        new(BackupPaths.AttachmentEntryPath(taskId, attachmentId), content);
+
+    private static void CreateStagingBoard(string stagingRoot)
+    {
+        var boardRoot = Path.Combine(stagingRoot, "board-root");
+        new FleetDbContextFactory(boardRoot, create: true).EnsureCreated();
+        SqliteConnection.ClearAllPools();
+        var boardPath = Path.Combine(stagingRoot, "board.sqlite3");
+        File.Copy(FleetRoot.BoardPath(boardRoot), boardPath);
+        ExecuteSql(boardPath, "INSERT INTO meta (key, value) VALUES ('schema', '1')");
+    }
+
+    private static void InsertAttachment(string stagingRoot, string taskId, string attachmentId, byte[] bytes) =>
+        InsertRawAttachment(
+            stagingRoot,
+            attachmentId,
+            taskId,
+            AttachmentRules.StoragePath(taskId, attachmentId),
+            bytes.LongLength,
+            AttachmentRules.ComputeSha256(bytes));
+
+    private static void InsertRawAttachment(
+        string stagingRoot,
+        string attachmentId,
+        string taskId,
+        string storagePath,
+        long byteSize,
+        string sha256)
+    {
+        var path = Path.Combine(stagingRoot, "board.sqlite3");
+        using var connection = new SqliteConnection($"Data Source={path};Pooling=False");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText =
+            """
+            INSERT INTO attachments (id, task_id, original_file_name, display_name, media_type, byte_size, sha256, created_at, storage_path)
+            VALUES ($id, $task_id, 'file.txt', 'file.txt', 'text/plain', $byte_size, $sha256, '2026-01-01T00:00:00Z', $storage_path)
+            """;
+        command.Parameters.AddWithValue("$id", attachmentId);
+        command.Parameters.AddWithValue("$task_id", taskId);
+        command.Parameters.AddWithValue("$byte_size", byteSize);
+        command.Parameters.AddWithValue("$sha256", sha256);
+        command.Parameters.AddWithValue("$storage_path", storagePath);
+        _ = command.ExecuteNonQuery();
+    }
+
+    private static void ExecuteSql(string path, string sql)
+    {
+        using var connection = new SqliteConnection($"Data Source={path};Pooling=False");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        _ = command.ExecuteNonQuery();
+    }
+
+    private static object Scalar(string path, string sql)
+    {
+        using var connection = new SqliteConnection($"Data Source={path};Mode=ReadOnly;Pooling=False");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        return command.ExecuteScalar()!;
+    }
+
+    private static void WriteStagedBytes(string root, string relativePath, byte[] bytes)
+    {
+        var path = Path.Combine(root, relativePath.Replace('/', Path.DirectorySeparatorChar));
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllBytes(path, bytes);
+    }
+
+    private static void WriteZip(string path, params (string Name, byte[] Content, int Attributes)[] entries)
+    {
+        using var stream = File.Create(path);
+        using var zip = new ZipArchive(stream, ZipArchiveMode.Create);
+        foreach (var entry in entries)
+        {
+            var archiveEntry = zip.CreateEntry(entry.Name);
+            archiveEntry.ExternalAttributes = entry.Attributes;
+            using var output = archiveEntry.Open();
+            output.Write(entry.Content, 0, entry.Content.Length);
+        }
+    }
+
+    private static void WriteEntry(ZipArchive archive, string name, byte[] content)
+    {
+        var entry = archive.CreateEntry(name);
+        using var output = entry.Open();
+        output.Write(content, 0, content.Length);
+    }
+
+    private sealed class TempDirectory : IDisposable
+    {
+        public TempDirectory()
+        {
+            Root = Path.Combine(
+                Path.GetTempPath(),
+                "oc-fleet-backup-contract-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(Root);
+        }
+
+        public string Root { get; }
+
+        public void Dispose()
+        {
+            SqliteConnection.ClearAllPools();
+            try
+            {
+                Directory.Delete(Root, recursive: true);
+            }
+            catch (IOException)
+            {
+                // A leftover temporary directory is harmless.
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // A leftover temporary directory is harmless.
+            }
+        }
     }
 
     private static string[] ProductionSources()

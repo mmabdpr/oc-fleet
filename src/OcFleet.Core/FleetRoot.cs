@@ -24,6 +24,8 @@ public static class FleetRoot
     public const string SyncEventsName = "events.jsonl";
     public const string SyncStateName = "state.json";
     public const string SyncLockName = "sync.lock";
+    public const string BackupLockName = "backup.lock";
+    public const string BackupStagingDirName = "staging";
 
     public static string Find(string? explicitRoot, IGitProbe git, IFleetFileSystem files) =>
         Find(
@@ -111,6 +113,12 @@ public static class FleetRoot
     }
 
     public static string BoardPath(string root) => Path.Combine(root, FleetDir, DbName);
+
+    public static string FleetDirPath(string root) => Path.Combine(root, FleetDir);
+
+    public static string BackupLockPath(string root) => Path.Combine(root, FleetDir, BackupLockName);
+
+    public static string BackupStagingPath(string root) => Path.Combine(root, FleetDir, BackupStagingDirName);
 
     public static string ConfigPath(string root) => Path.Combine(root, FleetDir, ConfigName);
 

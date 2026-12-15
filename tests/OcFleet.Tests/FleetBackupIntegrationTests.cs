@@ -2,6 +2,7 @@ using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.Data.Sqlite;
 using OcFleet.Core;
 using TaskStatus = OcFleet.Core.TaskStatus;
@@ -780,6 +781,630 @@ public sealed class FleetBackupIntegrationTests
         Assert.Equal(FleetRoot.RulesName, entry.Path);
         Assert.Equal(bytes, entry.Content);
     }
+
+    // Boundary kind (R-0003): true external-boundary integration test.
+    [Fact]
+    public void ImportRestoresAllDurableStateAndResetsActiveClaimsIntoAnEmptyRoot()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var sourceRoot = Path.Combine(temp.Root, "source");
+        Directory.CreateDirectory(sourceRoot);
+        var board = CreateBoard(sourceRoot);
+        var active = board.AddTask(new AddTaskRequest
+        {
+            Title = "Active claim",
+            Acceptance = "imported",
+            Ready = true,
+            Touches = ["src/App.cs"],
+        });
+        var done = board.AddTask(new AddTaskRequest
+        {
+            Title = "Completed work",
+            Acceptance = "verified",
+            Ready = true,
+        });
+        var archived = board.AddTask(new AddTaskRequest
+        {
+            Title = "Archived work",
+            Acceptance = "cancelled",
+            Ready = true,
+        });
+        _ = board.AddAssumption("Keep import validation read-only", "boundary", active.Id, true, "fleet");
+        var activeAttachmentBytes = "active attachment"u8.ToArray();
+        var activeAttachment = board.AddAttachment(new AddAttachmentRequest
+        {
+            TaskId = active.Id,
+            FileName = "active.txt",
+            MediaType = "text/plain",
+            Content = activeAttachmentBytes,
+        });
+        var doneAttachmentBytes = "done attachment"u8.ToArray();
+        var doneAttachment = board.AddAttachment(new AddAttachmentRequest
+        {
+            TaskId = done.Id,
+            FileName = "done.txt",
+            MediaType = "text/plain",
+            Content = doneAttachmentBytes,
+        });
+        var clock = TestClocks.Real();
+        var files = TestFiles.FileSystem;
+        var rule = new FleetRules(sourceRoot, clock, files).Add("Import rule", "Restore durable state exactly.");
+        _ = new FleetRuleReviews(sourceRoot, clock, files).MarkReviewed();
+        _ = new FleetBoardReviews(sourceRoot, clock, TestBoards.Source(new SystemGitProbe()), files).SetTask(active.Id);
+        var postmortem = new FleetPostmortems(sourceRoot, clock, files).Add(new PostmortemInput
+        {
+            Title = "Import postmortem",
+            RootCause = "missing validation",
+            Resolution = "strict preflight",
+            RuleIds = [rule.Id],
+        });
+        _ = new FleetArchives(sourceRoot, clock, files).Archive(
+            archived.Id,
+            TaskStatus.Cancelled,
+            "completed export coverage",
+            "fleet");
+        _ = new FleetDeliveries(sourceRoot, clock, files).Save(new DeliveryRecord
+        {
+            TaskId = done.Id,
+            Branch = $"fleet/{done.Id}",
+        });
+        var sync = new FleetSyncStore(sourceRoot, clock, files);
+        sync.SaveConfig(new FleetSyncConfig { Enabled = true, Provider = "github" });
+        sync.SaveLinks(new SyncLinkBook());
+        sync.SaveState(new SyncState { LastResult = "ok" });
+        sync.AppendEvent(new SyncEvent { At = "2026-01-01T00:00:00Z", Kind = "imported" });
+        new FleetConfig { BaseBranch = "main", OpencodeBin = "/workspace/tools/opencode" }.Save(sourceRoot, files);
+
+        const string owner = "worker-owner";
+        const string ownerSession = "ses_owner";
+        const string reviewSession = "ses_review";
+        const string verifySession = "ses_verify";
+        var worktree = Path.Combine(sourceRoot, ".fleet", "worktrees", active.Id);
+        using (var database = new FleetDbContextFactory(sourceRoot).Create())
+        {
+            var activeEntity = database.Tasks.Single(item => item.Id == active.Id);
+            activeEntity.Status = TaskStatus.Doing;
+            activeEntity.Owner = owner;
+            activeEntity.OwnerSession = ownerSession;
+            activeEntity.LeaseUntil = "2026-01-01T01:00:00Z";
+            activeEntity.Worktree = worktree;
+            activeEntity.Branch = $"fleet/{active.Id}";
+            activeEntity.Attempts = 2;
+            var doneEntity = database.Tasks.Single(item => item.Id == done.Id);
+            doneEntity.Status = TaskStatus.Done;
+            doneEntity.CompletedAt = "2026-01-01T02:00:00Z";
+            doneEntity.Branch = $"fleet/{done.Id}";
+            doneEntity.HeadSha = "abc123";
+            database.Reviews.Add(new ReviewEntity
+            {
+                TaskId = done.Id,
+                At = "2026-01-01T00:00:00Z",
+                ModelFamily = "primary",
+                ModelId = "reviewer-model",
+                Verdict = ReviewVerdict.Approve,
+                Summary = "looks good",
+                Findings = "none",
+                Session = reviewSession,
+                HeadSha = "abc123",
+            });
+            database.Verifications.Add(new VerificationEntity
+            {
+                TaskId = done.Id,
+                At = "2026-01-01T00:00:00Z",
+                Status = VerificationStatus.Pass,
+                Evidence = "tests pass",
+                Session = verifySession,
+                HeadSha = "abc123",
+            });
+            database.LogEvent(clock, active.Id, "note", "fleet", new { keep = "visible" });
+            _ = database.SaveChanges();
+        }
+
+        var archive = Path.Combine(temp.Root, "exports", "fleet.zip");
+        var exportResult = FleetBackupExport.Execute(
+            archive,
+            new ExportFleetQuery { Root = sourceRoot, IncludeConfig = true },
+            CreateHandler(),
+            new ZipBackupArchive());
+        var expectedFiles = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        foreach (var name in FleetBackupFormat.DurableFiles.Append(FleetRoot.ConfigName))
+        {
+            var sourcePath = Path.Combine(sourceRoot, FleetRoot.FleetDir, name.Replace('/', Path.DirectorySeparatorChar));
+            if (File.Exists(sourcePath))
+            {
+                expectedFiles[name] = File.ReadAllBytes(sourcePath);
+            }
+        }
+
+        byte[] snapshotBytes;
+        using (var archiveFile = ZipFile.OpenRead(archive))
+        {
+            snapshotBytes = ReadEntry(archiveFile, FleetBackupFormat.BoardSnapshotPath);
+        }
+
+        using var snapshot = SnapshotDatabase.Open(snapshotBytes);
+        var snapshotEventCount = (long)Scalar(snapshot.Connection, "SELECT COUNT(*) FROM events")!;
+        var targetRoot = Path.Combine(temp.Root, "target");
+        Directory.CreateDirectory(targetRoot);
+
+        // Act
+        var result = ExecuteImport(archive, targetRoot);
+
+        // Assert
+        Assert.Equal(archive, result.Archive);
+        Assert.Equal(FleetBackupFormat.Schema, result.Schema);
+        Assert.Equal(FleetBackupFormat.Format, result.Format);
+        Assert.True(result.IncludesConfig);
+        Assert.Equal([FleetBackupFormat.ConfigWarning], result.Warnings);
+        Assert.Equal(exportResult.Entries.Select(entry => entry.Path), result.Entries.Select(entry => entry.Path));
+        Assert.False(Directory.Exists(FleetRoot.BackupStagingPath(targetRoot)));
+        foreach (var name in FleetBackupFormat.DurableFiles.Append(FleetRoot.ConfigName))
+        {
+            var targetPath = Path.Combine(targetRoot, FleetRoot.FleetDir, name.Replace('/', Path.DirectorySeparatorChar));
+            if (expectedFiles.TryGetValue(name, out var expected))
+            {
+                Assert.Equal(expected, File.ReadAllBytes(targetPath));
+            }
+            else
+            {
+                Assert.False(File.Exists(targetPath));
+            }
+        }
+
+        var imported = TestBoards.Open(targetRoot);
+        var importedActive = imported.GetTask(active.Id, includeReviews: true, includeAttachments: true);
+        Assert.Equal(TaskStatus.Ready, importedActive.Status);
+        Assert.Null(importedActive.Owner);
+        Assert.Null(importedActive.OwnerSession);
+        Assert.Null(importedActive.LeaseUntil);
+        Assert.Null(importedActive.Worktree);
+        Assert.Equal($"fleet/{active.Id}", importedActive.Branch);
+        Assert.Equal(2, importedActive.Attempts);
+        Assert.Equal("Active claim", importedActive.Title);
+
+        var importedDone = imported.GetTask(done.Id, includeReviews: true, includeAttachments: true);
+        Assert.Equal(TaskStatus.Done, importedDone.Status);
+        Assert.Equal("abc123", importedDone.HeadSha);
+        Assert.Equal("2026-01-01T02:00:00Z", importedDone.CompletedAt);
+        Assert.Equal($"fleet/{done.Id}", importedDone.Branch);
+        var review = Assert.Single(importedDone.Reviews!);
+        Assert.Equal(ReviewVerdict.Approve, review.Verdict);
+        Assert.Equal("looks good", review.Summary);
+        Assert.Equal("none", review.Findings);
+        Assert.Null(review.Session);
+        var verification = Assert.Single(importedDone.Verifications!);
+        Assert.Equal(VerificationStatus.Pass, verification.Status);
+        Assert.Equal("tests pass", verification.Evidence);
+        Assert.Null(verification.Session);
+        Assert.Equal(TaskStatus.Ready, imported.GetTask(archived.Id).Status);
+        Assert.DoesNotContain(imported.ListTasks(includeArchived: false), item => item.Id == archived.Id);
+        Assert.Contains(imported.ListTasks(includeArchived: true), item => item.Id == archived.Id);
+
+        var assumptions = imported.ListAssumptions();
+        Assert.Contains(assumptions, item => item.Text == "Keep import validation read-only" && item.TaskId == active.Id);
+        Assert.Equal("Import postmortem", Assert.Single(new FleetPostmortems(targetRoot, clock, files).List()).Title);
+        Assert.Equal("Restore durable state exactly.", Assert.Single(new FleetRules(targetRoot, clock, files).List()).Text);
+        Assert.Equal(postmortem.Id, new FleetPostmortems(targetRoot, clock, files).Get(postmortem.Id).Id);
+        Assert.Equal(rule.Id, new FleetRules(targetRoot, clock, files).Get(rule.Id).Id);
+        var delivery = imported.GetTask(done.Id).Delivery!;
+        Assert.Equal(done.Id, delivery.TaskId);
+        Assert.Equal($"fleet/{done.Id}", delivery.Branch);
+
+        using (var connection = new SqliteConnection($"Data Source={FleetRoot.BoardPath(targetRoot)};Mode=ReadOnly;Pooling=False"))
+        {
+            connection.Open();
+            Assert.Equal(snapshotEventCount, (long)Scalar(connection, "SELECT COUNT(*) FROM events")!);
+            Assert.Equal(
+                "visible",
+                JsonElement.Parse((string)Scalar(
+                    connection,
+                    "SELECT data FROM events WHERE kind = 'note'")!).GetProperty("keep").GetString());
+            Assert.Equal(
+                $".fleet/attachments/{active.Id}/{activeAttachment.Id}",
+                Scalar(connection, "SELECT storage_path FROM attachments WHERE id = $id", ("$id", activeAttachment.Id)));
+            Assert.Equal(
+                activeAttachmentBytes.LongLength,
+                (long)Scalar(connection, "SELECT byte_size FROM attachments WHERE id = $id", ("$id", activeAttachment.Id))!);
+            Assert.Equal(
+                AttachmentRules.ComputeSha256(activeAttachmentBytes),
+                Scalar(connection, "SELECT sha256 FROM attachments WHERE id = $id", ("$id", activeAttachment.Id)));
+            Assert.Equal(
+                doneAttachmentBytes.LongLength,
+                (long)Scalar(connection, "SELECT byte_size FROM attachments WHERE id = $id", ("$id", doneAttachment.Id))!);
+        }
+
+        Assert.Equal(activeAttachmentBytes, imported.OpenAttachment(active.Id, activeAttachment.Id));
+        Assert.Equal(doneAttachmentBytes, imported.OpenAttachment(done.Id, doneAttachment.Id));
+        var stored = imported.ListAttachments(active.Id);
+        var storedAttachment = Assert.Single(stored);
+        Assert.Equal(activeAttachment.Id, storedAttachment.Id);
+        Assert.Equal(AttachmentRules.StoragePath(active.Id, activeAttachment.Id), storedAttachment.StoragePath);
+        Assert.Equal(activeAttachmentBytes, File.ReadAllBytes(Path.Combine(targetRoot, storedAttachment.StoragePath)));
+    }
+
+    // Boundary kind (R-0003): true external-boundary integration test.
+    [Fact]
+    public void ImportMigratesLegacyBoardSchemaAndWritesCurrentSchemaMarker()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var sourceRoot = Path.Combine(temp.Root, "source");
+        Directory.CreateDirectory(sourceRoot);
+        var board = CreateBoard(sourceRoot);
+        var task = board.AddTask(new AddTaskRequest { Title = "Legacy task", Acceptance = "kept", Ready = true });
+        using (var database = new FleetDbContextFactory(sourceRoot).Create())
+        {
+            var entity = database.Tasks.Single(item => item.Id == task.Id);
+            entity.Status = TaskStatus.Doing;
+            entity.Owner = "legacy-owner";
+            entity.OwnerSession = "ses_legacy";
+            entity.LeaseUntil = "2026-01-01T01:00:00Z";
+            entity.Worktree = "/workspace/legacy-worktree";
+            entity.Branch = $"fleet/{task.Id}";
+            entity.Attempts = 3;
+            database.Reviews.Add(new ReviewEntity
+            {
+                TaskId = task.Id,
+                At = "2026-01-01T00:00:00Z",
+                ModelFamily = "primary",
+                Verdict = ReviewVerdict.Approve,
+                Summary = "legacy review",
+                Findings = "kept",
+                Session = "ses_review",
+                HeadSha = "abc123",
+            });
+            database.Verifications.Add(new VerificationEntity
+            {
+                TaskId = task.Id,
+                At = "2026-01-01T00:00:00Z",
+                Status = VerificationStatus.Pass,
+                Evidence = "legacy evidence",
+                Session = "ses_verify",
+                HeadSha = "abc123",
+            });
+            _ = database.SaveChanges();
+        }
+
+        SqliteConnection.ClearAllPools();
+        var archive = Path.Combine(temp.Root, "legacy.zip");
+        var sourceDatabase = Path.Combine(temp.Root, "legacy.sqlite3");
+        File.Copy(FleetRoot.BoardPath(sourceRoot), sourceDatabase);
+        ExecuteSql(sourceDatabase, "DROP TABLE IF EXISTS attachments; DELETE FROM meta WHERE key = 'schema'");
+        var boardBytes = File.ReadAllBytes(sourceDatabase);
+        var plan = BackupArchivePlan.Create(
+            [new BackupArchiveEntry(FleetBackupFormat.BoardSnapshotPath, boardBytes)],
+            includesConfig: false,
+            warnings: []);
+        new ZipBackupArchive().Write(archive, plan);
+        var targetRoot = Path.Combine(temp.Root, "target");
+        Directory.CreateDirectory(targetRoot);
+
+        // Act
+        var result = ExecuteImport(archive, targetRoot);
+
+        // Assert
+        Assert.Equal(FleetBackupFormat.Schema, result.Schema);
+        var imported = TestBoards.Open(targetRoot);
+        var importedTask = Assert.Single(imported.ListTasks(), item => item.Id == task.Id);
+        Assert.Equal("Legacy task", importedTask.Title);
+        Assert.Equal(TaskStatus.Ready, importedTask.Status);
+        Assert.Null(importedTask.Owner);
+        Assert.Null(importedTask.OwnerSession);
+        Assert.Null(importedTask.LeaseUntil);
+        Assert.Null(importedTask.Worktree);
+        Assert.Equal($"fleet/{task.Id}", importedTask.Branch);
+        Assert.Equal(3, importedTask.Attempts);
+        var detail = imported.GetTask(task.Id, includeReviews: true, includeAttachments: true);
+        var review = Assert.Single(detail.Reviews!);
+        Assert.Equal("legacy review", review.Summary);
+        Assert.Null(review.Session);
+        var verification = Assert.Single(detail.Verifications!);
+        Assert.Equal("legacy evidence", verification.Evidence);
+        Assert.Null(verification.Session);
+        using var connection = new SqliteConnection($"Data Source={FleetRoot.BoardPath(targetRoot)};Mode=ReadOnly;Pooling=False");
+        connection.Open();
+        Assert.Equal("1", Scalar(connection, "SELECT value FROM meta WHERE key = 'schema'"));
+        Assert.Equal(
+            1L,
+            (long)Scalar(connection, "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'attachments'")!);
+        Assert.True((long)Scalar(connection, "SELECT COUNT(*) FROM events")! > 0);
+    }
+
+    // Boundary kind (R-0003): true external-boundary integration test.
+    [Theory]
+    [InlineData("tampered", "backup_checksum_mismatch")]
+    [InlineData("missing", "invalid_backup_entry")]
+    [InlineData("traversal", "invalid_backup_entry")]
+    [InlineData("absolute", "invalid_backup_entry")]
+    [InlineData("symlink", "invalid_backup_entry")]
+    [InlineData("duplicate", "invalid_backup_entry")]
+    [InlineData("unexpected", "invalid_backup_entry")]
+    [InlineData("unsupported-schema", "unsupported_backup_schema")]
+    [InlineData("partial", "backup_read_failed")]
+    public void RejectedArchivesLeaveNoPartialTargetState(string caseName, string expectedCode)
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var archive = CreateRejectedArchive(temp, caseName);
+        var targetRoot = Path.Combine(temp.Root, "target");
+        Directory.CreateDirectory(targetRoot);
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => ExecuteImport(archive, targetRoot));
+
+        // Assert
+        Assert.Equal(expectedCode, error.Code);
+        Assert.False(File.Exists(FleetRoot.BoardPath(targetRoot)));
+        Assert.False(Directory.Exists(Path.Combine(targetRoot, FleetRoot.FleetDir, AttachmentRules.DirectoryName)));
+        Assert.False(Directory.Exists(FleetRoot.BackupStagingPath(targetRoot)));
+        Assert.DoesNotContain(
+            Directory.EnumerateFiles(targetRoot, "*", SearchOption.AllDirectories),
+            path => Path.GetFileName(path) != FleetRoot.BackupLockName);
+    }
+
+    // Boundary kind (R-0003): true external-boundary integration test.
+    [Fact]
+    public void ImportRejectsAFutureBoardSchemaWithoutTouchingTheTarget()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var validArchive = CreateValidArchive(temp.Root);
+        var entries = ReadArchiveEntries(validArchive);
+        var boardBytes = entries.Single(entry => entry.Name == FleetBackupFormat.BoardSnapshotPath).Content;
+        var database = Path.Combine(temp.Root, "future.sqlite3");
+        File.WriteAllBytes(database, boardBytes);
+        ExecuteSql(
+            database,
+            "INSERT INTO meta (key, value) VALUES ('schema', '999') ON CONFLICT(key) DO UPDATE SET value = excluded.value");
+        var rebuilt = entries
+            .Where(entry => entry.Name != FleetBackupFormat.ManifestPath)
+            .Select(entry => entry.Name == FleetBackupFormat.BoardSnapshotPath
+                ? new BackupArchiveEntry(entry.Name, File.ReadAllBytes(database))
+                : new BackupArchiveEntry(entry.Name, entry.Content))
+            .ToArray();
+        var archive = Path.Combine(temp.Root, "future.zip");
+        new ZipBackupArchive().Write(
+            archive,
+            BackupArchivePlan.Create(rebuilt, includesConfig: false, warnings: []));
+        var targetRoot = Path.Combine(temp.Root, "target");
+        Directory.CreateDirectory(targetRoot);
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => ExecuteImport(archive, targetRoot));
+
+        // Assert
+        Assert.Equal("unsupported_board_schema", error.Code);
+        Assert.False(File.Exists(FleetRoot.BoardPath(targetRoot)));
+        Assert.False(Directory.Exists(Path.Combine(targetRoot, FleetRoot.FleetDir, AttachmentRules.DirectoryName)));
+    }
+
+    // Boundary kind (R-0003): true external-boundary integration test.
+    [Theory]
+    [InlineData("board")]
+    [InlineData("rules")]
+    [InlineData("postmortems")]
+    [InlineData("attachments")]
+    [InlineData("config")]
+    public void ExistingTargetIsRefusedWithoutChangingItsBytes(string fixture)
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var archive = CreateValidArchive(temp.Root);
+        var targetRoot = Path.Combine(temp.Root, "target");
+        Directory.CreateDirectory(targetRoot);
+        switch (fixture)
+        {
+            case "board":
+                WriteFile(targetRoot, ".fleet/board.sqlite3", "existing board");
+                break;
+            case "rules":
+                WriteFile(targetRoot, ".fleet/rules.json", "existing rules");
+                break;
+            case "postmortems":
+                WriteFile(targetRoot, ".fleet/postmortems.json", "existing postmortems");
+                break;
+            case "attachments":
+                WriteFile(targetRoot, ".fleet/attachments/T-0001/A-1", "existing attachment");
+                break;
+            case "config":
+                WriteFile(targetRoot, ".fleet/config.json", "{}");
+                break;
+        }
+
+        var before = HashTreeIgnoringLock(targetRoot);
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => ExecuteImport(archive, targetRoot));
+
+        // Assert
+        Assert.Equal("target_not_empty", error.Code);
+        Assert.Equal(before, HashTreeIgnoringLock(targetRoot));
+        Assert.False(Directory.Exists(FleetRoot.BackupStagingPath(targetRoot)));
+    }
+
+    // Boundary kind (R-0003): true external-boundary integration test.
+    [Fact]
+    public void ImportRejectsAMismatchedStagedAttachmentRowWithoutTouchingTheTarget()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var sourceRoot = Path.Combine(temp.Root, "source");
+        Directory.CreateDirectory(sourceRoot);
+        var board = CreateBoard(sourceRoot);
+        var task = board.AddTask(new AddTaskRequest { Title = "Attachment task" });
+        _ = board.AddAttachment(new AddAttachmentRequest
+        {
+            TaskId = task.Id,
+            FileName = "note.txt",
+            MediaType = "text/plain",
+            Content = "attachment bytes"u8.ToArray(),
+        });
+        var exportArchive = Path.Combine(temp.Root, "export.zip");
+        _ = FleetBackupExport.Execute(
+            exportArchive,
+            new ExportFleetQuery { Root = sourceRoot },
+            CreateHandler(),
+            new ZipBackupArchive());
+        var entries = ReadArchiveEntries(exportArchive);
+        var boardBytes = entries.Single(entry => entry.Name == FleetBackupFormat.BoardSnapshotPath).Content;
+        var database = Path.Combine(temp.Root, "tampered.sqlite3");
+        File.WriteAllBytes(database, boardBytes);
+        ExecuteSql(database, "UPDATE attachments SET storage_path = '.fleet/attachments/wrong/A-1'");
+        var rebuilt = entries
+            .Where(entry => entry.Name != FleetBackupFormat.ManifestPath)
+            .Select(entry => entry.Name == FleetBackupFormat.BoardSnapshotPath
+                ? new BackupArchiveEntry(entry.Name, File.ReadAllBytes(database))
+                : new BackupArchiveEntry(entry.Name, entry.Content))
+            .ToArray();
+        var archive = Path.Combine(temp.Root, "tampered.zip");
+        new ZipBackupArchive().Write(
+            archive,
+            BackupArchivePlan.Create(rebuilt, includesConfig: false, warnings: []));
+        var targetRoot = Path.Combine(temp.Root, "target");
+        Directory.CreateDirectory(targetRoot);
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => ExecuteImport(archive, targetRoot));
+
+        // Assert
+        Assert.Equal("invalid_backup_attachment", error.Code);
+        Assert.False(File.Exists(FleetRoot.BoardPath(targetRoot)));
+        Assert.False(Directory.Exists(Path.Combine(targetRoot, FleetRoot.FleetDir, AttachmentRules.DirectoryName)));
+    }
+
+    private static ImportFleetResult ExecuteImport(string archive, string root)
+    {
+        var handler = new ImportFleetHandler(
+            new ZipBackupArchiveReader(),
+            new BackupArchiveValidator(),
+            new SqliteBackupStagedBoardValidator(),
+            new SqliteBoardImportTarget(),
+            new FileBackupLock(TestFiles.FileSystem));
+        return FleetBackupImport.Execute(archive, new ImportFleetQuery { Root = root }, handler);
+    }
+
+    private static string CreateValidArchive(string directory)
+    {
+        var sourceRoot = Path.Combine(directory, "source-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(sourceRoot);
+        var board = CreateBoard(sourceRoot);
+        _ = board.AddTask(new AddTaskRequest { Title = "Base task", Acceptance = "base", Ready = true });
+        _ = new FleetRules(sourceRoot, TestClocks.Real(), TestFiles.FileSystem).Add("Base rule", "Base rule text.");
+        var archive = Path.Combine(directory, "valid-" + Guid.NewGuid().ToString("N") + ".zip");
+        _ = FleetBackupExport.Execute(
+            archive,
+            new ExportFleetQuery { Root = sourceRoot },
+            CreateHandler(),
+            new ZipBackupArchive());
+        return archive;
+    }
+
+    private static string CreateRejectedArchive(TempDirectory temp, string caseName)
+    {
+        var valid = CreateValidArchive(temp.Root);
+        var entries = ReadArchiveEntries(valid);
+        var archive = Path.Combine(temp.Root, caseName + ".zip");
+        switch (caseName)
+        {
+            case "tampered":
+                {
+                    var index = entries.FindIndex(entry => entry.Name == "rules.json");
+                    var original = entries[index].Content;
+                    var changed = original.ToArray();
+                    changed[0] = (byte)(changed[0] == (byte)'{' ? (byte)'[' : (byte)'{');
+                    entries[index] = (entries[index].Name, changed, 0);
+                    WriteZipEntries(archive, entries);
+                    return archive;
+                }
+            case "missing":
+                entries.RemoveAll(entry => entry.Name == "rules.json");
+                WriteZipEntries(archive, entries);
+                return archive;
+            case "traversal":
+                entries.Add(("../evil.txt", "evil"u8.ToArray(), 0));
+                WriteZipEntries(archive, entries);
+                return archive;
+            case "absolute":
+                entries.Add(("/evil.txt", "evil"u8.ToArray(), 0));
+                WriteZipEntries(archive, entries);
+                return archive;
+            case "symlink":
+                entries.Add(("link", "target"u8.ToArray(), unchecked((int)(0xA000u << 16))));
+                WriteZipEntries(archive, entries);
+                return archive;
+            case "duplicate":
+                {
+                    var existing = entries.First(entry => entry.Name == "rules.json");
+                    entries.Add(existing);
+                    WriteZipEntries(archive, entries);
+                    return archive;
+                }
+            case "unexpected":
+                entries.Add(("unexpected.txt", "extra"u8.ToArray(), 0));
+                WriteZipEntries(archive, entries);
+                return archive;
+            case "unsupported-schema":
+                {
+                    var manifestIndex = entries.FindIndex(entry => entry.Name == FleetBackupFormat.ManifestPath);
+                    var node = JsonNode.Parse(entries[manifestIndex].Content)!;
+                    node["schema"] = 2;
+                    var manifest = JsonSerializer.SerializeToUtf8Bytes(node, FleetJson.Options);
+                    entries[manifestIndex] = (FleetBackupFormat.ManifestPath, manifest, 0);
+                    WriteZipEntries(archive, entries);
+                    return archive;
+                }
+            case "partial":
+                {
+                    var bytes = File.ReadAllBytes(valid);
+                    File.WriteAllBytes(archive, bytes[..(bytes.Length / 2)]);
+                    return archive;
+                }
+            default:
+                throw new InvalidOperationException($"unknown rejection case {caseName}");
+        }
+    }
+
+    private static List<(string Name, byte[] Content, int Attributes)> ReadArchiveEntries(string archive)
+    {
+        using var stream = File.OpenRead(archive);
+        using var zip = new ZipArchive(stream, ZipArchiveMode.Read);
+        return zip.Entries
+            .Select(entry => (entry.FullName, ReadEntry(entry), entry.ExternalAttributes))
+            .ToList();
+    }
+
+    private static void WriteZipEntries(
+        string path,
+        IReadOnlyList<(string Name, byte[] Content, int Attributes)> entries)
+    {
+        using var stream = File.Create(path);
+        using var zip = new ZipArchive(stream, ZipArchiveMode.Create);
+        foreach (var entry in entries)
+        {
+            var archiveEntry = zip.CreateEntry(entry.Name);
+            archiveEntry.ExternalAttributes = entry.Attributes;
+            using var output = archiveEntry.Open();
+            output.Write(entry.Content, 0, entry.Content.Length);
+        }
+    }
+
+    private static void ExecuteSql(string path, string sql)
+    {
+        using var connection = new SqliteConnection($"Data Source={path};Pooling=False");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        _ = command.ExecuteNonQuery();
+    }
+
+    private static string[] HashTreeIgnoringLock(string root) =>
+        Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
+            .Where(path => Path.GetFileName(path) != FleetRoot.BackupLockName)
+            .OrderBy(path => path, StringComparer.Ordinal)
+            .Select(path =>
+                $"{Path.GetRelativePath(root, path).Replace('\\', '/')}:{Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)))}")
+            .ToArray();
 
     private static ExportFleetHandler CreateHandler() =>
         new(

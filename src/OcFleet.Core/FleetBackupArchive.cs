@@ -7,9 +7,20 @@ public interface IBackupArchiveWriter
     void Write(string destination, ExportFleetPlan plan);
 }
 
+public interface IBackupArchiveReader
+{
+    BackupArchiveContents Read(string archive);
+
+    void Extract(BackupImportPlan plan, string stagingRoot);
+
+    void CleanupStaging(string stagingRoot);
+}
+
 internal interface IBackupFileSystem
 {
     bool FileExists(string path);
+
+    bool DirectoryExists(string path);
 
     string NewTemporaryPath(string prefix, string extension);
 
@@ -18,11 +29,21 @@ internal interface IBackupFileSystem
     void WriteAllBytes(string path, byte[] content);
 
     void DeleteFile(string path);
+
+    void CreateDirectory(string path);
+
+    void DeleteDirectory(string path);
+
+    void Move(string source, string destination);
+
+    IReadOnlyList<string> GetFileSystemEntries(string path);
 }
 
 internal sealed class SystemBackupFileSystem : IBackupFileSystem
 {
     public bool FileExists(string path) => File.Exists(path);
+
+    public bool DirectoryExists(string path) => Directory.Exists(path);
 
     public string NewTemporaryPath(string prefix, string extension) =>
         Path.Combine(Path.GetTempPath(), $"{prefix}{Guid.NewGuid():N}{extension}");
@@ -32,6 +53,16 @@ internal sealed class SystemBackupFileSystem : IBackupFileSystem
     public void WriteAllBytes(string path, byte[] content) => File.WriteAllBytes(path, content);
 
     public void DeleteFile(string path) => File.Delete(path);
+
+    public void CreateDirectory(string path) => Directory.CreateDirectory(path);
+
+    public void DeleteDirectory(string path) => Directory.Delete(path, recursive: true);
+
+    public void Move(string source, string destination) =>
+        File.Move(source, destination, overwrite: true);
+
+    public IReadOnlyList<string> GetFileSystemEntries(string path) =>
+        Directory.GetFileSystemEntries(path);
 }
 
 /// <summary>
@@ -86,6 +117,179 @@ public sealed class ZipBackupArchive : IBackupArchiveWriter
         entry.LastWriteTime = FixedTimestamp;
         using var output = entry.Open();
         output.Write(content, 0, content.Length);
+    }
+}
+
+/// <summary>
+/// Reads and extracts portable archives. Entry names are validated at this
+/// adapter boundary before any bytes are accepted, and extraction writes only
+/// allowlisted paths below the caller-provided staging root.
+/// </summary>
+public sealed class ZipBackupArchiveReader : IBackupArchiveReader
+{
+    private readonly BackupLimits _limits;
+
+    public ZipBackupArchiveReader()
+        : this(new BackupLimits())
+    {
+    }
+
+    internal ZipBackupArchiveReader(BackupLimits limits) => _limits = limits;
+
+    public BackupArchiveContents Read(string archive)
+    {
+        if (string.IsNullOrWhiteSpace(archive))
+        {
+            throw new FleetException("archive path is required", "invalid_params");
+        }
+
+        var fullPath = Path.GetFullPath(archive);
+        try
+        {
+            using var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            using var zip = new ZipArchive(stream, ZipArchiveMode.Read);
+            return ReadArchive(zip);
+        }
+        catch (FleetException)
+        {
+            throw;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            throw new FleetException(
+                $"cannot read backup archive {archive}: {exception.Message}",
+                "backup_read_failed");
+        }
+    }
+
+    public void Extract(BackupImportPlan plan, string stagingRoot)
+    {
+        if (string.IsNullOrWhiteSpace(stagingRoot))
+        {
+            throw new FleetException("staging root is required", "invalid_params");
+        }
+
+        var root = Path.GetFullPath(stagingRoot);
+        try
+        {
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
+
+            Directory.CreateDirectory(root);
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var entry in plan.Entries)
+            {
+                var path = BackupPaths.RequireAllowedEntryPath(entry.Path, plan.Manifest.IncludesConfig);
+                if (!seen.Add(path))
+                {
+                    throw new FleetException($"duplicate backup entry: {path}", "invalid_backup_entry");
+                }
+
+                if (entry.Content is null)
+                {
+                    throw new FleetException($"backup entry {path} has no content", "invalid_backup_entry");
+                }
+
+                var target = Path.Combine(root, path.Replace('/', Path.DirectorySeparatorChar));
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                File.WriteAllBytes(target, entry.Content);
+            }
+        }
+        catch (FleetException)
+        {
+            CleanupStaging(root);
+            throw;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            CleanupStaging(root);
+            throw new FleetException(
+                $"cannot extract backup archive into staging: {exception.Message}",
+                "backup_extract_failed");
+        }
+    }
+
+    public void CleanupStaging(string stagingRoot)
+    {
+        if (string.IsNullOrWhiteSpace(stagingRoot))
+        {
+            throw new FleetException("staging root is required", "invalid_params");
+        }
+
+        var root = Path.GetFullPath(stagingRoot);
+        if (Directory.Exists(root))
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private BackupArchiveContents ReadArchive(ZipArchive zip)
+    {
+        if (zip.Entries.Count > _limits.MaxEntries + 1)
+        {
+            throw new FleetException(
+                $"backup archive has more than {_limits.MaxEntries} entries",
+                "backup_limit_exceeded");
+        }
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        byte[]? manifest = null;
+        var entries = new List<BackupArchiveEntry>();
+        long total = 0;
+        foreach (var archiveEntry in zip.Entries)
+        {
+            var path = archiveEntry.FullName;
+            var mode = (archiveEntry.ExternalAttributes >> 16) & 0xF000;
+            if (!BackupPaths.IsValidRelativePath(path) || mode is 0xA000 or 0x4000)
+            {
+                throw new FleetException($"unsafe backup entry: {path}", "invalid_backup_entry");
+            }
+
+            if (!seen.Add(path))
+            {
+                throw new FleetException($"duplicate backup entry: {path}", "invalid_backup_entry");
+            }
+
+            if (archiveEntry.Length > _limits.MaxEntryBytes
+                || archiveEntry.Length > _limits.MaxTotalBytes - total)
+            {
+                throw new FleetException(
+                    $"backup entry {path} exceeds archive size limits",
+                    "backup_limit_exceeded");
+            }
+
+            total += archiveEntry.Length;
+            var content = ReadEntry(archiveEntry);
+            if (string.Equals(path, FleetBackupFormat.ManifestPath, StringComparison.Ordinal))
+            {
+                manifest = content;
+            }
+            else
+            {
+                entries.Add(new BackupArchiveEntry(path, content));
+            }
+        }
+
+        if (manifest is null)
+        {
+            throw new FleetException("backup archive is missing manifest.json", "invalid_backup_manifest");
+        }
+
+        return new BackupArchiveContents
+        {
+            ManifestBytes = manifest,
+            Entries = entries,
+        };
+    }
+
+    private static byte[] ReadEntry(ZipArchiveEntry entry)
+    {
+        using var input = entry.Open();
+        using var output = new MemoryStream();
+        input.CopyTo(output);
+        return output.ToArray();
     }
 }
 

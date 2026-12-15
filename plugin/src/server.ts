@@ -1530,6 +1530,14 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         })
 
         editor.add({
+            name: "fleet_import",
+            description:
+                "Import a portable fleet archive into an empty fleet root. Validation must pass before any durable state is written; replace mode is not supported.",
+            input: schema({ archive: { type: "string" } }, ["archive"]),
+            execute: runTool("fleet_import"),
+        })
+
+        editor.add({
             name: "fleet_assume",
             description:
                 "Record a reversible assumption instead of asking the user. Set list=true to read assumptions.",
