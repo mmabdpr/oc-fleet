@@ -2,9 +2,9 @@
 
 This audit inventories every test file and test group under `tests/OcFleet.Tests`
 and `plugin/test`, classifies each by the boundary kinds defined in
-[TESTING.md](TESTING.md), and records a prioritized migration plan for tests
-that are integrated in the sense used there: a test whose result depends on more
-than one non-trivial behavior of our own code.
+[TESTING.md](TESTING.md), and records the completed migrations of tests that were
+integrated in the sense used there: a test whose result depends on more than one
+non-trivial behavior of our own code.
 
 - Baseline: `dev` at `1b8fc61`; the merged tree measured for this revision
   includes the backup verification, CLI parity, layout regression, and
@@ -21,13 +21,13 @@ than one non-trivial behavior of our own code.
   `[Theory]`); plugin inventory counts are run cases, with shared contract
   registrations counted on the contract rows and one-off contract-module cases
   on the invoking host row where that row reports them.
-- This audit records test inventory and migration status; it changes no
-  production code. Migration slices may edit tests while preserving every
-  observable assertion, and the inventory counts are reconciled against the
-  tree on each revision.
-- Follow-up owners are named by task title and scope, not by board identifier.
-  The board link is intentionally kept off the tracked file because tracked
-  files must not carry board or process metadata.
+- This audit records the test inventory, boundary classifications, and
+  completed migrations; it changes no production code. Migration slices may
+  edit tests while preserving every observable assertion, and the inventory
+  counts are reconciled against the tree on each revision.
+- This audit records current test-suite facts and completed migrations, not live
+  task status. The fleet board is the single source of truth for current task
+  progress.
 
 ## How to read the tables
 
@@ -252,12 +252,14 @@ replacement. The assertions that remain at a real boundary are thin.
   initialize-to-status customer smoke plus the one-Act injected-port claim
   collaboration. A1, A3, and A6 are closed.
 
-## Open migration register
+## Migration state
 
-There are no open migration items. A1, A3, A6, and A8 are closed; the
-replacement coverage is recorded under Completed migrations. The five C# port
-slices have landed except the clock port, which remains in progress; see the
-ownership map below.
+There are no open migration items. The five C# port slices (git, store,
+process, filesystem, and clock) and the three plugin port slices have landed,
+A1, A3, A6, and A8 are closed, and the replacement coverage is recorded under
+Completed migrations. A13 is an optional deferred consolidation of
+contract-classified tests, not an open migration item or integrated cluster; see
+Deferred consolidation.
 
 ## Deferred consolidation
 
@@ -400,26 +402,17 @@ counted once.
 | `setup.ts` | test setup | — | Infrastructure | Not a test. |
 | `support/server-boundary.ts` | shared support | — | Infrastructure | Fake ports and host helpers. |
 
-## Prioritized migration plan
+## Migration context
 
-The order is chosen so that each slice adds focused coverage before any
-integrated test is reduced. Each slice must keep the full coverage gates green.
-Only the open items remain here.
+The integrated-test migration is complete: no integrated cluster remains and no
+migration item is open apart from the optional deferred A13 consolidation. All
+port prerequisites have landed: the C# git, store, process, filesystem, and
+clock ports and the three plugin port slices. Contract-backed doubles exist for
+the shared ports, and the architecture guardrails prevent new integrated tests
+from entering CI.
 
-No P0 migration items remain: A1, A3, A6, and A8 are closed.
-
-### P2 — consolidation
-
-1. A13: the board port contract suite replaces the per-member adapter
-   forwarding cluster.
-
-### Sequencing constraints
-
-- The C# port slices have landed the git, store, process, and filesystem ports.
-  The clock port remains; it depends on the process port. A1, A3, A6, and A8
-  are closed.
-- The three plugin port slices have landed, and A20 is complete.
-- The contract-suite task has landed, so A13 has contract-backed doubles.
+This section is historical context only, not live board progress. For current
+task progress, consult the fleet board.
 
 ## Coverage preservation (R-0001)
 
@@ -462,30 +455,6 @@ Protocol for every slice:
 Metric coverage is a floor, not behavior coverage. A slice is done only when
 each claimed behavior also has its own assertion.
 
-## Follow-up ownership map
-
-| Owner (task title) | Scope | State |
-| --- | --- | --- |
-| *Migrate remaining integrated tests to unit, collaboration, and contract tests* | Executes the open migration slices in the priority order above. | Umbrella; all registered items are closed (A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A14, A15, A16, A17, A18, A19, A20, A21). |
-| *Complete the git port and remove static git access* | Provides the injectable git seam needed by P0. | Landed. |
-| *Extract board store port and move board construction to composition roots* | Provides the board store seam and composition roots needed by P0. | Landed. |
-| *Add a process port for quota, delivery, and sync* | Provides the process seam needed by P0. | Landed. |
-| *Add a filesystem port for file-backed Core state* | Provides the file-backed Core seam needed by P0. | Landed. |
-| *Unify the clock port and remove remaining singleton defaults* | Provides the clock seam needed by P0. | In progress. |
-| *Extract plugin engine process, clock, and environment ports* | Provides the injectable plugin process and environment seams needed by P1. | Landed. |
-| *Extract plugin filesystem ports for loading log and version lookup* | Provides the injectable plugin filesystem seam needed by P1. | Landed. |
-| *Extract plugin server, session-state, and loop ports* | Provides the injectable plugin session and loop seams needed by P1. | Landed. |
-| *Add reusable contract-test suites and crash-test doubles for shared ports* | Backs collaboration doubles with contract tests; enables A13. | Landed. |
-| *Add DIP and test-boundary architecture guardrails* | Prevents new integrated tests from entering CI. | Landed. |
-| *Extract board read models and query handlers* | Supplies the read-side projections used by A12. | Landed; A12 migrated. |
-
-One row remains: *Unify the clock port and remove remaining singleton defaults*,
-in progress, and it depends on the landed process port.
-
-The board holds the dependency edges and identifiers for these owners. They are
-omitted here deliberately so that this tracked file stays free of board
-metadata.
-
 ## Maintenance
 
 - Re-run the inventory when a test file or shared contract group is added,
@@ -493,11 +462,11 @@ metadata.
 - Every new test group, including a shared contract group under
   `plugin/test/contracts/`, must be classified here in the same pull request
   that adds it, listed against the suite that invokes it.
-- An integrated test that gains a replacement moves from the register to a
-  short retained-boundary note; do not leave a stale entry.
+- An integrated test that gains a replacement moves to the completed migrations
+  with a short retained-boundary note; do not leave a stale entry.
 - Retained boundary tests stay thin: adapter semantics only, never business
   logic. If a boundary test starts asserting our own policy, it becomes an
-  integrated test and requires an entry in the register.
+  integrated test and requires a migration entry here.
 
 ## Out of scope
 
