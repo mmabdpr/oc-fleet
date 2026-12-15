@@ -60,16 +60,6 @@ type Registration = { token: unknown; factory: () => unknown }
 
 type Handler = (input: unknown) => unknown
 
-function deferred<T = unknown>() {
-    let resolve!: (value: T) => void
-    let reject!: (reason: unknown) => void
-    const promise = new Promise<T>((res, rej) => {
-        resolve = res
-        reject = rej
-    })
-    return { promise, resolve, reject }
-}
-
 async function flush(rounds = 40) {
     for (let index = 0; index < rounds; index += 1) await Promise.resolve()
 }
@@ -165,6 +155,63 @@ function taskDetail(overrides: Partial<TaskDetail> = {}): TaskDetail {
 
 function link(overrides: Partial<TaskLink> = {}): TaskLink {
     return { id: "T-0000", title: "Linked task", status: "ready", ...overrides }
+}
+
+function boardLaneTasks(): BoardTask[] {
+    return [
+        boardTask({
+            id: "T-0001",
+            status: "ready",
+            title: "Alpha",
+            owner: "fleet-worker",
+            deps: ["T-0000"],
+            review_count: 2,
+            approvals: 1,
+            lease_expired: true,
+            integrated_at: "2026-01-03T00:00:00Z",
+            risk: "risky",
+            priority: 90,
+            delivery: {
+                pull_request_number: 42,
+                checks_state: "green",
+                review_state: "approved",
+                base_branch: "fleet/T-0000",
+                stack_parent_id: "T-0000",
+                stack_order: 2,
+            },
+        }),
+        boardTask({ id: "T-0002", status: "backlog", title: "Beta" }),
+        boardTask({ id: "T-0003", status: "doing", title: "Gamma", blocked_reason: "waiting" }),
+        boardTask({ id: "T-0004", status: "cancelled", title: "Delta", blocked_reason: "obsolete" }),
+        boardTask({ id: "T-0005", status: "done", title: "Epsilon", integrated_at: "2026-01-03T00:00:00Z" }),
+        boardTask({
+            id: "T-0006",
+            status: "blocked",
+            title: "Zeta",
+            delivery: { pull_request_number: 7 },
+        }),
+    ]
+}
+
+function boardHarness(
+    options: {
+        tasks?: BoardTask[]
+        status?: () => Status
+        loop?: () => LoopInfo | null
+    } = {},
+) {
+    const tasks = options.tasks ?? []
+    const statusValue = options.status ?? (() => status())
+    const loopValue = options.loop ?? (() => loopInfo())
+    return createHarness({
+        ensure: () => ({ result: { ok: true, initialized: true } }),
+        board_tasks: () => ({ result: tasks }),
+        status: () => ({ result: statusValue() }),
+        loop: () => loopValue(),
+        log: () => Promise.reject(new Error("log down")),
+        list: () => ({ result: tasks }),
+        add: () => ({ result: { id: "T-0100", title: "new", status: "ready" } }),
+    })
 }
 
 function divByText(container: HTMLElement, text: string, style?: (element: HTMLElement) => boolean) {
@@ -345,6 +392,15 @@ function providedBridge() {
     const bridge = provided[0]?.value
     if (!bridge) throw new Error("bridge not provided")
     return { host, bridge }
+}
+
+function commandRegistration(harness: ReturnType<typeof createHarness>, id: string) {
+    const commands = harness.registrations
+        .filter((item) => item.token === Command)
+        .map((item) => item.factory() as { id: string; run: () => unknown })
+    const found = commands.find((item) => item.id === id)
+    if (!found) throw new Error(`command not found: ${id}`)
+    return found
 }
 
 function mount(element: () => JSX.Element) {
@@ -761,214 +817,6 @@ describe("gui shell", () => {
             expect(mounted.container.textContent).toContain("T-0002")
             expect(mounted.container.textContent).not.toContain("T-0001")
             expect(harness.bridge.call).toHaveBeenCalledWith({ root: "/repo-2", method: "ensure", params: {} })
-        } finally {
-            mounted.dispose()
-        }
-    })
-
-    it("runs every setup action and renders the popup board", async () => {
-        const harness = createHarness({
-            ensure: () => ({ result: { ok: true, initialized: true } }),
-            board_tasks: () => ({ result: [boardTask()] }),
-            status: () => ({ result: status() }),
-            loop: () => loopInfo({ session: "ses_loop" }),
-            context: () => ({ result: { text: "repository context" } }),
-            add: () => ({ result: { id: "T-0100", title: "new", status: "ready" } }),
-        })
-        harness.setup.sessions.current.mockReturnValue(session())
-        harness.dialogs.prompt.mockResolvedValueOnce("New task").mockResolvedValueOnce("Done when")
-        harness.layout.side.opened.mockReturnValueOnce(false).mockReturnValue(true)
-        plugin.setup!(harness.setup as never)
-
-        const commands = harness.registrations
-            .filter((item) => item.token === Command)
-            .map((item) => item.factory() as { id: string; run: () => unknown })
-        const command = (id: string) => commands.find((item) => item.id === id)!
-
-        command("open").run()
-        await flush()
-        expect(harness.layout.side.toggle).toHaveBeenCalledTimes(1)
-        expect(harness.layout.open).toHaveBeenCalledWith("oc-fleet:board", session())
-
-        command("view").run()
-        await flush()
-        expect(harness.handles).toHaveLength(1)
-        expect(harness.toasts.at(-1)?.description).toBe("Fleet board opens as a popup.")
-        command("view").run()
-        await flush()
-        expect(harness.layout.side.toggle).toHaveBeenCalledTimes(1)
-        expect(harness.toasts.at(-1)?.description).toBe("Fleet board opens in the side panel.")
-
-        await command("run").run()
-        expect(harness.bridge.tick).toHaveBeenCalledWith({ root: "/repo", force: true, parent: "ses_current" })
-        await command("loop").run()
-        expect(harness.tabs).toEqual([{ server: "srv_1", id: "ses_loop" }])
-        await command("pause").run()
-        await command("resume").run()
-        await command("add").run()
-        expect(harness.bridge.call).toHaveBeenCalledWith({
-            root: "/repo",
-            method: "add",
-            params: { title: "New task", acceptance: "Done when", ready: true },
-        })
-        await command("context").run()
-        expect(harness.dialogs.alert).toHaveBeenCalledWith({
-            title: "command.context",
-            description: "repository context",
-        })
-
-        await registration(harness, MenuItem).run!()
-        await registration(harness, TitlebarItem).run!()
-
-        const opened = harness.handles[0]
-        const mounted = mount(() => opened.render(opened.handle))
-        try {
-            await flush()
-            expect(mounted.container.textContent).toContain("Fleet board")
-            button(mounted.container, "board.viewSide").click()
-            await flush()
-            expect(harness.toasts.at(-1)?.description).toBe("Fleet board opens as a popup.")
-            button(mounted.container, "Close").click()
-            expect(opened.handle.close).toHaveBeenCalled()
-        } finally {
-            mounted.dispose()
-        }
-
-        harness.setup.sessions.current.mockReturnValue(undefined)
-        command("open").run()
-        command("view").run()
-        expect(harness.dialogs.alert).toHaveBeenCalledWith({ title: "title", description: "board.noSession" })
-        expect(harness.dialogs.alert).toHaveBeenCalledTimes(3)
-    })
-
-    it("renders every board lane, card field, and header control", async () => {
-        const tasks = [
-            boardTask({
-                id: "T-0001",
-                status: "ready",
-                title: "Alpha",
-                owner: "fleet-worker",
-                deps: ["T-0000"],
-                review_count: 2,
-                approvals: 1,
-                lease_expired: true,
-                integrated_at: "2026-01-03T00:00:00Z",
-                risk: "risky",
-                priority: 90,
-                delivery: {
-                    pull_request_number: 42,
-                    checks_state: "green",
-                    review_state: "approved",
-                    base_branch: "fleet/T-0000",
-                    stack_parent_id: "T-0000",
-                    stack_order: 2,
-                },
-            }),
-            boardTask({ id: "T-0002", status: "backlog", title: "Beta" }),
-            boardTask({ id: "T-0003", status: "doing", title: "Gamma", blocked_reason: "waiting" }),
-            boardTask({ id: "T-0004", status: "cancelled", title: "Delta", blocked_reason: "obsolete" }),
-            boardTask({ id: "T-0005", status: "done", title: "Epsilon", integrated_at: "2026-01-03T00:00:00Z" }),
-            boardTask({
-                id: "T-0006",
-                status: "blocked",
-                title: "Zeta",
-                delivery: { pull_request_number: 7 },
-            }),
-        ]
-        let statusValue = status()
-        let loopValue: LoopInfo | null = loopInfo({ session: "ses_loop", parent: "ses_parent" })
-        const ensure = deferred<unknown>()
-        const harness = createHarness({
-            ensure: () => ensure.promise,
-            board_tasks: () => ({ result: tasks }),
-            status: () => ({ result: statusValue }),
-            loop: () => loopValue,
-            log: () => Promise.reject(new Error("log down")),
-            list: () => ({ result: tasks }),
-            add: () => ({ result: { id: "T-0100", title: "new", status: "ready" } }),
-        })
-        harness.dialogs.prompt.mockResolvedValueOnce("New task").mockResolvedValueOnce("")
-        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
-        try {
-            expect(mounted.container.textContent).toContain("board.loadingEngine")
-            ensure.resolve({ result: { ok: true, initialized: true } })
-            await flush()
-
-            expect(mounted.container.textContent).toContain("1 ready · 2 doing")
-            expect(mounted.container.textContent).toContain("load 2/4 (auto)")
-            expect(mounted.container.textContent).toContain("needs tick: yes · alpha; beta · loop running")
-            expect(mounted.container.textContent).toContain("T-0001")
-            expect(mounted.container.textContent).toContain("fleet-worker")
-            expect(mounted.container.textContent).toContain("deps 1")
-            expect(mounted.container.textContent).toContain("review 1/2")
-            expect(mounted.container.textContent).toContain("lease expired")
-            expect(mounted.container.textContent).toContain("integrated")
-            expect(mounted.container.textContent).toContain("PR #42 · CI green · review approved")
-            expect(mounted.container.textContent).toContain("base fleet/T-0000 · stack T-0000 #2")
-            expect(mounted.container.textContent).toContain("Blocked: waiting")
-            expect(mounted.container.textContent).toContain("Cancelled: obsolete")
-            expect(mounted.container.textContent).toContain("PR #7 · CI ? · review ?")
-            expect(mounted.container.textContent).toContain("board.noTasks")
-
-            button(mounted.container, "board.run").click()
-            await flush()
-            expect(harness.bridge.tick).toHaveBeenCalled()
-            expect(harness.toasts.at(-1)?.description).toBe("Fleet tick started.")
-
-            statusValue = status({ paused: true })
-            button(mounted.container, "board.pause").click()
-            await flush()
-            expect(harness.bridge.pause).toHaveBeenCalledWith({ root: "/repo" })
-            expect(hasButton(mounted.container, "board.resume")).toBe(true)
-
-            statusValue = status({ paused: false })
-            button(mounted.container, "board.resume").click()
-            await flush()
-            expect(harness.bridge.resume).toHaveBeenCalledWith({ root: "/repo" })
-            expect(hasButton(mounted.container, "board.pause")).toBe(true)
-
-            button(mounted.container, "board.add").click()
-            await flush()
-            expect(harness.bridge.call).toHaveBeenCalledWith({
-                root: "/repo",
-                method: "add",
-                params: { title: "New task", acceptance: "", ready: false },
-            })
-
-            button(mounted.container, "Task actions").click()
-            await flush()
-            expect(harness.dialogs.select).toHaveBeenCalled()
-            button(mounted.container, "Fleet actions").click()
-            await flush()
-
-            harness.dialogs.prompt.mockResolvedValueOnce("T-0001")
-            button(mounted.container, "board.search").click()
-            await flush()
-            expect(hasButton(mounted.container, "Clear filter")).toBe(true)
-            expect(mounted.container.textContent).not.toContain("Beta")
-            button(mounted.container, "Clear filter").click()
-            await flush()
-
-            button(mounted.container, "board.openLoop").click()
-            expect(harness.tabs).toContainEqual({ server: "srv_1", id: "ses_loop" })
-            button(mounted.container, "board.openCoordinator").click()
-            expect(harness.tabs).toContainEqual({ server: "srv_1", id: "ses_parent" })
-
-            loopValue = loopInfo({ session: "ses_current", parent: "ses_parent" })
-            button(mounted.container, "board.refresh").click()
-            await flush()
-            expect(hasButton(mounted.container, "board.returnCoordinator")).toBe(true)
-            button(mounted.container, "board.returnCoordinator").click()
-            expect(harness.tabs).toContainEqual({ server: "srv_1", id: "ses_parent" })
-
-            const openLoop = button(mounted.container, "board.openLoop")
-            const openCoordinator = button(mounted.container, "board.returnCoordinator")
-            loopValue = loopInfo({})
-            button(mounted.container, "board.refresh").click()
-            await flush()
-            expect(hasButton(mounted.container, "board.openLoop")).toBe(false)
-            invokeButton(openLoop)
-            invokeButton(openCoordinator)
         } finally {
             mounted.dispose()
         }
@@ -1708,6 +1556,666 @@ describe("gui shell", () => {
         try {
             expect(mounted.container.textContent).toContain("Blocked: waiting")
             expect(blockedReads).toBeGreaterThanOrEqual(2)
+        } finally {
+            mounted.dispose()
+        }
+    })
+})
+
+// Collaboration tests for the setup commands and shell surfaces: each test
+// drives one registered setup action through the fake shell, bridge, and dialog
+// ports, or mounts the registered popup as a thin shell smoke.
+describe("gui setup actions (collaboration tests)", () => {
+    it("opens the board side panel when the open command runs", async () => {
+        // Arrange
+        const harness = createHarness({ ensure: () => ({ result: { ok: true, initialized: true } }) })
+        harness.setup.sessions.current.mockReturnValue(session())
+        plugin.setup!(harness.setup as never)
+        const open = commandRegistration(harness, "open")
+
+        // Act
+        open.run()
+        await flush()
+
+        // Assert
+        expect(harness.layout.side.toggle).toHaveBeenCalledTimes(1)
+        expect(harness.layout.open).toHaveBeenCalledWith("oc-fleet:board", session())
+    })
+
+    it("opens the popup board from the view command and mounts the Fleet board dialog", async () => {
+        // Arrange
+        const harness = createHarness({
+            ensure: () => ({ result: { ok: true, initialized: true } }),
+            board_tasks: () => ({ result: [boardTask()] }),
+            status: () => ({ result: status() }),
+            loop: () => loopInfo(),
+        })
+        harness.setup.sessions.current.mockReturnValue(session())
+        plugin.setup!(harness.setup as never)
+        const view = commandRegistration(harness, "view")
+
+        // Act
+        view.run()
+        await flush()
+
+        // Assert
+        expect(harness.handles).toHaveLength(1)
+        expect(harness.toasts.at(-1)?.description).toBe("Fleet board opens as a popup.")
+        const opened = harness.handles[0]
+        const mounted = mount(() => opened.render(opened.handle))
+        try {
+            await flush()
+            expect(mounted.container.textContent).toContain("Fleet board")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("switches the board to the side panel when the view command runs from popup mode", async () => {
+        // Arrange
+        const harness = createHarness({ ensure: () => ({ result: { ok: true, initialized: true } }) })
+        harness.setup.sessions.current.mockReturnValue(session())
+        harness.view.value = { mode: "popup" }
+        harness.layout.side.opened.mockReturnValue(true)
+        plugin.setup!(harness.setup as never)
+        const view = commandRegistration(harness, "view")
+
+        // Act
+        view.run()
+        await flush()
+
+        // Assert
+        expect(harness.layout.side.toggle).not.toHaveBeenCalled()
+        expect(harness.layout.open).toHaveBeenCalledWith("oc-fleet:board", session())
+        expect(harness.toasts.at(-1)?.description).toBe("Fleet board opens in the side panel.")
+    })
+
+    it("runs a tick for the current session when the run command runs", async () => {
+        // Arrange
+        const harness = createHarness()
+        harness.setup.sessions.current.mockReturnValue(session())
+        plugin.setup!(harness.setup as never)
+        const run = commandRegistration(harness, "run")
+
+        // Act
+        await run.run()
+
+        // Assert
+        expect(harness.bridge.tick).toHaveBeenCalledWith({ root: "/repo", force: true, parent: "ses_current" })
+    })
+
+    it("opens the loop session tab when the loop command runs", async () => {
+        // Arrange
+        const harness = createHarness({ loop: () => loopInfo({ session: "ses_loop" }) })
+        harness.setup.sessions.current.mockReturnValue(session())
+        plugin.setup!(harness.setup as never)
+        const loop = commandRegistration(harness, "loop")
+
+        // Act
+        await loop.run()
+
+        // Assert
+        expect(harness.tabs).toEqual([{ server: "srv_1", id: "ses_loop" }])
+    })
+
+    it("pauses auto ticks when the pause command runs", async () => {
+        // Arrange
+        const harness = createHarness()
+        harness.setup.sessions.current.mockReturnValue(session())
+        plugin.setup!(harness.setup as never)
+        const pause = commandRegistration(harness, "pause")
+
+        // Act
+        await pause.run()
+
+        // Assert
+        expect(harness.bridge.pause).toHaveBeenCalledWith({ root: "/repo" })
+        expect(harness.toasts.at(-1)?.description).toBe("Auto ticks paused.")
+    })
+
+    it("resumes auto ticks when the resume command runs", async () => {
+        // Arrange
+        const harness = createHarness()
+        harness.setup.sessions.current.mockReturnValue(session())
+        plugin.setup!(harness.setup as never)
+        const resume = commandRegistration(harness, "resume")
+
+        // Act
+        await resume.run()
+
+        // Assert
+        expect(harness.bridge.resume).toHaveBeenCalledWith({ root: "/repo" })
+        expect(harness.toasts.at(-1)?.description).toBe("Auto ticks resumed.")
+    })
+
+    it("adds a task with acceptance criteria when the add command runs", async () => {
+        // Arrange
+        const harness = createHarness({
+            add: () => ({ result: { id: "T-0100", title: "new", status: "ready" } }),
+        })
+        harness.setup.sessions.current.mockReturnValue(session())
+        harness.dialogs.prompt.mockResolvedValueOnce("New task").mockResolvedValueOnce("Done when")
+        plugin.setup!(harness.setup as never)
+        const add = commandRegistration(harness, "add")
+
+        // Act
+        await add.run()
+
+        // Assert
+        expect(harness.bridge.call).toHaveBeenCalledWith({
+            root: "/repo",
+            method: "add",
+            params: { title: "New task", acceptance: "Done when", ready: true },
+        })
+        expect(harness.toasts.at(-1)?.description).toBe("T-0100 created.")
+    })
+
+    it("shows repository context when the context command runs", async () => {
+        // Arrange
+        const harness = createHarness({ context: () => ({ result: { text: "repository context" } }) })
+        harness.setup.sessions.current.mockReturnValue(session())
+        plugin.setup!(harness.setup as never)
+        const context = commandRegistration(harness, "context")
+
+        // Act
+        await context.run()
+
+        // Assert
+        expect(harness.dialogs.alert).toHaveBeenCalledWith({
+            title: "command.context",
+            description: "repository context",
+        })
+    })
+
+    it("opens the board from the session menu item", async () => {
+        // Arrange
+        const harness = createHarness({ ensure: () => ({ result: { ok: true, initialized: true } }) })
+        harness.setup.sessions.current.mockReturnValue(session())
+        plugin.setup!(harness.setup as never)
+        const menuItem = registration(harness, MenuItem)
+
+        // Act
+        await menuItem.run!()
+        await flush()
+
+        // Assert
+        expect(harness.layout.open).toHaveBeenCalledWith("oc-fleet:board", session())
+    })
+
+    it("keeps an Inbox popup board open when its view control switches mode", async () => {
+        // Arrange
+        const harness = createHarness({
+            ensure: () => ({ result: { ok: true, initialized: true } }),
+            board_tasks: () => ({ result: [boardTask()] }),
+            status: () => ({ result: status() }),
+            loop: () => loopInfo(),
+        })
+        harness.setup.sessions.current.mockReturnValue(session())
+        harness.tabList.mockReturnValue([])
+        plugin.setup!(harness.setup as never)
+        commandRegistration(harness, "open").run()
+        await flush()
+        const opened = harness.handles[0]
+        const mounted = mount(() => opened.render(opened.handle))
+        try {
+            await flush()
+
+            // Act
+            button(mounted.container, "board.viewSide").click()
+            await flush()
+
+            // Assert
+            expect(harness.toasts.at(-1)?.description).toBe("Fleet board opens as a popup.")
+            expect(harness.handles).toHaveLength(2)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("closes the popup board from its dialog close control", async () => {
+        // Arrange
+        const harness = createHarness({
+            ensure: () => ({ result: { ok: true, initialized: true } }),
+            board_tasks: () => ({ result: [boardTask()] }),
+            status: () => ({ result: status() }),
+            loop: () => loopInfo(),
+        })
+        harness.setup.sessions.current.mockReturnValue(session())
+        harness.tabList.mockReturnValue([])
+        plugin.setup!(harness.setup as never)
+        commandRegistration(harness, "open").run()
+        await flush()
+        const opened = harness.handles[0]
+        const mounted = mount(() => opened.render(opened.handle))
+        try {
+            await flush()
+
+            // Act
+            button(mounted.container, "Close").click()
+
+            // Assert
+            expect(opened.handle.close).toHaveBeenCalled()
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("alerts when the open command runs without an active session", () => {
+        // Arrange
+        const harness = createHarness()
+        harness.setup.sessions.current.mockReturnValue(undefined)
+        plugin.setup!(harness.setup as never)
+        const open = commandRegistration(harness, "open")
+
+        // Act
+        open.run()
+
+        // Assert
+        expect(harness.dialogs.alert).toHaveBeenCalledWith({ title: "title", description: "board.noSession" })
+        expect(harness.dialogs.alert).toHaveBeenCalledTimes(1)
+    })
+
+    it("alerts when the view command runs without an active session", () => {
+        // Arrange
+        const harness = createHarness()
+        harness.setup.sessions.current.mockReturnValue(undefined)
+        plugin.setup!(harness.setup as never)
+        const view = commandRegistration(harness, "view")
+
+        // Act
+        view.run()
+
+        // Assert
+        expect(harness.dialogs.alert).toHaveBeenCalledWith({ title: "title", description: "board.noSession" })
+        expect(harness.dialogs.alert).toHaveBeenCalledTimes(1)
+    })
+})
+
+// State-based render tests for the GUI board: each test mounts the board once
+// with fake shell and bridge inputs and checks one region of static output.
+describe("gui board rendering (state-based render tests)", () => {
+    it("renders the engine loading stage while the initial ensure is pending", async () => {
+        // Arrange
+        const harness = createHarness({ ensure: () => new Promise(() => undefined) })
+
+        // Act
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+        try {
+            await flush()
+
+            // Assert
+            expect(mounted.container.textContent).toContain("board.loadingEngine")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("renders the board status header summary", async () => {
+        // Arrange
+        const harness = boardHarness({ loop: () => loopInfo({ session: "ses_loop" }) })
+
+        // Act
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+        try {
+            await flush()
+
+            // Assert
+            const body = mounted.container.textContent ?? ""
+            expect(body).toContain("1 ready · 2 doing")
+            expect(body).toContain("load 2/4 (auto)")
+            expect(body).toContain("needs tick: yes · alpha; beta · loop running")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("renders card owner, dependency, and review fields", async () => {
+        // Arrange
+        const harness = boardHarness({ tasks: boardLaneTasks() })
+
+        // Act
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+        try {
+            await flush()
+
+            // Assert
+            const body = mounted.container.textContent ?? ""
+            expect(body).toContain("T-0001")
+            expect(body).toContain("fleet-worker")
+            expect(body).toContain("deps 1")
+            expect(body).toContain("review 1/2")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("renders card lease, integration, and delivery stack fields", async () => {
+        // Arrange
+        const harness = boardHarness({ tasks: boardLaneTasks() })
+
+        // Act
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+        try {
+            await flush()
+
+            // Assert
+            const body = mounted.container.textContent ?? ""
+            expect(body).toContain("lease expired")
+            expect(body).toContain("integrated")
+            expect(body).toContain("PR #42 · CI green · review approved")
+            expect(body).toContain("base fleet/T-0000 · stack T-0000 #2")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("renders blocked and cancelled reasons on cards", async () => {
+        // Arrange
+        const harness = boardHarness({ tasks: boardLaneTasks() })
+
+        // Act
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+        try {
+            await flush()
+
+            // Assert
+            const body = mounted.container.textContent ?? ""
+            expect(body).toContain("Blocked: waiting")
+            expect(body).toContain("Cancelled: obsolete")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("renders delivery placeholders when checks and review states are missing", async () => {
+        // Arrange
+        const harness = boardHarness({ tasks: boardLaneTasks() })
+
+        // Act
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+        try {
+            await flush()
+
+            // Assert
+            expect(mounted.container.textContent).toContain("PR #7 · CI ? · review ?")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("renders the empty lane notice", async () => {
+        // Arrange
+        const harness = boardHarness({ tasks: boardLaneTasks() })
+
+        // Act
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+        try {
+            await flush()
+
+            // Assert
+            expect(mounted.container.textContent).toContain("board.noTasks")
+        } finally {
+            mounted.dispose()
+        }
+    })
+})
+
+// Collaboration tests for the GUI board controls: each test mounts the board
+// once as a rendered fixture, performs one user action through the fake shell,
+// bridge, and dialog ports, and asserts the observable outcome.
+describe("gui board interactions (collaboration tests)", () => {
+    it("runs a tick from the board run control", async () => {
+        // Arrange
+        const harness = boardHarness()
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+        try {
+            await flush()
+
+            // Act
+            button(mounted.container, "board.run").click()
+            await flush()
+
+            // Assert
+            expect(harness.bridge.tick).toHaveBeenCalled()
+            expect(harness.toasts.at(-1)?.description).toBe("Fleet tick started.")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("pauses auto ticks from the board pause control", async () => {
+        // Arrange
+        let statusValue = status()
+        const harness = boardHarness({ status: () => statusValue })
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+        try {
+            await flush()
+            statusValue = status({ paused: true })
+
+            // Act
+            button(mounted.container, "board.pause").click()
+            await flush()
+
+            // Assert
+            expect(harness.bridge.pause).toHaveBeenCalledWith({ root: "/repo" })
+            expect(hasButton(mounted.container, "board.resume")).toBe(true)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("resumes auto ticks from the board resume control", async () => {
+        // Arrange
+        let statusValue = status({ paused: true })
+        const harness = boardHarness({ status: () => statusValue })
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+        try {
+            await flush()
+            statusValue = status({ paused: false })
+
+            // Act
+            button(mounted.container, "board.resume").click()
+            await flush()
+
+            // Assert
+            expect(harness.bridge.resume).toHaveBeenCalledWith({ root: "/repo" })
+            expect(hasButton(mounted.container, "board.pause")).toBe(true)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("adds a task from the board add control", async () => {
+        // Arrange
+        const harness = boardHarness()
+        harness.dialogs.prompt.mockResolvedValueOnce("New task").mockResolvedValueOnce("")
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+        try {
+            await flush()
+
+            // Act
+            button(mounted.container, "board.add").click()
+            await flush()
+
+            // Assert
+            expect(harness.bridge.call).toHaveBeenCalledWith({
+                root: "/repo",
+                method: "add",
+                params: { title: "New task", acceptance: "", ready: false },
+            })
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("opens the task action picker from the Task actions control", async () => {
+        // Arrange
+        const harness = boardHarness({ tasks: boardLaneTasks() })
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+        try {
+            await flush()
+
+            // Act
+            button(mounted.container, "Task actions").click()
+            await flush()
+
+            // Assert
+            expect(harness.dialogs.select).toHaveBeenCalledWith(
+                expect.objectContaining({ title: "Fleet: select task" }),
+            )
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("opens the fleet action picker from the Fleet actions control", async () => {
+        // Arrange
+        const harness = boardHarness({ tasks: boardLaneTasks() })
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+        try {
+            await flush()
+
+            // Act
+            button(mounted.container, "Fleet actions").click()
+            await flush()
+
+            // Assert
+            expect(harness.dialogs.select).toHaveBeenCalledWith(
+                expect.objectContaining({ title: "Fleet action group" }),
+            )
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("filters board cards from the search control", async () => {
+        // Arrange
+        const harness = boardHarness({ tasks: boardLaneTasks() })
+        harness.dialogs.prompt.mockResolvedValueOnce("T-0001")
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+        try {
+            await flush()
+
+            // Act
+            button(mounted.container, "board.search").click()
+            await flush()
+
+            // Assert
+            expect(hasButton(mounted.container, "Clear filter")).toBe(true)
+            expect(mounted.container.textContent).not.toContain("Beta")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("clears the board filter from the Clear filter control", async () => {
+        // Arrange
+        const harness = boardHarness({ tasks: boardLaneTasks() })
+        harness.dialogs.prompt.mockResolvedValueOnce("T-0001")
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+        try {
+            await flush()
+            button(mounted.container, "board.search").click()
+            await flush()
+
+            // Act
+            button(mounted.container, "Clear filter").click()
+            await flush()
+
+            // Assert
+            expect(hasButton(mounted.container, "Clear filter")).toBe(false)
+            expect(mounted.container.textContent).toContain("Beta")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("opens the loop session tab from the loop control", async () => {
+        // Arrange
+        const harness = boardHarness({ loop: () => loopInfo({ session: "ses_loop", parent: "ses_parent" }) })
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+        try {
+            await flush()
+
+            // Act
+            button(mounted.container, "board.openLoop").click()
+
+            // Assert
+            expect(harness.tabs).toContainEqual({ server: "srv_1", id: "ses_loop" })
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("opens the coordinator session tab from the coordinator control", async () => {
+        // Arrange
+        const harness = boardHarness({ loop: () => loopInfo({ session: "ses_loop", parent: "ses_parent" }) })
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+        try {
+            await flush()
+
+            // Act
+            button(mounted.container, "board.openCoordinator").click()
+
+            // Assert
+            expect(harness.tabs).toContainEqual({ server: "srv_1", id: "ses_parent" })
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("refreshes the loop controls to a return-to-coordinator action", async () => {
+        // Arrange
+        let loopValue: LoopInfo | null = loopInfo({ session: "ses_loop", parent: "ses_parent" })
+        const harness = boardHarness({ loop: () => loopValue })
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+        try {
+            await flush()
+            loopValue = loopInfo({ session: "ses_current", parent: "ses_parent" })
+
+            // Act
+            button(mounted.container, "board.refresh").click()
+            await flush()
+
+            // Assert
+            expect(hasButton(mounted.container, "board.returnCoordinator")).toBe(true)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("opens the coordinator tab from the return-coordinator control", async () => {
+        // Arrange
+        const harness = boardHarness({ loop: () => loopInfo({ session: "ses_current", parent: "ses_parent" }) })
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+        try {
+            await flush()
+
+            // Act
+            button(mounted.container, "board.returnCoordinator").click()
+
+            // Assert
+            expect(harness.tabs).toContainEqual({ server: "srv_1", id: "ses_parent" })
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("hides the loop control when a refresh returns no loop", async () => {
+        // Arrange
+        let loopValue: LoopInfo | null = loopInfo({ session: "ses_loop" })
+        const harness = boardHarness({ loop: () => loopValue })
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+        try {
+            await flush()
+            loopValue = loopInfo({})
+
+            // Act
+            button(mounted.container, "board.refresh").click()
+            await flush()
+
+            // Assert
+            expect(hasButton(mounted.container, "board.openLoop")).toBe(false)
         } finally {
             mounted.dispose()
         }
