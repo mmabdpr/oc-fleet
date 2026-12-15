@@ -17,6 +17,8 @@ namespace OcFleet.Tests;
 /// - hand-written production classes are sealed; abstract classes remain the
 ///   only intentional inheritance point;
 /// - production source does not reach for a service locator;
+/// - direct OS moves and exclusive file locks stay inside the filesystem and
+///   archive adapters, never in command or query stores;
 /// - Core does not construct the external effect adapters directly. Git is a
 ///   narrow port (<c>IGit</c>/<c>IGitProbe</c>) wired once by each composition
 ///   root; Core has no default <c>SystemGitProbe</c> construction.
@@ -67,6 +69,21 @@ public sealed class ArchitectureTests
         "src/OcFleet.Core/FleetSyncProviders.cs:GithubKanbanProvider=1",
         "src/OcFleet.Core/FleetSyncProviders.cs:GitlabKanbanProvider=1",
         "src/OcFleet.Core/FleetSyncProviders.cs:SyncCli=2",
+    ];
+
+    private static readonly string[] FilesystemAdapterPaths =
+    [
+        "src/OcFleet.Core/FleetFileSystem.cs",
+        "src/OcFleet.Core/FleetBackupArchive.cs",
+        "src/OcFleet.Daemon/Program.cs",
+    ];
+
+    private static readonly string[] DirectFilesystemMutationTokens =
+    [
+        "File.Move(",
+        "Directory.Move(",
+        "FileShare.None",
+        "new FileStream(",
     ];
 
     [Fact]
@@ -220,6 +237,77 @@ public sealed class ArchitectureTests
             sources,
             source => string.Equals(source.RelativePath, WallClockAdapterPath, StringComparison.Ordinal));
         Assert.Empty(violations);
+    }
+
+    // Boundary kind (R-0003): state-based unit test. Direct OS moves and
+    // exclusive lock streams must stay inside the filesystem and archive
+    // adapters; command and query code uses the injected ports instead.
+    [Fact]
+    public void ProductionMovesAndExclusiveLocksStayBehindFilesystemAdapters()
+    {
+        // Arrange
+        var sources = ProductionSourceFiles()
+            .Select(path => (RelativePath: NormalizeRelativePath(RelativePath(path)), Lines: File.ReadLines(path).ToArray()))
+            .ToArray();
+
+        // Act
+        var violations = DirectFilesystemMutationViolations(sources);
+
+        // Assert
+        Assert.NotEmpty(sources);
+        Assert.Contains(sources, source => string.Equals(
+            source.RelativePath,
+            "src/OcFleet.Core/FleetFileSystem.cs",
+            StringComparison.Ordinal));
+        Assert.Empty(violations);
+    }
+
+    // Boundary kind (R-0003): state-based unit test proving the guard rejects
+    // direct moves and exclusive locks outside the allowlisted adapters.
+    [Fact]
+    public void DirectFilesystemMoveAndLockGuardRejectsCallsOutsideAdapters()
+    {
+        // Arrange
+        (string RelativePath, string[] Lines)[] sources =
+        [
+            (
+                "src/OcFleet.Core/FleetBackups.cs",
+                new[]
+                {
+                    "File.Move(source, destination, overwrite: true);",
+                    "Directory.Move(source, destination);",
+                    "var stream = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);",
+                }),
+            (
+                "src/OcFleet.Core/FleetFileSystem.cs",
+                new[] { "File.Move(source, destination, overwrite: true);" }),
+        ];
+
+        // Act
+        var violations = DirectFilesystemMutationViolations(sources);
+
+        // Assert
+        Assert.Equal(
+            [
+                "src/OcFleet.Core/FleetBackups.cs:1",
+                "src/OcFleet.Core/FleetBackups.cs:2",
+                "src/OcFleet.Core/FleetBackups.cs:3",
+            ],
+            violations);
+    }
+
+    private static string[] DirectFilesystemMutationViolations(
+        IEnumerable<(string RelativePath, string[] Lines)> sources)
+    {
+        return sources
+            .Select(source => (RelativePath: NormalizeRelativePath(source.RelativePath), source.Lines))
+            .Where(source => !FilesystemAdapterPaths.Contains(source.RelativePath, StringComparer.Ordinal))
+            .SelectMany(source => source.Lines
+                .Select((line, index) => (Line: line, Number: index + 1))
+                .Where(entry => DirectFilesystemMutationTokens.Any(
+                    token => entry.Line.Contains(token, StringComparison.Ordinal)))
+                .Select(entry => $"{source.RelativePath}:{entry.Number}"))
+            .ToArray();
     }
 
     // Boundary kind (R-0003): state-based unit test of the guard's path pin. A

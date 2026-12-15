@@ -40,6 +40,9 @@ public interface IFleetFileSystem
     /// <summary>Moves <paramref name="source"/> without overwriting an existing destination.</summary>
     void MoveWithoutOverwrite(string source, string destination);
 
+    /// <summary>Moves a directory without overwriting an existing destination.</summary>
+    void MoveDirectory(string source, string destination);
+
     void DeleteFile(string path);
 
     void DeleteDirectory(string path, bool recursive);
@@ -80,6 +83,25 @@ public interface IFleetFileSystem
 /// </summary>
 public sealed class SystemFleetFileSystem : IFleetFileSystem
 {
+    private readonly Action<string, string>? _beforeMoveDirectory;
+    private readonly Action<string>? _beforePartialMoveDelete;
+    private readonly Action<string, string>? _beforeCopyFile;
+
+    public SystemFleetFileSystem()
+        : this(null, null, null)
+    {
+    }
+
+    internal SystemFleetFileSystem(
+        Action<string, string>? beforeMoveDirectory,
+        Action<string>? beforePartialMoveDelete = null,
+        Action<string, string>? beforeCopyFile = null)
+    {
+        _beforeMoveDirectory = beforeMoveDirectory;
+        _beforePartialMoveDelete = beforePartialMoveDelete;
+        _beforeCopyFile = beforeCopyFile;
+    }
+
     public bool FileExists(string path) => File.Exists(path);
 
     public bool DirectoryExists(string path) => Directory.Exists(path);
@@ -108,6 +130,24 @@ public sealed class SystemFleetFileSystem : IFleetFileSystem
     public void MoveWithoutOverwrite(string source, string destination) =>
         File.Move(source, destination, overwrite: false);
 
+    public void MoveDirectory(string source, string destination)
+    {
+        try
+        {
+            _beforeMoveDirectory?.Invoke(source, destination);
+            Directory.Move(source, destination);
+        }
+        catch (IOException)
+        {
+            if (Directory.Exists(destination) || File.Exists(destination))
+            {
+                throw;
+            }
+
+            CopyAndDeleteDirectory(source, destination);
+        }
+    }
+
     public void DeleteFile(string path) => File.Delete(path);
 
     public void DeleteDirectory(string path, bool recursive) => Directory.Delete(path, recursive);
@@ -135,6 +175,79 @@ public sealed class SystemFleetFileSystem : IFleetFileSystem
 
     public string HomeDirectory =>
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
+    private void CopyAndDeleteDirectory(string source, string destination)
+    {
+        // Copy into a sibling temporary directory on the destination volume and
+        // rename only after the copy is complete. Recovery can then never mistake
+        // a partial copy for a complete backup or restored directory.
+        var partial = $"{destination}.partial-{Guid.NewGuid():N}";
+        try
+        {
+            Directory.CreateDirectory(partial);
+            CopyDirectoryContents(source, partial);
+            Directory.Move(partial, destination);
+            Directory.Delete(source, recursive: true);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            TryDeletePartialDirectory(partial);
+            throw;
+        }
+    }
+
+    private void CopyDirectoryContents(string source, string destination)
+    {
+        foreach (var file in Directory.GetFiles(source))
+        {
+            var target = Path.Combine(destination, Path.GetFileName(file));
+            _beforeCopyFile?.Invoke(file, target);
+            File.Copy(file, target, overwrite: false);
+        }
+
+        foreach (var directory in Directory.GetDirectories(source))
+        {
+            var target = Path.Combine(destination, Path.GetFileName(directory));
+            Directory.CreateDirectory(target);
+            CopyDirectoryContents(directory, target);
+        }
+    }
+
+    private void TryDeletePartialDirectory(string partial)
+    {
+        try
+        {
+            _beforePartialMoveDelete?.Invoke(partial);
+            Directory.Delete(partial, recursive: true);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            // Preserve the original directory move failure when cleanup also fails.
+        }
+    }
+}
+
+/// <summary>
+/// Reads optional marker files without a check-then-read race. Missing files
+/// and missing parent directories are both absent values, not errors.
+/// </summary>
+internal static class OptionalReads
+{
+    public static string? ReadAllText(IFleetFileSystem files, string path)
+    {
+        try
+        {
+            return files.ReadAllText(path);
+        }
+        catch (FileNotFoundException)
+        {
+            return null;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return null;
+        }
+    }
 }
 
 /// <summary>

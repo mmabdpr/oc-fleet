@@ -2356,6 +2356,9 @@ public sealed class LifecycleCoverageTests
         public void MoveWithoutOverwrite(string source, string destination) =>
             _inner.MoveWithoutOverwrite(source, destination);
 
+        public void MoveDirectory(string source, string destination) =>
+            _inner.MoveDirectory(source, destination);
+
         public void DeleteFile(string path) => _inner.DeleteFile(path);
 
         public void DeleteDirectory(string path, bool recursive) => _inner.DeleteDirectory(path, recursive);
@@ -2493,6 +2496,9 @@ public sealed class LifecycleCoverageTests
         public void MoveWithoutOverwrite(string source, string destination) =>
             _inner.MoveWithoutOverwrite(source, destination);
 
+        public void MoveDirectory(string source, string destination) =>
+            _inner.MoveDirectory(source, destination);
+
         public void DeleteFile(string path) => _inner.DeleteFile(path);
 
         public void DeleteDirectory(string path, bool recursive) => _inner.DeleteDirectory(path, recursive);
@@ -2623,6 +2629,9 @@ public sealed class LifecycleCoverageTests
 
         public void MoveWithoutOverwrite(string source, string destination) =>
             _inner.MoveWithoutOverwrite(source, destination);
+
+        public void MoveDirectory(string source, string destination) =>
+            _inner.MoveDirectory(source, destination);
 
         public void DeleteFile(string path)
         {
