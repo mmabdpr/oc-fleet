@@ -128,13 +128,23 @@ public sealed class ZipBackupArchive : IBackupArchiveWriter
 public sealed class ZipBackupArchiveReader : IBackupArchiveReader
 {
     private readonly BackupLimits _limits;
+    private readonly IBackupFileSystem _files;
 
     public ZipBackupArchiveReader()
         : this(new BackupLimits())
     {
     }
 
-    internal ZipBackupArchiveReader(BackupLimits limits) => _limits = limits;
+    internal ZipBackupArchiveReader(BackupLimits limits)
+        : this(limits, new SystemBackupFileSystem())
+    {
+    }
+
+    internal ZipBackupArchiveReader(BackupLimits limits, IBackupFileSystem files)
+    {
+        _limits = limits;
+        _files = files;
+    }
 
     public BackupArchiveContents Read(string archive)
     {
@@ -199,12 +209,12 @@ public sealed class ZipBackupArchiveReader : IBackupArchiveReader
         }
         catch (FleetException)
         {
-            CleanupStaging(root);
+            TryCleanupStaging(root);
             throw;
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
-            CleanupStaging(root);
+            TryCleanupStaging(root);
             throw new FleetException(
                 $"cannot extract backup archive into staging: {exception.Message}",
                 "backup_extract_failed");
@@ -219,9 +229,30 @@ public sealed class ZipBackupArchiveReader : IBackupArchiveReader
         }
 
         var root = Path.GetFullPath(stagingRoot);
-        if (Directory.Exists(root))
+        try
         {
-            Directory.Delete(root, recursive: true);
+            if (_files.DirectoryExists(root))
+            {
+                _files.DeleteDirectory(root);
+            }
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            throw new FleetException(
+                $"cannot clean backup staging: {exception.Message}",
+                "backup_cleanup_failed");
+        }
+    }
+
+    private void TryCleanupStaging(string stagingRoot)
+    {
+        try
+        {
+            CleanupStaging(stagingRoot);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            // Cleanup is best effort while preserving the extraction failure.
         }
     }
 

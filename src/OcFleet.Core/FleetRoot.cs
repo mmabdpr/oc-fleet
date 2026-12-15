@@ -1,3 +1,6 @@
+using System.Security.Cryptography;
+using System.Text;
+
 namespace OcFleet.Core;
 
 public static class FleetRoot
@@ -24,8 +27,8 @@ public static class FleetRoot
     public const string SyncEventsName = "events.jsonl";
     public const string SyncStateName = "state.json";
     public const string SyncLockName = "sync.lock";
-    public const string BackupLockName = "backup.lock";
-    public const string BackupStagingDirName = "staging";
+    public const string BackupLockDirectoryName = "oc-fleet-backup-locks";
+    public const string BackupStagingDirectoryName = "oc-fleet-backup-staging";
 
     public static string Find(string? explicitRoot, IGitProbe git, IFleetFileSystem files) =>
         Find(
@@ -116,9 +119,37 @@ public static class FleetRoot
 
     public static string FleetDirPath(string root) => Path.Combine(root, FleetDir);
 
-    public static string BackupLockPath(string root) => Path.Combine(root, FleetDir, BackupLockName);
+    public static string BackupLockDirectory =>
+        Path.Combine(Path.GetTempPath(), BackupLockDirectoryName);
 
-    public static string BackupStagingPath(string root) => Path.Combine(root, FleetDir, BackupStagingDirName);
+    public static string BackupStagingDirectory =>
+        Path.Combine(Path.GetTempPath(), BackupStagingDirectoryName);
+
+    public static string BackupLockPath(string root) =>
+        BackupLockPath(root, BackupLockDirectory, OperatingSystem.IsWindows());
+
+    internal static string BackupLockPath(string root, string lockDirectory) =>
+        BackupLockPath(root, lockDirectory, OperatingSystem.IsWindows());
+
+    internal static string BackupLockPath(string root, string lockDirectory, bool windows) =>
+        Path.Combine(lockDirectory, RootKey(root, windows) + ".lock");
+
+    public static string BackupStagingPath(string root) =>
+        BackupStagingPath(root, BackupStagingDirectory, OperatingSystem.IsWindows());
+
+    internal static string BackupStagingPath(string root, string stagingDirectory, bool windows) =>
+        Path.Combine(stagingDirectory, RootKey(root, windows) + ".staging");
+
+    private static string RootKey(string root, bool windows)
+    {
+        var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+        if (windows)
+        {
+            full = full.ToUpperInvariant();
+        }
+
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(full)));
+    }
 
     public static string ConfigPath(string root) => Path.Combine(root, FleetDir, ConfigName);
 

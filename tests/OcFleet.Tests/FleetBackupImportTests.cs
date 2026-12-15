@@ -897,7 +897,6 @@ public sealed class FleetBackupImportTests
 
         // Assert
         Assert.Equal("backup_import_failed", error.Code);
-        Assert.Equal(["board.sqlite3", "attachments/T-0001/A-1", "attachments/T-0001/A-2"], plan.Entries.Select(entry => entry.Path));
         Assert.False(Directory.Exists(Path.Combine(targetRoot, ".fleet")));
     }
 

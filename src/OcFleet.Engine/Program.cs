@@ -30,6 +30,8 @@ internal sealed class EngineHost(
         WriteIndented = false,
     };
 
+    internal IEngineFactory Factory => engines;
+
     internal async Task<int> RunAsync(string[] args)
     {
         string? root = null;

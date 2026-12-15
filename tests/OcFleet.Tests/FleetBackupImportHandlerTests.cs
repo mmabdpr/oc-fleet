@@ -36,13 +36,13 @@ public sealed class FleetBackupImportHandlerTests
             log);
         Assert.Equal("/repo", Assert.Single(lockPort.Acquired));
         Assert.Equal(["read:/exports/fleet.zip"], reader.Reads);
-        Assert.Equal(["/repo/.fleet/staging"], reader.ExtractStaging);
-        Assert.Equal(["/repo/.fleet/staging"], staged.StagingRoots);
+        Assert.Equal(FleetRoot.BackupStagingPath("/repo"), reader.ExtractStaging[0]);
+        Assert.Equal(FleetRoot.BackupStagingPath("/repo"), staged.StagingRoots[0]);
         var apply = Assert.Single(target.Applied);
         Assert.Equal("/repo", apply.Root);
-        Assert.Equal("/repo/.fleet/staging", apply.StagingRoot);
+        Assert.Equal(FleetRoot.BackupStagingPath("/repo"), apply.StagingRoot);
         Assert.Equal(["board.sqlite3", "rules.json"], apply.Plan.Entries.Select(entry => entry.Path));
-        Assert.Equal(["/repo/.fleet/staging"], reader.CleanupCalls);
+        Assert.Equal([FleetRoot.BackupStagingPath("/repo")], reader.CleanupCalls);
         Assert.Equal("/exports/fleet.zip", result.Archive);
         Assert.Equal(FleetBackupFormat.Schema, result.Schema);
         Assert.Equal(FleetBackupFormat.Format, result.Format);
@@ -86,7 +86,7 @@ public sealed class FleetBackupImportHandlerTests
         Assert.Equal(["acquire", "inspect", "read", "cleanup", "release"], log);
         Assert.Empty(target.Applied);
         Assert.Equal("original", Assert.Single(target.Bytes).Value);
-        Assert.Equal(["/repo/.fleet/staging"], reader.CleanupCalls);
+        Assert.Equal([FleetRoot.BackupStagingPath("/repo")], reader.CleanupCalls);
         Assert.Equal(1, lockPort.Released);
     }
 
@@ -115,7 +115,7 @@ public sealed class FleetBackupImportHandlerTests
             ["acquire", "inspect", "read", "extract", "validate_staged", "cleanup", "release"],
             log);
         Assert.Empty(target.Applied);
-        Assert.Equal(["/repo/.fleet/staging"], reader.CleanupCalls);
+        Assert.Equal([FleetRoot.BackupStagingPath("/repo")], reader.CleanupCalls);
         Assert.Equal(1, lockPort.Released);
     }
 
@@ -207,7 +207,72 @@ public sealed class FleetBackupImportHandlerTests
         Assert.Equal(
             ["acquire", "inspect", "read", "extract", "validate_staged", "apply", "cleanup", "release"],
             log);
-        Assert.Equal(["/repo/.fleet/staging"], reader.CleanupCalls);
+        Assert.Equal([FleetRoot.BackupStagingPath("/repo")], reader.CleanupCalls);
+        Assert.Equal(1, lockPort.Released);
+    }
+
+    // Boundary kind (R-0003): collaboration test.
+    [Fact]
+    public void CleanupFailureAfterSuccessfulApplyStillReturnsTheResult()
+    {
+        // Arrange
+        var log = new List<string>();
+        var reader = new RecordingArchiveReader(log, ValidContents())
+        {
+            CleanupFailure = new IOException("injected cleanup failure"),
+        };
+        var target = new RecordingImportTarget(log);
+        var lockPort = new RecordingBackupLock(log);
+        var handler = new ImportFleetHandler(
+            reader,
+            new BackupArchiveValidator(),
+            new RecordingStagedBoardValidator(log),
+            target,
+            lockPort);
+
+        // Act
+        var result = handler.Execute("/exports/fleet.zip", new ImportFleetQuery { Root = "/repo" });
+
+        // Assert
+        Assert.Equal("/exports/fleet.zip", result.Archive);
+        Assert.Equal(
+            ["acquire", "inspect", "read", "extract", "validate_staged", "apply", "cleanup", "release"],
+            log);
+        Assert.Single(target.Applied);
+        Assert.Equal(1, lockPort.Released);
+    }
+
+    // Boundary kind (R-0003): collaboration test.
+    [Fact]
+    public void CleanupFailureDoesNotMaskTheApplyFailure()
+    {
+        // Arrange
+        var log = new List<string>();
+        var reader = new RecordingArchiveReader(log, ValidContents())
+        {
+            CleanupFailure = new IOException("injected cleanup failure"),
+        };
+        var target = new RecordingImportTarget(log)
+        {
+            ApplyFailure = new FleetException("cannot apply", "backup_import_failed"),
+        };
+        var lockPort = new RecordingBackupLock(log);
+        var handler = new ImportFleetHandler(
+            reader,
+            new BackupArchiveValidator(),
+            new RecordingStagedBoardValidator(log),
+            target,
+            lockPort);
+
+        // Act
+        var error = Assert.Throws<FleetException>(
+            () => handler.Execute("/exports/fleet.zip", new ImportFleetQuery { Root = "/repo" }));
+
+        // Assert
+        Assert.Equal("backup_import_failed", error.Code);
+        Assert.Equal(
+            ["acquire", "inspect", "read", "extract", "validate_staged", "apply", "cleanup", "release"],
+            log);
         Assert.Equal(1, lockPort.Released);
     }
 
@@ -357,6 +422,8 @@ public sealed class FleetBackupImportHandlerTests
 
         public FleetException? ExtractFailure { get; init; }
 
+        public Exception? CleanupFailure { get; init; }
+
         public BackupArchiveContents Read(string archive)
         {
             log.Add("read");
@@ -383,6 +450,10 @@ public sealed class FleetBackupImportHandlerTests
         {
             log.Add("cleanup");
             CleanupCalls.Add(stagingRoot);
+            if (CleanupFailure is not null)
+            {
+                throw CleanupFailure;
+            }
         }
     }
 

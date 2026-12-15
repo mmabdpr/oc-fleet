@@ -275,6 +275,45 @@ public sealed class FleetBackupContractTests
         Assert.Null(exception);
     }
 
+    // Boundary kind (R-0003): contract test for the archive reader cleanup.
+    [Fact]
+    public void ArchiveReaderCleanupWrapsDeletionFailures()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var staging = Path.Combine(temp.Root, "staging");
+        Directory.CreateDirectory(staging);
+        var reader = new ZipBackupArchiveReader(new BackupLimits(), new FailingCleanupFileSystem());
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => reader.CleanupStaging(staging));
+
+        // Assert
+        Assert.Equal("backup_cleanup_failed", error.Code);
+        Assert.Contains("injected cleanup failure", error.Message, StringComparison.Ordinal);
+    }
+
+    // Boundary kind (R-0003): contract test for the archive reader cleanup.
+    [Fact]
+    public void ArchiveReaderExtractPreservesTheOriginalFailureWhenCleanupFails()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var staging = Path.Combine(temp.Root, "staging");
+        var plan = new BackupImportPlan
+        {
+            Manifest = new BackupManifest(),
+            Entries = [new BackupArchiveEntry("../escape", "x"u8.ToArray())],
+        };
+        var reader = new ZipBackupArchiveReader(new BackupLimits(), new FailingCleanupFileSystem());
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => reader.Extract(plan, staging));
+
+        // Assert
+        Assert.Equal("invalid_backup_entry", error.Code);
+    }
+
     // Boundary kind (R-0003): contract test for the archive reader adapter.
     [Fact]
     public void ArchiveReaderRejectsABlankArchivePath()
@@ -1026,19 +1065,46 @@ public sealed class FleetBackupContractTests
 
     // Boundary kind (R-0003): contract test for the backup lock adapter.
     [Fact]
-    public void BackupLockRemovesItsLockFileAndCreatedDirectoryOnDispose()
+    public void BackupLockWritesItsLockFileOutsideTheTargetRoot()
     {
         // Arrange
         using var temp = new TempDirectory();
-        var lockPort = new FileBackupLock(TestFiles.FileSystem);
-        var held = lockPort.Acquire(temp.Root);
+        var targetRoot = Path.Combine(temp.Root, "target");
+        Directory.CreateDirectory(targetRoot);
+        var lockDirectory = Path.Combine(temp.Root, "locks");
+        var lockPort = new FileBackupLock(TestFiles.FileSystem, lockDirectory);
+        var lockPath = FleetRoot.BackupLockPath(targetRoot, lockDirectory);
+
+        // Act
+        using var held = lockPort.Acquire(targetRoot);
+
+        // Assert
+        Assert.True(File.Exists(lockPath));
+        Assert.False(lockPath.StartsWith(targetRoot, StringComparison.Ordinal));
+        Assert.False(Directory.Exists(FleetRoot.FleetDirPath(targetRoot)));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(targetRoot));
+    }
+
+    // Boundary kind (R-0003): contract test for the backup lock adapter.
+    [Fact]
+    public void BackupLockLeavesItsStableLockPathInPlaceAfterRelease()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var targetRoot = Path.Combine(temp.Root, "target");
+        Directory.CreateDirectory(targetRoot);
+        var lockDirectory = Path.Combine(temp.Root, "locks");
+        var lockPort = new FileBackupLock(TestFiles.FileSystem, lockDirectory);
+        var lockPath = FleetRoot.BackupLockPath(targetRoot, lockDirectory);
+        var held = lockPort.Acquire(targetRoot);
 
         // Act
         held.Dispose();
 
         // Assert
-        Assert.False(File.Exists(FleetRoot.BackupLockPath(temp.Root)));
-        Assert.False(Directory.Exists(FleetRoot.FleetDirPath(temp.Root)));
+        Assert.True(File.Exists(lockPath));
+        Assert.False(Directory.Exists(FleetRoot.FleetDirPath(targetRoot)));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(targetRoot));
     }
 
     // Boundary kind (R-0003): contract test for the backup lock adapter.
@@ -1048,15 +1114,17 @@ public sealed class FleetBackupContractTests
         // Arrange
         using var temp = new TempDirectory();
         Directory.CreateDirectory(FleetRoot.FleetDirPath(temp.Root));
-        var lockPort = new FileBackupLock(TestFiles.FileSystem);
+        var lockDirectory = Path.Combine(temp.Root, "locks");
+        var lockPort = new FileBackupLock(TestFiles.FileSystem, lockDirectory);
         var held = lockPort.Acquire(temp.Root);
 
         // Act
         held.Dispose();
 
         // Assert
-        Assert.False(File.Exists(FleetRoot.BackupLockPath(temp.Root)));
         Assert.True(Directory.Exists(FleetRoot.FleetDirPath(temp.Root)));
+        Assert.True(File.Exists(FleetRoot.BackupLockPath(temp.Root, lockDirectory)));
+        Assert.False(File.Exists(Path.Combine(FleetRoot.FleetDirPath(temp.Root), "backup.lock")));
     }
 
     // Boundary kind (R-0003): contract test for the backup lock adapter.
@@ -1065,7 +1133,8 @@ public sealed class FleetBackupContractTests
     {
         // Arrange
         using var temp = new TempDirectory();
-        var lockPort = new FileBackupLock(TestFiles.FileSystem);
+        var lockDirectory = Path.Combine(temp.Root, "locks");
+        var lockPort = new FileBackupLock(TestFiles.FileSystem, lockDirectory);
         var held = lockPort.Acquire(temp.Root);
         held.Dispose();
 
@@ -1074,7 +1143,7 @@ public sealed class FleetBackupContractTests
 
         // Assert
         Assert.Null(exception);
-        Assert.False(File.Exists(FleetRoot.BackupLockPath(temp.Root)));
+        Assert.True(File.Exists(FleetRoot.BackupLockPath(temp.Root, lockDirectory)));
     }
 
     // Boundary kind (R-0003): contract test for the backup lock adapter.
@@ -1083,7 +1152,9 @@ public sealed class FleetBackupContractTests
     {
         // Arrange
         using var temp = new TempDirectory();
-        var lockPort = new FileBackupLock(TestFiles.FileSystem);
+        var lockDirectory = Path.Combine(temp.Root, "locks");
+        var lockPort = new FileBackupLock(TestFiles.FileSystem, lockDirectory);
+        var lockPath = FleetRoot.BackupLockPath(temp.Root, lockDirectory);
         using var held = lockPort.Acquire(temp.Root);
 
         // Act
@@ -1091,16 +1162,18 @@ public sealed class FleetBackupContractTests
 
         // Assert
         Assert.Equal("backup_locked", error.Code);
-        Assert.True(File.Exists(FleetRoot.BackupLockPath(temp.Root)));
+        Assert.True(File.Exists(lockPath));
     }
 
     // Boundary kind (R-0003): contract test for the backup lock adapter.
     [Fact]
-    public void BackupLockIsAcquiredAgainAfterDispose()
+    public void BackupLockIsAcquiredAgainAtTheSameStablePathAfterDispose()
     {
         // Arrange
         using var temp = new TempDirectory();
-        var lockPort = new FileBackupLock(TestFiles.FileSystem);
+        var lockDirectory = Path.Combine(temp.Root, "locks");
+        var lockPort = new FileBackupLock(TestFiles.FileSystem, lockDirectory);
+        var lockPath = FleetRoot.BackupLockPath(temp.Root, lockDirectory);
         lockPort.Acquire(temp.Root).Dispose();
 
         // Act
@@ -1108,7 +1181,113 @@ public sealed class FleetBackupContractTests
 
         // Assert
         Assert.NotNull(reacquired);
-        Assert.True(File.Exists(FleetRoot.BackupLockPath(temp.Root)));
+        Assert.True(File.Exists(lockPath));
+        Assert.Equal(lockPath, FleetRoot.BackupLockPath(temp.Root, lockDirectory));
+    }
+
+    // Boundary kind (R-0003): contract test for the backup lock adapter.
+    [Fact]
+    public void BackupLockRemainsExclusiveAfterReleaseAndReacquisition()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var lockDirectory = Path.Combine(temp.Root, "locks");
+        var lockPort = new FileBackupLock(TestFiles.FileSystem, lockDirectory);
+        var first = lockPort.Acquire(temp.Root);
+        first.Dispose();
+        using var reacquired = lockPort.Acquire(temp.Root);
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => lockPort.Acquire(temp.Root));
+
+        // Assert
+        Assert.Equal("backup_locked", error.Code);
+        Assert.True(File.Exists(FleetRoot.BackupLockPath(temp.Root, lockDirectory)));
+    }
+
+    // Boundary kind (R-0003): contract test for the backup lock adapter.
+    [Fact]
+    public void BackupLockCanonicalizesEquivalentRootPaths()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var targetRoot = Path.Combine(temp.Root, "target");
+        Directory.CreateDirectory(targetRoot);
+        var lockDirectory = Path.Combine(temp.Root, "locks");
+        var lockPort = new FileBackupLock(TestFiles.FileSystem, lockDirectory);
+        using var held = lockPort.Acquire(targetRoot + Path.DirectorySeparatorChar);
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => lockPort.Acquire(targetRoot));
+
+        // Assert
+        Assert.Equal("backup_locked", error.Code);
+    }
+
+    // Boundary kind (R-0003): state-based unit test for the backup path helpers.
+    [Fact]
+    public void BackupLockPathMatchesCasingOnWindows()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var targetRoot = Path.Combine(temp.Root, "target");
+        var lockDirectory = Path.Combine(temp.Root, "locks");
+        var expected = FleetRoot.BackupLockPath(targetRoot, lockDirectory, windows: true);
+
+        // Act
+        var actual = FleetRoot.BackupLockPath(targetRoot.ToUpperInvariant(), lockDirectory, windows: true);
+
+        // Assert
+        Assert.Equal(expected, actual);
+    }
+
+    // Boundary kind (R-0003): state-based unit test for the backup path helpers.
+    [Fact]
+    public void BackupLockPathPreservesCaseOutsideWindows()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var targetRoot = Path.Combine(temp.Root, "target");
+        var lockDirectory = Path.Combine(temp.Root, "locks");
+        var original = FleetRoot.BackupLockPath(targetRoot, lockDirectory, windows: false);
+
+        // Act
+        var upper = FleetRoot.BackupLockPath(targetRoot.ToUpperInvariant(), lockDirectory, windows: false);
+
+        // Assert
+        Assert.NotEqual(original, upper);
+    }
+
+    // Boundary kind (R-0003): state-based unit test for the staging path helper.
+    [Fact]
+    public void BackupStagingPathLivesOutsideTheTargetRoot()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var targetRoot = Path.Combine(temp.Root, "target");
+
+        // Act
+        var staging = FleetRoot.BackupStagingPath(targetRoot);
+
+        // Assert
+        Assert.False(staging.StartsWith(targetRoot + Path.DirectorySeparatorChar, StringComparison.Ordinal));
+        Assert.StartsWith(FleetRoot.BackupStagingDirectory, staging, StringComparison.Ordinal);
+    }
+
+    // Boundary kind (R-0003): state-based unit test for the default lock path helper.
+    [Fact]
+    public void DefaultBackupLockPathLivesOutsideTheTargetRoot()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var targetRoot = Path.Combine(temp.Root, "target");
+
+        // Act
+        var lockPath = FleetRoot.BackupLockPath(targetRoot);
+
+        // Assert
+        Assert.False(lockPath.StartsWith(targetRoot + Path.DirectorySeparatorChar, StringComparison.Ordinal));
+        Assert.StartsWith(FleetRoot.BackupLockDirectory, lockPath, StringComparison.Ordinal);
     }
 
     private static BackupImportPlan ImportPlan(params BackupArchiveEntry[] entries) =>
@@ -1260,6 +1439,31 @@ public sealed class FleetBackupContractTests
         var entry = archive.CreateEntry(name);
         using var output = entry.Open();
         output.Write(content, 0, content.Length);
+    }
+
+    private sealed class FailingCleanupFileSystem : IBackupFileSystem
+    {
+        private readonly SystemBackupFileSystem _inner = new();
+
+        public bool FileExists(string path) => _inner.FileExists(path);
+
+        public bool DirectoryExists(string path) => _inner.DirectoryExists(path);
+
+        public string NewTemporaryPath(string prefix, string extension) => _inner.NewTemporaryPath(prefix, extension);
+
+        public byte[] ReadAllBytes(string path) => _inner.ReadAllBytes(path);
+
+        public void WriteAllBytes(string path, byte[] content) => _inner.WriteAllBytes(path, content);
+
+        public void DeleteFile(string path) => _inner.DeleteFile(path);
+
+        public void CreateDirectory(string path) => _inner.CreateDirectory(path);
+
+        public void DeleteDirectory(string path) => throw new IOException("injected cleanup failure");
+
+        public void Move(string source, string destination) => _inner.Move(source, destination);
+
+        public IReadOnlyList<string> GetFileSystemEntries(string path) => _inner.GetFileSystemEntries(path);
     }
 
     private sealed class TempDirectory : IDisposable

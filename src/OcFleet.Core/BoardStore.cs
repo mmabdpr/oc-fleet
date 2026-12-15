@@ -422,17 +422,37 @@ public sealed class SqliteBackupAttachmentReader : IBackupAttachmentReader
     }
 }
 
-public sealed class FileBackupLock(IFleetFileSystem files) : IBackupLock
+public sealed class FileBackupLock : IBackupLock
 {
+    private readonly IFleetFileSystem _files;
+    private readonly string _lockDirectory;
+    private readonly bool _windows;
+
+    public FileBackupLock(IFleetFileSystem files)
+        : this(files, FleetRoot.BackupLockDirectory, OperatingSystem.IsWindows())
+    {
+    }
+
+    internal FileBackupLock(IFleetFileSystem files, string lockDirectory)
+        : this(files, lockDirectory, OperatingSystem.IsWindows())
+    {
+    }
+
+    internal FileBackupLock(IFleetFileSystem files, string lockDirectory, bool windows)
+    {
+        _files = files;
+        _lockDirectory = lockDirectory;
+        _windows = windows;
+    }
+
     public IDisposable Acquire(string root)
     {
-        var directory = FleetRoot.FleetDirPath(root);
-        var existed = files.DirectoryExists(directory);
-        files.CreateDirectory(directory);
+        var lockPath = FleetRoot.BackupLockPath(root, _lockDirectory, _windows);
         try
         {
-            var handle = files.OpenExclusive(FleetRoot.BackupLockPath(root));
-            return new Held(files, FleetRoot.BackupLockPath(root), directory, existed, handle);
+            _files.CreateDirectory(_lockDirectory);
+            var handle = _files.OpenExclusive(lockPath);
+            return new Held(handle);
         }
         catch (IOException exception)
         {
@@ -440,12 +460,7 @@ public sealed class FileBackupLock(IFleetFileSystem files) : IBackupLock
         }
     }
 
-    private sealed class Held(
-        IFleetFileSystem files,
-        string lockPath,
-        string directory,
-        bool existed,
-        Stream handle) : IDisposable
+    private sealed class Held(Stream handle) : IDisposable
     {
         private bool _disposed;
 
@@ -458,20 +473,6 @@ public sealed class FileBackupLock(IFleetFileSystem files) : IBackupLock
 
             _disposed = true;
             handle.Dispose();
-            files.DeleteFile(lockPath);
-            if (existed)
-            {
-                return;
-            }
-
-            try
-            {
-                files.DeleteDirectory(directory, recursive: false);
-            }
-            catch (IOException)
-            {
-                // The import created target files inside the fleet directory.
-            }
         }
     }
 }

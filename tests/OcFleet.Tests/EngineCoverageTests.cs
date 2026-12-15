@@ -1,4 +1,3 @@
-using System.Reflection;
 using System.Text.Json;
 using OcFleet.Core;
 using OcFleet.Engine;
@@ -222,10 +221,6 @@ public sealed class EngineCoverageTests
         // Arrange
         using var harness = new Harness();
         var host = Composition.CreateHost();
-        var factoryField = typeof(EngineHost)
-            .GetFields(BindingFlags.Instance | BindingFlags.NonPublic)
-            .Single(field => typeof(IEngineFactory).IsAssignableFrom(field.FieldType));
-        var factory = (IEngineFactory)factoryField.GetValue(host)!;
         var archive = Path.Combine(harness.Root, "portable.zip");
         var snapshot = new SqliteBoardSnapshotPort().Capture(harness.Root);
         var plan = BackupArchivePlan.Create(
@@ -235,7 +230,7 @@ public sealed class EngineCoverageTests
         new ZipBackupArchive().Write(archive, plan);
         var targetRoot = Path.Combine(harness.Root, "imported-target");
         Directory.CreateDirectory(targetRoot);
-        var engine = factory.Create(targetRoot);
+        var engine = host.Factory.Create(targetRoot);
         using var parameters = JsonDocument.Parse(JsonSerializer.Serialize(new { archive }));
 
         // Act

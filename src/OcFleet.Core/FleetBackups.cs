@@ -718,7 +718,14 @@ public sealed class ImportFleetHandler(
         }
         finally
         {
-            reader.CleanupStaging(staging);
+            try
+            {
+                reader.CleanupStaging(staging);
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                // Cleanup is best effort and must not mask the import result or failure.
+            }
         }
     }
 }

@@ -939,6 +939,12 @@ public sealed class FleetBackupIntegrationTests
         Assert.Equal([FleetBackupFormat.ConfigWarning], result.Warnings);
         Assert.Equal(exportResult.Entries.Select(entry => entry.Path), result.Entries.Select(entry => entry.Path));
         Assert.False(Directory.Exists(FleetRoot.BackupStagingPath(targetRoot)));
+        var lockPath = FleetRoot.BackupLockPath(
+            targetRoot,
+            Path.Combine(Path.GetDirectoryName(targetRoot)!, "backup-locks"));
+        Assert.True(File.Exists(lockPath));
+        Assert.False(lockPath.StartsWith(targetRoot, StringComparison.Ordinal));
+        Assert.False(File.Exists(Path.Combine(FleetRoot.FleetDirPath(targetRoot), "backup.lock")));
         foreach (var name in FleetBackupFormat.DurableFiles.Append(FleetRoot.ConfigName))
         {
             var targetPath = Path.Combine(targetRoot, FleetRoot.FleetDir, name.Replace('/', Path.DirectorySeparatorChar));
@@ -1135,10 +1141,15 @@ public sealed class FleetBackupIntegrationTests
 
         // Assert
         Assert.Equal(expectedCode, error.Code);
+        var lockPath = FleetRoot.BackupLockPath(
+            targetRoot,
+            Path.Combine(Path.GetDirectoryName(targetRoot)!, "backup-locks"));
+        Assert.True(File.Exists(lockPath));
+        Assert.False(lockPath.StartsWith(targetRoot, StringComparison.Ordinal));
         Assert.False(File.Exists(FleetRoot.BoardPath(targetRoot)));
         Assert.False(Directory.Exists(Path.Combine(targetRoot, FleetRoot.FleetDir, AttachmentRules.DirectoryName)));
         Assert.False(Directory.Exists(FleetRoot.BackupStagingPath(targetRoot)));
-        Assert.False(File.Exists(FleetRoot.BackupLockPath(targetRoot)));
+        Assert.False(File.Exists(Path.Combine(FleetRoot.FleetDirPath(targetRoot), "backup.lock")));
         Assert.False(Directory.Exists(FleetRoot.FleetDirPath(targetRoot)));
         Assert.Empty(Directory.EnumerateFileSystemEntries(targetRoot, "*", SearchOption.AllDirectories));
     }
@@ -1177,7 +1188,7 @@ public sealed class FleetBackupIntegrationTests
         Assert.Equal("unsupported_board_schema", error.Code);
         Assert.False(File.Exists(FleetRoot.BoardPath(targetRoot)));
         Assert.False(Directory.Exists(Path.Combine(targetRoot, FleetRoot.FleetDir, AttachmentRules.DirectoryName)));
-        Assert.False(File.Exists(FleetRoot.BackupLockPath(targetRoot)));
+        Assert.False(File.Exists(Path.Combine(FleetRoot.FleetDirPath(targetRoot), "backup.lock")));
         Assert.False(Directory.Exists(FleetRoot.FleetDirPath(targetRoot)));
     }
 
@@ -1222,7 +1233,7 @@ public sealed class FleetBackupIntegrationTests
         // Assert
         Assert.Equal("target_not_empty", error.Code);
         Assert.Equal(before, HashTree(targetRoot));
-        Assert.False(File.Exists(FleetRoot.BackupLockPath(targetRoot)));
+        Assert.False(File.Exists(Path.Combine(FleetRoot.FleetDirPath(targetRoot), "backup.lock")));
         Assert.False(Directory.Exists(FleetRoot.BackupStagingPath(targetRoot)));
     }
 
@@ -1274,18 +1285,46 @@ public sealed class FleetBackupIntegrationTests
         Assert.Equal("invalid_backup_attachment", error.Code);
         Assert.False(File.Exists(FleetRoot.BoardPath(targetRoot)));
         Assert.False(Directory.Exists(Path.Combine(targetRoot, FleetRoot.FleetDir, AttachmentRules.DirectoryName)));
-        Assert.False(File.Exists(FleetRoot.BackupLockPath(targetRoot)));
+        Assert.False(File.Exists(Path.Combine(FleetRoot.FleetDirPath(targetRoot), "backup.lock")));
         Assert.False(Directory.Exists(FleetRoot.FleetDirPath(targetRoot)));
     }
 
-    private static ImportFleetResult ExecuteImport(string archive, string root)
+    // Boundary kind (R-0003): true external-boundary integration test.
+    [Fact]
+    public void ImportRejectsAConcurrentImportWhileTheBackupLockIsHeld()
     {
+        // Arrange
+        using var temp = new TempDirectory();
+        var archive = CreateValidArchive(temp.Root);
+        var targetRoot = Path.Combine(temp.Root, "target");
+        Directory.CreateDirectory(targetRoot);
+        var lockDirectory = Path.Combine(temp.Root, "backup-locks");
+        var lockPort = new FileBackupLock(TestFiles.FileSystem, lockDirectory);
+        using var held = lockPort.Acquire(targetRoot);
+        var lockPath = FleetRoot.BackupLockPath(targetRoot, lockDirectory);
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => ExecuteImport(archive, targetRoot, lockDirectory));
+
+        // Assert
+        Assert.Equal("backup_locked", error.Code);
+        Assert.True(File.Exists(lockPath));
+        Assert.False(lockPath.StartsWith(targetRoot, StringComparison.Ordinal));
+        Assert.False(Directory.Exists(FleetRoot.FleetDirPath(targetRoot)));
+        Assert.False(Directory.Exists(FleetRoot.BackupStagingPath(targetRoot)));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(targetRoot));
+    }
+
+    private static ImportFleetResult ExecuteImport(string archive, string root, string? lockDirectory = null)
+    {
+        var resolvedLockDirectory = lockDirectory
+                                   ?? Path.Combine(Path.GetDirectoryName(root)!, "backup-locks");
         var handler = new ImportFleetHandler(
             new ZipBackupArchiveReader(),
             new BackupArchiveValidator(),
             new SqliteBackupStagedBoardValidator(),
             new SqliteBoardImportTarget(),
-            new FileBackupLock(TestFiles.FileSystem));
+            new FileBackupLock(TestFiles.FileSystem, resolvedLockDirectory));
         return FleetBackupImport.Execute(archive, new ImportFleetQuery { Root = root }, handler);
     }
 
