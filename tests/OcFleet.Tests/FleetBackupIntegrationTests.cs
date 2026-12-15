@@ -1344,6 +1344,390 @@ public sealed class FleetBackupIntegrationTests
         Assert.True(File.Exists(FleetRoot.BoardPath(targetRoot)));
     }
 
+    // Boundary kind (R-0003): true external-boundary integration test.
+    [Fact]
+    public void ReplaceRestoreThroughEngineSwapsDurableStateAndPreservesLocalFiles()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var sourceRoot = Path.Combine(temp.Root, "source");
+        Directory.CreateDirectory(sourceRoot);
+        var sourceBoard = CreateBoard(sourceRoot);
+        var sourceTask = sourceBoard.AddTask(new AddTaskRequest
+        {
+            Title = "Replacement task",
+            Acceptance = "replaced",
+            Ready = true,
+        });
+        var sourceAttachment = sourceBoard.AddAttachment(new AddAttachmentRequest
+        {
+            TaskId = sourceTask.Id,
+            FileName = "new.txt",
+            MediaType = "text/plain",
+            Content = "new attachment"u8.ToArray(),
+        });
+        _ = new FleetRules(sourceRoot, TestClocks.Real(), TestFiles.FileSystem)
+            .Add("Replacement rule", "Replacement rule text.");
+        var archive = Path.Combine(temp.Root, "replace.zip");
+        _ = FleetBackupExport.Execute(
+            archive,
+            new ExportFleetQuery { Root = sourceRoot },
+            CreateHandler(),
+            new ZipBackupArchive());
+
+        var targetRoot = Path.Combine(temp.Root, "target");
+        Directory.CreateDirectory(targetRoot);
+        var targetBoard = CreateBoard(targetRoot);
+        var oldTask = targetBoard.AddTask(new AddTaskRequest
+        {
+            Title = "Old task",
+            Acceptance = "old",
+            Ready = true,
+        });
+        var oldAttachment = targetBoard.AddAttachment(new AddAttachmentRequest
+        {
+            TaskId = oldTask.Id,
+            FileName = "old.txt",
+            MediaType = "text/plain",
+            Content = "old attachment"u8.ToArray(),
+        });
+        _ = new FleetRules(targetRoot, TestClocks.Real(), TestFiles.FileSystem)
+            .Add("Old rule", "Old rule text.");
+        WriteFile(targetRoot, ".fleet/RULES.md", "old rules markdown");
+        WriteFile(targetRoot, ".fleet/config.json", """{"local":true}""");
+        WriteFile(targetRoot, ".fleet/sync/config.json", """{"sync":"local"}""");
+        WriteFile(targetRoot, ".fleet/loop/state.json", """{"paused":true}""");
+        var host = OcFleet.Engine.Composition.CreateHost();
+        var engine = host.Factory.Create(targetRoot);
+        using var parameters = JsonDocument.Parse(JsonSerializer.Serialize(new { archive, replace = true }));
+
+        // Act
+        var result = JsonElement.Parse(JsonSerializer.Serialize(
+            engine.Dispatch("import", parameters.RootElement),
+            FleetJson.Options));
+
+        // Assert
+        Assert.Equal(archive, result.GetProperty("archive").GetString());
+        Assert.Equal(FleetBackupFormat.Schema, result.GetProperty("schema").GetInt32());
+        var restored = TestBoards.Open(targetRoot);
+        Assert.Contains(restored.ListTasks(), task => task.Id == sourceTask.Id && task.Title == "Replacement task");
+        Assert.DoesNotContain(restored.ListTasks(), task => task.Title == "Old task");
+        Assert.Equal("Replacement rule", Assert.Single(new FleetRules(targetRoot, TestClocks.Real(), TestFiles.FileSystem).List()).Title);
+        Assert.Contains("Replacement rule", File.ReadAllText(FleetRoot.RulesMarkdownPath(targetRoot)), StringComparison.Ordinal);
+        Assert.Equal("""{"local":true}""", File.ReadAllText(FleetRoot.ConfigPath(targetRoot)));
+        Assert.Equal("""{"sync":"local"}""", File.ReadAllText(FleetRoot.SyncConfigPath(targetRoot)));
+        Assert.Equal("""{"paused":true}""", File.ReadAllText(FleetRoot.LoopStatePath(targetRoot)));
+        Assert.False(File.Exists(Path.Combine(targetRoot, AttachmentRules.StoragePath(oldTask.Id, oldAttachment.Id))));
+        Assert.Equal(
+            "new attachment"u8.ToArray(),
+            File.ReadAllBytes(Path.Combine(targetRoot, AttachmentRules.StoragePath(sourceTask.Id, sourceAttachment.Id))));
+        using (var connection = new SqliteConnection($"Data Source={FleetRoot.BoardPath(targetRoot)};Mode=ReadOnly;Pooling=False"))
+        {
+            connection.Open();
+            Assert.Equal(
+                AttachmentRules.StoragePath(sourceTask.Id, sourceAttachment.Id),
+                Scalar(connection, "SELECT storage_path FROM attachments WHERE id = $id", ("$id", sourceAttachment.Id)));
+        }
+
+        Assert.False(File.Exists(FleetRoot.BackupRestoreJournalPath(targetRoot)));
+        Assert.False(Directory.Exists(FleetRoot.BackupRollbackPath(targetRoot)));
+        Assert.False(Directory.Exists(FleetRoot.BackupStagingPath(targetRoot)));
+    }
+
+    // Boundary kind (R-0003): true external-boundary integration test.
+    [Fact]
+    public void ReplaceRestoreReplacesConfigAndSyncWhenTheArchiveIncludesThem()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var sourceRoot = Path.Combine(temp.Root, "source");
+        Directory.CreateDirectory(sourceRoot);
+        _ = CreateBoard(sourceRoot);
+        WriteFile(sourceRoot, ".fleet/config.json", """{"source":true}""");
+        WriteFile(sourceRoot, ".fleet/sync/config.json", """{"sync":"source"}""");
+        var archive = Path.Combine(temp.Root, "with-config.zip");
+        _ = FleetBackupExport.Execute(
+            archive,
+            new ExportFleetQuery { Root = sourceRoot, IncludeConfig = true },
+            CreateHandler(),
+            new ZipBackupArchive());
+
+        var targetRoot = Path.Combine(temp.Root, "target");
+        Directory.CreateDirectory(targetRoot);
+        _ = CreateBoard(targetRoot);
+        WriteFile(targetRoot, ".fleet/config.json", """{"target":true}""");
+        WriteFile(targetRoot, ".fleet/sync/config.json", """{"sync":"target"}""");
+        var port = OcFleet.Engine.FleetEngineFactory.CreateImportPort(targetRoot, TestFiles.FileSystem);
+
+        // Act
+        var result = port.Import(archive, replace: true);
+
+        // Assert
+        Assert.True(result.IncludesConfig);
+        Assert.Equal([FleetBackupFormat.ConfigWarning], result.Warnings);
+        Assert.Equal("""{"source":true}""", File.ReadAllText(FleetRoot.ConfigPath(targetRoot)));
+        Assert.Equal("""{"sync":"source"}""", File.ReadAllText(FleetRoot.SyncConfigPath(targetRoot)));
+    }
+
+    // Boundary kind (R-0003): true external-boundary integration test.
+    [Fact]
+    public void ConcurrentReplaceRestoreIsRejectedWithBackupLocked()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var archive = CreateValidArchive(temp.Root);
+        var targetRoot = Path.Combine(temp.Root, "target");
+        Directory.CreateDirectory(targetRoot);
+        _ = CreateBoard(targetRoot);
+        WriteFile(targetRoot, ".fleet/rules.json", "old rules");
+        ClearBoardPool(FleetRoot.BoardPath(targetRoot));
+        var before = HashTree(targetRoot);
+        var files = TestFiles.FileSystem;
+        using var held = new FileBackupLock(files).Acquire(targetRoot);
+        var port = OcFleet.Engine.FleetEngineFactory.CreateImportPort(targetRoot, files);
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => port.Import(archive, replace: true));
+
+        // Assert
+        Assert.Equal("backup_locked", error.Code);
+        Assert.Equal(before, HashTree(targetRoot));
+        Assert.False(Directory.Exists(FleetRoot.BackupStagingPath(targetRoot)));
+    }
+
+    // Boundary kind (R-0003): true external-boundary integration test.
+    [Fact]
+    public void ConcurrentExportIsRejectedWithBackupLocked()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var root = Path.Combine(temp.Root, "target");
+        Directory.CreateDirectory(root);
+        var archive = Path.Combine(temp.Root, "blocked.zip");
+        var files = TestFiles.FileSystem;
+        using var held = new FileBackupLock(files).Acquire(root);
+        var port = OcFleet.Engine.FleetEngineFactory.CreateBackupPort(root, files);
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => port.Export(archive, includeConfig: false));
+
+        // Assert
+        Assert.Equal("backup_locked", error.Code);
+        Assert.False(File.Exists(archive));
+    }
+
+    // Boundary kind (R-0003): true external-boundary integration failure-injection test.
+    [Fact]
+    public void ReplaceRestoreSwapFailureRollsBackBothDatabaseAndAttachments()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var archive = CreateReplaceArchiveWithAttachment(temp.Root);
+        var targetRoot = Path.Combine(temp.Root, "target");
+        Directory.CreateDirectory(targetRoot);
+        var targetBoard = CreateBoard(targetRoot);
+        var oldTask = targetBoard.AddTask(new AddTaskRequest { Title = "Old board task", Acceptance = "old", Ready = true });
+        var oldAttachment = targetBoard.AddAttachment(new AddAttachmentRequest
+        {
+            TaskId = oldTask.Id,
+            FileName = "old.txt",
+            MediaType = "text/plain",
+            Content = "old attachment"u8.ToArray(),
+        });
+        WriteFile(targetRoot, ".fleet/config.json", """{"local":true}""");
+        ClearBoardPool(FleetRoot.BoardPath(targetRoot));
+        var oldBoardBytes = File.ReadAllBytes(FleetRoot.BoardPath(targetRoot));
+        var oldAttachmentPath = Path.Combine(targetRoot, AttachmentRules.StoragePath(oldTask.Id, oldAttachment.Id));
+        var oldAttachmentBytes = File.ReadAllBytes(oldAttachmentPath);
+        var restoreDirectory = Path.Combine(temp.Root, "restore");
+        var rulesPath = FleetRoot.RulesPath(targetRoot);
+        var failed = false;
+        var files = new BackupTestFileSystem
+        {
+            BeforeMoveWithoutOverwrite = (_, destination) =>
+            {
+                if (!failed && string.Equals(destination, rulesPath, StringComparison.Ordinal))
+                {
+                    failed = true;
+                    return new IOException("injected swap failure");
+                }
+
+                return null;
+            },
+        };
+        var validator = new SqliteBackupStagedBoardValidator(files);
+        var store = new FileBackupRestoreJournalStore(files, restoreDirectory, false);
+        var target = new SqliteBoardReplaceTarget(files, store, validator, restoreDirectory, false);
+        var handler = new RestoreFleetHandler(
+            new ZipBackupArchiveReader(files),
+            new BackupArchiveValidator(),
+            validator,
+            target,
+            new FileBackupLock(files));
+
+        // Act
+        var error = Assert.Throws<FleetException>(
+            () => FleetBackupRestore.Execute(archive, new RestoreFleetQuery { Root = targetRoot, Replace = true }, handler));
+
+        // Assert
+        Assert.Equal("restore_failed", error.Code);
+        Assert.Equal(oldBoardBytes, File.ReadAllBytes(FleetRoot.BoardPath(targetRoot)));
+        Assert.Equal(oldAttachmentBytes, File.ReadAllBytes(oldAttachmentPath));
+        var restored = TestBoards.Open(targetRoot);
+        Assert.Equal("Old board task", restored.GetTask(oldTask.Id).Title);
+        Assert.Equal("old attachment"u8.ToArray(), restored.OpenAttachment(oldTask.Id, oldAttachment.Id));
+        Assert.Equal("""{"local":true}""", File.ReadAllText(FleetRoot.ConfigPath(targetRoot)));
+        Assert.False(File.Exists(FleetRoot.BackupRestoreJournalPath(targetRoot, restoreDirectory, false)));
+        Assert.False(Directory.Exists(FleetRoot.BackupRollbackPath(targetRoot, restoreDirectory, false)));
+        Assert.False(Directory.Exists(FleetRoot.BackupStagingPath(targetRoot)));
+    }
+
+    // Boundary kind (R-0003): true external-boundary integration failure-injection test.
+    [Fact]
+    public void ReplaceRestorePostVerifyFailureRollsBackDatabaseAndAttachments()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var archive = CreateReplaceArchiveWithAttachment(temp.Root);
+        var targetRoot = Path.Combine(temp.Root, "target");
+        Directory.CreateDirectory(targetRoot);
+        var targetBoard = CreateBoard(targetRoot);
+        var oldTask = targetBoard.AddTask(new AddTaskRequest { Title = "Old board task", Acceptance = "old", Ready = true });
+        var oldAttachment = targetBoard.AddAttachment(new AddAttachmentRequest
+        {
+            TaskId = oldTask.Id,
+            FileName = "old.txt",
+            MediaType = "text/plain",
+            Content = "old attachment"u8.ToArray(),
+        });
+        ClearBoardPool(FleetRoot.BoardPath(targetRoot));
+        var oldBoardBytes = File.ReadAllBytes(FleetRoot.BoardPath(targetRoot));
+        var oldAttachmentPath = Path.Combine(targetRoot, AttachmentRules.StoragePath(oldTask.Id, oldAttachment.Id));
+        var oldAttachmentBytes = File.ReadAllBytes(oldAttachmentPath);
+        var restoreDirectory = Path.Combine(temp.Root, "restore");
+        var files = TestFiles.FileSystem;
+        var validator = new ScriptedStagedBoardValidator
+        {
+            Failure = (call, _, _) => call == 2
+                ? new FleetException("installed board failed verification", "invalid_backup_board")
+                : null,
+        };
+        var store = new FileBackupRestoreJournalStore(files, restoreDirectory, false);
+        var target = new SqliteBoardReplaceTarget(files, store, validator, restoreDirectory, false);
+        var handler = new RestoreFleetHandler(
+            new ZipBackupArchiveReader(files),
+            new BackupArchiveValidator(),
+            validator,
+            target,
+            new FileBackupLock(files));
+
+        // Act
+        var error = Assert.Throws<FleetException>(
+            () => FleetBackupRestore.Execute(archive, new RestoreFleetQuery { Root = targetRoot, Replace = true }, handler));
+
+        // Assert
+        Assert.Equal("restore_failed", error.Code);
+        Assert.Equal(oldBoardBytes, File.ReadAllBytes(FleetRoot.BoardPath(targetRoot)));
+        Assert.Equal(oldAttachmentBytes, File.ReadAllBytes(oldAttachmentPath));
+        var restored = TestBoards.Open(targetRoot);
+        Assert.Equal("Old board task", restored.GetTask(oldTask.Id).Title);
+        Assert.Equal("old attachment"u8.ToArray(), restored.OpenAttachment(oldTask.Id, oldAttachment.Id));
+        Assert.False(File.Exists(FleetRoot.BackupRestoreJournalPath(targetRoot, restoreDirectory, false)));
+        Assert.False(Directory.Exists(FleetRoot.BackupRollbackPath(targetRoot, restoreDirectory, false)));
+        Assert.False(Directory.Exists(FleetRoot.BackupStagingPath(targetRoot)));
+    }
+
+    // Boundary kind (R-0003): true external-boundary integration test.
+    [Fact]
+    public void InterruptedReplaceRestoreIsRecoveredAndStaleStagingIsCleaned()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var targetRoot = Path.Combine(temp.Root, "target");
+        var newRoot = Path.Combine(temp.Root, "new");
+        Directory.CreateDirectory(targetRoot);
+        Directory.CreateDirectory(newRoot);
+        var targetBoard = CreateBoard(targetRoot);
+        var oldTask = targetBoard.AddTask(new AddTaskRequest { Title = "Old board task", Acceptance = "old", Ready = true });
+        var oldAttachment = targetBoard.AddAttachment(new AddAttachmentRequest
+        {
+            TaskId = oldTask.Id,
+            FileName = "old.txt",
+            MediaType = "text/plain",
+            Content = "old attachment"u8.ToArray(),
+        });
+        _ = new FleetRules(targetRoot, TestClocks.Real(), TestFiles.FileSystem).Add("Old rule", "Old rule text.");
+        WriteFile(targetRoot, ".fleet/config.json", """{"local":true}""");
+
+        var newBoard = CreateBoard(newRoot);
+        var newTask = newBoard.AddTask(new AddTaskRequest { Title = "New board task", Acceptance = "new", Ready = true });
+        var newAttachment = newBoard.AddAttachment(new AddAttachmentRequest
+        {
+            TaskId = newTask.Id,
+            FileName = "new.txt",
+            MediaType = "text/plain",
+            Content = "new attachment"u8.ToArray(),
+        });
+        _ = new FleetRules(newRoot, TestClocks.Real(), TestFiles.FileSystem).Add("New rule", "New rule text.");
+
+        ClearBoardPool(FleetRoot.BoardPath(targetRoot));
+        var oldBoardBytes = File.ReadAllBytes(FleetRoot.BoardPath(targetRoot));
+        var oldAttachmentPath = Path.Combine(targetRoot, AttachmentRules.StoragePath(oldTask.Id, oldAttachment.Id));
+        var oldAttachmentBytes = File.ReadAllBytes(oldAttachmentPath);
+        var oldRules = File.ReadAllBytes(FleetRoot.RulesPath(targetRoot));
+        var restoreDirectory = Path.Combine(temp.Root, "restore");
+        var rollbackPath = FleetRoot.BackupRollbackPath(targetRoot, restoreDirectory, false);
+        Directory.CreateDirectory(rollbackPath);
+        File.Move(FleetRoot.BoardPath(targetRoot), Path.Combine(rollbackPath, FleetBackupFormat.BoardSnapshotPath));
+        Directory.Move(
+            Path.Combine(FleetRoot.FleetDirPath(targetRoot), AttachmentRules.DirectoryName),
+            Path.Combine(rollbackPath, AttachmentRules.DirectoryName));
+        File.Move(FleetRoot.RulesPath(targetRoot), Path.Combine(rollbackPath, FleetRoot.RulesName));
+        File.Copy(FleetRoot.BoardPath(newRoot), FleetRoot.BoardPath(targetRoot));
+        CopyDirectory(
+            Path.Combine(FleetRoot.FleetDirPath(newRoot), AttachmentRules.DirectoryName),
+            Path.Combine(FleetRoot.FleetDirPath(targetRoot), AttachmentRules.DirectoryName));
+        File.Copy(FleetRoot.RulesPath(newRoot), FleetRoot.RulesPath(targetRoot));
+        var files = TestFiles.FileSystem;
+        var store = new FileBackupRestoreJournalStore(files, restoreDirectory, false);
+        store.Write(targetRoot, new BackupRestoreJournal
+        {
+            Phase = RestorePhase.Installed,
+            Paths = ["attachments", "board.sqlite3", "rules.json"],
+        });
+        var staging = FleetRoot.BackupStagingPath(targetRoot);
+        Directory.CreateDirectory(staging);
+        File.WriteAllText(Path.Combine(staging, "stale.txt"), "stale");
+        var corruptArchive = Path.Combine(temp.Root, "corrupt.zip");
+        File.WriteAllText(corruptArchive, "not a zip archive");
+        var validator = new SqliteBackupStagedBoardValidator(files);
+        var target = new SqliteBoardReplaceTarget(files, store, validator, restoreDirectory, false);
+        var handler = new RestoreFleetHandler(
+            new ZipBackupArchiveReader(files),
+            new BackupArchiveValidator(),
+            validator,
+            target,
+            new FileBackupLock(files));
+
+        // Act
+        var error = Assert.Throws<FleetException>(
+            () => FleetBackupRestore.Execute(
+                corruptArchive,
+                new RestoreFleetQuery { Root = targetRoot, Replace = true },
+                handler));
+
+        // Assert
+        Assert.Equal("backup_read_failed", error.Code);
+        Assert.Equal(oldBoardBytes, File.ReadAllBytes(FleetRoot.BoardPath(targetRoot)));
+        Assert.Equal(oldAttachmentBytes, File.ReadAllBytes(oldAttachmentPath));
+        Assert.Equal(oldRules, File.ReadAllBytes(FleetRoot.RulesPath(targetRoot)));
+        Assert.False(File.Exists(Path.Combine(targetRoot, AttachmentRules.StoragePath(newTask.Id, newAttachment.Id))));
+        Assert.Equal("""{"local":true}""", File.ReadAllText(FleetRoot.ConfigPath(targetRoot)));
+        Assert.False(File.Exists(FleetRoot.BackupRestoreJournalPath(targetRoot, restoreDirectory, false)));
+        Assert.False(Directory.Exists(rollbackPath));
+        Assert.False(Directory.Exists(staging));
+    }
+
     private static ImportFleetResult ExecuteImport(string archive, string root, string? lockDirectory = null)
     {
         var resolvedLockDirectory = lockDirectory
@@ -1372,6 +1756,58 @@ public sealed class FleetBackupIntegrationTests
             CreateHandler(),
             new ZipBackupArchive());
         return archive;
+    }
+
+    private static void ClearBoardPool(string boardPath)
+    {
+        var connectionString = new SqliteConnectionStringBuilder
+        {
+            DataSource = boardPath,
+            Mode = SqliteOpenMode.ReadWriteCreate,
+            DefaultTimeout = 30,
+            Pooling = true,
+        }.ToString();
+        using var connection = new SqliteConnection(connectionString);
+        SqliteConnection.ClearPool(connection);
+    }
+
+    private static string CreateReplaceArchiveWithAttachment(string directory)
+    {
+        var sourceRoot = Path.Combine(directory, "replace-source-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(sourceRoot);
+        var board = CreateBoard(sourceRoot);
+        var task = board.AddTask(new AddTaskRequest { Title = "Replacement board task", Acceptance = "replacement", Ready = true });
+        _ = board.AddAttachment(new AddAttachmentRequest
+        {
+            TaskId = task.Id,
+            FileName = "new.txt",
+            MediaType = "text/plain",
+            Content = "new attachment"u8.ToArray(),
+        });
+        _ = new FleetRules(sourceRoot, TestClocks.Real(), TestFiles.FileSystem).Add("Replacement rule", "Replacement rule text.");
+        var archive = Path.Combine(directory, "replace-" + Guid.NewGuid().ToString("N") + ".zip");
+        _ = FleetBackupExport.Execute(
+            archive,
+            new ExportFleetQuery { Root = sourceRoot },
+            CreateHandler(),
+            new ZipBackupArchive());
+        return archive;
+    }
+
+    private static void CopyDirectory(string source, string destination)
+    {
+        Directory.CreateDirectory(destination);
+        foreach (var directory in Directory.EnumerateDirectories(source, "*", SearchOption.AllDirectories))
+        {
+            Directory.CreateDirectory(Path.Combine(destination, Path.GetRelativePath(source, directory)));
+        }
+
+        foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
+        {
+            var target = Path.Combine(destination, Path.GetRelativePath(source, file));
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.Copy(file, target, overwrite: true);
+        }
     }
 
     private static string CreateRejectedArchive(TempDirectory temp, string caseName)

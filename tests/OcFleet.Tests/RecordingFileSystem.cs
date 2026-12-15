@@ -96,6 +96,12 @@ internal sealed class RecordingFileSystem : IFleetFileSystem
         _inner.MoveWithoutOverwrite(source, destination);
     }
 
+    public void MoveDirectory(string source, string destination)
+    {
+        Calls.Add($"move-directory:{source}->{destination}");
+        _inner.MoveDirectory(source, destination);
+    }
+
     public void DeleteFile(string path)
     {
         Calls.Add($"delete:{path}");

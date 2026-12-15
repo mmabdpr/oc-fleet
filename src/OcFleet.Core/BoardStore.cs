@@ -579,7 +579,10 @@ public sealed class SqliteBackupStagedBoardValidator : IBackupStagedBoardValidat
 
     internal SqliteBackupStagedBoardValidator(IBackupFileSystem files) => _files = files;
 
-    public void Validate(string stagingRoot, BackupImportPlan plan)
+    public void Validate(string stagingRoot, BackupImportPlan plan) =>
+        ValidateTree(_files, stagingRoot, plan);
+
+    internal static void ValidateTree(IBackupFileSystem files, string stagingRoot, BackupImportPlan plan)
     {
         if (string.IsNullOrWhiteSpace(stagingRoot))
         {
@@ -587,7 +590,7 @@ public sealed class SqliteBackupStagedBoardValidator : IBackupStagedBoardValidat
         }
 
         var boardPath = Path.Combine(stagingRoot, FleetBackupFormat.BoardSnapshotPath);
-        if (!_files.FileExists(boardPath))
+        if (!files.FileExists(boardPath))
         {
             throw InvalidBoard("staged board snapshot is missing");
         }
@@ -634,7 +637,7 @@ public sealed class SqliteBackupStagedBoardValidator : IBackupStagedBoardValidat
             }
 
             ValidateRequiredColumns(connection, "attachments", RequiredAttachmentColumns);
-            ValidateAttachmentRows(connection, stagingRoot, attachments);
+            ValidateAttachmentRows(files, connection, stagingRoot, attachments);
         }
         catch (SqliteException exception)
         {
@@ -714,7 +717,8 @@ public sealed class SqliteBackupStagedBoardValidator : IBackupStagedBoardValidat
         return version;
     }
 
-    private void ValidateAttachmentRows(
+    private static void ValidateAttachmentRows(
+        IBackupFileSystem files,
         SqliteConnection connection,
         string stagingRoot,
         IReadOnlyList<BackupArchiveEntry> attachments)
@@ -776,12 +780,12 @@ public sealed class SqliteBackupStagedBoardValidator : IBackupStagedBoardValidat
                 }
 
                 var stagedPath = Path.Combine(stagingRoot, "attachments", taskId, id);
-                if (!_files.FileExists(stagedPath))
+                if (!files.FileExists(stagedPath))
                 {
                     throw InvalidAttachment($"staged attachment is missing: {archivePath}");
                 }
 
-                if (!_files.ReadAllBytes(stagedPath).AsSpan().SequenceEqual(entry.Content))
+                if (!files.ReadAllBytes(stagedPath).AsSpan().SequenceEqual(entry.Content))
                 {
                     throw InvalidAttachment($"staged attachment bytes do not match the archive: {archivePath}");
                 }
@@ -978,7 +982,7 @@ public sealed class SqliteBoardImportTarget : IBoardImportTarget
         }
     }
 
-    private static void MigrateStagedBoard(string stagingRoot)
+    internal static void MigrateStagedBoard(string stagingRoot)
     {
         var boardPath = Path.Combine(stagingRoot, FleetBackupFormat.BoardSnapshotPath);
         try
@@ -1017,4 +1021,435 @@ public sealed class SqliteBoardImportTarget : IBoardImportTarget
 
     private static string TargetPath(string root, string archivePath) =>
         Path.Combine(root, FleetRoot.FleetDir, archivePath.Replace('/', Path.DirectorySeparatorChar));
+}
+
+
+public interface IBoardReplaceTarget
+{
+    BackupImportTargetState Inspect(string root);
+
+    void RecoverInterruptedRestore(string root);
+
+    void ApplyReplace(string root, string stagingRoot, BackupImportPlan plan);
+}
+
+/// <summary>
+/// SQLite replacement adapter. It validates the replacement plan, migrates the
+/// staged snapshot, journals every managed path, moves the live database,
+/// attachments, and durable files into a rollback tree, installs the staged
+/// artifacts, and probes the installed board through the staged-board
+/// validator before committing. Any swap or verification failure restores the
+/// journaled paths.
+/// </summary>
+public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
+{
+    private readonly IFleetFileSystem _files;
+    private readonly IBackupRestoreJournalStore _journal;
+    private readonly IBackupStagedBoardValidator _validator;
+    private readonly string _restoreDirectory;
+    private readonly bool _caseInsensitive;
+
+    public SqliteBoardReplaceTarget()
+        : this(new SystemFleetFileSystem())
+    {
+    }
+
+    public SqliteBoardReplaceTarget(IFleetFileSystem files)
+        : this(
+            files,
+            new FileBackupRestoreJournalStore(files),
+            new ReplaceStagedBoardValidator(new SystemBackupFileSystem(files)),
+            FleetRoot.BackupRestoreDirectory,
+            FleetRoot.CaseInsensitivePaths)
+    {
+    }
+
+    internal SqliteBoardReplaceTarget(
+        IFleetFileSystem files,
+        IBackupRestoreJournalStore journal,
+        IBackupStagedBoardValidator validator,
+        string restoreDirectory,
+        bool caseInsensitive)
+    {
+        _files = files;
+        _journal = journal;
+        _validator = validator;
+        _restoreDirectory = restoreDirectory;
+        _caseInsensitive = caseInsensitive;
+    }
+
+    public BackupImportTargetState Inspect(string root)
+    {
+        var boardExists = _files.FileExists(FleetRoot.BoardPath(root));
+        var attachmentsDirectory = Path.Combine(root, FleetRoot.FleetDir, AttachmentRules.DirectoryName);
+        var attachmentsExist = _files.DirectoryExists(attachmentsDirectory)
+                               && _files.GetFileSystemEntries(attachmentsDirectory).Count > 0;
+        var durableStateExists = FleetBackupFormat.DurableFiles.Any(name =>
+                                     _files.FileExists(TargetPath(root, name)))
+                                 || _files.FileExists(FleetRoot.ConfigPath(root));
+        return new BackupImportTargetState
+        {
+            BoardExists = boardExists,
+            AttachmentsExist = attachmentsExist,
+            DurableStateExists = durableStateExists,
+        };
+    }
+
+    public void RecoverInterruptedRestore(string root)
+    {
+        BackupRestoreJournal? journal;
+        try
+        {
+            journal = _journal.Read(root);
+        }
+        catch (FleetException)
+        {
+            throw;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            throw new FleetException($"cannot read restore journal: {exception.Message}", "restore_failed");
+        }
+
+        var rollbackPath = RollbackPath(root);
+        if (journal is null)
+        {
+            RecoverStaleRollback(rollbackPath);
+            return;
+        }
+
+        try
+        {
+            if (journal.Phase is RestorePhase.Committed or RestorePhase.RolledBack)
+            {
+                CleanupArtifacts(root, rollbackPath);
+                return;
+            }
+
+            RestoreBackups(root, journal, rollbackPath);
+            var rolledBack = journal.Advance(RestorePhase.RolledBack);
+            _journal.Write(root, rolledBack);
+            CleanupArtifacts(root, rollbackPath);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            throw new FleetException(
+                $"cannot recover interrupted restore: {exception.Message}",
+                "restore_failed");
+        }
+    }
+
+    public void ApplyReplace(string root, string stagingRoot, BackupImportPlan plan)
+    {
+        var entries = ValidatePlan(stagingRoot, plan);
+        try
+        {
+            SqliteBoardImportTarget.MigrateStagedBoard(stagingRoot);
+        }
+        catch (FleetException exception)
+        {
+            throw new FleetException($"cannot migrate staged board: {exception.Message}", "restore_failed");
+        }
+
+        var rollbackPath = RollbackPath(root);
+        var journal = new BackupRestoreJournal
+        {
+            Phase = RestorePhase.Prepared,
+            Paths = ManagedPaths(plan),
+        };
+        var journalWritten = false;
+        var createdDirectories = new List<string>();
+        try
+        {
+            _journal.Write(root, journal);
+            journalWritten = true;
+            _files.CreatePrivateDirectory(_restoreDirectory);
+            _files.CreateDirectory(rollbackPath);
+            foreach (var path in journal.Paths)
+            {
+                var target = TargetPath(root, path);
+                if (!_files.DirectoryExists(target) && !_files.FileExists(target))
+                {
+                    continue;
+                }
+
+                var backup = RollbackItemPath(rollbackPath, path);
+                EnsureDirectory(Path.GetDirectoryName(backup)!, createdDirectories);
+                MovePath(target, backup);
+            }
+
+            journal = AdvanceAndWrite(root, journal, RestorePhase.Stashed);
+            Install(root, stagingRoot, entries, createdDirectories);
+            journal = AdvanceAndWrite(root, journal, RestorePhase.Installed);
+            _validator.Validate(FleetRoot.FleetDirPath(root), plan);
+            journal = AdvanceAndWrite(root, journal, RestorePhase.Verified);
+            journal = AdvanceAndWrite(root, journal, RestorePhase.Committed);
+            ClearBoardConnectionPool(root);
+            TryCleanupCommitted(root, rollbackPath);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            if (!journalWritten)
+            {
+                throw RestoreFailed(exception);
+            }
+
+            try
+            {
+                RestoreBackups(root, journal, rollbackPath);
+                CleanupCreatedDirectories(createdDirectories);
+                var rolledBack = journal.Advance(RestorePhase.RolledBack);
+                _journal.Write(root, rolledBack);
+                CleanupArtifacts(root, rollbackPath);
+            }
+            catch (Exception rollbackException) when (rollbackException is not OutOfMemoryException)
+            {
+                throw new FleetException(
+                    $"cannot replace fleet state: {exception.Message}; rollback failed: {rollbackException.Message}",
+                    "restore_failed");
+            }
+
+            throw RestoreFailed(exception);
+        }
+    }
+
+    private List<(string Path, string Source)> ValidatePlan(string stagingRoot, BackupImportPlan plan)
+    {
+        var entries = new List<(string Path, string Source)>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var entry in plan.Entries)
+        {
+            var path = BackupPaths.RequireAllowedEntryPath(entry.Path, plan.Manifest.IncludesConfig);
+            if (!seen.Add(path))
+            {
+                throw new FleetException($"duplicate backup entry: {path}", "invalid_backup_entry");
+            }
+
+            var source = BackupPathResolver.RequireContainedPath(stagingRoot, path);
+            if (!_files.FileExists(source))
+            {
+                throw new FleetException($"staged backup entry is missing: {path}", "restore_failed");
+            }
+
+            entries.Add((path, source));
+        }
+
+        return entries;
+    }
+
+    private static List<string> ManagedPaths(BackupImportPlan plan)
+    {
+        var paths = new SortedSet<string>(StringComparer.Ordinal)
+        {
+            FleetBackupFormat.BoardSnapshotPath,
+            $"{FleetBackupFormat.BoardSnapshotPath}-journal",
+            $"{FleetBackupFormat.BoardSnapshotPath}-shm",
+            $"{FleetBackupFormat.BoardSnapshotPath}-wal",
+            AttachmentRules.DirectoryName,
+        };
+        foreach (var durable in FleetBackupFormat.DurableFiles)
+        {
+            if (!durable.StartsWith($"{FleetRoot.SyncDirName}/", StringComparison.Ordinal))
+            {
+                paths.Add(durable);
+            }
+            else if (plan.Entries.Any(entry => string.Equals(entry.Path, durable, StringComparison.Ordinal)))
+            {
+                paths.Add(durable);
+            }
+        }
+
+        if (plan.Entries.Any(static entry =>
+                string.Equals(entry.Path, FleetBackupFormat.ConfigPath, StringComparison.Ordinal)))
+        {
+            paths.Add(FleetBackupFormat.ConfigPath);
+        }
+
+        return paths.ToList();
+    }
+
+    private void Install(
+        string root,
+        string stagingRoot,
+        List<(string Path, string Source)> entries,
+        List<string> createdDirectories)
+    {
+        var fleetDir = FleetRoot.FleetDirPath(root);
+        EnsureDirectory(fleetDir, createdDirectories);
+        if (entries.Any(static entry => BackupPaths.IsAttachmentEntryPath(entry.Path)))
+        {
+            var stagedAttachments = Path.Combine(stagingRoot, AttachmentRules.DirectoryName);
+            var targetAttachments = Path.Combine(fleetDir, AttachmentRules.DirectoryName);
+            _files.MoveDirectory(stagedAttachments, targetAttachments);
+        }
+
+        foreach (var entry in entries)
+        {
+            if (BackupPaths.IsAttachmentEntryPath(entry.Path))
+            {
+                continue;
+            }
+
+            var destination = BackupPathResolver.RequireContainedPath(fleetDir, entry.Path);
+            EnsureDirectory(Path.GetDirectoryName(destination)!, createdDirectories);
+            _files.MoveWithoutOverwrite(entry.Source, destination);
+        }
+    }
+
+    private void RestoreBackups(string root, BackupRestoreJournal journal, string rollbackPath)
+    {
+        var deleteUnbacked = journal.Phase != RestorePhase.Prepared;
+        foreach (var path in journal.Paths)
+        {
+            var target = TargetPath(root, path);
+            var backup = RollbackItemPath(rollbackPath, path);
+            if (_files.DirectoryExists(backup) || _files.FileExists(backup))
+            {
+                EnsureDirectory(Path.GetDirectoryName(target)!);
+                RemovePath(target);
+                MovePath(backup, target);
+            }
+            else if (deleteUnbacked)
+            {
+                RemovePath(target);
+            }
+        }
+    }
+
+    private void EnsureDirectory(string directory)
+    {
+        if (!_files.DirectoryExists(directory))
+        {
+            _files.CreateDirectory(directory);
+        }
+    }
+
+    private void EnsureDirectory(string directory, List<string> createdDirectories)
+    {
+        if (!_files.DirectoryExists(directory))
+        {
+            _files.CreateDirectory(directory);
+            createdDirectories.Add(directory);
+        }
+    }
+
+    private void MovePath(string source, string destination)
+    {
+        if (_files.DirectoryExists(source))
+        {
+            _files.MoveDirectory(source, destination);
+            return;
+        }
+
+        _files.MoveWithoutOverwrite(source, destination);
+    }
+
+    private void RemovePath(string path)
+    {
+        if (_files.DirectoryExists(path))
+        {
+            _files.DeleteDirectory(path, recursive: true);
+        }
+        else if (_files.FileExists(path))
+        {
+            _files.DeleteFile(path);
+        }
+    }
+
+    private BackupRestoreJournal AdvanceAndWrite(
+        string root,
+        BackupRestoreJournal journal,
+        RestorePhase next)
+    {
+        var advanced = journal.Advance(next);
+        _journal.Write(root, advanced);
+        return advanced;
+    }
+
+    private void RecoverStaleRollback(string rollbackPath)
+    {
+        if (!_files.DirectoryExists(rollbackPath))
+        {
+            return;
+        }
+
+        try
+        {
+            _files.DeleteDirectory(rollbackPath, recursive: true);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            throw new FleetException(
+                $"cannot clean stale restore rollback: {exception.Message}",
+                "restore_failed");
+        }
+    }
+
+    private void CleanupArtifacts(string root, string rollbackPath)
+    {
+        if (_files.DirectoryExists(rollbackPath))
+        {
+            _files.DeleteDirectory(rollbackPath, recursive: true);
+        }
+
+        _journal.Delete(root);
+    }
+
+    private void CleanupCreatedDirectories(List<string> createdDirectories)
+    {
+        for (var index = createdDirectories.Count - 1; index >= 0; index--)
+        {
+            try
+            {
+                _files.DeleteDirectory(createdDirectories[index], recursive: false);
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                // Best effort: keep the replace failure when cleanup also fails.
+            }
+        }
+    }
+
+    private void TryCleanupCommitted(string root, string rollbackPath)
+    {
+        try
+        {
+            CleanupArtifacts(root, rollbackPath);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            // A committed journal is cleaned on the next restore or export check.
+        }
+    }
+
+    private string RollbackPath(string root) =>
+        FleetRoot.BackupRollbackPath(root, _restoreDirectory, _caseInsensitive);
+
+    private static FleetException RestoreFailed(Exception exception) =>
+        new($"cannot replace fleet state: {exception.Message}", "restore_failed");
+
+    private static string TargetPath(string root, string archivePath) =>
+        Path.Combine(root, FleetRoot.FleetDir, archivePath.Replace('/', Path.DirectorySeparatorChar));
+    private static string RollbackItemPath(string rollbackPath, string archivePath) =>
+        Path.Combine(rollbackPath, archivePath.Replace('/', Path.DirectorySeparatorChar));
+
+    private static void ClearBoardConnectionPool(string root)
+    {
+        var connectionString = new SqliteConnectionStringBuilder
+        {
+            DataSource = FleetRoot.BoardPath(root),
+            Mode = SqliteOpenMode.ReadWriteCreate,
+            DefaultTimeout = 30,
+            Pooling = true,
+        }.ToString();
+        using var connection = new SqliteConnection(connectionString);
+        SqliteConnection.ClearPool(connection);
+    }
+
+    private sealed class ReplaceStagedBoardValidator(IBackupFileSystem files) : IBackupStagedBoardValidator
+    {
+        public void Validate(string stagingRoot, BackupImportPlan plan) =>
+            SqliteBackupStagedBoardValidator.ValidateTree(files, stagingRoot, plan);
+    }
+
 }

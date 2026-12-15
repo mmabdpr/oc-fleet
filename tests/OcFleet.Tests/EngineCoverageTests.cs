@@ -200,6 +200,23 @@ public sealed class EngineCoverageTests
 
     // Boundary kind (R-0003): collaboration test.
     [Fact]
+    public void CreateBackupPortDefaultsToTheSystemFileSystem()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var archive = Path.Combine(harness.Root, "default-backup.zip");
+
+        // Act
+        var port = FleetEngineFactory.CreateBackupPort(harness.Root);
+        var result = port.Export(archive, includeConfig: false);
+
+        // Assert
+        Assert.Equal(archive, result.Archive);
+        Assert.True(File.Exists(archive));
+    }
+
+    // Boundary kind (R-0003): collaboration test.
+    [Fact]
     public void ExportFailsCleanlyWhenNoBackupPortIsConfigured()
     {
         // Arrange
@@ -256,8 +273,30 @@ public sealed class EngineCoverageTests
 
         // Assert
         Assert.Equal(["/imports/fleet.zip"], harness.Import.Calls);
+        Assert.Equal([false], harness.Import.ReplaceFlags);
         Assert.Equal("/imports/fleet.zip", result.GetProperty("archive").GetString());
         Assert.Equal(FleetBackupFormat.Schema, result.GetProperty("schema").GetInt32());
+    }
+
+    // Boundary kind (R-0003): collaboration test.
+    [Theory]
+    [InlineData("""{"archive":"/imports/fleet.zip","replace":true}""", true)]
+    [InlineData("""{"archive":"/imports/fleet.zip","replace":false}""", false)]
+    [InlineData("""{"archive":"/imports/fleet.zip","force":true}""", true)]
+    [InlineData("""{"archive":"/imports/fleet.zip","force":false}""", false)]
+    [InlineData("""{"archive":"/imports/fleet.zip","replace":true,"force":false}""", true)]
+    [InlineData("""{"archive":"/imports/fleet.zip","replace":false,"force":true}""", true)]
+    public void ImportDispatchesExplicitReplaceOrForceOptionToImportPort(string parameters, bool expected)
+    {
+        // Arrange
+        using var harness = new Harness();
+
+        // Act
+        _ = Json(harness.Dispatch("import", parameters));
+
+        // Assert
+        Assert.Equal(["/imports/fleet.zip"], harness.Import.Calls);
+        Assert.Equal([expected], harness.Import.ReplaceFlags);
     }
 
     // Boundary kind (R-0003): collaboration test.
@@ -285,10 +324,11 @@ public sealed class EngineCoverageTests
         // Act
         var result = Json(harness.Dispatch(
             "tool",
-            """{"name":"fleet_import","session":"ses_import","input":{"archive":"/imports/tool.zip"}}"""));
+            """{"name":"fleet_import","session":"ses_import","input":{"archive":"/imports/tool.zip","replace":true}}"""));
 
         // Assert
         Assert.Equal(["/imports/tool.zip"], harness.Import.Calls);
+        Assert.Equal([true], harness.Import.ReplaceFlags);
         var content = result.GetProperty("content").GetString()!;
         using var document = JsonDocument.Parse(content);
         Assert.Equal("/imports/tool.zip", document.RootElement.GetProperty("archive").GetString());
@@ -311,6 +351,20 @@ public sealed class EngineCoverageTests
         // Assert
         Assert.Equal(["/imports/factory.zip"], import.Calls);
         Assert.Equal("/imports/factory.zip", result.GetProperty("archive").GetString());
+    }
+
+    // Boundary kind (R-0003): collaboration test.
+    [Fact]
+    public void ImportReplaceFailsCleanlyWhenNoRestoreHandlerIsConfigured()
+    {
+        // Arrange
+        var port = new FleetImportPort(null!, "/repo");
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => port.Import("/imports/fleet.zip", replaceMode: true));
+
+        // Assert
+        Assert.Equal("backup_unavailable", error.Code);
     }
 
     // Boundary kind (R-0003): collaboration test.
@@ -370,9 +424,12 @@ public sealed class EngineCoverageTests
     {
         public List<string> Calls { get; } = [];
 
-        public ImportFleetResult Import(string archive)
+        public List<bool> ReplaceFlags { get; } = [];
+
+        public ImportFleetResult Import(string archive, bool replace)
         {
             Calls.Add(archive);
+            ReplaceFlags.Add(replace);
             return new ImportFleetResult
             {
                 Archive = archive,

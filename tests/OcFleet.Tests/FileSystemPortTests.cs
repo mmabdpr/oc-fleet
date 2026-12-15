@@ -237,6 +237,48 @@ public sealed class FileSystemPortTests
 
     // Boundary kind (R-0003): contract test at the real filesystem boundary.
     [Fact]
+    public void SystemFileSystemMovesDirectoriesWithoutOverwriting()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var files = new SystemFleetFileSystem();
+        var source = Path.Combine(temp.Root, "staged-attachments");
+        var destination = Path.Combine(temp.Root, "attachments");
+        Directory.CreateDirectory(Path.Combine(source, "T-0001"));
+        File.WriteAllText(Path.Combine(source, "T-0001", "A-1"), "attachment");
+        Directory.CreateDirectory(Path.Combine(destination, "existing"));
+
+        // Act
+        var error = Assert.Throws<IOException>(() => files.MoveDirectory(source, destination));
+
+        // Assert
+        Assert.NotNull(error.Message);
+        Assert.True(Directory.Exists(source));
+        Assert.True(Directory.Exists(Path.Combine(destination, "existing")));
+    }
+
+    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    [Fact]
+    public void SystemFileSystemMoveDirectoryRenamesTheTree()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var files = new SystemFleetFileSystem();
+        var source = Path.Combine(temp.Root, "staged-attachments");
+        var destination = Path.Combine(temp.Root, "attachments");
+        Directory.CreateDirectory(Path.Combine(source, "T-0001"));
+        File.WriteAllText(Path.Combine(source, "T-0001", "A-1"), "attachment");
+
+        // Act
+        files.MoveDirectory(source, destination);
+
+        // Assert
+        Assert.False(files.DirectoryExists(source));
+        Assert.Equal("attachment", File.ReadAllText(Path.Combine(destination, "T-0001", "A-1")));
+    }
+
+    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    [Fact]
     public void SystemFileSystemBuildsUniqueTemporaryPaths()
     {
         // Arrange

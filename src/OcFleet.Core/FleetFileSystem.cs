@@ -40,6 +40,9 @@ public interface IFleetFileSystem
     /// <summary>Moves <paramref name="source"/> without overwriting an existing destination.</summary>
     void MoveWithoutOverwrite(string source, string destination);
 
+    /// <summary>Moves a directory without overwriting an existing destination.</summary>
+    void MoveDirectory(string source, string destination);
+
     void DeleteFile(string path);
 
     void DeleteDirectory(string path, bool recursive);
@@ -107,6 +110,8 @@ public sealed class SystemFleetFileSystem : IFleetFileSystem
 
     public void MoveWithoutOverwrite(string source, string destination) =>
         File.Move(source, destination, overwrite: false);
+
+    public void MoveDirectory(string source, string destination) => Directory.Move(source, destination);
 
     public void DeleteFile(string path) => File.Delete(path);
 
