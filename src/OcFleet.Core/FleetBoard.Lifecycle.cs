@@ -34,9 +34,9 @@ public sealed partial class FleetBoard
             var retryWorktree = false;
             foreach (var candidate in candidates)
             {
-                if (candidate.Attempts >= _config.MaxAttempts)
+                if (ClaimRules.RetryLimitReached(candidate.Attempts, _config.MaxAttempts))
                 {
-                    BlockTask(candidate.Id, "retry limit reached", owner);
+                    BlockTask(candidate.Id, ClaimRules.RetryLimitReason, owner);
                     continue;
                 }
 
@@ -116,17 +116,15 @@ public sealed partial class FleetBoard
                     promoteBacklog),
                 RetryWorktree: false);
         }
-        catch (FleetException exception) when (exception.Code == "worktree_error")
+        catch (FleetException exception)
         {
-            // The claim was reverted to its original status. Rescan once so a
-            // transient worktree failure does not leave the task unclaimed
-            // when the other candidates are taken.
-            return new ClaimAttempt(null, RetryWorktree: true);
-        }
-        catch (FleetException)
-        {
-            // Another worker won the race or this candidate became stale.
-            return new ClaimAttempt(null, RetryWorktree: false);
+            // A worktree failure reverted the claim to its original status, so
+            // rescan once instead of leaving the task unclaimed. Any other
+            // claim refusal means another worker won the race or the
+            // candidate became stale.
+            return new ClaimAttempt(
+                null,
+                RetryWorktree: ClaimRules.RetryOnWorktreeFailure(exception.Code));
         }
     }
 
@@ -161,7 +159,7 @@ public sealed partial class FleetBoard
 
     internal string? BacklogPromotionReason(
         FleetTask task,
-        IReadOnlyList<ActiveWork> active,
+        IReadOnlyList<FleetBoard.ActiveWork> active,
         CapacityPlan capacity) =>
         BacklogPromotionReason(
             task.Id,
@@ -183,38 +181,20 @@ public sealed partial class FleetBoard
         string? owner,
         bool depsDone,
         IReadOnlyList<string> touches,
-        IReadOnlyList<ActiveWork> active,
+        IReadOnlyList<FleetBoard.ActiveWork> active,
         CapacityPlan capacity,
-        int maxAttempts)
-    {
-        if (string.IsNullOrWhiteSpace(acceptance))
-        {
-            return "acceptance criteria are missing";
-        }
-
-        if (size == TaskSize.L)
-        {
-            return "task is too large to start";
-        }
-
-        if (!string.IsNullOrWhiteSpace(owner))
-        {
-            return "task is held by a user";
-        }
-
-        // Reuse the ready-task guards for dependency, retry, capacity, and
-        // touch overlap checks so both claim paths stay consistent.
-        return ClaimReason(
+        int maxAttempts) =>
+        ClaimRules.BacklogReason(
             taskId,
-            TaskStatus.Ready,
-            depsDone,
+            acceptance,
             attempts,
             size,
+            owner,
+            depsDone,
             touches,
             active,
             capacity,
             maxAttempts);
-    }
 
     public string ResolveBaseRef()
     {
@@ -251,20 +231,28 @@ public sealed partial class FleetBoard
     }
 
     public string WorktreePath(string taskId) =>
-        Path.GetFullPath(Path.Combine(Root, _config.WorktreeDir, taskId));
+        WorktreeRules.FullPath(Root, _config.WorktreeDir, taskId);
 
     public static string BranchName(string taskId) => $"fleet/{taskId}";
 
     public string EnsureWorktree(string taskId)
     {
-        var path = ManagedWorktreePath(WorktreePath(taskId));
+        var path = WorktreeRules.ResolveManagedPath(
+            Root,
+            _config.WorktreeDir,
+            WorktreePath(taskId));
         var gitDirectory = Path.Combine(path, ".git");
-        if (_fileSystem.DirectoryExists(gitDirectory) || _fileSystem.FileExists(gitDirectory))
+        var plan = WorktreeRules.PlanFor(
+            _fileSystem.DirectoryExists(gitDirectory),
+            _fileSystem.FileExists(gitDirectory),
+            _fileSystem.DirectoryExists(path),
+            _fileSystem.FileExists(path));
+        if (plan == WorktreePathPlan.Reuse)
         {
             return path;
         }
 
-        if (_fileSystem.DirectoryExists(path) || _fileSystem.FileExists(path))
+        if (plan is WorktreePathPlan.DiscardDirectory or WorktreePathPlan.DiscardFile)
         {
             // An interrupted or failed `git worktree add` can leave a partial
             // checkout behind. The path is fleet-managed, so discard it
@@ -275,9 +263,12 @@ public sealed partial class FleetBoard
         _fileSystem.CreateDirectory(Path.GetDirectoryName(path)!);
         var branch = BranchName(taskId);
         var baseRef = ResolveBaseRef();
-        var result = _git.BranchExists(Root, branch)
-            ? _git.Run(Root, "worktree", "add", path, branch)
-            : _git.Run(Root, "worktree", "add", "-b", branch, path, baseRef);
+        var arguments = WorktreeRules.AddArguments(
+            _git.BranchExists(Root, branch),
+            branch,
+            path,
+            baseRef);
+        var result = _git.Run(Root, arguments);
         if (result.ExitCode != 0)
         {
             RemoveWorktreePath(path);
@@ -291,7 +282,7 @@ public sealed partial class FleetBoard
 
     private void RemoveWorktreePath(string path)
     {
-        path = ManagedWorktreePath(path);
+        path = WorktreeRules.ResolveManagedPath(Root, _config.WorktreeDir, path);
         // A locked or damaged registration survives `worktree remove` and
         // keeps the branch checked out; unlock it first, then fall back to
         // deleting the directory and pruning the registration below.
@@ -299,11 +290,14 @@ public sealed partial class FleetBoard
         _ = _git.Run(Root, "worktree", "remove", "--force", path);
         try
         {
-            if (_fileSystem.DirectoryExists(path))
+            var target = WorktreeRules.RemovalTarget(
+                _fileSystem.DirectoryExists(path),
+                _fileSystem.FileExists(path));
+            if (target == WorktreeRemovalTarget.Directory)
             {
                 _fileSystem.DeleteDirectory(path, recursive: true);
             }
-            else if (_fileSystem.FileExists(path))
+            else if (target == WorktreeRemovalTarget.File)
             {
                 _fileSystem.DeleteFile(path);
             }
@@ -316,21 +310,6 @@ public sealed partial class FleetBoard
         }
 
         _ = _git.Run(Root, "worktree", "prune");
-    }
-
-    private string ManagedWorktreePath(string path)
-    {
-        var root = Path.TrimEndingDirectorySeparator(
-            Path.GetFullPath(Path.Combine(Root, _config.WorktreeDir)));
-        var resolved = Path.GetFullPath(path);
-        if (!resolved.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.Ordinal))
-        {
-            throw new FleetException(
-                $"refusing to manage a path outside the worktree directory: {path}",
-                "worktree_error");
-        }
-
-        return resolved;
     }
 
     public FleetTask AttachSession(string taskId, string session, string actor = "fleet")
@@ -1022,35 +1001,15 @@ public sealed partial class FleetBoard
                 var entity = database.Tasks.SingleOrDefault(item => item.Id == taskId);
                 if (entity is not null)
                 {
-                    var promotionFailures = promoteBacklog
-                        ? PriorPromotionFailures(database, taskId) + 1
-                        : 0;
-                    var promotionBlocked = promotionFailures >= MaxPromotionFailures;
-                    if (internalRetry || promoteBacklog)
-                    {
-                        // A reverted promotion was never claimable work: the
-                        // task returns to backlog with its retry budget
-                        // unchanged, so the rescan (or the next claim_next
-                        // call) can try again instead of the task silently
-                        // falling out of the actionable backlog.
-                        entity.Attempts = Math.Max(0, entity.Attempts - 1);
-                    }
-
-                    if (promotionBlocked)
-                    {
-                        // A persistent failure would otherwise livelock the
-                        // claim loop: every revert restores the attempt, so
-                        // surface the failure instead of retrying forever.
-                        entity.Status = TaskStatus.Blocked;
-                        entity.BlockedReason =
-                            $"automatic promotion failed {promotionFailures} times: worktree creation failed";
-                    }
-                    else
-                    {
-                        entity.Status = promoteBacklog ? TaskStatus.Backlog : TaskStatus.Ready;
-                        entity.BlockedReason = null;
-                    }
-
+                    var recovery = WorktreeRecoveryRules.Decide(
+                        promoteBacklog,
+                        internalRetry,
+                        promoteBacklog ? PriorPromotionFailures(database, taskId) : 0,
+                        entity.Attempts,
+                        MaxPromotionFailures);
+                    entity.Attempts = recovery.Attempts;
+                    entity.Status = recovery.Status;
+                    entity.BlockedReason = recovery.BlockedReason;
                     entity.Owner = null;
                     entity.OwnerSession = null;
                     entity.LeaseUntil = null;
@@ -1059,13 +1018,9 @@ public sealed partial class FleetBoard
                     entity.UpdatedAt = FleetTime.Format(_clock.UtcNow);
                     database.LogEvent(_clock,
                         taskId,
-                        promotionBlocked
-                            ? "promotion_blocked"
-                            : promoteBacklog
-                                ? "promotion_reverted"
-                                : "claim_reverted",
+                        recovery.EventKind,
                         owner,
-                        new { reason = "worktree_failed", failures = promotionFailures });
+                        new { reason = "worktree_failed", failures = recovery.Failures });
                     database.SaveChanges();
                 }
 
@@ -1330,4 +1285,247 @@ internal static class VerificationRules
 
     public static string FailCheckpoint(string stamp, string evidence) =>
         $"\n[{stamp}] VERIFICATION FAIL: {evidence}\n";
+}
+
+
+/// <summary>
+/// Pure claim-eligibility decisions: ready and backlog claims share the same
+/// guards, and a claim attempt only rescans for a worktree failure.
+/// </summary>
+internal static class ClaimRules
+{
+    public const string RetryLimitReason = "retry limit reached";
+
+    public static bool RetryLimitReached(int attempts, int maxAttempts) =>
+        attempts >= maxAttempts;
+
+    public static bool RetryOnWorktreeFailure(string? errorCode) =>
+        string.Equals(errorCode, "worktree_error", StringComparison.Ordinal);
+
+    public static string? BacklogReason(
+        string taskId,
+        string acceptance,
+        int attempts,
+        TaskSize size,
+        string? owner,
+        bool depsDone,
+        IReadOnlyList<string> touches,
+        IReadOnlyList<FleetBoard.ActiveWork> active,
+        CapacityPlan capacity,
+        int maxAttempts)
+    {
+        if (string.IsNullOrWhiteSpace(acceptance))
+        {
+            return "acceptance criteria are missing";
+        }
+
+        if (size == TaskSize.L)
+        {
+            return "task is too large to start";
+        }
+
+        if (!string.IsNullOrWhiteSpace(owner))
+        {
+            return "task is held by a user";
+        }
+
+        // Reuse the ready-task guards for dependency, retry, capacity, and
+        // touch overlap checks so both claim paths stay consistent.
+        return ReadyReason(
+            taskId,
+            TaskStatus.Ready,
+            depsDone,
+            attempts,
+            size,
+            touches,
+            active,
+            capacity,
+            maxAttempts);
+    }
+
+    public static string? ReadyReason(
+        string taskId,
+        TaskStatus status,
+        bool depsDone,
+        int attempts,
+        TaskSize size,
+        IReadOnlyList<string> touches,
+        IReadOnlyList<FleetBoard.ActiveWork> active,
+        CapacityPlan capacity,
+        int maxAttempts)
+    {
+        if (status != TaskStatus.Ready)
+        {
+            return $"status is {status.ToDb()}";
+        }
+
+        if (!depsDone)
+        {
+            return "dependencies must be done or cancelled";
+        }
+
+        if (RetryLimitReached(attempts, maxAttempts))
+        {
+            return RetryLimitReason;
+        }
+
+        if (capacity.HardBlock)
+        {
+            return capacity.Reason;
+        }
+
+        if (string.Equals(capacity.Mode, "fixed", StringComparison.Ordinal))
+        {
+            if (active.Count >= capacity.MaxTasks)
+            {
+                return $"capacity limit reached ({active.Count}/{capacity.MaxTasks})";
+            }
+        }
+        else if (active.Count > 0
+                 && capacity.Load + FleetCapacity.Weight(size) > capacity.MaxLoad)
+        {
+            return $"capacity budget reached (load {capacity.Load}+{FleetCapacity.Weight(size)}/{capacity.MaxLoad})";
+        }
+
+        foreach (var work in active)
+        {
+            if (work.Id != taskId && FleetValues.TouchesOverlap(touches, work.Touches))
+            {
+                return $"touches overlap with active task {work.Id}";
+            }
+        }
+
+        return null;
+    }
+}
+
+internal enum WorktreePathPlan
+{
+    Reuse,
+    DiscardDirectory,
+    DiscardFile,
+    Create,
+}
+
+internal enum WorktreeRemovalTarget
+{
+    None,
+    Directory,
+    File,
+}
+
+/// <summary>
+/// Pure worktree-path decisions: managed-path containment, stale-path
+/// classification, worktree-add arguments, and stale-path removal targets.
+/// </summary>
+internal static class WorktreeRules
+{
+    public static string FullPath(string root, string worktreeDir, string taskId) =>
+        Path.GetFullPath(Path.Combine(root, worktreeDir, taskId));
+
+    public static string ResolveManagedPath(string root, string worktreeDir, string path)
+    {
+        var worktreeRoot = Path.TrimEndingDirectorySeparator(
+            Path.GetFullPath(Path.Combine(root, worktreeDir)));
+        var resolved = Path.GetFullPath(path);
+        if (!resolved.StartsWith(worktreeRoot + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+        {
+            throw new FleetException(
+                $"refusing to manage a path outside the worktree directory: {path}",
+                "worktree_error");
+        }
+
+        return resolved;
+    }
+
+    public static WorktreePathPlan PlanFor(
+        bool gitDirectoryExists,
+        bool gitFileExists,
+        bool pathDirectoryExists,
+        bool pathFileExists)
+    {
+        if (gitDirectoryExists || gitFileExists)
+        {
+            return WorktreePathPlan.Reuse;
+        }
+
+        if (pathDirectoryExists)
+        {
+            return WorktreePathPlan.DiscardDirectory;
+        }
+
+        if (pathFileExists)
+        {
+            return WorktreePathPlan.DiscardFile;
+        }
+
+        return WorktreePathPlan.Create;
+    }
+
+    public static string[] AddArguments(
+        bool branchExists,
+        string branch,
+        string path,
+        string baseRef) =>
+        branchExists
+            ? ["worktree", "add", path, branch]
+            : ["worktree", "add", "-b", branch, path, baseRef];
+
+    public static WorktreeRemovalTarget RemovalTarget(
+        bool directoryExists,
+        bool fileExists)
+    {
+        if (directoryExists)
+        {
+            return WorktreeRemovalTarget.Directory;
+        }
+
+        if (fileExists)
+        {
+            return WorktreeRemovalTarget.File;
+        }
+
+        return WorktreeRemovalTarget.None;
+    }
+}
+
+internal sealed record WorktreeRecoveryDecision(
+    int Failures,
+    int Attempts,
+    TaskStatus Status,
+    string? BlockedReason,
+    string EventKind);
+
+/// <summary>
+/// Pure recovery decision after worktree provisioning fails: whether the
+/// promotion failure budget blocks the task, whether the attempt is restored,
+/// which status the task returns to, and which event records the outcome.
+/// </summary>
+internal static class WorktreeRecoveryRules
+{
+    public static WorktreeRecoveryDecision Decide(
+        bool promoteBacklog,
+        bool internalRetry,
+        int priorPromotionFailures,
+        int attempts,
+        int maxPromotionFailures)
+    {
+        var failures = promoteBacklog ? priorPromotionFailures + 1 : 0;
+        var blocked = failures >= maxPromotionFailures;
+        var restoredAttempts = internalRetry || promoteBacklog
+            ? Math.Max(0, attempts - 1)
+            : attempts;
+        var status = blocked
+            ? TaskStatus.Blocked
+            : promoteBacklog ? TaskStatus.Backlog : TaskStatus.Ready;
+        var reason = blocked
+            ? $"automatic promotion failed {failures} times: worktree creation failed"
+            : null;
+        var eventKind = blocked
+            ? "promotion_blocked"
+            : promoteBacklog
+                ? "promotion_reverted"
+                : "claim_reverted";
+        return new WorktreeRecoveryDecision(failures, restoredAttempts, status, reason, eventKind);
+    }
 }
