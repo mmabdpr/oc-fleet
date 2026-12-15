@@ -14,36 +14,540 @@ public sealed class LifecycleCoverageTests
 {
     // --------------------------------------------------------------- claims
 
+    // Boundary kind (R-0003): one-Act collaboration tests through injected
+    // git and filesystem ports. They assert the claim command's persisted
+    // state, events, and port messages without spawning git or touching a real
+    // worktree. Real-git claim smokes remain in ClaimTask* below.
     [Fact]
-    public void ClaimNextUsesTheRequestedLeaseAndBlocksAtTheRetryLimit()
+    public void ClaimNextClaimsAReadyTaskThroughInjectedPorts()
     {
+        // Arrange
         using var repo = new Repo();
-        Configure(repo.Root, config => config.MaxAttempts = 1);
-        var board = TestBoards.Open(repo.Root);
-        var task = AddReady(board, "retry limit");
+        var git = new ClaimGit();
+        var files = new ClaimFileSystem();
+        var board = OpenClaimBoard(repo.Root, git, files);
+        var task = AddReady(board, "claim through ports");
 
+        // Act
         var claimed = board.ClaimNext("worker", "session-1", leaseMinutes: 5);
 
+        // Assert
         Assert.NotNull(claimed);
+        Assert.Equal(task.Id, claimed.Id);
         Assert.Equal(TaskStatus.Doing, claimed.Status);
         Assert.Equal("worker", claimed.Owner);
         Assert.Equal("session-1", claimed.OwnerSession);
+        Assert.Equal(1, claimed.Attempts);
         var lease = FleetTime.Parse(claimed.LeaseUntil);
         Assert.NotNull(lease);
         Assert.InRange(
             lease.Value,
             DateTimeOffset.UtcNow.AddMinutes(4),
             DateTimeOffset.UtcNow.AddMinutes(6));
+        var worktree = board.WorktreePath(task.Id);
+        Assert.Equal(worktree, claimed.Worktree);
+        Assert.Equal(FleetBoard.BranchName(task.Id), claimed.Branch);
+        var call = Assert.Single(git.RunCalls);
+        Assert.Equal(repo.Root, call.Root);
+        Assert.Equal(
+            ["worktree", "add", "-b", FleetBoard.BranchName(task.Id), worktree, "HEAD"],
+            call.Arguments);
+        Assert.Contains(FleetBoard.BranchName(task.Id), git.BranchExistsCalls.Select(item => item.Branch));
+        Assert.Contains(Path.GetDirectoryName(worktree), files.CreatedDirectories);
+        var events = board.GetTask(task.Id, includeReviews: true).Events!;
+        Assert.Contains(events, item => item.Kind == "claimed");
+        Assert.Contains(events, item => item.Kind == "worktree_ready");
+        Assert.DoesNotContain(events, item => item.Kind == "promoted");
+    }
 
-        _ = board.Handoff(claimed.Id, "handed back", "claim again");
-        Assert.Equal(TaskStatus.Ready, board.GetTask(task.Id).Status);
+    [Fact]
+    public void ClaimNextUsesAnExistingBranchThroughInjectedPorts()
+    {
+        // Arrange
+        using var repo = new Repo();
+        var git = new ClaimGit();
+        var files = new ClaimFileSystem();
+        var board = OpenClaimBoard(repo.Root, git, files);
+        var task = AddReady(board, "existing branch");
+        git.Branches.Add(FleetBoard.BranchName(task.Id));
 
-        Assert.Null(board.ClaimNext("worker"));
+        // Act
+        var claimed = board.ClaimNext("worker");
 
-        var blocked = board.GetTask(task.Id);
+        // Assert
+        Assert.NotNull(claimed);
+        Assert.Equal(TaskStatus.Doing, claimed.Status);
+        var worktree = board.WorktreePath(task.Id);
+        var call = Assert.Single(git.RunCalls);
+        Assert.Equal(
+            ["worktree", "add", worktree, FleetBoard.BranchName(task.Id)],
+            call.Arguments);
+    }
+
+    [Fact]
+    public void ClaimNextPromotesABacklogTaskThroughInjectedPorts()
+    {
+        // Arrange
+        using var repo = new Repo();
+        var git = new ClaimGit();
+        var files = new ClaimFileSystem();
+        var board = OpenClaimBoard(repo.Root, git, files);
+        var task = AddTask(board, "promote through ports", touches: ["src/promote.cs"]);
+
+        // Act
+        var claimed = board.ClaimNext("worker", "session-promote");
+
+        // Assert
+        Assert.NotNull(claimed);
+        Assert.Equal(task.Id, claimed.Id);
+        Assert.Equal(TaskStatus.Doing, claimed.Status);
+        Assert.Equal("worker", claimed.Owner);
+        Assert.Equal("session-promote", claimed.OwnerSession);
+        var stored = board.GetTask(task.Id, includeReviews: true);
+        Assert.Equal(TaskStatus.Doing, stored.Status);
+        Assert.Equal(FleetBoard.BranchName(task.Id), stored.Branch);
+        Assert.Equal(board.WorktreePath(task.Id), stored.Worktree);
+        var events = stored.Events!;
+        Assert.Contains(events, item => item.Kind == "promoted");
+        Assert.Contains(events, item => item.Kind == "claimed");
+        Assert.Contains(events, item => item.Kind == "worktree_ready");
+        var call = Assert.Single(git.RunCalls);
+        Assert.Equal(
+            ["worktree", "add", "-b", FleetBoard.BranchName(task.Id), stored.Worktree!, "HEAD"],
+            call.Arguments);
+    }
+
+    [Fact]
+    public void ClaimNextBlocksAReadyTaskAtTheRetryLimit()
+    {
+        // Arrange
+        using var repo = new Repo();
+        Configure(repo.Root, config => config.MaxAttempts = 1);
+        var board = TestBoards.Open(repo.Root);
+        var task = AddReady(board, "retry limit");
+        SetState(repo.Root, task.Id, entity => entity.Attempts = 1);
+
+        // Act
+        var claimed = board.ClaimNext("worker");
+
+        // Assert
+        Assert.Null(claimed);
+        var blocked = board.GetTask(task.Id, includeReviews: true);
         Assert.Equal(TaskStatus.Blocked, blocked.Status);
         Assert.Equal("retry limit reached", blocked.BlockedReason);
         Assert.Equal(1, blocked.Attempts);
+        Assert.Contains(blocked.Events!, item => item.Kind == "blocked");
+    }
+
+    [Fact]
+    public void ClaimNextRescansWhenWorktreeCreationFailsThroughInjectedPorts()
+    {
+        // Arrange
+        using var repo = new Repo();
+        var git = new ClaimGit();
+        var files = new ClaimFileSystem();
+        var board = OpenClaimBoard(repo.Root, git, files);
+        var task = AddReady(board, "retry worktree");
+        var worktree = board.WorktreePath(task.Id);
+        git.RunHandler = arguments => arguments.Length >= 2
+            && arguments[0] == "worktree"
+            && arguments[1] == "add"
+            ? new GitResult(1, string.Empty, "conflict")
+            : new GitResult(0, string.Empty, string.Empty);
+
+        // Act
+        var claimed = board.ClaimNext("worker");
+
+        // Assert
+        Assert.Null(claimed);
+        var stillReady = board.GetTask(task.Id, includeReviews: true);
+        Assert.Equal(TaskStatus.Ready, stillReady.Status);
+        Assert.Equal(1, stillReady.Attempts);
+        Assert.Null(stillReady.Worktree);
+        Assert.Null(stillReady.Branch);
+        Assert.Equal(2, stillReady.Events!.Count(item => item.Kind == "claim_reverted"));
+        Assert.Equal(2, git.RunCalls.Count(call => call.Arguments.SequenceEqual(
+            ["worktree", "add", "-b", FleetBoard.BranchName(task.Id), worktree, "HEAD"])));
+        Assert.Equal(2, git.RunCalls.Count(call => call.Arguments.SequenceEqual(
+            ["worktree", "unlock", worktree])));
+        Assert.Equal(2, git.RunCalls.Count(call => call.Arguments.SequenceEqual(
+            ["worktree", "remove", "--force", worktree])));
+        Assert.Equal(2, git.RunCalls.Count(call => call.Arguments.SequenceEqual(
+            ["worktree", "prune"])));
+    }
+
+    [Fact]
+    public void ClaimNextClaimsAnotherTaskAfterAWorktreeFailureThroughInjectedPorts()
+    {
+        // Arrange
+        using var repo = new Repo();
+        Configure(repo.Root, config => config.Wip.Doing = 2);
+        var git = new ClaimGit();
+        var files = new ClaimFileSystem();
+        var board = OpenClaimBoard(repo.Root, git, files);
+        var conflicting = AddTask(board, "conflicting branch", ready: true, priority: 10, touches: ["src/conflict.cs"]);
+        var other = AddTask(board, "claimable", ready: true, priority: 20, touches: ["src/claimable.cs"]);
+        var conflictPath = board.WorktreePath(conflicting.Id);
+        git.RunHandler = arguments => arguments.Contains(conflictPath)
+            ? new GitResult(1, string.Empty, "conflict")
+            : new GitResult(0, string.Empty, string.Empty);
+
+        // Act
+        var claimed = board.ClaimNext("worker");
+
+        // Assert
+        Assert.NotNull(claimed);
+        Assert.Equal(other.Id, claimed.Id);
+        var stillReady = board.GetTask(conflicting.Id, includeReviews: true);
+        Assert.Equal(TaskStatus.Ready, stillReady.Status);
+        Assert.Equal(1, stillReady.Attempts);
+        Assert.Equal(1, stillReady.Events!.Count(item => item.Kind == "claim_reverted"));
+        Assert.Contains(git.RunCalls, call => call.Arguments.SequenceEqual(
+            ["worktree", "add", "-b", FleetBoard.BranchName(other.Id), board.WorktreePath(other.Id), "HEAD"]));
+    }
+
+    [Fact]
+    public void ClaimNextRevertsBacklogPromotionWhenWorktreeFailsThroughInjectedPorts()
+    {
+        // Arrange
+        using var repo = new Repo();
+        Configure(repo.Root, config => config.MaxAttempts = 1);
+        var git = new ClaimGit();
+        var files = new ClaimFileSystem();
+        var board = OpenClaimBoard(repo.Root, git, files);
+        var task = AddTask(board, "revert backlog promotion", touches: ["src/revert.cs"]);
+        var worktree = board.WorktreePath(task.Id);
+        git.RunHandler = arguments => arguments.Contains(worktree)
+            ? new GitResult(1, string.Empty, "conflict")
+            : new GitResult(0, string.Empty, string.Empty);
+
+        // Act
+        var claimed = board.ClaimNext("worker");
+
+        // Assert
+        Assert.Null(claimed);
+        var reverted = board.GetTask(task.Id, includeReviews: true);
+        Assert.Equal(TaskStatus.Backlog, reverted.Status);
+        Assert.Equal(0, reverted.Attempts);
+        Assert.Null(reverted.Owner);
+        Assert.Null(reverted.Worktree);
+        Assert.Null(reverted.Branch);
+        Assert.Null(reverted.BlockedReason);
+        Assert.Equal(2, reverted.Events!.Count(item => item.Kind == "promotion_reverted"));
+        Assert.DoesNotContain(reverted.Events!, item => item.Kind == "promotion_blocked");
+        var status = board.StatusSummary();
+        Assert.Equal(1, status.ActionableBacklog);
+        Assert.True(status.Stalled);
+    }
+
+    [Fact]
+    public void ClaimNextBlocksAfterRepeatedPromotionFailuresThroughInjectedPorts()
+    {
+        // Arrange
+        using var repo = new Repo();
+        var git = new ClaimGit();
+        var files = new ClaimFileSystem();
+        var board = OpenClaimBoard(repo.Root, git, files);
+        var task = AddTask(board, "persistent promotion failure", touches: ["src/persistent.cs"]);
+        AddEvent(repo.Root, task.Id, "promotion_reverted", new { reason = "worktree_failed", failures = 1 });
+        AddEvent(repo.Root, task.Id, "promotion_reverted", new { reason = "worktree_failed", failures = 2 });
+        var worktree = board.WorktreePath(task.Id);
+        git.RunHandler = arguments => arguments.Contains(worktree)
+            ? new GitResult(1, string.Empty, "conflict")
+            : new GitResult(0, string.Empty, string.Empty);
+
+        // Act
+        var claimed = board.ClaimNext("worker");
+
+        // Assert
+        Assert.Null(claimed);
+        var blocked = board.GetTask(task.Id, includeReviews: true);
+        Assert.Equal(TaskStatus.Blocked, blocked.Status);
+        Assert.Equal(0, blocked.Attempts);
+        Assert.Null(blocked.Owner);
+        Assert.Null(blocked.Worktree);
+        Assert.Null(blocked.Branch);
+        Assert.Equal(
+            "automatic promotion failed 3 times: worktree creation failed",
+            blocked.BlockedReason);
+        Assert.Single(blocked.Events!, item => item.Kind == "promotion_blocked");
+        Assert.Equal(2, blocked.Events!.Count(item => item.Kind == "promotion_reverted"));
+        var status = board.StatusSummary();
+        Assert.Equal(0, status.ActionableBacklog);
+        var blockedStatus = Assert.Single(status.Blocked);
+        Assert.Equal(task.Id, blockedStatus.Id);
+        Assert.Equal(
+            "automatic promotion failed 3 times: worktree creation failed",
+            blockedStatus.Reason);
+    }
+
+    [Fact]
+    public void ClaimNextDoesNotRetryAPromotionBlockedTaskThroughInjectedPorts()
+    {
+        // Arrange
+        using var repo = new Repo();
+        var git = new ClaimGit();
+        var files = new ClaimFileSystem();
+        var board = OpenClaimBoard(repo.Root, git, files);
+        var task = AddTask(board, "blocked promotion", touches: ["src/blocked.cs"]);
+        SetState(repo.Root, task.Id, entity =>
+        {
+            entity.Status = TaskStatus.Blocked;
+            entity.BlockedReason = "automatic promotion failed 3 times: worktree creation failed";
+        });
+
+        // Act
+        var claimed = board.ClaimNext("worker");
+
+        // Assert
+        Assert.Null(claimed);
+        Assert.Empty(git.RunCalls);
+        var stored = board.GetTask(task.Id);
+        Assert.Equal(TaskStatus.Blocked, stored.Status);
+        Assert.Equal(
+            "automatic promotion failed 3 times: worktree creation failed",
+            stored.BlockedReason);
+    }
+
+    [Fact]
+    public void ClaimNextRecoversAfterAPromotionBlockClearsThroughInjectedPorts()
+    {
+        // Arrange
+        using var repo = new Repo();
+        var git = new ClaimGit();
+        var files = new ClaimFileSystem();
+        var board = OpenClaimBoard(repo.Root, git, files);
+        var task = AddTask(board, "recover promotion", touches: ["src/recover.cs"]);
+        SetState(repo.Root, task.Id, entity =>
+        {
+            entity.Status = TaskStatus.Blocked;
+            entity.BlockedReason = "automatic promotion failed 3 times: worktree creation failed";
+        });
+        _ = board.Unblock(task.Id);
+
+        // Act
+        var claimed = board.ClaimNext("worker");
+
+        // Assert
+        Assert.NotNull(claimed);
+        Assert.Equal(task.Id, claimed.Id);
+        Assert.Equal(TaskStatus.Doing, claimed.Status);
+        Assert.Equal(1, claimed.Attempts);
+        Assert.Null(claimed.BlockedReason);
+        Assert.NotNull(claimed.Worktree);
+    }
+
+    // Boundary kind (R-0003): one-Act collaboration tests for stale worktree
+    // recovery through injected filesystem and git ports.
+    [Fact]
+    public void ClaimNextDiscardsAStaleDirectoryThroughInjectedPorts()
+    {
+        // Arrange
+        using var repo = new Repo();
+        var git = new ClaimGit();
+        var files = new ClaimFileSystem();
+        var board = OpenClaimBoard(repo.Root, git, files);
+        var task = AddReady(board, "stale directory");
+        var stale = board.WorktreePath(task.Id);
+        Directory.CreateDirectory(stale);
+        var leftover = Path.Combine(stale, "leftover.txt");
+        File.WriteAllText(leftover, "partial\n");
+
+        // Act
+        var claimed = board.ClaimNext("worker");
+
+        // Assert
+        Assert.NotNull(claimed);
+        Assert.Equal(TaskStatus.Doing, claimed.Status);
+        Assert.Contains(stale, files.DeletedDirectories);
+        Assert.False(File.Exists(leftover));
+        Assert.Equal(
+            [
+                ["worktree", "unlock", stale],
+                ["worktree", "remove", "--force", stale],
+                ["worktree", "prune"],
+                ["worktree", "add", "-b", FleetBoard.BranchName(task.Id), stale, "HEAD"],
+            ],
+            git.RunCalls.Select(call => call.Arguments));
+    }
+
+    [Fact]
+    public void ClaimNextDiscardsAStaleFileThroughInjectedPorts()
+    {
+        // Arrange
+        using var repo = new Repo();
+        var git = new ClaimGit();
+        var files = new ClaimFileSystem();
+        var board = OpenClaimBoard(repo.Root, git, files);
+        var task = AddReady(board, "stale file");
+        var stale = board.WorktreePath(task.Id);
+        Directory.CreateDirectory(Path.GetDirectoryName(stale)!);
+        File.WriteAllText(stale, "not a worktree\n");
+
+        // Act
+        var claimed = board.ClaimNext("worker");
+
+        // Assert
+        Assert.NotNull(claimed);
+        Assert.Equal(TaskStatus.Doing, claimed.Status);
+        Assert.Contains(stale, files.DeletedFiles);
+        Assert.False(File.Exists(stale));
+        Assert.Equal(
+            [
+                ["worktree", "unlock", stale],
+                ["worktree", "remove", "--force", stale],
+                ["worktree", "prune"],
+                ["worktree", "add", "-b", FleetBoard.BranchName(task.Id), stale, "HEAD"],
+            ],
+            git.RunCalls.Select(call => call.Arguments));
+    }
+
+    // Boundary kind (R-0003): one-Act collaboration regression through
+    // injected git and filesystem ports. Two boards sharing the real SQLite
+    // file race to claim two ready tasks; a duplicated claim would collapse
+    // the distinct ids or overfill the Doing count.
+    [Fact]
+    public async Task ConcurrentClaimsDoNotDuplicateATaskThroughInjectedPorts()
+    {
+        // Arrange
+        using var repo = new Repo();
+        Configure(repo.Root, config => config.Wip.Doing = 2);
+        var first = OpenClaimBoard(repo.Root, new ClaimGit(), new ClaimFileSystem());
+        _ = AddReady(first, "parallel one");
+        _ = AddReady(first, "parallel two");
+        var second = OpenClaimBoard(repo.Root, new ClaimGit(), new ClaimFileSystem());
+
+        // Act
+        var claimed = await Task.WhenAll(
+            Task.Run(() => first.ClaimNext("worker-1")),
+            Task.Run(() => second.ClaimNext("worker-2")));
+
+        // Assert
+        Assert.All(claimed, task => Assert.NotNull(task));
+        Assert.Equal(
+            2,
+            claimed.Select(task => task!.Id).Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(2, first.StatusSummary().Counts.Doing);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ClaimTaskRevertsWhenStalePathDeletionFailsThroughInjectedPorts(bool unauthorized)
+    {
+        // Arrange
+        using var repo = new Repo();
+        var git = new ClaimGit();
+        var files = new ClaimFileSystem
+        {
+            DeleteFileError = unauthorized
+                ? new UnauthorizedAccessException("denied")
+                : new IOException("busy"),
+        };
+        var board = OpenClaimBoard(repo.Root, git, files);
+        var task = AddReady(board, "undeletable stale path");
+        var stale = board.WorktreePath(task.Id);
+        Directory.CreateDirectory(Path.GetDirectoryName(stale)!);
+        File.WriteAllText(stale, "not a worktree\n");
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => board.ClaimTask(task.Id));
+
+        // Assert
+        Assert.Equal("worktree_error", error.Code);
+        Assert.Contains("cannot discard stale worktree path", error.Message, StringComparison.Ordinal);
+        Assert.Contains(unauthorized ? "denied" : "busy", error.Message, StringComparison.Ordinal);
+        var reverted = board.GetTask(task.Id, includeReviews: true);
+        Assert.Equal(TaskStatus.Ready, reverted.Status);
+        Assert.Null(reverted.Owner);
+        Assert.Null(reverted.LeaseUntil);
+        Assert.Null(reverted.Worktree);
+        Assert.Null(reverted.Branch);
+        Assert.Equal(1, reverted.Attempts);
+        Assert.Contains(reverted.Events!, item => item.Kind == "claim_reverted");
+        Assert.Equal(
+            [
+                ["worktree", "unlock", stale],
+                ["worktree", "remove", "--force", stale],
+            ],
+            git.RunCalls.Select(call => call.Arguments));
+    }
+
+    [Fact]
+    public void EnsureWorktreeReusesExistingCheckoutThroughInjectedPorts()
+    {
+        // Arrange
+        using var repo = new Repo();
+        var git = new ClaimGit();
+        var files = new ClaimFileSystem();
+        var board = OpenClaimBoard(repo.Root, git, files);
+        var path = board.WorktreePath("T-0001");
+        Directory.CreateDirectory(Path.Combine(path, ".git"));
+
+        // Act
+        var resolved = board.EnsureWorktree("T-0001");
+
+        // Assert
+        Assert.Equal(path, resolved);
+        Assert.Empty(git.RunCalls);
+        Assert.Empty(files.CreatedDirectories);
+        Assert.Empty(files.DeletedDirectories);
+        Assert.Empty(files.DeletedFiles);
+    }
+
+    [Fact]
+    public void EnsureWorktreeRejectsPathsOutsideTheWorktreeRootThroughInjectedPorts()
+    {
+        // Arrange
+        using var repo = new Repo();
+        var git = new ClaimGit();
+        var files = new ClaimFileSystem();
+        var board = OpenClaimBoard(repo.Root, git, files);
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => board.EnsureWorktree("../outside"));
+
+        // Assert
+        Assert.Equal("worktree_error", error.Code);
+        Assert.Contains(
+            "refusing to manage a path outside the worktree directory",
+            error.Message,
+            StringComparison.Ordinal);
+        Assert.Empty(git.RunCalls);
+        Assert.Empty(files.CreatedDirectories);
+    }
+
+    [Fact]
+    public void EnsureWorktreeReportsAProvisioningFailureThroughInjectedPorts()
+    {
+        // Arrange
+        using var repo = new Repo();
+        var git = new ClaimGit
+        {
+            RunHandler = arguments => arguments.Length >= 2
+                && arguments[0] == "worktree"
+                && arguments[1] == "add"
+                ? new GitResult(1, string.Empty, "boom")
+                : new GitResult(0, string.Empty, string.Empty),
+        };
+        var files = new ClaimFileSystem();
+        var board = OpenClaimBoard(repo.Root, git, files);
+        var path = board.WorktreePath("T-0001");
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => board.EnsureWorktree("T-0001"));
+
+        // Assert
+        Assert.Equal("worktree_error", error.Code);
+        Assert.Equal("cannot create worktree for T-0001: boom", error.Message);
+        Assert.Equal(
+            [
+                ["worktree", "add", "-b", "fleet/T-0001", path, "HEAD"],
+                ["worktree", "unlock", path],
+                ["worktree", "remove", "--force", path],
+                ["worktree", "prune"],
+            ],
+            git.RunCalls.Select(call => call.Arguments));
     }
 
     [Fact]
@@ -67,29 +571,6 @@ public sealed class LifecycleCoverageTests
     }
 
     [Fact]
-    public void ClaimNextPromotesActionableBacklogWhenNoReadyTaskIsClaimable()
-    {
-        // Arrange
-        using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var task = AddTask(board, "promote me", touches: ["src/promote.cs"]);
-
-        // Act
-        var claimed = board.ClaimNext("worker", "session-promote");
-
-        // Assert
-        Assert.NotNull(claimed);
-        Assert.Equal(task.Id, claimed.Id);
-        Assert.Equal(TaskStatus.Doing, claimed.Status);
-        Assert.Equal("worker", claimed.Owner);
-        Assert.Equal("session-promote", claimed.OwnerSession);
-        var stored = board.GetTask(task.Id, includeReviews: true);
-        Assert.Equal("done", stored.Acceptance);
-        Assert.Equal("src/promote.cs", Assert.Single(stored.Touches));
-        Assert.Contains(stored.Events!, item => item.Kind == "promoted");
-    }
-
-    [Fact]
     public void StatusSummaryReportsAnActionableBacklogAndStallReason()
     {
         // Arrange
@@ -106,27 +587,6 @@ public sealed class LifecycleCoverageTests
         Assert.Contains("no ready tasks", status.StallReason, StringComparison.Ordinal);
         Assert.Contains("actionable backlog", status.StallReason, StringComparison.Ordinal);
         Assert.Contains("1 actionable backlog task(s)", status.Reasons);
-    }
-
-    [Fact]
-    public void ClaimNextPrefersAClaimableReadyTaskOverActionableBacklog()
-    {
-        // Arrange
-        using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var backlog = AddTask(board, "higher priority backlog", priority: 10);
-        var ready = AddTask(board, "lower priority ready", ready: true, priority: 20);
-
-        // Act
-        var claimed = board.ClaimNext("worker");
-
-        // Assert
-        Assert.NotNull(claimed);
-        Assert.Equal(ready.Id, claimed.Id);
-        Assert.Equal(TaskStatus.Backlog, board.GetTask(backlog.Id).Status);
-        Assert.DoesNotContain(
-            board.GetTask(backlog.Id, includeReviews: true).Events ?? [],
-            item => item.Kind == "promoted");
     }
 
     [Fact]
@@ -168,25 +628,6 @@ public sealed class LifecycleCoverageTests
     }
 
     [Fact]
-    public void ClaimNextRefusesABacklogTaskHeldByAUser()
-    {
-        // Arrange
-        using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var task = AddTask(board, "held by user");
-        SetState(repo.Root, task.Id, entity => entity.Owner = "human");
-
-        // Act
-        var claimed = board.ClaimNext("worker");
-
-        // Assert
-        Assert.Null(claimed);
-        var stored = board.GetTask(task.Id);
-        Assert.Equal(TaskStatus.Backlog, stored.Status);
-        Assert.Equal("human", stored.Owner);
-    }
-
-    [Fact]
     public void StatusSummaryExcludesAUserHeldBacklogTask()
     {
         // Arrange
@@ -205,42 +646,6 @@ public sealed class LifecycleCoverageTests
         Assert.DoesNotContain(
             status.Reasons,
             reason => reason.Contains("actionable backlog", StringComparison.OrdinalIgnoreCase));
-    }
-
-    [Fact]
-    public void ClaimNextRefusesBlockedBacklogTasks()
-    {
-        // Arrange
-        using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var task = AddTask(board, "blocked backlog");
-        _ = board.BlockTask(task.Id, "user decision");
-
-        // Act
-        var claimed = board.ClaimNext("worker");
-
-        // Assert
-        Assert.Null(claimed);
-        Assert.Equal(TaskStatus.Blocked, board.GetTask(task.Id).Status);
-    }
-
-    [Fact]
-    public void ClaimNextRefusesBacklogTasksWithUnmetDependencies()
-    {
-        // Arrange
-        using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var blocker = AddTask(board, "unrefined blocker", acceptance: string.Empty);
-        var dependent = AddTask(board, "dependent backlog", dependsOn: [blocker.Id]);
-
-        // Act
-        var claimed = board.ClaimNext("worker");
-
-        // Assert
-        Assert.Null(claimed);
-        Assert.False(board.GetTask(dependent.Id).DepsDone);
-        Assert.Equal(TaskStatus.Backlog, board.GetTask(dependent.Id).Status);
-        Assert.Equal(TaskStatus.Backlog, board.GetTask(blocker.Id).Status);
     }
 
     [Fact]
@@ -277,183 +682,6 @@ public sealed class LifecycleCoverageTests
         Assert.Equal("not_claimable", error.Code);
         Assert.Contains("dependencies must be done or cancelled", error.Message, StringComparison.Ordinal);
         Assert.Equal(TaskStatus.Ready, board.GetTask(dependent.Id).Status);
-    }
-
-    [Fact]
-    public void ClaimNextRefusesBacklogTasksWhoseTouchesOverlapActiveWork()
-    {
-        // Arrange
-        using var repo = new Repo();
-        Configure(repo.Root, config => config.Wip.Doing = 4);
-        var board = TestBoards.Open(repo.Root);
-        var active = AddTask(board, "active work", touches: ["src/shared.cs"]);
-        SetState(
-            repo.Root,
-            active.Id,
-            entity =>
-            {
-                entity.Status = TaskStatus.Doing;
-                entity.Owner = "worker";
-            });
-        var overlapping = AddTask(board, "overlapping backlog", touches: ["src/shared.cs"]);
-
-        // Act
-        var next = board.ClaimNext("worker");
-
-        // Assert
-        Assert.Null(next);
-        Assert.Equal(TaskStatus.Backlog, board.GetTask(overlapping.Id).Status);
-    }
-
-    [Fact]
-    public void ClaimNextRefusesBacklogTasksThatAreTooLargeToStart()
-    {
-        // Arrange
-        using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var task = AddTask(board, "large backlog", size: TaskSize.L);
-
-        // Act
-        var claimed = board.ClaimNext("worker");
-
-        // Assert
-        Assert.Null(claimed);
-        Assert.Equal(TaskStatus.Backlog, board.GetTask(task.Id).Status);
-    }
-
-    [Fact]
-    public void ClaimNextRevertsBacklogPromotionWhenWorktreeCreationFails()
-    {
-        // Arrange
-        using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var task = AddTask(board, "conflicting backlog", touches: ["src/conflict.cs"]);
-        _ = CreateConflictingWorktree(repo.Root, task);
-
-        // Act
-        var claimed = board.ClaimNext("worker");
-
-        // Assert
-        Assert.Null(claimed);
-        var reverted = board.GetTask(task.Id, includeReviews: true);
-        Assert.Equal(TaskStatus.Backlog, reverted.Status);
-        Assert.Null(reverted.Owner);
-        Assert.Null(reverted.Worktree);
-        Assert.Equal(0, reverted.Attempts);
-        Assert.Contains(reverted.Events!, item => item.Kind == "promotion_reverted");
-    }
-
-    [Fact]
-    public void ClaimNextKeepsAFailedBacklogPromotionActionableAtTheRetryLimit()
-    {
-        // Arrange
-        using var repo = new Repo();
-        Configure(repo.Root, config => config.MaxAttempts = 1);
-        var board = TestBoards.Open(repo.Root);
-        var task = AddTask(board, "retry budget backlog", touches: ["src/retry-budget.cs"]);
-        _ = CreateConflictingWorktree(repo.Root, task);
-
-        // Act
-        var claimed = board.ClaimNext("worker");
-
-        // Assert
-        Assert.Null(claimed);
-        var reverted = board.GetTask(task.Id, includeReviews: true);
-        Assert.Equal(TaskStatus.Backlog, reverted.Status);
-        Assert.Equal(0, reverted.Attempts);
-        Assert.Null(reverted.BlockedReason);
-        Assert.Contains(reverted.Events!, item => item.Kind == "promotion_reverted");
-        Assert.DoesNotContain(reverted.Events!, item => item.Kind == "promotion_blocked");
-        var status = board.StatusSummary();
-        Assert.Equal(1, status.ActionableBacklog);
-        Assert.True(status.Stalled);
-    }
-
-    [Fact]
-    public void ClaimNextBlocksAfterRepeatedBacklogPromotionFailures()
-    {
-        // Arrange
-        using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var task = AddTask(board, "persistent promotion failure", touches: ["src/persistent.cs"]);
-        _ = CreateConflictingWorktree(repo.Root, task);
-        // The internal rescan burns the two promotion failures below the
-        // bound, so the task is still actionable in backlog afterwards.
-        _ = board.ClaimNext("worker");
-
-        // Act
-        var claimed = board.ClaimNext("worker");
-
-        // Assert
-        Assert.Null(claimed);
-        var blocked = board.GetTask(task.Id, includeReviews: true);
-        Assert.Equal(TaskStatus.Blocked, blocked.Status);
-        Assert.Equal(0, blocked.Attempts);
-        Assert.Null(blocked.Owner);
-        Assert.Null(blocked.Worktree);
-        Assert.Equal(
-            "automatic promotion failed 3 times: worktree creation failed",
-            blocked.BlockedReason);
-        Assert.Single(blocked.Events!, item => item.Kind == "promotion_blocked");
-        Assert.Equal(2, blocked.Events!.Count(item => item.Kind == "promotion_reverted"));
-
-        var status = board.StatusSummary();
-        Assert.Equal(0, status.ActionableBacklog);
-        var blockedStatus = Assert.Single(status.Blocked);
-        Assert.Equal(task.Id, blockedStatus.Id);
-        Assert.Equal(
-            "automatic promotion failed 3 times: worktree creation failed",
-            blockedStatus.Reason);
-    }
-
-    [Fact]
-    public void ClaimNextDoesNotRetryAPromotionBlockedTask()
-    {
-        // Arrange
-        using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var task = AddTask(board, "blocked promotion", touches: ["src/blocked-promotion.cs"]);
-        _ = CreateConflictingWorktree(repo.Root, task);
-        _ = board.ClaimNext("worker");
-        _ = board.ClaimNext("worker");
-        var eventsBefore = board.GetTask(task.Id, includeReviews: true).Events!.Count;
-
-        // Act
-        var claimed = board.ClaimNext("worker");
-
-        // Assert
-        Assert.Null(claimed);
-        var stored = board.GetTask(task.Id, includeReviews: true);
-        Assert.Equal(TaskStatus.Blocked, stored.Status);
-        Assert.Equal(eventsBefore, stored.Events!.Count);
-        Assert.Equal(
-            "automatic promotion failed 3 times: worktree creation failed",
-            stored.BlockedReason);
-    }
-
-    [Fact]
-    public void ClaimNextRecoversAfterAPromotionBlockClears()
-    {
-        // Arrange
-        using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var task = AddTask(board, "recover promotion", touches: ["src/recover-promotion.cs"]);
-        var conflict = CreateConflictingWorktree(repo.Root, task);
-        _ = board.ClaimNext("worker");
-        _ = board.ClaimNext("worker");
-        GitRunner.Ensure(repo.Root, "worktree", "remove", "--force", conflict);
-        _ = board.Unblock(task.Id);
-
-        // Act
-        var claimed = board.ClaimNext("worker");
-
-        // Assert
-        Assert.NotNull(claimed);
-        Assert.Equal(task.Id, claimed.Id);
-        Assert.Equal(TaskStatus.Doing, claimed.Status);
-        Assert.Equal(1, claimed.Attempts);
-        Assert.Null(claimed.BlockedReason);
-        Assert.NotNull(claimed.Worktree);
     }
 
     [Fact]
@@ -1723,6 +1951,27 @@ public sealed class LifecycleCoverageTests
         Assert.Null(cancelled.Owner);
     }
 
+    [Theory]
+    [InlineData(TaskStatus.Done)]
+    [InlineData(TaskStatus.Cancelled)]
+    public void BlockTaskRejectsTerminalWork(TaskStatus status)
+    {
+        // Arrange
+        using var repo = new Repo();
+        var board = TestBoards.Open(repo.Root);
+        var task = AddTask(board, "terminal block");
+        SetState(repo.Root, task.Id, entity => entity.Status = status);
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => board.BlockTask(task.Id, "again"));
+
+        // Assert
+        Assert.Equal("invalid_state", error.Code);
+        Assert.Equal(
+            $"cannot block {task.Id} in status {status.ToDb()}",
+            error.Message);
+    }
+
     [Fact]
     public void UnblockReturnsBlockedTasksToReadyWithAFreshRetryBudget()
     {
@@ -1982,11 +2231,11 @@ public sealed class LifecycleCoverageTests
         database.SaveChanges();
     }
 
-    private static string CreateConflictingWorktree(string root, FleetTask task)
+    private static void AddEvent(string root, string taskId, string kind, object data)
     {
-        var path = Path.Combine(root, ".fleet", "conflict-" + task.Id);
-        GitRunner.Ensure(root, "worktree", "add", "-b", FleetBoard.BranchName(task.Id), path, "HEAD");
-        return path;
+        using var database = new FleetDbContextFactory(root).Create();
+        database.LogEvent(TestClocks.Real(), taskId, kind, "worker", data);
+        database.SaveChanges();
     }
 
     private static string InitRepository(string path)
@@ -2022,6 +2271,8 @@ public sealed class LifecycleCoverageTests
             files);
     }
 
+    private static FleetBoard OpenClaimBoard(string root, IGit git, IFleetFileSystem files) =>
+        OpenFinishBoard(root, git, files);
     private static FleetBoard OpenFinishBoard(string root, IGit git, IFleetFileSystem files)
     {
         var processes = new SystemProcessRunner();
@@ -2223,6 +2474,135 @@ public sealed class LifecycleCoverageTests
         public void DeleteFile(string path) => _inner.DeleteFile(path);
 
         public void DeleteDirectory(string path, bool recursive) => _inner.DeleteDirectory(path, recursive);
+
+        public void CreateDirectory(string path)
+        {
+            CreatedDirectories.Add(path);
+            _inner.CreateDirectory(path);
+        }
+
+        public Stream OpenExclusive(string path) => _inner.OpenExclusive(path);
+
+        public int ProcessId => _inner.ProcessId;
+
+        public string NewLine => _inner.NewLine;
+
+        public string HomeDirectory => _inner.HomeDirectory;
+    }
+
+    private sealed class ClaimGit : IGit
+    {
+        public string? RemoteUrl { get; init; }
+
+        public HashSet<string> Branches { get; } = new(StringComparer.Ordinal);
+
+        public HashSet<string> Refs { get; } = new(StringComparer.Ordinal);
+
+        public Func<string[], GitResult>? RunHandler { get; set; }
+
+        public List<(string Root, string[] Arguments)> RunCalls { get; } = [];
+
+        public List<(string Root, string[] Arguments)> OutCalls { get; } = [];
+
+        public List<(string Root, string Branch)> BranchExistsCalls { get; } = [];
+
+        public List<(string Root, string Reference)> RefExistsCalls { get; } = [];
+
+        public GitResult Run(string root, params string[] arguments)
+        {
+            RunCalls.Add((root, arguments));
+            return RunHandler?.Invoke(arguments) ?? new GitResult(0, string.Empty, string.Empty);
+        }
+
+        public string? Out(string root, IReadOnlyList<string> arguments, string? fallback = null)
+        {
+            OutCalls.Add((root, [.. arguments]));
+            if (arguments.Count == 3
+                && arguments[0] == "remote"
+                && arguments[1] == "get-url"
+                && arguments[2] == "origin")
+            {
+                return RemoteUrl ?? fallback;
+            }
+
+            if (arguments.Count == 2
+                && arguments[0] == "rev-parse"
+                && arguments[1] == "HEAD")
+            {
+                return "abc123";
+            }
+
+            return fallback;
+        }
+
+        public bool BranchExists(string root, string branch)
+        {
+            BranchExistsCalls.Add((root, branch));
+            return Branches.Contains(branch);
+        }
+
+        public bool RefExists(string root, string reference)
+        {
+            RefExistsCalls.Add((root, reference));
+            return Refs.Contains(reference);
+        }
+
+        public string? CurrentBranch(string root) => "main";
+
+        public bool IsInsideWorkTree(string root) => true;
+
+        public PathListing ListPaths(string root, int sampleLimit = 0, int timeoutMilliseconds = 60_000) =>
+            new(1, ["README.md"]);
+    }
+
+    private sealed class ClaimFileSystem : IFleetFileSystem
+    {
+        private readonly SystemFleetFileSystem _inner = new();
+
+        public Exception? DeleteFileError { get; init; }
+
+        public List<string> CreatedDirectories { get; } = [];
+
+        public List<string> DeletedDirectories { get; } = [];
+
+        public List<string> DeletedFiles { get; } = [];
+
+        public bool FileExists(string path) => _inner.FileExists(path);
+
+        public bool DirectoryExists(string path) => _inner.DirectoryExists(path);
+
+        public string ReadAllText(string path) => _inner.ReadAllText(path);
+
+        public string ReadAllText(string path, Encoding encoding) => _inner.ReadAllText(path, encoding);
+
+        public long GetFileLength(string path) => _inner.GetFileLength(path);
+
+        public void WriteAllText(string path, string contents) => _inner.WriteAllText(path, contents);
+
+        public void WriteAllText(string path, string contents, Encoding encoding) =>
+            _inner.WriteAllText(path, contents, encoding);
+
+        public void AppendAllText(string path, string contents, Encoding encoding) =>
+            _inner.AppendAllText(path, contents, encoding);
+
+        public void Move(string source, string destination) => _inner.Move(source, destination);
+
+        public void DeleteFile(string path)
+        {
+            DeletedFiles.Add(path);
+            if (DeleteFileError is not null)
+            {
+                throw DeleteFileError;
+            }
+
+            _inner.DeleteFile(path);
+        }
+
+        public void DeleteDirectory(string path, bool recursive)
+        {
+            DeletedDirectories.Add(path);
+            _inner.DeleteDirectory(path, recursive);
+        }
 
         public void CreateDirectory(string path)
         {
@@ -2862,5 +3242,410 @@ public sealed class VerificationRulesTests
 
         // Assert
         Assert.Equal(expectedCheckpoint, checkpoint);
+    }
+}
+
+
+/// <summary>
+/// State-based unit tables for the pure claim-eligibility decisions. Ready and
+/// backlog guards, retry boundaries, worktree retry classification, capacity
+/// admission, and touch overlap are rows with no collaborator involved.
+/// </summary>
+public sealed class ClaimRulesTests
+{
+    [Theory]
+    [InlineData(TaskStatus.Backlog, true, 0, 3, "status is backlog")]
+    [InlineData(TaskStatus.Doing, true, 0, 3, "status is doing")]
+    [InlineData(TaskStatus.Review, true, 0, 3, "status is review")]
+    [InlineData(TaskStatus.Done, true, 0, 3, "status is done")]
+    [InlineData(TaskStatus.Blocked, true, 0, 3, "status is blocked")]
+    [InlineData(TaskStatus.Cancelled, true, 0, 3, "status is cancelled")]
+    [InlineData(TaskStatus.Ready, false, 0, 3, "dependencies must be done or cancelled")]
+    [InlineData(TaskStatus.Ready, true, 3, 3, "retry limit reached")]
+    [InlineData(TaskStatus.Ready, true, 4, 3, "retry limit reached")]
+    [InlineData(TaskStatus.Ready, true, 2, 3, null)]
+    public void ReadyReasonChecksStatusDependenciesAndRetryLimit(
+        TaskStatus status,
+        bool depsDone,
+        int attempts,
+        int maxAttempts,
+        string? expectedReason)
+    {
+        // Arrange
+        var capacity = AllowCapacity();
+
+        // Act
+        var reason = ClaimRules.ReadyReason(
+            "T-0001",
+            status,
+            depsDone,
+            attempts,
+            TaskSize.Xs,
+            ["src/a.cs"],
+            [],
+            capacity,
+            maxAttempts);
+
+        // Assert
+        Assert.Equal(expectedReason, reason);
+    }
+
+    [Theory]
+    [InlineData(true, "auto", 4, 4, 0, 0, TaskSize.Xs, "capacity paused")]
+    [InlineData(false, "fixed", 1, 1, 0, 1, TaskSize.Xs, "capacity limit reached (1/1)")]
+    [InlineData(false, "fixed", 2, 2, 0, 1, TaskSize.Xs, null)]
+    [InlineData(false, "auto", 4, 4, 4, 1, TaskSize.M, "capacity budget reached (load 4+2/4)")]
+    [InlineData(false, "auto", 4, 4, 2, 1, TaskSize.M, null)]
+    [InlineData(false, "auto", 4, 2, 4, 0, TaskSize.M, null)]
+    public void ReadyReasonEnforcesHardBlockFixedAndAutomaticCapacity(
+        bool hardBlock,
+        string mode,
+        int maxTasks,
+        int maxLoad,
+        int load,
+        int activeCount,
+        TaskSize size,
+        string? expectedReason)
+    {
+        // Arrange
+        var capacity = new CapacityPlan
+        {
+            Mode = mode,
+            MaxTasks = maxTasks,
+            MaxLoad = maxLoad,
+            Load = load,
+            HardBlock = hardBlock,
+            Reason = "capacity paused",
+            Snapshot = Snapshot(),
+        };
+        var active = Enumerable.Range(1, activeCount)
+            .Select(index => new FleetBoard.ActiveWork(
+                $"T-{index + 100:0000}",
+                TaskSize.Xs,
+                [$"docs/{index}.md"]))
+            .ToArray();
+
+        // Act
+        var reason = ClaimRules.ReadyReason(
+            "T-0001",
+            TaskStatus.Ready,
+            true,
+            0,
+            size,
+            ["src/a.cs"],
+            active,
+            capacity,
+            3);
+
+        // Assert
+        Assert.Equal(expectedReason, reason);
+    }
+
+    [Theory]
+    [InlineData(false, "T-0001", "src/a.cs", null)]
+    [InlineData(true, "T-0001", "src/a.cs", null)]
+    [InlineData(true, "T-0002", "docs/b.md", null)]
+    [InlineData(true, "T-0002", "src/a.cs", "touches overlap with active task T-0002")]
+    public void ReadyReasonRejectsOnlyTouchesOverlappingAnotherActiveTask(
+        bool hasActive,
+        string activeId,
+        string activeTouch,
+        string? expectedReason)
+    {
+        // Arrange
+        var active = hasActive
+            ? [new FleetBoard.ActiveWork(activeId, TaskSize.Xs, [activeTouch])]
+            : Array.Empty<FleetBoard.ActiveWork>();
+
+        // Act
+        var reason = ClaimRules.ReadyReason(
+            "T-0001",
+            TaskStatus.Ready,
+            true,
+            0,
+            TaskSize.Xs,
+            ["src/a.cs"],
+            active,
+            AllowCapacity(),
+            3);
+
+        // Assert
+        Assert.Equal(expectedReason, reason);
+    }
+
+    [Theory]
+    [InlineData(null, TaskSize.Xs, null, true, 0, "acceptance criteria are missing")]
+    [InlineData("", TaskSize.Xs, null, true, 0, "acceptance criteria are missing")]
+    [InlineData("  \n\t", TaskSize.L, "human", false, 99, "acceptance criteria are missing")]
+    [InlineData("done", TaskSize.L, null, true, 0, "task is too large to start")]
+    [InlineData("done", TaskSize.Xs, "human", true, 0, "task is held by a user")]
+    [InlineData("done", TaskSize.Xs, null, false, 0, "dependencies must be done or cancelled")]
+    [InlineData("done", TaskSize.Xs, null, true, 3, "retry limit reached")]
+    [InlineData("done", TaskSize.Xs, null, true, 0, null)]
+    public void BacklogReasonChecksRefinementOwnershipThenSharedClaimGuards(
+        string? acceptance,
+        TaskSize size,
+        string? owner,
+        bool depsDone,
+        int attempts,
+        string? expectedReason)
+    {
+        // Arrange
+        var capacity = AllowCapacity();
+
+        // Act
+        var reason = ClaimRules.BacklogReason(
+            "T-0001",
+            acceptance!,
+            attempts,
+            size,
+            owner,
+            depsDone,
+            ["src/a.cs"],
+            [],
+            capacity,
+            3);
+
+        // Assert
+        Assert.Equal(expectedReason, reason);
+    }
+
+    [Theory]
+    [InlineData(0, 3, false)]
+    [InlineData(2, 3, false)]
+    [InlineData(3, 3, true)]
+    [InlineData(4, 3, true)]
+    [InlineData(0, 0, true)]
+    public void RetryLimitReachedComparesAttemptsToTheLimit(
+        int attempts,
+        int maxAttempts,
+        bool expected)
+    {
+        // Arrange
+        // The attempt counts and limit come from the table row.
+
+        // Act
+        var reached = ClaimRules.RetryLimitReached(attempts, maxAttempts);
+
+        // Assert
+        Assert.Equal(expected, reached);
+    }
+
+    [Theory]
+    [InlineData("worktree_error", true)]
+    [InlineData("not_claimable", false)]
+    [InlineData("WORKTREE_ERROR", false)]
+    [InlineData(null, false)]
+    public void RetryOnWorktreeFailureMatchesOnlyTheWorktreeErrorCode(
+        string? code,
+        bool expected)
+    {
+        // Arrange
+        // The error code and expected retry flag come from the table row.
+
+        // Act
+        var retry = ClaimRules.RetryOnWorktreeFailure(code);
+
+        // Assert
+        Assert.Equal(expected, retry);
+    }
+
+    private static CapacityPlan AllowCapacity() => new()
+    {
+        Mode = "auto",
+        MaxTasks = 4,
+        MaxLoad = 4,
+        Load = 0,
+        Reason = "capacity available",
+        Snapshot = Snapshot(),
+    };
+
+    private static CapacitySnapshot Snapshot() => new()
+    {
+        ProcessorCount = 4,
+        MemoryBytes = 8L << 30,
+        FreeDiskBytes = 16L << 30,
+        TrackedFiles = 1,
+    };
+}
+
+/// <summary>
+/// State-based unit tables for the pure worktree-path decisions: containment,
+/// checkout classification, worktree-add arguments, and stale removal targets.
+/// </summary>
+public sealed class WorktreeRulesTests
+{
+    [Theory]
+    [InlineData(".fleet/worktrees", "T-0001", true)]
+    [InlineData(".fleet/worktrees/", "T-0001", true)]
+    [InlineData(".fleet/worktrees", "nested/../T-0002", true)]
+    [InlineData(".fleet/worktrees", ".", false)]
+    [InlineData(".fleet/worktrees", "../outside/T-0003", false)]
+    [InlineData(".fleet/worktrees", "../worktrees-other/T-0004", false)]
+    public void ResolveManagedPathAcceptsOnlyPathsInsideTheWorktreeDirectory(
+        string worktreeDir,
+        string suffix,
+        bool allowed)
+    {
+        // Arrange
+        var root = Path.Combine(Path.GetTempPath(), "oc-fleet-worktree-root");
+        var candidate = suffix == "."
+            ? Path.Combine(root, worktreeDir)
+            : Path.Combine(root, worktreeDir, suffix);
+
+        // Act
+        string? resolved = null;
+        var error = Record.Exception(
+            () => resolved = WorktreeRules.ResolveManagedPath(root, worktreeDir, candidate));
+
+        // Assert
+        if (allowed)
+        {
+            Assert.Null(error);
+            Assert.Equal(Path.GetFullPath(candidate), resolved);
+        }
+        else
+        {
+            var fleetError = Assert.IsType<FleetException>(error);
+            Assert.Equal("worktree_error", fleetError.Code);
+            Assert.Contains(
+                "refusing to manage a path outside the worktree directory",
+                fleetError.Message,
+                StringComparison.Ordinal);
+            Assert.Contains(candidate, fleetError.Message, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void FullPathResolvesTheTaskDirectoryUnderTheConfiguredWorktreeRoot()
+    {
+        // Arrange
+        var root = Path.Combine(Path.GetTempPath(), "oc-fleet-worktree-root");
+
+        // Act
+        var path = WorktreeRules.FullPath(root, ".fleet/worktrees", "T-0001");
+
+        // Assert
+        Assert.Equal(
+            Path.GetFullPath(Path.Combine(root, ".fleet/worktrees", "T-0001")),
+            path);
+    }
+
+    [Theory]
+    [InlineData(true, false, false, false, "Reuse")]
+    [InlineData(false, true, true, false, "Reuse")]
+    [InlineData(true, true, true, true, "Reuse")]
+    [InlineData(false, false, true, false, "DiscardDirectory")]
+    [InlineData(false, false, true, true, "DiscardDirectory")]
+    [InlineData(false, false, false, true, "DiscardFile")]
+    [InlineData(false, false, false, false, "Create")]
+    public void PlanForClassifiesExistingCheckoutsAndStalePaths(
+        bool gitDirectoryExists,
+        bool gitFileExists,
+        bool pathDirectoryExists,
+        bool pathFileExists,
+        string expected)
+    {
+        // Arrange
+        // The observed path facts come from the table row.
+
+        // Act
+        var plan = WorktreeRules.PlanFor(
+            gitDirectoryExists,
+            gitFileExists,
+            pathDirectoryExists,
+            pathFileExists);
+
+        // Assert
+        Assert.Equal(expected, plan.ToString());
+    }
+
+    [Theory]
+    [InlineData(true, "worktree|add|wt|fleet/T-0001")]
+    [InlineData(false, "worktree|add|-b|fleet/T-0001|wt|main")]
+    public void AddArgumentsChooseExistingBranchOrNewBranchWithBase(
+        bool branchExists,
+        string expectedArguments)
+    {
+        // Arrange
+        // The branch existence and expected argument list come from the table row.
+
+        // Act
+        var arguments = WorktreeRules.AddArguments(
+            branchExists,
+            "fleet/T-0001",
+            "wt",
+            "main");
+
+        // Assert
+        Assert.Equal(expectedArguments.Split('|'), arguments);
+    }
+
+    [Theory]
+    [InlineData(true, true, "Directory")]
+    [InlineData(true, false, "Directory")]
+    [InlineData(false, true, "File")]
+    [InlineData(false, false, "None")]
+    public void RemovalTargetPrefersDirectoryThenFileThenNothing(
+        bool directoryExists,
+        bool fileExists,
+        string expected)
+    {
+        // Arrange
+        // The observed path facts come from the table row.
+
+        // Act
+        var target = WorktreeRules.RemovalTarget(directoryExists, fileExists);
+
+        // Assert
+        Assert.Equal(expected, target.ToString());
+    }
+}
+
+/// <summary>
+/// State-based unit table for the pure worktree-failure recovery decision:
+/// promotion failure accounting, retry restoration, returned status, blocked
+/// reason, and event kind.
+/// </summary>
+public sealed class WorktreeRecoveryRulesTests
+{
+    [Theory]
+    [InlineData(false, false, 0, 0, 3, 0, 0, TaskStatus.Ready, null, "claim_reverted")]
+    [InlineData(false, false, 2, 1, 3, 0, 1, TaskStatus.Ready, null, "claim_reverted")]
+    [InlineData(false, true, 0, 2, 3, 0, 1, TaskStatus.Ready, null, "claim_reverted")]
+    [InlineData(false, true, 0, 0, 3, 0, 0, TaskStatus.Ready, null, "claim_reverted")]
+    [InlineData(true, false, 0, 1, 3, 1, 0, TaskStatus.Backlog, null, "promotion_reverted")]
+    [InlineData(true, true, 1, 0, 3, 2, 0, TaskStatus.Backlog, null, "promotion_reverted")]
+    [InlineData(true, true, 2, 0, 3, 3, 0, TaskStatus.Blocked, "automatic promotion failed 3 times: worktree creation failed", "promotion_blocked")]
+    [InlineData(true, false, 4, 2, 3, 5, 1, TaskStatus.Blocked, "automatic promotion failed 5 times: worktree creation failed", "promotion_blocked")]
+    public void DecideAccountsForPromotionFailuresAndRestoresClaimedAttempts(
+        bool promoteBacklog,
+        bool internalRetry,
+        int priorPromotionFailures,
+        int attempts,
+        int maxPromotionFailures,
+        int expectedFailures,
+        int expectedAttempts,
+        TaskStatus expectedStatus,
+        string? expectedReason,
+        string expectedEventKind)
+    {
+        // Arrange
+        // The recovery inputs and expected decision come from the table row.
+
+        // Act
+        var decision = WorktreeRecoveryRules.Decide(
+            promoteBacklog,
+            internalRetry,
+            priorPromotionFailures,
+            attempts,
+            maxPromotionFailures);
+
+        // Assert
+        Assert.Equal(expectedFailures, decision.Failures);
+        Assert.Equal(expectedAttempts, decision.Attempts);
+        Assert.Equal(expectedStatus, decision.Status);
+        Assert.Equal(expectedReason, decision.BlockedReason);
+        Assert.Equal(expectedEventKind, decision.EventKind);
     }
 }

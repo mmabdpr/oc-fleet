@@ -1345,51 +1345,17 @@ public sealed partial class FleetBoard
         IReadOnlyList<string> touches,
         IReadOnlyList<ActiveWork> active,
         CapacityPlan capacity,
-        int maxAttempts)
-    {
-        if (status != TaskStatus.Ready)
-        {
-            return $"status is {status.ToDb()}";
-        }
-
-        if (!depsDone)
-        {
-            return "dependencies must be done or cancelled";
-        }
-
-        if (attempts >= maxAttempts)
-        {
-            return "retry limit reached";
-        }
-
-        if (capacity.HardBlock)
-        {
-            return capacity.Reason;
-        }
-
-        if (string.Equals(capacity.Mode, "fixed", StringComparison.Ordinal))
-        {
-            if (active.Count >= capacity.MaxTasks)
-            {
-                return $"capacity limit reached ({active.Count}/{capacity.MaxTasks})";
-            }
-        }
-        else if (active.Count > 0
-                 && capacity.Load + FleetCapacity.Weight(size) > capacity.MaxLoad)
-        {
-            return $"capacity budget reached (load {capacity.Load}+{FleetCapacity.Weight(size)}/{capacity.MaxLoad})";
-        }
-
-        foreach (var work in active)
-        {
-            if (work.Id != taskId && FleetValues.TouchesOverlap(touches, work.Touches))
-            {
-                return $"touches overlap with active task {work.Id}";
-            }
-        }
-
-        return null;
-    }
+        int maxAttempts) =>
+        ClaimRules.ReadyReason(
+            taskId,
+            status,
+            depsDone,
+            attempts,
+            size,
+            touches,
+            active,
+            capacity,
+            maxAttempts);
 
     internal static TaskEntity RequireTask(FleetDbContext database, string taskId) =>
         database.Tasks.SingleOrDefault(item => item.Id == taskId)
