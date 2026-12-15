@@ -767,51 +767,229 @@ public sealed class LifecycleCoverageTests
 
     // ---------------------------------------------------- review and finish
 
+    // Boundary kind (R-0003): collaboration tests. The review and verification
+    // decision tables are in ReviewRulesTests and VerificationRulesTests; each
+    // test drives one board command and asserts the persisted state and events.
     [Fact]
-    public void RecordReviewValidatesStateAndFallsBackToTheSummary()
+    public void RecordReviewRejectsANonReviewTaskWithoutPersistingState()
     {
+        // Arrange
         using var repo = new Repo();
         var board = TestBoards.Open(repo.Root);
-        var idle = AddTask(board, "idle review");
+        var task = AddTask(board, "idle review");
+        var before = board.GetTask(task.Id, includeReviews: true);
+
+        // Act
         var invalid = Assert.Throws<FleetException>(
-            () => board.RecordReview(idle.Id, "primary", ReviewVerdict.Approve));
+            () => board.RecordReview(task.Id, "primary", ReviewVerdict.Approve));
+
+        // Assert
         Assert.Equal("invalid_state", invalid.Code);
+        Assert.Equal($"cannot review {task.Id} in status backlog", invalid.Message);
+        var after = board.GetTask(task.Id, includeReviews: true);
+        Assert.Equal(TaskStatus.Backlog, after.Status);
+        Assert.Empty(after.Reviews!);
+        Assert.Empty(after.Verifications!);
+        Assert.Equal(before.Events!.Count, after.Events!.Count);
+        Assert.DoesNotContain(after.Events!, item => item.Kind == "review");
+    }
 
-        var task = AddTask(board, "review");
-        SetState(repo.Root, task.Id, entity => entity.Status = TaskStatus.Review);
+    [Fact]
+    public void RecordReviewBlockReopensTheTaskAndFallsBackToTheSummary()
+    {
+        // Arrange
+        using var repo = new Repo();
+        var board = TestBoards.Open(repo.Root);
+        var task = AddTask(board, "review block");
+        SetState(repo.Root, task.Id, entity =>
+        {
+            entity.Status = TaskStatus.Review;
+            entity.HeadSha = "reviewed-head";
+            entity.Owner = "worker";
+            entity.OwnerSession = "session-review";
+            entity.LeaseUntil = "2026-12-31T00:00:00Z";
+        });
 
+        // Act
         var blocked = board.RecordReview(
             task.Id,
             "fallback",
             ReviewVerdict.Block,
-            summary: "needs work");
+            summary: "needs work",
+            findings: "",
+            session: "reviewer-session");
 
+        // Assert
         Assert.Equal(TaskStatus.Ready, blocked.Status);
-        Assert.Contains("REVIEW BLOCK (fallback): needs work", blocked.Checkpoint, StringComparison.Ordinal);
-        Assert.Contains(
-            board.GetTask(task.Id, includeReviews: true).Events!,
-            item => item.Kind == "review_blocked");
+        Assert.Null(blocked.Owner);
+        Assert.Null(blocked.OwnerSession);
+        Assert.Null(blocked.LeaseUntil);
+        Assert.Equal(
+            $"\n[{blocked.UpdatedAt}] REVIEW BLOCK (fallback): needs work\n",
+            blocked.Checkpoint);
+        var stored = board.GetTask(task.Id, includeReviews: true);
+        var review = Assert.Single(stored.Reviews!);
+        Assert.Equal("fallback", review.ModelFamily);
+        Assert.Equal(ReviewVerdict.Block, review.Verdict);
+        Assert.Equal("needs work", review.Summary);
+        Assert.Empty(review.Findings);
+        Assert.Equal("reviewer-session", review.Session);
+        Assert.Equal("reviewed-head", review.HeadSha);
+        var reviewEvent = Assert.Single(stored.Events!, item => item.Kind == "review");
+        Assert.Equal("BLOCK", reviewEvent.Data.GetProperty("verdict").GetString());
+        Assert.Equal("fallback", reviewEvent.Data.GetProperty("model").GetString());
+        Assert.Equal("needs work", reviewEvent.Data.GetProperty("summary").GetString());
+        var blockedEvent = Assert.Single(stored.Events!, item => item.Kind == "review_blocked");
+        Assert.Equal("fallback", blockedEvent.Data.GetProperty("model").GetString());
     }
 
     [Fact]
-    public void RecordVerificationValidatesStateAndStoresTheVerdict()
+    public void RecordReviewApprovalPersistsTheReviewWithoutReopening()
     {
+        // Arrange
         using var repo = new Repo();
         var board = TestBoards.Open(repo.Root);
-        var idle = AddTask(board, "idle verify");
+        var task = AddTask(board, "review approval");
+        SetState(repo.Root, task.Id, entity =>
+        {
+            entity.Status = TaskStatus.Review;
+            entity.Owner = "worker";
+            entity.OwnerSession = "session-review";
+            entity.LeaseUntil = "2026-12-31T00:00:00Z";
+        });
+
+        // Act
+        var reviewed = board.RecordReview(
+            task.Id,
+            "primary",
+            ReviewVerdict.ApproveWithNotes,
+            summary: "good",
+            findings: "minor note",
+            headSha: "supplied-head");
+
+        // Assert
+        Assert.Equal(TaskStatus.Review, reviewed.Status);
+        Assert.Equal("worker", reviewed.Owner);
+        Assert.Equal("session-review", reviewed.OwnerSession);
+        Assert.Equal("2026-12-31T00:00:00Z", reviewed.LeaseUntil);
+        Assert.Equal(string.Empty, reviewed.Checkpoint);
+        Assert.Equal(1, reviewed.Approvals);
+        var stored = board.GetTask(task.Id, includeReviews: true);
+        var review = Assert.Single(stored.Reviews!);
+        Assert.Equal(ReviewVerdict.ApproveWithNotes, review.Verdict);
+        Assert.Equal("good", review.Summary);
+        Assert.Equal("minor note", review.Findings);
+        Assert.Equal("supplied-head", review.HeadSha);
+        var reviewEvent = Assert.Single(stored.Events!, item => item.Kind == "review");
+        Assert.Equal("APPROVE_WITH_NOTES", reviewEvent.Data.GetProperty("verdict").GetString());
+        Assert.DoesNotContain(stored.Events!, item => item.Kind == "review_blocked");
+    }
+
+    [Fact]
+    public void RecordVerificationRejectsANonReviewTaskWithoutPersistingState()
+    {
+        // Arrange
+        using var repo = new Repo();
+        var board = TestBoards.Open(repo.Root);
+        var task = AddTask(board, "idle verify");
+        var before = board.GetTask(task.Id, includeReviews: true);
+
+        // Act
         var invalid = Assert.Throws<FleetException>(
-            () => board.RecordVerification(idle.Id, VerificationStatus.Pass));
+            () => board.RecordVerification(task.Id, VerificationStatus.Pass));
+
+        // Assert
         Assert.Equal("invalid_state", invalid.Code);
+        Assert.Equal($"cannot verify {task.Id} in status backlog", invalid.Message);
+        var after = board.GetTask(task.Id, includeReviews: true);
+        Assert.Equal(TaskStatus.Backlog, after.Status);
+        Assert.Empty(after.Reviews!);
+        Assert.Empty(after.Verifications!);
+        Assert.Equal(before.Events!.Count, after.Events!.Count);
+        Assert.DoesNotContain(after.Events!, item => item.Kind == "verification");
+    }
 
-        var task = AddTask(board, "verify");
-        SetState(repo.Root, task.Id, entity => entity.Status = TaskStatus.Review);
+    [Fact]
+    public void RecordVerificationPassPersistsTheVerdictAndEvidence()
+    {
+        // Arrange
+        using var repo = new Repo();
+        var board = TestBoards.Open(repo.Root);
+        var task = AddTask(board, "verify pass");
+        SetState(repo.Root, task.Id, entity =>
+        {
+            entity.Status = TaskStatus.Review;
+            entity.HeadSha = "verified-head";
+            entity.Owner = "worker";
+            entity.OwnerSession = "session-verify";
+            entity.LeaseUntil = "2026-12-31T00:00:00Z";
+        });
 
-        var verified = board.RecordVerification(task.Id, VerificationStatus.Pass, "evidence");
+        // Act
+        var verified = board.RecordVerification(
+            task.Id,
+            VerificationStatus.Pass,
+            "evidence",
+            session: "verifier-session");
 
+        // Assert
         Assert.True(verified.Verified);
-        Assert.Contains(
-            board.GetTask(task.Id, includeReviews: true).Events!,
-            item => item.Kind == "verification");
+        Assert.Equal(TaskStatus.Review, verified.Status);
+        Assert.Equal("worker", verified.Owner);
+        Assert.Equal("session-verify", verified.OwnerSession);
+        Assert.Equal("2026-12-31T00:00:00Z", verified.LeaseUntil);
+        Assert.Equal(string.Empty, verified.Checkpoint);
+        var stored = board.GetTask(task.Id, includeReviews: true);
+        var verification = Assert.Single(stored.Verifications!);
+        Assert.Equal(VerificationStatus.Pass, verification.Status);
+        Assert.Equal("evidence", verification.Evidence);
+        Assert.Equal("verifier-session", verification.Session);
+        Assert.Equal("verified-head", verification.HeadSha);
+        var verificationEvent = Assert.Single(stored.Events!, item => item.Kind == "verification");
+        Assert.Equal("PASS", verificationEvent.Data.GetProperty("status").GetString());
+        Assert.Equal("verifier", verificationEvent.Actor);
+    }
+
+    [Fact]
+    public void RecordVerificationFailReopensTheTaskAndRecordsTheCheckpoint()
+    {
+        // Arrange
+        using var repo = new Repo();
+        var board = TestBoards.Open(repo.Root);
+        var task = AddTask(board, "verify fail");
+        SetState(repo.Root, task.Id, entity =>
+        {
+            entity.Status = TaskStatus.Review;
+            entity.HeadSha = "verified-head";
+            entity.Owner = "worker";
+            entity.OwnerSession = "session-verify";
+            entity.LeaseUntil = "2026-12-31T00:00:00Z";
+        });
+
+        // Act
+        var failed = board.RecordVerification(
+            task.Id,
+            VerificationStatus.Fail,
+            "tests failed",
+            headSha: "supplied-head");
+
+        // Assert
+        Assert.Equal(TaskStatus.Ready, failed.Status);
+        Assert.False(failed.Verified);
+        Assert.Null(failed.Owner);
+        Assert.Null(failed.OwnerSession);
+        Assert.Null(failed.LeaseUntil);
+        Assert.Equal(
+            $"\n[{failed.UpdatedAt}] VERIFICATION FAIL: tests failed\n",
+            failed.Checkpoint);
+        var stored = board.GetTask(task.Id, includeReviews: true);
+        var verification = Assert.Single(stored.Verifications!);
+        Assert.Equal(VerificationStatus.Fail, verification.Status);
+        Assert.Equal("tests failed", verification.Evidence);
+        Assert.Equal("supplied-head", verification.HeadSha);
+        var verificationEvent = Assert.Single(stored.Events!, item => item.Kind == "verification");
+        Assert.Equal("FAIL", verificationEvent.Data.GetProperty("status").GetString());
+        Assert.Equal("verifier", verificationEvent.Actor);
     }
 
     [Fact]
@@ -1043,149 +1221,217 @@ public sealed class LifecycleCoverageTests
         Assert.Equal(TaskStatus.Done, finished.Status);
     }
 
+    // Boundary kind (R-0003): one-Act collaboration tests over injected git and
+    // filesystem ports. They assert persisted finish state, emitted events, and
+    // the port interactions that prove no-diff integration and fail-closed gaps.
     [Fact]
-    public void FinishAllowsAReviewedNoCommitTaskOnARemoteBackedBoard()
+    public void FinishPersistsNoDiffIntegrationUsingTheDeliveryBaseOverride()
     {
         // Arrange
         using var repo = new Repo();
-        _ = AddBareOrigin(repo);
-        var board = TestBoards.Open(repo.Root);
-        var claimed = ReviewNoCommitTask(board, "report only");
-        var baseSha = GitRunner.Out(repo.Root, ["rev-parse", "origin/main"])!;
-        _ = new FleetDeliveries(repo.Root, TestClocks.Real(), TestFiles.FileSystem).Save(new DeliveryRecord
+        var baseSha = new string('a', 40);
+        var git = new FinishGit
         {
-            TaskId = claimed.Id,
-            Branch = claimed.Branch!,
+            BaseRef = "origin/release",
+            BaseHeadSha = baseSha,
+            WorktreeHead = "reviewed-head",
+        };
+        var files = new FinishFileSystem(static _ => true);
+        var board = OpenFinishBoard(repo.Root, git, files);
+        var task = AddReviewTask(board, "report only");
+        var worktree = board.WorktreePath(task.Id);
+        var branch = FleetBoard.BranchName(task.Id);
+        _ = new FleetDeliveries(repo.Root, TestClocks.Real(), files).Save(new DeliveryRecord
+        {
+            TaskId = task.Id,
+            Branch = branch,
             Provider = "github",
-            BaseBranch = "main",
-            BaseBranchOverride = "main",
+            BaseBranch = "release",
+            BaseBranchOverride = "release",
         });
 
         // Act
-        var finished = board.Finish(claimed.Id);
+        var finished = board.Finish(task.Id);
 
         // Assert
         Assert.Equal(TaskStatus.Done, finished.Status);
         Assert.NotNull(finished.IntegratedAt);
+        Assert.NotNull(finished.CompletedAt);
         Assert.Equal(baseSha, finished.IntegrationSha);
+        var stored = board.GetTask(task.Id, includeReviews: true);
+        Assert.Equal(TaskStatus.Done, stored.Status);
+        Assert.Equal(baseSha, stored.IntegrationSha);
+        var evidence = Assert.Single(stored.Events!, item => item.Kind == "finish_no_diff");
+        Assert.Equal("origin/release", evidence.Data.GetProperty("base_ref").GetString());
+        Assert.Equal(0, evidence.Data.GetProperty("ahead").GetInt32());
+        var finishedEvent = Assert.Single(stored.Events!, item => item.Kind == "finished");
+        Assert.Equal("origin/release", finishedEvent.Data.GetProperty("no_diff_base").GetString());
+        Assert.Contains("origin/release", git.RefChecks);
+        Assert.Contains(
+            git.OutCalls,
+            call => call.Root == worktree
+                    && call.Arguments.SequenceEqual(
+                        ["rev-list", "--count", $"origin/release..refs/heads/{branch}"]));
+        Assert.Contains(
+            git.OutCalls,
+            call => call.Root == worktree
+                    && call.Arguments.SequenceEqual(["rev-parse", "HEAD"]));
+        Assert.Contains(worktree, files.DirectoryChecks);
+    }
+
+    [Fact]
+    public void FinishPersistsNoDiffIntegrationOnTheConfiguredBase()
+    {
+        // Arrange
+        using var repo = new Repo();
+        var baseSha = new string('b', 40);
+        var git = new FinishGit { BaseHeadSha = baseSha, WorktreeHead = "reviewed-head" };
+        var files = new FinishFileSystem(static _ => true);
+        var board = OpenFinishBoard(repo.Root, git, files);
+        var task = AddReviewTask(board, "report only configured base");
+        var worktree = board.WorktreePath(task.Id);
+        var branch = FleetBoard.BranchName(task.Id);
+
+        // Act
+        var finished = board.Finish(task.Id);
+
+        // Assert
+        Assert.Equal(TaskStatus.Done, finished.Status);
+        Assert.Equal(baseSha, finished.IntegrationSha);
+        Assert.NotNull(finished.IntegratedAt);
         var evidence = Assert.Single(
-            board.GetTask(claimed.Id, includeReviews: true).Events!,
+            board.GetTask(task.Id, includeReviews: true).Events!,
             item => item.Kind == "finish_no_diff");
         Assert.Equal("origin/main", evidence.Data.GetProperty("base_ref").GetString());
         Assert.Equal(0, evidence.Data.GetProperty("ahead").GetInt32());
+        Assert.Contains("origin/main", git.RefChecks);
+        Assert.Contains(
+            git.OutCalls,
+            call => call.Root == worktree
+                    && call.Arguments.SequenceEqual(
+                        ["rev-list", "--count", $"origin/main..refs/heads/{branch}"]));
+        Assert.Contains(worktree, files.DirectoryChecks);
     }
 
     [Fact]
-    public void FinishAllowsNoDiffTaskOnTheConfiguredBaseWithoutAnOverride()
+    public void TaskDetailProjectsNoDiffFinishReadinessThroughFakePorts()
     {
         // Arrange
         using var repo = new Repo();
-        _ = AddBareOrigin(repo);
-        var board = TestBoards.Open(repo.Root);
-        var claimed = ReviewNoCommitTask(board, "report only");
+        var git = new FinishGit { BaseHeadSha = new string('c', 40) };
+        var files = new FinishFileSystem(static _ => true);
+        var board = OpenFinishBoard(repo.Root, git, files);
+        var task = AddReviewTask(board, "report only projection");
+        var worktree = board.WorktreePath(task.Id);
+        var branch = FleetBoard.BranchName(task.Id);
 
         // Act
-        var finished = board.Finish(claimed.Id);
-
-        // Assert
-        Assert.Equal(TaskStatus.Done, finished.Status);
-        var evidence = Assert.Single(
-            board.GetTask(claimed.Id, includeReviews: true).Events!,
-            item => item.Kind == "finish_no_diff");
-        Assert.Equal("origin/main", evidence.Data.GetProperty("base_ref").GetString());
-    }
-
-    [Fact]
-    public void FinishProjectionReportsCanFinishForANoDiffRemoteTask()
-    {
-        // Arrange
-        using var repo = new Repo();
-        _ = AddBareOrigin(repo);
-        var board = TestBoards.Open(repo.Root);
-        var claimed = ReviewNoCommitTask(board, "report only");
-
-        // Act
-        var shown = board.GetTask(claimed.Id);
+        var shown = board.GetTask(task.Id);
 
         // Assert
         Assert.True(shown.CanFinish);
+        Assert.Equal(TaskStatus.Review, shown.Status);
+        Assert.Contains("origin/main", git.RefChecks);
+        Assert.Contains(
+            git.OutCalls,
+            call => call.Root == worktree
+                    && call.Arguments.SequenceEqual(
+                        ["rev-list", "--count", $"origin/main..refs/heads/{branch}"]));
+        Assert.Contains(
+            git.OutCalls,
+            call => call.Root == worktree
+                    && call.Arguments.SequenceEqual(["rev-parse", "origin/main"]));
+        Assert.Contains(worktree, files.DirectoryChecks);
     }
 
     [Fact]
-    public void ListProjectionReportsCanFinishForANoDiffRemoteTask()
+    public void TaskListProjectsNoDiffFinishReadinessThroughFakePorts()
     {
         // Arrange
         using var repo = new Repo();
-        _ = AddBareOrigin(repo);
-        var board = TestBoards.Open(repo.Root);
-        _ = ReviewNoCommitTask(board, "report only");
+        var git = new FinishGit();
+        var files = new FinishFileSystem(static _ => true);
+        var board = OpenFinishBoard(repo.Root, git, files);
+        var task = AddReviewTask(board, "report only list");
+        var worktree = board.WorktreePath(task.Id);
 
         // Act
         var listed = Assert.Single(board.ListTasks(status: TaskStatus.Review));
 
         // Assert
+        Assert.Equal(task.Id, listed.Id);
         Assert.True(listed.CanFinish);
+        Assert.Contains("origin/main", git.RefChecks);
+        Assert.Contains(worktree, files.DirectoryChecks);
     }
 
     [Fact]
-    public void FinishProjectionReportsCannotFinishForCommitsWithoutAMergedDelivery()
+    public void TaskDetailReportsCommittedTaskCannotFinishWithoutAMergedDelivery()
     {
         // Arrange
         using var repo = new Repo();
-        _ = AddBareOrigin(repo);
-        var board = TestBoards.Open(repo.Root);
-        var reviewed = ReviewCommittedTask(board, "delivered change");
+        var git = new FinishGit { Ahead = "1" };
+        var files = new FinishFileSystem(static _ => true);
+        var board = OpenFinishBoard(repo.Root, git, files);
+        var task = AddReviewTask(board, "delivered change detail");
+        var worktree = board.WorktreePath(task.Id);
+        var branch = FleetBoard.BranchName(task.Id);
 
         // Act
-        var shown = board.GetTask(reviewed.Id);
+        var shown = board.GetTask(task.Id);
 
         // Assert
         Assert.False(shown.CanFinish);
+        Assert.Equal(TaskStatus.Review, shown.Status);
+        Assert.Contains(
+            git.OutCalls,
+            call => call.Root == worktree
+                    && call.Arguments.SequenceEqual(
+                        ["rev-list", "--count", $"origin/main..refs/heads/{branch}"]));
     }
 
     [Fact]
-    public void ListProjectionReportsCannotFinishForCommitsWithoutAMergedDelivery()
+    public void TaskListReportsCommittedTaskCannotFinishWithoutAMergedDelivery()
     {
         // Arrange
         using var repo = new Repo();
-        _ = AddBareOrigin(repo);
-        var board = TestBoards.Open(repo.Root);
-        _ = ReviewCommittedTask(board, "delivered change");
+        var git = new FinishGit { Ahead = "1" };
+        var files = new FinishFileSystem(static _ => true);
+        var board = OpenFinishBoard(repo.Root, git, files);
+        var task = AddReviewTask(board, "delivered change list");
+        var worktree = board.WorktreePath(task.Id);
+        var branch = FleetBoard.BranchName(task.Id);
 
         // Act
         var listed = Assert.Single(board.ListTasks(status: TaskStatus.Review));
 
         // Assert
+        Assert.Equal(task.Id, listed.Id);
         Assert.False(listed.CanFinish);
+        Assert.Contains(
+            git.OutCalls,
+            call => call.Root == worktree
+                    && call.Arguments.SequenceEqual(
+                        ["rev-list", "--count", $"origin/main..refs/heads/{branch}"]));
     }
 
     [Fact]
-    public void FinishNoDiffMarksTheTaskIntegrated()
+    public void StatusSummaryExcludesIntegratedNoDiffFinishFromAwaitingIntegration()
     {
         // Arrange
         using var repo = new Repo();
-        _ = AddBareOrigin(repo);
-        var board = TestBoards.Open(repo.Root);
-        var claimed = ReviewNoCommitTask(board, "report only");
-        var baseSha = GitRunner.Out(repo.Root, ["rev-parse", "origin/main"])!;
-
-        // Act
-        var finished = board.Finish(claimed.Id);
-
-        // Assert
-        Assert.Equal(baseSha, finished.IntegrationSha);
-        Assert.NotNull(finished.IntegratedAt);
-    }
-
-    [Fact]
-    public void FinishNoDiffLeavesNoAwaitingIntegrationInStatus()
-    {
-        // Arrange
-        using var repo = new Repo();
-        _ = AddBareOrigin(repo);
-        var board = TestBoards.Open(repo.Root);
-        var claimed = ReviewNoCommitTask(board, "report only");
-        _ = board.Finish(claimed.Id);
+        var git = new FinishGit();
+        var files = new FinishFileSystem(static _ => true);
+        var board = OpenFinishBoard(repo.Root, git, files);
+        var task = AddTask(board, "integrated no-diff finish", reviewCount: 0);
+        var integratedAt = "2026-12-01T00:00:00Z";
+        SetState(repo.Root, task.Id, entity =>
+        {
+            entity.Status = TaskStatus.Done;
+            entity.CompletedAt = integratedAt;
+            entity.IntegratedAt = integratedAt;
+            entity.IntegrationSha = new string('d', 40);
+        });
 
         // Act
         var status = board.StatusSummary();
@@ -1195,23 +1441,43 @@ public sealed class LifecycleCoverageTests
         Assert.DoesNotContain(
             status.Reasons,
             reason => reason.Contains("awaiting integration", StringComparison.Ordinal));
+        Assert.Equal(1, status.Counts.Done);
     }
 
     [Fact]
-    public void ArchiveSucceedsAfterANoDiffFinish()
+    public void ArchiveSucceedsForANoDiffIntegratedTaskThroughFakePorts()
     {
         // Arrange
         using var repo = new Repo();
-        _ = AddBareOrigin(repo);
-        var board = TestBoards.Open(repo.Root);
-        var claimed = ReviewNoCommitTask(board, "report only");
-        _ = board.Finish(claimed.Id);
+        var git = new FinishGit();
+        var files = new FinishFileSystem(static _ => true);
+        var board = OpenFinishBoard(repo.Root, git, files);
+        var task = AddTask(board, "archived no-diff finish", reviewCount: 0);
+        var integratedAt = "2026-12-01T00:00:00Z";
+        SetState(repo.Root, task.Id, entity =>
+        {
+            entity.Status = TaskStatus.Done;
+            entity.CompletedAt = integratedAt;
+            entity.IntegratedAt = integratedAt;
+            entity.IntegrationSha = new string('e', 40);
+        });
 
         // Act
-        var archived = board.ArchiveTask(claimed.Id, "cleanup");
+        var archived = board.ArchiveTask(task.Id, "cleanup");
 
         // Assert
         Assert.NotNull(archived.ArchivedAt);
+        var stored = board.GetTask(task.Id, includeReviews: true);
+        Assert.NotNull(stored.ArchivedAt);
+        Assert.Equal(archived.ArchivedAt, stored.ArchivedAt);
+        var archivedEvent = Assert.Single(stored.Events!, item => item.Kind == "archived");
+        Assert.Equal("cleanup", archivedEvent.Data.GetProperty("reason").GetString());
+        Assert.Equal("done", archivedEvent.Data.GetProperty("previous_status").GetString());
+        Assert.Empty(board.ListTasks());
+        Assert.Single(board.ListTasks(includeArchived: true));
+        Assert.Contains(
+            Path.GetDirectoryName(FleetRoot.ArchivesPath(repo.Root))!,
+            files.CreatedDirectories);
     }
 
     [Fact]
@@ -1219,43 +1485,68 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        _ = AddBareOrigin(repo);
-        var board = TestBoards.Open(repo.Root);
-        var reviewed = ReviewCommittedTask(board, "delivered change");
+        var git = new FinishGit { Ahead = "1" };
+        var files = new FinishFileSystem(static _ => true);
+        var board = OpenFinishBoard(repo.Root, git, files);
+        var task = AddReviewTask(board, "delivered change");
+        var worktree = board.WorktreePath(task.Id);
+        var branch = FleetBoard.BranchName(task.Id);
+        var eventsBefore = board.GetTask(task.Id, includeReviews: true).Events!.Count;
 
         // Act
-        var rejected = Assert.Throws<FleetException>(() => board.Finish(reviewed.Id));
+        var rejected = Assert.Throws<FleetException>(() => board.Finish(task.Id));
 
         // Assert
         Assert.Equal("delivery_incomplete", rejected.Code);
         Assert.Contains(
-            $"refs/heads/{reviewed.Branch} is 1 commit(s) ahead of origin/main",
+            $"refs/heads/{branch} is 1 commit(s) ahead of origin/main",
             rejected.Message,
             StringComparison.Ordinal);
-        Assert.Equal(TaskStatus.Review, board.GetTask(reviewed.Id).Status);
+        var stored = board.GetTask(task.Id, includeReviews: true);
+        Assert.Equal(TaskStatus.Review, stored.Status);
+        Assert.Null(stored.IntegratedAt);
+        Assert.Equal(eventsBefore, stored.Events!.Count);
+        Assert.Contains(
+            git.OutCalls,
+            call => call.Root == worktree
+                    && call.Arguments.SequenceEqual(
+                        ["rev-list", "--count", $"origin/main..refs/heads/{branch}"]));
+        Assert.Empty(git.RunCalls);
     }
 
     [Fact]
-    public void FinishRefusesNoDiffWhenTheWorktreeHeadIsDetachedFromTheTaskBranch()
+    public void FinishRefusesNoDiffByCountingTheTaskBranchInsteadOfWorktreeHead()
     {
         // Arrange
         using var repo = new Repo();
-        _ = AddBareOrigin(repo);
-        var board = TestBoards.Open(repo.Root);
-        var reviewed = ReviewNoCommitTask(board, "report only");
-        _ = Commit(reviewed.Worktree!, "change");
-        GitRunner.Ensure(reviewed.Worktree!, "checkout", "-q", "--detach", "origin/main");
+        var git = new FinishGit { Ahead = "1", WorktreeHead = "origin/main" };
+        var files = new FinishFileSystem(static _ => true);
+        var board = OpenFinishBoard(repo.Root, git, files);
+        var task = AddReviewTask(board, "report only detached");
+        var worktree = board.WorktreePath(task.Id);
+        var branch = FleetBoard.BranchName(task.Id);
 
         // Act
-        var rejected = Assert.Throws<FleetException>(() => board.Finish(reviewed.Id));
+        var rejected = Assert.Throws<FleetException>(() => board.Finish(task.Id));
 
         // Assert
         Assert.Equal("delivery_incomplete", rejected.Code);
         Assert.Contains(
-            $"refs/heads/{reviewed.Branch} is 1 commit(s) ahead of origin/main",
+            $"refs/heads/{branch} is 1 commit(s) ahead of origin/main",
             rejected.Message,
             StringComparison.Ordinal);
-        Assert.Equal(TaskStatus.Review, board.GetTask(reviewed.Id).Status);
+        Assert.Equal(TaskStatus.Review, board.GetTask(task.Id).Status);
+        Assert.Contains(
+            git.OutCalls,
+            call => call.Root == worktree
+                    && call.Arguments.SequenceEqual(
+                        ["rev-list", "--count", $"origin/main..refs/heads/{branch}"]));
+        Assert.DoesNotContain(
+            git.OutCalls,
+            call => call.Arguments.Length == 3
+                    && call.Arguments[0] == "rev-list"
+                    && call.Arguments[2].Contains("HEAD", StringComparison.Ordinal));
+        Assert.Empty(git.RunCalls);
     }
 
     [Fact]
@@ -1263,13 +1554,14 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        _ = AddBareOrigin(repo);
-        var board = TestBoards.Open(repo.Root);
-        var reviewed = ReviewNoCommitTask(board, "report only");
-        SetState(repo.Root, reviewed.Id, entity => entity.Branch = "missing-branch");
+        var git = new FinishGit { Ahead = null };
+        var files = new FinishFileSystem(static _ => true);
+        var board = OpenFinishBoard(repo.Root, git, files);
+        var task = AddReviewTask(board, "report only", entity => entity.Branch = "missing-branch");
+        var worktree = board.WorktreePath(task.Id);
 
         // Act
-        var rejected = Assert.Throws<FleetException>(() => board.Finish(reviewed.Id));
+        var rejected = Assert.Throws<FleetException>(() => board.Finish(task.Id));
 
         // Assert
         Assert.Equal("delivery_incomplete", rejected.Code);
@@ -1277,7 +1569,12 @@ public sealed class LifecycleCoverageTests
             "cannot resolve refs/heads/missing-branch",
             rejected.Message,
             StringComparison.Ordinal);
-        Assert.Equal(TaskStatus.Review, board.GetTask(reviewed.Id).Status);
+        Assert.Equal(TaskStatus.Review, board.GetTask(task.Id).Status);
+        Assert.Contains(
+            git.OutCalls,
+            call => call.Root == worktree
+                    && call.Arguments.SequenceEqual(
+                        ["rev-list", "--count", "origin/main..refs/heads/missing-branch"]));
     }
 
     [Fact]
@@ -1285,21 +1582,25 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        GitRunner.Ensure(repo.Root, "remote", "add", "origin", "https://example.test/repo.git");
-        var board = TestBoards.Open(repo.Root);
-        var task = AddTask(board, "missing worktree", reviewCount: 0);
-        SetState(repo.Root, task.Id, entity =>
-        {
-            entity.Status = TaskStatus.Review;
-            entity.Worktree = Path.Combine(repo.Root, ".fleet", "worktrees", "missing");
-        });
+        var git = new FinishGit();
+        var files = new FinishFileSystem(static _ => false);
+        var board = OpenFinishBoard(repo.Root, git, files);
+        var task = AddReviewTask(board, "missing worktree");
+        var worktree = board.WorktreePath(task.Id);
 
         // Act
         var rejected = Assert.Throws<FleetException>(() => board.Finish(task.Id));
 
         // Assert
         Assert.Equal("delivery_incomplete", rejected.Code);
+        Assert.Contains(
+            "the task worktree is missing",
+            rejected.Message,
+            StringComparison.Ordinal);
         Assert.Equal(TaskStatus.Review, board.GetTask(task.Id).Status);
+        Assert.Contains(worktree, files.DirectoryChecks);
+        Assert.Empty(git.RefChecks);
+        Assert.Empty(git.RunCalls);
     }
 
     [Fact]
@@ -1307,17 +1608,23 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        GitRunner.Ensure(repo.Root, "remote", "add", "origin", "https://example.test/repo.git");
-        var board = TestBoards.Open(repo.Root);
-        var reviewed = ReviewCommittedTask(board, "locally merged");
-        GitRunner.Ensure(repo.Root, "merge", "--ff-only", reviewed.Branch!);
+        var git = new FinishGit { BaseExists = false };
+        var files = new FinishFileSystem(static _ => true);
+        var board = OpenFinishBoard(repo.Root, git, files);
+        var task = AddReviewTask(board, "locally merged");
 
         // Act
-        var rejected = Assert.Throws<FleetException>(() => board.Finish(reviewed.Id));
+        var rejected = Assert.Throws<FleetException>(() => board.Finish(task.Id));
 
         // Assert
         Assert.Equal("delivery_incomplete", rejected.Code);
-        Assert.Equal(TaskStatus.Review, board.GetTask(reviewed.Id).Status);
+        Assert.Contains(
+            "origin/main cannot be resolved",
+            rejected.Message,
+            StringComparison.Ordinal);
+        Assert.Equal(TaskStatus.Review, board.GetTask(task.Id).Status);
+        Assert.Contains("origin/main", git.RefChecks);
+        Assert.Empty(git.RunCalls);
     }
 
     [Fact]
@@ -1325,17 +1632,24 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        GitRunner.Ensure(repo.Root, "remote", "add", "origin", "https://example.test/repo.git");
-        var board = TestBoards.Open(repo.Root);
-        var task = AddTask(board, "no worktree", reviewCount: 0);
-        SetState(repo.Root, task.Id, entity => entity.Status = TaskStatus.Review);
+        var git = new FinishGit();
+        var files = new FinishFileSystem(static _ => false);
+        var board = OpenFinishBoard(repo.Root, git, files);
+        var task = AddReviewTask(board, "no worktree", entity => entity.Worktree = null);
 
         // Act
         var rejected = Assert.Throws<FleetException>(() => board.Finish(task.Id));
 
         // Assert
         Assert.Equal("delivery_incomplete", rejected.Code);
+        Assert.Contains(
+            "the task worktree is missing",
+            rejected.Message,
+            StringComparison.Ordinal);
         Assert.Equal(TaskStatus.Review, board.GetTask(task.Id).Status);
+        Assert.Empty(files.DirectoryChecks);
+        Assert.Empty(git.RefChecks);
+        Assert.Empty(git.RunCalls);
     }
 
     [Fact]
@@ -1343,17 +1657,20 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        _ = AddBareOrigin(repo);
-        var board = TestBoards.Open(repo.Root);
-        var task = ReviewCommittedTask(board, "duplicate delivery");
+        var git = new FinishGit { Ahead = "1" };
+        var files = new FinishFileSystem(static _ => true);
+        var board = OpenFinishBoard(repo.Root, git, files);
+        var task = AddReviewTask(board, "duplicate delivery");
+        var worktree = board.WorktreePath(task.Id);
+        var branch = FleetBoard.BranchName(task.Id);
         var path = FleetRoot.DeliveriesPath(repo.Root);
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllText(path, $$"""
+        files.CreateDirectory(Path.GetDirectoryName(path)!);
+        files.WriteAllText(path, $$"""
             {
               "schema": 1,
               "tasks": [
-                { "task_id": "{{task.Id}}", "branch": "{{task.Branch}}", "provider": "github" },
-                { "task_id": "{{task.Id}}", "branch": "{{task.Branch}}", "provider": "github", "merged": true }
+                { "task_id": "{{task.Id}}", "branch": "{{branch}}", "provider": "github" },
+                { "task_id": "{{task.Id}}", "branch": "{{branch}}", "provider": "github", "merged": true }
               ]
             }
             """);
@@ -1365,6 +1682,12 @@ public sealed class LifecycleCoverageTests
         var projected = Assert.Single(listed);
         Assert.Equal(task.Id, projected.Id);
         Assert.False(projected.CanFinish);
+        Assert.Contains("origin/main", git.RefChecks);
+        Assert.Contains(
+            git.OutCalls,
+            call => call.Root == worktree
+                    && call.Arguments.SequenceEqual(
+                        ["rev-list", "--count", $"origin/main..refs/heads/{branch}"]));
     }
 
     // -------------------------------------------------- cancel and reschedule
@@ -1626,33 +1949,21 @@ public sealed class LifecycleCoverageTests
     private static FleetTask AddReady(FleetBoard board, string title) =>
         AddTask(board, title, ready: true);
 
-    private static string AddBareOrigin(Repo repo)
+    private static FleetTask AddReviewTask(
+        FleetBoard board,
+        string title,
+        Action<TaskEntity>? configure = null)
     {
-        var remote = Path.Combine(repo.Root, "origin.git");
-        GitRunner.Ensure(repo.Root, "init", "-q", "--bare", "--initial-branch=main", remote);
-        GitRunner.Ensure(repo.Root, "remote", "add", "origin", remote);
-        GitRunner.Ensure(repo.Root, "push", "-q", "origin", "main");
-        GitRunner.Ensure(repo.Root, "fetch", "-q", "origin");
-        return remote;
-    }
-
-    private static FleetTask ReviewNoCommitTask(FleetBoard board, string title)
-    {
-        var task = AddReady(board, title);
-        var claimed = board.ClaimTask(task.Id, "worker");
-        _ = board.Submit(claimed.Id, "no tracked change");
-        _ = board.RecordReview(claimed.Id, "primary", ReviewVerdict.Approve, summary: "ok");
-        return board.GetTask(claimed.Id);
-    }
-
-    private static FleetTask ReviewCommittedTask(FleetBoard board, string title)
-    {
-        var task = AddReady(board, title);
-        var claimed = board.ClaimTask(task.Id, "worker");
-        var head = Commit(claimed.Worktree!, "change");
-        _ = board.Submit(claimed.Id, "ready", head);
-        _ = board.RecordReview(claimed.Id, "primary", ReviewVerdict.Approve, summary: "ok");
-        return board.GetTask(claimed.Id);
+        var task = AddTask(board, title, reviewCount: 0);
+        SetState(board.Root, task.Id, entity =>
+        {
+            entity.Status = TaskStatus.Review;
+            entity.Worktree = board.WorktreePath(task.Id);
+            entity.Branch = FleetBoard.BranchName(task.Id);
+            entity.HeadSha = "reviewed-head";
+            configure?.Invoke(entity);
+        });
+        return task;
     }
 
     private static void Configure(string root, Action<FleetConfig> change)
@@ -1700,6 +2011,18 @@ public sealed class LifecycleCoverageTests
         text.Split(value, StringSplitOptions.None).Length - 1;
 
     private static FleetBoard OpenSubmitBoard(string root, IGit git, IFleetFileSystem files)
+    {
+        var processes = new SystemProcessRunner();
+        return TestBoards.Open(
+            root,
+            new FileSystemAttachmentStore(root),
+            git,
+            new SystemDeliveryProcess(processes, git),
+            processes,
+            files);
+    }
+
+    private static FleetBoard OpenFinishBoard(string root, IGit git, IFleetFileSystem files)
     {
         var processes = new SystemProcessRunner();
         return TestBoards.Open(
@@ -1780,6 +2103,132 @@ public sealed class LifecycleCoverageTests
         public void DeleteDirectory(string path, bool recursive) => _inner.DeleteDirectory(path, recursive);
 
         public void CreateDirectory(string path) => _inner.CreateDirectory(path);
+
+        public Stream OpenExclusive(string path) => _inner.OpenExclusive(path);
+
+        public int ProcessId => _inner.ProcessId;
+
+        public string NewLine => _inner.NewLine;
+
+        public string HomeDirectory => _inner.HomeDirectory;
+    }
+
+    private sealed class FinishGit : IGit
+    {
+        public string? RemoteUrl { get; init; } = "https://example.test/repo.git";
+
+        public string BaseRef { get; init; } = "origin/main";
+
+        public bool BaseExists { get; init; } = true;
+
+        public string? Ahead { get; init; } = "0";
+
+        public string? BaseHeadSha { get; init; } = new string('0', 40);
+
+        public string? WorktreeHead { get; init; }
+
+        public List<(string Root, string[] Arguments)> RunCalls { get; } = [];
+
+        public List<(string Root, string[] Arguments)> OutCalls { get; } = [];
+
+        public List<string> RefChecks { get; } = [];
+
+        public GitResult Run(string root, params string[] arguments)
+        {
+            RunCalls.Add((root, arguments));
+            return new GitResult(0, string.Empty, string.Empty);
+        }
+
+        public string? Out(string root, IReadOnlyList<string> arguments, string? fallback = null)
+        {
+            OutCalls.Add((root, [.. arguments]));
+            if (arguments.Count == 3
+                && arguments[0] == "remote"
+                && arguments[1] == "get-url"
+                && arguments[2] == "origin")
+            {
+                return RemoteUrl ?? fallback;
+            }
+
+            if (arguments.Count == 3
+                && arguments[0] == "rev-list"
+                && arguments[1] == "--count")
+            {
+                return Ahead ?? fallback;
+            }
+
+            if (arguments.Count == 2
+                && arguments[0] == "rev-parse"
+                && arguments[1] == "HEAD")
+            {
+                return WorktreeHead ?? fallback;
+            }
+
+            if (arguments.Count == 2 && arguments[0] == "rev-parse")
+            {
+                return BaseHeadSha ?? fallback;
+            }
+
+            return fallback;
+        }
+
+        public bool BranchExists(string root, string branch) => false;
+
+        public bool RefExists(string root, string reference)
+        {
+            RefChecks.Add(reference);
+            return BaseExists && string.Equals(reference, BaseRef, StringComparison.Ordinal);
+        }
+
+        public string? CurrentBranch(string root) => "main";
+
+        public bool IsInsideWorkTree(string root) => true;
+
+        public PathListing ListPaths(string root, int sampleLimit = 0, int timeoutMilliseconds = 60_000) =>
+            new(0, []);
+    }
+
+    private sealed class FinishFileSystem(Func<string, bool> directoryExists) : IFleetFileSystem
+    {
+        private readonly SystemFleetFileSystem _inner = new();
+
+        public List<string> DirectoryChecks { get; } = [];
+
+        public List<string> CreatedDirectories { get; } = [];
+
+        public bool DirectoryExists(string path)
+        {
+            DirectoryChecks.Add(path);
+            return directoryExists(path);
+        }
+
+        public bool FileExists(string path) => _inner.FileExists(path);
+
+        public string ReadAllText(string path) => _inner.ReadAllText(path);
+
+        public string ReadAllText(string path, Encoding encoding) => _inner.ReadAllText(path, encoding);
+
+        public long GetFileLength(string path) => _inner.GetFileLength(path);
+
+        public void WriteAllText(string path, string contents) => _inner.WriteAllText(path, contents);
+
+        public void WriteAllText(string path, string contents, Encoding encoding) =>
+            _inner.WriteAllText(path, contents, encoding);
+
+        public void AppendAllText(string path, string contents, Encoding encoding) =>
+            _inner.AppendAllText(path, contents, encoding);
+
+        public void Move(string source, string destination) => _inner.Move(source, destination);
+
+        public void DeleteFile(string path) => _inner.DeleteFile(path);
+
+        public void DeleteDirectory(string path, bool recursive) => _inner.DeleteDirectory(path, recursive);
+
+        public void CreateDirectory(string path)
+        {
+            CreatedDirectories.Add(path);
+            _inner.CreateDirectory(path);
+        }
 
         public Stream OpenExclusive(string path) => _inner.OpenExclusive(path);
 
@@ -2204,5 +2653,214 @@ public sealed class FinishRulesTests
             Assert.Equal(expectedCode, fleetError.Code);
             Assert.Equal("worktree moved after review", fleetError.Message);
         }
+    }
+}
+
+/// <summary>
+/// State-based unit tables for the pure review decision helper. Every guard,
+/// head fallback, rework verdict, reason choice, and exact checkpoint format is
+/// a row, with no collaborator or external boundary involved.
+/// </summary>
+public sealed class ReviewRulesTests
+{
+    [Theory]
+    [InlineData(TaskStatus.Review, null)]
+    [InlineData(TaskStatus.Backlog, "cannot review T-0001 in status backlog")]
+    [InlineData(TaskStatus.Doing, "cannot review T-0001 in status doing")]
+    [InlineData(TaskStatus.Done, "cannot review T-0001 in status done")]
+    public void RequireReviewAcceptsOnlyReviewTasks(TaskStatus status, string? expectedMessage)
+    {
+        // Arrange
+        var taskId = "T-0001";
+
+        // Act
+        var error = Record.Exception(() => ReviewRules.RequireReview(taskId, status));
+
+        // Assert
+        if (expectedMessage is null)
+        {
+            Assert.Null(error);
+        }
+        else
+        {
+            var fleetError = Assert.IsType<FleetException>(error);
+            Assert.Equal("invalid_state", fleetError.Code);
+            Assert.Equal(expectedMessage, fleetError.Message);
+        }
+    }
+
+    [Theory]
+    [InlineData(null, null, null)]
+    [InlineData("task-head", null, "task-head")]
+    [InlineData("task-head", "", "task-head")]
+    [InlineData("task-head", "  \n\t", "task-head")]
+    [InlineData(null, "supplied", "supplied")]
+    [InlineData("task-head", " supplied ", " supplied ")]
+    public void ResolveHeadFallsBackOnlyWhenSuppliedHeadIsBlank(
+        string? taskHead,
+        string? suppliedHead,
+        string? expectedHead)
+    {
+        // Arrange
+        // The task head, supplied head, and expected result come from the table row.
+
+        // Act
+        var head = ReviewRules.ResolveHead(taskHead, suppliedHead);
+
+        // Assert
+        Assert.Equal(expectedHead, head);
+    }
+
+    [Theory]
+    [InlineData(ReviewVerdict.Approve, false)]
+    [InlineData(ReviewVerdict.ApproveWithNotes, false)]
+    [InlineData(ReviewVerdict.Insufficient, false)]
+    [InlineData(ReviewVerdict.Block, true)]
+    public void RequiresReworkOnlyForBlock(ReviewVerdict verdict, bool expected)
+    {
+        // Arrange
+        // The verdict and expected rework flag come from the table row.
+
+        // Act
+        var requiresRework = ReviewRules.RequiresRework(verdict);
+
+        // Assert
+        Assert.Equal(expected, requiresRework);
+    }
+
+    [Theory]
+    [InlineData("summary", "findings", "findings")]
+    [InlineData("summary", " findings ", " findings ")]
+    [InlineData("summary", "", "summary")]
+    [InlineData("summary", "  \n\t", "summary")]
+    public void BlockReasonPrefersNonBlankFindingsOtherwiseSummary(
+        string summary,
+        string findings,
+        string expectedReason)
+    {
+        // Arrange
+        // The summary, findings, and expected reason come from the table row.
+
+        // Act
+        var reason = ReviewRules.BlockReason(summary, findings);
+
+        // Assert
+        Assert.Equal(expectedReason, reason);
+    }
+
+    [Theory]
+    [InlineData(
+        "2026-01-02T03:04:05Z",
+        "fallback",
+        "needs work",
+        "\n[2026-01-02T03:04:05Z] REVIEW BLOCK (fallback): needs work\n")]
+    [InlineData(
+        "stamp",
+        "primary",
+        "fix the tests",
+        "\n[stamp] REVIEW BLOCK (primary): fix the tests\n")]
+    public void BlockCheckpointFormatsTheReviewBlock(
+        string stamp,
+        string modelFamily,
+        string reason,
+        string expectedCheckpoint)
+    {
+        // Arrange
+        // The stamp, model family, reason, and expected checkpoint come from the table row.
+
+        // Act
+        var checkpoint = ReviewRules.BlockCheckpoint(stamp, modelFamily, reason);
+
+        // Assert
+        Assert.Equal(expectedCheckpoint, checkpoint);
+    }
+}
+
+/// <summary>
+/// State-based unit tables for the pure verification decision helper. Every
+/// guard, head fallback, rework verdict, and exact checkpoint format is a row,
+/// with no collaborator or external boundary involved.
+/// </summary>
+public sealed class VerificationRulesTests
+{
+    [Theory]
+    [InlineData(TaskStatus.Review, null)]
+    [InlineData(TaskStatus.Backlog, "cannot verify T-0001 in status backlog")]
+    [InlineData(TaskStatus.Doing, "cannot verify T-0001 in status doing")]
+    [InlineData(TaskStatus.Done, "cannot verify T-0001 in status done")]
+    public void RequireReviewAcceptsOnlyReviewTasks(TaskStatus status, string? expectedMessage)
+    {
+        // Arrange
+        var taskId = "T-0001";
+
+        // Act
+        var error = Record.Exception(() => VerificationRules.RequireReview(taskId, status));
+
+        // Assert
+        if (expectedMessage is null)
+        {
+            Assert.Null(error);
+        }
+        else
+        {
+            var fleetError = Assert.IsType<FleetException>(error);
+            Assert.Equal("invalid_state", fleetError.Code);
+            Assert.Equal(expectedMessage, fleetError.Message);
+        }
+    }
+
+    [Theory]
+    [InlineData(null, null, null)]
+    [InlineData("task-head", null, "task-head")]
+    [InlineData("task-head", "", "task-head")]
+    [InlineData("task-head", "  \n\t", "task-head")]
+    [InlineData(null, "supplied", "supplied")]
+    [InlineData("task-head", " supplied ", " supplied ")]
+    public void ResolveHeadFallsBackOnlyWhenSuppliedHeadIsBlank(
+        string? taskHead,
+        string? suppliedHead,
+        string? expectedHead)
+    {
+        // Arrange
+        // The task head, supplied head, and expected result come from the table row.
+
+        // Act
+        var head = VerificationRules.ResolveHead(taskHead, suppliedHead);
+
+        // Assert
+        Assert.Equal(expectedHead, head);
+    }
+
+    [Theory]
+    [InlineData(VerificationStatus.Pass, false)]
+    [InlineData(VerificationStatus.Fail, true)]
+    public void RequiresReworkOnlyForFail(VerificationStatus status, bool expected)
+    {
+        // Arrange
+        // The verification status and expected rework flag come from the table row.
+
+        // Act
+        var requiresRework = VerificationRules.RequiresRework(status);
+
+        // Assert
+        Assert.Equal(expected, requiresRework);
+    }
+
+    [Theory]
+    [InlineData("2026-01-02T03:04:05Z", "tests failed", "\n[2026-01-02T03:04:05Z] VERIFICATION FAIL: tests failed\n")]
+    [InlineData("stamp", "evidence", "\n[stamp] VERIFICATION FAIL: evidence\n")]
+    public void FailCheckpointFormatsTheVerificationFailure(
+        string stamp,
+        string evidence,
+        string expectedCheckpoint)
+    {
+        // Arrange
+        // The stamp, evidence, and expected checkpoint come from the table row.
+
+        // Act
+        var checkpoint = VerificationRules.FailCheckpoint(stamp, evidence);
+
+        // Assert
+        Assert.Equal(expectedCheckpoint, checkpoint);
     }
 }
