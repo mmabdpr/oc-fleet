@@ -815,101 +815,232 @@ public sealed class LifecycleCoverageTests
     }
 
     [Fact]
-    public void FinishRequiresApprovalsOrADegradedReason()
+    public void FinishRejectsATaskOutsideReview()
     {
+        // Arrange
         using var repo = new Repo();
         var board = TestBoards.Open(repo.Root);
-        var idle = AddTask(board, "idle finish");
-        var invalid = Assert.Throws<FleetException>(() => board.Finish(idle.Id));
-        Assert.Equal("invalid_state", invalid.Code);
+        var task = AddTask(board, "idle finish", reviewCount: 0);
 
-        var unapproved = AddTask(board, "unapproved", reviewCount: 2);
-        SetState(repo.Root, unapproved.Id, entity => entity.Status = TaskStatus.Review);
-        var missing = Assert.Throws<FleetException>(() => board.Finish(unapproved.Id));
-        Assert.Equal("review_incomplete", missing.Code);
+        // Act
+        var error = Assert.Throws<FleetException>(() => board.Finish(task.Id));
 
-        var partial = AddTask(board, "partial", reviewCount: 2);
-        SetState(repo.Root, partial.Id, entity => entity.Status = TaskStatus.Review);
-        _ = board.RecordReview(partial.Id, "primary", ReviewVerdict.Approve, summary: "ok");
-        var undegraded = Assert.Throws<FleetException>(() => board.Finish(partial.Id));
-        Assert.Equal("review_incomplete", undegraded.Code);
+        // Assert
+        Assert.Equal("invalid_state", error.Code);
+        Assert.Equal($"cannot finish {task.Id} in status backlog", error.Message);
+        Assert.Equal(TaskStatus.Backlog, board.GetTask(task.Id).Status);
+    }
 
-        var finished = board.Finish(partial.Id, "done", degradedReason: "single reviewer");
+    [Fact]
+    public void FinishRejectsAReviewWithoutAnyApproval()
+    {
+        // Arrange
+        using var repo = new Repo();
+        var board = TestBoards.Open(repo.Root);
+        var task = AddTask(board, "unapproved", reviewCount: 2);
+        SetState(repo.Root, task.Id, entity => entity.Status = TaskStatus.Review);
 
+        // Act
+        var error = Assert.Throws<FleetException>(() => board.Finish(task.Id));
+
+        // Assert
+        Assert.Equal("review_incomplete", error.Code);
+        Assert.Equal(
+            $"{task.Id} has 0/2 approving reviewers; wait for review or record a degraded-review reason",
+            error.Message);
+        Assert.Equal(TaskStatus.Review, board.GetTask(task.Id).Status);
+    }
+
+    [Fact]
+    public void FinishRejectsAPartialApprovalWithoutADegradedReason()
+    {
+        // Arrange
+        using var repo = new Repo();
+        var board = TestBoards.Open(repo.Root);
+        var task = AddTask(board, "partial", reviewCount: 2);
+        SetState(repo.Root, task.Id, entity => entity.Status = TaskStatus.Review);
+        _ = board.RecordReview(task.Id, "primary", ReviewVerdict.Approve, summary: "ok");
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => board.Finish(task.Id));
+
+        // Assert
+        Assert.Equal("review_incomplete", error.Code);
+        Assert.Equal(
+            $"{task.Id} has 1/2 approving reviewers; wait for review or record a degraded-review reason",
+            error.Message);
+        Assert.Equal(TaskStatus.Review, board.GetTask(task.Id).Status);
+    }
+
+    [Fact]
+    public void FinishCompletesAPartiallyApprovedTaskWithADegradedReason()
+    {
+        // Arrange
+        using var repo = new Repo();
+        var board = TestBoards.Open(repo.Root);
+        var task = AddTask(board, "degraded finish", reviewCount: 2);
+        SetState(repo.Root, task.Id, entity => entity.Status = TaskStatus.Review);
+        _ = board.RecordReview(task.Id, "primary", ReviewVerdict.Approve, summary: "ok");
+
+        // Act
+        var finished = board.Finish(task.Id, "done", degradedReason: "single reviewer");
+
+        // Assert
         Assert.Equal(TaskStatus.Done, finished.Status);
         Assert.NotNull(finished.CompletedAt);
         Assert.Null(finished.Owner);
         Assert.Null(finished.LeaseUntil);
         Assert.Contains(
-            board.GetTask(partial.Id, includeReviews: true).Events!,
+            board.GetTask(task.Id, includeReviews: true).Events!,
             item => item.Kind == "finished");
     }
 
     [Fact]
-    public void FinishRequiresAPassingVerificationWhenRequested()
+    public void FinishRejectsAnUnverifiedTask()
     {
+        // Arrange
+        using var repo = new Repo();
+        var board = TestBoards.Open(repo.Root);
+        var task = AddTask(board, "unverified", reviewCount: 0, verifyRequired: true);
+        SetState(repo.Root, task.Id, entity => entity.Status = TaskStatus.Review);
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => board.Finish(task.Id));
+
+        // Assert
+        Assert.Equal("verify_incomplete", error.Code);
+        Assert.Equal($"{task.Id} requires a PASS verification", error.Message);
+        Assert.Equal(TaskStatus.Review, board.GetTask(task.Id).Status);
+    }
+
+    [Fact]
+    public void FinishCompletesAVerifiedTask()
+    {
+        // Arrange
         using var repo = new Repo();
         var board = TestBoards.Open(repo.Root);
         var task = AddTask(board, "verified", reviewCount: 0, verifyRequired: true);
         SetState(repo.Root, task.Id, entity => entity.Status = TaskStatus.Review);
-
-        var unverified = Assert.Throws<FleetException>(() => board.Finish(task.Id));
-        Assert.Equal("verify_incomplete", unverified.Code);
-
         _ = board.RecordVerification(task.Id, VerificationStatus.Pass, "pass");
 
-        Assert.Equal(TaskStatus.Done, board.Finish(task.Id).Status);
+        // Act
+        var finished = board.Finish(task.Id);
+
+        // Assert
+        Assert.Equal(TaskStatus.Done, finished.Status);
     }
 
     [Fact]
-    public void FinishOnlyForcesTrivialRiskTasks()
+    public void FinishRejectsForceForANonTrivialTask()
     {
+        // Arrange
         using var repo = new Repo();
         var board = TestBoards.Open(repo.Root);
-        var trivial = AddTask(board, "trivial", risk: TaskRisk.Trivial);
-        SetState(repo.Root, trivial.Id, entity => entity.Status = TaskStatus.Review);
+        var task = AddTask(board, "standard force", reviewCount: 0, risk: TaskRisk.Standard);
+        SetState(repo.Root, task.Id, entity => entity.Status = TaskStatus.Review);
 
-        Assert.Equal(TaskStatus.Done, board.Finish(trivial.Id, force: true).Status);
+        // Act
+        var error = Assert.Throws<FleetException>(() => board.Finish(task.Id, force: true));
 
-        var standard = AddTask(board, "standard", reviewCount: 0);
-        SetState(repo.Root, standard.Id, entity => entity.Status = TaskStatus.Review);
-        var forced = Assert.Throws<FleetException>(() => board.Finish(standard.Id, force: true));
-        Assert.Equal("invalid_force", forced.Code);
+        // Assert
+        Assert.Equal("invalid_force", error.Code);
+        Assert.Equal("--force is only allowed on trivial-risk tasks", error.Message);
+        Assert.Equal(TaskStatus.Review, board.GetTask(task.Id).Status);
     }
 
     [Fact]
-    public void FinishRejectsDirtyAndMovedWorktrees()
+    public void FinishAllowsForceForATrivialTask()
     {
+        // Arrange
         using var repo = new Repo();
         var board = TestBoards.Open(repo.Root);
+        var task = AddTask(board, "trivial force", risk: TaskRisk.Trivial);
+        SetState(repo.Root, task.Id, entity => entity.Status = TaskStatus.Review);
 
-        var dirty = AddTask(board, "dirty worktree", reviewCount: 0);
-        var dirtyPath = InitRepository(board.WorktreePath(dirty.Id));
-        File.WriteAllText(Path.Combine(dirtyPath, "dirty.txt"), "x\n");
-        SetState(repo.Root, dirty.Id, entity =>
+        // Act
+        var finished = board.Finish(task.Id, force: true);
+
+        // Assert
+        Assert.Equal(TaskStatus.Done, finished.Status);
+    }
+
+    // Boundary kind (R-0003): true external-boundary integration test. It keeps
+    // one thin real-git check that a dirty temporary worktree is rejected
+    // through the system git adapter; the decision itself is covered by
+    // FinishRulesTests.
+    [Fact]
+    public void FinishRejectsADirtyRealWorktree()
+    {
+        // Arrange
+        using var repo = new Repo();
+        var board = TestBoards.Open(repo.Root);
+        var task = AddTask(board, "dirty worktree", reviewCount: 0);
+        var worktree = InitRepository(board.WorktreePath(task.Id));
+        File.WriteAllText(Path.Combine(worktree, "dirty.txt"), "x\n");
+        SetState(repo.Root, task.Id, entity =>
         {
             entity.Status = TaskStatus.Review;
-            entity.Worktree = dirtyPath;
+            entity.Worktree = worktree;
         });
-        var dirtyError = Assert.Throws<FleetException>(() => board.Finish(dirty.Id));
-        Assert.Equal("dirty_worktree", dirtyError.Code);
 
-        // A clean repository without a commit has no HEAD to compare, so the
-        // task can still finish.
-        File.Delete(Path.Combine(dirtyPath, "dirty.txt"));
-        Assert.Equal(TaskStatus.Done, board.Finish(dirty.Id).Status);
+        // Act
+        var error = Assert.Throws<FleetException>(() => board.Finish(task.Id));
 
-        var moved = AddTask(board, "moved worktree", reviewCount: 0);
-        var movedPath = InitRepository(board.WorktreePath(moved.Id));
-        _ = Commit(movedPath, "committed");
-        SetState(repo.Root, moved.Id, entity =>
+        // Assert
+        Assert.Equal("dirty_worktree", error.Code);
+        Assert.Equal("worktree has uncommitted changes", error.Message);
+        Assert.Equal(TaskStatus.Review, board.GetTask(task.Id).Status);
+    }
+
+    // Boundary kind (R-0003): true external-boundary integration test for the
+    // moved-head refusal through the real git adapter.
+    [Fact]
+    public void FinishRejectsARealWorktreeWhoseHeadMoved()
+    {
+        // Arrange
+        using var repo = new Repo();
+        var board = TestBoards.Open(repo.Root);
+        var task = AddTask(board, "moved worktree", reviewCount: 0);
+        var worktree = InitRepository(board.WorktreePath(task.Id));
+        _ = Commit(worktree, "committed");
+        SetState(repo.Root, task.Id, entity =>
         {
             entity.Status = TaskStatus.Review;
-            entity.Worktree = movedPath;
+            entity.Worktree = worktree;
             entity.HeadSha = new string('0', 40);
         });
-        var movedError = Assert.Throws<FleetException>(() => board.Finish(moved.Id));
-        Assert.Equal("candidate_moved", movedError.Code);
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => board.Finish(task.Id));
+
+        // Assert
+        Assert.Equal("candidate_moved", error.Code);
+        Assert.Equal("worktree moved after review", error.Message);
+        Assert.Equal(TaskStatus.Review, board.GetTask(task.Id).Status);
+    }
+
+    // Boundary kind (R-0003): true external-boundary integration test. A clean
+    // repository without a commit has no HEAD to compare, so the task can still
+    // finish; the pure table pins the same empty-actual-head branch.
+    [Fact]
+    public void FinishAllowsACleanRealWorktreeWithoutAHead()
+    {
+        // Arrange
+        using var repo = new Repo();
+        var board = TestBoards.Open(repo.Root);
+        var task = AddTask(board, "clean worktree", reviewCount: 0);
+        var worktree = InitRepository(board.WorktreePath(task.Id));
+        SetState(repo.Root, task.Id, entity =>
+        {
+            entity.Status = TaskStatus.Review;
+            entity.Worktree = worktree;
+        });
+
+        // Act
+        var finished = board.Finish(task.Id);
+
+        // Assert
+        Assert.Equal(TaskStatus.Done, finished.Status);
     }
 
     [Fact]
@@ -1839,5 +1970,239 @@ public sealed class SubmitRulesTests
         // Assert
         Assert.Equal(expectedCode, error.Code);
         Assert.Equal(expectedMessage, error.Message);
+    }
+}
+
+/// <summary>
+/// State-based unit tables for the pure finish decision helper. Every guard,
+/// error code, and message is a row, with no collaborator or external boundary
+/// involved.
+/// </summary>
+public sealed class FinishRulesTests
+{
+    [Theory]
+    [InlineData(TaskStatus.Review, null)]
+    [InlineData(TaskStatus.Doing, "cannot finish T-0001 in status doing")]
+    [InlineData(TaskStatus.Done, "cannot finish T-0001 in status done")]
+    public void RequireReviewAcceptsOnlyReviewTasks(TaskStatus status, string? expectedMessage)
+    {
+        // Arrange
+        var taskId = "T-0001";
+
+        // Act
+        var error = Record.Exception(() => FinishRules.RequireReview(taskId, status));
+
+        // Assert
+        if (expectedMessage is null)
+        {
+            Assert.Null(error);
+        }
+        else
+        {
+            var fleetError = Assert.IsType<FleetException>(error);
+            Assert.Equal("invalid_state", fleetError.Code);
+            Assert.Equal(expectedMessage, fleetError.Message);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false, null, null)]
+    [InlineData(false, true, null, null)]
+    [InlineData(true, true, "the task worktree is missing", null)]
+    [InlineData(true, false, "origin/main cannot be resolved", "delivery_incomplete")]
+    public void RequireMergedDeliveryOrNoDiffAcceptsAMergedOrProvenNoDiffDelivery(
+        bool remoteDeliveryMissing,
+        bool noDiffProven,
+        string? noDiffDetail,
+        string? expectedCode)
+    {
+        // Arrange
+        var taskId = "T-0001";
+
+        // Act
+        var error = Record.Exception(
+            () => FinishRules.RequireMergedDeliveryOrNoDiff(
+                taskId,
+                remoteDeliveryMissing,
+                noDiffProven,
+                noDiffDetail));
+
+        // Assert
+        if (expectedCode is null)
+        {
+            Assert.Null(error);
+        }
+        else
+        {
+            var fleetError = Assert.IsType<FleetException>(error);
+            Assert.Equal(expectedCode, fleetError.Code);
+            Assert.Equal(
+                "T-0001 has no merged remote delivery; origin/main cannot be resolved. "
+                + "Push the branch, open a PR/MR, wait for green CI and approval, "
+                + "then merge it before finishing",
+                fleetError.Message);
+        }
+    }
+
+    [Theory]
+    [InlineData(0, 0, null, null)]
+    [InlineData(2, 2, null, null)]
+    [InlineData(2, 1, "single reviewer", null)]
+    [InlineData(2, 1, "  ", "review_incomplete")]
+    [InlineData(2, 1, null, "review_incomplete")]
+    [InlineData(2, 0, "single reviewer", "review_incomplete")]
+    [InlineData(1, 0, "single reviewer", "review_incomplete")]
+    public void RequireReviewsAcceptsOnlyCompleteApprovalOrADegradedPartialApproval(
+        int reviewCount,
+        int approvals,
+        string? degradedReason,
+        string? expectedCode)
+    {
+        // Arrange
+        var taskId = "T-0001";
+
+        // Act
+        var error = Record.Exception(
+            () => FinishRules.RequireReviews(taskId, reviewCount, approvals, degradedReason));
+
+        // Assert
+        if (expectedCode is null)
+        {
+            Assert.Null(error);
+        }
+        else
+        {
+            var fleetError = Assert.IsType<FleetException>(error);
+            Assert.Equal(expectedCode, fleetError.Code);
+            Assert.Equal(
+                $"T-0001 has {approvals}/{reviewCount} approving reviewers; "
+                + "wait for review or record a degraded-review reason",
+                fleetError.Message);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false, null)]
+    [InlineData(true, true, null)]
+    [InlineData(true, false, "verify_incomplete")]
+    public void RequireVerificationAcceptsOnlyARequiredPassingVerification(
+        bool verifyRequired,
+        bool verified,
+        string? expectedCode)
+    {
+        // Arrange
+        var taskId = "T-0001";
+
+        // Act
+        var error = Record.Exception(
+            () => FinishRules.RequireVerification(taskId, verifyRequired, verified));
+
+        // Assert
+        if (expectedCode is null)
+        {
+            Assert.Null(error);
+        }
+        else
+        {
+            var fleetError = Assert.IsType<FleetException>(error);
+            Assert.Equal(expectedCode, fleetError.Code);
+            Assert.Equal("T-0001 requires a PASS verification", fleetError.Message);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, TaskRisk.Standard, null)]
+    [InlineData(false, TaskRisk.Trivial, null)]
+    [InlineData(true, TaskRisk.Trivial, null)]
+    [InlineData(true, TaskRisk.Standard, "invalid_force")]
+    [InlineData(true, TaskRisk.Risky, "invalid_force")]
+    public void RequireForceAcceptsForceOnlyForTrivialRisk(
+        bool force,
+        TaskRisk risk,
+        string? expectedCode)
+    {
+        // Arrange
+        // The force flag and risk come from the table row.
+
+        // Act
+        var error = Record.Exception(() => FinishRules.RequireForce(force, risk));
+
+        // Assert
+        if (expectedCode is null)
+        {
+            Assert.Null(error);
+        }
+        else
+        {
+            var fleetError = Assert.IsType<FleetException>(error);
+            Assert.Equal(expectedCode, fleetError.Code);
+            Assert.Equal("--force is only allowed on trivial-risk tasks", fleetError.Message);
+        }
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("  \n\t")]
+    public void RequireCleanWorktreeAcceptsBlankPorcelainStatus(string? porcelainStatus)
+    {
+        // Arrange
+        // The porcelain status comes from the table row.
+
+        // Act
+        var error = Record.Exception(() => FinishRules.RequireCleanWorktree(porcelainStatus));
+
+        // Assert
+        Assert.Null(error);
+    }
+
+    [Theory]
+    [InlineData(" M file\n")]
+    [InlineData("?? file\n")]
+    public void RequireCleanWorktreeRejectsADirtyPorcelainStatus(string porcelainStatus)
+    {
+        // Arrange
+        // The porcelain status comes from the table row.
+
+        // Act
+        var error = Assert.Throws<FleetException>(
+            () => FinishRules.RequireCleanWorktree(porcelainStatus));
+
+        // Assert
+        Assert.Equal("dirty_worktree", error.Code);
+        Assert.Equal("worktree has uncommitted changes", error.Message);
+    }
+
+    [Theory]
+    [InlineData(null, "abc", null)]
+    [InlineData("  ", "abc", null)]
+    [InlineData("abc", "abc", null)]
+    [InlineData("abc", null, null)]
+    [InlineData("abc", "", null)]
+    [InlineData("abc", "def", "candidate_moved")]
+    [InlineData(" abc ", "abc", "candidate_moved")]
+    public void RequireHeadUnmovedAcceptsOnlyTheReviewedHeadOrNoActualHead(
+        string? reviewedHead,
+        string? actualHead,
+        string? expectedCode)
+    {
+        // Arrange
+        // The reviewed and actual heads come from the table row.
+
+        // Act
+        var error = Record.Exception(
+            () => FinishRules.RequireHeadUnmoved(reviewedHead, actualHead));
+
+        // Assert
+        if (expectedCode is null)
+        {
+            Assert.Null(error);
+        }
+        else
+        {
+            var fleetError = Assert.IsType<FleetException>(error);
+            Assert.Equal(expectedCode, fleetError.Code);
+            Assert.Equal("worktree moved after review", fleetError.Message);
+        }
     }
 }
