@@ -304,27 +304,46 @@ internal sealed class FleetEngineFactory : IEngineFactory
             new FleetBoardReviewsPort(root, _clock, _boards, _probe, _fileSystem),
             new FleetInitializerPort(_stores, _boardGitProbe, _fileSystem, _clock),
             new FleetQuotaPort(_processRunner, _clock, _fileSystem),
-            _backupPorts is null ? CreateBackupPort(root) : _backupPorts(root),
+            _backupPorts is null ? CreateBackupPort(root, _fileSystem) : _backupPorts(root),
             _importPorts is null ? CreateImportPort(root, _fileSystem) : _importPorts(root)));
 
-    internal static IEngineBackupPort CreateBackupPort(string root) =>
-        new FleetBackupPort(
+    internal static IEngineBackupPort CreateBackupPort(string root, IFleetFileSystem? fileSystem = null)
+    {
+        var files = fileSystem ?? new SystemFleetFileSystem();
+        return new FleetBackupPort(
             new ExportFleetHandler(
                 new FleetBackupSource(),
                 new SqliteBoardSnapshotPort(),
                 new SqliteBackupAttachmentReader()),
             new ZipBackupArchive(),
-            root);
+            root,
+            new FileBackupLock(files),
+            new FileBackupRestoreJournalStore(files));
+    }
 
-    internal static IEngineImportPort CreateImportPort(string root, IFleetFileSystem fileSystem) =>
-        new FleetImportPort(
+    internal static IEngineImportPort CreateImportPort(string root, IFleetFileSystem fileSystem)
+    {
+        var reader = new ZipBackupArchiveReader(fileSystem);
+        var validator = new BackupArchiveValidator();
+        var stagedBoards = new SqliteBackupStagedBoardValidator(fileSystem);
+        var locks = new FileBackupLock(fileSystem);
+        var journal = new FileBackupRestoreJournalStore(fileSystem);
+        var replaceTarget = new SqliteBoardReplaceTarget(fileSystem, journal, stagedBoards);
+        return new FleetImportPort(
             new ImportFleetHandler(
-                new ZipBackupArchiveReader(fileSystem),
-                new BackupArchiveValidator(),
-                new SqliteBackupStagedBoardValidator(fileSystem),
-                new SqliteBoardImportTarget(fileSystem),
-                new FileBackupLock(fileSystem)),
-            root);
+                reader,
+                validator,
+                stagedBoards,
+                new SqliteBoardImportTarget(fileSystem, replaceTarget),
+                locks),
+            root,
+            new RestoreFleetHandler(
+                reader,
+                validator,
+                stagedBoards,
+                replaceTarget,
+                locks));
+    }
 }
 
 internal sealed record EnginePorts(
@@ -1557,8 +1576,13 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
     {
         var import = ports.Import
                      ?? throw new FleetException("backup import is not configured", "backup_unavailable");
-        return import.Import(Required(parameters, "archive"));
+        return import.Import(Required(parameters, "archive"), ReplaceRequested(parameters));
     }
+
+    // The plugin tool exposes only the canonical replace option; force stays
+    // an accepted engine-dispatch alias for existing command-line callers.
+    private static bool ReplaceRequested(JsonElement parameters) =>
+        (ParamBool(parameters, "replace") ?? false) || (ParamBool(parameters, "force") ?? false);
 
     private static bool Has(JsonElement parameters, string name) =>
         parameters.ValueKind == JsonValueKind.Object && parameters.TryGetProperty(name, out _);
@@ -2823,28 +2847,54 @@ internal interface IEngineBackupPort
 internal sealed class FleetBackupPort(
     ExportFleetHandler handler,
     IBackupArchiveWriter writer,
-    string root) : IEngineBackupPort
+    string root,
+    IBackupLock? locks = null,
+    IBackupRestoreJournalStore? journal = null) : IEngineBackupPort
 {
     public ExportFleetResult Export(string archive, bool includeConfig) =>
-        FleetBackupExport.Execute(
-            archive,
-            new ExportFleetQuery { Root = root, IncludeConfig = includeConfig },
-            handler,
-            writer);
+        locks is null
+            ? FleetBackupExport.Execute(
+                archive,
+                new ExportFleetQuery { Root = root, IncludeConfig = includeConfig },
+                handler,
+                writer)
+            : FleetBackupExport.Execute(
+                archive,
+                new ExportFleetQuery { Root = root, IncludeConfig = includeConfig },
+                handler,
+                writer,
+                locks,
+                journal);
 }
 
 internal interface IEngineImportPort
 {
-    ImportFleetResult Import(string archive);
+    ImportFleetResult Import(string archive, bool replace = false);
 }
 
 internal sealed class FleetImportPort(
     ImportFleetHandler handler,
-    string root) : IEngineImportPort
+    string root,
+    RestoreFleetHandler? replace = null) : IEngineImportPort
 {
-    public ImportFleetResult Import(string archive) =>
-        FleetBackupImport.Execute(
+    public ImportFleetResult Import(string archive, bool replaceMode = false)
+    {
+        if (!replaceMode)
+        {
+            return FleetBackupImport.Execute(
+                archive,
+                new ImportFleetQuery { Root = root },
+                handler);
+        }
+
+        if (replace is null)
+        {
+            throw new FleetException("backup restore is not configured", "backup_unavailable");
+        }
+
+        return FleetBackupRestore.Execute(
             archive,
-            new ImportFleetQuery { Root = root },
-            handler);
+            new RestoreFleetQuery { Root = root, Replace = true },
+            replace);
+    }
 }

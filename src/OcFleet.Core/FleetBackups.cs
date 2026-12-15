@@ -270,12 +270,45 @@ public static class FleetBackupExport
         ExportFleetHandler handler,
         IBackupArchiveWriter writer)
     {
+        ValidateArchive(archive);
+        var plan = handler.Execute(query);
+        return WriteResult(archive, plan, writer);
+    }
+
+    public static ExportFleetResult Execute(
+        string archive,
+        ExportFleetQuery query,
+        ExportFleetHandler handler,
+        IBackupArchiveWriter writer,
+        IBackupLock locks,
+        IBackupRestoreJournalStore? journal = null)
+    {
+        ValidateArchive(archive);
+        using var held = locks.Acquire(query.Root);
+        if (journal?.Read(query.Root) is not null)
+        {
+            throw new FleetException(
+                "an interrupted restore is pending; run replace restore to recover it",
+                "restore_failed");
+        }
+
+        var plan = handler.Execute(query);
+        return WriteResult(archive, plan, writer);
+    }
+
+    private static void ValidateArchive(string archive)
+    {
         if (string.IsNullOrWhiteSpace(archive))
         {
             throw new FleetException("archive path is required", "invalid_params");
         }
+    }
 
-        var plan = handler.Execute(query);
+    private static ExportFleetResult WriteResult(
+        string archive,
+        ExportFleetPlan plan,
+        IBackupArchiveWriter writer)
+    {
         writer.Write(archive, plan);
         return new ExportFleetResult
         {
@@ -323,6 +356,11 @@ public interface IBoardImportTarget
     BackupImportTargetState Inspect(string root);
 
     void Apply(string root, string stagingRoot, BackupImportPlan plan);
+}
+
+public interface IBackupRestoreRecovery
+{
+    void RecoverInterruptedRestore(string root);
 }
 
 public interface IBackupLock
@@ -690,6 +728,11 @@ public sealed class ImportFleetHandler(
         }
 
         using var held = locks.Acquire(query.Root);
+        if (target is IBackupRestoreRecovery recovery)
+        {
+            recovery.RecoverInterruptedRestore(query.Root);
+        }
+
         var state = target.Inspect(query.Root);
         if (!state.IsEmpty)
         {
@@ -736,6 +779,435 @@ public static class FleetBackupImport
         string archive,
         ImportFleetQuery query,
         ImportFleetHandler handler)
+    {
+        if (string.IsNullOrWhiteSpace(archive))
+        {
+            throw new FleetException("archive path is required", "invalid_params");
+        }
+
+        return handler.Execute(archive, query);
+    }
+}
+
+
+public enum RestorePhase
+{
+    Prepared,
+    Stashed,
+    Installed,
+    Verified,
+    Committed,
+    RolledBack,
+}
+
+public sealed record BackupRestoreJournal
+{
+    public const int CurrentSchema = 1;
+
+    public int Schema { get; init; } = CurrentSchema;
+
+    public RestorePhase Phase { get; init; } = RestorePhase.Prepared;
+
+    public IReadOnlyList<string> Paths { get; init; } = [];
+
+    public IReadOnlyList<string> BackedUpPaths { get; init; } = [];
+
+    public BackupRestoreJournal Advance(RestorePhase next)
+    {
+        // Schema 1 stays backward compatible: older journals without backed_up
+        // parse with an empty list, and new journals always persist the paths
+        // that existed before stashing so recovery is idempotent.
+        var allowed = (Phase, next) switch
+        {
+            (RestorePhase.Prepared, RestorePhase.Stashed or RestorePhase.RolledBack) => true,
+            (RestorePhase.Stashed, RestorePhase.Installed or RestorePhase.RolledBack) => true,
+            (RestorePhase.Installed, RestorePhase.Verified or RestorePhase.RolledBack) => true,
+            (RestorePhase.Verified, RestorePhase.Committed or RestorePhase.RolledBack) => true,
+            _ => false,
+        };
+        if (!allowed)
+        {
+            throw new FleetException(
+                $"invalid restore transition from {BackupRestoreJournalCodec.PhaseCode(Phase)} to {BackupRestoreJournalCodec.PhaseCode(next)}",
+                "restore_failed");
+        }
+
+        return this with { Phase = next };
+    }
+}
+
+public static class BackupRestoreJournalCodec
+{
+    private static readonly string[] JournalProperties = ["schema", "phase", "paths"];
+    private static readonly string[] OptionalJournalProperties = ["backed_up"];
+
+    public static string Serialize(BackupRestoreJournal journal)
+    {
+        if (journal is null)
+        {
+            throw Invalid("journal is required");
+        }
+
+        var payload = new
+        {
+            schema = journal.Schema,
+            phase = PhaseCode(journal.Phase),
+            paths = journal.Paths,
+            backed_up = journal.BackedUpPaths,
+        };
+        return JsonSerializer.Serialize(payload, FleetJson.Options);
+    }
+
+    public static BackupRestoreJournal Parse(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            throw Invalid("restore journal is empty");
+        }
+
+        JsonDocument document;
+        try
+        {
+            document = JsonDocument.Parse(json);
+        }
+        catch (JsonException exception)
+        {
+            throw Invalid($"restore journal is not valid JSON: {exception.Message}");
+        }
+
+        using (document)
+        {
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                throw Invalid("restore journal must be a JSON object");
+            }
+
+            EnsureNoDuplicateProperties(root);
+            EnsureExactProperties(root);
+            var schemaElement = root.GetProperty("schema");
+            if (schemaElement.ValueKind != JsonValueKind.Number
+                || !schemaElement.TryGetInt32(out var schema)
+                || schema != BackupRestoreJournal.CurrentSchema)
+            {
+                throw Invalid("unsupported restore journal schema");
+            }
+
+            var phaseElement = root.GetProperty("phase");
+            if (phaseElement.ValueKind != JsonValueKind.String)
+            {
+                throw Invalid("restore phase must be a string");
+            }
+
+            var phase = ParsePhase(phaseElement.GetString());
+            var pathsElement = root.GetProperty("paths");
+            if (pathsElement.ValueKind != JsonValueKind.Array)
+            {
+                throw Invalid("restore paths must be an array");
+            }
+
+            var paths = new List<string>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var item in pathsElement.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.String)
+                {
+                    throw Invalid("restore paths must contain strings");
+                }
+
+                var path = item.GetString()!;
+                if (!IsJournalPath(path))
+                {
+                    throw Invalid($"restore path is not allowed: {path}");
+                }
+
+                if (!seen.Add(path))
+                {
+                    throw Invalid($"duplicate restore path: {path}");
+                }
+
+                paths.Add(path);
+            }
+
+            if (paths.Count == 0)
+            {
+                throw Invalid("restore paths are required");
+            }
+
+            var backedUpPaths = new List<string>();
+            if (root.TryGetProperty("backed_up", out var backedUpElement))
+            {
+                if (backedUpElement.ValueKind != JsonValueKind.Array)
+                {
+                    throw Invalid("restore backed_up paths must be an array");
+                }
+
+                var backedUpSeen = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var item in backedUpElement.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.String)
+                    {
+                        throw Invalid("restore backed_up paths must contain strings");
+                    }
+
+                    var path = item.GetString()!;
+                    if (!IsJournalPath(path))
+                    {
+                        throw Invalid($"restore backed_up path is not allowed: {path}");
+                    }
+
+                    if (!backedUpSeen.Add(path))
+                    {
+                        throw Invalid($"duplicate restore backed_up path: {path}");
+                    }
+
+                    if (!seen.Contains(path))
+                    {
+                        throw Invalid($"restore backed_up path is not listed in paths: {path}");
+                    }
+
+                    backedUpPaths.Add(path);
+                }
+            }
+
+            return new BackupRestoreJournal
+            {
+                Schema = schema,
+                Phase = phase,
+                Paths = paths,
+                BackedUpPaths = backedUpPaths,
+            };
+        }
+    }
+
+    internal static string PhaseCode(RestorePhase phase) =>
+        phase switch
+        {
+            RestorePhase.Prepared => "prepared",
+            RestorePhase.Stashed => "stashed",
+            RestorePhase.Installed => "installed",
+            RestorePhase.Verified => "verified",
+            RestorePhase.Committed => "committed",
+            RestorePhase.RolledBack => "rolled_back",
+            _ => throw Invalid($"unknown restore phase: {phase}"),
+        };
+
+    private static RestorePhase ParsePhase(string? value) =>
+        value switch
+        {
+            "prepared" => RestorePhase.Prepared,
+            "stashed" => RestorePhase.Stashed,
+            "installed" => RestorePhase.Installed,
+            "verified" => RestorePhase.Verified,
+            "committed" => RestorePhase.Committed,
+            "rolled_back" => RestorePhase.RolledBack,
+            _ => throw Invalid($"unknown restore phase: {value}"),
+        };
+
+    private static bool IsJournalPath(string path) =>
+        string.Equals(path, "attachments", StringComparison.Ordinal)
+        || string.Equals(path, $"{FleetBackupFormat.BoardSnapshotPath}-wal", StringComparison.Ordinal)
+        || string.Equals(path, $"{FleetBackupFormat.BoardSnapshotPath}-shm", StringComparison.Ordinal)
+        || string.Equals(path, $"{FleetBackupFormat.BoardSnapshotPath}-journal", StringComparison.Ordinal)
+        || BackupPaths.IsAllowedEntryPath(path, includeConfig: true);
+
+    private static void EnsureNoDuplicateProperties(JsonElement element)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var property in element.EnumerateObject())
+        {
+            if (!seen.Add(property.Name))
+            {
+                throw Invalid($"duplicate restore journal property: {property.Name}");
+            }
+        }
+    }
+
+    private static void EnsureExactProperties(JsonElement element)
+    {
+        foreach (var property in element.EnumerateObject())
+        {
+            if (!JournalProperties.Contains(property.Name, StringComparer.Ordinal)
+                && !OptionalJournalProperties.Contains(property.Name, StringComparer.Ordinal))
+            {
+                throw Invalid($"unexpected restore journal property: {property.Name}");
+            }
+        }
+
+        foreach (var name in JournalProperties)
+        {
+            if (!element.TryGetProperty(name, out _))
+            {
+                throw Invalid($"missing restore journal property: {name}");
+            }
+        }
+    }
+
+    private static FleetException Invalid(string message) =>
+        new($"invalid restore journal: {message}", "restore_failed");
+}
+
+public interface IBackupRestoreJournalStore
+{
+    BackupRestoreJournal? Read(string root);
+
+    void Write(string root, BackupRestoreJournal journal);
+
+    void Delete(string root);
+}
+
+public sealed class FileBackupRestoreJournalStore : IBackupRestoreJournalStore
+{
+    private readonly IFleetFileSystem _files;
+    private readonly string? _restoreDirectory;
+    private readonly bool _caseInsensitive;
+
+    public FileBackupRestoreJournalStore(IFleetFileSystem files)
+        : this(files, null, FleetRoot.CaseInsensitivePaths)
+    {
+    }
+
+    internal FileBackupRestoreJournalStore(IFleetFileSystem files, string restoreDirectory)
+        : this(files, restoreDirectory, FleetRoot.CaseInsensitivePaths)
+    {
+    }
+
+    internal FileBackupRestoreJournalStore(
+        IFleetFileSystem files,
+        string? restoreDirectory,
+        bool caseInsensitive)
+    {
+        _files = files;
+        _restoreDirectory = restoreDirectory;
+        _caseInsensitive = caseInsensitive;
+    }
+
+    private string RestoreDirectory(string root) =>
+        _restoreDirectory ?? FleetRoot.BackupRestoreDirectory(root);
+
+    public BackupRestoreJournal? Read(string root)
+    {
+        var path = FleetRoot.BackupRestoreJournalPath(root, RestoreDirectory(root), _caseInsensitive);
+        var text = OptionalReads.ReadAllText(_files, path);
+        return text is null ? null : BackupRestoreJournalCodec.Parse(text);
+    }
+
+    public void Write(string root, BackupRestoreJournal journal)
+    {
+        var restoreDirectory = RestoreDirectory(root);
+        var path = FleetRoot.BackupRestoreJournalPath(root, restoreDirectory, _caseInsensitive);
+        var temporary = $"{path}.tmp-{Guid.NewGuid():N}";
+        try
+        {
+            _files.CreatePrivateDirectory(restoreDirectory);
+            _files.WriteAllText(temporary, BackupRestoreJournalCodec.Serialize(journal));
+            _files.Move(temporary, path);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            TryDeleteTemporary(temporary);
+            throw new FleetException(
+                $"cannot write restore journal: {exception.Message}",
+                "restore_failed");
+        }
+    }
+
+    public void Delete(string root)
+    {
+        var path = FleetRoot.BackupRestoreJournalPath(root, RestoreDirectory(root), _caseInsensitive);
+        try
+        {
+            _files.DeleteFile(path);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            throw new FleetException(
+                $"cannot remove restore journal: {exception.Message}",
+                "restore_failed");
+        }
+    }
+
+    private void TryDeleteTemporary(string temporary)
+    {
+        try
+        {
+            _files.DeleteFile(temporary);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            // Preserve the original journal write failure.
+        }
+    }
+}
+
+public sealed record RestoreFleetQuery
+{
+    public required string Root { get; init; }
+    public bool Replace { get; init; }
+}
+
+public sealed class RestoreFleetHandler(
+    IBackupArchiveReader reader,
+    BackupArchiveValidator validator,
+    IBackupStagedBoardValidator stagedBoards,
+    IBoardReplaceTarget target,
+    IBackupLock locks)
+{
+    public ImportFleetResult Execute(string archive, RestoreFleetQuery query)
+    {
+        if (string.IsNullOrWhiteSpace(query.Root))
+        {
+            throw new FleetException("root is required", "invalid_params");
+        }
+
+        using var held = locks.Acquire(query.Root);
+        target.RecoverInterruptedRestore(query.Root);
+        var state = target.Inspect(query.Root);
+        if (!state.IsEmpty && !query.Replace)
+        {
+            throw new FleetException(
+                "target fleet root is not empty; pass replace: true to overwrite it",
+                "target_not_empty");
+        }
+
+        var staging = FleetRoot.BackupStagingPath(query.Root);
+        try
+        {
+            var contents = reader.Read(archive);
+            var plan = validator.Validate(contents);
+            reader.Extract(plan, staging);
+            stagedBoards.Validate(staging, plan);
+            target.ApplyReplace(query.Root, staging, plan);
+            return new ImportFleetResult
+            {
+                Archive = archive,
+                Schema = plan.Manifest.Schema,
+                Format = plan.Manifest.Format,
+                IncludesConfig = plan.Manifest.IncludesConfig,
+                Warnings = plan.Manifest.Warnings,
+                Entries = plan.Manifest.Entries,
+            };
+        }
+        finally
+        {
+            try
+            {
+                reader.CleanupStaging(staging);
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                // Cleanup is best effort and must not mask the restore result or failure.
+            }
+        }
+    }
+}
+
+public static class FleetBackupRestore
+{
+    public static ImportFleetResult Execute(
+        string archive,
+        RestoreFleetQuery query,
+        RestoreFleetHandler handler)
     {
         if (string.IsNullOrWhiteSpace(archive))
         {
