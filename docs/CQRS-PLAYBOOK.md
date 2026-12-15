@@ -1,10 +1,10 @@
-# CQRS playbook for fleet-built systems
+# CQRS playbook for new and existing systems
 
-This playbook is portable. It describes a design discipline, not a framework or
-a library dependency, so the same rules apply to the fleet's own codebase and to
-external systems it designs or modifies. The examples are drawn from the
-oc-fleet reference slices and cite the repository-relative file or test that
-demonstrates each claim.
+Audience: software developers and reviewers designing, refactoring, or reviewing
+read and write paths. This playbook is portable: it describes a design
+discipline, not a framework or a library dependency, so the same rules apply to
+any codebase. The examples are drawn from the oc-fleet reference slices and cite
+the repository-relative file or test that demonstrates each claim.
 
 CQRS here means a narrow, in-process separation of reads from writes:
 
@@ -19,9 +19,9 @@ CQRS here means a narrow, in-process separation of reads from writes:
 - **Composition roots** choose the adapters and construct the handlers.
 
 The discipline is adopted together with the boundary-testing and
-Dependency-Inversion-Principle (DIP) program, never as a parallel architecture.
-Sections 7 through 10 map the playbook to project rules R-0003, R-0004, and
-R-0011 and cite the executable evidence.
+Dependency-Inversion-Principle (DIP) practices, never as a parallel
+architecture. Sections 7 through 10 connect the playbook to those practices and
+cite the executable evidence.
 
 ## 1. The two paths
 
@@ -321,7 +321,7 @@ inheritance-based reuse to obtain a handler or a port. These hide the dependency
 graph from the architecture guard and from the reader. Inject the collaborator
 through the constructor and choose the implementation at the root.
 
-## 7. Testing the boundary (R-0003)
+## 7. Testing the boundary
 
 Every new or changed test is classified as exactly one of four kinds. The full
 definitions are in `docs/TESTING.md`; the CQRS application is:
@@ -521,13 +521,13 @@ Record it as its own design decision with:
 The decision is reviewed like any other boundary. A projection that appears
 inside a handler without this record is a defect.
 
-## 10. Rule map
+## 10. Requirement map
 
-| Rule | What it requires | Where this playbook applies it | Executable evidence |
+| Requirement | What it requires | Where this playbook applies it | Executable evidence |
 | --- | --- | --- | --- |
-| **R-0011** — separate reads from writes with CQRS | Commands mutate through narrow command handlers and write ports; queries return read models through separate query ports and never mutate; handlers are injected at composition roots; read models may be in-process projections; a separate read store requires its own decision | Sections 1-6 and 9 | `src/OcFleet.Core/FleetCommands.cs`, `src/OcFleet.Core/FleetReadModels.cs`, `src/OcFleet.Cli/Program.cs`, `plugin/src/ports.ts`, `plugin/src/server.ts`; `tests/OcFleet.Tests/ArchitectureGuardrailTests.cs` |
-| **R-0004** — depend on narrow abstractions and compose at entry points | Production code depends on narrow abstractions at external boundaries; implementation choices live at composition roots; inject collaborators; no service locator, singleton, static mutable state, or inheritance-based reuse; wrap third-party APIs and test the adapter at the real boundary | Sections 5 and 6 | The ports and adapters in `src/OcFleet.Core/FleetReadModels.cs` and `src/OcFleet.Core/FleetCommands.cs`; the composition in `src/OcFleet.Cli/Composition.cs` and `src/OcFleet.Cli/Program.cs`; the wrapped host in `plugin/src/ports.ts`; the pure-core/adapter split in `plugin/boundary-manifest.json`, `plugin/eslint.config.js`, and `plugin/test/boundary-guard.test.ts`; the guardrail's concrete-implementer and dependency checks in `tests/OcFleet.Tests/ArchitectureGuardrailTests.cs` |
-| **R-0003** — classify boundary tests | Every new or changed test is exactly one of state-based unit/microtest, collaboration, contract, or true external-boundary integration; integration tests stay thin; contract tests check semantics; do not mock unowned types | Section 7 | `tests/OcFleet.Tests/BoardCommandCoverageTests.cs`, `tests/OcFleet.Tests/BoardQueryCoverageTests.cs`, `tests/OcFleet.Tests/ArchitectureGuardrailTests.cs`, `plugin/test/contracts/session-client.ts`, `plugin/test/contracts/README.md` |
+| **Separate reads from writes with CQRS** | Commands mutate through narrow command handlers and write ports; queries return read models through separate query ports and never mutate; handlers are injected at composition roots; read models may be in-process projections; a separate read store requires its own decision | Sections 1-6 and 9 | `src/OcFleet.Core/FleetCommands.cs`, `src/OcFleet.Core/FleetReadModels.cs`, `src/OcFleet.Cli/Program.cs`, `plugin/src/ports.ts`, `plugin/src/server.ts`; `tests/OcFleet.Tests/ArchitectureGuardrailTests.cs` |
+| **Depend on narrow abstractions and compose at entry points** | Production code depends on narrow abstractions at external boundaries; implementation choices live at composition roots; inject collaborators; no service locator, singleton, static mutable state, or inheritance-based reuse; wrap third-party APIs and test the adapter at the real boundary | Sections 5 and 6 | The ports and adapters in `src/OcFleet.Core/FleetReadModels.cs` and `src/OcFleet.Core/FleetCommands.cs`; the composition in `src/OcFleet.Cli/Composition.cs` and `src/OcFleet.Cli/Program.cs`; the wrapped host in `plugin/src/ports.ts`; the pure-core/adapter split in `plugin/boundary-manifest.json`, `plugin/eslint.config.js`, and `plugin/test/boundary-guard.test.ts`; the guardrail's concrete-implementer and dependency checks in `tests/OcFleet.Tests/ArchitectureGuardrailTests.cs` |
+| **Classify boundary tests** | Every new or changed test is exactly one of state-based unit/microtest, collaboration, contract, or true external-boundary integration; integration tests stay thin; contract tests check semantics; do not mock unowned types | Section 7 | `tests/OcFleet.Tests/BoardCommandCoverageTests.cs`, `tests/OcFleet.Tests/BoardQueryCoverageTests.cs`, `tests/OcFleet.Tests/ArchitectureGuardrailTests.cs`, `plugin/test/contracts/session-client.ts`, `plugin/test/contracts/README.md` |
 
 ## 11. Applying the playbook to a new system
 

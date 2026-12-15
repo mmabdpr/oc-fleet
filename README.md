@@ -363,7 +363,7 @@ depends on a write path and a command that bypasses its write port. Verifiers
 run the named guardrail and fail when it is missing or skipped. The fields work
 the same in any language: a module boundary, interface, trait, or protocol
 counts as a port. See [`docs/CQRS.md`](docs/CQRS.md) for the checklist, a sample
-external task, and a worked review.
+declaration, and a worked review.
 
 ## Boundary-testing declarations
 
@@ -392,7 +392,7 @@ the declared boundary tests and the named guardrail; a missing, skipped, or
 excluded boundary test is a failure. The fields are language-neutral: an
 interface, trait, protocol, or module boundary counts as a port. See
 [`docs/BOUNDARY-PLAYBOOK.md`](docs/BOUNDARY-PLAYBOOK.md) for the four test
-kinds, ports and adapters, contract suites, a sample external task, and worked
+kinds, ports and adapters, contract suites, a sample declaration, and worked
 reviews.
 
 ## Autonomy policy
@@ -896,8 +896,8 @@ closes remote items, never creates a board, never overwrites unmapped fields,
 and imports new remote issues into **Backlog**, never Ready. A remote Done is a
 conflict unless Fleet has merged delivery evidence. `fleet_sync_status` reports
 links, last run, and conflicts; `fleet_sync_disable` stops syncing and leaves
-the remote untouched. See `docs/BOARD_SYNC.md` for the full reconciliation
-model.
+the remote untouched. See [docs/BOARD_SYNC.md](docs/BOARD_SYNC.md) for the full
+reconciliation model.
 
 ## Acknowledgements
 

@@ -1,13 +1,16 @@
 # Local installation
 
+Audience: oc-fleet users and contributors installing, updating, backing up, or
+troubleshooting the local OpenCode plugin and engine.
+
 The repository checkout is for development only. The OpenCode plugin that
 actually runs must be a local release installed outside the checkout, so a
 branch switch, worktree removal, or uncommitted edit cannot change the running
 plugin.
 
-## Milestone release and install
+## Install a local release
 
-At a relatively safe milestone, run this from the repository root:
+Install or update a local release by running this from the repository root:
 
 ```sh
 ./install.sh
@@ -118,11 +121,11 @@ After installing a new local release:
    directory, not inside the repository checkout.
 
 The script itself only creates/updates files and prints the config shape; the
-manual `/reload` or service restart is the rollout step.
+manual `/reload` or service restart activates the installed release.
 
-## Rolling out a shared engine fix
+## Updating a running installation
 
-To make a shared plugin or engine fix active in the running fleet:
+To make a plugin or engine fix active in the running fleet:
 
 1. Run the installer from a clean checkout of the revision that contains the
    fix:
@@ -150,17 +153,17 @@ To make a shared plugin or engine fix active in the running fleet:
    ls -l "$HOME/.local/share/oc-fleet/engine/oc-fleet-engine.dll"
    ```
 
-4. For a shared delivery fix, verify in a generic workspace with a local bare
-   remote: create a reviewed branch, push an earlier head to the remote,
-   rewrite the local branch so the reviewed head does not descend from that
-   remote head, then call `fleet_deliver`. The delivery must force-push with a
-   lease and complete without a manual `git push`.
+4. When a fix affects remote delivery, verify it in a generic workspace with a
+   local bare remote: create a reviewed branch, push an earlier head to the
+   remote, rewrite the local branch so the reviewed head does not descend from
+   that remote head, then call `fleet_deliver`. The delivery must force-push
+   with a lease and complete without a manual `git push`.
 
-## Backup, rollout, and restore
+## Backup, upgrade, and restore
 
 Backup and restore are shared plugin/engine operations, not per-project config,
 so a generic workspace with no project-specific configuration gets the same
-`fleet_export` and `fleet_import` tools after rollout. The development CLI
+`fleet_export` and `fleet_import` tools after an upgrade. The development CLI
 (in a checkout, `dotnet run --project src/OcFleet.Cli -c Release -- <command>`)
 exposes the same commands and options:
 
@@ -170,7 +173,7 @@ fleetctl import backup.zip --verify-only
 fleetctl import backup.zip --root ./restored-project --replace
 ```
 
-Before a rollout, take a one-command backup of each project and verify it with
+Before an upgrade, take a one-command backup of each project and verify it with
 `fleetctl import backup.zip --verify-only` (or `fleet_import` with
 `verify_only: true`). The archive contains the board snapshot, durable rules,
 reviews, archives, deliveries, postmortems, sync state, and attachments; it
@@ -180,7 +183,7 @@ and warns that it may contain local model identifiers and machine paths. See
 [`README.md`](../README.md#backup-and-restore) for the format, limits, and
 stable errors.
 
-Rollout order:
+Upgrade order:
 
 1. Run `./install.sh` from the repository root to publish and install the local
    release (never point OpenCode at the checkout).
@@ -190,7 +193,7 @@ Rollout order:
    [Reload and verify](#reload-and-verify), then open a generic workspace and
    check the board and backup tools are available.
 
-To restore after a rollout, verify the archive, stop automatic ticks or close
+To restore after an upgrade, verify the archive, stop automatic ticks or close
 the board session on the target project, and run
 `fleetctl import backup.zip --root <project> --replace` (or `fleet_import` with
 `replace: true`). Replace validates the archive and staged SQLite board before

@@ -1,5 +1,8 @@
 # CQRS reference skeleton
 
+Audience: developers adopting read/write separation in a new system, or checking
+the CQRS playbook's recommendations against runnable code.
+
 A small, self-contained skeleton for the design in
 [`docs/CQRS-PLAYBOOK.md`](../../CQRS-PLAYBOOK.md). Copy the stack you need into
 a new system; nothing here references an oc-fleet project, NuGet package, or
@@ -48,9 +51,9 @@ dotnet test CqrsSkeleton.Tests/CqrsSkeleton.Tests.csproj \
   -p:ThresholdStat=total
 ```
 
-`Directory.Build.props` in the fixture sets the fleet C# stack (net11.0, C# 15,
-nullable enabled, warnings as errors) without importing the repository's build
-props. The package lock files pin the test toolchain.
+`Directory.Build.props` in the fixture sets the .NET 11 / C# 15 stack (net11.0,
+C# 15, nullable enabled, warnings as errors) without importing the
+repository's build props. The package lock files pin the test toolchain.
 
 The architecture guard is `ArchitectureGuardrail` in the test project. It reads
 the constructor dependency graph with reflection:
