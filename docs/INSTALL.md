@@ -120,6 +120,49 @@ After installing a new local release:
 The script itself only creates/updates files and prints the config shape; the
 manual `/reload` or service restart is the rollout step.
 
+## Backup, rollout, and restore
+
+Backup and restore are shared plugin/engine operations, not per-project config,
+so a generic workspace with no project-specific configuration gets the same
+`fleet_export` and `fleet_import` tools after rollout. The development CLI
+(in a checkout, `dotnet run --project src/OcFleet.Cli -c Release -- <command>`)
+exposes the same commands and options:
+
+```sh
+fleetctl export backup.zip --root .
+fleetctl import backup.zip --verify-only
+fleetctl import backup.zip --root ./restored-project --replace
+```
+
+Before a rollout, take a one-command backup of each project and verify it with
+`fleetctl import backup.zip --verify-only` (or `fleet_import` with
+`verify_only: true`). The archive contains the board snapshot, durable rules,
+reviews, archives, deliveries, postmortems, sync state, and attachments; it
+excludes worktrees, logs, caches, locks, loop/pause runtime state, and restore
+scratch. `config.json` is optional with `include_config` / `--include-config`
+and warns that it may contain local model identifiers and machine paths. See
+[`README.md`](../README.md#backup-and-restore) for the format, limits, and
+stable errors.
+
+Rollout order:
+
+1. Run `./install.sh` from the repository root to publish and install the local
+   release (never point OpenCode at the checkout).
+2. Run `/reload`; if the service keeps the previous modules, run
+   `opencode service restart` or restart the OpenCode app.
+3. Confirm the installed release files and config entry as in
+   [Reload and verify](#reload-and-verify), then open a generic workspace and
+   check the board and backup tools are available.
+
+To restore after a rollout, verify the archive, stop automatic ticks or close
+the board session on the target project, and run
+`fleetctl import backup.zip --root <project> --replace` (or `fleet_import` with
+`replace: true`). Replace validates the archive and staged SQLite board before
+writing, uses a per-root lock and journal, and recovers an interrupted replace
+on the next attempt. Reopen the project, confirm the board and attachments load,
+then reload if needed. Restore only from a verified archive; corrupt or
+incompatible archives fail with stable error codes before any target write.
+
 ## Side-panel toggle limitations in OpenCode Desktop 2.5.1
 
 The top-right side-panel/review toggle belongs to OpenCode Desktop, not this

@@ -19,6 +19,12 @@ internal static class Composition
         var roots = new FleetRootLocator(git, fileSystem);
         var clock = new SystemClock();
         var boards = new SqliteBoardSource(git, processes, delivery, fileSystem, clock);
+        var backupReader = new ZipBackupArchiveReader(fileSystem);
+        var backupValidator = new BackupArchiveValidator();
+        var backupStagedBoards = new SqliteBackupStagedBoardValidator(fileSystem);
+        var backupLocks = new FileBackupLock(fileSystem);
+        var backupJournal = new FileBackupRestoreJournalStore(fileSystem);
+        var backupReplaceTarget = new SqliteBoardReplaceTarget(fileSystem, backupJournal, backupStagedBoards);
         return new CliHost(
             console,
             environment,
@@ -26,6 +32,28 @@ internal static class Composition
             new FleetBoardSource(roots, boards),
             new FleetInitializerAdapter(git, fileSystem, clock),
             new FleetQuotaProbe(processes, clock, fileSystem),
-            new SystemDoctorProbe(git, fileSystem, clock));
+            new SystemDoctorProbe(git, fileSystem, clock),
+            new FleetBackupQueryAdapter(
+                new ExportFleetHandler(
+                    new FleetBackupSource(),
+                    new SqliteBoardSnapshotPort(),
+                    new SqliteBackupAttachmentReader()),
+                new VerifyFleetHandler(backupReader, backupValidator),
+                new ZipBackupArchive(),
+                backupLocks,
+                backupJournal),
+            new FleetBackupCommandAdapter(
+                new ImportFleetHandler(
+                    backupReader,
+                    backupValidator,
+                    backupStagedBoards,
+                    new SqliteBoardImportTarget(fileSystem, backupReplaceTarget),
+                    backupLocks),
+                new RestoreFleetHandler(
+                    backupReader,
+                    backupValidator,
+                    backupStagedBoards,
+                    backupReplaceTarget,
+                    backupLocks)));
     }
 }

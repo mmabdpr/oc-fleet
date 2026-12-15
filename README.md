@@ -672,10 +672,82 @@ fleet_archive({ "id": "T-0001", "reason": "completed and integrated" })
 fleet_gc({})
 fleet_stats({})
 fleet_doctor({})
+fleet_export({ "archive": "backup.zip" })
+fleet_import({ "archive": "backup.zip", "verify_only": true })
+fleet_import({ "archive": "backup.zip", "replace": true })
 ```
 
 The engine-driven loop starts automatically while the plugin is loaded. It uses
 the same board-driven check and does not require `fleetd`.
+
+### Backup and restore
+
+The plugin tools and the optional development CLI share one archive format,
+validation pipeline, and restore path. From the CLI in a checkout (for example
+`dotnet run --project src/OcFleet.Cli -c Release -- <command>`, or the built
+`fleetctl` command), backup and restore are one command each:
+
+```sh
+fleetctl export backup.zip --root .
+fleetctl import backup.zip --verify-only
+fleetctl import backup.zip --root ./restored-project
+fleetctl import backup.zip --root ./restored-project --replace
+```
+
+`export` accepts `--include-config`; `import` accepts `--replace` for a
+non-empty target and `--verify-only` to inspect an archive without resolving or
+modifying any target. The plugin exposes the same operations as
+`fleet_export` (`archive`, `include_config`) and `fleet_import` (`archive`,
+`replace`, `verify_only`); both route through the engine and produce the same
+results and stable error codes.
+
+An archive is a portable zip with a deterministic manifest:
+
+- `manifest.json` — schema `1`, format `oc-fleet-backup`, `includes_config`,
+  warnings, and sorted entries with relative path, byte size, and SHA-256.
+- `board.sqlite3` — a consistent SQLite snapshot of the board database.
+- Durable file state under `.fleet/`: `rules.json`, `RULES.md`,
+  `rules-review.json`, `board-review.json`, `archives.json`,
+  `deliveries.json`, `postmortems.json`, `POSTMORTEMS.md`, and
+  `sync/config.json`, `sync/links.json`, `sync/events.jsonl`, and
+  `sync/state.json`.
+- `attachments/<task-id>/<attachment-id>` — attachment bytes referenced by the
+  board snapshot, preserving relative `storage_path` values.
+- `config.json` — only when explicitly requested with `include_config` /
+  `--include-config`. It carries the warning `config.json may contain local
+  model identifiers and machine paths`, and is never included by default.
+
+Ephemeral and derived state is excluded and never needed to restore a board:
+worktrees and integration checkouts, lock files, logs, caches, loop/pause
+runtime state, restore journals and rollback trees, and temporary staging
+files. Archive bytes are written to a temporary sibling first and moved into
+place only when complete.
+
+Archive verification is read-only: it parses the manifest, checks the schema
+and allowlisted entry paths, verifies byte sizes and SHA-256 checksums within
+the limits, and reports manifest, checksum, and attachment status (`valid` or
+`none`) without extracting into or modifying the target. Limits are 4,096
+entries, 64 MiB per entry, 256 MiB total uncompressed size, 1 MiB manifest, and
+10 MiB per attachment. Incompatible or corrupt bundles fail before any write
+with stable error codes such as `unsupported_backup_schema`,
+`invalid_backup_manifest`, `backup_checksum_mismatch`, `backup_size_mismatch`,
+`backup_limit_exceeded`, `invalid_backup_entry`, `backup_read_failed`, and
+`target_not_empty`.
+
+Import into an empty fleet root extracts and validates the staged SQLite board
+before applying it. A non-empty root is refused unless `replace` / `--replace`
+is passed; replace uses a per-root lock, journal, and rollback tree and recovers
+an interrupted replace on the next attempt. Unrelated local config, sync, and
+loop state are preserved unless the archive includes them. To restore:
+
+1. Verify the archive first (`fleetctl import backup.zip --verify-only` or
+   `fleet_import` with `verify_only: true`).
+2. Stop automatic ticks or close the board session before replacing a live
+   project, and take a fresh backup of the current state if it is still needed.
+3. Import into an empty directory or run replace against the target root.
+4. Reopen the project and confirm the board, rules, and attachments load; reload
+   or restart OpenCode after a rollout as described in
+   [`docs/INSTALL.md`](docs/INSTALL.md).
 
 ## Layout
 
