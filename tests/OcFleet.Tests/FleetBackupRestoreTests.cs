@@ -11,7 +11,7 @@ namespace OcFleet.Tests;
 /// </summary>
 public sealed class FleetBackupRestoreTests
 {
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Theory]
     [InlineData(RestorePhase.Prepared, RestorePhase.Stashed)]
     [InlineData(RestorePhase.Prepared, RestorePhase.RolledBack)]
@@ -35,7 +35,7 @@ public sealed class FleetBackupRestoreTests
         Assert.Equal(journal.Schema, advanced.Schema);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Theory]
     [InlineData(RestorePhase.Prepared, RestorePhase.Installed)]
     [InlineData(RestorePhase.Prepared, RestorePhase.Committed)]
@@ -57,7 +57,7 @@ public sealed class FleetBackupRestoreTests
         Assert.Contains("invalid restore transition", error.Message, StringComparison.Ordinal);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Theory]
     [InlineData(RestorePhase.Prepared, "prepared")]
     [InlineData(RestorePhase.Stashed, "stashed")]
@@ -97,7 +97,7 @@ public sealed class FleetBackupRestoreTests
         Assert.Equal(BackupRestoreJournal.CurrentSchema, parsed.Schema);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void JournalCodecParsesLegacySchemaWithoutBackedUpPaths()
     {
@@ -113,7 +113,7 @@ public sealed class FleetBackupRestoreTests
         Assert.Empty(parsed.BackedUpPaths);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void JournalCodecRejectsANullJournalOnSerialize()
     {
@@ -127,7 +127,7 @@ public sealed class FleetBackupRestoreTests
         Assert.Equal("restore_failed", error.Code);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void JournalCodecRejectsAnUnknownPhaseOnSerialize()
     {
@@ -141,7 +141,7 @@ public sealed class FleetBackupRestoreTests
         Assert.Equal("restore_failed", error.Code);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Theory]
     [InlineData("")]
     [InlineData("   ")]
@@ -178,7 +178,7 @@ public sealed class FleetBackupRestoreTests
         Assert.Equal("restore_failed", error.Code);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void DefaultRestoreJournalPathLivesOnTheTargetVolumeBesideTheFleetDirectory()
     {
@@ -198,7 +198,7 @@ public sealed class FleetBackupRestoreTests
         Assert.EndsWith(".journal", journalPath, StringComparison.Ordinal);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void DefaultRestoreRollbackPathLivesOnTheTargetVolumeBesideTheFleetDirectory()
     {
@@ -218,7 +218,7 @@ public sealed class FleetBackupRestoreTests
         Assert.EndsWith(".rollback", rollbackPath, StringComparison.Ordinal);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void CustomRestoreJournalPathUsesTheProvidedDirectory()
     {
@@ -235,7 +235,7 @@ public sealed class FleetBackupRestoreTests
         Assert.EndsWith(".journal", customJournal, StringComparison.Ordinal);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void CustomRestoreRollbackPathUsesTheProvidedDirectory()
     {
@@ -252,7 +252,7 @@ public sealed class FleetBackupRestoreTests
         Assert.EndsWith(".rollback", customRollback, StringComparison.Ordinal);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void JournalStoreDefaultConstructorTreatsAMissingJournalAsAbsent()
     {
@@ -268,7 +268,7 @@ public sealed class FleetBackupRestoreTests
         Assert.Null(journal);
     }
 
-    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    // Test kind: contract test at the real filesystem boundary.
     [Fact]
     public void JournalStoreReturnsNullWhenTheJournalFileIsMissing()
     {
@@ -286,7 +286,7 @@ public sealed class FleetBackupRestoreTests
         Assert.Null(journal);
     }
 
-    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    // Test kind: contract test at the real filesystem boundary.
     [Fact]
     public void JournalStoreReturnsNullWhenTheRestoreDirectoryIsMissing()
     {
@@ -303,7 +303,7 @@ public sealed class FleetBackupRestoreTests
         Assert.Null(journal);
     }
 
-    // Boundary kind (R-0003): collaboration test with an injected missing-file race.
+    // Test kind: collaboration test with an injected missing-file race.
     [Fact]
     public void JournalStoreTreatsAFileNotFoundRaceAsAnAbsentJournal()
     {
@@ -328,7 +328,7 @@ public sealed class FleetBackupRestoreTests
         Assert.Null(journal);
     }
 
-    // Boundary kind (R-0003): collaboration test with an injected missing-directory race.
+    // Test kind: collaboration test with an injected missing-directory race.
     [Fact]
     public void JournalStoreTreatsADirectoryNotFoundRaceAsAnAbsentJournal()
     {
@@ -353,7 +353,7 @@ public sealed class FleetBackupRestoreTests
         Assert.Null(journal);
     }
 
-    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    // Test kind: contract test at the real filesystem boundary.
     [Fact]
     public void JournalStoreWritesAndReadsJournalAndDeleteRemovesIt()
     {
@@ -382,7 +382,7 @@ public sealed class FleetBackupRestoreTests
         Assert.True(File.Exists(journalPath));
     }
 
-    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    // Test kind: contract test at the real filesystem boundary.
     [Fact]
     public void JournalStoreDeleteRemovesTheJournalMarker()
     {
@@ -401,7 +401,7 @@ public sealed class FleetBackupRestoreTests
         Assert.False(File.Exists(journalPath));
     }
 
-    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    // Test kind: contract test at the real filesystem boundary.
     [Fact]
     public void JournalStoreReadPropagatesInvalidJournalError()
     {
@@ -421,7 +421,7 @@ public sealed class FleetBackupRestoreTests
         Assert.Equal("restore_failed", error.Code);
     }
 
-    // Boundary kind (R-0003): collaboration test with an injected filesystem failure.
+    // Test kind: collaboration test with an injected filesystem failure.
     [Fact]
     public void JournalStoreWrapsWriteFailureAndRemovesTheTemporaryFile()
     {
@@ -445,7 +445,7 @@ public sealed class FleetBackupRestoreTests
         Assert.Empty(Directory.EnumerateFileSystemEntries(restoreDirectory));
     }
 
-    // Boundary kind (R-0003): collaboration test with injected write and cleanup failures.
+    // Test kind: collaboration test with injected write and cleanup failures.
     [Fact]
     public void JournalStoreWritePreservesMoveFailureWhenTemporaryCleanupAlsoFails()
     {
@@ -471,7 +471,7 @@ public sealed class FleetBackupRestoreTests
         Assert.Contains("injected journal move failure", error.Message, StringComparison.Ordinal);
     }
 
-    // Boundary kind (R-0003): collaboration test with an injected filesystem failure.
+    // Test kind: collaboration test with an injected filesystem failure.
     [Fact]
     public void JournalStoreWrapsDeleteFailure()
     {
@@ -493,7 +493,7 @@ public sealed class FleetBackupRestoreTests
         Assert.Contains("injected journal delete failure", error.Message, StringComparison.Ordinal);
     }
 
-    // Boundary kind (R-0003): collaboration test for the locked export wrapper.
+    // Test kind: collaboration test for the locked export wrapper.
     [Fact]
     public void ExportWithLockAcquiresAndReleasesTheSharedLock()
     {
@@ -521,7 +521,7 @@ public sealed class FleetBackupRestoreTests
         Assert.Equal("/exports/fleet.zip", result.Archive);
     }
 
-    // Boundary kind (R-0003): collaboration test for the locked export wrapper.
+    // Test kind: collaboration test for the locked export wrapper.
     [Fact]
     public void ExportWithLockRejectsBlankArchiveBeforeAcquiringTheLock()
     {
@@ -549,7 +549,7 @@ public sealed class FleetBackupRestoreTests
         Assert.Empty(writer.Destinations);
     }
 
-    // Boundary kind (R-0003): collaboration test for the locked export journal guard.
+    // Test kind: collaboration test for the locked export journal guard.
     [Fact]
     public void ExportWithLockRefusesWhileAnInterruptedRestoreJournalIsPending()
     {
@@ -582,7 +582,7 @@ public sealed class FleetBackupRestoreTests
         Assert.Empty(writer.Destinations);
     }
 
-    // Boundary kind (R-0003): collaboration test for the locked export journal guard.
+    // Test kind: collaboration test for the locked export journal guard.
     [Fact]
     public void ExportWithLockProceedsWhenNoRestoreJournalIsPending()
     {
@@ -612,7 +612,7 @@ public sealed class FleetBackupRestoreTests
         Assert.Equal(1, lockPort.Released);
     }
 
-    // Boundary kind (R-0003): state-based unit test for the import target recovery port.
+    // Test kind: state-based unit test for the import target recovery port.
     [Fact]
     public void ImportTargetRecoveryWithoutARecoveryPortIsANoOp()
     {
@@ -628,7 +628,7 @@ public sealed class FleetBackupRestoreTests
         Assert.Null(exception);
     }
 
-    // Boundary kind (R-0003): state-based unit test for the target inspection.
+    // Test kind: state-based unit test for the target inspection.
     [Fact]
     public void ReplaceTargetInspectReportsAnEmptyRoot()
     {
@@ -648,7 +648,7 @@ public sealed class FleetBackupRestoreTests
         Assert.False(empty.DurableStateExists);
     }
 
-    // Boundary kind (R-0003): state-based unit test for the target inspection.
+    // Test kind: state-based unit test for the target inspection.
     [Fact]
     public void ReplaceTargetInspectReportsEveryPartWithoutModifyingTheRoot()
     {
@@ -670,7 +670,7 @@ public sealed class FleetBackupRestoreTests
         Assert.False(populated.IsEmpty);
     }
 
-    // Boundary kind (R-0003): state-based unit test for target inspection branches.
+    // Test kind: state-based unit test for target inspection branches.
     [Fact]
     public void ReplaceTargetInspectTreatsAnEmptyAttachmentsDirectoryAndDurableFileAsEmpty()
     {
@@ -690,7 +690,7 @@ public sealed class FleetBackupRestoreTests
         Assert.True(state.DurableStateExists);
     }
 
-    // Boundary kind (R-0003): collaboration test with a failing journal store.
+    // Test kind: collaboration test with a failing journal store.
     [Fact]
     public void RecoverRethrowsJournalValidationFailure()
     {
@@ -711,7 +711,7 @@ public sealed class FleetBackupRestoreTests
         Assert.Equal("corrupt journal", error.Message);
     }
 
-    // Boundary kind (R-0003): collaboration test with a failing journal store.
+    // Test kind: collaboration test with a failing journal store.
     [Fact]
     public void RecoverWrapsUnexpectedJournalReadFailure()
     {
@@ -732,7 +732,7 @@ public sealed class FleetBackupRestoreTests
         Assert.Contains("cannot read restore journal", error.Message, StringComparison.Ordinal);
     }
 
-    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    // Test kind: contract test at the real filesystem boundary.
     [Fact]
     public void RecoverCleansAStaleRollbackTreeWhenNoJournalExists()
     {
@@ -753,7 +753,7 @@ public sealed class FleetBackupRestoreTests
         Assert.False(File.Exists(FleetRoot.BackupRestoreJournalPath(root, restoreDirectory, false)));
     }
 
-    // Boundary kind (R-0003): collaboration test with an injected delete failure.
+    // Test kind: collaboration test with an injected delete failure.
     [Fact]
     public void RecoverMapsStaleRollbackCleanupFailureToRestoreFailed()
     {
@@ -779,7 +779,7 @@ public sealed class FleetBackupRestoreTests
         Assert.Contains("cannot clean stale restore rollback", error.Message, StringComparison.Ordinal);
     }
 
-    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    // Test kind: contract test at the real filesystem boundary.
     [Fact]
     public void RecoverFinishesCommittedJournalAndKeepsInstalledState()
     {
@@ -808,7 +808,7 @@ public sealed class FleetBackupRestoreTests
         Assert.False(File.Exists(FleetRoot.BackupRestoreJournalPath(root, restoreDirectory, false)));
     }
 
-    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    // Test kind: contract test at the real filesystem boundary.
     [Fact]
     public void RecoverFinishesRolledBackJournalWithoutTouchingTargetState()
     {
@@ -834,7 +834,7 @@ public sealed class FleetBackupRestoreTests
         Assert.False(File.Exists(FleetRoot.BackupRestoreJournalPath(root, restoreDirectory, false)));
     }
 
-    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    // Test kind: contract test at the real filesystem boundary.
     [Fact]
     public void RecoverPreparedJournalRestoresBackupsAndLeavesUnbackedPaths()
     {
@@ -868,7 +868,7 @@ public sealed class FleetBackupRestoreTests
         Assert.False(File.Exists(FleetRoot.BackupRestoreJournalPath(root, restoreDirectory, false)));
     }
 
-    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    // Test kind: contract test at the real filesystem boundary.
     [Fact]
     public void RecoverStashedJournalReplacesInstalledStateAndRestoresBackups()
     {
@@ -903,7 +903,7 @@ public sealed class FleetBackupRestoreTests
         Assert.False(Directory.Exists(rollbackPath));
     }
 
-    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    // Test kind: contract test at the real filesystem boundary.
     [Fact]
     public void RecoverStashedJournalCreatesMissingTargetParentsWhenRestoringBackup()
     {
@@ -931,7 +931,7 @@ public sealed class FleetBackupRestoreTests
         Assert.False(File.Exists(FleetRoot.BackupRestoreJournalPath(root, restoreDirectory, false)));
     }
 
-    // Boundary kind (R-0003): collaboration test with a failing journal write.
+    // Test kind: collaboration test with a failing journal write.
     [Fact]
     public void RecoverWrapsRollbackJournalWriteFailure()
     {
@@ -957,7 +957,7 @@ public sealed class FleetBackupRestoreTests
         Assert.Contains("cannot recover interrupted restore", error.Message, StringComparison.Ordinal);
     }
 
-    // Boundary kind (R-0003): state-based unit test for the replace guard.
+    // Test kind: state-based unit test for the replace guard.
     [Fact]
     public void ApplyReplaceRejectsUnsafePlanEntryBeforeTouchingTarget()
     {
@@ -978,7 +978,7 @@ public sealed class FleetBackupRestoreTests
         Assert.False(Directory.Exists(FleetRoot.FleetDirPath(root)));
     }
 
-    // Boundary kind (R-0003): state-based unit test for plan validation.
+    // Test kind: state-based unit test for plan validation.
     [Fact]
     public void ApplyReplaceRejectsDuplicatePlanEntryBeforeTouchingTarget()
     {
@@ -1000,7 +1000,7 @@ public sealed class FleetBackupRestoreTests
         Assert.False(Directory.Exists(FleetRoot.FleetDirPath(root)));
     }
 
-    // Boundary kind (R-0003): state-based unit test for plan validation.
+    // Test kind: state-based unit test for plan validation.
     [Fact]
     public void ApplyReplaceRejectsMissingStagedEntryBeforeTouchingTarget()
     {
@@ -1021,7 +1021,7 @@ public sealed class FleetBackupRestoreTests
         Assert.False(Directory.Exists(FleetRoot.FleetDirPath(root)));
     }
 
-    // Boundary kind (R-0003): contract test at the real SQLite boundary.
+    // Test kind: contract test at the real SQLite boundary.
     [Fact]
     public void ApplyReplaceWrapsStagedBoardMigrationFailure()
     {
@@ -1042,7 +1042,7 @@ public sealed class FleetBackupRestoreTests
         Assert.False(Directory.Exists(FleetRoot.FleetDirPath(root)));
     }
 
-    // Boundary kind (R-0003): collaboration test with a failing journal store.
+    // Test kind: collaboration test with a failing journal store.
     [Fact]
     public void ApplyReplaceWrapsInitialJournalWriteFailureWithoutTouchingTarget()
     {
@@ -1068,7 +1068,7 @@ public sealed class FleetBackupRestoreTests
         Assert.Equal("old board", File.ReadAllText(FleetRoot.BoardPath(root)));
     }
 
-    // Boundary kind (R-0003): contract test at the real SQLite and filesystem boundary.
+    // Test kind: contract test at the real SQLite and filesystem boundary.
     [Fact]
     public void ApplyReplaceSwapsManagedStateAndPreservesLocalFiles()
     {
@@ -1115,7 +1115,7 @@ public sealed class FleetBackupRestoreTests
         Assert.False(File.Exists(FleetRoot.BackupRestoreJournalPath(root, restoreDirectory, false)));
     }
 
-    // Boundary kind (R-0003): contract test at the real SQLite and filesystem boundary.
+    // Test kind: contract test at the real SQLite and filesystem boundary.
     [Fact]
     public void ApplyReplaceValidatesTheStagedBoardThroughTheDefaultValidator()
     {
@@ -1143,7 +1143,7 @@ public sealed class FleetBackupRestoreTests
         Assert.Equal("new rules", File.ReadAllText(FleetRoot.RulesPath(root)));
     }
 
-    // Boundary kind (R-0003): contract test at the real SQLite and filesystem boundary.
+    // Test kind: contract test at the real SQLite and filesystem boundary.
     [Fact]
     public void ApplyReplaceReplacesConfigAndSyncOnlyWhenArchiveIncludesThem()
     {
@@ -1178,7 +1178,7 @@ public sealed class FleetBackupRestoreTests
         Assert.False(File.Exists(FleetRoot.BackupRestoreJournalPath(root, restoreDirectory, false)));
     }
 
-    // Boundary kind (R-0003): contract test at the real SQLite and filesystem boundary.
+    // Test kind: contract test at the real SQLite and filesystem boundary.
     [Fact]
     public void ApplyReplaceCreatesTheFleetDirectoryForAnEmptyTarget()
     {
@@ -1204,7 +1204,7 @@ public sealed class FleetBackupRestoreTests
         Assert.False(Directory.Exists(Path.Combine(FleetRoot.FleetDirPath(root), AttachmentRules.DirectoryName)));
     }
 
-    // Boundary kind (R-0003): collaboration failure-injection test at the filesystem boundary.
+    // Test kind: collaboration failure-injection test at the filesystem boundary.
     [Fact]
     public void ApplyReplaceRollsBackDatabaseAndAttachmentsWhenASwapMoveFails()
     {
@@ -1255,7 +1255,7 @@ public sealed class FleetBackupRestoreTests
         Assert.False(File.Exists(FleetRoot.BackupRestoreJournalPath(root, restoreDirectory, false)));
     }
 
-    // Boundary kind (R-0003): collaboration failure-injection test at the filesystem boundary.
+    // Test kind: collaboration failure-injection test at the filesystem boundary.
     [Fact]
     public void ApplyReplaceRollsBackDatabaseAndAttachmentsWhenPostVerifyFails()
     {
@@ -1290,7 +1290,7 @@ public sealed class FleetBackupRestoreTests
         Assert.False(File.Exists(J(root, "attachments/T-0002/A-new")));
     }
 
-    // Boundary kind (R-0003): collaboration failure-injection test at the filesystem boundary.
+    // Test kind: collaboration failure-injection test at the filesystem boundary.
     [Fact]
     public void ApplyReplaceRollsBackCreatedDirectoriesWhenAFailureOccursInAnEmptyTarget()
     {
@@ -1334,7 +1334,7 @@ public sealed class FleetBackupRestoreTests
         Assert.False(File.Exists(FleetRoot.BackupRestoreJournalPath(root, restoreDirectory, false)));
     }
 
-    // Boundary kind (R-0003): collaboration failure-injection test at the filesystem boundary.
+    // Test kind: collaboration failure-injection test at the filesystem boundary.
     [Fact]
     public void ApplyReplaceCleansCreatedDirectoriesAndSwallowsCleanupFailure()
     {
@@ -1384,7 +1384,7 @@ public sealed class FleetBackupRestoreTests
         Assert.False(File.Exists(FleetRoot.BoardPath(root)));
     }
 
-    // Boundary kind (R-0003): collaboration failure-injection test at the filesystem boundary.
+    // Test kind: collaboration failure-injection test at the filesystem boundary.
     [Fact]
     public void ApplyReplaceReportsRollbackFailureAndLeavesJournalForRecovery()
     {
@@ -1439,7 +1439,7 @@ public sealed class FleetBackupRestoreTests
         Assert.True(Directory.Exists(rollbackPath));
     }
 
-    // Boundary kind (R-0003): collaboration failure-injection test at the filesystem boundary.
+    // Test kind: collaboration failure-injection test at the filesystem boundary.
     [Fact]
     public void RecoverAfterPartialRollbackRestoresRemainingBackupAndPreservesRestoredPaths()
     {
@@ -1474,7 +1474,7 @@ public sealed class FleetBackupRestoreTests
         Assert.False(File.Exists(FleetRoot.BackupRestoreJournalPath(root, restoreDirectory, false)));
     }
 
-    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    // Test kind: contract test at the real filesystem boundary.
     [Fact]
     public void RecoverAfterPartialRollbackPreservesAllRestoredPathsWhenBackupsAreAlreadyConsumed()
     {
@@ -1506,7 +1506,7 @@ public sealed class FleetBackupRestoreTests
         Assert.False(File.Exists(FleetRoot.BackupRestoreJournalPath(root, restoreDirectory, false)));
     }
 
-    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    // Test kind: contract test at the real filesystem boundary.
     [Fact]
     public void RecoverAfterInjectedRollbackFailureRestoresOriginalBoardAttachmentsAndDurableState()
     {
@@ -1569,7 +1569,7 @@ public sealed class FleetBackupRestoreTests
         Assert.False(File.Exists(FleetRoot.BackupRestoreJournalPath(root, restoreDirectory, false)));
     }
 
-    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    // Test kind: contract test at the real filesystem boundary.
     [Fact]
     public void RecoverWithoutJournalAndRestoreDirectoryIsANoOp()
     {
@@ -1587,7 +1587,7 @@ public sealed class FleetBackupRestoreTests
         Assert.False(Directory.Exists(FleetRoot.BackupRollbackPath(root)));
     }
 
-    // Boundary kind (R-0003): collaboration failure-injection test at the filesystem boundary.
+    // Test kind: collaboration failure-injection test at the filesystem boundary.
     [Fact]
     public void ApplyReplaceSwallowsDefaultRestoreDirectoryCleanupFailure()
     {
@@ -1621,7 +1621,7 @@ public sealed class FleetBackupRestoreTests
         Assert.True(Directory.Exists(restoreDirectory));
     }
 
-    // Boundary kind (R-0003): collaboration failure-injection test with a journal store.
+    // Test kind: collaboration failure-injection test with a journal store.
     [Fact]
     public void ApplyReplaceSwallowsCommittedCleanupFailure()
     {

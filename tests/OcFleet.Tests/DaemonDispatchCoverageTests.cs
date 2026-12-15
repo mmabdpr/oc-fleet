@@ -4,7 +4,7 @@ using OcFleet.Daemon;
 namespace OcFleet.Tests;
 
 /// <summary>
-/// Boundary kinds for the daemon dispatch slice:
+/// Tests in this suite are split by kind:
 /// - collaboration tests drive the daemon host with recording board and tick
 ///   ports and prove read commands use only the query side while tick commands
 ///   use only the command side; they also drive the status source with a

@@ -14,7 +14,7 @@ public sealed class LifecycleCoverageTests
 {
     // --------------------------------------------------------------- claims
 
-    // Boundary kind (R-0003): one-Act collaboration tests through injected
+    // Test kind: one-Act collaboration tests through injected
     // git and filesystem ports. They assert the claim command's persisted
     // state, events, and port messages without spawning git or touching a real
     // worktree. Real-git claim smokes remain in ClaimTask* below.
@@ -337,7 +337,7 @@ public sealed class LifecycleCoverageTests
         Assert.NotNull(claimed.Worktree);
     }
 
-    // Boundary kind (R-0003): one-Act collaboration tests for stale worktree
+    // Test kind: one-Act collaboration tests for stale worktree
     // recovery through injected filesystem and git ports.
     [Fact]
     public void ClaimNextDiscardsAStaleDirectoryThroughInjectedPorts()
@@ -402,7 +402,7 @@ public sealed class LifecycleCoverageTests
             git.RunCalls.Select(call => call.Arguments));
     }
 
-    // Boundary kind (R-0003): one-Act collaboration regression through
+    // Test kind: one-Act collaboration regression through
     // injected git and filesystem ports. Two boards sharing the real SQLite
     // file race to claim two ready tasks; a duplicated claim would collapse
     // the distinct ids or overfill the Doing count.
@@ -841,7 +841,7 @@ public sealed class LifecycleCoverageTests
 
     // --------------------------------------------------------------- submit
 
-    // Boundary kind (R-0003): collaboration test. It drives the board's submit
+    // Test kind: collaboration test. It drives the board's submit
     // command through the injected git and filesystem ports and asserts the
     // persisted review state and submitted event.
     [Fact]
@@ -900,7 +900,7 @@ public sealed class LifecycleCoverageTests
         Assert.Equal(["rev-parse", "HEAD"], headCall.Arguments);
     }
 
-    // Boundary kind (R-0003): collaboration tests. A rejected submit must leave
+    // Test kind: collaboration tests. A rejected submit must leave
     // persisted task state and events unchanged; the dirty row also proves the
     // worktree status call is the only port interaction before the rejection.
     [Theory]
@@ -963,7 +963,7 @@ public sealed class LifecycleCoverageTests
         }
     }
 
-    // Boundary kind (R-0003): true external-boundary integration test. It keeps
+    // Test kind: true external-boundary integration test. It keeps
     // one thin real-git check that a dirty temporary worktree is rejected
     // through the system git adapter; the decision itself is covered by
     // SubmitRulesTests.
@@ -995,7 +995,7 @@ public sealed class LifecycleCoverageTests
 
     // ---------------------------------------------------- review and finish
 
-    // Boundary kind (R-0003): collaboration tests. The review and verification
+    // Test kind: collaboration tests. The review and verification
     // decision tables are in ReviewRulesTests and VerificationRulesTests; each
     // test drives one board command and asserts the persisted state and events.
     [Fact]
@@ -1370,7 +1370,7 @@ public sealed class LifecycleCoverageTests
         Assert.Equal(TaskStatus.Done, finished.Status);
     }
 
-    // Boundary kind (R-0003): true external-boundary integration test. It keeps
+    // Test kind: true external-boundary integration test. It keeps
     // one thin real-git check that a dirty temporary worktree is rejected
     // through the system git adapter; the decision itself is covered by
     // FinishRulesTests.
@@ -1398,7 +1398,7 @@ public sealed class LifecycleCoverageTests
         Assert.Equal(TaskStatus.Review, board.GetTask(task.Id).Status);
     }
 
-    // Boundary kind (R-0003): true external-boundary integration test for the
+    // Test kind: true external-boundary integration test for the
     // moved-head refusal through the real git adapter.
     [Fact]
     public void FinishRejectsARealWorktreeWhoseHeadMoved()
@@ -1425,7 +1425,7 @@ public sealed class LifecycleCoverageTests
         Assert.Equal(TaskStatus.Review, board.GetTask(task.Id).Status);
     }
 
-    // Boundary kind (R-0003): true external-boundary integration test. A clean
+    // Test kind: true external-boundary integration test. A clean
     // repository without a commit has no HEAD to compare, so the task can still
     // finish; the pure table pins the same empty-actual-head branch.
     [Fact]
@@ -1449,7 +1449,7 @@ public sealed class LifecycleCoverageTests
         Assert.Equal(TaskStatus.Done, finished.Status);
     }
 
-    // Boundary kind (R-0003): one-Act collaboration tests over injected git and
+    // Test kind: one-Act collaboration tests over injected git and
     // filesystem ports. They assert persisted finish state, emitted events, and
     // the port interactions that prove no-diff integration and fail-closed gaps.
     [Fact]

@@ -4,7 +4,7 @@ using TaskStatus = OcFleet.Core.TaskStatus;
 namespace OcFleet.Tests;
 
 /// <summary>
-/// Boundary kinds for the board command slice:
+/// Tests in this suite are split by kind:
 /// - collaboration tests use a recording write port to prove the handler and
 ///   the CLI/engine adapters forward every write exactly once;
 /// - contract tests exercise the thin <see cref="FleetBoardWriteAdapter"/> over

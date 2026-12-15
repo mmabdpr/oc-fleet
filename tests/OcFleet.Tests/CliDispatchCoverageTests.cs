@@ -5,7 +5,7 @@ using TaskStatus = OcFleet.Core.TaskStatus;
 namespace OcFleet.Tests;
 
 /// <summary>
-/// Boundary kinds for the CLI dispatch slice:
+/// Tests in this suite are split by kind:
 /// - collaboration tests inject recording query and command ports into the
 ///   real dispatch facade and prove each CLI command reaches exactly one port
 ///   method;
@@ -161,7 +161,7 @@ public sealed class CliDispatchCoverageTests
         Assert.Equal(0, status.Counts.Ready);
     }
 
-    // Boundary kind (R-0003): contract test pinning CLI verify dispatch and no writes.
+    // Test kind: contract test pinning CLI verify dispatch and no writes.
     [Fact]
     public void CliVerifyOnlyPinsTheReadOnlyVerifyHandlerAndLeavesTheTargetUntouched()
     {
@@ -209,7 +209,7 @@ public sealed class CliDispatchCoverageTests
             Directory.GetFileSystemEntries(target).Select(path => Path.GetFileName(path)!).ToArray());
     }
 
-    // Boundary kind (R-0003): contract test pinning CLI import to the command handler.
+    // Test kind: contract test pinning CLI import to the command handler.
     [Fact]
     public void CliImportPinsTheCommandImportHandlerAndNeverCallsTheQueryPort()
     {

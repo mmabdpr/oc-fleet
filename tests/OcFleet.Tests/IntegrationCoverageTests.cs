@@ -85,7 +85,7 @@ public sealed class IntegrationCoverageTests
         Assert.Contains("is dirty", exception.Message, StringComparison.Ordinal);
     }
 
-    // Boundary kind (R-0003): collaboration test. One Integrate Act drives the
+    // Test kind: collaboration test. One Integrate Act drives the
     // board through the fake git port and asserts the conflict report, the
     // blocked task state, and that no test or promotion runs after a conflict.
     [Fact]
@@ -111,7 +111,7 @@ public sealed class IntegrationCoverageTests
         Assert.Contains("merge conflict: src/a.cs, src/b.cs", task.BlockedReason, StringComparison.Ordinal);
     }
 
-    // Boundary kind (R-0003): collaboration test. One Integrate Act drives the
+    // Test kind: collaboration test. One Integrate Act drives the
     // board through the fake git port and the injected board store, asserting
     // the persisted resolver task created from the conflict-resolver message.
     [Fact]
@@ -142,7 +142,7 @@ public sealed class IntegrationCoverageTests
         Assert.Equal(["added:tester"], harness.ReadEventLog(resolver.Id));
     }
 
-    // Boundary kind (R-0003): collaboration test. One Integrate Act with an
+    // Test kind: collaboration test. One Integrate Act with an
     // unknown-conflict file list and resolver creation disabled drives the
     // board through the fake git port and asserts the reported outcome.
     [Fact]
@@ -164,7 +164,7 @@ public sealed class IntegrationCoverageTests
         Assert.Contains("merge conflict: unknown files", harness.Board.GetTask("T-0001").BlockedReason, StringComparison.Ordinal);
     }
 
-    // Boundary kind (R-0003): collaboration test. One Integrate Act with an
+    // Test kind: collaboration test. One Integrate Act with an
     // unknown-conflict file list and resolver creation enabled drives the
     // board through the fake git port and asserts the persisted resolver body.
     [Fact]
@@ -570,7 +570,7 @@ public sealed class IntegrationCoverageTests
         Assert.Equal("before-sha", result.Promoted.Sha);
     }
 
-    // Boundary kind (R-0003): collaboration test. One Integrate Act drives the
+    // Test kind: collaboration test. One Integrate Act drives the
     // board through the fake git port and the injected board store, asserting
     // the merged sha and the parent completion transition.
     [Fact]
@@ -603,7 +603,7 @@ public sealed class IntegrationCoverageTests
         Assert.Null(parent.BlockedReason);
     }
 
-    // Boundary kind (R-0003): collaboration test. One Integrate Act drives the
+    // Test kind: collaboration test. One Integrate Act drives the
     // board through the fake git port and the injected board store, asserting
     // the parent merge-base query uses the conventional branch and completes
     // the parent.
@@ -633,7 +633,7 @@ public sealed class IntegrationCoverageTests
         Assert.Equal(TaskStatus.Done, harness.ReadTask("T-0000")!.Status);
     }
 
-    // Boundary kind (R-0003): collaboration test. One Integrate Act drives the
+    // Test kind: collaboration test. One Integrate Act drives the
     // board through the fake git port and the injected board store, asserting
     // a failed merge-base check leaves the parent conflict block unchanged.
     [Fact]
@@ -663,7 +663,7 @@ public sealed class IntegrationCoverageTests
         Assert.Null(parent.IntegrationSha);
     }
 
-    // Boundary kind (R-0003): collaboration test. One Integrate Act drives the
+    // Test kind: collaboration test. One Integrate Act drives the
     // board through the fake git port and the injected board store, asserting
     // parents that are not blocked for a merge conflict are left unchanged.
     [Fact]
@@ -690,7 +690,7 @@ public sealed class IntegrationCoverageTests
         Assert.Equal(TaskStatus.Blocked, harness.ReadTask("T-0004")!.Status);
     }
 
-    // Boundary kind (R-0003): collaboration test. One Integrate Act drives the
+    // Test kind: collaboration test. One Integrate Act drives the
     // board through the fake git port and the injected board store, asserting
     // a failed rev-parse persists the empty integration sha.
     [Fact]
@@ -712,7 +712,7 @@ public sealed class IntegrationCoverageTests
         Assert.Equal(string.Empty, harness.ReadTask("T-0001")!.IntegrationSha);
     }
 
-    // Boundary kind (R-0003): state-based unit test of the pure GC decision table.
+    // Test kind: state-based unit test of the pure GC decision table.
     [Fact]
     public void GcPlannerRemovesACleanIntegratedWorktree()
     {
@@ -737,7 +737,7 @@ public sealed class IntegrationCoverageTests
         Assert.Null(step.SkipReason);
     }
 
-    // Boundary kind (R-0003): state-based unit test of the pure GC decision table.
+    // Test kind: state-based unit test of the pure GC decision table.
     [Fact]
     public void GcPlannerSkipsADirtyWorktreeWithoutForce()
     {
@@ -761,7 +761,7 @@ public sealed class IntegrationCoverageTests
         Assert.Empty(step.RemoveArguments);
     }
 
-    // Boundary kind (R-0003): state-based unit test of the pure GC decision table.
+    // Test kind: state-based unit test of the pure GC decision table.
     [Fact]
     public void GcPlannerRemovesADirtyWorktreeWithForce()
     {
@@ -784,7 +784,7 @@ public sealed class IntegrationCoverageTests
         Assert.Null(step.SkipReason);
     }
 
-    // Boundary kind (R-0003): state-based unit test of the pure GC decision table.
+    // Test kind: state-based unit test of the pure GC decision table.
     [Fact]
     public void GcPlannerClearsAMissingWorktreeWithoutGitRemoval()
     {
@@ -808,7 +808,7 @@ public sealed class IntegrationCoverageTests
         Assert.Null(step.SkipReason);
     }
 
-    // Boundary kind (R-0003): state-based unit test of the pure GC decision table.
+    // Test kind: state-based unit test of the pure GC decision table.
     [Fact]
     public void GcPlannerReportsOnlyDuringADryRun()
     {
@@ -832,7 +832,7 @@ public sealed class IntegrationCoverageTests
         Assert.Null(step.SkipReason);
     }
 
-    // Boundary kind (R-0003): state-based unit test of the pure GC decision table.
+    // Test kind: state-based unit test of the pure GC decision table.
     [Fact]
     public void GcPlannerRecordsARemovalFailureAsSkipped()
     {
@@ -856,7 +856,7 @@ public sealed class IntegrationCoverageTests
         Assert.False(outcome.Removed);
     }
 
-    // Boundary kind (R-0003): state-based unit test of the pure GC decision table.
+    // Test kind: state-based unit test of the pure GC decision table.
     [Fact]
     public void GcPlannerToleratesATaskDeletedDuringRemoval()
     {
@@ -872,7 +872,7 @@ public sealed class IntegrationCoverageTests
         Assert.False(decision.LogEvent);
     }
 
-    // Boundary kind (R-0003): state-based unit test of the pure GC decision table.
+    // Test kind: state-based unit test of the pure GC decision table.
     [Fact]
     public void GcPlannerFallsBackToTheConventionalBranchWhenTaskBranchIsUnset()
     {
@@ -894,7 +894,7 @@ public sealed class IntegrationCoverageTests
         Assert.Equal("fleet/T-0001", step.Branch);
     }
 
-    // Boundary kind (R-0003): collaboration test. One GarbageCollect Act drives
+    // Test kind: collaboration test. One GarbageCollect Act drives
     // the board against recording git and filesystem ports; mixed rows cover
     // clear, dirty skip, remove success, removal failure, task deletion, and
     // branch fallback in row order.
@@ -1009,7 +1009,7 @@ public sealed class IntegrationCoverageTests
         Assert.Equal(["gc:tester"], harness.ReadEventLog("T-0003"));
     }
 
-    // Boundary kind (R-0003): thin real-git boundary test of the GC adapter.
+    // Test kind: thin real-git boundary test of the GC adapter.
     [Fact]
     public void GcAdapterRemovesWorktreeAndDeletesBranchAtTheRealGitBoundary()
     {
@@ -1343,7 +1343,7 @@ public sealed class ConflictResolverFactoryTests
         { [], "merge conflict: unknown files" },
     };
 
-    // Boundary kind (R-0003): state-based unit table. Exercises both conflict
+    // Test kind: state-based unit table. Exercises both conflict
     // file branches and both task-branch branches of the resolver task factory
     // and asserts the exact AddTaskRequest output.
     [Theory]
@@ -1392,7 +1392,7 @@ public sealed class ConflictResolverFactoryTests
         Assert.Equal("worker", request.Actor);
     }
 
-    // Boundary kind (R-0003): state-based unit table. Pins both branches of the
+    // Test kind: state-based unit table. Pins both branches of the
     // task-branch fallback used by conflict reporting and resolver creation.
     [Theory]
     [InlineData("fleet/custom", "fleet/custom")]
@@ -1409,7 +1409,7 @@ public sealed class ConflictResolverFactoryTests
         Assert.Equal(expected, actual);
     }
 
-    // Boundary kind (R-0003): state-based unit table. Pins the exact blocked
+    // Test kind: state-based unit table. Pins the exact blocked
     // reason for listed conflict files and for an unknown file list.
     [Theory]
     [MemberData(nameof(BlockedReasonRows))]
@@ -1425,7 +1425,7 @@ public sealed class ConflictResolverFactoryTests
         Assert.Equal(expected, reason);
     }
 
-    // Boundary kind (R-0003): state-based unit table. Covers a missing parent,
+    // Test kind: state-based unit table. Covers a missing parent,
     // an explicit parent branch, and the conventional parent branch fallback.
     [Theory]
     [InlineData(false, null, null)]
@@ -1446,7 +1446,7 @@ public sealed class ConflictResolverFactoryTests
         Assert.Equal(expected, actual);
     }
 
-    // Boundary kind (R-0003): state-based unit table. Only a blocked parent
+    // Test kind: state-based unit table. Only a blocked parent
     // with a merge-conflict reason is eligible; every other state is rejected.
     [Theory]
     [InlineData(false, TaskStatus.Ready, null, false)]
@@ -1472,7 +1472,7 @@ public sealed class ConflictResolverFactoryTests
         Assert.Equal(expected, actual);
     }
 
-    // Boundary kind (R-0003): state-based unit table. Completing a parent
+    // Test kind: state-based unit table. Completing a parent
     // requires both a conflict-blocked parent and an ancestor merge-base.
     [Theory]
     [InlineData(false, TaskStatus.Ready, null, true, false)]

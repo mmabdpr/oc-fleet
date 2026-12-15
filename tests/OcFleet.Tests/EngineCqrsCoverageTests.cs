@@ -6,7 +6,7 @@ using TaskStatus = OcFleet.Core.TaskStatus;
 namespace OcFleet.Tests;
 
 /// <summary>
-/// Boundary kinds for the engine dispatch slice:
+/// Tests in this suite are split by kind:
 /// - collaboration tests inject recording query and command ports into the
 ///   real dispatch facade and prove each engine command reaches exactly one
 ///   port method;
@@ -163,7 +163,7 @@ public sealed class EngineCqrsCoverageTests
         Assert.Empty(deliveries.Calls);
     }
 
-    // Boundary kind (R-0003): collaboration test.
+    // Test kind: collaboration test.
     [Fact]
     public void CompositionRootRoutesExportThroughTheReadOnlyBackupPort()
     {
@@ -200,7 +200,7 @@ public sealed class EngineCqrsCoverageTests
         Assert.Equal(result.Entries, write.Plan.Manifest.Entries);
     }
 
-    // Boundary kind (R-0003): collaboration test.
+    // Test kind: collaboration test.
     [Fact]
     public void CompositionRootRoutesImportThroughTheCommandImportPort()
     {
