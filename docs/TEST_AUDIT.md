@@ -67,8 +67,8 @@ board lifecycle, integration planning, and delivery, and spans
 `IntegrationCoverageTests`, and `DeliveryCoverageTests`; the register below
 itemizes it. The plugin suite is mostly
 focused collaboration and unit tests; the remaining integrated clusters are the
-tick decision scenarios in `server-boundary-tick.test.ts` and the
-`gui.test.tsx` setup action sweep and multi-region board render.
+tick decision scenarios in `server-boundary-tick.test.ts` and the rules panel
+and task detail flows in `gui.test.tsx`.
 
 ## Completed migrations
 
