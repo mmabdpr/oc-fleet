@@ -143,9 +143,9 @@ public sealed class ZipBackupArchiveReader : IBackupArchiveReader
             throw new FleetException("archive path is required", "invalid_params");
         }
 
-        var fullPath = Path.GetFullPath(archive);
         try
         {
+            var fullPath = Path.GetFullPath(archive);
             using var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read);
             using var zip = new ZipArchive(stream, ZipArchiveMode.Read);
             return ReadArchive(zip);
@@ -260,8 +260,9 @@ public sealed class ZipBackupArchiveReader : IBackupArchiveReader
                     "backup_limit_exceeded");
             }
 
-            total += archiveEntry.Length;
-            var content = ReadEntry(archiveEntry);
+            var limit = Math.Min(_limits.MaxEntryBytes, _limits.MaxTotalBytes - total);
+            var content = ReadEntry(archiveEntry, path, limit);
+            total += content.LongLength;
             if (string.Equals(path, FleetBackupFormat.ManifestPath, StringComparison.Ordinal))
             {
                 manifest = content;
@@ -284,11 +285,31 @@ public sealed class ZipBackupArchiveReader : IBackupArchiveReader
         };
     }
 
-    private static byte[] ReadEntry(ZipArchiveEntry entry)
+    private static byte[] ReadEntry(ZipArchiveEntry entry, string path, long maxBytes)
     {
         using var input = entry.Open();
+        return ReadEntry(input, path, maxBytes);
+    }
+
+    internal static byte[] ReadEntry(Stream input, string path, long maxBytes)
+    {
         using var output = new MemoryStream();
-        input.CopyTo(output);
+        var buffer = new byte[81920];
+        long read = 0;
+        int count;
+        while ((count = input.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            read += count;
+            if (read > maxBytes)
+            {
+                throw new FleetException(
+                    $"backup entry {path} exceeds archive size limits",
+                    "backup_limit_exceeded");
+            }
+
+            output.Write(buffer, 0, count);
+        }
+
         return output.ToArray();
     }
 }

@@ -432,6 +432,22 @@ public sealed class FleetBackupContractTests
         Assert.Equal("backup_limit_exceeded", error.Code);
     }
 
+    // Boundary kind (R-0003): state-based unit test for the archive reader's bounded copy.
+    [Fact]
+    public void ArchiveReaderAbortsWhenAStreamExceedsTheEntryByteLimit()
+    {
+        // Arrange
+        using var source = new MemoryStream("abcdefgh"u8.ToArray());
+
+        // Act
+        var error = Assert.Throws<FleetException>(
+            () => ZipBackupArchiveReader.ReadEntry(source, "rules.json", 4));
+
+        // Assert
+        Assert.Equal("backup_limit_exceeded", error.Code);
+        Assert.Contains("rules.json", error.Message, StringComparison.Ordinal);
+    }
+
     // Boundary kind (R-0003): contract test for the archive reader adapter.
     [Fact]
     public void ArchiveReaderRejectsAnOversizedZipEntry()
@@ -984,6 +1000,83 @@ public sealed class FleetBackupContractTests
         Assert.Equal("invalid_backup_attachment", error.Code);
     }
 
+    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    [Theory]
+    [InlineData("id")]
+    [InlineData("task_id")]
+    [InlineData("byte_size")]
+    [InlineData("sha256")]
+    [InlineData("storage_path")]
+    public void StagedBoardValidatorRejectsAttachmentRowsWithMissingRequiredFields(string field)
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        CreateStagingBoard(temp.Root);
+        ReplaceAttachmentsTableWithNullableColumns(temp.Root);
+        InsertAttachmentWithNullField(temp.Root, field);
+        var validator = new SqliteBackupStagedBoardValidator();
+        var plan = new BackupImportPlan { Manifest = new BackupManifest(), Entries = [] };
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
+
+        // Assert
+        Assert.Equal("invalid_backup_attachment", error.Code);
+    }
+
+    // Boundary kind (R-0003): contract test for the backup lock adapter.
+    [Fact]
+    public void BackupLockRemovesItsLockFileAndCreatedDirectoryOnDispose()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var lockPort = new FileBackupLock(TestFiles.FileSystem);
+        var held = lockPort.Acquire(temp.Root);
+
+        // Act
+        held.Dispose();
+
+        // Assert
+        Assert.False(File.Exists(FleetRoot.BackupLockPath(temp.Root)));
+        Assert.False(Directory.Exists(FleetRoot.FleetDirPath(temp.Root)));
+    }
+
+    // Boundary kind (R-0003): contract test for the backup lock adapter.
+    [Fact]
+    public void BackupLockKeepsAPreExistingFleetDirectoryOnDispose()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        Directory.CreateDirectory(FleetRoot.FleetDirPath(temp.Root));
+        var lockPort = new FileBackupLock(TestFiles.FileSystem);
+        var held = lockPort.Acquire(temp.Root);
+
+        // Act
+        held.Dispose();
+
+        // Assert
+        Assert.False(File.Exists(FleetRoot.BackupLockPath(temp.Root)));
+        Assert.True(Directory.Exists(FleetRoot.FleetDirPath(temp.Root)));
+    }
+
+    // Boundary kind (R-0003): contract test for the backup lock adapter.
+    [Fact]
+    public void BackupLockDisposeIsIdempotent()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var lockPort = new FileBackupLock(TestFiles.FileSystem);
+        var held = lockPort.Acquire(temp.Root);
+        held.Dispose();
+
+        // Act
+        var exception = Record.Exception(held.Dispose);
+
+        // Assert
+        Assert.Null(exception);
+        Assert.False(File.Exists(FleetRoot.BackupLockPath(temp.Root)));
+    }
+
     // Boundary kind (R-0003): contract test for the backup lock adapter.
     [Fact]
     public void BackupLockRejectsAConcurrentAcquisition()
@@ -1105,6 +1198,48 @@ public sealed class FleetBackupContractTests
         var path = Path.Combine(root, relativePath.Replace('/', Path.DirectorySeparatorChar));
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllBytes(path, bytes);
+    }
+
+    private static void ReplaceAttachmentsTableWithNullableColumns(string stagingRoot)
+    {
+        ExecuteSql(
+            Path.Combine(stagingRoot, "board.sqlite3"),
+            """
+            DROP TABLE attachments;
+            CREATE TABLE attachments (
+                id TEXT,
+                task_id TEXT,
+                original_file_name TEXT,
+                display_name TEXT,
+                media_type TEXT,
+                byte_size INTEGER,
+                sha256 TEXT,
+                created_at TEXT,
+                storage_path TEXT
+            )
+            """);
+    }
+
+    private static void InsertAttachmentWithNullField(string stagingRoot, string field)
+    {
+        var bytes = "bytes"u8.ToArray();
+        var path = Path.Combine(stagingRoot, "board.sqlite3");
+        using var connection = new SqliteConnection($"Data Source={path};Pooling=False");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText =
+            """
+            INSERT INTO attachments (id, task_id, original_file_name, display_name, media_type, byte_size, sha256, created_at, storage_path)
+            VALUES ($id, $task_id, 'file.txt', 'file.txt', 'text/plain', $byte_size, $sha256, '2026-01-01T00:00:00Z', $storage_path)
+            """;
+        command.Parameters.AddWithValue("$id", field == "id" ? DBNull.Value : "A-1");
+        command.Parameters.AddWithValue("$task_id", field == "task_id" ? DBNull.Value : "T-0001");
+        command.Parameters.AddWithValue("$byte_size", field == "byte_size" ? DBNull.Value : bytes.LongLength);
+        command.Parameters.AddWithValue("$sha256", field == "sha256" ? DBNull.Value : AttachmentRules.ComputeSha256(bytes));
+        command.Parameters.AddWithValue(
+            "$storage_path",
+            field == "storage_path" ? DBNull.Value : AttachmentRules.StoragePath("T-0001", "A-1"));
+        _ = command.ExecuteNonQuery();
     }
 
     private static void WriteZip(string path, params (string Name, byte[] Content, int Attributes)[] entries)

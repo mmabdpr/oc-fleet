@@ -1138,9 +1138,9 @@ public sealed class FleetBackupIntegrationTests
         Assert.False(File.Exists(FleetRoot.BoardPath(targetRoot)));
         Assert.False(Directory.Exists(Path.Combine(targetRoot, FleetRoot.FleetDir, AttachmentRules.DirectoryName)));
         Assert.False(Directory.Exists(FleetRoot.BackupStagingPath(targetRoot)));
-        Assert.DoesNotContain(
-            Directory.EnumerateFiles(targetRoot, "*", SearchOption.AllDirectories),
-            path => Path.GetFileName(path) != FleetRoot.BackupLockName);
+        Assert.False(File.Exists(FleetRoot.BackupLockPath(targetRoot)));
+        Assert.False(Directory.Exists(FleetRoot.FleetDirPath(targetRoot)));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(targetRoot, "*", SearchOption.AllDirectories));
     }
 
     // Boundary kind (R-0003): true external-boundary integration test.
@@ -1177,6 +1177,8 @@ public sealed class FleetBackupIntegrationTests
         Assert.Equal("unsupported_board_schema", error.Code);
         Assert.False(File.Exists(FleetRoot.BoardPath(targetRoot)));
         Assert.False(Directory.Exists(Path.Combine(targetRoot, FleetRoot.FleetDir, AttachmentRules.DirectoryName)));
+        Assert.False(File.Exists(FleetRoot.BackupLockPath(targetRoot)));
+        Assert.False(Directory.Exists(FleetRoot.FleetDirPath(targetRoot)));
     }
 
     // Boundary kind (R-0003): true external-boundary integration test.
@@ -1212,14 +1214,15 @@ public sealed class FleetBackupIntegrationTests
                 break;
         }
 
-        var before = HashTreeIgnoringLock(targetRoot);
+        var before = HashTree(targetRoot);
 
         // Act
         var error = Assert.Throws<FleetException>(() => ExecuteImport(archive, targetRoot));
 
         // Assert
         Assert.Equal("target_not_empty", error.Code);
-        Assert.Equal(before, HashTreeIgnoringLock(targetRoot));
+        Assert.Equal(before, HashTree(targetRoot));
+        Assert.False(File.Exists(FleetRoot.BackupLockPath(targetRoot)));
         Assert.False(Directory.Exists(FleetRoot.BackupStagingPath(targetRoot)));
     }
 
@@ -1271,6 +1274,8 @@ public sealed class FleetBackupIntegrationTests
         Assert.Equal("invalid_backup_attachment", error.Code);
         Assert.False(File.Exists(FleetRoot.BoardPath(targetRoot)));
         Assert.False(Directory.Exists(Path.Combine(targetRoot, FleetRoot.FleetDir, AttachmentRules.DirectoryName)));
+        Assert.False(File.Exists(FleetRoot.BackupLockPath(targetRoot)));
+        Assert.False(Directory.Exists(FleetRoot.FleetDirPath(targetRoot)));
     }
 
     private static ImportFleetResult ExecuteImport(string archive, string root)
@@ -1397,14 +1402,6 @@ public sealed class FleetBackupIntegrationTests
         command.CommandText = sql;
         _ = command.ExecuteNonQuery();
     }
-
-    private static string[] HashTreeIgnoringLock(string root) =>
-        Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
-            .Where(path => Path.GetFileName(path) != FleetRoot.BackupLockName)
-            .OrderBy(path => path, StringComparer.Ordinal)
-            .Select(path =>
-                $"{Path.GetRelativePath(root, path).Replace('\\', '/')}:{Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)))}")
-            .ToArray();
 
     private static ExportFleetHandler CreateHandler() =>
         new(

@@ -86,6 +86,7 @@ public sealed class FleetBackupImportHandlerTests
         Assert.Equal(["acquire", "inspect", "read", "cleanup", "release"], log);
         Assert.Empty(target.Applied);
         Assert.Equal("original", Assert.Single(target.Bytes).Value);
+        Assert.Equal(["/repo/.fleet/staging"], reader.CleanupCalls);
         Assert.Equal(1, lockPort.Released);
     }
 

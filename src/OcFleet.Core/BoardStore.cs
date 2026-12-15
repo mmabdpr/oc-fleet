@@ -426,14 +426,52 @@ public sealed class FileBackupLock(IFleetFileSystem files) : IBackupLock
 {
     public IDisposable Acquire(string root)
     {
-        files.CreateDirectory(FleetRoot.FleetDirPath(root));
+        var directory = FleetRoot.FleetDirPath(root);
+        var existed = files.DirectoryExists(directory);
+        files.CreateDirectory(directory);
         try
         {
-            return files.OpenExclusive(FleetRoot.BackupLockPath(root));
+            var handle = files.OpenExclusive(FleetRoot.BackupLockPath(root));
+            return new Held(files, FleetRoot.BackupLockPath(root), directory, existed, handle);
         }
         catch (IOException exception)
         {
             throw new FleetException($"backup lock is already held: {exception.Message}", "backup_locked");
+        }
+    }
+
+    private sealed class Held(
+        IFleetFileSystem files,
+        string lockPath,
+        string directory,
+        bool existed,
+        Stream handle) : IDisposable
+    {
+        private bool _disposed;
+
+        public void Dispose()
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            handle.Dispose();
+            files.DeleteFile(lockPath);
+            if (existed)
+            {
+                return;
+            }
+
+            try
+            {
+                files.DeleteDirectory(directory, recursive: false);
+            }
+            catch (IOException)
+            {
+                // The import created target files inside the fleet directory.
+            }
         }
     }
 }
@@ -571,6 +609,15 @@ public sealed class SqliteBackupStagedBoardValidator : IBackupStagedBoardValidat
         using var reader = command.ExecuteReader();
         while (reader.Read())
         {
+            if (reader.IsDBNull(0)
+                || reader.IsDBNull(1)
+                || reader.IsDBNull(2)
+                || reader.IsDBNull(3)
+                || reader.IsDBNull(4))
+            {
+                throw InvalidAttachment("attachment row is missing required fields");
+            }
+
             var id = reader.GetString(0);
             var taskId = reader.GetString(1);
             var byteSize = reader.GetInt64(2);

@@ -215,9 +215,9 @@ public sealed class EngineCoverageTests
         Assert.Equal("backup_unavailable", error.Code);
     }
 
-    // Boundary kind (R-0003): contract test at the engine composition root.
+    // Boundary kind (R-0003): true external-boundary integration test at the engine composition root.
     [Fact]
-    public void CompositionHostBuildsEnginesWithWiredBackupAndImportPorts()
+    public void CompositionHostBuildsAnEngineThatImportsAnArchiveThroughRealAdapters()
     {
         // Arrange
         using var harness = new Harness();
@@ -226,12 +226,27 @@ public sealed class EngineCoverageTests
             .GetFields(BindingFlags.Instance | BindingFlags.NonPublic)
             .Single(field => typeof(IEngineFactory).IsAssignableFrom(field.FieldType));
         var factory = (IEngineFactory)factoryField.GetValue(host)!;
+        var archive = Path.Combine(harness.Root, "portable.zip");
+        var snapshot = new SqliteBoardSnapshotPort().Capture(harness.Root);
+        var plan = BackupArchivePlan.Create(
+            [new BackupArchiveEntry(FleetBackupFormat.BoardSnapshotPath, snapshot)],
+            includesConfig: false,
+            warnings: []);
+        new ZipBackupArchive().Write(archive, plan);
+        var targetRoot = Path.Combine(harness.Root, "imported-target");
+        Directory.CreateDirectory(targetRoot);
+        var engine = factory.Create(targetRoot);
+        using var parameters = JsonDocument.Parse(JsonSerializer.Serialize(new { archive }));
 
         // Act
-        var engine = factory.Create(harness.Root);
+        var result = Json(engine.Dispatch("import", parameters.RootElement));
 
         // Assert
-        Assert.NotNull(engine);
+        Assert.Equal(archive, result.GetProperty("archive").GetString());
+        Assert.Equal(FleetBackupFormat.Schema, result.GetProperty("schema").GetInt32());
+        Assert.Equal(FleetBackupFormat.Format, result.GetProperty("format").GetString());
+        Assert.True(File.Exists(FleetRoot.BoardPath(targetRoot)));
+        Assert.Equal(targetRoot, TestBoards.Open(targetRoot).StatusSummary().Root);
     }
 
     // Boundary kind (R-0003): collaboration test.
