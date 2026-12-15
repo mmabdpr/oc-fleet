@@ -4,7 +4,7 @@ using TaskStatus = OcFleet.Core.TaskStatus;
 namespace OcFleet.Tests;
 
 /// <summary>
-/// Boundary kinds for the delivery CQRS slice:
+/// Tests in this suite are split by kind:
 /// - state-based unit tests pin the read-only shape of the delivery read port;
 /// - collaboration tests use recording ports to prove each handler forwards to
 ///   exactly one side of the split;

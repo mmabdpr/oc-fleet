@@ -15,7 +15,7 @@ namespace OcFleet.Tests;
 /// </summary>
 public sealed class FileSystemPortTests
 {
-    // Boundary kind (R-0003): contract test. The real local filesystem is the
+    // Test kind: contract test. The real local filesystem is the
     // third-party boundary this adapter wraps; the test asserts the existence
     // semantics every store relies on.
     [Fact]
@@ -40,7 +40,7 @@ public sealed class FileSystemPortTests
         Assert.False(missingDirectoryExists);
     }
 
-    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    // Test kind: contract test at the real filesystem boundary.
     [Fact]
     public void SystemFileSystemReadsAndWritesUtf8Text()
     {
@@ -60,7 +60,7 @@ public sealed class FileSystemPortTests
         Assert.Equal("{\"name\":\"βήτα\"}", encoded);
     }
 
-    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    // Test kind: contract test at the real filesystem boundary.
     [Fact]
     public void SystemFileSystemAppendsEncodedText()
     {
@@ -77,7 +77,7 @@ public sealed class FileSystemPortTests
         Assert.Equal("first\nsecond\n", File.ReadAllText(path));
     }
 
-    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    // Test kind: contract test at the real filesystem boundary.
     // Move must replace an existing destination because every store writes its
     // temporary file over the live state file.
     [Fact]
@@ -99,7 +99,7 @@ public sealed class FileSystemPortTests
         Assert.False(files.FileExists(source));
     }
 
-    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    // Test kind: contract test at the real filesystem boundary.
     [Fact]
     public void SystemFileSystemDeletesFilesAndDirectories()
     {
@@ -122,7 +122,7 @@ public sealed class FileSystemPortTests
         Assert.False(files.DirectoryExists(directory));
     }
 
-    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    // Test kind: contract test at the real filesystem boundary.
     [Fact]
     public void SystemFileSystemCreatesNestedDirectories()
     {
@@ -138,7 +138,7 @@ public sealed class FileSystemPortTests
         Assert.True(files.DirectoryExists(nested));
     }
 
-    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    // Test kind: contract test at the real filesystem boundary.
     [Fact]
     public void SystemFileSystemCreatesPrivateDirectories()
     {
@@ -160,7 +160,7 @@ public sealed class FileSystemPortTests
         }
     }
 
-    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    // Test kind: contract test at the real filesystem boundary.
     [Fact]
     public void SystemFileSystemWritesBytes()
     {
@@ -177,7 +177,7 @@ public sealed class FileSystemPortTests
         Assert.Equal(bytes, File.ReadAllBytes(path));
     }
 
-    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    // Test kind: contract test at the real filesystem boundary.
     [Fact]
     public void SystemFileSystemReadsBytes()
     {
@@ -195,7 +195,7 @@ public sealed class FileSystemPortTests
         Assert.Equal(bytes, read);
     }
 
-    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    // Test kind: contract test at the real filesystem boundary.
     [Fact]
     public void SystemFileSystemMovesWithoutOverwrite()
     {
@@ -214,7 +214,7 @@ public sealed class FileSystemPortTests
         Assert.False(files.FileExists(source));
     }
 
-    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    // Test kind: contract test at the real filesystem boundary.
     [Fact]
     public void SystemFileSystemRefusesToMoveOverAnExistingDestination()
     {
@@ -235,7 +235,7 @@ public sealed class FileSystemPortTests
         Assert.Equal("existing", files.ReadAllText(destination));
     }
 
-    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    // Test kind: contract test at the real filesystem boundary.
     [Fact]
     public void SystemFileSystemMovesDirectoriesWithoutOverwriting()
     {
@@ -257,7 +257,7 @@ public sealed class FileSystemPortTests
         Assert.True(Directory.Exists(Path.Combine(destination, "existing")));
     }
 
-    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    // Test kind: contract test at the real filesystem boundary.
     [Fact]
     public void SystemFileSystemMoveDirectoryRenamesTheTree()
     {
@@ -277,7 +277,7 @@ public sealed class FileSystemPortTests
         Assert.Equal("attachment", File.ReadAllText(Path.Combine(destination, "T-0001", "A-1")));
     }
 
-    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    // Test kind: contract test at the real filesystem boundary.
     // A directory swap that cannot rename atomically must fall back to copying
     // when the OS reports EXDEV.
     [Fact]
@@ -304,7 +304,7 @@ public sealed class FileSystemPortTests
         Assert.True(files.DirectoryExists(Path.Combine(destination, "empty")));
     }
 
-    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    // Test kind: contract test at the real filesystem boundary.
     [Fact]
     public void SystemFileSystemMoveDirectoryRefusesAnExistingDestinationFile()
     {
@@ -327,7 +327,7 @@ public sealed class FileSystemPortTests
         Assert.Equal("existing", File.ReadAllText(destination));
     }
 
-    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    // Test kind: contract test at the real filesystem boundary.
     [Fact]
     public void SystemFileSystemMoveDirectoryFallbackPreservesSourceWhenDestinationCannotBeCreated()
     {
@@ -352,7 +352,7 @@ public sealed class FileSystemPortTests
         Assert.Equal("not a directory", File.ReadAllText(blocker));
     }
 
-    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    // Test kind: contract test at the real filesystem boundary.
     [Fact]
     public void SystemFileSystemMoveDirectoryFallbackCleansAPartialDestination()
     {
@@ -378,7 +378,7 @@ public sealed class FileSystemPortTests
             entry => Path.GetFileName(entry).StartsWith("attachments.partial-", StringComparison.Ordinal));
     }
 
-    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    // Test kind: contract test at the real filesystem boundary.
     [Fact]
     public void SystemFileSystemMoveDirectoryFallbackCleanupFailurePreservesTheCopyError()
     {
@@ -401,7 +401,7 @@ public sealed class FileSystemPortTests
         Assert.Equal("attachment", File.ReadAllText(Path.Combine(source, "A-1")));
     }
 
-    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    // Test kind: contract test at the real filesystem boundary.
     [Fact]
     public void SystemFileSystemBuildsUniqueTemporaryPaths()
     {
@@ -417,7 +417,7 @@ public sealed class FileSystemPortTests
         Assert.False(files.FileExists(path));
     }
 
-    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    // Test kind: contract test at the real filesystem boundary.
     [Fact]
     public void SystemFileSystemListsDirectoryEntries()
     {
@@ -439,7 +439,7 @@ public sealed class FileSystemPortTests
         Assert.Contains(nested, entries);
     }
 
-    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    // Test kind: contract test at the real filesystem boundary.
     // Every store's lock depends on a second open of the same file failing.
     [Fact]
     public void SystemFileSystemOpensAnExclusiveLockFile()
@@ -457,7 +457,7 @@ public sealed class FileSystemPortTests
         Assert.True(files.FileExists(path));
     }
 
-    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    // Test kind: contract test at the real filesystem boundary.
     [Fact]
     public void SystemFileSystemReportsTheLengthOfAFile()
     {
@@ -474,7 +474,7 @@ public sealed class FileSystemPortTests
         Assert.Equal(4, length);
     }
 
-    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    // Test kind: contract test at the real filesystem boundary.
     [Fact]
     public void SystemFileSystemExposesTheUserProfileDirectory()
     {
@@ -490,7 +490,7 @@ public sealed class FileSystemPortTests
             home);
     }
 
-    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    // Test kind: contract test at the real filesystem boundary.
     [Fact]
     public void SystemFileSystemExposesProcessIdentityAndNewLine()
     {
@@ -506,7 +506,7 @@ public sealed class FileSystemPortTests
         Assert.Equal(Environment.NewLine, newLine);
     }
 
-    // Boundary kind (R-0003): collaboration test. The ticker is the store; the
+    // Test kind: collaboration test. The ticker is the store; the
     // recording port is the collaborator whose calls define the contract.
     [Fact]
     public void TickerClaimWritesThroughTheInjectedFileSystem()
@@ -531,7 +531,7 @@ public sealed class FileSystemPortTests
         Assert.Contains($"move:{temporary}->{path}", files.Calls);
     }
 
-    // Boundary kind (R-0003): collaboration test between the loop and its port.
+    // Test kind: collaboration test between the loop and its port.
     [Fact]
     public void LoopPauseAndResumeWriteAndDeleteThroughTheInjectedFileSystem()
     {
@@ -551,7 +551,7 @@ public sealed class FileSystemPortTests
         Assert.Contains($"delete:{FleetRoot.PausePath(temp.Root)}", files.Calls);
     }
 
-    // Boundary kind (R-0003): collaboration test between a board command read
+    // Test kind: collaboration test between a board command read
     // and the two sibling stores it constructs with the same port.
     [Fact]
     public void BoardGetTaskReadsArchivesAndSyncLinksThroughTheSharedFileSystem()
@@ -584,7 +584,7 @@ public sealed class FileSystemPortTests
         Assert.Contains($"exists:{FleetRoot.SyncLinksPath(temp.Root)}", files.Calls);
     }
 
-    // Boundary kind (R-0003): collaboration test between the board integration
+    // Test kind: collaboration test between the board integration
     // path and the filesystem port. The integration probe must be visible to the
     // injected port so a recording double can observe the worktree decision.
     [Fact]
@@ -616,7 +616,7 @@ public sealed class FileSystemPortTests
         Assert.Contains($"create-directory:{Path.GetDirectoryName(integration)!}", files.Calls);
     }
 
-    // Boundary kind (R-0003): collaboration test between the config store and
+    // Test kind: collaboration test between the config store and
     // the filesystem port. A save must create the directory and write through
     // the injected port instead of touching the disk directly.
     [Fact]
@@ -637,7 +637,7 @@ public sealed class FileSystemPortTests
         Assert.True(File.Exists(path));
     }
 
-    // Boundary kind (R-0003): collaboration test between the config store and
+    // Test kind: collaboration test between the config store and
     // the filesystem port for the read path.
     [Fact]
     public void ConfigLoadReadsThroughTheInjectedFileSystem()
@@ -657,7 +657,7 @@ public sealed class FileSystemPortTests
         Assert.Contains($"read:{path}", files.Calls);
     }
 
-    // Boundary kind (R-0003): collaboration test between the quota store and
+    // Test kind: collaboration test between the quota store and
     // the filesystem port. The cache write must flow through the injected port.
     [Fact]
     public void QuotaProbeReadsConfigAndWritesCacheThroughTheInjectedFileSystem()
@@ -688,7 +688,7 @@ public sealed class FileSystemPortTests
         Assert.Contains($"write:{cachePath}", files.Calls);
     }
 
-    // Boundary kind (R-0003): collaboration test between the board probe and
+    // Test kind: collaboration test between the board probe and
     // the filesystem port. Existence and length must come from the port.
     [Fact]
     public void BoardProbeReadsThroughTheInjectedFileSystem()
@@ -707,7 +707,7 @@ public sealed class FileSystemPortTests
         Assert.Contains($"length:{path}", files.Calls);
     }
 
-    // Boundary kind (R-0003): collaboration test between the attachment store
+    // Test kind: collaboration test between the attachment store
     // and its narrow filesystem port for the atomic write path.
     [Fact]
     public void AttachmentWriteUsesTheInjectedFileSystem()
@@ -729,7 +729,7 @@ public sealed class FileSystemPortTests
                     && call.EndsWith($"->{target}", StringComparison.Ordinal));
     }
 
-    // Boundary kind (R-0003): collaboration test between the attachment store
+    // Test kind: collaboration test between the attachment store
     // and its narrow filesystem port for the byte read path.
     [Fact]
     public void AttachmentReadUsesTheInjectedFileSystem()
@@ -751,7 +751,7 @@ public sealed class FileSystemPortTests
         Assert.Contains($"read-bytes:{target}", files.Calls);
     }
 
-    // Boundary kind (R-0003): collaboration test between the delivery store and
+    // Test kind: collaboration test between the delivery store and
     // its narrow filesystem port. The temporary file name must use the port's
     // process id rather than the ambient process.
     [Fact]
@@ -772,7 +772,7 @@ public sealed class FileSystemPortTests
             call => call.EndsWith("->" + FleetRoot.DeliveriesPath(temp.Root), StringComparison.Ordinal));
     }
 
-    // Boundary kind (R-0003): state-based unit test. It reads production source
+    // Test kind: state-based unit test. It reads production source
     // as input and pins every board partial and file-backed store to the port.
     [Fact]
     public void FileBackedStoresDoNotTouchTheFileSystemDirectly()
@@ -812,7 +812,7 @@ public sealed class FileSystemPortTests
         Assert.Empty(violations);
     }
 
-    // Boundary kind (R-0003): state-based unit test. It feeds fixture source
+    // Test kind: state-based unit test. It feeds fixture source
     // lines to the guard so a direct call is proven to fail, not only that the
     // current tree happens to be clean.
     [Fact]

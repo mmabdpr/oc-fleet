@@ -1322,7 +1322,7 @@ public sealed class CliTests
     [Fact]
     public void Run_HelpListsBackupCommandsAndOptions()
     {
-        // Boundary kind (R-0003): contract test for CLI help output.
+        // Test kind: contract test for CLI help output.
         // Arrange
         var harness = new Harness();
 
@@ -1339,7 +1339,7 @@ public sealed class CliTests
     [Fact]
     public void Export_IncludeConfig_RoutesToQueryPortAndShowsConfigWarning()
     {
-        // Boundary kind (R-0003): collaboration test for CLI backup query dispatch.
+        // Test kind: collaboration test for CLI backup query dispatch.
         // Arrange
         var harness = new Harness();
 
@@ -1361,7 +1361,7 @@ public sealed class CliTests
     [Fact]
     public void Export_Defaults_ReportsSummaryWithoutWarning()
     {
-        // Boundary kind (R-0003): state-based unit test for CLI backup option defaults.
+        // Test kind: state-based unit test for CLI backup option defaults.
         // Arrange
         var harness = new Harness();
 
@@ -1377,7 +1377,7 @@ public sealed class CliTests
     [Fact]
     public void Export_Json_EmitsStructuredResult()
     {
-        // Boundary kind (R-0003): contract test for CLI JSON output.
+        // Test kind: contract test for CLI JSON output.
         // Arrange
         var harness = new Harness();
 
@@ -1394,7 +1394,7 @@ public sealed class CliTests
     [Fact]
     public void Export_MissingArchive_ReportsUsageErrorWithoutCallingPorts()
     {
-        // Boundary kind (R-0003): state-based unit test for CLI argument validation.
+        // Test kind: state-based unit test for CLI argument validation.
         // Arrange
         var harness = new Harness();
 
@@ -1411,7 +1411,7 @@ public sealed class CliTests
     [Fact]
     public void Export_QueryFailureWithJson_EmitsStableErrorCode()
     {
-        // Boundary kind (R-0003): contract test for CLI error output.
+        // Test kind: contract test for CLI error output.
         // Arrange
         var harness = new Harness();
         harness.BackupQueries.ExportFailure = new FleetException(
@@ -1431,7 +1431,7 @@ public sealed class CliTests
     [Fact]
     public void Import_DefaultRoot_UsesCurrentDirectoryAndCallsImportCommand()
     {
-        // Boundary kind (R-0003): collaboration test for CLI backup command dispatch.
+        // Test kind: collaboration test for CLI backup command dispatch.
         // Arrange
         var harness = new Harness();
         harness.Environment.CurrentDirectory = "/work/app";
@@ -1453,7 +1453,7 @@ public sealed class CliTests
     [Fact]
     public void Import_ExplicitRootAndReplace_CallsReplaceCommandWithFullPath()
     {
-        // Boundary kind (R-0003): collaboration test for CLI backup replace dispatch.
+        // Test kind: collaboration test for CLI backup replace dispatch.
         // Arrange
         var harness = new Harness();
 
@@ -1472,7 +1472,7 @@ public sealed class CliTests
     [Fact]
     public void Import_VerifyOnly_RoutesToQueryPortWithoutTouchingTargetOrCommandPort()
     {
-        // Boundary kind (R-0003): collaboration test proving verify-only is read-only.
+        // Test kind: collaboration test proving verify-only is read-only.
         // Arrange
         var harness = new Harness();
         harness.BackupQueries.AttachmentPaths = ["attachments/T-0001/A-1"];
@@ -1502,7 +1502,7 @@ public sealed class CliTests
     [Fact]
     public void Import_VerifyOnlyJson_EmitsStructuredVerification()
     {
-        // Boundary kind (R-0003): contract test for CLI verify JSON output.
+        // Test kind: contract test for CLI verify JSON output.
         // Arrange
         var harness = new Harness();
 
@@ -1520,7 +1520,7 @@ public sealed class CliTests
     [Fact]
     public void Import_VerifyOnlyFailure_ReportsStableErrorCode()
     {
-        // Boundary kind (R-0003): contract test for CLI verify error mapping.
+        // Test kind: contract test for CLI verify error mapping.
         // Arrange
         var harness = new Harness();
         harness.BackupQueries.VerifyFailure = new FleetException(
@@ -1540,7 +1540,7 @@ public sealed class CliTests
     [Fact]
     public void Import_CommandFailure_ReportsErrorAndExitCode()
     {
-        // Boundary kind (R-0003): contract test for CLI import error output.
+        // Test kind: contract test for CLI import error output.
         // Arrange
         var harness = new Harness();
         harness.BackupCommands.Failure = new FleetException(
@@ -1562,7 +1562,7 @@ public sealed class CliTests
     [Fact]
     public void Import_MissingArchive_ReportsUsageError()
     {
-        // Boundary kind (R-0003): state-based unit test for CLI argument validation.
+        // Test kind: state-based unit test for CLI argument validation.
         // Arrange
         var harness = new Harness();
 

@@ -36,7 +36,7 @@ internal sealed class TestClock(DateTimeOffset utcNow) : IClock
 }
 
 /// <summary>
-/// Boundary kind (R-0003): state-based unit test of the deterministic clock
+/// Test kind: state-based unit test of the deterministic clock
 /// test helper. A fixed clock that does not move on sleep would spin any
 /// deadline loop under test.
 /// </summary>

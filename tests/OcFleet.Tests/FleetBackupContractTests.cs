@@ -11,12 +11,12 @@ namespace OcFleet.Tests;
 /// <summary>
 /// Contract coverage for the portable archive format and the source-boundary
 /// guardrails. Manifest keys, schema version, durable-state allowlist, and the
-/// adapter construction boundary are pinned as stable contracts for later
-/// import work.
+/// adapter construction boundary are pinned as stable contracts that the backup
+/// and restore flows depend on.
 /// </summary>
 public sealed class FleetBackupContractTests
 {
-    // Boundary kind (R-0003): contract format test.
+    // Test kind: contract format test.
     [Fact]
     public void ManifestUsesTheStableSchemaVersionAndSnakeCaseFields()
     {
@@ -46,7 +46,7 @@ public sealed class FleetBackupContractTests
             plan.Manifest.Entries.Select(entry => entry.Path));
     }
 
-    // Boundary kind (R-0003): contract format test.
+    // Test kind: contract format test.
     [Fact]
     public void DurableStateAllowlistCoversEveryRequiredStateArtifact()
     {
@@ -81,7 +81,7 @@ public sealed class FleetBackupContractTests
             || path.EndsWith(".lock", StringComparison.Ordinal));
     }
 
-    // Boundary kind (R-0003): state-based unit test source guard.
+    // Test kind: state-based unit test source guard.
     [Fact]
     public void PlannerAndHandlerSourceContainNoDirectIoOrCompression()
     {
@@ -107,7 +107,7 @@ public sealed class FleetBackupContractTests
         Assert.Empty(violations);
     }
 
-    // Boundary kind (R-0003): state-based unit test source guard.
+    // Test kind: state-based unit test source guard.
     [Fact]
     public void SnapshotAdapterSourceContainsNoDirectFileIo()
     {
@@ -134,7 +134,7 @@ public sealed class FleetBackupContractTests
         Assert.Empty(violations);
     }
 
-    // Boundary kind (R-0003): state-based unit test source guard.
+    // Test kind: state-based unit test source guard.
     [Fact]
     public void CompressionApiIsConfinedToTheBackupArchiveAdapter()
     {
@@ -156,7 +156,7 @@ public sealed class FleetBackupContractTests
         Assert.Equal(["src/OcFleet.Core/FleetBackupArchive.cs"], owners);
     }
 
-    // Boundary kind (R-0003): state-based unit test source guard.
+    // Test kind: state-based unit test source guard.
     [Fact]
     public void BackupAdaptersAreConstructedOnlyAtTheCompositionRoots()
     {
@@ -192,7 +192,7 @@ public sealed class FleetBackupContractTests
             owners);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void VerifyHandlerRejectsBlankArchiveBeforeReading()
     {
@@ -211,7 +211,7 @@ public sealed class FleetBackupContractTests
         Assert.Empty(reader.CleanupCalls);
     }
 
-    // Boundary kind (R-0003): collaboration test for the read-only verify query.
+    // Test kind: collaboration test for the read-only verify query.
     [Fact]
     public void VerifyHandlerReportsManifestChecksumAndAttachmentStatusWithoutExtracting()
     {
@@ -239,7 +239,7 @@ public sealed class FleetBackupContractTests
         Assert.Empty(reader.CleanupCalls);
     }
 
-    // Boundary kind (R-0003): state-based unit test for verify status mapping.
+    // Test kind: state-based unit test for verify status mapping.
     [Fact]
     public void VerifyHandlerReportsNoneWhenTheArchiveHasNoAttachments()
     {
@@ -258,7 +258,7 @@ public sealed class FleetBackupContractTests
         Assert.Equal(["board.sqlite3", "rules.json"], result.Entries.Select(entry => entry.Path));
     }
 
-    // Boundary kind (R-0003): contract test for stable corrupt-bundle errors.
+    // Test kind: contract test for stable corrupt-bundle errors.
     [Fact]
     public void VerifyHandlerMapsCorruptChecksumsToAStableErrorWithoutExtracting()
     {
@@ -280,7 +280,7 @@ public sealed class FleetBackupContractTests
         Assert.Empty(reader.CleanupCalls);
     }
 
-    // Boundary kind (R-0003): contract test for stable format-version errors.
+    // Test kind: contract test for stable format-version errors.
     [Fact]
     public void VerifyHandlerMapsUnsupportedSchemasToAStableError()
     {
@@ -304,7 +304,7 @@ public sealed class FleetBackupContractTests
         Assert.Empty(reader.CleanupCalls);
     }
 
-    // Boundary kind (R-0003): contract test for archive read failure mapping.
+    // Test kind: contract test for archive read failure mapping.
     [Fact]
     public void VerifyHandlerPropagatesArchiveReadFailuresWithoutExtracting()
     {
@@ -325,7 +325,7 @@ public sealed class FleetBackupContractTests
         Assert.Empty(reader.CleanupCalls);
     }
 
-    // Boundary kind (R-0003): contract test for verify over a real archive.
+    // Test kind: contract test for verify over a real archive.
     [Fact]
     public void VerifyWrapperReportsARealArchiveWithoutModifyingTheTarget()
     {
@@ -355,7 +355,7 @@ public sealed class FleetBackupContractTests
             Directory.GetFileSystemEntries(target).Select(path => Path.GetFileName(path)!).ToArray());
     }
 
-    // Boundary kind (R-0003): collaboration test pinning CLI export dispatch.
+    // Test kind: collaboration test pinning CLI export dispatch.
     [Fact]
     public void CliBackupQueryAdapterExportDelegatesToTheExportHandler()
     {
@@ -388,7 +388,7 @@ public sealed class FleetBackupContractTests
         Assert.Equal(["/repo"], journal.ReadCalls);
     }
 
-    // Boundary kind (R-0003): contract test proving CLI verify performs no writes.
+    // Test kind: contract test proving CLI verify performs no writes.
     [Fact]
     public void CliBackupQueryAdapterVerifyDelegatesWithoutWriterOrLock()
     {
@@ -418,7 +418,7 @@ public sealed class FleetBackupContractTests
         Assert.Empty(journal.ReadCalls);
     }
 
-    // Boundary kind (R-0003): collaboration test pinning CLI import dispatch.
+    // Test kind: collaboration test pinning CLI import dispatch.
     [Fact]
     public void CliBackupCommandAdapterImportDelegatesToTheImportHandler()
     {
@@ -448,7 +448,7 @@ public sealed class FleetBackupContractTests
         Assert.Equal(1, locks.Released);
     }
 
-    // Boundary kind (R-0003): contract test pinning CLI replace dispatch.
+    // Test kind: contract test pinning CLI replace dispatch.
     [Fact]
     public void CliBackupCommandAdapterReplaceDelegatesToTheRestoreHandlerWithReplaceEnabled()
     {
@@ -476,7 +476,7 @@ public sealed class FleetBackupContractTests
         Assert.Equal(1, locks.Released);
     }
 
-    // Boundary kind (R-0003): collaboration test for engine backup verification.
+    // Test kind: collaboration test for engine backup verification.
     [Fact]
     public void EngineBackupPortVerifyFailsStablyWhenNoVerifierIsConfigured()
     {
@@ -493,7 +493,7 @@ public sealed class FleetBackupContractTests
         Assert.Equal("backup_unavailable", error.Code);
     }
 
-    // Boundary kind (R-0003): collaboration test for engine backup verification.
+    // Test kind: collaboration test for engine backup verification.
     [Fact]
     public void EngineBackupPortVerifyDelegatesToTheConfiguredVerifyHandler()
     {
@@ -516,7 +516,7 @@ public sealed class FleetBackupContractTests
         Assert.Empty(reader.CleanupCalls);
     }
 
-    // Boundary kind (R-0003): true external-boundary integration test at the engine composition root.
+    // Test kind: true external-boundary integration test at the engine composition root.
     [Fact]
     public void EngineVerifyOnlyReportsStatusWithoutWritingToTheTarget()
     {
@@ -543,7 +543,7 @@ public sealed class FleetBackupContractTests
         Assert.Empty(Directory.GetFileSystemEntries(target));
     }
 
-    // Boundary kind (R-0003): collaboration test for missing engine verifier.
+    // Test kind: collaboration test for missing engine verifier.
     [Fact]
     public void EngineVerifyOnlyFailsStablyWithoutAVerifyCapableBackupPort()
     {
@@ -565,7 +565,7 @@ public sealed class FleetBackupContractTests
         Assert.Empty(backup.Calls);
     }
 
-    // Boundary kind (R-0003): contract test pinning the engine tool verify schema.
+    // Test kind: contract test pinning the engine tool verify schema.
     [Fact]
     public void EngineToolVerifyOnlyRoutesThroughTheGenericToolPipeline()
     {
@@ -595,7 +595,7 @@ public sealed class FleetBackupContractTests
         Assert.Empty(Directory.GetFileSystemEntries(target));
     }
 
-    // Boundary kind (R-0003): contract test for the archive reader adapter.
+    // Test kind: contract test for the archive reader adapter.
     [Fact]
     public void ArchiveReaderReadsManifestAndPayloadEntriesFromARealArchive()
     {
@@ -620,7 +620,7 @@ public sealed class FleetBackupContractTests
         Assert.Equal("board"u8.ToArray(), contents.Entries[0].Content);
     }
 
-    // Boundary kind (R-0003): contract test for the archive reader extractor.
+    // Test kind: contract test for the archive reader extractor.
     [Fact]
     public void ArchiveReaderExtractsPlannedEntriesUnderTheStagingRoot()
     {
@@ -655,7 +655,7 @@ public sealed class FleetBackupContractTests
         }
     }
 
-    // Boundary kind (R-0003): contract test at the real filesystem boundary for the archive extractor.
+    // Test kind: contract test at the real filesystem boundary for the archive extractor.
     [Fact]
     public void ArchiveReaderExtractRestrictsTheStagingParentDirectoryToTheOwner()
     {
@@ -688,7 +688,7 @@ public sealed class FleetBackupContractTests
         Assert.Equal(expected, File.GetUnixFileMode(staging));
     }
 
-    // Boundary kind (R-0003): collaboration test between the extractor and its
+    // Test kind: collaboration test between the extractor and its
     // filesystem port. Extraction must route all staging work through the port.
     [Fact]
     public void ArchiveReaderExtractRoutesStagingWorkThroughTheInjectedPort()
@@ -729,7 +729,7 @@ public sealed class FleetBackupContractTests
             files.Calls);
     }
 
-    // Boundary kind (R-0003): contract test for the archive reader cleanup.
+    // Test kind: contract test for the archive reader cleanup.
     [Fact]
     public void ArchiveReaderCleanupRemovesTheStagingTreeAndIgnoresMissingTrees()
     {
@@ -747,7 +747,7 @@ public sealed class FleetBackupContractTests
         Assert.False(Directory.Exists(staging));
     }
 
-    // Boundary kind (R-0003): contract test for the archive reader cleanup.
+    // Test kind: contract test for the archive reader cleanup.
     [Fact]
     public void ArchiveReaderCleanupAcceptsAnAbsentStagingTree()
     {
@@ -763,7 +763,7 @@ public sealed class FleetBackupContractTests
         Assert.Null(exception);
     }
 
-    // Boundary kind (R-0003): contract test for the archive reader cleanup.
+    // Test kind: contract test for the archive reader cleanup.
     [Fact]
     public void ArchiveReaderCleanupWrapsDeletionFailures()
     {
@@ -781,7 +781,7 @@ public sealed class FleetBackupContractTests
         Assert.Contains("injected cleanup failure", error.Message, StringComparison.Ordinal);
     }
 
-    // Boundary kind (R-0003): contract test for the archive reader cleanup.
+    // Test kind: contract test for the archive reader cleanup.
     [Fact]
     public void ArchiveReaderExtractPreservesTheOriginalFailureWhenCleanupFails()
     {
@@ -802,7 +802,7 @@ public sealed class FleetBackupContractTests
         Assert.Equal("invalid_backup_entry", error.Code);
     }
 
-    // Boundary kind (R-0003): contract test for the archive reader adapter.
+    // Test kind: contract test for the archive reader adapter.
     [Fact]
     public void ArchiveReaderRejectsABlankArchivePath()
     {
@@ -816,7 +816,7 @@ public sealed class FleetBackupContractTests
         Assert.Equal("invalid_params", error.Code);
     }
 
-    // Boundary kind (R-0003): contract test for the archive reader adapter.
+    // Test kind: contract test for the archive reader adapter.
     [Fact]
     public void ArchiveReaderRejectsABlankStagingRoot()
     {
@@ -835,7 +835,7 @@ public sealed class FleetBackupContractTests
         Assert.Equal("invalid_params", error.Code);
     }
 
-    // Boundary kind (R-0003): contract test for the archive reader adapter.
+    // Test kind: contract test for the archive reader adapter.
     [Fact]
     public void ArchiveReaderCleanupRejectsABlankStagingRoot()
     {
@@ -849,7 +849,7 @@ public sealed class FleetBackupContractTests
         Assert.Equal("invalid_params", error.Code);
     }
 
-    // Boundary kind (R-0003): contract test for the archive reader adapter.
+    // Test kind: contract test for the archive reader adapter.
     [Fact]
     public void ArchiveReaderWrapsNonZipFilesAsReadFailures()
     {
@@ -866,7 +866,7 @@ public sealed class FleetBackupContractTests
         Assert.Equal("backup_read_failed", error.Code);
     }
 
-    // Boundary kind (R-0003): contract test for the archive reader adapter.
+    // Test kind: contract test for the archive reader adapter.
     [Fact]
     public void ArchiveReaderRejectsAnArchiveWithoutManifest()
     {
@@ -883,7 +883,7 @@ public sealed class FleetBackupContractTests
         Assert.Equal("invalid_backup_manifest", error.Code);
     }
 
-    // Boundary kind (R-0003): contract test for the archive reader adapter.
+    // Test kind: contract test for the archive reader adapter.
     [Theory]
     [InlineData("path")]
     [InlineData("directory")]
@@ -915,7 +915,7 @@ public sealed class FleetBackupContractTests
         Assert.Equal("invalid_backup_entry", error.Code);
     }
 
-    // Boundary kind (R-0003): contract test for the archive reader adapter.
+    // Test kind: contract test for the archive reader adapter.
     [Fact]
     public void ArchiveReaderRejectsDuplicateZipEntryNames()
     {
@@ -938,7 +938,7 @@ public sealed class FleetBackupContractTests
         Assert.Equal("invalid_backup_entry", error.Code);
     }
 
-    // Boundary kind (R-0003): contract test for the archive reader adapter.
+    // Test kind: contract test for the archive reader adapter.
     [Fact]
     public void ArchiveReaderRejectsTooManyZipEntries()
     {
@@ -959,7 +959,7 @@ public sealed class FleetBackupContractTests
         Assert.Equal("backup_limit_exceeded", error.Code);
     }
 
-    // Boundary kind (R-0003): state-based unit test for the archive reader's bounded copy.
+    // Test kind: state-based unit test for the archive reader's bounded copy.
     [Fact]
     public void ArchiveReaderAbortsWhenAStreamExceedsTheEntryByteLimit()
     {
@@ -975,7 +975,7 @@ public sealed class FleetBackupContractTests
         Assert.Contains("rules.json", error.Message, StringComparison.Ordinal);
     }
 
-    // Boundary kind (R-0003): contract test for the archive reader adapter.
+    // Test kind: contract test for the archive reader adapter.
     [Fact]
     public void ArchiveReaderRejectsAnOversizedZipEntry()
     {
@@ -992,7 +992,7 @@ public sealed class FleetBackupContractTests
         Assert.Equal("backup_limit_exceeded", error.Code);
     }
 
-    // Boundary kind (R-0003): contract test for the archive reader adapter.
+    // Test kind: contract test for the archive reader adapter.
     [Fact]
     public void ArchiveReaderRejectsATotalSizeOverflow()
     {
@@ -1013,7 +1013,7 @@ public sealed class FleetBackupContractTests
         Assert.Equal("backup_limit_exceeded", error.Code);
     }
 
-    // Boundary kind (R-0003): contract test for the archive reader extractor.
+    // Test kind: contract test for the archive reader extractor.
     [Fact]
     public void ArchiveReaderExtractReplacesAnExistingStaleStagingTree()
     {
@@ -1037,7 +1037,7 @@ public sealed class FleetBackupContractTests
         Assert.Equal("board", File.ReadAllText(Path.Combine(staging, "board.sqlite3")));
     }
 
-    // Boundary kind (R-0003): contract test for the archive reader extractor.
+    // Test kind: contract test for the archive reader extractor.
     [Fact]
     public void ArchiveReaderExtractRejectsAnUnsafePlanEntryAndCleansStaging()
     {
@@ -1059,7 +1059,7 @@ public sealed class FleetBackupContractTests
         Assert.False(Directory.Exists(staging));
     }
 
-    // Boundary kind (R-0003): contract test for the archive extractor adapter.
+    // Test kind: contract test for the archive extractor adapter.
     [Fact]
     public void ArchiveReaderExtractRejectsDuplicatePlanEntries()
     {
@@ -1082,7 +1082,7 @@ public sealed class FleetBackupContractTests
         Assert.False(Directory.Exists(staging));
     }
 
-    // Boundary kind (R-0003): contract test for the archive extractor adapter.
+    // Test kind: contract test for the archive extractor adapter.
     [Fact]
     public void ArchiveReaderExtractRejectsAnEntryWithoutContent()
     {
@@ -1104,7 +1104,7 @@ public sealed class FleetBackupContractTests
         Assert.False(Directory.Exists(staging));
     }
 
-    // Boundary kind (R-0003): contract test for the archive extractor adapter.
+    // Test kind: contract test for the archive extractor adapter.
     [Fact]
     public void ArchiveReaderExtractWrapsIoFailuresAndCleansUp()
     {
@@ -1127,7 +1127,7 @@ public sealed class FleetBackupContractTests
         Assert.True(File.Exists(stagingFile));
     }
 
-    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    // Test kind: contract test at the real filesystem boundary.
     [Fact]
     public void BackupFileSystemMoveFallsBackToCopyWhenRenameFails()
     {
@@ -1147,7 +1147,7 @@ public sealed class FleetBackupContractTests
         Assert.False(File.Exists(source));
     }
 
-    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    // Test kind: contract test at the real filesystem boundary.
     [Fact]
     public void BackupFileSystemMoveRefusesToOverwriteAnExistingDestination()
     {
@@ -1168,7 +1168,7 @@ public sealed class FleetBackupContractTests
         Assert.Equal("existing bytes", File.ReadAllText(destination));
     }
 
-    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    // Test kind: contract test at the real filesystem boundary.
     [Fact]
     public void BackupFileSystemMoveFailurePreservesTheSourceAndSwallowsCleanupErrors()
     {
@@ -1192,7 +1192,7 @@ public sealed class FleetBackupContractTests
         Assert.False(File.Exists(destination));
     }
 
-    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    // Test kind: contract test at the real filesystem boundary.
     [Fact]
     public void BackupFileSystemMoveFailureLeavesNoPartialDestination()
     {
@@ -1213,7 +1213,7 @@ public sealed class FleetBackupContractTests
         Assert.NotNull(error.Message);
     }
 
-    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    // Test kind: contract test at the real filesystem boundary.
     [Fact]
     public void BackupFileSystemMoveFallbackCleanupRemovesAPartialDestination()
     {
@@ -1254,7 +1254,7 @@ public sealed class FleetBackupContractTests
         }
     }
 
-    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    // Test kind: contract test at the real SQLite staging boundary.
     [Fact]
     public void StagedBoardValidatorAcceptsAValidBoardAndMatchingAttachment()
     {
@@ -1274,7 +1274,7 @@ public sealed class FleetBackupContractTests
         Assert.Null(exception);
     }
 
-    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    // Test kind: contract test at the real SQLite staging boundary.
     [Fact]
     public void StagedBoardValidatorAcceptsALegacyBoardWithoutAttachmentsTable()
     {
@@ -1292,7 +1292,7 @@ public sealed class FleetBackupContractTests
         Assert.Null(exception);
     }
 
-    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    // Test kind: contract test at the real SQLite staging boundary.
     [Fact]
     public void StagedBoardValidatorAcceptsLegacyMetaWithoutSchemaVersion()
     {
@@ -1310,7 +1310,7 @@ public sealed class FleetBackupContractTests
         Assert.Null(exception);
     }
 
-    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    // Test kind: contract test at the real SQLite staging boundary.
     [Fact]
     public void StagedBoardValidatorAcceptsBlankSchemaMetaAsLegacy()
     {
@@ -1328,7 +1328,7 @@ public sealed class FleetBackupContractTests
         Assert.Null(exception);
     }
 
-    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    // Test kind: contract test at the real SQLite staging boundary.
     [Fact]
     public void StagedBoardValidatorRejectsABlankStagingRoot()
     {
@@ -1343,7 +1343,7 @@ public sealed class FleetBackupContractTests
         Assert.Equal("invalid_params", error.Code);
     }
 
-    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    // Test kind: contract test at the real SQLite staging boundary.
     [Fact]
     public void StagedBoardValidatorRejectsAMissingBoardFile()
     {
@@ -1359,7 +1359,7 @@ public sealed class FleetBackupContractTests
         Assert.Equal("invalid_backup_board", error.Code);
     }
 
-    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    // Test kind: contract test at the real SQLite staging boundary.
     [Fact]
     public void StagedBoardValidatorRejectsCorruptSqliteFiles()
     {
@@ -1376,7 +1376,7 @@ public sealed class FleetBackupContractTests
         Assert.Equal("invalid_backup_board", error.Code);
     }
 
-    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    // Test kind: contract test at the real SQLite staging boundary.
     [Fact]
     public void StagedBoardValidatorRejectsCorruptedDatabasePages()
     {
@@ -1406,7 +1406,7 @@ public sealed class FleetBackupContractTests
         Assert.Equal("invalid_backup_board", error.Code);
     }
 
-    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    // Test kind: contract test at the real SQLite staging boundary.
     [Fact]
     public void StagedBoardValidatorRejectsAMissingRequiredTable()
     {
@@ -1424,7 +1424,7 @@ public sealed class FleetBackupContractTests
         Assert.Equal("invalid_backup_board", error.Code);
     }
 
-    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    // Test kind: contract test at the real SQLite staging boundary.
     [Fact]
     public void StagedBoardValidatorRejectsAFutureBoardSchemaVersion()
     {
@@ -1442,7 +1442,7 @@ public sealed class FleetBackupContractTests
         Assert.Equal("unsupported_board_schema", error.Code);
     }
 
-    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    // Test kind: contract test at the real SQLite staging boundary.
     [Theory]
     [InlineData("not-a-number")]
     [InlineData("-1")]
@@ -1462,7 +1462,7 @@ public sealed class FleetBackupContractTests
         Assert.Equal("invalid_backup_board", error.Code);
     }
 
-    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    // Test kind: contract test at the real SQLite staging boundary.
     [Fact]
     public void StagedBoardValidatorRejectsAttachmentsOnALegacyBoardWithoutTheTable()
     {
@@ -1481,7 +1481,7 @@ public sealed class FleetBackupContractTests
         Assert.Equal("invalid_backup_attachment", error.Code);
     }
 
-    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    // Test kind: contract test at the real SQLite staging boundary.
     [Fact]
     public void StagedBoardValidatorRejectsARowWithAnUnsafeTaskId()
     {
@@ -1499,7 +1499,7 @@ public sealed class FleetBackupContractTests
         Assert.Equal("invalid_backup_attachment", error.Code);
     }
 
-    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    // Test kind: contract test at the real SQLite staging boundary.
     [Fact]
     public void StagedBoardValidatorRejectsARowWithAnUnsafeAttachmentId()
     {
@@ -1517,7 +1517,7 @@ public sealed class FleetBackupContractTests
         Assert.Equal("invalid_backup_attachment", error.Code);
     }
 
-    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    // Test kind: contract test at the real SQLite staging boundary.
     [Fact]
     public void StagedBoardValidatorRejectsAnUnexpectedStoragePath()
     {
@@ -1537,7 +1537,7 @@ public sealed class FleetBackupContractTests
         Assert.Equal("invalid_backup_attachment", error.Code);
     }
 
-    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    // Test kind: contract test at the real SQLite staging boundary.
     [Fact]
     public void StagedBoardValidatorRejectsAttachmentRowWithoutArchiveEntry()
     {
@@ -1556,7 +1556,7 @@ public sealed class FleetBackupContractTests
         Assert.Equal("invalid_backup_attachment", error.Code);
     }
 
-    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    // Test kind: contract test at the real SQLite staging boundary.
     [Fact]
     public void StagedBoardValidatorRejectsAttachmentRowSizeMismatch()
     {
@@ -1576,7 +1576,7 @@ public sealed class FleetBackupContractTests
         Assert.Equal("invalid_backup_attachment", error.Code);
     }
 
-    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    // Test kind: contract test at the real SQLite staging boundary.
     [Fact]
     public void StagedBoardValidatorRejectsAttachmentRowChecksumMismatch()
     {
@@ -1596,7 +1596,7 @@ public sealed class FleetBackupContractTests
         Assert.Equal("invalid_backup_attachment", error.Code);
     }
 
-    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    // Test kind: contract test at the real SQLite staging boundary.
     [Fact]
     public void StagedBoardValidatorRejectsMissingStagedAttachmentFile()
     {
@@ -1615,7 +1615,7 @@ public sealed class FleetBackupContractTests
         Assert.Equal("invalid_backup_attachment", error.Code);
     }
 
-    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    // Test kind: contract test at the real SQLite staging boundary.
     [Fact]
     public void StagedBoardValidatorRejectsStagedAttachmentByteMismatch()
     {
@@ -1635,7 +1635,7 @@ public sealed class FleetBackupContractTests
         Assert.Equal("invalid_backup_attachment", error.Code);
     }
 
-    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    // Test kind: contract test at the real SQLite staging boundary.
     [Fact]
     public void StagedBoardValidatorRejectsArchiveAttachmentWithoutBoardRow()
     {
@@ -1654,7 +1654,7 @@ public sealed class FleetBackupContractTests
         Assert.Equal("invalid_backup_attachment", error.Code);
     }
 
-    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    // Test kind: contract test at the real SQLite staging boundary.
     [Theory]
     [InlineData("id")]
     [InlineData("task_id")]
@@ -1678,7 +1678,7 @@ public sealed class FleetBackupContractTests
         Assert.Equal("invalid_backup_attachment", error.Code);
     }
 
-    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    // Test kind: contract test at the real SQLite staging boundary.
     [Fact]
     public void StagedBoardValidatorRejectsAttachmentRowsWithWrongFieldTypes()
     {
@@ -1713,7 +1713,7 @@ public sealed class FleetBackupContractTests
         Assert.Equal("invalid_backup_attachment", error.Code);
     }
 
-    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    // Test kind: contract test at the real SQLite staging boundary.
     [Fact]
     public void StagedBoardValidatorRejectsARequiredTableMissingAColumn()
     {
@@ -1732,7 +1732,7 @@ public sealed class FleetBackupContractTests
         Assert.Contains("missing column body", error.Message, StringComparison.Ordinal);
     }
 
-    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    // Test kind: contract test at the real SQLite staging boundary.
     [Fact]
     public void StagedBoardValidatorRejectsAnAttachmentsTableMissingAColumn()
     {
@@ -1751,7 +1751,7 @@ public sealed class FleetBackupContractTests
         Assert.Contains("missing column media_type", error.Message, StringComparison.Ordinal);
     }
 
-    // Boundary kind (R-0003): contract test for the backup lock adapter.
+    // Test kind: contract test for the backup lock adapter.
     [Fact]
     public void BackupLockWritesItsLockFileOutsideTheTargetRoot()
     {
@@ -1780,7 +1780,7 @@ public sealed class FleetBackupContractTests
         }
     }
 
-    // Boundary kind (R-0003): contract test for the backup lock adapter.
+    // Test kind: contract test for the backup lock adapter.
     [Fact]
     public void BackupLockLeavesItsStableLockPathInPlaceAfterRelease()
     {
@@ -1802,7 +1802,7 @@ public sealed class FleetBackupContractTests
         Assert.Empty(Directory.EnumerateFileSystemEntries(targetRoot));
     }
 
-    // Boundary kind (R-0003): contract test for the backup lock adapter.
+    // Test kind: contract test for the backup lock adapter.
     [Fact]
     public void BackupLockKeepsAPreExistingFleetDirectoryOnDispose()
     {
@@ -1822,7 +1822,7 @@ public sealed class FleetBackupContractTests
         Assert.False(File.Exists(Path.Combine(FleetRoot.FleetDirPath(temp.Root), "backup.lock")));
     }
 
-    // Boundary kind (R-0003): contract test for the backup lock adapter.
+    // Test kind: contract test for the backup lock adapter.
     [Fact]
     public void BackupLockDisposeIsIdempotent()
     {
@@ -1841,7 +1841,7 @@ public sealed class FleetBackupContractTests
         Assert.True(File.Exists(FleetRoot.BackupLockPath(temp.Root, lockDirectory)));
     }
 
-    // Boundary kind (R-0003): contract test for the backup lock adapter.
+    // Test kind: contract test for the backup lock adapter.
     [Fact]
     public void BackupLockRejectsAConcurrentAcquisition()
     {
@@ -1860,7 +1860,7 @@ public sealed class FleetBackupContractTests
         Assert.True(File.Exists(lockPath));
     }
 
-    // Boundary kind (R-0003): contract test for the backup lock adapter.
+    // Test kind: contract test for the backup lock adapter.
     [Fact]
     public void BackupLockIsAcquiredAgainAtTheSameStablePathAfterDispose()
     {
@@ -1880,7 +1880,7 @@ public sealed class FleetBackupContractTests
         Assert.Equal(lockPath, FleetRoot.BackupLockPath(temp.Root, lockDirectory));
     }
 
-    // Boundary kind (R-0003): contract test for the backup lock adapter.
+    // Test kind: contract test for the backup lock adapter.
     [Fact]
     public void BackupLockRemainsExclusiveAfterReleaseAndReacquisition()
     {
@@ -1900,7 +1900,7 @@ public sealed class FleetBackupContractTests
         Assert.True(File.Exists(FleetRoot.BackupLockPath(temp.Root, lockDirectory)));
     }
 
-    // Boundary kind (R-0003): contract test for the backup lock adapter.
+    // Test kind: contract test for the backup lock adapter.
     [Fact]
     public void BackupLockCanonicalizesEquivalentRootPaths()
     {
@@ -1919,7 +1919,7 @@ public sealed class FleetBackupContractTests
         Assert.Equal("backup_locked", error.Code);
     }
 
-    // Boundary kind (R-0003): contract test for the backup lock adapter.
+    // Test kind: contract test for the backup lock adapter.
     [Fact]
     public void BackupLockTreatsASymlinkAliasAsTheSameRoot()
     {
@@ -1945,7 +1945,7 @@ public sealed class FleetBackupContractTests
         Assert.Equal("backup_locked", error.Code);
     }
 
-    // Boundary kind (R-0003): contract test for the backup lock adapter.
+    // Test kind: contract test for the backup lock adapter.
     [Fact]
     public void BackupLockTreatsACaseAliasAsTheSameRootOnCaseInsensitivePlatforms()
     {
@@ -1969,7 +1969,7 @@ public sealed class FleetBackupContractTests
         Assert.Equal("backup_locked", error.Code);
     }
 
-    // Boundary kind (R-0003): state-based unit test for the backup path helpers.
+    // Test kind: state-based unit test for the backup path helpers.
     [Fact]
     public void BackupStagingPathResolvesSymlinkAliases()
     {
@@ -1993,7 +1993,7 @@ public sealed class FleetBackupContractTests
         Assert.Equal(canonical, viaAlias);
     }
 
-    // Boundary kind (R-0003): state-based unit test for the ownership helper.
+    // Test kind: state-based unit test for the ownership helper.
     [Fact]
     public void RestrictDirectoryToOwnerSkipsUnixModeChangesWhenRequested()
     {
@@ -2010,7 +2010,7 @@ public sealed class FleetBackupContractTests
         Assert.True(Directory.Exists(directory));
     }
 
-    // Boundary kind (R-0003): state-based unit test for the backup path helpers.
+    // Test kind: state-based unit test for the backup path helpers.
     [Fact]
     public void BackupLockPathMatchesCasingWhenCaseInsensitive()
     {
@@ -2027,7 +2027,7 @@ public sealed class FleetBackupContractTests
         Assert.Equal(expected, actual);
     }
 
-    // Boundary kind (R-0003): state-based unit test for the backup path helpers.
+    // Test kind: state-based unit test for the backup path helpers.
     [Fact]
     public void BackupLockPathPreservesCaseWhenCaseSensitive()
     {
@@ -2044,7 +2044,7 @@ public sealed class FleetBackupContractTests
         Assert.NotEqual(original, upper);
     }
 
-    // Boundary kind (R-0003): state-based unit test for the staging path helper.
+    // Test kind: state-based unit test for the staging path helper.
     [Fact]
     public void BackupStagingPathLivesOutsideTheTargetRoot()
     {
@@ -2060,7 +2060,7 @@ public sealed class FleetBackupContractTests
         Assert.StartsWith(FleetRoot.BackupStagingDirectory, staging, StringComparison.Ordinal);
     }
 
-    // Boundary kind (R-0003): state-based unit test for the default lock path helper.
+    // Test kind: state-based unit test for the default lock path helper.
     [Fact]
     public void DefaultBackupLockPathLivesOutsideTheTargetRoot()
     {

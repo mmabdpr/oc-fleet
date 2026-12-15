@@ -5,7 +5,7 @@ using TaskStatus = OcFleet.Core.TaskStatus;
 namespace OcFleet.Tests;
 
 /// <summary>
-/// Boundary kinds for the sync CQRS slice:
+/// Tests in this suite are split by kind:
 /// - state-based unit tests pin the read-only shape of every sync query port;
 /// - collaboration tests use recording stores and providers to prove queries
 ///   never reach a write member and commands persist through the write port;

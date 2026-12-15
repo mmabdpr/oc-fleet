@@ -5,7 +5,7 @@ using TaskStatus = OcFleet.Core.TaskStatus;
 namespace OcFleet.Tests;
 
 /// <summary>
-/// Boundary kinds for the board read slice:
+/// Tests in this suite are split by kind:
 /// - collaboration tests use a fake read port to record exactly which query the
 ///   handler forwards and which read model it returns;
 /// - contract tests exercise the thin <see cref="FleetBoardReadAdapter"/> over a

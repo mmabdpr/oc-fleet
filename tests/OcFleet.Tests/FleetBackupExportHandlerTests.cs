@@ -10,7 +10,7 @@ namespace OcFleet.Tests;
 /// </summary>
 public sealed class FleetBackupExportHandlerTests
 {
-    // Boundary kind (R-0003): collaboration test.
+    // Test kind: collaboration test.
     [Fact]
     public void ExecuteReadsAllPortsAndBuildsASortedPlan()
     {
@@ -48,7 +48,7 @@ public sealed class FleetBackupExportHandlerTests
         Assert.Empty(plan.Manifest.Warnings);
     }
 
-    // Boundary kind (R-0003): collaboration test.
+    // Test kind: collaboration test.
     [Fact]
     public void ExecuteAddsTheConfigWarningOnlyWhenConfigIsExplicitlyRequested()
     {
@@ -77,7 +77,7 @@ public sealed class FleetBackupExportHandlerTests
         Assert.Contains(plan.Manifest.Entries, entry => entry.Path == "config.json");
     }
 
-    // Boundary kind (R-0003): collaboration test.
+    // Test kind: collaboration test.
     [Fact]
     public void ExecuteRejectsAConfigEntryWithoutAnExplicitRequest()
     {
@@ -99,7 +99,7 @@ public sealed class FleetBackupExportHandlerTests
         Assert.Equal("invalid_backup_entry", error.Code);
     }
 
-    // Boundary kind (R-0003): collaboration test.
+    // Test kind: collaboration test.
     [Fact]
     public void ExecuteRejectsABlankRootBeforeCallingReadPorts()
     {
@@ -120,7 +120,7 @@ public sealed class FleetBackupExportHandlerTests
         Assert.Empty(attachments.Calls);
     }
 
-    // Boundary kind (R-0003): state-based unit test pinning the query boundary.
+    // Test kind: state-based unit test pinning the query boundary.
     [Fact]
     public void HandlerDependsOnlyOnReadPorts()
     {
@@ -138,7 +138,7 @@ public sealed class FleetBackupExportHandlerTests
         Assert.DoesNotContain(dependencies, dependency => dependency.Name.Contains("Command", StringComparison.Ordinal));
     }
 
-    // Boundary kind (R-0003): collaboration test.
+    // Test kind: collaboration test.
     [Fact]
     public void HandlerDoesNotMutateSourceState()
     {
@@ -164,7 +164,7 @@ public sealed class FleetBackupExportHandlerTests
         Assert.Equal(snapshots.Bytes, Assert.Single(attachments.Calls).Snapshot);
     }
 
-    // Boundary kind (R-0003): collaboration test.
+    // Test kind: collaboration test.
     [Fact]
     public void ExecuteRejectsABlankArchiveBeforeRunningTheHandler()
     {
@@ -188,7 +188,7 @@ public sealed class FleetBackupExportHandlerTests
         Assert.Empty(writer.Calls);
     }
 
-    // Boundary kind (R-0003): collaboration test.
+    // Test kind: collaboration test.
     [Fact]
     public void ExecuteDelegatesThePlanToTheWriterAndReturnsTheManifestSummary()
     {
@@ -223,7 +223,7 @@ public sealed class FleetBackupExportHandlerTests
         Assert.Equal(3, result.Entries.Count);
     }
 
-    // Boundary kind (R-0003): collaboration test.
+    // Test kind: collaboration test.
     [Fact]
     public void ExecuteDoesNotWriteAnArchiveWhenReadPortsFail()
     {

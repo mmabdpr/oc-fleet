@@ -6,7 +6,7 @@ namespace OcFleet.Tests;
 
 public sealed class BehaviorTests
 {
-    // Boundary kind (R-0003): thin true-boundary smoke. It keeps one real git
+    // Test kind: thin true-boundary smoke. It keeps one real git
     // worktree recovery path; the recovery decision table and injected-port
     // collaboration tests cover the branch variants and failure outcomes.
     [Fact]

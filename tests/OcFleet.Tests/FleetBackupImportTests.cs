@@ -12,7 +12,7 @@ namespace OcFleet.Tests;
 /// </summary>
 public sealed class FleetBackupImportTests
 {
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Theory]
     [InlineData(false, false, false, true)]
     [InlineData(true, false, false, false)]
@@ -39,7 +39,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal(expected, empty);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void ValidateReturnsSortedPlanWithManifestMetadata()
     {
@@ -68,7 +68,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal(entries.Max(entry => entry.Content.LongLength), plan.Manifest.Entries.Max(entry => entry.ByteSize));
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void ValidateAcceptsManifestWithoutOptionalConfigOrWarnings()
     {
@@ -89,7 +89,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal(["board.sqlite3", "rules.json"], plan.Entries.Select(entry => entry.Path));
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void ValidateRejectsNullContents()
     {
@@ -103,7 +103,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal("invalid_backup_manifest", error.Code);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void ValidateRejectsMissingManifestBytes()
     {
@@ -118,7 +118,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal("invalid_backup_manifest", error.Code);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void ValidateRejectsOversizedManifestBytes()
     {
@@ -134,7 +134,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal("backup_limit_exceeded", error.Code);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void ValidateRejectsMalformedManifestJson()
     {
@@ -149,7 +149,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal("invalid_backup_manifest", error.Code);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Theory]
     [InlineData("[]")]
     [InlineData("\"text\"")]
@@ -166,7 +166,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal("invalid_backup_manifest", error.Code);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void ValidateRejectsDuplicateManifestProperties()
     {
@@ -181,7 +181,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal("invalid_backup_manifest", error.Code);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void ValidateRequiresManifestSchemaProperty()
     {
@@ -196,7 +196,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal("invalid_backup_manifest", error.Code);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Theory]
     [InlineData("\"1\"")]
     [InlineData("1.5")]
@@ -214,7 +214,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal("invalid_backup_manifest", error.Code);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void ValidateRejectsUnsupportedManifestSchemaVersion()
     {
@@ -229,7 +229,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal("unsupported_backup_schema", error.Code);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void ValidateRejectsUnknownManifestProperty()
     {
@@ -245,7 +245,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal("invalid_backup_manifest", error.Code);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void ValidateRejectsMissingManifestProperty()
     {
@@ -261,7 +261,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal("invalid_backup_manifest", error.Code);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void ValidateRejectsUnknownManifestFormat()
     {
@@ -276,7 +276,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal("invalid_backup_manifest", error.Code);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void ValidateRejectsNonStringManifestFormat()
     {
@@ -291,7 +291,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal("invalid_backup_manifest", error.Code);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void ValidateRejectsNonBooleanIncludesConfig()
     {
@@ -306,7 +306,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal("invalid_backup_manifest", error.Code);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void ValidateRejectsNonArrayWarnings()
     {
@@ -321,7 +321,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal("invalid_backup_manifest", error.Code);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void ValidateRejectsNonStringWarnings()
     {
@@ -336,7 +336,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal("invalid_backup_manifest", error.Code);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void ValidateRejectsNonArrayEntries()
     {
@@ -351,7 +351,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal("invalid_backup_manifest", error.Code);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void ValidateRejectsNonObjectManifestEntry()
     {
@@ -366,7 +366,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal("invalid_backup_manifest", error.Code);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void ValidateRejectsDuplicateManifestEntryProperties()
     {
@@ -382,7 +382,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal("invalid_backup_manifest", error.Code);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void ValidateRejectsUnknownManifestEntryProperty()
     {
@@ -398,7 +398,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal("invalid_backup_manifest", error.Code);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void ValidateRejectsMissingManifestEntryProperty()
     {
@@ -414,7 +414,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal("invalid_backup_manifest", error.Code);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void ValidateRejectsNonStringManifestEntryPath()
     {
@@ -430,7 +430,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal("invalid_backup_manifest", error.Code);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Theory]
     [InlineData("../escape")]
     [InlineData("/absolute")]
@@ -451,7 +451,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal("invalid_backup_entry", error.Code);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void ValidateRejectsDuplicateManifestEntryPath()
     {
@@ -467,7 +467,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal("invalid_backup_entry", error.Code);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void ValidateRejectsNonIntegerByteSize()
     {
@@ -483,7 +483,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal("invalid_backup_manifest", error.Code);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void ValidateRejectsNegativeByteSize()
     {
@@ -499,7 +499,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal("invalid_backup_manifest", error.Code);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Theory]
     [InlineData("abc")]
     [InlineData("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")]
@@ -517,7 +517,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal("invalid_backup_manifest", error.Code);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void ValidateRejectsManifestAttachmentLargerThanTheAttachmentLimit()
     {
@@ -536,7 +536,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal("backup_limit_exceeded", error.Code);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void ValidateRejectsManifestWithoutBoardSnapshot()
     {
@@ -552,7 +552,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal("invalid_backup_entry", error.Code);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void ValidateRejectsManifestOverEntryCountLimit()
     {
@@ -571,7 +571,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal("backup_limit_exceeded", error.Code);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void ValidateRejectsArchiveEntryWithoutContent()
     {
@@ -591,7 +591,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal("invalid_backup_entry", error.Code);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void ValidateRejectsDuplicateArchiveEntries()
     {
@@ -608,7 +608,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal("invalid_backup_entry", error.Code);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void ValidateRejectsArchiveEntryWithDisallowedPath()
     {
@@ -628,7 +628,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal("invalid_backup_entry", error.Code);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void BackupPathResolverCanonicalizesAnAllowedEntryUnderTheRoot()
     {
@@ -643,7 +643,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal(expected, resolved);
     }
 
-    // Boundary kind (R-0003): state-based unit test. Regression guard for
+    // Test kind: state-based unit test. Regression guard for
     // archive entry confinement: traversal, absolute, and prefix-sibling paths
     // must be rejected before any file operation can use the resolved path.
     [Theory]
@@ -663,7 +663,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal("invalid_backup_entry", error.Code);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void ValidateRejectsUnexpectedAllowedArchiveEntry()
     {
@@ -683,7 +683,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal("invalid_backup_entry", error.Code);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void ValidateRejectsMissingArchiveEntry()
     {
@@ -700,7 +700,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal("invalid_backup_entry", error.Code);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void ValidateRejectsArchiveEntrySizeMismatch()
     {
@@ -719,7 +719,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal("backup_size_mismatch", error.Code);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void ValidateRejectsArchiveEntryChecksumMismatch()
     {
@@ -738,7 +738,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal("backup_checksum_mismatch", error.Code);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void ValidateRejectsArchiveEntryOverSizeLimit()
     {
@@ -753,7 +753,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal("backup_limit_exceeded", error.Code);
     }
 
-    // Boundary kind (R-0003): state-based unit test.
+    // Test kind: state-based unit test.
     [Fact]
     public void ValidateRejectsArchiveOverTotalSizeLimit()
     {
@@ -769,7 +769,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal("backup_limit_exceeded", error.Code);
     }
 
-    // Boundary kind (R-0003): contract test at the real filesystem boundary for the import target adapter.
+    // Test kind: contract test at the real filesystem boundary for the import target adapter.
     [Theory]
     [InlineData("empty")]
     [InlineData("board")]
@@ -819,7 +819,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal(fixture is "empty" or "empty-attachments", state.IsEmpty);
     }
 
-    // Boundary kind (R-0003): contract test at the real filesystem boundary for the import target adapter.
+    // Test kind: contract test at the real filesystem boundary for the import target adapter.
     [Fact]
     public void ApplyRejectsUnsafePlanEntryBeforeTouchingTarget()
     {
@@ -840,7 +840,7 @@ public sealed class FleetBackupImportTests
         Assert.False(Directory.Exists(Path.Combine(targetRoot, ".fleet")));
     }
 
-    // Boundary kind (R-0003): contract test at the real filesystem boundary for the import target adapter.
+    // Test kind: contract test at the real filesystem boundary for the import target adapter.
     [Fact]
     public void ApplyRejectsDuplicatePlanEntryBeforeTouchingTarget()
     {
@@ -862,7 +862,7 @@ public sealed class FleetBackupImportTests
         Assert.False(Directory.Exists(Path.Combine(targetRoot, ".fleet")));
     }
 
-    // Boundary kind (R-0003): contract test at the real filesystem boundary for the import target adapter.
+    // Test kind: contract test at the real filesystem boundary for the import target adapter.
     [Fact]
     public void ApplyRejectsMissingStagedEntryBeforeTouchingTarget()
     {
@@ -883,7 +883,7 @@ public sealed class FleetBackupImportTests
         Assert.False(Directory.Exists(Path.Combine(targetRoot, ".fleet")));
     }
 
-    // Boundary kind (R-0003): contract test at the real SQLite and filesystem boundary for the import target adapter.
+    // Test kind: contract test at the real SQLite and filesystem boundary for the import target adapter.
     [Fact]
     public void ApplyWrapsMigrationFailureWithoutTouchingTarget()
     {
@@ -904,7 +904,7 @@ public sealed class FleetBackupImportTests
         Assert.False(Directory.Exists(Path.Combine(targetRoot, ".fleet")));
     }
 
-    // Boundary kind (R-0003): collaboration test through the filesystem port
+    // Test kind: collaboration test through the filesystem port
     // regressing the import target Apply-time emptiness recheck.
     [Fact]
     public void ApplyRejectsANonEmptyTargetBeforeMigratingOrMoving()
@@ -941,7 +941,7 @@ public sealed class FleetBackupImportTests
         Assert.False(Directory.Exists(Path.Combine(targetRoot, FleetRoot.FleetDir, AttachmentRules.DirectoryName)));
     }
 
-    // Boundary kind (R-0003): collaboration test with failure-injection filesystem port.
+    // Test kind: collaboration test with failure-injection filesystem port.
     [Fact]
     public void ApplyRollsBackMovedFilesAndCreatedDirectoriesWhenAMoveFails()
     {
@@ -972,7 +972,7 @@ public sealed class FleetBackupImportTests
         Assert.False(Directory.Exists(Path.Combine(targetRoot, ".fleet")));
     }
 
-    // Boundary kind (R-0003): collaboration test with failure-injection filesystem port.
+    // Test kind: collaboration test with failure-injection filesystem port.
     [Fact]
     public void ApplyRollbackSwallowsCleanupErrorsWithoutMaskingTheMoveFailure()
     {
@@ -1005,7 +1005,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal(3, files.DeleteEmptyDirectoryAttempts.Count);
     }
 
-    // Boundary kind (R-0003): collaboration test with failure-injection filesystem port.
+    // Test kind: collaboration test with failure-injection filesystem port.
     [Fact]
     public void ApplyRejectsAForeignFileThatAppearsAtTheDestinationWithoutDeletingIt()
     {
@@ -1044,7 +1044,7 @@ public sealed class FleetBackupImportTests
         Assert.False(File.Exists(FleetRoot.BoardPath(targetRoot)));
     }
 
-    // Boundary kind (R-0003): collaboration test through the filesystem port.
+    // Test kind: collaboration test through the filesystem port.
     [Fact]
     public void ApplyRejectsAForeignDirectoryAtADestinationWithoutDeletingItsContents()
     {
@@ -1079,7 +1079,7 @@ public sealed class FleetBackupImportTests
         Assert.False(File.Exists(FleetRoot.BoardPath(targetRoot)));
     }
 
-    // Boundary kind (R-0003): collaboration test with failure-injection filesystem port.
+    // Test kind: collaboration test with failure-injection filesystem port.
     [Fact]
     public void ApplyRollbackDoesNotDeleteAConcurrentForeignFileInACreatedDirectory()
     {
