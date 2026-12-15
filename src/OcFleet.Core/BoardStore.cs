@@ -434,28 +434,28 @@ public sealed class FileBackupLock : IBackupLock
 {
     private readonly IFleetFileSystem _files;
     private readonly string _lockDirectory;
-    private readonly bool _windows;
+    private readonly bool _caseInsensitive;
 
     public FileBackupLock(IFleetFileSystem files)
-        : this(files, FleetRoot.BackupLockDirectory, OperatingSystem.IsWindows())
+        : this(files, FleetRoot.BackupLockDirectory, FleetRoot.CaseInsensitivePaths)
     {
     }
 
     internal FileBackupLock(IFleetFileSystem files, string lockDirectory)
-        : this(files, lockDirectory, OperatingSystem.IsWindows())
+        : this(files, lockDirectory, FleetRoot.CaseInsensitivePaths)
     {
     }
 
-    internal FileBackupLock(IFleetFileSystem files, string lockDirectory, bool windows)
+    internal FileBackupLock(IFleetFileSystem files, string lockDirectory, bool caseInsensitive)
     {
         _files = files;
         _lockDirectory = lockDirectory;
-        _windows = windows;
+        _caseInsensitive = caseInsensitive;
     }
 
     public IDisposable Acquire(string root)
     {
-        var lockPath = FleetRoot.BackupLockPath(root, _lockDirectory, _windows);
+        var lockPath = FleetRoot.BackupLockPath(root, _lockDirectory, _caseInsensitive);
         try
         {
             _files.CreatePrivateDirectory(_lockDirectory);
@@ -719,65 +719,72 @@ public sealed class SqliteBackupStagedBoardValidator : IBackupStagedBoardValidat
         using var command = connection.CreateCommand();
         command.CommandText =
             "SELECT id, task_id, byte_size, sha256, storage_path FROM attachments ORDER BY task_id, id";
-        using var reader = command.ExecuteReader();
-        while (reader.Read())
+        try
         {
-            if (reader.IsDBNull(0)
-                || reader.IsDBNull(1)
-                || reader.IsDBNull(2)
-                || reader.IsDBNull(3)
-                || reader.IsDBNull(4))
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
             {
-                throw InvalidAttachment("attachment row is missing required fields");
-            }
+                if (reader.IsDBNull(0)
+                    || reader.IsDBNull(1)
+                    || reader.IsDBNull(2)
+                    || reader.IsDBNull(3)
+                    || reader.IsDBNull(4))
+                {
+                    throw InvalidAttachment("attachment row is missing required fields");
+                }
 
-            var id = reader.GetString(0);
-            var taskId = reader.GetString(1);
-            var byteSize = reader.GetInt64(2);
-            var sha256 = reader.GetString(3);
-            var storagePath = reader.GetString(4);
-            if (!AttachmentRules.IsSafeSegment(taskId))
-            {
-                throw InvalidAttachment("attachment row has an invalid task id");
-            }
+                var id = (string)reader.GetValue(0);
+                var taskId = (string)reader.GetValue(1);
+                var byteSize = (long)reader.GetValue(2);
+                var sha256 = (string)reader.GetValue(3);
+                var storagePath = (string)reader.GetValue(4);
+                if (!AttachmentRules.IsSafeSegment(taskId))
+                {
+                    throw InvalidAttachment("attachment row has an invalid task id");
+                }
 
-            if (!AttachmentRules.IsSafeSegment(id))
-            {
-                throw InvalidAttachment("attachment row has an invalid attachment id");
-            }
+                if (!AttachmentRules.IsSafeSegment(id))
+                {
+                    throw InvalidAttachment("attachment row has an invalid attachment id");
+                }
 
-            if (!string.Equals(storagePath, AttachmentRules.StoragePath(taskId, id), StringComparison.Ordinal))
-            {
-                throw InvalidAttachment($"attachment {id} has an unexpected storage path");
-            }
+                if (!string.Equals(storagePath, AttachmentRules.StoragePath(taskId, id), StringComparison.Ordinal))
+                {
+                    throw InvalidAttachment($"attachment {id} has an unexpected storage path");
+                }
 
-            var archivePath = BackupPaths.AttachmentEntryPath(taskId, id);
-            if (!expected.TryGetValue(archivePath, out var entry))
-            {
-                throw InvalidAttachment($"staged board references missing attachment {archivePath}");
-            }
+                var archivePath = BackupPaths.AttachmentEntryPath(taskId, id);
+                if (!expected.TryGetValue(archivePath, out var entry))
+                {
+                    throw InvalidAttachment($"staged board references missing attachment {archivePath}");
+                }
 
-            _ = seen.Add(archivePath);
-            if (byteSize != entry.Content.LongLength)
-            {
-                throw InvalidAttachment($"attachment {archivePath} size does not match its database row");
-            }
+                _ = seen.Add(archivePath);
+                if (byteSize != entry.Content.LongLength)
+                {
+                    throw InvalidAttachment($"attachment {archivePath} size does not match its database row");
+                }
 
-            if (!string.Equals(sha256, AttachmentRules.ComputeSha256(entry.Content), StringComparison.Ordinal))
-            {
-                throw InvalidAttachment($"attachment {archivePath} checksum does not match its database row");
-            }
+                if (!string.Equals(sha256, AttachmentRules.ComputeSha256(entry.Content), StringComparison.Ordinal))
+                {
+                    throw InvalidAttachment($"attachment {archivePath} checksum does not match its database row");
+                }
 
-            var stagedPath = Path.Combine(stagingRoot, "attachments", taskId, id);
-            if (!_files.FileExists(stagedPath))
-            {
-                throw InvalidAttachment($"staged attachment is missing: {archivePath}");
-            }
+                var stagedPath = Path.Combine(stagingRoot, "attachments", taskId, id);
+                if (!_files.FileExists(stagedPath))
+                {
+                    throw InvalidAttachment($"staged attachment is missing: {archivePath}");
+                }
 
-            if (!_files.ReadAllBytes(stagedPath).AsSpan().SequenceEqual(entry.Content))
-            {
-                throw InvalidAttachment($"staged attachment bytes do not match the archive: {archivePath}");
+                if (!_files.ReadAllBytes(stagedPath).AsSpan().SequenceEqual(entry.Content))
+                {
+                    throw InvalidAttachment($"staged attachment bytes do not match the archive: {archivePath}");
+                }
             }
+        }
+        catch (InvalidCastException exception)
+        {
+            throw InvalidAttachment($"attachment row has an invalid field type: {exception.Message}");
         }
 
         if (seen.Count != expected.Count)
@@ -856,6 +863,13 @@ public sealed class SqliteBoardImportTarget : IBoardImportTarget
 
     public void Apply(string root, string stagingRoot, BackupImportPlan plan)
     {
+        if (!Inspect(root).IsEmpty)
+        {
+            throw new FleetException(
+                "target fleet root is not empty; replace mode is not supported",
+                "target_not_empty");
+        }
+
         var moves = new List<(string Source, string Destination)>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var entry in plan.Entries)

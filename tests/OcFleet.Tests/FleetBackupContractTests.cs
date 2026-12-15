@@ -247,6 +247,39 @@ public sealed class FleetBackupContractTests
         }
     }
 
+    // Boundary kind (R-0003): contract test at the real filesystem boundary for the archive extractor.
+    [Fact]
+    public void ArchiveReaderExtractRestrictsTheStagingParentDirectoryToTheOwner()
+    {
+        // Arrange
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        using var temp = new TempDirectory();
+        var parent = Path.Combine(temp.Root, "staging-parent");
+        var staging = Path.Combine(parent, "staging");
+        var exportPlan = BackupArchivePlan.Create(
+            [new BackupArchiveEntry("board.sqlite3", "board"u8.ToArray())],
+            includesConfig: false,
+            warnings: []);
+        var plan = new BackupImportPlan
+        {
+            Manifest = exportPlan.Manifest,
+            Entries = exportPlan.Entries,
+        };
+        var reader = new ZipBackupArchiveReader();
+
+        // Act
+        reader.Extract(plan, staging);
+
+        // Assert
+        var expected = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+        Assert.Equal(expected, File.GetUnixFileMode(parent));
+        Assert.Equal(expected, File.GetUnixFileMode(staging));
+    }
+
     // Boundary kind (R-0003): collaboration test between the extractor and its
     // filesystem port. Extraction must route all staging work through the port.
     [Fact]
@@ -277,6 +310,7 @@ public sealed class FleetBackupContractTests
         // Assert
         Assert.Contains($"directory-exists:{staging}", files.Calls);
         Assert.Contains($"delete-directory:{staging}", files.Calls);
+        Assert.Contains($"create-private-directory:{Path.GetDirectoryName(staging)!}", files.Calls);
         Assert.Contains($"create-private-directory:{staging}", files.Calls);
         Assert.Contains(
             $"create-directory:{Path.GetDirectoryName(Path.Combine(staging, "board.sqlite3"))!}",
@@ -703,6 +737,27 @@ public sealed class FleetBackupContractTests
         // Assert
         Assert.Equal(bytes, File.ReadAllBytes(destination));
         Assert.False(File.Exists(source));
+    }
+
+    // Boundary kind (R-0003): contract test at the real filesystem boundary.
+    [Fact]
+    public void BackupFileSystemMoveRefusesToOverwriteAnExistingDestination()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var source = Path.Combine(temp.Root, "source.bin");
+        var destination = Path.Combine(temp.Root, "destination.bin");
+        File.WriteAllText(source, "new bytes");
+        File.WriteAllText(destination, "existing bytes");
+        var files = new SystemBackupFileSystem();
+
+        // Act
+        var error = Assert.ThrowsAny<IOException>(() => files.Move(source, destination));
+
+        // Assert
+        Assert.NotNull(error.Message);
+        Assert.Equal("new bytes", File.ReadAllText(source));
+        Assert.Equal("existing bytes", File.ReadAllText(destination));
     }
 
     // Boundary kind (R-0003): contract test at the real filesystem boundary.
@@ -1217,6 +1272,41 @@ public sealed class FleetBackupContractTests
 
     // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
     [Fact]
+    public void StagedBoardValidatorRejectsAttachmentRowsWithWrongFieldTypes()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        CreateStagingBoard(temp.Root);
+        ExecuteSql(
+            Path.Combine(temp.Root, "board.sqlite3"),
+            """
+            DROP TABLE attachments;
+            CREATE TABLE attachments (
+                id INTEGER,
+                task_id TEXT,
+                original_file_name TEXT,
+                display_name TEXT,
+                media_type TEXT,
+                byte_size INTEGER,
+                sha256 TEXT,
+                created_at TEXT,
+                storage_path TEXT
+            );
+            INSERT INTO attachments (id, task_id, original_file_name, display_name, media_type, byte_size, sha256, created_at, storage_path)
+            VALUES (7, 'T-0001', 'file.txt', 'file.txt', 'text/plain', 1, '0000000000000000000000000000000000000000000000000000000000000000', '2026-01-01T00:00:00Z', '.fleet/attachments/T-0001/7');
+            """);
+        var validator = new SqliteBackupStagedBoardValidator();
+        var plan = new BackupImportPlan { Manifest = new BackupManifest(), Entries = [] };
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
+
+        // Assert
+        Assert.Equal("invalid_backup_attachment", error.Code);
+    }
+
+    // Boundary kind (R-0003): contract test at the real SQLite staging boundary.
+    [Fact]
     public void StagedBoardValidatorRejectsARequiredTableMissingAColumn()
     {
         // Arrange
@@ -1447,6 +1537,30 @@ public sealed class FleetBackupContractTests
         Assert.Equal("backup_locked", error.Code);
     }
 
+    // Boundary kind (R-0003): contract test for the backup lock adapter.
+    [Fact]
+    public void BackupLockTreatsACaseAliasAsTheSameRootOnCaseInsensitivePlatforms()
+    {
+        // Arrange
+        if (!FleetRoot.CaseInsensitivePaths)
+        {
+            return;
+        }
+
+        using var temp = new TempDirectory();
+        var targetRoot = Path.Combine(temp.Root, "target");
+        Directory.CreateDirectory(targetRoot);
+        var lockDirectory = Path.Combine(temp.Root, "locks");
+        var lockPort = new FileBackupLock(TestFiles.FileSystem, lockDirectory);
+        using var held = lockPort.Acquire(targetRoot);
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => lockPort.Acquire(targetRoot.ToUpperInvariant()));
+
+        // Assert
+        Assert.Equal("backup_locked", error.Code);
+    }
+
     // Boundary kind (R-0003): state-based unit test for the backup path helpers.
     [Fact]
     public void BackupStagingPathResolvesSymlinkAliases()
@@ -1490,16 +1604,16 @@ public sealed class FleetBackupContractTests
 
     // Boundary kind (R-0003): state-based unit test for the backup path helpers.
     [Fact]
-    public void BackupLockPathMatchesCasingOnWindows()
+    public void BackupLockPathMatchesCasingWhenCaseInsensitive()
     {
         // Arrange
         using var temp = new TempDirectory();
         var targetRoot = Path.Combine(temp.Root, "target");
         var lockDirectory = Path.Combine(temp.Root, "locks");
-        var expected = FleetRoot.BackupLockPath(targetRoot, lockDirectory, windows: true);
+        var expected = FleetRoot.BackupLockPath(targetRoot, lockDirectory, caseInsensitive: true);
 
         // Act
-        var actual = FleetRoot.BackupLockPath(targetRoot.ToUpperInvariant(), lockDirectory, windows: true);
+        var actual = FleetRoot.BackupLockPath(targetRoot.ToUpperInvariant(), lockDirectory, caseInsensitive: true);
 
         // Assert
         Assert.Equal(expected, actual);
@@ -1507,16 +1621,16 @@ public sealed class FleetBackupContractTests
 
     // Boundary kind (R-0003): state-based unit test for the backup path helpers.
     [Fact]
-    public void BackupLockPathPreservesCaseOutsideWindows()
+    public void BackupLockPathPreservesCaseWhenCaseSensitive()
     {
         // Arrange
         using var temp = new TempDirectory();
         var targetRoot = Path.Combine(temp.Root, "target");
         var lockDirectory = Path.Combine(temp.Root, "locks");
-        var original = FleetRoot.BackupLockPath(targetRoot, lockDirectory, windows: false);
+        var original = FleetRoot.BackupLockPath(targetRoot, lockDirectory, caseInsensitive: false);
 
         // Act
-        var upper = FleetRoot.BackupLockPath(targetRoot.ToUpperInvariant(), lockDirectory, windows: false);
+        var upper = FleetRoot.BackupLockPath(targetRoot.ToUpperInvariant(), lockDirectory, caseInsensitive: false);
 
         // Assert
         Assert.NotEqual(original, upper);

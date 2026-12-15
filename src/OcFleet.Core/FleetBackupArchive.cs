@@ -87,7 +87,7 @@ internal sealed class SystemBackupFileSystem : IBackupFileSystem
         try
         {
             _beforeMove?.Invoke(source, destination);
-            File.Move(source, destination, overwrite: true);
+            File.Move(source, destination, overwrite: false);
         }
         catch (IOException)
         {
@@ -100,11 +100,13 @@ internal sealed class SystemBackupFileSystem : IBackupFileSystem
 
     private void CopyAndDelete(string source, string destination)
     {
+        var created = false;
         try
         {
             using (var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read))
-            using (var output = new FileStream(destination, FileMode.Create, FileAccess.Write, FileShare.None))
+            using (var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
+                created = true;
                 var buffer = new byte[81920];
                 int read;
                 while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
@@ -117,17 +119,20 @@ internal sealed class SystemBackupFileSystem : IBackupFileSystem
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
-            TryDeletePartial(destination);
+            TryDeletePartial(destination, created);
             throw;
         }
     }
 
-    private void TryDeletePartial(string destination)
+    private void TryDeletePartial(string destination, bool created)
     {
         try
         {
             _beforePartialDelete?.Invoke(destination);
-            File.Delete(destination);
+            if (created)
+            {
+                File.Delete(destination);
+            }
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
@@ -258,6 +263,7 @@ public sealed class ZipBackupArchiveReader : IBackupArchiveReader
                 _files.DeleteDirectory(root);
             }
 
+            _files.CreatePrivateDirectory(Path.GetDirectoryName(root)!);
             _files.CreatePrivateDirectory(root);
             var seen = new HashSet<string>(StringComparer.Ordinal);
             foreach (var entry in plan.Entries)

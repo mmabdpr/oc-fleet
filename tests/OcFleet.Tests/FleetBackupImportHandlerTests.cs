@@ -365,7 +365,7 @@ public sealed class FleetBackupImportHandlerTests
     public void CommandHandlerDependsOnWritePortsAndReadOnlyCollaborators()
     {
         // Arrange
-        var constructor = Assert.Single(typeof(ImportFleetHandler).GetConstructors());
+        var constructor = typeof(ImportFleetHandler).GetConstructors().Single();
 
         // Act
         var dependencies = constructor.GetParameters().Select(parameter => parameter.ParameterType).ToArray();

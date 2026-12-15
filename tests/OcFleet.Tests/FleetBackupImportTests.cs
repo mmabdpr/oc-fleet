@@ -734,7 +734,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal("backup_limit_exceeded", error.Code);
     }
 
-    // Boundary kind (R-0003): state-based unit test of target inspection branches.
+    // Boundary kind (R-0003): contract test at the real filesystem boundary for the import target adapter.
     [Theory]
     [InlineData("empty")]
     [InlineData("board")]
@@ -784,7 +784,7 @@ public sealed class FleetBackupImportTests
         Assert.Equal(fixture is "empty" or "empty-attachments", state.IsEmpty);
     }
 
-    // Boundary kind (R-0003): collaboration test with failure-injection filesystem port.
+    // Boundary kind (R-0003): contract test at the real filesystem boundary for the import target adapter.
     [Fact]
     public void ApplyRejectsUnsafePlanEntryBeforeTouchingTarget()
     {
@@ -805,7 +805,7 @@ public sealed class FleetBackupImportTests
         Assert.False(Directory.Exists(Path.Combine(targetRoot, ".fleet")));
     }
 
-    // Boundary kind (R-0003): collaboration test with failure-injection filesystem port.
+    // Boundary kind (R-0003): contract test at the real filesystem boundary for the import target adapter.
     [Fact]
     public void ApplyRejectsDuplicatePlanEntryBeforeTouchingTarget()
     {
@@ -827,7 +827,7 @@ public sealed class FleetBackupImportTests
         Assert.False(Directory.Exists(Path.Combine(targetRoot, ".fleet")));
     }
 
-    // Boundary kind (R-0003): collaboration test with failure-injection filesystem port.
+    // Boundary kind (R-0003): contract test at the real filesystem boundary for the import target adapter.
     [Fact]
     public void ApplyRejectsMissingStagedEntryBeforeTouchingTarget()
     {
@@ -848,7 +848,7 @@ public sealed class FleetBackupImportTests
         Assert.False(Directory.Exists(Path.Combine(targetRoot, ".fleet")));
     }
 
-    // Boundary kind (R-0003): collaboration test with failure-injection filesystem port.
+    // Boundary kind (R-0003): contract test at the real SQLite and filesystem boundary for the import target adapter.
     [Fact]
     public void ApplyWrapsMigrationFailureWithoutTouchingTarget()
     {
@@ -867,6 +867,43 @@ public sealed class FleetBackupImportTests
         // Assert
         Assert.Equal("backup_import_failed", error.Code);
         Assert.False(Directory.Exists(Path.Combine(targetRoot, ".fleet")));
+    }
+
+    // Boundary kind (R-0003): collaboration test through the filesystem port
+    // regressing the import target Apply-time emptiness recheck.
+    [Fact]
+    public void ApplyRejectsANonEmptyTargetBeforeMigratingOrMoving()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var targetRoot = Path.Combine(temp.Root, "target");
+        var staging = Path.Combine(temp.Root, "staging");
+        Directory.CreateDirectory(targetRoot);
+        var boardBytes = CreateMinimalBoardBytes();
+        WriteBytes(staging, "board.sqlite3", boardBytes);
+        WriteFile(staging, "rules.json", "new rules");
+        WriteFile(targetRoot, ".fleet/board.sqlite3", "existing board");
+        WriteFile(targetRoot, ".fleet/rules.json", "existing rules");
+        BackupArchiveEntry[] entries =
+        [
+            new("board.sqlite3", boardBytes),
+            new("rules.json", "new rules"u8.ToArray()),
+        ];
+        var plan = Plan(entries);
+        var beforeTarget = HashTree(targetRoot);
+        var beforeStagingBoard = File.ReadAllBytes(Path.Combine(staging, "board.sqlite3"));
+        var files = new FailingMoveFileSystem(new SystemBackupFileSystem(), int.MaxValue);
+        var target = new SqliteBoardImportTarget(files);
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => target.Apply(targetRoot, staging, plan));
+
+        // Assert
+        Assert.Equal("target_not_empty", error.Code);
+        Assert.Equal(beforeTarget, HashTree(targetRoot));
+        Assert.Equal(beforeStagingBoard, File.ReadAllBytes(Path.Combine(staging, "board.sqlite3")));
+        Assert.Equal(0, files.MoveAttempts);
+        Assert.False(Directory.Exists(Path.Combine(targetRoot, FleetRoot.FleetDir, AttachmentRules.DirectoryName)));
     }
 
     // Boundary kind (R-0003): collaboration test with failure-injection filesystem port.
@@ -1028,6 +1065,8 @@ public sealed class FleetBackupImportTests
     private sealed class FailingMoveFileSystem(IBackupFileSystem inner, int failOnMove) : IBackupFileSystem
     {
         private int _moves;
+
+        public int MoveAttempts => _moves;
 
         public bool FileExists(string path) => inner.FileExists(path);
 

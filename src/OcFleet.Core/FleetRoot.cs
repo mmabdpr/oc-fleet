@@ -144,22 +144,30 @@ public static class FleetRoot
     public static string BackupStagingDirectory =>
         Path.Combine(Path.GetTempPath(), BackupStagingDirectoryName);
 
+    /// <summary>
+    /// True when the default platform filesystem comparison folds ASCII case
+    /// (Windows and default macOS APFS volumes), so aliases of the same root
+    /// share one lock and staging key.
+    /// </summary>
+    internal static bool CaseInsensitivePaths =>
+        OperatingSystem.IsWindows() | OperatingSystem.IsMacOS();
+
     /// <summary>Stable lock file path for <paramref name="root"/>.</summary>
     public static string BackupLockPath(string root) =>
-        BackupLockPath(root, BackupLockDirectory, OperatingSystem.IsWindows());
+        BackupLockPath(root, BackupLockDirectory, CaseInsensitivePaths);
 
     internal static string BackupLockPath(string root, string lockDirectory) =>
-        BackupLockPath(root, lockDirectory, OperatingSystem.IsWindows());
+        BackupLockPath(root, lockDirectory, CaseInsensitivePaths);
 
-    internal static string BackupLockPath(string root, string lockDirectory, bool windows) =>
-        Path.Combine(lockDirectory, RootKey(root, windows) + ".lock");
+    internal static string BackupLockPath(string root, string lockDirectory, bool caseInsensitive) =>
+        Path.Combine(lockDirectory, RootKey(root, caseInsensitive) + ".lock");
 
     /// <summary>Private staging directory path for importing into <paramref name="root"/>.</summary>
     public static string BackupStagingPath(string root) =>
-        BackupStagingPath(root, BackupStagingDirectory, OperatingSystem.IsWindows());
+        BackupStagingPath(root, BackupStagingDirectory, CaseInsensitivePaths);
 
-    internal static string BackupStagingPath(string root, string stagingDirectory, bool windows) =>
-        Path.Combine(stagingDirectory, RootKey(root, windows) + ".staging");
+    internal static string BackupStagingPath(string root, string stagingDirectory, bool caseInsensitive) =>
+        Path.Combine(stagingDirectory, RootKey(root, caseInsensitive) + ".staging");
 
     /// <summary>
     /// Restricts an existing directory to the current user on Unix. Windows
@@ -177,10 +185,10 @@ public static class FleetRoot
             UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
     }
 
-    private static string RootKey(string root, bool windows)
+    private static string RootKey(string root, bool caseInsensitive)
     {
         var full = ResolveExistingPath(Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)));
-        if (windows)
+        if (caseInsensitive)
         {
             full = full.ToUpperInvariant();
         }

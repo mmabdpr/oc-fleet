@@ -2614,6 +2614,8 @@ public sealed class LifecycleCoverageTests
             _inner.CreateDirectory(path);
         }
 
+        public void CreatePrivateDirectory(string path) => _inner.CreatePrivateDirectory(path);
+
         public Stream OpenExclusive(string path) => _inner.OpenExclusive(path);
 
         public int ProcessId => _inner.ProcessId;
