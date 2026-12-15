@@ -6,7 +6,7 @@ and `plugin/test`, classifies each by the boundary kinds defined in
 that are integrated in the sense used there: a test whose result depends on more
 than one non-trivial behavior of our own code.
 
-- Baseline: `dev` at `a830385`, the merged tree measured for this revision.
+- Baseline: `dev` at `2fb186a`, the merged tree measured for this revision.
 - Scope: 67 .NET test files — files that declare at least one `[Fact]` or
   `[Theory]`, including the four shared board-port contract suites under
   `tests/OcFleet.Tests/Contracts`; the raw directory count of 74 includes seven
@@ -14,7 +14,7 @@ than one non-trivial behavior of our own code.
   three shared contract modules whose contract cases are included in the 1,308
   plugin cases, plus setup/support files.
 - Verification: measured on this revision. `dotnet test --list-tests` lists
-  2,377 cases; the plugin node suite runs 1,018 cases and the JSX suite 290
+  2,440 cases; the plugin node suite runs 1,018 cases and the JSX suite 290
   cases. .NET inventory counts are declaration counts (`[Fact]` plus
   `[Theory]`); plugin inventory counts are run cases, with shared contract
   registrations counted on the contract rows and one-off contract-module cases
@@ -53,17 +53,15 @@ listed once and its groups are named in the group column.
 
 | Area | Files | Cases | Dominant kinds | Integrated clusters |
 | --- | --- | --- | --- | --- |
-| .NET tests | 67 | 2,377 | unit, collaboration, contract, thin boundary | 3 |
+| .NET tests | 67 | 2,440 | unit, collaboration, contract, thin boundary | 0 |
 | Plugin tests | 37 | 1,308 (1,018 node + 290 JSX) | unit, collaboration, contract, thin boundary | 0 |
 
-The .NET integrated-cluster figure counts the open register: A1, A3, A6.
+The .NET suite has no open integrated cluster: A1, A3, A6, and A8 are closed.
 The plugin has no open integrated cluster: A20 is complete. A13 is a deferred
 consolidation of contract-classified tests and is not an integrated cluster.
 
-The .NET suite is mostly healthy microtests, collaboration tests, contract
-tests, and thin boundary tests. The remaining integrated coverage sits in
-board lifecycle and spans `LifecycleCoverageTests`, `BoardSmokeTests`, and
-`BehaviorTests`; the register below itemizes it. The plugin suite is focused collaboration, unit, contract,
+The .NET suite is healthy microtests, collaboration tests, contract tests, and
+thin boundary tests. The plugin suite is focused collaboration, unit, contract,
 and region-scoped render microtests; the task detail render sweep and shell
 smokes in `gui.test.tsx` are split into focused files, so no plugin integrated
 cluster remains.
@@ -145,10 +143,11 @@ replacement. The assertions that remain at a real boundary are thin.
   attach/list/open/remove through `RecordingAttachmentStore`, one behavior per
   command; restart and schema-upgrade cases remain real database and filesystem
   boundary tests.
-- **Board smoke duplicates (A2).** `BoardSmokeTests` keeps only the
-  initialize-to-status customer smoke (A1); the five duplicated lifecycle flows
-  are removed. Dependency readiness, capacity admission, backlog promotion, and
-  review rework stay covered by their focused tests, and
+- **Board smoke duplicates (A2).** `BoardSmokeTests` keeps the
+  initialize-to-status customer smoke (A1) plus the one-Act injected-port claim
+  collaboration; the five duplicated lifecycle flows are removed. Dependency
+  readiness, capacity admission, backlog promotion, and review rework stay
+  covered by their focused tests, and
   `BoardQueryCoverageTests.ReadAdapterShowReturnsExactlyTheDirectChildren` is
   the read-model contract test for the direct-children projection.
 - **Sync Now orchestration cluster (A12).** The seven integrated `Now*` flows in
@@ -186,8 +185,8 @@ replacement. The assertions that remain at a real boundary are thin.
   an eight-declaration state-based `FinishRulesTests` table pins every code and
   message, one-Act board collaboration tests cover each guard and the
   degraded, verified, and forced outcomes, and thin real-git boundary tests
-  keep dirty, moved, and no-HEAD worktree behavior. A1 still needs the
-  claim-through-worktree collaboration.
+  keep dirty, moved, and no-HEAD worktree behavior. The claim-through-worktree
+  slice followed with A1, A3, and A6.
 - **Review, verification, and finish-flow remainder (A5).**
   `LifecycleCoverageTests` now isolates review and verification decisions in
   pure `ReviewRules` and `VerificationRules` helpers. Two state-based unit
@@ -233,79 +232,30 @@ replacement. The assertions that remain at a real boundary are thin.
   `UnrelatedDirtyFilesDoNotBlockPromotion` and
   `OverlappingDirtyFilesBlockPromotionWithoutDataLoss`.
 
+- **Claim eligibility and worktree recovery (A1, A3, A6).**
+  `FleetBoard.Lifecycle.cs` and `FleetBoard.cs` delegate claim eligibility,
+  worktree path planning, and claim-failure recovery to pure `ClaimRules`,
+  `WorktreeRules`, and `WorktreeRecoveryRules` helpers. State-based unit tables
+  (`ClaimRulesTests`, `WorktreeRulesTests`, and `WorktreeRecoveryRulesTests`)
+  pin every ready and backlog blocker, retry limit, worktree failure code,
+  managed path containment, worktree add argument, stale path plan and removal
+  target, and recovery decision. The thirteen integrated `ClaimNext*` flows in
+  `LifecycleCoverageTests` and eleven lifecycle flows in `BehaviorTests` are
+  replaced by one-Act collaboration tests through injected git, filesystem, and
+  board-state ports, including the concurrent-claim regression, plus focused
+  quota/cache and read-model units. `ClaimTask*`, fixed-capacity admission,
+  status-summary, quota/cache, and read-model cases remain;
+  `LifecycleCoverageTests` keeps one real-git claim smoke, `BehaviorTests` keeps
+  one thin real-git stale-worktree smoke, and `BoardSmokeTests` keeps the
+  initialize-to-status customer smoke plus the one-Act injected-port claim
+  collaboration. A1, A3, and A6 are closed.
+
 ## Open migration register
 
-Each entry below is still open. It is classified as integrated coverage under
-R-0003: a migration candidate, not a fifth boundary kind, whose replacement
-slices are state-based unit, collaboration, and contract tests. Each entry
-names the coupled non-trivial behaviors, the replacement coverage that already
-exists, the smallest replacement slice, and the owning follow-up. A1, A3, A6
-depend on the five C# port slices. A1 has a partial slice landed: the pure
-finish guards and their unit, collaboration, and thin boundary replacements.
-
-| Item | Prerequisite | State |
-| --- | --- | --- |
-| A1, A3, A6 | *Complete the git port and remove static git access*; *Extract board store port and move board construction to composition roots*; *Add a process port for quota, delivery, and sync*; *Add a filesystem port for file-backed Core state*; *Unify the clock port and remove remaining singleton defaults* | git, store, process, and filesystem ports landed; clock port in progress; A1 finish-guard slice landed, remaining migrations open |
-
-The port chain runs in order: the git, store, and process ports are landed;
-*Add a filesystem port for file-backed Core state* is landed; *Unify the clock
-port and remove remaining singleton defaults* is in progress. The filesystem and
-clock ports depend on the process port. The umbrella migration stays open: three
-items still wait on the remaining C# port slices.
-
-### A1 (partial) — `BoardSmokeTests.CanInitializeClaimSubmitReviewAndFinish`
-
-- Coupled behaviors: store initialization and schema creation, task addition,
-  claim and worktree provisioning, submit head validation, review recording,
-  finish policy, and status aggregation.
-- Existing replacement: `FleetInitializerCoverageTests` (initialization),
-  `FleetBoardCoverageTests` (add/claim state), `BoardReviewTests` (review
-  state), `BoardRendererCoverageTests` (status rendering), the
-  `SubmitRulesTests` unit table plus submit collaboration and boundary tests,
-  and the `FinishRulesTests` unit table plus one-Act finish collaboration and
-  thin real-git worktree boundary tests.
-- Smallest slice: a collaboration test for claim through an injected worktree
-  and git port. Keep one initialize-to-status customer smoke.
-- Owner: *Migrate remaining integrated tests to unit, collaboration, and
-  contract tests*; prerequisite: *Add a process port for quota, delivery, and
-  sync* (landed), with the filesystem port landed and the clock port in
-  progress; see the register table.
-
-### A3 — `LifecycleCoverageTests` claim cluster (`ClaimNext*`, `ClaimTask*`)
-
-- Tests: the thirteen `ClaimNext*` integrated flows; the three `ClaimTask*`
-  cases (requested lease, cancelled dependency, active dependency) are
-  collaboration-classified and stay.
-- Coupled behaviors: backlog promotion by acceptance, fixed and automatic
-  capacity, retry and lease accounting, worktree provisioning, and event
-  logging.
-- Existing replacement: `FleetCapacityTests`, `CapacityTests`,
-  `FleetBoardCoverageTests` claim state.
-- Smallest slice: a pure claim-eligibility unit over a board snapshot, plus a
-  collaboration test that verifies the claim command sends provision and lease
-  messages through injected ports. Keep one real-git claim adapter test.
-- Owner: *Migrate remaining integrated tests to unit, collaboration, and
-  contract tests*; prerequisite: *Add a process port for quota, delivery, and
-  sync* — the git, store, process, and filesystem ports have landed, and the
-  clock port depends on the process port.
-
-### A6 — `BehaviorTests` lifecycle flows
-
-- Tests: `BlockedReviewCanBeReworkedAndFinished`,
-  `RefineCanRenameTaskWithoutPromotingIt`, `ObsoleteWorkIsCancelledNotBlocked`,
-  verify head, parallel claims, partial and stale worktrees, claim rescan,
-  worktree path rejection, plus quota/cache units.
-- Coupled behaviors: claim/lease, worktree provisioning and recovery, git
-  state, review and verify policy, and quota selection.
-- Existing replacement: `FleetBoardCoverageTests`, `LifecycleCoverageTests`
-  (itself a target), and the quota units in `FleetCapacityTests`.
-- Smallest slice: worktree-recovery and stale-worktree decision units, a
-  collaboration test for claim rescan through the worktree port, and keep one
-  real-git stale-worktree smoke.
-- Owner: *Migrate remaining integrated tests to unit, collaboration, and
-  contract tests*; prerequisite: *Add a process port for quota, delivery, and
-  sync* (landed) for worktree recovery, alongside the git and store ports; see
-  the register table.
+There are no open migration items. A1, A3, A6, and A8 are closed; the
+replacement coverage is recorded under Completed migrations. The five C# port
+slices have landed except the clock port, which remains in progress; see the
+ownership map below.
 
 ## Deferred consolidation
 
@@ -318,7 +268,7 @@ items still wait on the remaining C# port slices.
 
 Counts are `[Fact]` plus `[Theory]` declarations per file, measured with
 `rg -c '^\s*\[(Fact|Theory)'`; `dotnet test --list-tests` expands the theories
-and contract subclasses into the 2,377 cases in the summary.
+and contract subclasses into the 2,440 cases in the summary.
 
 | File | Group / class | Count | Kind(s) | Note |
 | --- | --- | --- | --- | --- |
@@ -328,12 +278,12 @@ and contract subclasses into the 2,377 cases in the summary.
 | `ArchitectureTests.cs` | project graph and DIP guards | 11 | Contract | Project references, static state, singleton allowlist, sealed classes, the git port wiring, and the wall-clock adapter path pin. |
 | `AttachmentFileStoreTests.cs` | filesystem adapter | 53 | Boundary | Real temporary filesystem: symlinks, oversize, integrity. Keep thin. |
 | `AttachmentTests.cs` | validation; board commands; restart and upgrade | 60 | Unit / Collaboration / Boundary | Validation helpers are unit; attach/list/open/remove and cleanup run through a recording store (collaboration); restart and legacy-schema upgrade use a real database and filesystem (boundary). |
-| `BehaviorTests.cs` | lifecycle flows; status/list read models; quota and cache | 17 | Integrated / Unit | Eleven integrated lifecycle flows (A6), including refine-without-promotion and cancelled-not-blocked; three status/list read-model units; three quota/cache units. |
+| `BehaviorTests.cs` | lifecycle smoke; status/list read models; quota and cache | 7 | Unit / Boundary | One thin real-git stale-worktree recovery smoke; three status/list read-model units; three quota/cache units. The integrated lifecycle flows are replaced under A6; the concurrent-claim regression is covered in `LifecycleCoverageTests`. |
 | `BoardCommandCoverageTests.cs` | board write command slice | 36 | Collaboration / Contract / Unit | Recording write port plus the real write adapter; read-only port shape units. |
 | `BoardQueryCoverageTests.cs` | board read query slice | 21 | Collaboration / Contract / Unit | Fake read port plus the real read adapter, including the exact direct-children projection; read-only port shape units. |
 | `BoardRendererCoverageTests.cs` | text/markdown/html render | 10 | Unit | Board as fixture only. |
 | `BoardReviewTests.cs` (`BoardReviewAndArchiveTests`) | review schedule, archive/restore | 4 | Unit | File store as fixture. |
-| `BoardSmokeTests.cs` | board lifecycle smoke | 1 | Integrated | A1 initialize-to-status customer smoke. |
+| `BoardSmokeTests.cs` | board lifecycle smoke; injected-port claim collaboration | 2 | Boundary / Collaboration | One initialize-to-status customer smoke; one-Act claim collaboration through injected git and filesystem ports. |
 | `BoardStoreTests.cs` | store, probe, source, status source | 11 | Unit / Boundary | Real SQLite and temporary roots; status source read-port collaboration. |
 | `BoardSyncTests.cs` | plan/import/export/conflict | 16 | Collaboration | Fake kanban provider plus sync store. Focused. |
 | `CapacityTests.cs` | capacity arithmetic | 7 | Unit | Weights, auto capacity, disk pause, unknown facts. |
@@ -369,7 +319,7 @@ and contract subclasses into the 2,377 cases in the summary.
 | `GitPortTests.cs` | injected git port and real adapter | 21 | Collaboration / Contract | Board, capacity, and board-source graphs use the injected port; the real adapter runs against a temporary repository. |
 | `IntegrationCoverageTests.cs` | planning, resolver, GC planner | 52 | Collaboration / Unit / Boundary | Thirty-one `Integrate*` planning collaboration declarations with fake git, five one-Act `MergeOne*` collaboration declarations, six pure conflict-resolver factory unit tables, eight pure GC-planner units, one GC collaboration Act, and one thin real-git GC boundary case; 31 + 5 + 6 + 8 + 1 + 1 = 52. |
 | `IntegrationTests.cs` | dirty-promotion boundary | 2 | Boundary | Thin real-git boundary tests: unrelated dirty files and overlapping dirty files. Keep thin. |
-| `LifecycleCoverageTests.cs` | claim, submit, finish, review, projections | 91 | Integrated / Collaboration / Unit / Boundary | `ClaimNext*` 14 (13 integrated in A3 plus the fixed-capacity admission collaboration), `ClaimTask*` 3 collaborations, `SubmitRulesTests` unit table 5 (submit guards and head branches), two `Submit*` collaboration tests and one thin real-git dirty-worktree boundary test, `FinishRulesTests` unit table 8 (finish guards and exact codes/messages), `ReviewRulesTests` unit table 5 (review guards, head fallback, rework, reason, and checkpoint), `VerificationRulesTests` unit table 4 (verification guards, head fallback, rework, and checkpoint), `Finish*` 19 (11 one-Act finish-guard and outcome collaboration/boundary tests plus eight one-Act no-diff and refusal collaborations), `RecordReview*` 3 and `RecordVerification*` 3 one-Act collaborations, `TaskDetail*` 2 and `TaskList*` 2 projection collaborations, one status-summary integration collaboration, one archive collaboration, one duplicate-delivery projection collaboration, and recovery/lifecycle guards. |
+| `LifecycleCoverageTests.cs` | claim, submit, finish, review, projections | 108 | Unit / Collaboration / Boundary | Injected-port claim/worktree collaborations 16 (including the concurrent-claim regression); fixed-capacity admission collaboration 1; `ClaimTask*` 4 (one injected-port stale-path revert plus three real-git cases); status-summary collaborations 5; `ResolveBaseRef*` 2; session, heartbeat, checkpoint, and handoff 4; `Submit*` collaboration/boundary 3; `SubmitRulesTests` unit table 5; `RecordReview*` and `RecordVerification*` collaborations 6; `ReviewRulesTests` unit table 5; `VerificationRulesTests` unit table 4; `Finish*` guard/outcome/no-diff/refusal/boundary 19; `FinishRulesTests` unit table 8; `TaskDetail*`/`TaskList*`/archive/duplicate-delivery projections 6; `ClaimRulesTests` unit table 6; `WorktreeRulesTests` unit table 5; `WorktreeRecoveryRulesTests` unit table 1; cancel/block/unblock/retry/recover/requeue/guard cases 8. |
 | `LoopCoverageTests.cs` | loop decisions, ports, real files | 43 | Unit / Collaboration / Boundary | Clock, pause, decide, backoff, and status units; session and process-port collaborations; real pause/lease files and legacy producer spawn. |
 | `MetricsCoverageTests.cs` | stats aggregation | 4 | Unit | Real SQLite fixture. |
 | `MultiRootEngineTests.cs` | multi-root engine process | 1 | Boundary | Real engine process; asserts a ping/version for each root only. Keep thin. |
@@ -449,23 +399,18 @@ The order is chosen so that each slice adds focused coverage before any
 integrated test is reduced. Each slice must keep the full coverage gates green.
 Only the open items remain here.
 
-### P0 — board lifecycle and sync
-
-1. A1, A3, A6: claim, finish, and worktree recovery units plus
-   collaboration tests through the ported seams; keep two or three real-git
-   adapter tests. The git, store, process, and filesystem ports are in place;
-   the clock port follows them.
+No P0 migration items remain: A1, A3, A6, and A8 are closed.
 
 ### P2 — consolidation
 
-2. A13: the board port contract suite replaces the per-member adapter
+1. A13: the board port contract suite replaces the per-member adapter
    forwarding cluster.
 
 ### Sequencing constraints
 
 - The C# port slices have landed the git, store, process, and filesystem ports.
-  The clock port remains; it depends on the process port, and A1, A3, A6 wait
-  on that chain.
+  The clock port remains; it depends on the process port. A1, A3, A6, and A8
+  are closed.
 - The three plugin port slices have landed, and A20 is complete.
 - The contract-suite task has landed, so A13 has contract-backed doubles.
 
@@ -514,7 +459,7 @@ each claimed behavior also has its own assertion.
 
 | Owner (task title) | Scope | State |
 | --- | --- | --- |
-| *Migrate remaining integrated tests to unit, collaboration, and contract tests* | Executes the open A1, A3, and A6 slices in the priority order above. | Umbrella; sixteen completed migrations cover seventeen items (A2, A4, A5, A7, A8, A9, A10, A11, A12, A14, A15, A16, A17, A18, A19, A20, A21), and the A1 finish-guard slice is partial. |
+| *Migrate remaining integrated tests to unit, collaboration, and contract tests* | Executes the open migration slices in the priority order above. | Umbrella; all registered items are closed (A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A14, A15, A16, A17, A18, A19, A20, A21). |
 | *Complete the git port and remove static git access* | Provides the injectable git seam needed by P0. | Landed. |
 | *Extract board store port and move board construction to composition roots* | Provides the board store seam and composition roots needed by P0. | Landed. |
 | *Add a process port for quota, delivery, and sync* | Provides the process seam needed by P0. | Landed. |
