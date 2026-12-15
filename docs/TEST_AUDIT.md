@@ -14,7 +14,7 @@ than one non-trivial behavior of our own code.
   three shared contract modules whose contract cases are included in the 1,237
   plugin cases, plus setup/support files.
 - Verification: measured on this revision. `dotnet test --list-tests` lists
-  2,045 cases; the plugin node suite runs 1,016 cases and the JSX suite 221
+  2,086 cases; the plugin node suite runs 1,016 cases and the JSX suite 221
   cases. .NET inventory counts are declaration counts (`[Fact]` plus
   `[Theory]`); plugin inventory counts are run cases, with shared contract
   registrations counted on the contract rows and one-off contract-module cases
@@ -53,7 +53,7 @@ listed once and its groups are named in the group column.
 
 | Area | Files | Cases | Dominant kinds | Integrated clusters |
 | --- | --- | --- | --- | --- |
-| .NET tests | 63 | 2,045 | unit, collaboration, contract, thin boundary | 5 |
+| .NET tests | 63 | 2,086 | unit, collaboration, contract, thin boundary | 5 |
 | Plugin tests | 35 | 1,237 (1,016 node + 221 JSX) | unit, collaboration, contract, thin boundary | 1 |
 
 The .NET integrated-cluster figure counts the open register: A1, A3, A5, A6,
@@ -161,6 +161,16 @@ replacement. The assertions that remain at a real boundary are thin.
   `submitted` event; a rejected submit leaves state and events unchanged), and
   one thin true-boundary real-git test that rejects a dirty temporary worktree.
   The old multi-outcome integrated Submit tests are removed.
+- **Finish-guard decisions (A1/A5 partial).** `LifecycleCoverageTests` no longer
+  drives the finish guards through four multi-Act flows. A pure `FinishRules`
+  helper owns the status, delivery/no-diff, approval/degraded-review,
+  verification, force/trivial-risk, clean-worktree, and moved-head decisions;
+  an eight-declaration state-based `FinishRulesTests` table pins every code and
+  message, one-Act board collaboration tests cover each guard and the
+  degraded, verified, and forced outcomes, and thin real-git boundary tests
+  keep dirty, moved, and no-HEAD worktree behavior. A1 still needs the
+  claim-through-worktree collaboration; A5 still needs the review/verification
+  and archive splits.
 - **Conflict-resolver cluster (A9).** `IntegrationCoverageTests` no longer
   drives conflict handling through broad integrated flows. A pure
   `ConflictResolverFactory` builds the exact resolver task request (title, body,
@@ -189,11 +199,12 @@ slices are state-based unit, collaboration, and contract tests. Each entry
 names the coupled non-trivial behaviors, the replacement coverage that already
 exists, the smallest replacement slice, and the owning follow-up. A1, A3, A5,
 A6, A8 depend on the five C# port slices; A20 has its seams and its remaining
-slice is in progress.
+slice is in progress. A1 and A5 have partial slices landed: the pure finish
+guards and their unit, collaboration, and thin boundary replacements.
 
 | Item | Prerequisite | State |
 | --- | --- | --- |
-| A1, A3, A5, A6, A8 | *Complete the git port and remove static git access*; *Extract board store port and move board construction to composition roots*; *Add a process port for quota, delivery, and sync*; *Add a filesystem port for file-backed Core state*; *Unify the clock port and remove remaining singleton defaults* | git, store, process, and filesystem ports landed; clock port in progress |
+| A1, A3, A5, A6, A8 | *Complete the git port and remove static git access*; *Extract board store port and move board construction to composition roots*; *Add a process port for quota, delivery, and sync*; *Add a filesystem port for file-backed Core state*; *Unify the clock port and remove remaining singleton defaults* | git, store, process, and filesystem ports landed; clock port in progress; A1/A5 finish-guard slices landed, remaining migrations open |
 | A20 | *Extract plugin engine process, clock, and environment ports*; *Extract plugin filesystem ports for loading log and version lookup*; *Extract plugin server, session-state, and loop ports* | landed; migration remaining |
 
 The port chain runs in order: the git, store, and process ports are landed;
@@ -203,19 +214,19 @@ clock ports depend on the process port. The umbrella migration stays open: five
 items still wait on the remaining C# port slices, and the remaining plugin
 cluster has its seams and its remaining slice is in progress.
 
-### A1 — `BoardSmokeTests.CanInitializeClaimSubmitReviewAndFinish`
+### A1 (partial) — `BoardSmokeTests.CanInitializeClaimSubmitReviewAndFinish`
 
 - Coupled behaviors: store initialization and schema creation, task addition,
   claim and worktree provisioning, submit head validation, review recording,
   finish policy, and status aggregation.
 - Existing replacement: `FleetInitializerCoverageTests` (initialization),
   `FleetBoardCoverageTests` (add/claim state), `BoardReviewTests` (review
-  state), `BoardRendererCoverageTests` (status rendering), and the
-  `SubmitRulesTests` unit table plus submit collaboration and boundary tests.
-  No pure finish-policy unit exists.
-- Smallest slice: add a state-based unit test for the finish decision, then a
-  collaboration test for claim through an injected worktree and git port. Keep
-  one initialize-to-status customer smoke.
+  state), `BoardRendererCoverageTests` (status rendering), the
+  `SubmitRulesTests` unit table plus submit collaboration and boundary tests,
+  and the `FinishRulesTests` unit table plus one-Act finish collaboration and
+  thin real-git worktree boundary tests.
+- Smallest slice: a collaboration test for claim through an injected worktree
+  and git port. Keep one initialize-to-status customer smoke.
 - Owner: *Migrate remaining integrated tests to unit, collaboration, and
   contract tests*; prerequisite: *Add a process port for quota, delivery, and
   sync* (landed), with the filesystem port landed and the clock port in
@@ -239,21 +250,26 @@ cluster has its seams and its remaining slice is in progress.
   sync* — the git, store, process, and filesystem ports have landed, and the
   clock port depends on the process port.
 
-### A5 — `LifecycleCoverageTests` review/finish cluster (`Finish*`, review,
+### A5 (partial) — `LifecycleCoverageTests` review/finish cluster (`Finish*`, review,
 verification, archive)
 
-- Tests: the `Finish*` group (16 declarations), `RecordReview*`,
-  `RecordVerification*`, and `ArchiveSucceedsAfterANoDiffFinish` (a no-diff
-  finish followed by an archive assertion).
+- Tests: the finish-policy unit table (8 declarations), the 23 `Finish*`
+  declarations, `RecordReview*`, `RecordVerification*`, and
+  `ArchiveSucceedsAfterANoDiffFinish` (a no-diff finish followed by an archive
+  assertion).
 - Coupled behaviors: review verdicts, verification results, finish policy
   (delivery merged, no-diff, force, degraded review), archive and recovery, and
-  lease handling.
+  lease handling. Finish policy is now isolated in `FinishRules`; review and
+  verification state flows remain integrated.
 - Existing replacement: `BoardReviewTests` covers review scheduling and
-  archive/restore rules; `DeliveryTests` covers delivery state. Finish policy
-  itself has no isolated unit.
-- Smallest slice: a finish-policy unit table over a board snapshot (each row one
-  decision), a collaboration test for verification recording, and a thin
-  delivery-state adapter contract test.
+  archive/restore rules; `DeliveryTests` covers delivery state. The
+  `FinishRulesTests` unit table pins every finish guard and message, one-Act
+  board collaboration tests cover the guard wiring and the degraded, verified,
+  and forced outcomes, and thin real-git tests keep dirty, moved, and no-HEAD
+  worktree behavior.
+- Smallest remaining slice: split the review and verification state flows into
+  pure decision unit tables plus one-Act collaboration tests, then keep the
+  archive/no-diff collaboration.
 - Owner: *Migrate remaining integrated tests to unit, collaboration, and
   contract tests*; prerequisite: *Add a process port for quota, delivery, and
   sync* (landed), with the git and store ports and the shared contract suites
@@ -350,7 +366,7 @@ verification, archive)
 
 Counts are `[Fact]` plus `[Theory]` declarations per file, measured with
 `rg -c '^\s*\[(Fact|Theory)'`; `dotnet test --list-tests` expands the theories
-and contract subclasses into the 2,045 cases in the summary.
+and contract subclasses into the 2,086 cases in the summary.
 
 | File | Group / class | Count | Kind(s) | Note |
 | --- | --- | --- | --- | --- |
@@ -397,7 +413,7 @@ and contract subclasses into the 2,045 cases in the summary.
 | `GitPortTests.cs` | injected git port and real adapter | 21 | Collaboration / Contract | Board, capacity, and board-source graphs use the injected port; the real adapter runs against a temporary repository. |
 | `IntegrationCoverageTests.cs` | planning, resolver, GC planner | 52 | Collaboration / Unit / Boundary | Thirty-one `Integrate*` planning collaboration declarations with fake git, five one-Act `MergeOne*` collaboration declarations, six pure conflict-resolver factory unit tables, eight pure GC-planner units, one GC collaboration Act, and one thin real-git GC boundary case; 31 + 5 + 6 + 8 + 1 + 1 = 52. |
 | `IntegrationTests.cs` | dirty-promotion boundary | 2 | Boundary | Thin real-git boundary tests: unrelated dirty files and overlapping dirty files. Keep thin. |
-| `LifecycleCoverageTests.cs` | claim, submit, finish, review, projections | 64 | Integrated / Collaboration / Unit / Boundary | `ClaimNext*` 14 (13 integrated in A3 plus the fixed-capacity admission collaboration), `ClaimTask*` 3 collaborations, `SubmitRulesTests` unit table 5 (submit guards and head branches), two `Submit*` collaboration tests and one thin real-git dirty-worktree boundary test, `Finish*` 16 and review/verification/archive (A5), plus status/list projections, recovery, and lifecycle guards. |
+| `LifecycleCoverageTests.cs` | claim, submit, finish, review, projections | 79 | Integrated / Collaboration / Unit / Boundary | `ClaimNext*` 14 (13 integrated in A3 plus the fixed-capacity admission collaboration), `ClaimTask*` 3 collaborations, `SubmitRulesTests` unit table 5 (submit guards and head branches), two `Submit*` collaboration tests and one thin real-git dirty-worktree boundary test, `FinishRulesTests` unit table 8 (finish guards and exact codes/messages), `Finish*` 23 (11 one-Act finish-guard and outcome collaboration/boundary tests plus the retained no-diff, projection, and refusal collaboration set; A5 partial), and review/verification/archive, status/list projections, recovery, and lifecycle guards. |
 | `LoopCoverageTests.cs` | loop decisions, ports, real files | 43 | Unit / Collaboration / Boundary | Clock, pause, decide, backoff, and status units; session and process-port collaborations; real pause/lease files and legacy producer spawn. |
 | `MetricsCoverageTests.cs` | stats aggregation | 4 | Unit | Real SQLite fixture. |
 | `MultiRootEngineTests.cs` | multi-root engine process | 1 | Boundary | Real engine process; asserts a ping/version for each root only. Keep thin. |
@@ -547,7 +563,7 @@ each claimed behavior also has its own assertion.
 
 | Owner (task title) | Scope | State |
 | --- | --- | --- |
-| *Migrate remaining integrated tests to unit, collaboration, and contract tests* | Executes the open A1, A3, A5, A6, A8, and A20 slices in the priority order above. | Umbrella; thirteen completed migrations cover fourteen items (A2, A4, A7, A9, A10, A11, A12, A14, A15, A16, A17, A18, A19, A21). |
+| *Migrate remaining integrated tests to unit, collaboration, and contract tests* | Executes the open A1, A3, A5, A6, A8, and A20 slices in the priority order above. | Umbrella; thirteen completed migrations cover fourteen items (A2, A4, A7, A9, A10, A11, A12, A14, A15, A16, A17, A18, A19, A21), and the A1/A5 finish-guard slice is partial. |
 | *Complete the git port and remove static git access* | Provides the injectable git seam needed by P0. | Landed. |
 | *Extract board store port and move board construction to composition roots* | Provides the board store seam and composition roots needed by P0. | Landed. |
 | *Add a process port for quota, delivery, and sync* | Provides the process seam needed by P0. | Landed. |
