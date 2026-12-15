@@ -496,23 +496,14 @@ public sealed partial class FleetBoard
         string actor = "fleet")
     {
         var task = GetTask(taskId);
-        if (task.Status != TaskStatus.Review)
-        {
-            throw new FleetException(
-                $"cannot review {taskId} in status {task.Status.ToDb()}",
-                "invalid_state");
-        }
-
-        var effectiveHead = string.IsNullOrWhiteSpace(headSha) ? task.HeadSha : headSha;
+        ReviewRules.RequireReview(taskId, task.Status);
+        var effectiveHead = ReviewRules.ResolveHead(task.HeadSha, headSha);
         WriteWithRetry(_clock, () =>
         {
             using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
             var entity = RequireTask(database, taskId);
-            RequireStatus(
-                entity,
-                TaskStatus.Review,
-                $"cannot review {taskId} in status {entity.Status.ToDb()}");
+            ReviewRules.RequireReview(taskId, entity.Status);
 
             database.Reviews.Add(new ReviewEntity
             {
@@ -531,15 +522,15 @@ public sealed partial class FleetBoard
                 "review",
                 actor,
                 new { verdict = verdict.ToDb(), model = modelFamily, summary });
-            if (verdict == ReviewVerdict.Block)
+            if (ReviewRules.RequiresRework(verdict))
             {
                 var stamp = FleetTime.Format(_clock.UtcNow);
-                var reason = !string.IsNullOrWhiteSpace(findings) ? findings : summary;
+                var reason = ReviewRules.BlockReason(summary, findings);
                 entity.Status = TaskStatus.Ready;
                 entity.Owner = null;
                 entity.OwnerSession = null;
                 entity.LeaseUntil = null;
-                entity.Checkpoint += $"\n[{stamp}] REVIEW BLOCK ({modelFamily}): {reason}\n";
+                entity.Checkpoint += ReviewRules.BlockCheckpoint(stamp, modelFamily, reason);
                 entity.UpdatedAt = stamp;
                 database.LogEvent(_clock, taskId, "review_blocked", actor, new { model = modelFamily });
             }
@@ -560,23 +551,14 @@ public sealed partial class FleetBoard
         string actor = "verifier")
     {
         var task = GetTask(taskId);
-        if (task.Status != TaskStatus.Review)
-        {
-            throw new FleetException(
-                $"cannot verify {taskId} in status {task.Status.ToDb()}",
-                "invalid_state");
-        }
-
-        var effectiveHead = string.IsNullOrWhiteSpace(headSha) ? task.HeadSha : headSha;
+        VerificationRules.RequireReview(taskId, task.Status);
+        var effectiveHead = VerificationRules.ResolveHead(task.HeadSha, headSha);
         WriteWithRetry(_clock, () =>
         {
             using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
             var entity = RequireTask(database, taskId);
-            RequireStatus(
-                entity,
-                TaskStatus.Review,
-                $"cannot verify {taskId} in status {entity.Status.ToDb()}");
+            VerificationRules.RequireReview(taskId, entity.Status);
 
             database.Verifications.Add(new VerificationEntity
             {
@@ -588,14 +570,14 @@ public sealed partial class FleetBoard
                 HeadSha = effectiveHead,
             });
             database.LogEvent(_clock, taskId, "verification", actor, new { status = status.ToDb() });
-            if (status == VerificationStatus.Fail)
+            if (VerificationRules.RequiresRework(status))
             {
                 var stamp = FleetTime.Format(_clock.UtcNow);
                 entity.Status = TaskStatus.Ready;
                 entity.Owner = null;
                 entity.OwnerSession = null;
                 entity.LeaseUntil = null;
-                entity.Checkpoint += $"\n[{stamp}] VERIFICATION FAIL: {evidence}\n";
+                entity.Checkpoint += VerificationRules.FailCheckpoint(stamp, evidence);
                 entity.UpdatedAt = stamp;
             }
 
@@ -1291,4 +1273,61 @@ internal static class FinishRules
             throw new FleetException("worktree moved after review", "candidate_moved");
         }
     }
+}
+
+/// <summary>
+/// Pure review decisions: each method checks observed state and returns the
+/// derived values the board persists, keeping review policy independent of the
+/// git, filesystem, and store boundaries.
+/// </summary>
+internal static class ReviewRules
+{
+    public static void RequireReview(string taskId, TaskStatus status)
+    {
+        if (status != TaskStatus.Review)
+        {
+            throw new FleetException(
+                $"cannot review {taskId} in status {status.ToDb()}",
+                "invalid_state");
+        }
+    }
+
+    public static string? ResolveHead(string? taskHead, string? suppliedHead) =>
+        string.IsNullOrWhiteSpace(suppliedHead) ? taskHead : suppliedHead;
+
+    public static bool RequiresRework(ReviewVerdict verdict) =>
+        verdict == ReviewVerdict.Block;
+
+    public static string BlockReason(string summary, string findings) =>
+        !string.IsNullOrWhiteSpace(findings) ? findings : summary;
+
+    public static string BlockCheckpoint(string stamp, string modelFamily, string reason) =>
+        $"\n[{stamp}] REVIEW BLOCK ({modelFamily}): {reason}\n";
+}
+
+/// <summary>
+/// Pure verification decisions: each method checks observed state and returns
+/// the derived values the board persists, keeping verification policy
+/// independent of the git, filesystem, and store boundaries.
+/// </summary>
+internal static class VerificationRules
+{
+    public static void RequireReview(string taskId, TaskStatus status)
+    {
+        if (status != TaskStatus.Review)
+        {
+            throw new FleetException(
+                $"cannot verify {taskId} in status {status.ToDb()}",
+                "invalid_state");
+        }
+    }
+
+    public static string? ResolveHead(string? taskHead, string? suppliedHead) =>
+        string.IsNullOrWhiteSpace(suppliedHead) ? taskHead : suppliedHead;
+
+    public static bool RequiresRework(VerificationStatus status) =>
+        status == VerificationStatus.Fail;
+
+    public static string FailCheckpoint(string stamp, string evidence) =>
+        $"\n[{stamp}] VERIFICATION FAIL: {evidence}\n";
 }
