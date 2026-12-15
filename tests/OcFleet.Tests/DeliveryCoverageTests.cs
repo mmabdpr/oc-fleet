@@ -2824,6 +2824,9 @@ public sealed class DeliveryCoverageTests
         public void MoveWithoutOverwrite(string source, string destination) =>
             throw new InvalidOperationException();
 
+        public void MoveDirectory(string source, string destination) =>
+            throw new InvalidOperationException();
+
         public void DeleteFile(string path) => throw new InvalidOperationException();
 
         public void DeleteDirectory(string path, bool recursive) => throw new InvalidOperationException();

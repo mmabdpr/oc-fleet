@@ -1532,8 +1532,8 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         editor.add({
             name: "fleet_import",
             description:
-                "Import a portable fleet archive into an empty fleet root. Validation must pass before any durable state is written; replace mode is not supported.",
-            input: schema({ archive: { type: "string" } }, ["archive"]),
+                "Import a portable fleet archive into an empty fleet root, or replace a non-empty fleet only when replace is true. Validation must pass before any durable state is written; unrelated local config, sync, and loop state are preserved unless the archive includes it.",
+            input: schema({ archive: { type: "string" }, replace: { type: "boolean" } }, ["archive"]),
             execute: runTool("fleet_import"),
         })
 

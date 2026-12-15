@@ -40,6 +40,13 @@ public static class FleetRoot
     /// </summary>
     public const string BackupStagingDirectoryName = "oc-fleet-backup-staging";
 
+    /// <summary>
+    /// Name of the per-root restore directory placed beside <c>.fleet</c>.
+    /// Keeping journals and rollback trees inside the target root keeps stash
+    /// and restore moves on the same volume as the live state.
+    /// </summary>
+    public const string BackupRestoreDirectoryName = "oc-fleet-backup-restore";
+
     public static string Find(string? explicitRoot, IGitProbe git, IFleetFileSystem files) =>
         Find(
             explicitRoot,
@@ -145,6 +152,15 @@ public static class FleetRoot
         Path.Combine(Path.GetTempPath(), BackupStagingDirectoryName);
 
     /// <summary>
+    /// Per-root directory holding restore journals and rollback trees. It is
+    /// placed beside <c>.fleet</c> inside the target root so journal writes and
+    /// stash moves stay on the same filesystem as the live board and can use
+    /// atomic renames instead of cross-volume copies.
+    /// </summary>
+    public static string BackupRestoreDirectory(string root) =>
+        Path.Combine(root, BackupRestoreDirectoryName);
+
+    /// <summary>
     /// True when the default platform filesystem comparison folds ASCII case
     /// (Windows and default macOS APFS volumes), so aliases of the same root
     /// share one lock and staging key.
@@ -168,6 +184,29 @@ public static class FleetRoot
 
     internal static string BackupStagingPath(string root, string stagingDirectory, bool caseInsensitive) =>
         Path.Combine(stagingDirectory, RootKey(root, caseInsensitive) + ".staging");
+
+    /// <summary>Journal marker path for a replace restore into <paramref name="root"/>.</summary>
+    public static string BackupRestoreJournalPath(string root) =>
+        BackupRestoreJournalPath(root, BackupRestoreDirectory(root), CaseInsensitivePaths);
+
+    internal static string BackupRestoreJournalPath(string root, string restoreDirectory) =>
+        BackupRestoreJournalPath(root, restoreDirectory, CaseInsensitivePaths);
+
+    internal static string BackupRestoreJournalPath(
+        string root,
+        string restoreDirectory,
+        bool caseInsensitive) =>
+        Path.Combine(restoreDirectory, RootKey(root, caseInsensitive) + ".journal");
+
+    /// <summary>Rollback tree path for a replace restore into <paramref name="root"/>.</summary>
+    public static string BackupRollbackPath(string root) =>
+        BackupRollbackPath(root, BackupRestoreDirectory(root), CaseInsensitivePaths);
+
+    internal static string BackupRollbackPath(string root, string restoreDirectory) =>
+        BackupRollbackPath(root, restoreDirectory, CaseInsensitivePaths);
+
+    internal static string BackupRollbackPath(string root, string restoreDirectory, bool caseInsensitive) =>
+        Path.Combine(restoreDirectory, RootKey(root, caseInsensitive) + ".rollback");
 
     /// <summary>
     /// Restricts an existing directory to the current user on Unix. Windows
