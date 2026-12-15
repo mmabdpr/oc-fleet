@@ -2,7 +2,9 @@ using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
+using OcFleet.Cli;
 using OcFleet.Core;
+using OcFleet.Engine;
 
 namespace OcFleet.Tests;
 
@@ -156,7 +158,7 @@ public sealed class FleetBackupContractTests
 
     // Boundary kind (R-0003): state-based unit test source guard.
     [Fact]
-    public void BackupAdaptersAreConstructedOnlyAtTheEngineCompositionRoot()
+    public void BackupAdaptersAreConstructedOnlyAtTheCompositionRoots()
     {
         // Arrange
         var files = ProductionSources();
@@ -170,6 +172,7 @@ public sealed class FleetBackupContractTests
             "new BackupArchiveValidator(",
             "new SqliteBackupStagedBoardValidator(",
             "new SqliteBoardImportTarget(",
+            "new SqliteBoardReplaceTarget(",
             "new FileBackupLock(",
         };
 
@@ -184,7 +187,412 @@ public sealed class FleetBackupContractTests
             .ToArray();
 
         // Assert
-        Assert.Equal(["src/OcFleet.Engine/Program.cs"], owners);
+        Assert.Equal(
+            ["src/OcFleet.Cli/Composition.cs", "src/OcFleet.Engine/Program.cs"],
+            owners);
+    }
+
+    // Boundary kind (R-0003): state-based unit test.
+    [Fact]
+    public void VerifyHandlerRejectsBlankArchiveBeforeReading()
+    {
+        // Arrange
+        var reader = new StubArchiveReader(VerifyContents());
+        var handler = new VerifyFleetHandler(reader, new BackupArchiveValidator());
+        var query = new VerifyFleetQuery { Archive = "  " };
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => handler.Execute(query));
+
+        // Assert
+        Assert.Equal("invalid_params", error.Code);
+        Assert.Empty(reader.Reads);
+        Assert.Empty(reader.ExtractCalls);
+        Assert.Empty(reader.CleanupCalls);
+    }
+
+    // Boundary kind (R-0003): collaboration test for the read-only verify query.
+    [Fact]
+    public void VerifyHandlerReportsManifestChecksumAndAttachmentStatusWithoutExtracting()
+    {
+        // Arrange
+        var reader = new StubArchiveReader(VerifyContents(attachment: true, config: true));
+        var handler = new VerifyFleetHandler(reader, new BackupArchiveValidator());
+        var query = new VerifyFleetQuery { Archive = "/archives/fleet.zip" };
+
+        // Act
+        var result = handler.Execute(query);
+
+        // Assert
+        Assert.Equal("/archives/fleet.zip", result.Archive);
+        Assert.Equal(FleetBackupFormat.Schema, result.Schema);
+        Assert.Equal(FleetBackupFormat.Format, result.Format);
+        Assert.True(result.IncludesConfig);
+        Assert.Equal([FleetBackupFormat.ConfigWarning], result.Warnings);
+        Assert.Equal("valid", result.Status.Manifest);
+        Assert.Equal("valid", result.Status.Checksums);
+        Assert.Equal("valid", result.Status.Attachments);
+        Assert.Equal(4, result.EntryCount);
+        Assert.Equal(["attachments/T-0001/A-1"], result.Attachments);
+        Assert.Equal(["/archives/fleet.zip"], reader.Reads);
+        Assert.Empty(reader.ExtractCalls);
+        Assert.Empty(reader.CleanupCalls);
+    }
+
+    // Boundary kind (R-0003): state-based unit test for verify status mapping.
+    [Fact]
+    public void VerifyHandlerReportsNoneWhenTheArchiveHasNoAttachments()
+    {
+        // Arrange
+        var reader = new StubArchiveReader(VerifyContents());
+        var handler = new VerifyFleetHandler(reader, new BackupArchiveValidator());
+        var query = new VerifyFleetQuery { Archive = "/archives/fleet.zip" };
+
+        // Act
+        var result = handler.Execute(query);
+
+        // Assert
+        Assert.Equal("none", result.Status.Attachments);
+        Assert.Empty(result.Attachments);
+        Assert.Empty(result.Warnings);
+        Assert.Equal(["board.sqlite3", "rules.json"], result.Entries.Select(entry => entry.Path));
+    }
+
+    // Boundary kind (R-0003): contract test for stable corrupt-bundle errors.
+    [Fact]
+    public void VerifyHandlerMapsCorruptChecksumsToAStableErrorWithoutExtracting()
+    {
+        // Arrange
+        var contents = VerifyContents();
+        var entries = contents.Entries.ToArray();
+        var rules = Array.FindIndex(entries, entry => entry.Path == "rules.json");
+        entries[rules] = entries[rules] with { Content = "RULEZ"u8.ToArray() };
+        var reader = new StubArchiveReader(contents with { Entries = entries });
+        var handler = new VerifyFleetHandler(reader, new BackupArchiveValidator());
+        var query = new VerifyFleetQuery { Archive = "/archives/corrupt.zip" };
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => handler.Execute(query));
+
+        // Assert
+        Assert.Equal("backup_checksum_mismatch", error.Code);
+        Assert.Empty(reader.ExtractCalls);
+        Assert.Empty(reader.CleanupCalls);
+    }
+
+    // Boundary kind (R-0003): contract test for stable format-version errors.
+    [Fact]
+    public void VerifyHandlerMapsUnsupportedSchemasToAStableError()
+    {
+        // Arrange
+        var contents = VerifyContents() with
+        {
+            ManifestBytes = Encoding.UTF8.GetBytes(
+                "{\"schema\":9,\"format\":\"oc-fleet-backup\",\"includes_config\":false,"
+                + "\"warnings\":[],\"entries\":[]}"),
+        };
+        var reader = new StubArchiveReader(contents);
+        var handler = new VerifyFleetHandler(reader, new BackupArchiveValidator());
+        var query = new VerifyFleetQuery { Archive = "/archives/newer.zip" };
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => handler.Execute(query));
+
+        // Assert
+        Assert.Equal("unsupported_backup_schema", error.Code);
+        Assert.Empty(reader.ExtractCalls);
+        Assert.Empty(reader.CleanupCalls);
+    }
+
+    // Boundary kind (R-0003): contract test for archive read failure mapping.
+    [Fact]
+    public void VerifyHandlerPropagatesArchiveReadFailuresWithoutExtracting()
+    {
+        // Arrange
+        var reader = new StubArchiveReader(VerifyContents())
+        {
+            ReadFailure = new FleetException("archive is not a readable zip", "backup_read_failed"),
+        };
+        var handler = new VerifyFleetHandler(reader, new BackupArchiveValidator());
+        var query = new VerifyFleetQuery { Archive = "/archives/broken.zip" };
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => handler.Execute(query));
+
+        // Assert
+        Assert.Equal("backup_read_failed", error.Code);
+        Assert.Empty(reader.ExtractCalls);
+        Assert.Empty(reader.CleanupCalls);
+    }
+
+    // Boundary kind (R-0003): contract test for verify over a real archive.
+    [Fact]
+    public void VerifyWrapperReportsARealArchiveWithoutModifyingTheTarget()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var archive = WriteValidArchive(temp);
+        var target = Path.Combine(temp.Root, "target");
+        Directory.CreateDirectory(target);
+        var marker = Path.Combine(target, "local.txt");
+        File.WriteAllText(marker, "keep");
+        var handler = new VerifyFleetHandler(new ZipBackupArchiveReader(), new BackupArchiveValidator());
+
+        // Act
+        var result = FleetBackupVerify.Execute(archive, handler);
+
+        // Assert
+        Assert.Equal(archive, result.Archive);
+        Assert.Equal(FleetBackupFormat.Schema, result.Schema);
+        Assert.Equal(FleetBackupFormat.Format, result.Format);
+        Assert.Equal("valid", result.Status.Manifest);
+        Assert.Equal("valid", result.Status.Checksums);
+        Assert.Equal("none", result.Status.Attachments);
+        Assert.Equal(["board.sqlite3", "rules.json"], result.Entries.Select(entry => entry.Path));
+        Assert.Equal("keep", File.ReadAllText(marker));
+        Assert.Equal(
+            ["local.txt"],
+            Directory.GetFileSystemEntries(target).Select(path => Path.GetFileName(path)!).ToArray());
+    }
+
+    // Boundary kind (R-0003): collaboration test pinning CLI export dispatch.
+    [Fact]
+    public void CliBackupQueryAdapterExportDelegatesToTheExportHandler()
+    {
+        // Arrange
+        var source = new StubBackupSource();
+        var snapshot = new StubSnapshotPort();
+        var attachments = new StubAttachmentReader();
+        var writer = new StubArchiveWriter();
+        var locks = new StubLock();
+        var journal = new StubJournal();
+        var adapter = new FleetBackupQueryAdapter(
+            new ExportFleetHandler(source, snapshot, attachments),
+            new VerifyFleetHandler(new StubArchiveReader(VerifyContents()), new BackupArchiveValidator()),
+            writer,
+            locks,
+            journal);
+
+        // Act
+        var result = adapter.Export("/repo", "/exports/archive.zip", includeConfig: false);
+
+        // Assert
+        Assert.Equal("/exports/archive.zip", result.Archive);
+        Assert.Equal(FleetBackupFormat.Schema, result.Schema);
+        Assert.Equal([("/repo", false)], source.Calls);
+        Assert.Equal(["/repo"], snapshot.Calls);
+        Assert.Equal(["/repo"], attachments.Calls);
+        Assert.Equal("/exports/archive.zip", Assert.Single(writer.Calls).Destination);
+        Assert.Equal(["/repo"], locks.Acquired);
+        Assert.Equal(1, locks.Released);
+        Assert.Equal(["/repo"], journal.ReadCalls);
+    }
+
+    // Boundary kind (R-0003): contract test proving CLI verify performs no writes.
+    [Fact]
+    public void CliBackupQueryAdapterVerifyDelegatesWithoutWriterOrLock()
+    {
+        // Arrange
+        var reader = new StubArchiveReader(VerifyContents(attachment: true));
+        var writer = new StubArchiveWriter();
+        var locks = new StubLock();
+        var journal = new StubJournal();
+        var adapter = new FleetBackupQueryAdapter(
+            new ExportFleetHandler(new StubBackupSource(), new StubSnapshotPort(), new StubAttachmentReader()),
+            new VerifyFleetHandler(reader, new BackupArchiveValidator()),
+            writer,
+            locks,
+            journal);
+
+        // Act
+        var result = adapter.Verify("/exports/archive.zip");
+
+        // Assert
+        Assert.Equal("valid", result.Status.Attachments);
+        Assert.Equal(["attachments/T-0001/A-1"], result.Attachments);
+        Assert.Equal(["/exports/archive.zip"], reader.Reads);
+        Assert.Empty(reader.ExtractCalls);
+        Assert.Empty(reader.CleanupCalls);
+        Assert.Empty(writer.Calls);
+        Assert.Empty(locks.Acquired);
+        Assert.Empty(journal.ReadCalls);
+    }
+
+    // Boundary kind (R-0003): collaboration test pinning CLI import dispatch.
+    [Fact]
+    public void CliBackupCommandAdapterImportDelegatesToTheImportHandler()
+    {
+        // Arrange
+        var reader = new StubArchiveReader(VerifyContents());
+        var staged = new StubStagedBoardValidator();
+        var target = new StubImportTarget();
+        var locks = new StubLock();
+        var adapter = new FleetBackupCommandAdapter(
+            new ImportFleetHandler(reader, new BackupArchiveValidator(), staged, target, locks),
+            new RestoreFleetHandler(
+                reader,
+                new BackupArchiveValidator(),
+                staged,
+                new StubReplaceTarget(),
+                new StubLock()));
+
+        // Act
+        var result = adapter.Import("/repo", "/imports/archive.zip");
+
+        // Assert
+        Assert.Equal("/imports/archive.zip", result.Archive);
+        Assert.Equal(["/imports/archive.zip"], reader.Reads);
+        Assert.Equal([FleetRoot.BackupStagingPath("/repo")], staged.StagingRoots);
+        Assert.Equal("/repo", Assert.Single(target.Applied).Root);
+        Assert.Equal(["/repo"], locks.Acquired);
+        Assert.Equal(1, locks.Released);
+    }
+
+    // Boundary kind (R-0003): contract test pinning CLI replace dispatch.
+    [Fact]
+    public void CliBackupCommandAdapterReplaceDelegatesToTheRestoreHandlerWithReplaceEnabled()
+    {
+        // Arrange
+        var reader = new StubArchiveReader(VerifyContents());
+        var staged = new StubStagedBoardValidator();
+        var replaceTarget = new StubReplaceTarget
+        {
+            State = new BackupImportTargetState { BoardExists = true, DurableStateExists = true },
+        };
+        var locks = new StubLock();
+        var adapter = new FleetBackupCommandAdapter(
+            new ImportFleetHandler(reader, new BackupArchiveValidator(), staged, new StubImportTarget(), new StubLock()),
+            new RestoreFleetHandler(reader, new BackupArchiveValidator(), staged, replaceTarget, locks));
+
+        // Act
+        var result = adapter.Replace("/repo", "/imports/archive.zip");
+
+        // Assert
+        Assert.Equal("/imports/archive.zip", result.Archive);
+        Assert.Equal(["/repo"], replaceTarget.Recovered);
+        Assert.Equal(["/repo"], replaceTarget.Inspected);
+        Assert.Equal("/repo", Assert.Single(replaceTarget.Applied).Root);
+        Assert.Equal(["/repo"], locks.Acquired);
+        Assert.Equal(1, locks.Released);
+    }
+
+    // Boundary kind (R-0003): collaboration test for engine backup verification.
+    [Fact]
+    public void EngineBackupPortVerifyFailsStablyWhenNoVerifierIsConfigured()
+    {
+        // Arrange
+        var port = new FleetBackupPort(
+            new ExportFleetHandler(new StubBackupSource(), new StubSnapshotPort(), new StubAttachmentReader()),
+            new StubArchiveWriter(),
+            "/repo");
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => port.Verify("/archives/archive.zip"));
+
+        // Assert
+        Assert.Equal("backup_unavailable", error.Code);
+    }
+
+    // Boundary kind (R-0003): collaboration test for engine backup verification.
+    [Fact]
+    public void EngineBackupPortVerifyDelegatesToTheConfiguredVerifyHandler()
+    {
+        // Arrange
+        var reader = new StubArchiveReader(VerifyContents(attachment: true));
+        var port = new FleetBackupPort(
+            new ExportFleetHandler(new StubBackupSource(), new StubSnapshotPort(), new StubAttachmentReader()),
+            new StubArchiveWriter(),
+            "/repo",
+            verify: new VerifyFleetHandler(reader, new BackupArchiveValidator()));
+
+        // Act
+        var result = port.Verify("/archives/archive.zip");
+
+        // Assert
+        Assert.Equal("valid", result.Status.Manifest);
+        Assert.Equal(["attachments/T-0001/A-1"], result.Attachments);
+        Assert.Equal(["/archives/archive.zip"], reader.Reads);
+        Assert.Empty(reader.ExtractCalls);
+        Assert.Empty(reader.CleanupCalls);
+    }
+
+    // Boundary kind (R-0003): true external-boundary integration test at the engine composition root.
+    [Fact]
+    public void EngineVerifyOnlyReportsStatusWithoutWritingToTheTarget()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var target = Path.Combine(temp.Root, "target");
+        Directory.CreateDirectory(target);
+        var archive = WriteValidArchive(temp, attachment: true);
+        var engine = CreateBackupEngine(target);
+        using var parameters = JsonDocument.Parse(
+            JsonSerializer.Serialize(new { archive, verify_only = true }));
+
+        // Act
+        var result = engine.Dispatch("import", parameters.RootElement);
+        var json = JsonElement.Parse(JsonSerializer.Serialize(result, FleetJson.Options));
+
+        // Assert
+        Assert.Equal("valid", json.GetProperty("status").GetProperty("manifest").GetString());
+        Assert.Equal("valid", json.GetProperty("status").GetProperty("checksums").GetString());
+        Assert.Equal("valid", json.GetProperty("status").GetProperty("attachments").GetString());
+        Assert.Equal(
+            ["attachments/T-0001/A-1"],
+            json.GetProperty("attachments").EnumerateArray().Select(item => item.GetString()!).ToArray());
+        Assert.Empty(Directory.GetFileSystemEntries(target));
+    }
+
+    // Boundary kind (R-0003): collaboration test for missing engine verifier.
+    [Fact]
+    public void EngineVerifyOnlyFailsStablyWithoutAVerifyCapableBackupPort()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var target = Path.Combine(temp.Root, "target");
+        Directory.CreateDirectory(target);
+        var backup = new StubExportOnlyBackupPort();
+        var import = new StubEngineImportPort();
+        var engine = CreateBackupEngine(target, backup, import);
+        using var parameters = JsonDocument.Parse("""{"archive":"/imports/archive.zip","verify_only":true}""");
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => engine.Dispatch("import", parameters.RootElement));
+
+        // Assert
+        Assert.Equal("backup_unavailable", error.Code);
+        Assert.Empty(import.Calls);
+        Assert.Empty(backup.Calls);
+    }
+
+    // Boundary kind (R-0003): contract test pinning the engine tool verify schema.
+    [Fact]
+    public void EngineToolVerifyOnlyRoutesThroughTheGenericToolPipeline()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var target = Path.Combine(temp.Root, "target");
+        Directory.CreateDirectory(target);
+        var archive = WriteValidArchive(temp);
+        var engine = CreateBackupEngine(target);
+        using var parameters = JsonDocument.Parse(
+            JsonSerializer.Serialize(new
+            {
+                name = "fleet_import",
+                session = "ses_verify",
+                input = new { archive, verify_only = true },
+            }));
+
+        // Act
+        var result = engine.Dispatch("tool", parameters.RootElement);
+        var json = JsonElement.Parse(JsonSerializer.Serialize(result, FleetJson.Options));
+        using var content = JsonDocument.Parse(json.GetProperty("content").GetString()!);
+
+        // Assert
+        Assert.Equal("valid", content.RootElement.GetProperty("status").GetProperty("manifest").GetString());
+        Assert.Equal("valid", content.RootElement.GetProperty("status").GetProperty("checksums").GetString());
+        Assert.Equal("none", content.RootElement.GetProperty("status").GetProperty("attachments").GetString());
+        Assert.Empty(Directory.GetFileSystemEntries(target));
     }
 
     // Boundary kind (R-0003): contract test for the archive reader adapter.
@@ -1925,6 +2333,286 @@ public sealed class FleetBackupContractTests
         public void Move(string source, string destination) => _inner.Move(source, destination);
 
         public IReadOnlyList<string> GetFileSystemEntries(string path) => _inner.GetFileSystemEntries(path);
+    }
+
+    private static BackupArchiveContents VerifyContents(bool attachment = false, bool config = false)
+    {
+        var entries = new List<BackupArchiveEntry>
+        {
+            new("board.sqlite3", "board"u8.ToArray()),
+            new("rules.json", "rules"u8.ToArray()),
+        };
+        if (attachment)
+        {
+            entries.Add(new("attachments/T-0001/A-1", "file"u8.ToArray()));
+        }
+
+        if (config)
+        {
+            entries.Add(new("config.json", "{}"u8.ToArray()));
+        }
+
+        var manifest = new BackupManifest
+        {
+            IncludesConfig = config,
+            Warnings = config ? [FleetBackupFormat.ConfigWarning] : [],
+            Entries = entries
+                .Select(static entry => new BackupManifestEntry
+                {
+                    Path = entry.Path,
+                    ByteSize = entry.Content.LongLength,
+                    Sha256 = AttachmentRules.ComputeSha256(entry.Content),
+                })
+                .ToArray(),
+        };
+        return new BackupArchiveContents
+        {
+            ManifestBytes = JsonSerializer.SerializeToUtf8Bytes(manifest, FleetJson.Options),
+            Entries = entries,
+        };
+    }
+
+    private static string WriteValidArchive(TempDirectory temp, bool attachment = false)
+    {
+        var entries = new List<BackupArchiveEntry>
+        {
+            new("board.sqlite3", "board"u8.ToArray()),
+            new("rules.json", "rules"u8.ToArray()),
+        };
+        if (attachment)
+        {
+            entries.Add(new("attachments/T-0001/A-1", "file"u8.ToArray()));
+        }
+
+        var plan = BackupArchivePlan.Create(entries, includesConfig: false, warnings: []);
+        var archive = Path.Combine(temp.Root, "archive-" + Guid.NewGuid().ToString("N") + ".zip");
+        new ZipBackupArchive().Write(archive, plan);
+        return archive;
+    }
+
+    private static IEngine CreateBackupEngine(
+        string root,
+        IEngineBackupPort? backup = null,
+        IEngineImportPort? import = null)
+    {
+        var git = new SystemGitProbe();
+        var runner = TestProcesses.Runner();
+        var clock = new SystemClock();
+        var backupPort = backup ?? FleetEngineFactory.CreateBackupPort(root, TestFiles.FileSystem);
+        var importPort = import ?? FleetEngineFactory.CreateImportPort(root, TestFiles.FileSystem);
+        var factory = new FleetEngineFactory(
+            new FleetRootPaths(TestFiles.FileSystem),
+            new FleetGitRunner(git),
+            new SystemEngineProcesses(runner),
+            new SystemEngineEnvironment(),
+            new FleetCapacityProbe(git, TestFiles.FileSystem, clock),
+            new FleetConfigLoader(TestFiles.FileSystem),
+            clock,
+            new SqliteBoardSource(
+                git,
+                runner,
+                new SystemDeliveryProcess(runner, git),
+                TestFiles.FileSystem,
+                clock),
+            new SqliteBoardStoreFactory(),
+            new SqliteBoardProbe(TestFiles.FileSystem),
+            git,
+            git,
+            runner,
+            TestFiles.FileSystem,
+            _ => backupPort,
+            _ => importPort);
+        return factory.Create(root);
+    }
+
+    private sealed class StubBackupSource : IBackupSource
+    {
+        public List<(string Root, bool IncludeConfig)> Calls { get; } = [];
+
+        public IReadOnlyList<BackupArchiveEntry> ReadDurableState(string root, bool includeConfig)
+        {
+            Calls.Add((root, includeConfig));
+            return [new BackupArchiveEntry("rules.json", "rules"u8.ToArray())];
+        }
+    }
+
+    private sealed class StubSnapshotPort : IBoardSnapshotPort
+    {
+        public List<string> Calls { get; } = [];
+
+        public byte[] Capture(string root)
+        {
+            Calls.Add(root);
+            return "board"u8.ToArray();
+        }
+    }
+
+    private sealed class StubAttachmentReader : IBackupAttachmentReader
+    {
+        public List<string> Calls { get; } = [];
+
+        public IReadOnlyList<BackupArchiveEntry> ReadAll(string root, byte[] snapshot)
+        {
+            _ = snapshot;
+            Calls.Add(root);
+            return [];
+        }
+    }
+
+    private sealed class StubArchiveWriter : IBackupArchiveWriter
+    {
+        public List<(string Destination, ExportFleetPlan Plan)> Calls { get; } = [];
+
+        public void Write(string destination, ExportFleetPlan plan) => Calls.Add((destination, plan));
+    }
+
+    private sealed class StubLock : IBackupLock
+    {
+        public List<string> Acquired { get; } = [];
+
+        public int Released { get; private set; }
+
+        public IDisposable Acquire(string root)
+        {
+            Acquired.Add(root);
+            return new Release(() => Released++);
+        }
+
+        private sealed class Release(Action onDispose) : IDisposable
+        {
+            public void Dispose() => onDispose();
+        }
+    }
+
+    private sealed class StubJournal : IBackupRestoreJournalStore
+    {
+        public List<string> ReadCalls { get; } = [];
+
+        public BackupRestoreJournal? Read(string root)
+        {
+            ReadCalls.Add(root);
+            return null;
+        }
+
+        public void Write(string root, BackupRestoreJournal journal) => throw new NotSupportedException();
+
+        public void Delete(string root) => throw new NotSupportedException();
+    }
+
+    private sealed class StubArchiveReader(BackupArchiveContents contents) : IBackupArchiveReader
+    {
+        public List<string> Reads { get; } = [];
+
+        public List<string> ExtractCalls { get; } = [];
+
+        public List<string> CleanupCalls { get; } = [];
+
+        public FleetException? ReadFailure { get; init; }
+
+        public BackupArchiveContents Read(string archive)
+        {
+            Reads.Add(archive);
+            if (ReadFailure is not null)
+            {
+                throw ReadFailure;
+            }
+
+            return contents;
+        }
+
+        public void Extract(BackupImportPlan plan, string stagingRoot)
+        {
+            _ = plan;
+            ExtractCalls.Add(stagingRoot);
+        }
+
+        public void CleanupStaging(string stagingRoot) => CleanupCalls.Add(stagingRoot);
+    }
+
+    private sealed class StubStagedBoardValidator : IBackupStagedBoardValidator
+    {
+        public List<string> StagingRoots { get; } = [];
+
+        public void Validate(string stagingRoot, BackupImportPlan plan)
+        {
+            _ = plan;
+            StagingRoots.Add(stagingRoot);
+        }
+    }
+
+    private sealed class StubImportTarget : IBoardImportTarget
+    {
+        public List<string> Inspected { get; } = [];
+
+        public List<(string Root, string StagingRoot, BackupImportPlan Plan)> Applied { get; } = [];
+
+        public BackupImportTargetState State { get; init; } = new();
+
+        public BackupImportTargetState Inspect(string root)
+        {
+            Inspected.Add(root);
+            return State;
+        }
+
+        public void Apply(string root, string stagingRoot, BackupImportPlan plan) =>
+            Applied.Add((root, stagingRoot, plan));
+    }
+
+    private sealed class StubReplaceTarget : IBoardReplaceTarget
+    {
+        public List<string> Recovered { get; } = [];
+
+        public List<string> Inspected { get; } = [];
+
+        public List<(string Root, string StagingRoot, BackupImportPlan Plan)> Applied { get; } = [];
+
+        public BackupImportTargetState State { get; init; } = new();
+
+        public BackupImportTargetState Inspect(string root)
+        {
+            Inspected.Add(root);
+            return State;
+        }
+
+        public void RecoverInterruptedRestore(string root) => Recovered.Add(root);
+
+        public void ApplyReplace(string root, string stagingRoot, BackupImportPlan plan) =>
+            Applied.Add((root, stagingRoot, plan));
+    }
+
+    private sealed class StubExportOnlyBackupPort : IEngineBackupPort
+    {
+        public List<(string Archive, bool IncludeConfig)> Calls { get; } = [];
+
+        public ExportFleetResult Export(string archive, bool includeConfig)
+        {
+            Calls.Add((archive, includeConfig));
+            return new ExportFleetResult
+            {
+                Archive = archive,
+                Schema = FleetBackupFormat.Schema,
+                Format = FleetBackupFormat.Format,
+                IncludesConfig = includeConfig,
+                Entries = [],
+            };
+        }
+    }
+
+    private sealed class StubEngineImportPort : IEngineImportPort
+    {
+        public List<string> Calls { get; } = [];
+
+        public ImportFleetResult Import(string archive, bool replace)
+        {
+            Calls.Add(archive);
+            return new ImportFleetResult
+            {
+                Archive = archive,
+                Schema = FleetBackupFormat.Schema,
+                Format = FleetBackupFormat.Format,
+                Entries = [],
+            };
+        }
     }
 
     private sealed class TempDirectory : IDisposable

@@ -318,7 +318,10 @@ internal sealed class FleetEngineFactory : IEngineFactory
             new ZipBackupArchive(),
             root,
             new FileBackupLock(files),
-            new FileBackupRestoreJournalStore(files));
+            new FileBackupRestoreJournalStore(files),
+            new VerifyFleetHandler(
+                new ZipBackupArchiveReader(files),
+                new BackupArchiveValidator()));
     }
 
     internal static IEngineImportPort CreateImportPort(string root, IFleetFileSystem fileSystem)
@@ -1572,8 +1575,17 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
             ParamBool(parameters, "include_config") ?? false);
     }
 
-    private ImportFleetResult Import(JsonElement parameters)
+    private object Import(JsonElement parameters)
     {
+        if (ParamBool(parameters, "verify_only") ?? false)
+        {
+            var verify = ports.Backup as IEngineBackupVerifyPort
+                         ?? throw new FleetException(
+                             "backup verification is not configured",
+                             "backup_unavailable");
+            return verify.Verify(Required(parameters, "archive"));
+        }
+
         var import = ports.Import
                      ?? throw new FleetException("backup import is not configured", "backup_unavailable");
         return import.Import(Required(parameters, "archive"), ReplaceRequested(parameters));
@@ -2844,12 +2856,18 @@ internal interface IEngineBackupPort
     ExportFleetResult Export(string archive, bool includeConfig);
 }
 
+internal interface IEngineBackupVerifyPort
+{
+    VerifyFleetResult Verify(string archive);
+}
+
 internal sealed class FleetBackupPort(
     ExportFleetHandler handler,
     IBackupArchiveWriter writer,
     string root,
     IBackupLock? locks = null,
-    IBackupRestoreJournalStore? journal = null) : IEngineBackupPort
+    IBackupRestoreJournalStore? journal = null,
+    VerifyFleetHandler? verify = null) : IEngineBackupPort, IEngineBackupVerifyPort
 {
     public ExportFleetResult Export(string archive, bool includeConfig) =>
         locks is null
@@ -2865,6 +2883,11 @@ internal sealed class FleetBackupPort(
                 writer,
                 locks,
                 journal);
+
+    public VerifyFleetResult Verify(string archive) =>
+        verify is null
+            ? throw new FleetException("backup verification is not configured", "backup_unavailable")
+            : FleetBackupVerify.Execute(archive, verify);
 }
 
 internal interface IEngineImportPort

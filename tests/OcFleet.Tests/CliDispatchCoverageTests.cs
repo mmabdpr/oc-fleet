@@ -161,6 +161,110 @@ public sealed class CliDispatchCoverageTests
         Assert.Equal(0, status.Counts.Ready);
     }
 
+    // Boundary kind (R-0003): contract test pinning CLI verify dispatch and no writes.
+    [Fact]
+    public void CliVerifyOnlyPinsTheReadOnlyVerifyHandlerAndLeavesTheTargetUntouched()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var archive = Path.Combine(repo.Root, "verify.zip");
+        var snapshot = new SqliteBoardSnapshotPort().Capture(repo.Root);
+        var plan = BackupArchivePlan.Create(
+            [new BackupArchiveEntry(FleetBackupFormat.BoardSnapshotPath, snapshot)],
+            includesConfig: false,
+            warnings: []);
+        new ZipBackupArchive().Write(archive, plan);
+        var target = Path.Combine(repo.Root, "verify-target");
+        Directory.CreateDirectory(target);
+        File.WriteAllText(Path.Combine(target, "marker.txt"), "keep");
+        var console = new RecordingCliConsole();
+        var environment = new FixedCliEnvironment(target);
+        var roots = new RecordingCliRoots();
+        var queries = new VerifyOnlyQueryPort(
+            new VerifyFleetHandler(new ZipBackupArchiveReader(), new BackupArchiveValidator()));
+        var commands = new RecordingBackupCommandPort();
+        var host = new CliHost(
+            console,
+            environment,
+            roots,
+            null!,
+            null!,
+            null!,
+            null!,
+            queries,
+            commands);
+
+        // Act
+        var code = host.Run(["import", archive, "--verify-only", "--root", target]);
+
+        // Assert
+        Assert.Equal(0, code);
+        Assert.Equal(archive, Assert.Single(queries.Verified));
+        Assert.Empty(commands.Calls);
+        Assert.Empty(roots.Calls);
+        Assert.Contains("manifest: valid  checksums: valid  attachments: none (0)", console.Output, StringComparison.Ordinal);
+        Assert.Equal("keep", File.ReadAllText(Path.Combine(target, "marker.txt")));
+        Assert.Equal(
+            ["marker.txt"],
+            Directory.GetFileSystemEntries(target).Select(path => Path.GetFileName(path)!).ToArray());
+    }
+
+    // Boundary kind (R-0003): contract test pinning CLI import to the command handler.
+    [Fact]
+    public void CliImportPinsTheCommandImportHandlerAndNeverCallsTheQueryPort()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var archive = Path.Combine(repo.Root, "import.zip");
+        var snapshot = new SqliteBoardSnapshotPort().Capture(repo.Root);
+        var plan = BackupArchivePlan.Create(
+            [new BackupArchiveEntry(FleetBackupFormat.BoardSnapshotPath, snapshot)],
+            includesConfig: false,
+            warnings: []);
+        new ZipBackupArchive().Write(archive, plan);
+        var target = Path.Combine(repo.Root, "imported-target");
+        Directory.CreateDirectory(target);
+        var files = TestFiles.FileSystem;
+        var reader = new ZipBackupArchiveReader(files);
+        var validator = new BackupArchiveValidator();
+        var staged = new SqliteBackupStagedBoardValidator(files);
+        var locks = new FileBackupLock(files);
+        var journal = new FileBackupRestoreJournalStore(files);
+        var replaceTarget = new SqliteBoardReplaceTarget(files, journal, staged);
+        var commands = new FleetBackupCommandAdapter(
+            new ImportFleetHandler(
+                reader,
+                validator,
+                staged,
+                new SqliteBoardImportTarget(files, replaceTarget),
+                locks),
+            new RestoreFleetHandler(reader, validator, staged, replaceTarget, locks));
+        var console = new RecordingCliConsole();
+        var environment = new FixedCliEnvironment(target);
+        var roots = new RecordingCliRoots();
+        var queries = new RecordingBackupQueryPort();
+        var host = new CliHost(
+            console,
+            environment,
+            roots,
+            null!,
+            null!,
+            null!,
+            null!,
+            queries,
+            commands);
+
+        // Act
+        var code = host.Run(["import", archive]);
+
+        // Assert
+        Assert.Equal(0, code);
+        Assert.Empty(queries.Calls);
+        Assert.Empty(roots.Calls);
+        Assert.Equal($"imported 1 entries: {archive}", console.Output);
+        Assert.True(File.Exists(FleetRoot.BoardPath(target)));
+    }
+
     private static void RunRead(OcFleet.Cli.FleetBoardAdapter board, string command)
     {
         switch (command)
@@ -524,6 +628,89 @@ public sealed class CliDispatchCoverageTests
         {
             Calls.Add(nameof(AddAssumption));
             return Assumption;
+        }
+    }
+
+    private sealed class RecordingCliConsole : OcFleet.Cli.ICliConsole
+    {
+        public List<string> Lines { get; } = [];
+
+        public List<string> Errors { get; } = [];
+
+        public string Output => string.Join(Environment.NewLine, Lines);
+
+        public void WriteLine(string text) => Lines.Add(text);
+
+        public void WriteErrorLine(string text) => Errors.Add(text);
+    }
+
+    private sealed class FixedCliEnvironment(string currentDirectory) : OcFleet.Cli.ICliEnvironment
+    {
+        public string CurrentDirectory => currentDirectory;
+
+        public string HomeDirectory => "/home/test";
+
+        public string? GetEnvironmentVariable(string name) => null;
+
+        public bool DirectoryExists(string? path) => false;
+    }
+
+    private sealed class RecordingCliRoots : IRootLocator
+    {
+        public List<string?> Calls { get; } = [];
+
+        public string Find(string? explicitRoot)
+        {
+            Calls.Add(explicitRoot);
+            return "/unused";
+        }
+    }
+
+    private sealed class VerifyOnlyQueryPort(VerifyFleetHandler verify) : IBackupQueryPort
+    {
+        public List<string> Verified { get; } = [];
+
+        public ExportFleetResult Export(string root, string archive, bool includeConfig) =>
+            throw new InvalidOperationException("export is not expected in a verify-only path");
+
+        public VerifyFleetResult Verify(string archive)
+        {
+            Verified.Add(archive);
+            return FleetBackupVerify.Execute(archive, verify);
+        }
+    }
+
+    private sealed class RecordingBackupQueryPort : IBackupQueryPort
+    {
+        public List<string> Calls { get; } = [];
+
+        public ExportFleetResult Export(string root, string archive, bool includeConfig)
+        {
+            Calls.Add($"export:{root}:{archive}:{includeConfig}");
+            throw new InvalidOperationException("export is not expected in an import path");
+        }
+
+        public VerifyFleetResult Verify(string archive)
+        {
+            Calls.Add($"verify:{archive}");
+            throw new InvalidOperationException("verify is not expected in an import path");
+        }
+    }
+
+    private sealed class RecordingBackupCommandPort : IBackupCommandPort
+    {
+        public List<string> Calls { get; } = [];
+
+        public ImportFleetResult Import(string root, string archive)
+        {
+            Calls.Add($"import:{root}:{archive}");
+            throw new InvalidOperationException("import is not expected in a verify-only path");
+        }
+
+        public ImportFleetResult Replace(string root, string archive)
+        {
+            Calls.Add($"replace:{root}:{archive}");
+            throw new InvalidOperationException("replace is not expected in a verify-only path");
         }
     }
 

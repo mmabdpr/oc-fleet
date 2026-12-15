@@ -1524,7 +1524,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         editor.add({
             name: "fleet_export",
             description:
-                "Export a portable archive of durable fleet state. Set include_config to include .fleet/config.json with a warning that it may contain local model identifiers and machine paths.",
+                "Export a portable archive of durable fleet state from any project layout. Set include_config to include .fleet/config.json with a warning that it may contain local model identifiers and machine paths.",
             input: schema({ archive: { type: "string" }, include_config: { type: "boolean" } }, ["archive"]),
             execute: runTool("fleet_export"),
         })
@@ -1532,8 +1532,15 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         editor.add({
             name: "fleet_import",
             description:
-                "Import a portable fleet archive into an empty fleet root, or replace a non-empty fleet only when replace is true. Validation must pass before any durable state is written; unrelated local config, sync, and loop state are preserved unless the archive includes it.",
-            input: schema({ archive: { type: "string" }, replace: { type: "boolean" } }, ["archive"]),
+                "Import a portable fleet archive into an empty fleet root, or replace a non-empty fleet only when replace is true. Set verify_only to report manifest, checksum, and attachment status without modifying the target. Validation must pass before any durable state is written; unrelated local config, sync, and loop state are preserved unless the archive includes it.",
+            input: schema(
+                {
+                    archive: { type: "string" },
+                    replace: { type: "boolean" },
+                    verify_only: { type: "boolean" },
+                },
+                ["archive"],
+            ),
             execute: runTool("fleet_import"),
         })
 

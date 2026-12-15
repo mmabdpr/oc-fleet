@@ -206,7 +206,60 @@ that only trusted local users can modify.
 
 Back up the board database and `.fleet/attachments/` together. The database
 without the directory produces integrity errors on open; the directory without
-the database is treated as orphan data and can be removed by cleanup. An
-export/import path must include both parts and preserve the relative
-`storage_path` values. Moving the repository is safe because `storage_path` is
-relative to the board root.
+the database is treated as orphan data and can be removed by cleanup. The
+backup archive includes both parts and preserves the relative `storage_path`
+values, so moving or restoring the repository keeps attachment references
+valid.
+
+One command creates or restores a backup from the CLI (in a checkout,
+`dotnet run --project src/OcFleet.Cli -c Release -- <command>` or the built
+`fleetctl` command):
+
+```sh
+fleetctl export backup.zip --root .
+fleetctl import backup.zip --verify-only
+fleetctl import backup.zip --root ./restored-project
+fleetctl import backup.zip --root ./restored-project --replace
+```
+
+The plugin exposes the same operations as `fleet_export` (`archive`,
+`include_config`) and `fleet_import` (`archive`, `replace`, `verify_only`), so
+the CLI, plugin, and engine share one handler pipeline and error mapping.
+
+The archive is a portable zip. `manifest.json` records schema `1`, format
+`oc-fleet-backup`, `includes_config`, warnings, and every entry's relative path,
+byte size, and SHA-256. The entries are `board.sqlite3` (a consistent board
+snapshot), the allowlisted durable files (`rules.json`, `RULES.md`,
+`rules-review.json`, `board-review.json`, `archives.json`, `deliveries.json`,
+`postmortems.json`, `POSTMORTEMS.md`, and `sync/config.json`, `sync/links.json`,
+`sync/events.jsonl`, `sync/state.json`), and attachment bytes at
+`attachments/<task-id>/<attachment-id>`. Attachment metadata stays in the board
+snapshot; attachment bytes are never stored in SQLite. `config.json` is included
+only with `include_config` / `--include-config`, and the export and manifest
+carry the warning `config.json may contain local model identifiers and machine
+paths`.
+
+Worktrees, integration checkouts, locks, logs, caches, loop/pause runtime state,
+restore journals, rollback trees, and temporary staging files are excluded from
+archives. Storage limits are 4,096 entries, 64 MiB per entry, 256 MiB total
+uncompressed size, 1 MiB manifest, and 10 MiB per attachment. Archive writes go
+to a temporary sibling and are moved into place only when complete.
+
+Verification is read-only: `fleet_import` with `verify_only: true` or
+`fleetctl import <archive> --verify-only` reuses the same validator, reports
+manifest, checksum, and attachment status (`valid` or `none`), and never
+extracts or modifies the target. Incompatible or corrupt bundles fail with
+stable codes such as `unsupported_backup_schema`, `invalid_backup_manifest`,
+`backup_checksum_mismatch`, `backup_size_mismatch`, `backup_limit_exceeded`,
+`invalid_backup_entry`, and `backup_read_failed`; a non-empty target without
+replace fails with `target_not_empty`.
+
+Import validates the archive and staged board before writing. Replace uses a
+per-root lock, restore journal, and rollback tree and recovers an interrupted
+replace on the next attempt; unrelated local config, sync, and loop state stay
+in place unless the archive includes them. To restore, verify the archive,
+quiesce automatic ticks or close the board session, import into an empty root
+or pass replace for a non-empty root, then reopen the project and confirm the
+board and attachments load. After a rollout, reload OpenCode (`/reload`) or
+restart its service and verify the installed release as described in
+[`INSTALL.md`](INSTALL.md).
