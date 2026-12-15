@@ -2,6 +2,14 @@ import { Plugin } from "@opencode/plugin"
 import { assertFleetToolAllowed } from "./fleet-guard.ts"
 import { engineFor } from "./engine.ts"
 import { createLoadingLog } from "./loading-log.ts"
+import {
+    classifyTickDecision,
+    initialTickDecisionState,
+    recordCompactionResult,
+    requestTickDecision,
+    requestsLoopCompaction,
+} from "./loop-policy.ts"
+import type { LoopDecision } from "./loop-policy.ts"
 import { createSessionClient, nodeClock, nodeEnginePorts, nodeIds } from "./ports.ts"
 import type { EngineClock, PluginFilesystem, PluginIds, SessionForm, SessionHost, SessionRecord } from "./ports.ts"
 import {
@@ -25,13 +33,6 @@ import type { LoopSessionDeps } from "./loop-session.ts"
 import { loadPluginVersion, withPluginVersion } from "./version.ts"
 
 type JsonObject = Record<string, unknown>
-type LoopDecision = {
-    action: "tick" | "wait" | "compact" | "rotate"
-    reason: string
-    phase?: string
-    next_tick_at?: string | null
-    context_limit?: number
-}
 type LoopStatus = {
     ticks?: number
     phase?: string
@@ -484,7 +485,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 deps.console.warn(`[oc-fleet] could not evaluate paused loop context: ${message(error)}`)
                 return
             }
-            if (decision?.action !== "compact") {
+            if (!requestsLoopCompaction(decision)) {
                 return
             }
             // Take the lease only when there is a compaction to run, so polls
@@ -595,11 +596,16 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             return fail(message(error))
         }
 
-        let decision: LoopDecision | undefined
-        let compactionFailed = false
-        for (let attempt = 0; attempt < 4; attempt += 1) {
+        let state = initialTickDecisionState
+        let lastReason: string | undefined
+        for (;;) {
+            const request = requestTickDecision(state, lastReason)
+            if (request.kind === "fail") {
+                return fail(request.reason)
+            }
             const usage = await contextTokens(sessionID)
             const session = await observeSession(sessionID)
+            let decision: LoopDecision
             try {
                 decision = await tickEngine.call<LoopDecision>(
                     "loop_decision",
@@ -607,7 +613,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                         force,
                         context_tokens: usage,
                         session,
-                        compaction_failed: compactionFailed,
+                        compaction_failed: request.compactionFailed,
                     },
                     projectRoot,
                 )
@@ -615,7 +621,10 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 return fail(message(error))
             }
 
-            if (decision.action === "compact") {
+            const step = classifyTickDecision(state, decision)
+            lastReason = decision.reason
+
+            if (step.kind === "compact") {
                 // The same lease serializes this admission compaction against
                 // paused maintenance and other plugin instances.
                 const releaseLease = acquireMaintenanceLease(projectRoot)
@@ -632,27 +641,27 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                         deps.console.warn(`[oc-fleet] cannot release the loop maintenance lease: ${message(error)}`)
                     }
                 }
-                compactionFailed = !compacted
+                state = recordCompactionResult(step.state, compacted)
                 continue
             }
 
-            if (decision.action === "rotate") {
-                deps.console.info(`[oc-fleet] engine requested loop rotation: ${decision.reason}`)
+            if (step.kind === "rotate") {
+                deps.console.info(`[oc-fleet] engine requested loop rotation: ${step.reason}`)
                 await retireSession(projectRoot, sessionID)
                 try {
                     sessionID = await ensureLoopSessionFor(projectRoot, parentSessionID)
                 } catch (error) {
                     return fail(message(error))
                 }
-                compactionFailed = false
+                state = step.state
                 continue
             }
 
-            break
-        }
+            if (step.kind === "fail") {
+                return fail(step.reason)
+            }
 
-        if (!decision || decision.action !== "tick") {
-            return fail(decision?.reason ?? "loop decision failed")
+            break
         }
 
         let latest: { initialized?: boolean; paused?: boolean; paused_reason?: string | null } | undefined
