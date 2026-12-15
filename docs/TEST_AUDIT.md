@@ -412,8 +412,7 @@ the shared ports, and the architecture guardrails prevent new integrated tests
 from entering CI.
 
 This section is historical context only, not live board progress. For current
-task progress, consult the fleet board; this audit does not track in-progress or
-pending tasks.
+task progress, consult the fleet board.
 
 ## Coverage preservation (R-0001)
 
