@@ -9,6 +9,62 @@ internal sealed record MergeSkipped(string Id, string Reason);
 
 internal union MergeOutcome(MergedTask, MergeConflictOutcome, MergeSkipped);
 
+/// <summary>
+/// Pure construction and parent-completion rules for integration merge
+/// conflicts. No collaborators are called here, so every branch is a
+/// state-based unit.
+/// </summary>
+internal static class ConflictResolverFactory
+{
+    public static string TaskBranch(FleetTask task) =>
+        task.Branch ?? FleetBoard.BranchName(task.Id);
+
+    public static string BlockedReason(IReadOnlyList<string> files) =>
+        "merge conflict: " + (files.Count > 0 ? string.Join(", ", files) : "unknown files");
+
+    public static AddTaskRequest CreateTask(
+        FleetTask task,
+        string integrationBranch,
+        string integrationPath,
+        IReadOnlyList<string> files,
+        string actor)
+    {
+        var taskBranch = TaskBranch(task);
+        var conflictedFiles = files.Count > 0 ? string.Join(", ", files) : "unknown";
+        return new AddTaskRequest
+        {
+            Title = $"Resolve integration conflict for {task.Id}: {task.Title}",
+            Body = $"""
+                Integration of `{taskBranch}` into `{integrationBranch}` conflicted.
+
+                Conflicted files: {conflictedFiles}
+
+                Merge or rebase the task branch onto the integration branch, resolve the
+                conflict, run the acceptance checks, and submit the resolution.
+                """,
+            Acceptance = $"`git -C {integrationPath} status --porcelain` is clean and the integration branch contains {task.Id}",
+            Touches = files,
+            Size = TaskSize.S,
+            Risk = TaskRisk.Standard,
+            Priority = task.Priority,
+            ParentId = task.Id,
+            Ready = true,
+            Actor = actor,
+        };
+    }
+
+    public static string? ParentBranch(FleetTask? parent) =>
+        parent is null ? null : parent.Branch ?? FleetBoard.BranchName(parent.Id);
+
+    public static bool IsBlockedForConflict(FleetTask? parent) =>
+        parent is not null
+        && parent.Status == TaskStatus.Blocked
+        && (parent.BlockedReason ?? string.Empty).StartsWith("merge conflict", StringComparison.Ordinal);
+
+    public static bool ShouldCompleteParent(FleetTask? parent, bool mergeBaseIsAncestor) =>
+        IsBlockedForConflict(parent) && mergeBaseIsAncestor;
+}
+
 internal sealed class GcGitAdapter(IGit git, string root)
 {
     public GitResult RemoveWorktreeAndBranch(GcStep step)
@@ -229,7 +285,7 @@ public sealed partial class FleetBoard
         bool createConflictTasks,
         string actor)
     {
-        var taskBranch = task.Branch ?? BranchName(task.Id);
+        var taskBranch = ConflictResolverFactory.TaskBranch(task);
         if (!_git.RefExists(Root, taskBranch))
         {
             var reason = $"integration branch {taskBranch} is missing";
@@ -248,33 +304,16 @@ public sealed partial class FleetBoard
         {
             var files = ConflictFiles(integrationPath);
             _ = _git.Run(integrationPath, "merge", "--abort");
-            BlockTask(
-                task.Id,
-                "merge conflict: " + (files.Length > 0 ? string.Join(", ", files) : "unknown files"),
-                actor);
+            BlockTask(task.Id, ConflictResolverFactory.BlockedReason(files), actor);
             string? resolverId = null;
             if (createConflictTasks)
             {
-                var resolver = AddTask(new AddTaskRequest
-                {
-                    Title = $"Resolve integration conflict for {task.Id}: {task.Title}",
-                    Body = $"""
-                        Integration of `{taskBranch}` into `{integrationBranch}` conflicted.
-
-                        Conflicted files: {(files.Length > 0 ? string.Join(", ", files) : "unknown")}
-
-                        Merge or rebase the task branch onto the integration branch, resolve the
-                        conflict, run the acceptance checks, and submit the resolution.
-                        """,
-                    Acceptance = $"`git -C {integrationPath} status --porcelain` is clean and the integration branch contains {task.Id}",
-                    Touches = files,
-                    Size = TaskSize.S,
-                    Risk = TaskRisk.Standard,
-                    Priority = task.Priority,
-                    ParentId = task.Id,
-                    Ready = true,
-                    Actor = actor,
-                });
+                var resolver = AddTask(ConflictResolverFactory.CreateTask(
+                    task,
+                    integrationBranch,
+                    integrationPath,
+                    files,
+                    actor));
                 resolverId = resolver.Id;
             }
 
@@ -292,10 +331,8 @@ public sealed partial class FleetBoard
 
         var sha = _git.Out(integrationPath, ["rev-parse", "HEAD"]) ?? string.Empty;
         var parent = task.ParentId is null ? null : GetTask(task.ParentId);
-        var parentBranch = parent?.Branch ?? (parent is null ? null : BranchName(parent.Id));
-        var parentBlocked = parent is not null
-                            && parent.Status == TaskStatus.Blocked
-                            && (parent.BlockedReason ?? string.Empty).StartsWith("merge conflict", StringComparison.Ordinal);
+        var parentBranch = ConflictResolverFactory.ParentBranch(parent);
+        var parentBlocked = ConflictResolverFactory.IsBlockedForConflict(parent);
         var parentIsAncestor = parentBlocked
                                && _git.Run(
                                    integrationPath,
@@ -314,16 +351,16 @@ public sealed partial class FleetBoard
             entity.IntegrationSha = sha;
             entity.UpdatedAt = stamp;
             database.LogEvent(_clock, task.Id, "integrated", actor, new { integration_sha = sha });
-            if (parent is not null && parentIsAncestor)
+            if (ConflictResolverFactory.ShouldCompleteParent(parent, parentIsAncestor))
             {
-                var parentEntity = database.Tasks.Single(item => item.Id == parent.Id);
+                var parentEntity = database.Tasks.Single(item => item.Id == parent!.Id);
                 parentEntity.Status = TaskStatus.Done;
                 parentEntity.IntegratedAt = stamp;
                 parentEntity.IntegrationSha = sha;
                 parentEntity.BlockedReason = null;
                 parentEntity.UpdatedAt = stamp;
                 database.LogEvent(_clock,
-                    parent.Id,
+                    parentEntity.Id,
                     "integrated_via_resolver",
                     actor,
                     new { resolver = task.Id, integration_sha = sha });
