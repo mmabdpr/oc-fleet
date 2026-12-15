@@ -1,5 +1,9 @@
 # Delivery contract
 
+Audience: oc-fleet users and maintainers who publish task branches or configure
+remote delivery. This document defines what appears in a public pull/merge
+request and what stays private in local board state.
+
 `fleet_deliver` and `fleet_merge_pr` write to a public pull/merge request. The
 public text is built from structured task fields, never by copying the internal
 task body or acceptance text.

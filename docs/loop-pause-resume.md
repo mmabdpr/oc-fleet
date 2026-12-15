@@ -1,5 +1,9 @@
 # Loop pause and resume
 
+Audience: oc-fleet users and contributors who operate or modify the automatic
+loop. This guide explains the pause marker, how ticks and context maintenance
+behave while paused, and how to pause, resume, or force a tick.
+
 Pause is engine state, not a conversation state. The only supported way to stop
 automatic fleet ticks is the engine pause marker. The loop never keeps a private
 stop flag and never refuses ticks one by one: an automatic (non-forced) tick
@@ -115,9 +119,9 @@ This is shared behavior: it lives in the plugin and engine that every workspace
 loads, not in a workspace's `.fleet/config.json` or board state. Installing or
 upgrading the plugin/engine applies the same bound to every workspace.
 
-### Rollout
+### Applying an update
 
-After updating a checkout, rebuild and reload the shared pieces:
+After updating a checkout, rebuild and reload the installed plugin and engine:
 
 ```sh
 ./install.sh

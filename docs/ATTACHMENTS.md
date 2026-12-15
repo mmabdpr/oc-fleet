@@ -1,5 +1,9 @@
 # Task attachments
 
+Audience: oc-fleet users, plugin authors, and board or CLI developers. This
+guide explains how task attachments are stored, validated, exposed, and managed
+safely.
+
 The board can attach files and images to a task. Metadata lives in the board
 database; bytes live on disk under the ignored `.fleet/` directory. Attachment
 bytes are never stored in a SQLite column.
@@ -260,6 +264,7 @@ replace on the next attempt; unrelated local config, sync, and loop state stay
 in place unless the archive includes them. To restore, verify the archive,
 quiesce automatic ticks or close the board session, import into an empty root
 or pass replace for a non-empty root, then reopen the project and confirm the
-board and attachments load. After a rollout, reload OpenCode (`/reload`) or
-restart its service and verify the installed release as described in
+board and attachments load. After restoring or upgrading, reload OpenCode
+(`/reload`) or restart its service and verify the installed release as described
+in
 [`INSTALL.md`](INSTALL.md).

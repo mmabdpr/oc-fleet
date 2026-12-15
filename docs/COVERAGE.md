@@ -1,5 +1,9 @@
 # Coverage
 
+Audience: oc-fleet contributors and maintainers of its CI. This guide explains
+the 100% coverage gates for the .NET assemblies and the OpenCode plugin, how to
+run them locally, and the limited generated-code exclusions.
+
 Coverage is enforced at 100% in CI for both the .NET assemblies and the plugin.
 The CI workflow runs both gates on every pull request and on every push to
 `dev`.
