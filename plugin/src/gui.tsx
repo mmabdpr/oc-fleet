@@ -246,9 +246,13 @@ export default Plugin.define({
             // Inbox and other layouts route a session without a shell tab. The
             // host keys the side region by tab and drops side-region writes for
             // those sessions, so the setup controller falls back to the popup.
+            // Narrow viewports (under 768px) also never mount the side region,
+            // and the board has no narrow-screen panel view, so treat them the
+            // same way and open the layout-independent popup.
             // Upstream issue anomalyco/opencode#67681, fix PR #67716; the
             // fallback does not depend on that host fix landing.
             hasShellTab: (current) =>
+                !ctx.layout.narrow() &&
                 ctx.tabs
                     .list()
                     .some((tab) => tab.session?.id === current.id && tab.session.server.id === current.server.id),
