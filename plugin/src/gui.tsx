@@ -4,24 +4,32 @@ import { Command, MenuItem, Panel, Plugin, TitlebarItem, type Context } from "@o
 import { FleetGui, callServer, clearInbox } from "./gui-ipc"
 import { versionLabel } from "./version-label"
 import {
+    applyColumnSort,
+    defaultSortState,
     deliveryStack,
     deliveryView,
     attachmentCount,
     attachmentSize,
     columnSort,
-    defaultDirection,
     directionGlyph,
+    flipColumnSort,
     sortChoiceOptions,
-    sortDirectionOptions,
     sortKeyShort,
     sortTasks,
-    toggledColumnSorts,
-    withColumnSort,
+    toggleSortSync,
 } from "./ui-model"
-import type { AttachmentMetadata, AttachmentTask, ColumnSorts, SortChoice, SortDirection } from "./ui-model"
+import type { AttachmentMetadata, AttachmentTask, SortChoice, SortState } from "./ui-model"
 import type { SelectOption } from "./ui-actions"
 import { createAttachmentActions } from "./ui-actions"
-import { BOARD_COLUMNS, createBoardNavigation, nextSpinnerIndex, resetBoardSession, spinnerFrame } from "./gui-board"
+import {
+    BOARD_COLUMNS,
+    createBoardNavigation,
+    nextSpinnerIndex,
+    resetBoardSession,
+    restoredSortState,
+    spinnerFrame,
+    storedSortState,
+} from "./gui-board"
 import type { BoardSortStore } from "./gui-board"
 import {
     createBrowserAddAttachment,
@@ -83,13 +91,16 @@ export {
 } from "./gui-attachments"
 export type { PickerFallback } from "./gui-attachments"
 
-const BoardSortSchema = Schema.Record(
-    Schema.String,
-    Schema.Struct({
-        key: Schema.Literals(["priority", "created", "updated", "completed", "started", "title", "size"]),
-        direction: Schema.Literals(["asc", "desc"]),
-    }),
-)
+const SortColumnSchema = Schema.Struct({
+    key: Schema.Literals(["priority", "created", "updated", "completed", "started", "title", "size"]),
+    direction: Schema.Literals(["asc", "desc"]),
+})
+
+const BoardSortSchema = Schema.Struct({
+    sync: Schema.Boolean,
+    active: Schema.optional(SortColumnSchema),
+    columns: Schema.Record(Schema.String, SortColumnSchema),
+})
 
 const definition = Plugin.define({
     i18n: {
@@ -170,7 +181,10 @@ export default Plugin.define({
             schema: Schema.Struct({ mode: Schema.Literals(["side", "popup"]) }),
             initial: { mode: "side" as const },
         })
-        const sortStore = ctx.storage.store("board-sort", { schema: BoardSortSchema, initial: {} })
+        const sortStore = ctx.storage.store("board-sort", {
+            schema: BoardSortSchema,
+            initial: storedSortState(defaultSortState()),
+        })
         const viewMode = () => view.value?.mode ?? "side"
         let boardDialog: { close: () => void } | undefined
         const panelKey = () => `${ctx.id}:board`
@@ -436,47 +450,42 @@ export function Board(props: {
     const [error, setError] = createSignal<string | null>(null)
     const [detailState, setDetailState] = createSignal<DetailState>(EMPTY_DETAIL_STATE)
     const [rulesState, setRulesState] = createSignal<RulesState>(EMPTY_RULES_STATE)
-    const storedSorts = () => {
+    const storedSort = (): SortState | undefined => {
         const store = props.sortStore
-        return store?.ready() ? store.value : undefined
+        if (!store?.ready()) return undefined
+        const value = store.value
+        return value ? restoredSortState(value) : undefined
     }
-    const [sorts, setSorts] = createSignal<ColumnSorts>(storedSorts() ?? {})
+    const [sortState, setSortState] = createSignal<SortState>(storedSort() ?? defaultSortState())
     // The window store loads over IPC and is undefined on first mount; apply the
-    // persisted choice once it is ready. Local edits stay in the signal afterwards.
-    let sortStoreApplied = storedSorts() !== undefined
+    // persisted state once it is ready. Local edits stay in the signal afterwards.
+    let sortStoreApplied = storedSort() !== undefined
     createEffect(() => {
         if (sortStoreApplied) return
-        const persisted = storedSorts()
+        const persisted = storedSort()
         if (!persisted) return
         sortStoreApplied = true
-        setSorts(persisted)
+        setSortState(persisted)
     })
-    const writeSorts = (next: ColumnSorts) => {
-        setSorts(next)
-        props.sortStore?.set(next)
+    const writeSortState = (next: SortState) => {
+        setSortState(next)
+        props.sortStore?.set(storedSortState(next))
     }
     const chooseSort = async (column: string) => {
-        const current = columnSort(sorts(), column)
+        const current = columnSort(sortState().columns, column)
         const choice = await ctx.dialogs.select<SortChoice>({
             title: `Sort ${column}`,
-            options: sortChoiceOptions().map((item) => ({ title: item.label, value: item.id })),
+            options: sortChoiceOptions(column).map((item) => ({ title: item.label, value: item.id })),
             current: current?.key ?? "default",
         })
         if (!choice) return
-        if (choice === "default") {
-            writeSorts(withColumnSort(sorts(), column))
-            return
-        }
-        const direction = await ctx.dialogs.select<SortDirection>({
-            title: "Sort direction",
-            options: sortDirectionOptions().map((item) => ({ title: item.label, value: item.id })),
-            current: current?.direction ?? defaultDirection(choice),
-        })
-        if (!direction) return
-        writeSorts(withColumnSort(sorts(), column, { key: choice, direction }))
+        writeSortState(applyColumnSort(sortState(), column, choice))
     }
     const toggleSortDirection = (column: string) => {
-        writeSorts(toggledColumnSorts(sorts(), column))
+        writeSortState(flipColumnSort(sortState(), column))
+    }
+    const toggleSync = () => {
+        writeSortState(toggleSortSync(sortState()))
     }
 
     const refreshController = createRefreshController(
@@ -633,7 +642,7 @@ export function Board(props: {
     })
 
     const visible = (columnStatus: string) =>
-        sortTasks(visibleTasks(tasks(), columnStatus, filter()), columnSort(sorts(), columnStatus))
+        sortTasks(visibleTasks(tasks(), columnStatus, filter()), columnSort(sortState().columns, columnStatus))
 
     const s = {
         root: {
@@ -805,6 +814,9 @@ export function Board(props: {
                         <ctx.ui.Button size="small" variant="ghost" onClick={() => void search()}>
                             {ctx.t("board.search")}
                         </ctx.ui.Button>
+                        <ctx.ui.Button size="small" variant="ghost" onClick={toggleSync}>
+                            {sortState().sync ? "Sync: on" : "Sync: off"}
+                        </ctx.ui.Button>
                         <Show when={filter().length > 0}>
                             <ctx.ui.Button size="small" variant="ghost" onClick={() => setFilter("")}>
                                 Clear filter
@@ -864,12 +876,13 @@ export function Board(props: {
                     <For each={BOARD_COLUMNS}>
                         {(column) => {
                             const items = () => visible(column.id)
+                            const sort = () => columnSort(sortState().columns, column.id)
                             return (
                                 <div style={s.column}>
                                     <div style={s.columnHeader}>
                                         <span>{column.title}</span>
                                         <div style={{ display: "flex", gap: "4px", "align-items": "center" }}>
-                                            <Show when={sorts()[column.id]}>
+                                            <Show when={sort()}>
                                                 {(current) => (
                                                     <ctx.ui.Button
                                                         size="small"
@@ -885,7 +898,7 @@ export function Board(props: {
                                                 variant="ghost"
                                                 onClick={() => void chooseSort(column.id)}
                                             >
-                                                {sorts()[column.id] ? sortKeyShort(sorts()[column.id]!.key) : "Sort"}
+                                                {sort() ? sortKeyShort(sort()!.key) : "Sort"}
                                             </ctx.ui.Button>
                                             <span style={s.muted}>{loaded() ? items().length : "…"}</span>
                                         </div>
