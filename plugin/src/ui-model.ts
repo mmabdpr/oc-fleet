@@ -44,6 +44,25 @@ export const SORT_CHOICES: ReadonlyArray<{ id: SortChoice; label: string; short:
     { id: "size", label: "Size", short: "Size" },
 ]
 
+/**
+ * The sort choices that make sense for tasks in each board column, in menu
+ * order. Columns not listed here allow every sort choice.
+ *
+ * Backlog and ready tasks have not started or completed, so their started and
+ * completed times are not offered. In-flight columns offer started time but not
+ * completed time; done and archived tasks may have both.
+ */
+export const COLUMN_SORT_CHOICES: Readonly<Record<string, readonly SortChoice[]>> = {
+    backlog: ["default", "priority", "created", "updated", "title", "size"],
+    ready: ["default", "priority", "created", "updated", "title", "size"],
+    doing: ["default", "priority", "created", "updated", "started", "title", "size"],
+    review: ["default", "priority", "created", "updated", "started", "title", "size"],
+    blocked: ["default", "priority", "created", "updated", "started", "title", "size"],
+    done: ["default", "priority", "created", "updated", "completed", "started", "title", "size"],
+    cancelled: ["default", "priority", "created", "updated", "started", "title", "size"],
+    archived: ["default", "priority", "created", "updated", "completed", "started", "title", "size"],
+}
+
 const SIZE_RANK: Record<string, number> = { XS: 0, S: 1, M: 2, L: 3 }
 
 export function sortKeyLabel(choice: SortChoice): string {
@@ -161,9 +180,73 @@ export function toggledColumnSorts(sorts: ColumnSorts, column: string): ColumnSo
     return { ...sorts, [column]: { ...sort, direction: otherDirection(sort.direction) } }
 }
 
-/** Menu options for the shared sort key picker. */
-export function sortChoiceOptions(): Array<{ id: SortChoice; label: string }> {
-    return SORT_CHOICES.map(({ id, label }) => ({ id, label }))
+/** The shared sort state for a board surface. */
+export type SortState = {
+    /** Whether one chosen sort applies to every column. Enabled by default. */
+    sync: boolean
+    /** The active sort reused across columns when sync is enabled. */
+    active: ColumnSort | undefined
+    /** The effective sort for each column id. */
+    columns: ColumnSorts
+}
+
+/** The default sort on load: most recently changed tasks first. */
+export const DEFAULT_SORT: ColumnSort = { key: "updated", direction: "desc" }
+
+function sortedColumns(sort: ColumnSort, existing: ColumnSorts): ColumnSorts {
+    const next: ColumnSorts = {}
+    for (const column of [...Object.keys(COLUMN_SORT_CHOICES), ...Object.keys(existing)]) {
+        next[column] = { ...sort }
+    }
+    return next
+}
+
+/** The initial sort state: latest change first on every column, with sync on. */
+export function defaultSortState(): SortState {
+    return { sync: true, active: { ...DEFAULT_SORT }, columns: sortedColumns(DEFAULT_SORT, {}) }
+}
+
+/**
+ * Applies a sort choice to one column. While sync is on the same key and
+ * direction apply to every column; while sync is off only the named column
+ * changes. An omitted direction uses the key's sensible default.
+ */
+export function applyColumnSort(
+    state: SortState,
+    column: string,
+    choice: SortChoice,
+    direction?: SortDirection,
+): SortState {
+    if (choice === "default") {
+        if (state.sync) return { ...state, active: undefined, columns: {} }
+        return { ...state, active: undefined, columns: withColumnSort(state.columns, column) }
+    }
+    const sort: ColumnSort = { key: choice, direction: direction ?? defaultDirection(choice) }
+    if (state.sync) return { ...state, active: sort, columns: sortedColumns(sort, state.columns) }
+    return { ...state, active: sort, columns: withColumnSort(state.columns, column, sort) }
+}
+
+/** Flips a column's direction, applying the same flip to every column while synced. */
+export function flipColumnSort(state: SortState, column: string): SortState {
+    const current = columnSort(state.columns, column)
+    if (!current) return state
+    const sort: ColumnSort = { ...current, direction: otherDirection(current.direction) }
+    if (state.sync) return { ...state, active: sort, columns: sortedColumns(sort, state.columns) }
+    return { ...state, active: sort, columns: withColumnSort(state.columns, column, sort) }
+}
+
+/** Toggles cross-column sync; turning it on reapplies the active sort to every column. */
+export function toggleSortSync(state: SortState): SortState {
+    if (state.sync) return { ...state, sync: false }
+    if (!state.active) return { ...state, sync: true, columns: {} }
+    return { ...state, sync: true, columns: sortedColumns(state.active, state.columns) }
+}
+
+/** Menu options for the shared sort key picker, optionally filtered for a column. */
+export function sortChoiceOptions(column?: string): Array<{ id: SortChoice; label: string }> {
+    const allowed =
+        column === undefined ? undefined : (COLUMN_SORT_CHOICES[column] ?? SORT_CHOICES.map((item) => item.id))
+    return SORT_CHOICES.filter((item) => !allowed || allowed.includes(item.id)).map(({ id, label }) => ({ id, label }))
 }
 
 /** Menu options for the shared direction picker. */
