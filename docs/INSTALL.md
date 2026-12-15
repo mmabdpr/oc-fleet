@@ -120,6 +120,42 @@ After installing a new local release:
 The script itself only creates/updates files and prints the config shape; the
 manual `/reload` or service restart is the rollout step.
 
+## Rolling out a shared engine fix
+
+To make a shared plugin or engine fix active in the running fleet:
+
+1. Run the installer from a clean checkout of the revision that contains the
+   fix:
+
+   ```sh
+   ./install.sh
+   ```
+
+   Do not edit the running installation by hand or point OpenCode at the
+   checkout.
+
+2. Run `/reload` in OpenCode. If the background service keeps the previous
+   plugin module or an engine child from the old build, run
+   `opencode service restart` or restart the OpenCode app. Replacing the
+   installed engine files alone does not update a server process that has not
+   reloaded.
+
+3. Confirm the installed engine matches the build output from the checkout:
+
+   ```sh
+   cmp "$HOME/.local/share/oc-fleet/engine/OcFleet.Core.dll" \
+     artifacts/engine/OcFleet.Core.dll
+   cmp "$HOME/.local/share/oc-fleet/engine/oc-fleet-engine.dll" \
+     artifacts/engine/oc-fleet-engine.dll
+   ls -l "$HOME/.local/share/oc-fleet/engine/oc-fleet-engine.dll"
+   ```
+
+4. For a shared delivery fix, verify in a generic workspace with a local bare
+   remote: create a reviewed branch, push an earlier head to the remote,
+   rewrite the local branch so the reviewed head does not descend from that
+   remote head, then call `fleet_deliver`. The delivery must force-push with a
+   lease and complete without a manual `git push`.
+
 ## Backup, rollout, and restore
 
 Backup and restore are shared plugin/engine operations, not per-project config,
