@@ -68,9 +68,9 @@ public sealed class BoardQueryHandler(IBoardReadPort read)
 }
 
 /// <summary>
-/// Adapter that implements the read port over the existing board read methods.
-/// The board still owns writes until the command slice; this adapter exposes
-/// only the read half to query handlers.
+/// Adapter that implements the read port over the board's read methods. It
+/// exposes only the read half to query handlers; writes go through the write
+/// port.
 /// </summary>
 public sealed class FleetBoardReadAdapter(FleetBoard board) : IBoardReadPort
 {

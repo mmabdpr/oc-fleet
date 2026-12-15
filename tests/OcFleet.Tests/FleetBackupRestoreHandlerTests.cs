@@ -10,7 +10,7 @@ namespace OcFleet.Tests;
 /// </summary>
 public sealed class FleetBackupRestoreHandlerTests
 {
-    // Boundary kind (R-0003): collaboration test.
+    // Test kind: collaboration test.
     [Fact]
     public void ExecuteRunsReplacePipelineInOrderAndReleasesLock()
     {
@@ -53,7 +53,7 @@ public sealed class FleetBackupRestoreHandlerTests
         Assert.Equal(["board.sqlite3", "rules.json"], result.Entries.Select(entry => entry.Path));
     }
 
-    // Boundary kind (R-0003): collaboration test.
+    // Test kind: collaboration test.
     [Fact]
     public void NonEmptyTargetWithoutReplaceIsRejectedBeforeReadingArchive()
     {
@@ -84,7 +84,7 @@ public sealed class FleetBackupRestoreHandlerTests
         Assert.Equal(1, lockPort.Released);
     }
 
-    // Boundary kind (R-0003): collaboration test.
+    // Test kind: collaboration test.
     [Fact]
     public void EmptyTargetIsAcceptedWithoutReplace()
     {
@@ -110,7 +110,7 @@ public sealed class FleetBackupRestoreHandlerTests
         Assert.Equal(["acquire", "recover", "inspect", "read", "extract", "validate_staged", "apply_replace", "cleanup", "release"], log);
     }
 
-    // Boundary kind (R-0003): collaboration test.
+    // Test kind: collaboration test.
     [Fact]
     public void BlankRootIsRejectedBeforeAcquiringTheLock()
     {
@@ -136,7 +136,7 @@ public sealed class FleetBackupRestoreHandlerTests
         Assert.Empty(reader.Reads);
     }
 
-    // Boundary kind (R-0003): collaboration test.
+    // Test kind: collaboration test.
     [Fact]
     public void ReadFailureCleansStagingAndReleasesTheLock()
     {
@@ -166,7 +166,7 @@ public sealed class FleetBackupRestoreHandlerTests
         Assert.Equal(1, lockPort.Released);
     }
 
-    // Boundary kind (R-0003): collaboration test.
+    // Test kind: collaboration test.
     [Fact]
     public void StagedValidationFailureNeverAppliesAndCleansStaging()
     {
@@ -195,7 +195,7 @@ public sealed class FleetBackupRestoreHandlerTests
         Assert.Equal(1, lockPort.Released);
     }
 
-    // Boundary kind (R-0003): collaboration test.
+    // Test kind: collaboration test.
     [Fact]
     public void ApplyFailureStillCleansStagingAndReleasesTheLock()
     {
@@ -227,7 +227,7 @@ public sealed class FleetBackupRestoreHandlerTests
         Assert.Equal(1, lockPort.Released);
     }
 
-    // Boundary kind (R-0003): collaboration test.
+    // Test kind: collaboration test.
     [Fact]
     public void CleanupFailureAfterSuccessfulReplaceStillReturnsTheResult()
     {
@@ -257,7 +257,7 @@ public sealed class FleetBackupRestoreHandlerTests
         Assert.Equal(1, lockPort.Released);
     }
 
-    // Boundary kind (R-0003): collaboration test.
+    // Test kind: collaboration test.
     [Fact]
     public void ExecuteWrapperRejectsBlankArchiveBeforeRunningTheHandler()
     {
@@ -283,7 +283,7 @@ public sealed class FleetBackupRestoreHandlerTests
         Assert.Empty(reader.Reads);
     }
 
-    // Boundary kind (R-0003): collaboration test.
+    // Test kind: collaboration test.
     [Fact]
     public void ExecuteWrapperDelegatesToTheHandler()
     {
@@ -310,7 +310,7 @@ public sealed class FleetBackupRestoreHandlerTests
         Assert.Equal(1, lockPort.Released);
     }
 
-    // Boundary kind (R-0003): collaboration test for plain import recovery.
+    // Test kind: collaboration test for plain import recovery.
     [Fact]
     public void ImportRunsInterruptedRestoreRecoveryUnderTheLockBeforeInspection()
     {
@@ -339,7 +339,7 @@ public sealed class FleetBackupRestoreHandlerTests
         Assert.Equal(1, lockPort.Released);
     }
 
-    // Boundary kind (R-0003): collaboration test for plain import recovery failure.
+    // Test kind: collaboration test for plain import recovery failure.
     [Fact]
     public void ImportRecoveryFailureReleasesTheLockBeforeReadingTheArchive()
     {

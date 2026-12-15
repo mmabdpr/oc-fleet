@@ -10,14 +10,14 @@ using TaskStatus = OcFleet.Core.TaskStatus;
 namespace OcFleet.Tests;
 
 /// <summary>
-/// True external-boundary integration coverage for the export slice. These
-/// tests compose the real SQLite snapshot, zip archive writer, filesystem, and
-/// attachment store against temporary repositories and inspect the resulting
-/// archive and snapshot bytes at the boundary.
+/// True external-boundary integration coverage for the backup export, import,
+/// and restore paths. These tests compose the real SQLite snapshot, zip archive
+/// writer, filesystem, and attachment store against temporary repositories and
+/// inspect the resulting archive and snapshot bytes at the boundary.
 /// </summary>
 public sealed class FleetBackupIntegrationTests
 {
-    // Boundary kind (R-0003): true external-boundary integration test.
+    // Test kind: true external-boundary integration test.
     [Fact]
     public void ExportProducesPortableArchiveWithManifestChecksumsAndDurableState()
     {
@@ -288,7 +288,7 @@ public sealed class FleetBackupIntegrationTests
         Assert.Equal("{}", EventRow(snapshot.Connection, "null_actor").Data);
     }
 
-    // Boundary kind (R-0003): true external-boundary integration test.
+    // Test kind: true external-boundary integration test.
     [Fact]
     public void ExportIncludesConfigOnlyWhenExplicitlyRequestedAndWarns()
     {
@@ -327,7 +327,7 @@ public sealed class FleetBackupIntegrationTests
             item => item.GetProperty("path").GetString() == "config.json");
     }
 
-    // Boundary kind (R-0003): true external-boundary integration test.
+    // Test kind: true external-boundary integration test.
     [Fact]
     public void BackupSourceSkipsMissingDurableFilesAndNeverReadsExcludedState()
     {
@@ -350,7 +350,7 @@ public sealed class FleetBackupIntegrationTests
         Assert.Empty(entries);
     }
 
-    // Boundary kind (R-0003): true external-boundary integration test.
+    // Test kind: true external-boundary integration test.
     [Fact]
     public void BoardReadAllAttachmentEntriesReturnsVerifiedBytesInStableOrder()
     {
@@ -391,7 +391,7 @@ public sealed class FleetBackupIntegrationTests
         Assert.Equal(secondBytes, entries[1].Content);
     }
 
-    // Boundary kind (R-0003): true external-boundary integration test.
+    // Test kind: true external-boundary integration test.
     [Fact]
     public void BoardReadAllAttachmentEntriesReturnsEmptyWhenThereAreNoAttachments()
     {
@@ -407,7 +407,7 @@ public sealed class FleetBackupIntegrationTests
         Assert.Empty(entries);
     }
 
-    // Boundary kind (R-0003): true external-boundary integration test.
+    // Test kind: true external-boundary integration test.
     [Fact]
     public void ExportFailsWithoutWritingAnArchiveWhenAttachmentDataIsMissing()
     {
@@ -442,7 +442,7 @@ public sealed class FleetBackupIntegrationTests
         Assert.Equal(before, HashTree(Path.Combine(root, FleetRoot.FleetDir)));
     }
 
-    // Boundary kind (R-0003): true external-boundary integration test.
+    // Test kind: true external-boundary integration test.
     [Fact]
     public void ExportFailsWithoutWritingAnArchiveWhenAttachmentBytesAreCorrupt()
     {
@@ -477,7 +477,7 @@ public sealed class FleetBackupIntegrationTests
         Assert.Equal(before, HashTree(Path.Combine(root, FleetRoot.FleetDir)));
     }
 
-    // Boundary kind (R-0003): true external-boundary integration test.
+    // Test kind: true external-boundary integration test.
     [Fact]
     public void ZipArchiveIsDeterministicAndReplacesTheDestinationAtomically()
     {
@@ -515,7 +515,7 @@ public sealed class FleetBackupIntegrationTests
             entry => Assert.Equal(new DateTime(1980, 1, 1, 0, 0, 0), entry.LastWriteTime.DateTime));
     }
 
-    // Boundary kind (R-0003): true external-boundary integration test.
+    // Test kind: true external-boundary integration test.
     [Fact]
     public void ZipArchiveRejectsABlankDestination()
     {
@@ -533,7 +533,7 @@ public sealed class FleetBackupIntegrationTests
         Assert.Equal("invalid_params", error.Code);
     }
 
-    // Boundary kind (R-0003): true external-boundary integration test.
+    // Test kind: true external-boundary integration test.
     [Fact]
     public void ZipArchiveCleansUpTheTemporaryFileWhenTheDestinationCannotBeReplaced()
     {
@@ -556,7 +556,7 @@ public sealed class FleetBackupIntegrationTests
         Assert.Empty(Directory.EnumerateFiles(temp.Root, "occupied.tmp-*"));
     }
 
-    // Boundary kind (R-0003): true external-boundary integration test.
+    // Test kind: true external-boundary integration test.
     [Fact]
     public void ZipArchiveReportsFailureWhenTheTemporaryFileCannotBeCreated()
     {
@@ -580,7 +580,7 @@ public sealed class FleetBackupIntegrationTests
         Assert.False(File.Exists(destination));
     }
 
-    // Boundary kind (R-0003): true external-boundary integration test.
+    // Test kind: true external-boundary integration test.
     [Fact]
     public void SnapshotPortRejectsAMissingBoard()
     {
@@ -595,7 +595,7 @@ public sealed class FleetBackupIntegrationTests
         Assert.Equal("not_initialized", error.Code);
     }
 
-    // Boundary kind (R-0003): true external-boundary integration test.
+    // Test kind: true external-boundary integration test.
     [Fact]
     public void SnapshotPortWrapsCorruptDatabaseErrors()
     {
@@ -611,7 +611,7 @@ public sealed class FleetBackupIntegrationTests
         Assert.Equal("backup_snapshot_failed", error.Code);
     }
 
-    // Boundary kind (R-0003): true external-boundary integration test.
+    // Test kind: true external-boundary integration test.
     [Fact]
     public void SnapshotPortReadsThePlainDatabaseWhenAnEmptyWriteAheadLogFileExists()
     {
@@ -637,7 +637,7 @@ public sealed class FleetBackupIntegrationTests
         Assert.Equal(before, HashTree(Path.Combine(root, FleetRoot.FleetDir)));
     }
 
-    // Boundary kind (R-0003): true external-boundary integration test.
+    // Test kind: true external-boundary integration test.
     [Fact]
     public void SnapshotPortCapturesUncheckpointedWriteAheadLogState()
     {
@@ -669,7 +669,7 @@ public sealed class FleetBackupIntegrationTests
         Assert.Equal("from-wal", Scalar(snapshot.Connection, "SELECT value FROM meta WHERE key = 'wal_marker'"));
     }
 
-    // Boundary kind (R-0003): true external-boundary integration test.
+    // Test kind: true external-boundary integration test.
     [Fact]
     public void ExportClearsHistoricalOwnerActorsWhenTaskOwnersWereCleared()
     {
@@ -725,7 +725,7 @@ public sealed class FleetBackupIntegrationTests
         Assert.Equal(DBNull.Value, EventRow(snapshot.Connection, "updated").Actor);
     }
 
-    // Boundary kind (R-0003): true external-boundary integration test.
+    // Test kind: true external-boundary integration test.
     [Fact]
     public void AttachmentReaderReadsAttachmentRowsFromTheCapturedSnapshot()
     {
@@ -762,7 +762,7 @@ public sealed class FleetBackupIntegrationTests
         Assert.Equal(firstBytes, entry.Content);
     }
 
-    // Boundary kind (R-0003): true external-boundary integration test.
+    // Test kind: true external-boundary integration test.
     [Fact]
     public void BackupSourcePreservesExactDurableFileBytes()
     {
@@ -784,7 +784,7 @@ public sealed class FleetBackupIntegrationTests
         Assert.Equal(bytes, entry.Content);
     }
 
-    // Boundary kind (R-0003): true external-boundary integration test.
+    // Test kind: true external-boundary integration test.
     [Fact]
     public void ImportRestoresAllDurableStateAndResetsActiveClaimsIntoAnEmptyRoot()
     {
@@ -1032,7 +1032,7 @@ public sealed class FleetBackupIntegrationTests
         Assert.Equal(activeAttachmentBytes, File.ReadAllBytes(Path.Combine(targetRoot, storedAttachment.StoragePath)));
     }
 
-    // Boundary kind (R-0003): true external-boundary integration test.
+    // Test kind: true external-boundary integration test.
     [Fact]
     public void ImportMigratesLegacyBoardSchemaAndWritesCurrentSchemaMarker()
     {
@@ -1120,7 +1120,7 @@ public sealed class FleetBackupIntegrationTests
         Assert.True((long)Scalar(connection, "SELECT COUNT(*) FROM events")! > 0);
     }
 
-    // Boundary kind (R-0003): true external-boundary integration test.
+    // Test kind: true external-boundary integration test.
     [Theory]
     [InlineData("tampered", "backup_checksum_mismatch")]
     [InlineData("missing", "invalid_backup_entry")]
@@ -1157,7 +1157,7 @@ public sealed class FleetBackupIntegrationTests
         Assert.Empty(Directory.EnumerateFileSystemEntries(targetRoot, "*", SearchOption.AllDirectories));
     }
 
-    // Boundary kind (R-0003): true external-boundary integration test.
+    // Test kind: true external-boundary integration test.
     [Fact]
     public void ImportRejectsAFutureBoardSchemaWithoutTouchingTheTarget()
     {
@@ -1195,7 +1195,7 @@ public sealed class FleetBackupIntegrationTests
         Assert.False(Directory.Exists(FleetRoot.FleetDirPath(targetRoot)));
     }
 
-    // Boundary kind (R-0003): true external-boundary integration test.
+    // Test kind: true external-boundary integration test.
     [Theory]
     [InlineData("board")]
     [InlineData("rules")]
@@ -1240,7 +1240,7 @@ public sealed class FleetBackupIntegrationTests
         Assert.False(Directory.Exists(FleetRoot.BackupStagingPath(targetRoot)));
     }
 
-    // Boundary kind (R-0003): true external-boundary integration test.
+    // Test kind: true external-boundary integration test.
     [Fact]
     public void ImportRejectsAMismatchedStagedAttachmentRowWithoutTouchingTheTarget()
     {
@@ -1293,7 +1293,7 @@ public sealed class FleetBackupIntegrationTests
         Assert.False(Directory.Exists(FleetRoot.FleetDirPath(targetRoot)));
     }
 
-    // Boundary kind (R-0003): true external-boundary integration test.
+    // Test kind: true external-boundary integration test.
     [Fact]
     public void ImportRejectsAConcurrentImportWhileTheBackupLockIsHeld()
     {
@@ -1319,7 +1319,7 @@ public sealed class FleetBackupIntegrationTests
         Assert.Empty(Directory.EnumerateFileSystemEntries(targetRoot));
     }
 
-    // Boundary kind (R-0003): true external-boundary integration test at the engine composition root.
+    // Test kind: true external-boundary integration test at the engine composition root.
     [Fact]
     public void ImportPortWiresTheInjectedFileSystemThroughEveryBackupAdapter()
     {
@@ -1348,7 +1348,7 @@ public sealed class FleetBackupIntegrationTests
         Assert.True(File.Exists(FleetRoot.BoardPath(targetRoot)));
     }
 
-    // Boundary kind (R-0003): true external-boundary integration test.
+    // Test kind: true external-boundary integration test.
     [Fact]
     public void ReplaceRestoreThroughEngineSwapsDurableStateAndPreservesLocalFiles()
     {
@@ -1440,7 +1440,7 @@ public sealed class FleetBackupIntegrationTests
         Assert.False(Directory.Exists(FleetRoot.BackupStagingPath(targetRoot)));
     }
 
-    // Boundary kind (R-0003): true external-boundary integration test.
+    // Test kind: true external-boundary integration test.
     [Fact]
     public void ReplaceRestoreReplacesConfigAndSyncWhenTheArchiveIncludesThem()
     {
@@ -1476,7 +1476,7 @@ public sealed class FleetBackupIntegrationTests
         Assert.Equal("""{"sync":"source"}""", File.ReadAllText(FleetRoot.SyncConfigPath(targetRoot)));
     }
 
-    // Boundary kind (R-0003): true external-boundary integration test.
+    // Test kind: true external-boundary integration test.
     [Fact]
     public void ConcurrentReplaceRestoreIsRejectedWithBackupLocked()
     {
@@ -1502,7 +1502,7 @@ public sealed class FleetBackupIntegrationTests
         Assert.False(Directory.Exists(FleetRoot.BackupStagingPath(targetRoot)));
     }
 
-    // Boundary kind (R-0003): true external-boundary integration test.
+    // Test kind: true external-boundary integration test.
     [Fact]
     public void ConcurrentExportIsRejectedWithBackupLocked()
     {
@@ -1523,7 +1523,7 @@ public sealed class FleetBackupIntegrationTests
         Assert.False(File.Exists(archive));
     }
 
-    // Boundary kind (R-0003): true external-boundary integration failure-injection test.
+    // Test kind: true external-boundary integration failure-injection test.
     [Fact]
     public void ReplaceRestoreSwapFailureRollsBackBothDatabaseAndAttachments()
     {
@@ -1589,7 +1589,7 @@ public sealed class FleetBackupIntegrationTests
         Assert.False(Directory.Exists(FleetRoot.BackupStagingPath(targetRoot)));
     }
 
-    // Boundary kind (R-0003): true external-boundary integration failure-injection test.
+    // Test kind: true external-boundary integration failure-injection test.
     [Fact]
     public void ReplaceRestorePostVerifyFailureRollsBackDatabaseAndAttachments()
     {
@@ -1644,7 +1644,7 @@ public sealed class FleetBackupIntegrationTests
         Assert.False(Directory.Exists(FleetRoot.BackupStagingPath(targetRoot)));
     }
 
-    // Boundary kind (R-0003): true external-boundary integration test.
+    // Test kind: true external-boundary integration test.
     [Fact]
     public void ReplaceRestoreSucceedsWhenDirectoryRenamesFailAcrossVolumes()
     {
@@ -1703,7 +1703,7 @@ public sealed class FleetBackupIntegrationTests
         Assert.False(Directory.Exists(FleetRoot.BackupStagingPath(targetRoot)));
     }
 
-    // Boundary kind (R-0003): true external-boundary integration failure-injection test.
+    // Test kind: true external-boundary integration failure-injection test.
     [Fact]
     public void ReplaceRestoreRollbackWorksWhenDirectoryRenamesFailAcrossVolumes()
     {
@@ -1764,7 +1764,7 @@ public sealed class FleetBackupIntegrationTests
         Assert.False(Directory.Exists(FleetRoot.BackupStagingPath(targetRoot)));
     }
 
-    // Boundary kind (R-0003): true external-boundary integration test.
+    // Test kind: true external-boundary integration test.
     [Fact]
     public void PlainImportRecoversInterruptedReplaceUnderTheLockThenRefusesNonEmptyTarget()
     {
@@ -1850,7 +1850,7 @@ public sealed class FleetBackupIntegrationTests
         Assert.False(Directory.Exists(FleetRoot.BackupStagingPath(targetRoot)));
     }
 
-    // Boundary kind (R-0003): true external-boundary integration test.
+    // Test kind: true external-boundary integration test.
     [Fact]
     public void ExportRefusesWhileAnInterruptedRestoreJournalIsPending()
     {
@@ -1886,7 +1886,7 @@ public sealed class FleetBackupIntegrationTests
         Assert.True(File.Exists(FleetRoot.BoardPath(root)));
     }
 
-    // Boundary kind (R-0003): true external-boundary integration test.
+    // Test kind: true external-boundary integration test.
     [Fact]
     public void InterruptedReplaceRestoreIsRecoveredAndStaleStagingIsCleaned()
     {

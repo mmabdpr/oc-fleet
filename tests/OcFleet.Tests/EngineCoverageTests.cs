@@ -108,7 +108,7 @@ public sealed class EngineCoverageTests
         Assert.False(harness.Loop.PauseState().Paused);
     }
 
-    // Boundary kind (R-0003): collaboration test.
+    // Test kind: collaboration test.
     [Fact]
     public void ExportDispatchesArchiveAndConfigFlagToBackupPort()
     {
@@ -125,7 +125,7 @@ public sealed class EngineCoverageTests
         Assert.Equal(FleetBackupFormat.ConfigWarning, result.GetProperty("warnings")[0].GetString());
     }
 
-    // Boundary kind (R-0003): collaboration test.
+    // Test kind: collaboration test.
     [Fact]
     public void ExportDefaultsIncludeConfigToFalse()
     {
@@ -141,7 +141,7 @@ public sealed class EngineCoverageTests
         Assert.Empty(result.GetProperty("warnings").EnumerateArray());
     }
 
-    // Boundary kind (R-0003): collaboration test.
+    // Test kind: collaboration test.
     [Fact]
     public void ExportRequiresAnArchivePath()
     {
@@ -156,7 +156,7 @@ public sealed class EngineCoverageTests
         Assert.Empty(harness.Backup.Calls);
     }
 
-    // Boundary kind (R-0003): collaboration test.
+    // Test kind: collaboration test.
     [Fact]
     public void ExportToolRoutesThroughTheGenericToolPipeline()
     {
@@ -179,7 +179,7 @@ public sealed class EngineCoverageTests
             document.RootElement.GetProperty("warnings")[0].GetString());
     }
 
-    // Boundary kind (R-0003): collaboration test.
+    // Test kind: collaboration test.
     [Fact]
     public void FactoryUsesTheInjectedBackupPortFactory()
     {
@@ -198,7 +198,7 @@ public sealed class EngineCoverageTests
         Assert.True(result.GetProperty("includes_config").GetBoolean());
     }
 
-    // Boundary kind (R-0003): collaboration test.
+    // Test kind: collaboration test.
     [Fact]
     public void CreateBackupPortDefaultsToTheSystemFileSystem()
     {
@@ -215,7 +215,7 @@ public sealed class EngineCoverageTests
         Assert.True(File.Exists(archive));
     }
 
-    // Boundary kind (R-0003): collaboration test.
+    // Test kind: collaboration test.
     [Fact]
     public void ExportFailsCleanlyWhenNoBackupPortIsConfigured()
     {
@@ -231,7 +231,7 @@ public sealed class EngineCoverageTests
         Assert.Equal("backup_unavailable", error.Code);
     }
 
-    // Boundary kind (R-0003): true external-boundary integration test at the engine composition root.
+    // Test kind: true external-boundary integration test at the engine composition root.
     [Fact]
     public void CompositionHostBuildsAnEngineThatImportsAnArchiveThroughRealAdapters()
     {
@@ -261,7 +261,7 @@ public sealed class EngineCoverageTests
         Assert.Equal(targetRoot, TestBoards.Open(targetRoot).StatusSummary().Root);
     }
 
-    // Boundary kind (R-0003): collaboration test.
+    // Test kind: collaboration test.
     [Fact]
     public void ImportDispatchesArchiveToImportPort()
     {
@@ -278,7 +278,7 @@ public sealed class EngineCoverageTests
         Assert.Equal(FleetBackupFormat.Schema, result.GetProperty("schema").GetInt32());
     }
 
-    // Boundary kind (R-0003): collaboration test.
+    // Test kind: collaboration test.
     [Theory]
     [InlineData("""{"archive":"/imports/fleet.zip","replace":true}""", true)]
     [InlineData("""{"archive":"/imports/fleet.zip","replace":false}""", false)]
@@ -299,7 +299,7 @@ public sealed class EngineCoverageTests
         Assert.Equal([expected], harness.Import.ReplaceFlags);
     }
 
-    // Boundary kind (R-0003): collaboration test.
+    // Test kind: collaboration test.
     [Fact]
     public void ImportRequiresAnArchivePath()
     {
@@ -314,7 +314,7 @@ public sealed class EngineCoverageTests
         Assert.Empty(harness.Import.Calls);
     }
 
-    // Boundary kind (R-0003): collaboration test.
+    // Test kind: collaboration test.
     [Fact]
     public void ImportToolRoutesThroughTheGenericToolPipeline()
     {
@@ -335,7 +335,7 @@ public sealed class EngineCoverageTests
         Assert.Equal(FleetBackupFormat.Schema, document.RootElement.GetProperty("schema").GetInt32());
     }
 
-    // Boundary kind (R-0003): collaboration test.
+    // Test kind: collaboration test.
     [Fact]
     public void FactoryUsesTheInjectedImportPortFactory()
     {
@@ -353,7 +353,7 @@ public sealed class EngineCoverageTests
         Assert.Equal("/imports/factory.zip", result.GetProperty("archive").GetString());
     }
 
-    // Boundary kind (R-0003): collaboration test.
+    // Test kind: collaboration test.
     [Fact]
     public void ImportReplaceFailsCleanlyWhenNoRestoreHandlerIsConfigured()
     {
@@ -367,7 +367,7 @@ public sealed class EngineCoverageTests
         Assert.Equal("backup_unavailable", error.Code);
     }
 
-    // Boundary kind (R-0003): collaboration test.
+    // Test kind: collaboration test.
     [Fact]
     public void ImportFailsCleanlyWhenNoImportPortIsConfigured()
     {
