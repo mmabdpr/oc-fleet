@@ -108,6 +108,96 @@ public sealed class EngineCoverageTests
         Assert.False(harness.Loop.PauseState().Paused);
     }
 
+    // Boundary kind (R-0003): collaboration test.
+    [Fact]
+    public void ExportDispatchesArchiveAndConfigFlagToBackupPort()
+    {
+        // Arrange
+        using var harness = new Harness();
+
+        // Act
+        var result = Json(harness.Dispatch("export", """{"archive":"/exports/fleet.zip","include_config":true}"""));
+
+        // Assert
+        Assert.Equal([("/exports/fleet.zip", true)], harness.Backup.Calls);
+        Assert.Equal("/exports/fleet.zip", result.GetProperty("archive").GetString());
+        Assert.True(result.GetProperty("includes_config").GetBoolean());
+        Assert.Equal(FleetBackupFormat.ConfigWarning, result.GetProperty("warnings")[0].GetString());
+    }
+
+    // Boundary kind (R-0003): collaboration test.
+    [Fact]
+    public void ExportDefaultsIncludeConfigToFalse()
+    {
+        // Arrange
+        using var harness = new Harness();
+
+        // Act
+        var result = Json(harness.Dispatch("export", """{"archive":"/exports/fleet.zip"}"""));
+
+        // Assert
+        Assert.Equal([("/exports/fleet.zip", false)], harness.Backup.Calls);
+        Assert.False(result.GetProperty("includes_config").GetBoolean());
+        Assert.Empty(result.GetProperty("warnings").EnumerateArray());
+    }
+
+    // Boundary kind (R-0003): collaboration test.
+    [Fact]
+    public void ExportRequiresAnArchivePath()
+    {
+        // Arrange
+        using var harness = new Harness();
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => harness.Dispatch("export", "{}"));
+
+        // Assert
+        Assert.Equal("invalid_params", error.Code);
+        Assert.Empty(harness.Backup.Calls);
+    }
+
+    // Boundary kind (R-0003): collaboration test.
+    [Fact]
+    public void ExportToolRoutesThroughTheGenericToolPipeline()
+    {
+        // Arrange
+        using var harness = new Harness();
+
+        // Act
+        var result = Json(harness.Dispatch(
+            "tool",
+            """{"name":"fleet_export","session":"ses_export","input":{"archive":"/exports/tool.zip","include_config":true}}"""));
+
+        // Assert
+        Assert.Equal([("/exports/tool.zip", true)], harness.Backup.Calls);
+        var content = result.GetProperty("content").GetString()!;
+        using var document = JsonDocument.Parse(content);
+        Assert.Equal("/exports/tool.zip", document.RootElement.GetProperty("archive").GetString());
+        Assert.True(document.RootElement.GetProperty("includes_config").GetBoolean());
+        Assert.Equal(
+            FleetBackupFormat.ConfigWarning,
+            document.RootElement.GetProperty("warnings")[0].GetString());
+    }
+
+    // Boundary kind (R-0003): collaboration test.
+    [Fact]
+    public void FactoryUsesTheInjectedBackupPortFactory()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var backup = new RecordingBackupPort();
+        var engine = harness.CreateEngine(_ => backup);
+        using var parameters = JsonDocument.Parse("""{"archive":"/exports/factory.zip","include_config":true}""");
+
+        // Act
+        var result = Json(engine.Dispatch("export", parameters.RootElement));
+
+        // Assert
+        Assert.Equal([("/exports/factory.zip", true)], backup.Calls);
+        Assert.Equal("/exports/factory.zip", result.GetProperty("archive").GetString());
+        Assert.True(result.GetProperty("includes_config").GetBoolean());
+    }
+
     [Fact]
     public void LoopTickerDeniesAClaimWhilePaused()
     {
@@ -125,6 +215,25 @@ public sealed class EngineCoverageTests
 
     private static JsonElement Json(object value) =>
         JsonElement.Parse(JsonSerializer.Serialize(value, FleetJson.Options));
+
+    private sealed class RecordingBackupPort : IEngineBackupPort
+    {
+        public List<(string Archive, bool IncludeConfig)> Calls { get; } = [];
+
+        public ExportFleetResult Export(string archive, bool includeConfig)
+        {
+            Calls.Add((archive, includeConfig));
+            return new ExportFleetResult
+            {
+                Archive = archive,
+                Schema = FleetBackupFormat.Schema,
+                Format = FleetBackupFormat.Format,
+                IncludesConfig = includeConfig,
+                Warnings = includeConfig ? [FleetBackupFormat.ConfigWarning] : [],
+                Entries = [],
+            };
+        }
+    }
 
     private sealed class Harness : IDisposable
     {
@@ -174,12 +283,44 @@ public sealed class EngineCoverageTests
                         TestBoards.Source(new SystemGitProbe()),
                         TestFiles.FileSystem),
                     new FleetInitializerPort(new SystemGitProbe(), TestFiles.FileSystem, clock),
-                    new FleetQuotaPort(TestProcesses.Runner(), clock, TestFiles.FileSystem)));
+                    new FleetQuotaPort(TestProcesses.Runner(), clock, TestFiles.FileSystem),
+                    Backup));
+        }
+
+        public IEngine CreateEngine(Func<string, IEngineBackupPort> backupPorts)
+        {
+            var git = new SystemGitProbe();
+            var runner = TestProcesses.Runner();
+            var clock = new SystemClock();
+            var factory = new FleetEngineFactory(
+                new FleetRootPaths(TestFiles.FileSystem),
+                new FleetGitRunner(git),
+                new SystemEngineProcesses(runner),
+                new SystemEngineEnvironment(),
+                new FleetCapacityProbe(git, TestFiles.FileSystem, clock),
+                new FleetConfigLoader(TestFiles.FileSystem),
+                clock,
+                new SqliteBoardSource(
+                    git,
+                    runner,
+                    new SystemDeliveryProcess(runner, git),
+                    TestFiles.FileSystem,
+                    clock),
+                new SqliteBoardStoreFactory(),
+                new SqliteBoardProbe(TestFiles.FileSystem),
+                git,
+                git,
+                runner,
+                TestFiles.FileSystem,
+                backupPorts);
+            return factory.Create(Root);
         }
 
         public string Root { get; }
 
         public FleetLoop Loop { get; }
+
+        public RecordingBackupPort Backup { get; } = new();
 
         public object Dispatch(string method, string? parameters = null)
         {

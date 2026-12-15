@@ -1522,6 +1522,14 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         })
 
         editor.add({
+            name: "fleet_export",
+            description:
+                "Export a portable archive of durable fleet state. Set include_config to include .fleet/config.json with a warning that it may contain local model identifiers and machine paths.",
+            input: schema({ archive: { type: "string" }, include_config: { type: "boolean" } }, ["archive"]),
+            execute: runTool("fleet_export"),
+        })
+
+        editor.add({
             name: "fleet_assume",
             description:
                 "Record a reversible assumption instead of asking the user. Set list=true to read assumptions.",

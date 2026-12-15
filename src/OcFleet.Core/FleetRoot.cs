@@ -112,6 +112,8 @@ public static class FleetRoot
 
     public static string BoardPath(string root) => Path.Combine(root, FleetDir, DbName);
 
+    public static string ConfigPath(string root) => Path.Combine(root, FleetDir, ConfigName);
+
     public static string RulesPath(string root) => Path.Combine(root, FleetDir, RulesName);
 
     public static string RulesMarkdownPath(string root) => Path.Combine(root, FleetDir, RulesMarkdownName);

@@ -162,6 +162,42 @@ public sealed class EngineCqrsCoverageTests
         Assert.Empty(deliveries.Calls);
     }
 
+    // Boundary kind (R-0003): collaboration test.
+    [Fact]
+    public void CompositionRootRoutesExportThroughTheReadOnlyBackupPort()
+    {
+        // Arrange
+        var source = new RecordingBackupSource
+        {
+            Entries =
+            [
+                new BackupArchiveEntry("config.json", "{}"u8.ToArray()),
+                new BackupArchiveEntry("rules.json", "rules"u8.ToArray()),
+            ],
+        };
+        var snapshots = new RecordingBoardSnapshotPort();
+        var attachments = new RecordingBackupAttachmentReader();
+        var writer = new RecordingBackupArchiveWriter();
+        var port = new FleetBackupPort(
+            new ExportFleetHandler(source, snapshots, attachments),
+            writer,
+            "/repo");
+
+        // Act
+        var result = port.Export("/exports/fleet.zip", includeConfig: true);
+
+        // Assert
+        Assert.Equal("/exports/fleet.zip", result.Archive);
+        Assert.True(result.IncludesConfig);
+        Assert.Equal([FleetBackupFormat.ConfigWarning], result.Warnings);
+        Assert.Equal([("/repo", true)], source.Calls);
+        Assert.Equal(["/repo"], snapshots.Calls);
+        Assert.Equal(["/repo"], attachments.Calls);
+        var write = Assert.Single(writer.Calls);
+        Assert.Equal("/exports/fleet.zip", write.Destination);
+        Assert.Equal(result.Entries, write.Plan.Manifest.Entries);
+    }
+
     [Fact]
     public void CompositionRootRoutesCommandThroughCommandHandler()
     {
@@ -758,6 +794,49 @@ public sealed class EngineCqrsCoverageTests
             Calls.Add(nameof(MergeDelivery));
             return TaskValue;
         }
+    }
+
+    private sealed class RecordingBackupSource : IBackupSource
+    {
+        public List<(string Root, bool IncludeConfig)> Calls { get; } = [];
+
+        public IReadOnlyList<BackupArchiveEntry> Entries { get; init; } = [];
+
+        public IReadOnlyList<BackupArchiveEntry> ReadDurableState(string root, bool includeConfig)
+        {
+            Calls.Add((root, includeConfig));
+            return Entries;
+        }
+    }
+
+    private sealed class RecordingBoardSnapshotPort : IBoardSnapshotPort
+    {
+        public List<string> Calls { get; } = [];
+
+        public byte[] Capture(string root)
+        {
+            Calls.Add(root);
+            return "snapshot"u8.ToArray();
+        }
+    }
+
+    private sealed class RecordingBackupAttachmentReader : IBackupAttachmentReader
+    {
+        public List<string> Calls { get; } = [];
+
+        public IReadOnlyList<BackupArchiveEntry> ReadAll(string root)
+        {
+            Calls.Add(root);
+            return [];
+        }
+    }
+
+    private sealed class RecordingBackupArchiveWriter : IBackupArchiveWriter
+    {
+        public List<(string Destination, ExportFleetPlan Plan)> Calls { get; } = [];
+
+        public void Write(string destination, ExportFleetPlan plan) =>
+            Calls.Add((destination, plan));
     }
 
     private sealed class TempRepo : IDisposable

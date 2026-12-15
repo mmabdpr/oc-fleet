@@ -75,6 +75,15 @@ public sealed class FleetPostmortems(string root, IClock clock, IFleetFileSystem
     private readonly string _markdownPath = FleetRoot.PostmortemsMarkdownPath(root);
     private readonly string _lockPath = Path.Combine(root, FleetRoot.FleetDir, "postmortems.lock");
 
+    public static string? ReadBackupJson(string root, IFleetFileSystem files) =>
+        ReadBackupFile(FleetRoot.PostmortemsPath(root), files);
+
+    public static string? ReadBackupMarkdown(string root, IFleetFileSystem files) =>
+        ReadBackupFile(FleetRoot.PostmortemsMarkdownPath(root), files);
+
+    private static string? ReadBackupFile(string path, IFleetFileSystem files) =>
+        files.FileExists(path) ? files.ReadAllText(path, Encoding.UTF8) : null;
+
     public PostmortemBook Load()
     {
         if (!_files.FileExists(_path))
