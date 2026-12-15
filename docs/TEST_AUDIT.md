@@ -14,7 +14,7 @@ than one non-trivial behavior of our own code.
   three shared contract modules whose contract cases are included in the 1,263
   plugin cases, plus setup/support files.
 - Verification: measured on this revision. `dotnet test --list-tests` lists
-  2,086 cases; the plugin node suite runs 1,016 cases and the JSX suite 247
+  2,090 cases; the plugin node suite runs 1,016 cases and the JSX suite 247
   cases. .NET inventory counts are declaration counts (`[Fact]` plus
   `[Theory]`); plugin inventory counts are run cases, with shared contract
   registrations counted on the contract rows and one-off contract-module cases
@@ -53,7 +53,7 @@ listed once and its groups are named in the group column.
 
 | Area | Files | Cases | Dominant kinds | Integrated clusters |
 | --- | --- | --- | --- | --- |
-| .NET tests | 63 | 2,086 | unit, collaboration, contract, thin boundary | 5 |
+| .NET tests | 63 | 2,090 | unit, collaboration, contract, thin boundary | 5 |
 | Plugin tests | 35 | 1,263 (1,016 node + 247 JSX) | unit, collaboration, contract, thin boundary | 1 |
 
 The .NET integrated-cluster figure counts the open register: A1, A3, A5, A6,
@@ -372,11 +372,11 @@ verification, archive)
 
 Counts are `[Fact]` plus `[Theory]` declarations per file, measured with
 `rg -c '^\s*\[(Fact|Theory)'`; `dotnet test --list-tests` expands the theories
-and contract subclasses into the 2,086 cases in the summary.
+and contract subclasses into the 2,090 cases in the summary.
 
 | File | Group / class | Count | Kind(s) | Note |
 | --- | --- | --- | --- | --- |
-| `AgentPromptTests.cs` | prompt content contract; install script | 6 | Contract / Boundary | Five prompt-boundary declarations plus the install-script run against a temporary home. |
+| `AgentPromptTests.cs` | prompt content contract; install script | 10 | Contract / Boundary | Five prompt-boundary declarations plus five install-script boundary runs against a temporary home: prompt linking, staging and backup location outside plugin discovery, copy-failure and swap-failure restore/cleanup, and startup stale-staging sweep. |
 | `AllocationTests.cs` | allocation and disposal guards | 3 | Unit | Path sampling, bounded output, touch globs, dispose. |
 | `ArchitectureGuardrailTests.cs` | CQRS dependency-direction guard | 12 | Contract | Reads production types and pins handler dependencies to query, command, and coordination ports. |
 | `ArchitectureTests.cs` | project graph and DIP guards | 11 | Contract | Project references, static state, singleton allowlist, sealed classes, the git port wiring, and the wall-clock adapter path pin. |
