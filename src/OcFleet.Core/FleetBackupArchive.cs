@@ -1,5 +1,4 @@
 using System.IO.Compression;
-using System.Text;
 
 namespace OcFleet.Core;
 
@@ -12,11 +11,11 @@ internal interface IBackupFileSystem
 {
     bool FileExists(string path);
 
-    long GetFileLength(string path);
-
     string NewTemporaryPath(string prefix, string extension);
 
     byte[] ReadAllBytes(string path);
+
+    void WriteAllBytes(string path, byte[] content);
 
     void DeleteFile(string path);
 }
@@ -25,12 +24,12 @@ internal sealed class SystemBackupFileSystem : IBackupFileSystem
 {
     public bool FileExists(string path) => File.Exists(path);
 
-    public long GetFileLength(string path) => new FileInfo(path).Length;
-
     public string NewTemporaryPath(string prefix, string extension) =>
         Path.Combine(Path.GetTempPath(), $"{prefix}{Guid.NewGuid():N}{extension}");
 
     public byte[] ReadAllBytes(string path) => File.ReadAllBytes(path);
+
+    public void WriteAllBytes(string path, byte[] content) => File.WriteAllBytes(path, content);
 
     public void DeleteFile(string path) => File.Delete(path);
 }
@@ -96,19 +95,28 @@ public sealed class ZipBackupArchive : IBackupArchiveWriter
 /// leases, logs, and caches are never touched. Configuration is included only
 /// when explicitly requested.
 /// </summary>
-public sealed class FleetBackupSource(IFleetFileSystem files) : IBackupSource
+public sealed class FleetBackupSource : IBackupSource
 {
+    private readonly IBackupFileSystem _files;
+
+    public FleetBackupSource()
+        : this(new SystemBackupFileSystem())
+    {
+    }
+
+    internal FleetBackupSource(IBackupFileSystem files) => _files = files;
+
     public IReadOnlyList<BackupArchiveEntry> ReadDurableState(string root, bool includeConfig)
     {
         var entries = new List<BackupArchiveEntry>();
-        AddText(entries, FleetRoot.RulesName, FleetRules.ReadBackupJson(root, files));
-        AddText(entries, FleetRoot.RulesMarkdownName, FleetRules.ReadBackupMarkdown(root, files));
+        AddPath(entries, FleetRoot.RulesName, FleetRoot.RulesPath(root));
+        AddPath(entries, FleetRoot.RulesMarkdownName, FleetRoot.RulesMarkdownPath(root));
         AddPath(entries, FleetRoot.RuleReviewsName, FleetRoot.RuleReviewsPath(root));
         AddPath(entries, FleetRoot.BoardReviewsName, FleetRoot.BoardReviewsPath(root));
         AddPath(entries, FleetRoot.ArchivesName, FleetRoot.ArchivesPath(root));
         AddPath(entries, FleetRoot.DeliveriesName, FleetRoot.DeliveriesPath(root));
-        AddText(entries, FleetRoot.PostmortemsName, FleetPostmortems.ReadBackupJson(root, files));
-        AddText(entries, FleetRoot.PostmortemsMarkdownName, FleetPostmortems.ReadBackupMarkdown(root, files));
+        AddPath(entries, FleetRoot.PostmortemsName, FleetRoot.PostmortemsPath(root));
+        AddPath(entries, FleetRoot.PostmortemsMarkdownName, FleetRoot.PostmortemsMarkdownPath(root));
         AddPath(entries, $"{FleetRoot.SyncDirName}/{FleetRoot.SyncConfigName}", FleetRoot.SyncConfigPath(root));
         AddPath(entries, $"{FleetRoot.SyncDirName}/{FleetRoot.SyncLinksName}", FleetRoot.SyncLinksPath(root));
         AddPath(entries, $"{FleetRoot.SyncDirName}/{FleetRoot.SyncEventsName}", FleetRoot.SyncEventsPath(root));
@@ -123,23 +131,11 @@ public sealed class FleetBackupSource(IFleetFileSystem files) : IBackupSource
 
     private void AddPath(List<BackupArchiveEntry> entries, string archivePath, string diskPath)
     {
-        if (!files.FileExists(diskPath))
+        if (!_files.FileExists(diskPath))
         {
             return;
         }
 
-        entries.Add(new BackupArchiveEntry(
-            archivePath,
-            Encoding.UTF8.GetBytes(files.ReadAllText(diskPath, Encoding.UTF8))));
-    }
-
-    private static void AddText(List<BackupArchiveEntry> entries, string archivePath, string? text)
-    {
-        if (text is null)
-        {
-            return;
-        }
-
-        entries.Add(new BackupArchiveEntry(archivePath, Encoding.UTF8.GetBytes(text)));
+        entries.Add(new BackupArchiveEntry(archivePath, _files.ReadAllBytes(diskPath)));
     }
 }

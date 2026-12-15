@@ -191,9 +191,9 @@ public sealed class SqliteBoardSnapshotPort : IBoardSnapshotPort
         }
     }
 
-    private void CopySnapshot(string sourcePath, string destinationPath)
+    private static void CopySnapshot(string sourcePath, string destinationPath)
     {
-        var sourceConnectionString = ReadOnlyConnectionString(sourcePath, _files);
+        var sourceConnectionString = ReadOnlyConnectionString(sourcePath);
         var destinationConnectionString = new SqliteConnectionStringBuilder
         {
             DataSource = destinationPath,
@@ -255,33 +255,58 @@ public sealed class SqliteBoardSnapshotPort : IBoardSnapshotPort
         }
     }
 
+    private static readonly string[] OwnerBearingEventKinds =
+    [
+        "claimed",
+        "promoted",
+        "claim_reverted",
+        "promotion_reverted",
+        "promotion_blocked",
+        "worktree_ready",
+    ];
+
     private static void SanitizeEvents(
         SqliteConnection connection,
         SqliteTransaction transaction,
         HashSet<string> sensitiveValues)
     {
-        var rows = new List<(long Id, string? Actor, string Data)>();
+        var rows = new List<(long Id, string Kind, string? Actor, string Data)>();
         using (var select = connection.CreateCommand())
         {
             select.Transaction = transaction;
-            select.CommandText = "SELECT id, actor, data FROM events";
+            select.CommandText = "SELECT id, kind, actor, data FROM events";
             using var reader = select.ExecuteReader();
             while (reader.Read())
             {
-                var actor = reader.IsDBNull(1) ? null : reader.GetString(1);
-                var data = reader.GetString(2);
-                var sanitizedActor = actor is not null && sensitiveValues.Contains(actor) ? null : actor;
-                rows.Add((reader.GetInt64(0), sanitizedActor, SanitizeEventData(data)));
+                rows.Add((
+                    reader.GetInt64(0),
+                    reader.GetString(1),
+                    reader.IsDBNull(2) ? null : reader.GetString(2),
+                    reader.GetString(3)));
+            }
+        }
+
+        // Owner identifiers and session handles live only in the coordination
+        // columns of tasks, reviews, and verifications after sanitization, but
+        // history rows keep the owner string they were recorded with. Collect
+        // those historical actors before scrubbing so cleared owners do not
+        // survive in event actor columns.
+        foreach (var row in rows)
+        {
+            if (row.Actor is not null && OwnerBearingEventKinds.Contains(row.Kind, StringComparer.Ordinal))
+            {
+                _ = sensitiveValues.Add(row.Actor);
             }
         }
 
         foreach (var row in rows)
         {
+            var sanitizedActor = row.Actor is not null && sensitiveValues.Contains(row.Actor) ? null : row.Actor;
             using var update = connection.CreateCommand();
             update.Transaction = transaction;
             update.CommandText = "UPDATE events SET actor = $actor, data = $data WHERE id = $id";
-            update.Parameters.AddWithValue("$actor", (object?)row.Actor ?? DBNull.Value);
-            update.Parameters.AddWithValue("$data", row.Data);
+            update.Parameters.AddWithValue("$actor", (object?)sanitizedActor ?? DBNull.Value);
+            update.Parameters.AddWithValue("$data", SanitizeEventData(row.Data));
             update.Parameters.AddWithValue("$id", row.Id);
             _ = update.ExecuteNonQuery();
         }
@@ -333,28 +358,14 @@ public sealed class SqliteBoardSnapshotPort : IBoardSnapshotPort
         }
     }
 
-    internal static string ReadOnlyConnectionString(string path, IBackupFileSystem files)
-    {
-        var walPath = path + "-wal";
-        var usesWriteAheadLog = files.FileExists(walPath) && files.GetFileLength(walPath) > 0;
-        if (usesWriteAheadLog)
+    internal static string ReadOnlyConnectionString(string path) =>
+        new SqliteConnectionStringBuilder
         {
-            return new SqliteConnectionStringBuilder
-            {
-                DataSource = path,
-                Mode = SqliteOpenMode.ReadOnly,
-                Pooling = false,
-            }.ToString();
-        }
-
-        var uri = new Uri(Path.GetFullPath(path)).AbsoluteUri + "?immutable=1";
-        return new SqliteConnectionStringBuilder
-        {
-            DataSource = uri,
+            DataSource = path,
             Mode = SqliteOpenMode.ReadOnly,
             Pooling = false,
+            DefaultTimeout = 5,
         }.ToString();
-    }
 
     private static void Execute(
         SqliteConnection connection,
@@ -383,19 +394,26 @@ public sealed class SqliteBackupAttachmentReader : IBackupAttachmentReader
 
     internal SqliteBackupAttachmentReader(IBackupFileSystem files) => _files = files;
 
-    public IReadOnlyList<BackupArchiveEntry> ReadAll(string root)
+    public IReadOnlyList<BackupArchiveEntry> ReadAll(string root, byte[] snapshot)
     {
-        using var database = OpenReadOnly(root);
-        return FleetBoard.ReadAllAttachmentEntries(
-            database,
-            new FileSystemAttachmentStore(root));
+        var temporary = _files.NewTemporaryPath("oc-fleet-attachments-", ".sqlite3");
+        try
+        {
+            _files.WriteAllBytes(temporary, snapshot);
+            using var database = OpenReadOnly(temporary);
+            return FleetBoard.ReadAllAttachmentEntries(
+                database,
+                new FileSystemAttachmentStore(root));
+        }
+        finally
+        {
+            _files.DeleteFile(temporary);
+        }
     }
 
-    private FleetDbContext OpenReadOnly(string root)
+    private static FleetDbContext OpenReadOnly(string path)
     {
-        var connectionString = SqliteBoardSnapshotPort.ReadOnlyConnectionString(
-            FleetRoot.BoardPath(root),
-            _files);
+        var connectionString = SqliteBoardSnapshotPort.ReadOnlyConnectionString(path);
         var options = new DbContextOptionsBuilder<FleetDbContext>()
             .UseSqlite(connectionString)
             .Options;

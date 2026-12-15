@@ -299,12 +299,12 @@ internal sealed class FleetEngineFactory : IEngineFactory
             new FleetBoardReviewsPort(root, _clock, _boards, _probe, _fileSystem),
             new FleetInitializerPort(_stores, _boardGitProbe, _fileSystem, _clock),
             new FleetQuotaPort(_processRunner, _clock, _fileSystem),
-            _backupPorts is null ? CreateBackupPort(root, _fileSystem) : _backupPorts(root)));
+            _backupPorts is null ? CreateBackupPort(root) : _backupPorts(root)));
 
-    internal static IEngineBackupPort CreateBackupPort(string root, IFleetFileSystem files) =>
+    internal static IEngineBackupPort CreateBackupPort(string root) =>
         new FleetBackupPort(
             new ExportFleetHandler(
-                new FleetBackupSource(files),
+                new FleetBackupSource(),
                 new SqliteBoardSnapshotPort(),
                 new SqliteBackupAttachmentReader()),
             new ZipBackupArchive(),
@@ -1526,10 +1526,14 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
             Required(parameters, "id"),
             Param(parameters, "actor") ?? "fleet");
 
-    private ExportFleetResult Export(JsonElement parameters) =>
-        ports.Backup!.Export(
+    private ExportFleetResult Export(JsonElement parameters)
+    {
+        var backup = ports.Backup
+                     ?? throw new FleetException("backup export is not configured", "backup_unavailable");
+        return backup.Export(
             Required(parameters, "archive"),
             ParamBool(parameters, "include_config") ?? false);
+    }
 
     private static bool Has(JsonElement parameters, string name) =>
         parameters.ValueKind == JsonValueKind.Object && parameters.TryGetProperty(name, out _);

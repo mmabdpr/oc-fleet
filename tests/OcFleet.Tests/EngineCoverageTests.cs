@@ -198,6 +198,22 @@ public sealed class EngineCoverageTests
         Assert.True(result.GetProperty("includes_config").GetBoolean());
     }
 
+    // Boundary kind (R-0003): collaboration test.
+    [Fact]
+    public void ExportFailsCleanlyWhenNoBackupPortIsConfigured()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var engine = harness.CreateEngineWithoutBackup();
+        using var parameters = JsonDocument.Parse("""{"archive":"/exports/fleet.zip"}""");
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => engine.Dispatch("export", parameters.RootElement));
+
+        // Assert
+        Assert.Equal("backup_unavailable", error.Code);
+    }
+
     [Fact]
     public void LoopTickerDeniesAClaimWhilePaused()
     {
@@ -238,6 +254,7 @@ public sealed class EngineCoverageTests
     private sealed class Harness : IDisposable
     {
         private readonly FleetEngine _engine;
+        private readonly EnginePorts _ports;
 
         public Harness()
         {
@@ -254,38 +271,39 @@ public sealed class EngineCoverageTests
             var clock = new SystemClock();
             Loop = new FleetLoop(Root, clock, TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
             var paths = new FleetRootPaths(TestFiles.FileSystem);
-            _engine = new FleetEngine(
-                Root,
-                new EnginePorts(
-                    new FleetBoardSource(paths, TestBoards.Source(new SystemGitProbe()), clock, TestFiles.FileSystem),
-                    paths,
-                    new SystemEngineEnvironment(),
-                    new FleetGitRunner(new SystemGitProbe()),
-                    new SystemEngineProcesses(TestProcesses.Runner()),
-                    new FleetCapacityProbe(new SystemGitProbe(), TestFiles.FileSystem, clock),
-                    new FleetConfigLoader(TestFiles.FileSystem),
+            _ports = new EnginePorts(
+                new FleetBoardSource(paths, TestBoards.Source(new SystemGitProbe()), clock, TestFiles.FileSystem),
+                paths,
+                new SystemEngineEnvironment(),
+                new FleetGitRunner(new SystemGitProbe()),
+                new SystemEngineProcesses(TestProcesses.Runner()),
+                new FleetCapacityProbe(new SystemGitProbe(), TestFiles.FileSystem, clock),
+                new FleetConfigLoader(TestFiles.FileSystem),
+                clock,
+                new FleetLoopPort(Root, clock, TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem),
+                new FleetTickerPort(Root, clock, TestFiles.FileSystem),
+                new FleetSyncPort(
+                    Root,
                     clock,
-                    new FleetLoopPort(Root, clock, TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem),
-                    new FleetTickerPort(Root, clock, TestFiles.FileSystem),
-                    new FleetSyncPort(
-                        Root,
-                        clock,
-                        TestBoards.Source(new SystemGitProbe()),
-                        new SystemGitProbe(),
-                        TestProcesses.Runner(),
-                        TestFiles.FileSystem),
-                    new FleetRulesPort(Root, clock, TestFiles.FileSystem),
-                    new FleetPostmortemsPort(Root, clock, TestFiles.FileSystem),
-                    new FleetRuleReviewsPort(Root, clock, TestFiles.FileSystem),
-                    new FleetBoardReviewsPort(
-                        Root,
-                        clock,
-                        TestBoards.Source(new SystemGitProbe()),
-                        TestFiles.FileSystem),
-                    new FleetInitializerPort(new SystemGitProbe(), TestFiles.FileSystem, clock),
-                    new FleetQuotaPort(TestProcesses.Runner(), clock, TestFiles.FileSystem),
-                    Backup));
+                    TestBoards.Source(new SystemGitProbe()),
+                    new SystemGitProbe(),
+                    TestProcesses.Runner(),
+                    TestFiles.FileSystem),
+                new FleetRulesPort(Root, clock, TestFiles.FileSystem),
+                new FleetPostmortemsPort(Root, clock, TestFiles.FileSystem),
+                new FleetRuleReviewsPort(Root, clock, TestFiles.FileSystem),
+                new FleetBoardReviewsPort(
+                    Root,
+                    clock,
+                    TestBoards.Source(new SystemGitProbe()),
+                    TestFiles.FileSystem),
+                new FleetInitializerPort(new SystemGitProbe(), TestFiles.FileSystem, clock),
+                new FleetQuotaPort(TestProcesses.Runner(), clock, TestFiles.FileSystem),
+                Backup);
+            _engine = new FleetEngine(Root, _ports);
         }
+
+        public FleetEngine CreateEngineWithoutBackup() => new(Root, _ports with { Backup = null });
 
         public IEngine CreateEngine(Func<string, IEngineBackupPort> backupPorts)
         {

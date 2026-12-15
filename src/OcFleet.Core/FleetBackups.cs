@@ -158,7 +158,7 @@ public interface IBoardSnapshotPort
 
 public interface IBackupAttachmentReader
 {
-    IReadOnlyList<BackupArchiveEntry> ReadAll(string root);
+    IReadOnlyList<BackupArchiveEntry> ReadAll(string root, byte[] snapshot);
 }
 
 public sealed record ExportFleetQuery
@@ -231,12 +231,13 @@ public sealed class ExportFleetHandler(
             throw new FleetException("root is required", "invalid_params");
         }
 
+        var snapshot = snapshots.Capture(query.Root);
         var entries = new List<BackupArchiveEntry>
         {
-            new(FleetBackupFormat.BoardSnapshotPath, snapshots.Capture(query.Root)),
+            new(FleetBackupFormat.BoardSnapshotPath, snapshot),
         };
         entries.AddRange(source.ReadDurableState(query.Root, query.IncludeConfig));
-        entries.AddRange(attachments.ReadAll(query.Root));
+        entries.AddRange(attachments.ReadAll(query.Root, snapshot));
         var includesConfig = entries.Any(static entry =>
             string.Equals(entry.Path, FleetBackupFormat.ConfigPath, StringComparison.Ordinal));
         if (includesConfig && !query.IncludeConfig)

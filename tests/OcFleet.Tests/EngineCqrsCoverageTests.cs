@@ -192,7 +192,8 @@ public sealed class EngineCqrsCoverageTests
         Assert.Equal([FleetBackupFormat.ConfigWarning], result.Warnings);
         Assert.Equal([("/repo", true)], source.Calls);
         Assert.Equal(["/repo"], snapshots.Calls);
-        Assert.Equal(["/repo"], attachments.Calls);
+        Assert.Equal(["/repo"], attachments.Calls.Select(call => call.Root));
+        Assert.Equal(snapshots.Bytes, Assert.Single(attachments.Calls).Snapshot);
         var write = Assert.Single(writer.Calls);
         Assert.Equal("/exports/fleet.zip", write.Destination);
         Assert.Equal(result.Entries, write.Plan.Manifest.Entries);
@@ -813,20 +814,22 @@ public sealed class EngineCqrsCoverageTests
     {
         public List<string> Calls { get; } = [];
 
+        public byte[] Bytes { get; } = "snapshot"u8.ToArray();
+
         public byte[] Capture(string root)
         {
             Calls.Add(root);
-            return "snapshot"u8.ToArray();
+            return Bytes;
         }
     }
 
     private sealed class RecordingBackupAttachmentReader : IBackupAttachmentReader
     {
-        public List<string> Calls { get; } = [];
+        public List<(string Root, byte[] Snapshot)> Calls { get; } = [];
 
-        public IReadOnlyList<BackupArchiveEntry> ReadAll(string root)
+        public IReadOnlyList<BackupArchiveEntry> ReadAll(string root, byte[] snapshot)
         {
-            Calls.Add(root);
+            Calls.Add((root, snapshot));
             return [];
         }
     }

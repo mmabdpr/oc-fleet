@@ -178,9 +178,8 @@ public sealed class FleetBackupIntegrationTests
         Assert.Empty(result.Warnings);
         SqliteConnection.ClearAllPools();
         Assert.Equal(
-            before.Where(entry => !entry.StartsWith("board.sqlite3-shm:", StringComparison.Ordinal)),
-            HashTree(Path.Combine(root, FleetRoot.FleetDir))
-                .Where(entry => !entry.StartsWith("board.sqlite3-shm:", StringComparison.Ordinal)));
+            before,
+            HashTree(Path.Combine(root, FleetRoot.FleetDir)));
 
         using (var source = new SqliteConnection(
                    $"Data Source={FleetRoot.BoardPath(root)};Mode=ReadOnly;Pooling=False"))
@@ -250,26 +249,23 @@ public sealed class FleetBackupIntegrationTests
         Assert.DoesNotContain(reviewSession, snapshotText, StringComparison.Ordinal);
         Assert.DoesNotContain(verifySession, snapshotText, StringComparison.Ordinal);
         Assert.DoesNotContain(worktree, snapshotText, StringComparison.Ordinal);
-        var snapshotPath = Path.Combine(temp.Root, "snapshot-check.sqlite3");
-        File.WriteAllBytes(snapshotPath, snapshotBytes);
-        using var snapshot = new SqliteConnection($"Data Source={snapshotPath};Mode=ReadOnly;Pooling=False");
-        snapshot.Open();
-        Assert.Equal(2L, Scalar(snapshot, "SELECT COUNT(*) FROM tasks"));
-        Assert.Equal(1L, Scalar(snapshot, "SELECT COUNT(*) FROM assumptions"));
-        Assert.Equal(1L, Scalar(snapshot, "SELECT COUNT(*) FROM reviews"));
-        Assert.Equal(1L, Scalar(snapshot, "SELECT COUNT(*) FROM verifications"));
-        Assert.Equal(1L, Scalar(snapshot, "SELECT COUNT(*) FROM attachments"));
-        Assert.True((long)Scalar(snapshot, "SELECT COUNT(*) FROM events")! >= 5);
-        Assert.Equal("Portable task", Scalar(snapshot, "SELECT title FROM tasks WHERE id = $id", ("$id", task.Id)));
-        Assert.Equal(DBNull.Value, Scalar(snapshot, "SELECT owner FROM tasks WHERE id = $id", ("$id", task.Id)));
-        Assert.Equal(DBNull.Value, Scalar(snapshot, "SELECT owner_session FROM tasks WHERE id = $id", ("$id", task.Id)));
-        Assert.Equal(DBNull.Value, Scalar(snapshot, "SELECT lease_until FROM tasks WHERE id = $id", ("$id", task.Id)));
-        Assert.Equal(DBNull.Value, Scalar(snapshot, "SELECT worktree FROM tasks WHERE id = $id", ("$id", task.Id)));
-        Assert.Equal($"fleet/{task.Id}", Scalar(snapshot, "SELECT branch FROM tasks WHERE id = $id", ("$id", task.Id)));
-        Assert.Equal(DBNull.Value, Scalar(snapshot, "SELECT session FROM reviews"));
-        Assert.Equal(DBNull.Value, Scalar(snapshot, "SELECT session FROM verifications"));
+        using var snapshot = SnapshotDatabase.Open(snapshotBytes);
+        Assert.Equal(2L, Scalar(snapshot.Connection, "SELECT COUNT(*) FROM tasks"));
+        Assert.Equal(1L, Scalar(snapshot.Connection, "SELECT COUNT(*) FROM assumptions"));
+        Assert.Equal(1L, Scalar(snapshot.Connection, "SELECT COUNT(*) FROM reviews"));
+        Assert.Equal(1L, Scalar(snapshot.Connection, "SELECT COUNT(*) FROM verifications"));
+        Assert.Equal(1L, Scalar(snapshot.Connection, "SELECT COUNT(*) FROM attachments"));
+        Assert.True((long)Scalar(snapshot.Connection, "SELECT COUNT(*) FROM events")! >= 5);
+        Assert.Equal("Portable task", Scalar(snapshot.Connection, "SELECT title FROM tasks WHERE id = $id", ("$id", task.Id)));
+        Assert.Equal(DBNull.Value, Scalar(snapshot.Connection, "SELECT owner FROM tasks WHERE id = $id", ("$id", task.Id)));
+        Assert.Equal(DBNull.Value, Scalar(snapshot.Connection, "SELECT owner_session FROM tasks WHERE id = $id", ("$id", task.Id)));
+        Assert.Equal(DBNull.Value, Scalar(snapshot.Connection, "SELECT lease_until FROM tasks WHERE id = $id", ("$id", task.Id)));
+        Assert.Equal(DBNull.Value, Scalar(snapshot.Connection, "SELECT worktree FROM tasks WHERE id = $id", ("$id", task.Id)));
+        Assert.Equal($"fleet/{task.Id}", Scalar(snapshot.Connection, "SELECT branch FROM tasks WHERE id = $id", ("$id", task.Id)));
+        Assert.Equal(DBNull.Value, Scalar(snapshot.Connection, "SELECT session FROM reviews"));
+        Assert.Equal(DBNull.Value, Scalar(snapshot.Connection, "SELECT session FROM verifications"));
 
-        var rich = EventRow(snapshot, "rich");
+        var rich = EventRow(snapshot.Connection, "rich");
         Assert.Equal("fleet", rich.Actor);
         using var richData = JsonDocument.Parse(rich.Data!);
         var richRoot = richData.RootElement;
@@ -282,13 +278,13 @@ public sealed class FleetBackupIntegrationTests
         Assert.Equal("kept", richRoot.GetProperty("list")[0].GetProperty("note").GetString());
         Assert.False(richRoot.GetProperty("list")[0].TryGetProperty("session_id", out _));
         Assert.Equal("plain", richRoot.GetProperty("list")[1].GetString());
-        Assert.Equal(DBNull.Value, EventRow(snapshot, "sensitive_actor").Actor);
-        Assert.Equal(DBNull.Value, EventRow(snapshot, "owner_actor").Actor);
-        Assert.Equal(DBNull.Value, EventRow(snapshot, "no_actor").Actor);
-        Assert.Equal(DBNull.Value, EventRow(snapshot, "null_actor").Actor);
-        Assert.Equal("{}", EventRow(snapshot, "invalid_json").Data);
-        Assert.Equal("{}", EventRow(snapshot, "array_json").Data);
-        Assert.Equal("{}", EventRow(snapshot, "null_actor").Data);
+        Assert.Equal(DBNull.Value, EventRow(snapshot.Connection, "sensitive_actor").Actor);
+        Assert.Equal(DBNull.Value, EventRow(snapshot.Connection, "owner_actor").Actor);
+        Assert.Equal(DBNull.Value, EventRow(snapshot.Connection, "no_actor").Actor);
+        Assert.Equal(DBNull.Value, EventRow(snapshot.Connection, "null_actor").Actor);
+        Assert.Equal("{}", EventRow(snapshot.Connection, "invalid_json").Data);
+        Assert.Equal("{}", EventRow(snapshot.Connection, "array_json").Data);
+        Assert.Equal("{}", EventRow(snapshot.Connection, "null_actor").Data);
     }
 
     // Boundary kind (R-0003): true external-boundary integration test.
@@ -343,7 +339,7 @@ public sealed class FleetBackupIntegrationTests
         WriteFile(root, ".fleet/cache/cache.json", "{}");
         WriteFile(root, ".fleet/logs/log.jsonl", "{}\n");
         WriteFile(root, ".fleet/rules.lock", string.Empty);
-        var source = new FleetBackupSource(TestFiles.FileSystem);
+        var source = new FleetBackupSource();
 
         // Act
         var entries = source.ReadDurableState(root, includeConfig: false);
@@ -497,13 +493,16 @@ public sealed class FleetBackupIntegrationTests
             includesConfig: false,
             warnings: []);
         var writer = new ZipBackupArchive();
+        writer.Write(destination, plan);
+        var baseline = File.ReadAllBytes(destination);
 
         // Act
-        var (first, second) = WriteTwice(writer, destination, plan);
+        writer.Write(destination, plan);
+        var second = File.ReadAllBytes(destination);
 
         // Assert
-        Assert.Equal(first, second);
-        Assert.Equal(first, File.ReadAllBytes(destination));
+        Assert.Equal(baseline, second);
+        Assert.Equal(baseline, File.ReadAllBytes(destination));
         Assert.Empty(Directory.EnumerateFiles(Path.GetDirectoryName(destination)!, "*.tmp-*"));
         using var archiveFile = ZipFile.OpenRead(destination);
         Assert.Equal(
@@ -612,7 +611,7 @@ public sealed class FleetBackupIntegrationTests
 
     // Boundary kind (R-0003): true external-boundary integration test.
     [Fact]
-    public void SnapshotPortTreatsAnEmptyWriteAheadLogAsNoUncheckpointedState()
+    public void SnapshotPortReadsThePlainDatabaseWhenAnEmptyWriteAheadLogFileExists()
     {
         // Arrange
         using var temp = new TempDirectory();
@@ -622,27 +621,18 @@ public sealed class FleetBackupIntegrationTests
         var databasePath = FleetRoot.BoardPath(root);
         var emptyWal = databasePath + "-wal";
         File.WriteAllBytes(emptyWal, []);
-        var before = Directory.EnumerateFiles(Path.Combine(root, FleetRoot.FleetDir))
-            .Select(Path.GetFileName)
-            .Order(StringComparer.Ordinal)
-            .ToArray();
+        SqliteConnection.ClearAllPools();
+        var before = HashTree(Path.Combine(root, FleetRoot.FleetDir));
 
         // Act
         var snapshotBytes = new SqliteBoardSnapshotPort().Capture(root);
 
         // Assert
-        var snapshotPath = Path.Combine(root, "empty-wal-snapshot.sqlite3");
-        File.WriteAllBytes(snapshotPath, snapshotBytes);
-        using var snapshot = new SqliteConnection($"Data Source={snapshotPath};Mode=ReadOnly;Pooling=False");
-        snapshot.Open();
-        Assert.Equal(1L, Scalar(snapshot, "SELECT COUNT(*) FROM tasks"));
+        using var snapshot = SnapshotDatabase.Open(snapshotBytes);
+        Assert.Equal(1L, Scalar(snapshot.Connection, "SELECT COUNT(*) FROM tasks"));
         Assert.True(File.Exists(emptyWal));
         Assert.Equal(0L, new FileInfo(emptyWal).Length);
-        Assert.Equal(
-            before,
-            Directory.EnumerateFiles(Path.Combine(root, FleetRoot.FleetDir))
-                .Select(Path.GetFileName)
-                .Order(StringComparer.Ordinal));
+        Assert.Equal(before, HashTree(Path.Combine(root, FleetRoot.FleetDir)));
     }
 
     // Boundary kind (R-0003): true external-boundary integration test.
@@ -673,16 +663,127 @@ public sealed class FleetBackupIntegrationTests
         }
 
         // Assert
-        var snapshotPath = Path.Combine(root, "wal-snapshot.sqlite3");
-        File.WriteAllBytes(snapshotPath, snapshotBytes);
-        using var snapshot = new SqliteConnection($"Data Source={snapshotPath};Mode=ReadOnly;Pooling=False");
-        snapshot.Open();
-        Assert.Equal("from-wal", Scalar(snapshot, "SELECT value FROM meta WHERE key = 'wal_marker'"));
+        using var snapshot = SnapshotDatabase.Open(snapshotBytes);
+        Assert.Equal("from-wal", Scalar(snapshot.Connection, "SELECT value FROM meta WHERE key = 'wal_marker'"));
+    }
+
+    // Boundary kind (R-0003): true external-boundary integration test.
+    [Fact]
+    public void ExportClearsHistoricalOwnerActorsWhenTaskOwnersWereCleared()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var root = temp.Root;
+        var board = CreateBoard(root);
+        var task = board.AddTask(new AddTaskRequest
+        {
+            Title = "Cleared owner",
+            Acceptance = "history preserved",
+        });
+        const string formerOwner = "former-owner";
+        const string formerSession = "ses_former";
+        using (var database = new FleetDbContextFactory(root).Create())
+        {
+            var entity = database.Tasks.Single(item => item.Id == task.Id);
+            entity.Owner = formerOwner;
+            entity.OwnerSession = formerSession;
+            _ = database.SaveChanges();
+            entity.Owner = null;
+            entity.OwnerSession = null;
+            var clock = TestClocks.Real();
+            database.LogEvent(clock, task.Id, "promoted", formerOwner, new { from = "backlog", priority = 1 });
+            database.LogEvent(clock, task.Id, "claimed", formerOwner, new { session = formerSession });
+            database.LogEvent(clock, task.Id, "worktree_ready", formerOwner, new { branch = "fleet/example" });
+            database.LogEvent(clock, task.Id, "updated", formerOwner, new { note = "historical" });
+            _ = database.SaveChanges();
+        }
+
+        var archive = Path.Combine(root, "exports", "cleared-owner.zip");
+        var handler = CreateHandler();
+
+        // Act
+        _ = FleetBackupExport.Execute(
+            archive,
+            new ExportFleetQuery { Root = root },
+            handler,
+            new ZipBackupArchive());
+
+        // Assert
+        using var archiveFile = ZipFile.OpenRead(archive);
+        var snapshotBytes = ReadEntry(archiveFile, FleetBackupFormat.BoardSnapshotPath);
+        var snapshotText = Encoding.UTF8.GetString(snapshotBytes);
+        Assert.DoesNotContain(formerOwner, snapshotText, StringComparison.Ordinal);
+        Assert.DoesNotContain(formerSession, snapshotText, StringComparison.Ordinal);
+        using var snapshot = SnapshotDatabase.Open(snapshotBytes);
+        Assert.Equal(DBNull.Value, Scalar(snapshot.Connection, "SELECT owner FROM tasks WHERE id = $id", ("$id", task.Id)));
+        Assert.Equal(DBNull.Value, EventRow(snapshot.Connection, "promoted").Actor);
+        Assert.Equal(DBNull.Value, EventRow(snapshot.Connection, "claimed").Actor);
+        Assert.Equal(DBNull.Value, EventRow(snapshot.Connection, "worktree_ready").Actor);
+        Assert.Equal(DBNull.Value, EventRow(snapshot.Connection, "updated").Actor);
+    }
+
+    // Boundary kind (R-0003): true external-boundary integration test.
+    [Fact]
+    public void AttachmentReaderReadsAttachmentRowsFromTheCapturedSnapshot()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var root = temp.Root;
+        var board = CreateBoard(root);
+        var task = board.AddTask(new AddTaskRequest { Title = "Snapshot attachments" });
+        var firstBytes = "first attachment"u8.ToArray();
+        var first = board.AddAttachment(new AddAttachmentRequest
+        {
+            TaskId = task.Id,
+            FileName = "first.txt",
+            MediaType = "text/plain",
+            Content = firstBytes,
+        });
+        var snapshotBytes = new SqliteBoardSnapshotPort().Capture(root);
+        _ = board.AddAttachment(new AddAttachmentRequest
+        {
+            TaskId = task.Id,
+            FileName = "second.txt",
+            MediaType = "text/plain",
+            Content = "second attachment"u8.ToArray(),
+        });
+        var reader = new SqliteBackupAttachmentReader();
+
+        // Act
+        var entries = reader.ReadAll(root, snapshotBytes);
+
+        // Assert
+        Assert.Equal(2, board.ListAttachments(task.Id).Count);
+        var entry = Assert.Single(entries);
+        Assert.Equal($"attachments/{task.Id}/{first.Id}", entry.Path);
+        Assert.Equal(firstBytes, entry.Content);
+    }
+
+    // Boundary kind (R-0003): true external-boundary integration test.
+    [Fact]
+    public void BackupSourcePreservesExactDurableFileBytes()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var root = temp.Root;
+        var rulesPath = FleetRoot.RulesPath(root);
+        Directory.CreateDirectory(Path.GetDirectoryName(rulesPath)!);
+        var bytes = new byte[] { 0xEF, 0xBB, 0xBF, (byte)'{', (byte)'}' };
+        File.WriteAllBytes(rulesPath, bytes);
+        var source = new FleetBackupSource();
+
+        // Act
+        var entries = source.ReadDurableState(root, includeConfig: false);
+
+        // Assert
+        var entry = Assert.Single(entries);
+        Assert.Equal(FleetRoot.RulesName, entry.Path);
+        Assert.Equal(bytes, entry.Content);
     }
 
     private static ExportFleetHandler CreateHandler() =>
         new(
-            new FleetBackupSource(TestFiles.FileSystem),
+            new FleetBackupSource(),
             new SqliteBoardSnapshotPort(),
             new SqliteBackupAttachmentReader());
 
@@ -690,17 +791,6 @@ public sealed class FleetBackupIntegrationTests
     {
         new FleetDbContextFactory(root, create: true).EnsureCreated();
         return TestBoards.Open(root);
-    }
-
-    private static (byte[] First, byte[] Second) WriteTwice(
-        ZipBackupArchive writer,
-        string destination,
-        ExportFleetPlan plan)
-    {
-        writer.Write(destination, plan);
-        var first = File.ReadAllBytes(destination);
-        writer.Write(destination, plan);
-        return (first, File.ReadAllBytes(destination));
     }
 
     private static byte[] ReadEntry(ZipArchive archive, string path)
@@ -723,6 +813,7 @@ public sealed class FleetBackupIntegrationTests
 
     private static string[] HashTree(string directory) =>
         Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories)
+            .Where(path => Path.GetFileName(path) is not ("board.sqlite3-shm" or "board.sqlite3-wal"))
             .OrderBy(path => path, StringComparer.Ordinal)
             .Select(path =>
                 $"{Path.GetRelativePath(directory, path).Replace('\\', '/')}:{Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)))}")
@@ -758,6 +849,50 @@ public sealed class FleetBackupIntegrationTests
         using var reader = command.ExecuteReader();
         Assert.True(reader.Read());
         return (reader.GetValue(0), reader.IsDBNull(1) ? null : reader.GetString(1));
+    }
+
+    private sealed class SnapshotDatabase : IDisposable
+    {
+        private readonly string _directory;
+
+        private SnapshotDatabase(string directory, SqliteConnection connection)
+        {
+            _directory = directory;
+            Connection = connection;
+        }
+
+        public SqliteConnection Connection { get; }
+
+        public static SnapshotDatabase Open(byte[] snapshotBytes)
+        {
+            var directory = Path.Combine(
+                Path.GetTempPath(),
+                "oc-fleet-snapshot-inspect-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(directory);
+            var path = Path.Combine(directory, "snapshot.sqlite3");
+            File.WriteAllBytes(path, snapshotBytes);
+            var connection = new SqliteConnection($"Data Source={path};Mode=ReadOnly;Pooling=False");
+            connection.Open();
+            return new SnapshotDatabase(directory, connection);
+        }
+
+        public void Dispose()
+        {
+            Connection.Dispose();
+            SqliteConnection.ClearAllPools();
+            try
+            {
+                Directory.Delete(_directory, recursive: true);
+            }
+            catch (IOException)
+            {
+                // A leftover temporary directory is harmless.
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // A leftover temporary directory is harmless.
+            }
+        }
     }
 
     private sealed class TempDirectory : IDisposable

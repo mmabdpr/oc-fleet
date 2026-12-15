@@ -64,15 +64,6 @@ public sealed class FleetRules
         _files = files;
     }
 
-    public static string? ReadBackupJson(string root, IFleetFileSystem files) =>
-        ReadBackupFile(FleetRoot.RulesPath(root), files);
-
-    public static string? ReadBackupMarkdown(string root, IFleetFileSystem files) =>
-        ReadBackupFile(FleetRoot.RulesMarkdownPath(root), files);
-
-    private static string? ReadBackupFile(string path, IFleetFileSystem files) =>
-        files.FileExists(path) ? files.ReadAllText(path, Encoding.UTF8) : null;
-
     public RuleBook Load()
     {
         var path = FleetRoot.RulesPath(_root);

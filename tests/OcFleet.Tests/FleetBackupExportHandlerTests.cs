@@ -37,7 +37,8 @@ public sealed class FleetBackupExportHandlerTests
         // Assert
         Assert.Equal([("/repo", false)], source.Calls);
         Assert.Equal(["/repo"], snapshots.Calls);
-        Assert.Equal(["/repo"], attachments.Calls);
+        Assert.Equal(["/repo"], attachments.Calls.Select(call => call.Root));
+        Assert.Equal(snapshots.Bytes, Assert.Single(attachments.Calls).Snapshot);
         Assert.Equal(
             ["RULES.md", "attachments/T-0001/A-abc123", "board.sqlite3", "rules.json"],
             plan.Entries.Select(entry => entry.Path));
@@ -159,7 +160,8 @@ public sealed class FleetBackupExportHandlerTests
         Assert.Equal("rules", Assert.Single(source.State).Value);
         Assert.Equal([("/repo", false)], source.Calls);
         Assert.Equal(["/repo"], snapshots.Calls);
-        Assert.Equal(["/repo"], attachments.Calls);
+        Assert.Equal(["/repo"], attachments.Calls.Select(call => call.Root));
+        Assert.Equal(snapshots.Bytes, Assert.Single(attachments.Calls).Snapshot);
     }
 
     // Boundary kind (R-0003): collaboration test.
@@ -276,15 +278,15 @@ public sealed class FleetBackupExportHandlerTests
 
     private sealed class RecordingAttachmentReader : IBackupAttachmentReader
     {
-        public List<string> Calls { get; } = [];
+        public List<(string Root, byte[] Snapshot)> Calls { get; } = [];
 
         public IReadOnlyList<BackupArchiveEntry> Entries { get; init; } = [];
 
         public FleetException? Failure { get; init; }
 
-        public IReadOnlyList<BackupArchiveEntry> ReadAll(string root)
+        public IReadOnlyList<BackupArchiveEntry> ReadAll(string root, byte[] snapshot)
         {
-            Calls.Add(root);
+            Calls.Add((root, snapshot));
             if (Failure is not null)
             {
                 throw Failure;
