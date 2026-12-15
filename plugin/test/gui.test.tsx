@@ -928,169 +928,62 @@ describe("gui shell", () => {
         }
     })
 
-    it("drives rules and task detail interactions through the board", async () => {
-        const alpha = taskDetail({
-            id: "T-0001",
-            title: "Alpha",
-            status: "blocked",
-            blocked_reason: "waiting",
-            acceptance: "Done when",
-            deps: ["T-0000"],
-            children: [{ id: "T-0002", title: "Child", status: "ready" }],
-        })
-        const dependency = taskDetail({ id: "T-0000", title: "Dependency", status: "done" })
-        const child = taskDetail({ id: "T-0002", title: "Child", status: "ready" })
-        const rule = projectRule({ source_task: "T-0001", prevention_task: "T-0000" })
-        const harness = createHarness({
-            ensure: () => ({ result: { ok: true, initialized: true } }),
-            board_tasks: () => ({
-                result: [boardTask({ id: "T-0001", title: "Alpha", status: "blocked" })],
-            }),
-            status: () => ({ result: status() }),
-            loop: () => loopInfo(),
-            rules: () => ({ result: { count: 1, rules: [rule], markdown: "" } }),
-            rule_archive: () => ({ result: {} }),
-            list: () => ({ result: [boardTask({ id: "T-0001", title: "Alpha", status: "blocked" })] }),
-            show: (input) => {
-                const params = (input as { params?: Record<string, unknown> }).params
-                return {
-                    result: params?.id === "T-0000" ? dependency : params?.id === "T-0002" ? child : alpha,
-                }
-            },
-        })
-        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
-        try {
-            await flush()
-            button(mounted.container, "board.rules").click()
-            await flush()
-            expect(mounted.container.textContent).toContain("Project rules")
-            expect(mounted.container.textContent).toContain("R-0001")
-
-            button(mounted.container, "Refresh").click()
-            await flush()
-
-            harness.dialogs.prompt.mockResolvedValueOnce("Rule title").mockResolvedValueOnce("Rule text")
-            harness.dialogs.select.mockResolvedValueOnce("must")
-            button(mounted.container, "Add rule").click()
-            await flush()
-
-            harness.dialogs.confirm.mockResolvedValueOnce(true)
-            buttons(mounted.container)
-                .filter((item) => item.textContent === "Archive")[0]
-                .click()
-            await flush()
-            expect(harness.bridge.call).toHaveBeenCalledWith({
-                root: "/repo",
-                method: "rule_archive",
-                params: { id: "R-0001" },
-            })
-
-            divByText(mounted.container, "from T-0001").click()
-            await flush()
-            expect(mounted.container.textContent).toContain("Blocked: waiting")
-
-            clickableCard(mounted.container, "unknown").click()
-            await flush()
-            expect(hasButton(mounted.container, "← Back")).toBe(true)
-            divByText(mounted.container, "T-0001", (element) => element.style.textDecoration === "underline").click()
-            await flush()
-
-            clickableCard(mounted.container, "unknown").click()
-            await flush()
-            button(mounted.container, "← Back").click()
-            await flush()
-
-            button(mounted.container, "Refresh").click()
-            await flush()
-            clickableCard(mounted.container, "Child").click()
-            await flush()
-            expect(harness.bridge.call).toHaveBeenCalledWith({
-                root: "/repo",
-                method: "show",
-                params: { id: "T-0002", reviews: true },
-            })
-
-            button(mounted.container, "Close").click()
-            await flush()
-            expect(mounted.container.textContent).not.toContain("Acceptance criteria")
-
-            harness.dialogs.select.mockResolvedValueOnce("T-0001").mockResolvedValueOnce("show")
-            button(mounted.container, "Task actions").click()
-            await flush()
-            expect(mounted.container.textContent).toContain("Acceptance criteria")
-
-            harness.dialogs.select.mockResolvedValueOnce("T-0001").mockResolvedValueOnce("unblock")
-            harness.dialogs.confirm.mockResolvedValueOnce(true)
-            button(mounted.container, "Task actions").click()
-            await flush()
-            expect(harness.bridge.call).toHaveBeenCalledWith({
-                root: "/repo",
-                method: "unblock",
-                params: { id: "T-0001" },
-            })
-
-            harness.dialogs.select.mockResolvedValueOnce(undefined)
-            const detailActions = buttons(mounted.container)
-                .filter((item) => item.textContent === "Task actions")
-                .at(-1)!
-            detailActions.click()
-            await flush()
-            expect(mounted.container.textContent).not.toContain("Acceptance criteria")
-            invokeButton(detailActions)
-            await flush()
-
-            harness.dialogs.select.mockResolvedValueOnce("task")
-            button(mounted.container, "Fleet actions").click()
-            await flush()
-            expect(harness.dialogs.alert).toHaveBeenCalledWith({
-                title: "Fleet actions",
-                description: "Select a task first.",
-            })
-
-            harness.dialogs.select.mockResolvedValueOnce("T-0001").mockResolvedValueOnce("block")
-            harness.dialogs.prompt.mockResolvedValueOnce("stuck")
-            harness.dialogs.confirm.mockResolvedValueOnce(false)
-            button(mounted.container, "Task actions").click()
-            await flush()
-            expect(harness.dialogs.confirm).toHaveBeenCalled()
-        } finally {
-            mounted.dispose()
+    describe("gui rules panel rendering (state-based render tests)", () => {
+        function panelView(
+            harness: ReturnType<typeof createHarness>,
+            rules: ProjectRule[] = [],
+            loading = false,
+            error: string | null = null,
+        ) {
+            return () => (
+                <RulesPanel
+                    ctx={harness.shell}
+                    rules={rules}
+                    loading={loading}
+                    error={error}
+                    onClose={() => {}}
+                    onRefresh={() => {}}
+                    onAdd={() => {}}
+                    onArchive={() => {}}
+                    onOpenTask={() => {}}
+                />
+            )
         }
-    })
 
-    it("renders every rules panel state and rule field", async () => {
-        const harness = createHarness()
-        const calls = {
-            close: vi.fn(),
-            refresh: vi.fn(),
-            add: vi.fn(),
-            archive: vi.fn(),
-            openTask: vi.fn(),
-        }
-        const [rules, setRules] = createSignal<ProjectRule[]>([])
-        const [loading, setLoading] = createSignal(false)
-        const [error, setError] = createSignal<string | null>(null)
-        const mounted = mount(() => (
-            <RulesPanel
-                ctx={harness.shell}
-                rules={rules()}
-                loading={loading()}
-                error={error()}
-                onClose={calls.close}
-                onRefresh={calls.refresh}
-                onAdd={calls.add}
-                onArchive={calls.archive}
-                onOpenTask={calls.openTask}
-            />
-        ))
-        try {
-            expect(mounted.container.textContent).toContain("No project rules recorded")
-            setError("rules exploded")
-            setLoading(true)
-            await flush()
-            expect(mounted.container.textContent).toContain("rules exploded")
-            expect(mounted.container.textContent).toContain("Loading rules…")
+        it("renders the empty rules state", () => {
+            // Arrange
+            const harness = createHarness()
+            const view = panelView(harness)
 
+            // Act
+            const mounted = mount(view)
+            try {
+                // Assert
+                expect(mounted.container.textContent).toContain("No project rules recorded")
+            } finally {
+                mounted.dispose()
+            }
+        })
+
+        it("renders the rules error and loading states", () => {
+            // Arrange
+            const harness = createHarness()
+            const view = panelView(harness, [], true, "rules exploded")
+
+            // Act
+            const mounted = mount(view)
+            try {
+                // Assert
+                expect(mounted.container.textContent).toContain("rules exploded")
+                expect(mounted.container.textContent).toContain("Loading rules…")
+            } finally {
+                mounted.dispose()
+            }
+        })
+
+        it("renders populated must and should rule fields", () => {
+            // Arrange
+            const harness = createHarness()
             const must = projectRule({
                 source_task: "T-0001",
                 prevention_task: "T-0002",
@@ -1107,45 +1000,584 @@ describe("gui shell", () => {
                 source_task: undefined,
                 prevention_task: undefined,
             })
-            setRules([must, should])
-            setLoading(false)
-            setError(null)
-            await flush()
-            expect(mounted.container.textContent).toContain("2 active")
-            expect(mounted.container.textContent).toContain("must")
-            expect(mounted.container.textContent).toContain("should")
-            expect(mounted.container.textContent).toContain("archived")
-            expect(mounted.container.textContent).toContain("repo-wide")
-            expect(mounted.container.textContent).toContain("check: npm test")
-            expect(mounted.container.textContent).toContain("from T-0001")
-            expect(mounted.container.textContent).toContain("prevention T-0002")
+            const view = panelView(harness, [must, should])
 
-            button(mounted.container, "Refresh").click()
-            button(mounted.container, "Add rule").click()
-            button(mounted.container, "Close").click()
-            expect(calls.refresh).toHaveBeenCalled()
-            expect(calls.add).toHaveBeenCalled()
-            expect(calls.close).toHaveBeenCalledTimes(1)
+            // Act
+            const mounted = mount(view)
+            try {
+                // Assert
+                expect(mounted.container.textContent).toContain("2 active")
+                expect(mounted.container.textContent).toContain("must")
+                expect(mounted.container.textContent).toContain("should")
+                expect(mounted.container.textContent).toContain("archived")
+                expect(mounted.container.textContent).toContain("repo-wide")
+                expect(mounted.container.textContent).toContain("check: npm test")
+                expect(mounted.container.textContent).toContain("from T-0001")
+                expect(mounted.container.textContent).toContain("prevention T-0002")
+            } finally {
+                mounted.dispose()
+            }
+        })
+    })
 
-            buttons(mounted.container)
-                .filter((item) => item.textContent === "Archive")[0]
-                .click()
-            expect(calls.archive).toHaveBeenCalledWith(must)
+    describe("gui rules panel actions (collaboration tests)", () => {
+        function mountPanel() {
+            const harness = createHarness()
+            const calls = {
+                close: vi.fn(),
+                refresh: vi.fn(),
+                add: vi.fn(),
+                archive: vi.fn(),
+                openTask: vi.fn(),
+            }
+            const rule = projectRule({ source_task: "T-0001", prevention_task: "T-0002" })
+            const mounted = mount(() => (
+                <RulesPanel
+                    ctx={harness.shell}
+                    rules={[rule]}
+                    loading={false}
+                    error={null}
+                    onClose={calls.close}
+                    onRefresh={calls.refresh}
+                    onAdd={calls.add}
+                    onArchive={calls.archive}
+                    onOpenTask={calls.openTask}
+                />
+            ))
+            return { harness, calls, rule, mounted }
+        }
 
-            divByText(mounted.container, "from T-0001").click()
-            divByText(mounted.container, "prevention T-0002").click()
-            expect(calls.openTask).toHaveBeenNthCalledWith(1, "T-0001")
-            expect(calls.openTask).toHaveBeenNthCalledWith(2, "T-0002")
+        it("refreshes rules from the panel refresh control", () => {
+            // Arrange
+            const { calls, mounted } = mountPanel()
+            try {
+                // Act
+                button(mounted.container, "Refresh").click()
 
+                // Assert
+                expect(calls.refresh).toHaveBeenCalledTimes(1)
+            } finally {
+                mounted.dispose()
+            }
+        })
+
+        it("adds a rule from the panel add control", () => {
+            // Arrange
+            const { calls, mounted } = mountPanel()
+            try {
+                // Act
+                button(mounted.container, "Add rule").click()
+
+                // Assert
+                expect(calls.add).toHaveBeenCalledTimes(1)
+            } finally {
+                mounted.dispose()
+            }
+        })
+
+        it("closes the rules panel from its close control", () => {
+            // Arrange
+            const { calls, mounted } = mountPanel()
+            try {
+                // Act
+                button(mounted.container, "Close").click()
+
+                // Assert
+                expect(calls.close).toHaveBeenCalledTimes(1)
+            } finally {
+                mounted.dispose()
+            }
+        })
+
+        it("keeps the rules panel open when its panel body is clicked", () => {
+            // Arrange
+            const { calls, mounted } = mountPanel()
             const backdrop = mounted.container.firstElementChild as HTMLElement
             const panel = backdrop.firstElementChild as HTMLElement
-            panel.click()
-            expect(calls.close).toHaveBeenCalledTimes(1)
-            backdrop.click()
-            expect(calls.close).toHaveBeenCalledTimes(2)
-        } finally {
-            mounted.dispose()
+            try {
+                // Act
+                panel.click()
+
+                // Assert
+                expect(calls.close).not.toHaveBeenCalled()
+            } finally {
+                mounted.dispose()
+            }
+        })
+
+        it("closes the rules panel from the backdrop", () => {
+            // Arrange
+            const { calls, mounted } = mountPanel()
+            const backdrop = mounted.container.firstElementChild as HTMLElement
+            try {
+                // Act
+                backdrop.click()
+
+                // Assert
+                expect(calls.close).toHaveBeenCalledTimes(1)
+            } finally {
+                mounted.dispose()
+            }
+        })
+
+        it("archives a rule from its archive control", () => {
+            // Arrange
+            const { calls, rule, mounted } = mountPanel()
+            try {
+                // Act
+                button(mounted.container, "Archive").click()
+
+                // Assert
+                expect(calls.archive).toHaveBeenCalledWith(rule)
+            } finally {
+                mounted.dispose()
+            }
+        })
+
+        it("opens the source task from a rule link", () => {
+            // Arrange
+            const { calls, mounted } = mountPanel()
+            try {
+                // Act
+                divByText(mounted.container, "from T-0001").click()
+
+                // Assert
+                expect(calls.openTask).toHaveBeenCalledWith("T-0001")
+            } finally {
+                mounted.dispose()
+            }
+        })
+
+        it("opens the prevention task from a rule link", () => {
+            // Arrange
+            const { calls, mounted } = mountPanel()
+            try {
+                // Act
+                divByText(mounted.container, "prevention T-0002").click()
+
+                // Assert
+                expect(calls.openTask).toHaveBeenCalledWith("T-0002")
+            } finally {
+                mounted.dispose()
+            }
+        })
+    })
+
+    describe("gui board rules interactions (collaboration tests)", () => {
+        function rulesHarness() {
+            const rule = projectRule({ source_task: "T-0001", prevention_task: "T-0000" })
+            const alpha = taskDetail({
+                id: "T-0001",
+                title: "Alpha",
+                status: "blocked",
+                blocked_reason: "waiting",
+                acceptance: "Done when",
+            })
+            return createHarness({
+                ensure: () => ({ result: { ok: true, initialized: true } }),
+                board_tasks: () => ({
+                    result: [boardTask({ id: "T-0001", title: "Alpha", status: "blocked" })],
+                }),
+                status: () => ({ result: status() }),
+                loop: () => loopInfo(),
+                rules: () => ({ result: { count: 1, rules: [rule], markdown: "" } }),
+                rule_archive: () => ({ result: {} }),
+                rule_add: () => ({ result: rule }),
+                show: () => ({ result: alpha }),
+            })
         }
+
+        async function mountOpenRules() {
+            const harness = rulesHarness()
+            const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+            await flush()
+            button(mounted.container, "board.rules").click()
+            await flush()
+            return { harness, mounted }
+        }
+
+        it("opens the project rules panel from the board rules control", async () => {
+            // Arrange
+            const harness = rulesHarness()
+            const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+            try {
+                await flush()
+
+                // Act
+                button(mounted.container, "board.rules").click()
+                await flush()
+
+                // Assert
+                expect(mounted.container.textContent).toContain("Project rules")
+                expect(mounted.container.textContent).toContain("R-0001")
+            } finally {
+                mounted.dispose()
+            }
+        })
+
+        it("refreshes rules from the open board rules panel", async () => {
+            // Arrange
+            const { harness, mounted } = await mountOpenRules()
+            try {
+                harness.bridge.call.mockClear()
+
+                // Act
+                button(mounted.container, "Refresh").click()
+                await flush()
+
+                // Assert
+                expect(harness.bridge.call).toHaveBeenCalledWith({
+                    root: "/repo",
+                    method: "rules",
+                    params: { include_inactive: false },
+                })
+            } finally {
+                mounted.dispose()
+            }
+        })
+
+        it("adds a rule from the open board rules panel", async () => {
+            // Arrange
+            const { harness, mounted } = await mountOpenRules()
+            harness.dialogs.prompt
+                .mockResolvedValueOnce("Rule title")
+                .mockResolvedValueOnce("Rule text")
+                .mockResolvedValueOnce("plugin/src")
+                .mockResolvedValueOnce("npm test")
+            harness.dialogs.select.mockResolvedValueOnce("must").mockResolvedValueOnce("requirement")
+            try {
+                // Act
+                button(mounted.container, "Add rule").click()
+                await flush()
+
+                // Assert
+                expect(harness.bridge.call).toHaveBeenCalledWith({
+                    root: "/repo",
+                    method: "rule_add",
+                    params: {
+                        title: "Rule title",
+                        text: "Rule text",
+                        severity: "must",
+                        kind: "requirement",
+                        scope: "plugin/src",
+                        check: "npm test",
+                        enforcement: "command",
+                        source: "user",
+                    },
+                })
+            } finally {
+                mounted.dispose()
+            }
+        })
+
+        it("archives a rule from the open board rules panel", async () => {
+            // Arrange
+            const { harness, mounted } = await mountOpenRules()
+            harness.dialogs.confirm.mockResolvedValueOnce(true)
+            try {
+                // Act
+                button(mounted.container, "Archive").click()
+                await flush()
+
+                // Assert
+                expect(harness.bridge.call).toHaveBeenCalledWith({
+                    root: "/repo",
+                    method: "rule_archive",
+                    params: { id: "R-0001" },
+                })
+            } finally {
+                mounted.dispose()
+            }
+        })
+
+        it("opens the rule source task from the board rules panel", async () => {
+            // Arrange
+            const { mounted } = await mountOpenRules()
+            try {
+                // Act
+                divByText(mounted.container, "from T-0001").click()
+                await flush()
+
+                // Assert
+                expect(mounted.container.textContent).not.toContain("Project rules")
+                expect(mounted.container.textContent).toContain("Blocked: waiting")
+            } finally {
+                mounted.dispose()
+            }
+        })
+    })
+
+    describe("gui board task detail interactions (collaboration tests)", () => {
+        function detailHarness() {
+            const alpha = taskDetail({
+                id: "T-0001",
+                title: "Alpha",
+                status: "blocked",
+                blocked_reason: "waiting",
+                acceptance: "Done when",
+                deps: ["T-0000"],
+                children: [{ id: "T-0002", title: "Child", status: "ready" }],
+            })
+            const dependency = taskDetail({ id: "T-0000", title: "Dependency", status: "done" })
+            const child = taskDetail({ id: "T-0002", title: "Child", status: "ready" })
+            return createHarness({
+                ensure: () => ({ result: { ok: true, initialized: true } }),
+                board_tasks: () => ({
+                    result: [boardTask({ id: "T-0001", title: "Alpha", status: "blocked" })],
+                }),
+                status: () => ({ result: status() }),
+                loop: () => loopInfo(),
+                list: () => ({ result: [boardTask({ id: "T-0001", title: "Alpha", status: "blocked" })] }),
+                show: (input) => {
+                    const params = (input as { params?: Record<string, unknown> }).params
+                    return {
+                        result: params?.id === "T-0000" ? dependency : params?.id === "T-0002" ? child : alpha,
+                    }
+                },
+            })
+        }
+
+        async function mountOpenDetail() {
+            const harness = detailHarness()
+            const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+            await flush()
+            clickableCard(mounted.container, "Alpha").click()
+            await flush()
+            return { harness, mounted }
+        }
+
+        async function mountBoard() {
+            const harness = detailHarness()
+            const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+            await flush()
+            return { harness, mounted }
+        }
+
+        it("opens a dependency task from the task detail dependency link", async () => {
+            // Arrange
+            const { mounted } = await mountOpenDetail()
+            try {
+                // Act
+                clickableCard(mounted.container, "unknown").click()
+                await flush()
+
+                // Assert
+                expect(hasButton(mounted.container, "← Back")).toBe(true)
+                expect(mounted.container.textContent).toContain("Dependency")
+            } finally {
+                mounted.dispose()
+            }
+        })
+
+        it("returns to a task from the detail trail breadcrumb", async () => {
+            // Arrange
+            const { mounted } = await mountOpenDetail()
+            clickableCard(mounted.container, "unknown").click()
+            await flush()
+            const breadcrumb = divByText(
+                mounted.container,
+                "T-0001",
+                (element) => element.style.textDecoration === "underline",
+            )
+            try {
+                // Act
+                breadcrumb.click()
+                await flush()
+
+                // Assert
+                expect(hasButton(mounted.container, "← Back")).toBe(false)
+                expect(mounted.container.textContent).toContain("Blocked: waiting")
+            } finally {
+                mounted.dispose()
+            }
+        })
+
+        it("returns to the previous task from the detail back control", async () => {
+            // Arrange
+            const { mounted } = await mountOpenDetail()
+            clickableCard(mounted.container, "unknown").click()
+            await flush()
+            try {
+                // Act
+                button(mounted.container, "← Back").click()
+                await flush()
+
+                // Assert
+                expect(hasButton(mounted.container, "← Back")).toBe(false)
+                expect(mounted.container.textContent).toContain("Blocked: waiting")
+            } finally {
+                mounted.dispose()
+            }
+        })
+
+        it("opens a child task from the task detail children link", async () => {
+            // Arrange
+            const { harness, mounted } = await mountOpenDetail()
+            try {
+                // Act
+                clickableCard(mounted.container, "Child").click()
+                await flush()
+
+                // Assert
+                expect(harness.bridge.call).toHaveBeenCalledWith({
+                    root: "/repo",
+                    method: "show",
+                    params: { id: "T-0002", reviews: true },
+                })
+            } finally {
+                mounted.dispose()
+            }
+        })
+
+        it("refreshes the open task detail from its refresh control", async () => {
+            // Arrange
+            const { harness, mounted } = await mountOpenDetail()
+            harness.bridge.call.mockClear()
+            try {
+                // Act
+                button(mounted.container, "Refresh").click()
+                await flush()
+
+                // Assert
+                expect(harness.bridge.call).toHaveBeenCalledWith({
+                    root: "/repo",
+                    method: "show",
+                    params: { id: "T-0001", reviews: true },
+                })
+            } finally {
+                mounted.dispose()
+            }
+        })
+
+        it("closes the task detail from its close control", async () => {
+            // Arrange
+            const { mounted } = await mountOpenDetail()
+            try {
+                // Act
+                button(mounted.container, "Close").click()
+                await flush()
+
+                // Assert
+                expect(mounted.container.textContent).not.toContain("Acceptance criteria")
+            } finally {
+                mounted.dispose()
+            }
+        })
+
+        it("shows a task from the board task action picker", async () => {
+            // Arrange
+            const { harness, mounted } = await mountBoard()
+            harness.dialogs.select.mockResolvedValueOnce("T-0001").mockResolvedValueOnce("show")
+            try {
+                // Act
+                button(mounted.container, "Task actions").click()
+                await flush()
+
+                // Assert
+                expect(mounted.container.textContent).toContain("Acceptance criteria")
+            } finally {
+                mounted.dispose()
+            }
+        })
+
+        it("unblocks a task from the board task action picker", async () => {
+            // Arrange
+            const { harness, mounted } = await mountOpenDetail()
+            harness.dialogs.select.mockResolvedValueOnce("T-0001").mockResolvedValueOnce("unblock")
+            harness.dialogs.confirm.mockResolvedValueOnce(true)
+            try {
+                // Act
+                button(mounted.container, "Task actions").click()
+                await flush()
+
+                // Assert
+                expect(harness.bridge.call).toHaveBeenCalledWith({
+                    root: "/repo",
+                    method: "unblock",
+                    params: { id: "T-0001" },
+                })
+            } finally {
+                mounted.dispose()
+            }
+        })
+
+        it("closes the task detail when its task actions control opens the picker", async () => {
+            // Arrange
+            const { harness, mounted } = await mountOpenDetail()
+            harness.dialogs.select.mockResolvedValueOnce(undefined)
+            const detailActions = buttons(mounted.container)
+                .filter((item) => item.textContent === "Task actions")
+                .at(-1)!
+            try {
+                // Act
+                detailActions.click()
+                await flush()
+
+                // Assert
+                expect(mounted.container.textContent).not.toContain("Acceptance criteria")
+            } finally {
+                mounted.dispose()
+            }
+        })
+
+        it("ignores a task actions control whose detail has already closed", async () => {
+            // Arrange
+            const { harness, mounted } = await mountOpenDetail()
+            harness.dialogs.select.mockResolvedValueOnce(undefined)
+            const detailActions = buttons(mounted.container)
+                .filter((item) => item.textContent === "Task actions")
+                .at(-1)!
+            detailActions.click()
+            await flush()
+            harness.bridge.call.mockClear()
+            try {
+                // Act
+                invokeButton(detailActions)
+                await flush()
+
+                // Assert
+                expect(harness.bridge.call).not.toHaveBeenCalled()
+            } finally {
+                mounted.dispose()
+            }
+        })
+
+        it("alerts when fleet actions run without a selected task", async () => {
+            // Arrange
+            const { harness, mounted } = await mountBoard()
+            harness.dialogs.select.mockResolvedValueOnce("task")
+            try {
+                // Act
+                button(mounted.container, "Fleet actions").click()
+                await flush()
+
+                // Assert
+                expect(harness.dialogs.alert).toHaveBeenCalledWith({
+                    title: "Fleet actions",
+                    description: "Select a task first.",
+                })
+            } finally {
+                mounted.dispose()
+            }
+        })
+
+        it("confirms before blocking a task from the board task action picker", async () => {
+            // Arrange
+            const { harness, mounted } = await mountBoard()
+            harness.dialogs.select.mockResolvedValueOnce("T-0001").mockResolvedValueOnce("block")
+            harness.dialogs.prompt.mockResolvedValueOnce("stuck")
+            harness.dialogs.confirm.mockResolvedValueOnce(false)
+            try {
+                // Act
+                button(mounted.container, "Task actions").click()
+                await flush()
+
+                // Assert
+                expect(harness.dialogs.confirm).toHaveBeenCalled()
+            } finally {
+                mounted.dispose()
+            }
+        })
     })
 
     it("renders task detail loading, error, and empty states", async () => {
