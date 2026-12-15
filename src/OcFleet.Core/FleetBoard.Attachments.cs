@@ -120,16 +120,37 @@ public sealed partial class FleetBoard
         _ = RequireTask(database, task);
         var attachment = RequireAttachment(database, task, id);
         EnsureStoredPath(attachment);
-        var content = _attachmentReader.Read(task, id);
-        if (content.LongLength != attachment.ByteSize
-            || !string.Equals(AttachmentRules.ComputeSha256(content), attachment.Sha256, StringComparison.Ordinal))
+        return ReadVerifiedAttachment(_attachmentReader, attachment, task, id);
+    }
+
+    public IReadOnlyList<BackupArchiveEntry> ReadAllAttachmentEntries()
+    {
+        using var database = _store.Create();
+        return ReadAllAttachmentEntries(database, _attachmentReader);
+    }
+
+    internal static IReadOnlyList<BackupArchiveEntry> ReadAllAttachmentEntries(
+        FleetDbContext database,
+        IAttachmentFileReader reader)
+    {
+        var records = database.Attachments
+            .AsNoTracking()
+            .OrderBy(attachment => attachment.TaskId)
+            .ThenBy(attachment => attachment.Id)
+            .ToList();
+        var entries = new List<BackupArchiveEntry>(records.Count);
+        foreach (var attachment in records)
         {
-            throw new FleetException(
-                $"attachment {id} failed integrity verification",
-                "attachment_integrity");
+            var task = AttachmentRules.ValidateSegment(attachment.TaskId, "task id");
+            var id = AttachmentRules.ValidateSegment(attachment.Id, "attachment id");
+            EnsureStoredPath(attachment);
+            var content = ReadVerifiedAttachment(reader, attachment, task, id);
+            entries.Add(new BackupArchiveEntry(
+                BackupPaths.AttachmentEntryPath(task, id),
+                content));
         }
 
-        return content;
+        return entries;
     }
 
     public void RemoveAttachment(string taskId, string attachmentId, string actor = "fleet")
@@ -301,6 +322,24 @@ public sealed partial class FleetBoard
         database.Attachments.SingleOrDefault(
             attachment => attachment.Id == attachmentId && attachment.TaskId == taskId)
         ?? throw new FleetException($"unknown attachment {attachmentId}", "unknown_attachment");
+
+    private static byte[] ReadVerifiedAttachment(
+        IAttachmentFileReader reader,
+        AttachmentEntity attachment,
+        string taskId,
+        string attachmentId)
+    {
+        var content = reader.Read(taskId, attachmentId);
+        if (content.LongLength != attachment.ByteSize
+            || !string.Equals(AttachmentRules.ComputeSha256(content), attachment.Sha256, StringComparison.Ordinal))
+        {
+            throw new FleetException(
+                $"attachment {attachmentId} failed integrity verification",
+                "attachment_integrity");
+        }
+
+        return content;
+    }
 
     private static void EnsureStoredPath(AttachmentEntity attachment)
     {
