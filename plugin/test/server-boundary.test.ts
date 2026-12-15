@@ -52,6 +52,7 @@ const QUERY_TOOLS = [
     "fleet_doctor",
     "fleet_quota",
     "fleet_stats",
+    "fleet_export",
 ] as const
 
 // Tools that can mutate. `fleet_pause` and `fleet_resume` use the engine loop
@@ -115,6 +116,7 @@ const ENGINE_QUERY_METHODS = new Set<string>([
     "board_review_status",
     "context",
     "doctor",
+    "export",
     "list",
     "open_attachment",
     "postmortem_show",

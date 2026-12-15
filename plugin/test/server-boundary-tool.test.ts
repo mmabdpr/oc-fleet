@@ -119,6 +119,44 @@ test("fleet_context description omits any goal claim", async () => {
     }
 })
 
+test("fleet_export requires an archive path and routes generic workspace roots through the tool dispatcher", async () => {
+    // Boundary kind (R-0003): contract test pinning the fleet_export tool schema.
+    // Arrange
+    const genericRoot = "/workspace/generic-app"
+    const h = await harness({ root: genericRoot, canonical: genericRoot })
+    try {
+        h.behavior.get = async (sessionID) => sessionInfo(sessionID, { location: { directory: genericRoot } })
+        h.setEngine("tool", () => ({ content: '{"archive":"/workspace/generic-app/exports/fleet.zip"}' }))
+        const registration = h.tool("fleet_export")
+
+        // Act
+        const result = await h
+            .tool("fleet_export")
+            .execute(
+                { archive: "/workspace/generic-app/exports/fleet.zip", include_config: true },
+                { sessionID: "ses_export" },
+            )
+
+        // Assert
+        assert.equal(registration.input.type, "object")
+        assert.equal((registration.input.properties.archive as { type?: string }).type, "string")
+        assert.equal((registration.input.properties.include_config as { type?: string }).type, "boolean")
+        assert.deepEqual(registration.input.required, ["archive"])
+        assert.equal(registration.input.additionalProperties, false)
+        assert.equal(result.content, '{"archive":"/workspace/generic-app/exports/fleet.zip"}')
+        const call = h.engineCalls.findLast((entry) => entry.method === "tool")
+        assert.equal(call?.root, genericRoot)
+        assert.deepEqual(call?.params, {
+            name: "fleet_export",
+            input: { archive: "/workspace/generic-app/exports/fleet.zip", include_config: true },
+            session: "ses_export",
+        })
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
 test("tool execution remembers a second project root for ticker release", async () => {
     const h = await harness()
     try {
