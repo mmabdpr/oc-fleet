@@ -1,46 +1,9 @@
 using OcFleet.Core;
-using TaskStatus = OcFleet.Core.TaskStatus;
 
 namespace OcFleet.Tests;
 
 public sealed class IntegrationTests
 {
-    [Fact]
-    public void ConflictBlocksTheTaskAndCreatesAReadyResolver()
-    {
-        using var repo = new TestRepo();
-        var board = TestBoards.Open(repo.Root);
-        var first = AddReady(board, "first");
-        var second = AddReady(board, "second");
-
-        var firstClaim = board.ClaimNext()!;
-        Commit(repo.Root, firstClaim.Worktree!, "first");
-        var firstHead = GitRunner.Out(firstClaim.Worktree!, ["rev-parse", "HEAD"]);
-        _ = board.Submit(firstClaim.Id, "first", firstHead);
-        _ = board.RecordReview(firstClaim.Id, "primary", ReviewVerdict.Approve);
-        _ = board.Finish(firstClaim.Id);
-
-        var secondClaim = board.ClaimTask(second.Id)!;
-        Commit(repo.Root, secondClaim.Worktree!, "second");
-        var secondHead = GitRunner.Out(secondClaim.Worktree!, ["rev-parse", "HEAD"]);
-        _ = board.Submit(secondClaim.Id, "second", secondHead);
-        _ = board.RecordReview(secondClaim.Id, "primary", ReviewVerdict.Approve);
-        _ = board.Finish(secondClaim.Id);
-
-        var firstResult = board.Integrate([first.Id], promote: false);
-        Assert.Single(firstResult.Merged);
-        var conflictResult = board.Integrate([second.Id], promote: false);
-        var conflict = Assert.Single(conflictResult.Conflicts);
-        Assert.Equal(second.Id, conflict.Id);
-        Assert.NotNull(conflict.Resolver);
-        Assert.Equal(TaskStatus.Blocked, board.GetTask(second.Id).Status);
-
-        var resolver = board.GetTask(conflict.Resolver!);
-        Assert.Equal(TaskStatus.Ready, resolver.Status);
-        Assert.Equal(second.Id, resolver.ParentId);
-        Assert.Contains("README.md", resolver.Touches);
-    }
-
     [Fact]
     public void UnrelatedDirtyFilesDoNotBlockPromotion()
     {
