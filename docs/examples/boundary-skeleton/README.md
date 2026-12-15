@@ -1,5 +1,8 @@
 # Boundary-testing and DIP reference skeleton
 
+Audience: developers adopting boundary testing and dependency inversion in a
+new system, or checking the playbook's recommendations against runnable code.
+
 A small, self-contained skeleton for the design in
 [`docs/BOUNDARY-PLAYBOOK.md`](../../BOUNDARY-PLAYBOOK.md). Copy the stack you
 need into a new system; nothing here references an oc-fleet project, package, or

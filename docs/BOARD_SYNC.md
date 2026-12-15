@@ -1,5 +1,9 @@
 # Optional GitHub / GitLab board sync
 
+Audience: oc-fleet users and maintainers who want to mirror a board to a GitHub
+Project or GitLab issue board. This guide covers the opt-in model,
+configuration, reconciliation behavior, and safety rules.
+
 Fleet's kanban is authoritative by default. Remote board sync is **opt-in** and
 must be enabled explicitly by the user after a dry-run plan. It is never enabled
 automatically, and it never deletes or overwrites unrelated remote data.
@@ -32,7 +36,7 @@ automatically, and it never deletes or overwrites unrelated remote data.
   "provider": "github",
   "mode": "bidirectional",
   "board": {
-    "owner": "mmabdpr",
+    "owner": "acme",
     "number": 4,
     "name": "Fleet"
   },
@@ -162,11 +166,15 @@ the user's confirmation. `fleet_sync_now` performs one controlled reconciliation
 the background tick should call it on a slower cadence than the 15-second board
 poll, not every tick.
 
-## Rollout
+## Adoption stages
 
-1. Read-only discovery + plan + import into Backlog.
-2. Explicitly linked one-way export of mapped fields.
-3. Bidirectional sync with three-way conflicts and an outbox/idempotency key.
+Sync is built to be enabled safely in stages:
 
-The implementation ships disabled. No remote mutation occurs until the user
-enables a confirmed plan.
+1. Run a read-only discovery and plan, then import new remote items into
+   Backlog.
+2. Enable explicitly linked one-way export of mapped fields.
+3. Enable bidirectional sync with three-way conflict detection and an outbox or
+   idempotency key.
+
+Sync ships disabled. No remote mutation occurs until the user enables a
+confirmed plan.
