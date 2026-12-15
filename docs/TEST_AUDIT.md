@@ -14,7 +14,7 @@ than one non-trivial behavior of our own code.
   three shared contract modules whose contract cases are included in the 1,310
   plugin cases, plus setup/support files.
 - Verification: measured on this revision. `dotnet test --list-tests` lists
-  2,633 cases; the plugin node suite runs 1,020 cases and the JSX suite 290
+  2,638 cases; the plugin node suite runs 1,020 cases and the JSX suite 290
   cases. .NET inventory counts are declaration counts (`[Fact]` plus
   `[Theory]`); plugin inventory counts are run cases, with shared contract
   registrations counted on the contract rows and one-off contract-module cases
@@ -53,7 +53,7 @@ listed once and its groups are named in the group column.
 
 | Area | Files | Cases | Dominant kinds | Integrated clusters |
 | --- | --- | --- | --- | --- |
-| .NET tests | 69 | 2,633 | unit, collaboration, contract, thin boundary | 0 |
+| .NET tests | 69 | 2,638 | unit, collaboration, contract, thin boundary | 0 |
 | Plugin tests | 37 | 1,310 (1,020 node + 290 JSX) | unit, collaboration, contract, thin boundary | 0 |
 
 The .NET suite has no open integrated cluster: A1, A3, A6, and A8 are closed.
@@ -268,7 +268,7 @@ ownership map below.
 
 Counts are `[Fact]` plus `[Theory]` declarations per file, measured with
 `rg -c '^\s*\[(Fact|Theory)'`; `dotnet test --list-tests` expands the theories
-and contract subclasses into the 2,633 cases in the summary.
+and contract subclasses into the 2,638 cases in the summary.
 
 | File | Group / class | Count | Kind(s) | Note |
 | --- | --- | --- | --- | --- |
@@ -304,7 +304,7 @@ and contract subclasses into the 2,633 cases in the summary.
 | `FleetBackupContractTests.cs` | archive, validator, lock, and adapter contracts | 76 | Contract / Unit / Collaboration / Boundary | Real zip reader/writer, staged SQLite validator including required columns and malformed attachment fields, backup lock with private permissions, symlink aliases, case-insensitive root aliases, and stable non-unlinked path, filesystem move fallback, no-overwrite refusal, and cleanup, private extraction parent through the filesystem port, bounded stream copy unit, and attachment-row null-field theory. |
 | `FleetBackupExportHandlerTests.cs` | export query handler | 9 | Collaboration / Unit | Recording read ports drive plan ordering, config warning, validation, writer delegation, and failure isolation; one unit pins the read-port-only constructor. |
 | `FleetBackupImportHandlerTests.cs` | import handler pipeline and write-path guards | 12 | Collaboration / Contract | Fake archive reader, validator, staged-board validator, target, and lock ports; failed validation guardrail asserts zero target writes, staging cleanup, and lock release; cleanup failures neither mask results nor failures. |
-| `FleetBackupImportTests.cs` | validator, preconditions, path/checksum/schema, apply | 53 | Unit / Collaboration / Boundary | Manifest and entry validation units, target-state inspection, apply-time non-empty target refusal, adapter contract cases over real filesystem and SQLite, failure-injection rollback cleanup that preserves concurrent foreign files and directories, and import wrapper preconditions. |
+| `FleetBackupImportTests.cs` | validator, preconditions, path/checksum/schema, apply | 55 | Unit / Collaboration / Boundary | Manifest and entry validation units, archive path canonicalization and containment units, target-state inspection, apply-time non-empty target refusal, adapter contract cases over real filesystem and SQLite, failure-injection rollback cleanup that preserves concurrent foreign files and directories, and import wrapper preconditions. |
 | `FleetBackupIntegrationTests.cs` | export/import round-trip, staging, SQLite, attachments | 26 | Boundary | Real zip, staging filesystem, SQLite snapshot/migration, attachment store round-trip, deterministic archive, concurrent lock rejection, rejected-import cleanup, and composition-root injected-filesystem wiring cases. |
 | `FleetBackupTests.cs` | backup path and plan rules | 12 | Unit | Pure path safety, allowlists, path length, sorted manifest planning, and duplicate or empty-entry rejection. |
 | `FleetBoardCoverageTests.cs` | board write/read | 34 | Unit | Add/update/refine/dependencies/list/get on a real SQLite fixture. |

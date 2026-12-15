@@ -890,13 +890,14 @@ public sealed class SqliteBoardImportTarget : IBoardImportTarget
                 throw new FleetException($"duplicate backup entry: {path}", "invalid_backup_entry");
             }
 
-            var source = Path.Combine(stagingRoot, path.Replace('/', Path.DirectorySeparatorChar));
+            var source = BackupPathResolver.RequireContainedPath(stagingRoot, path);
             if (!_files.FileExists(source))
             {
                 throw new FleetException($"staged backup entry is missing: {path}", "backup_import_failed");
             }
 
-            moves.Add((source, TargetPath(root, path)));
+            var destination = BackupPathResolver.RequireContainedPath(Path.Combine(root, FleetRoot.FleetDir), path);
+            moves.Add((source, destination));
         }
 
         MigrateStagedBoard(stagingRoot);

@@ -630,6 +630,41 @@ public sealed class FleetBackupImportTests
 
     // Boundary kind (R-0003): state-based unit test.
     [Fact]
+    public void BackupPathResolverCanonicalizesAnAllowedEntryUnderTheRoot()
+    {
+        // Arrange
+        var root = Path.Combine(Path.GetTempPath(), "backup-resolver-root");
+        var expected = Path.GetFullPath(Path.Combine(root, "attachments", "T-0001", "A-1"));
+
+        // Act
+        var resolved = BackupPathResolver.RequireContainedPath(root, "attachments/T-0001/A-1");
+
+        // Assert
+        Assert.Equal(expected, resolved);
+    }
+
+    // Boundary kind (R-0003): state-based unit test. Regression guard for
+    // archive entry confinement: traversal, absolute, and prefix-sibling paths
+    // must be rejected before any file operation can use the resolved path.
+    [Theory]
+    [InlineData("../escape")]
+    [InlineData("attachments/../../escape")]
+    [InlineData("../backup-resolver-root-evil/file")]
+    [InlineData("/absolute")]
+    public void BackupPathResolverRejectsPathsOutsideTheDestinationRoot(string path)
+    {
+        // Arrange
+        var root = Path.Combine(Path.GetTempPath(), "backup-resolver-root");
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => BackupPathResolver.RequireContainedPath(root, path));
+
+        // Assert
+        Assert.Equal("invalid_backup_entry", error.Code);
+    }
+
+    // Boundary kind (R-0003): state-based unit test.
+    [Fact]
     public void ValidateRejectsUnexpectedAllowedArchiveEntry()
     {
         // Arrange

@@ -212,6 +212,27 @@ public sealed class ZipBackupArchive : IBackupArchiveWriter
 }
 
 /// <summary>
+/// Canonicalizes archive entry destinations and verifies they stay under the
+/// resolved destination root before any file operation uses them.
+/// </summary>
+internal static class BackupPathResolver
+{
+    internal static string RequireContainedPath(string root, string relativePath)
+    {
+        var fullRoot = Path.GetFullPath(root + Path.DirectorySeparatorChar);
+        var destination = Path.GetFullPath(Path.Combine(root, relativePath.Replace('/', Path.DirectorySeparatorChar)));
+        if (destination.StartsWith(fullRoot, StringComparison.Ordinal))
+        {
+            return destination;
+        }
+
+        throw new FleetException(
+            $"backup entry path escapes the destination root: {relativePath}",
+            "invalid_backup_entry");
+    }
+}
+
+/// <summary>
 /// Reads and extracts portable archives. Entry names are validated at this
 /// adapter boundary before any bytes are accepted, and extraction writes only
 /// allowlisted paths below the caller-provided staging root.
@@ -299,7 +320,7 @@ public sealed class ZipBackupArchiveReader : IBackupArchiveReader
                     throw new FleetException($"backup entry {path} has no content", "invalid_backup_entry");
                 }
 
-                var target = Path.Combine(root, path.Replace('/', Path.DirectorySeparatorChar));
+                var target = BackupPathResolver.RequireContainedPath(root, path);
                 _files.CreateDirectory(Path.GetDirectoryName(target)!);
                 _files.WriteAllBytes(target, entry.Content);
             }
