@@ -120,6 +120,32 @@ After installing a new local release:
 The script itself only creates/updates files and prints the config shape; the
 manual `/reload` or service restart is the rollout step.
 
+## Side-panel toggle limitations in OpenCode Desktop 2.5.1
+
+The top-right side-panel/review toggle belongs to OpenCode Desktop, not this
+plugin. In OpenCode Desktop 2.5.1 (the current latest release at the time of
+writing), the toggle can still appear to do nothing in two host states:
+
+- **Narrow window.** Below the host's 768px desktop breakpoint the app does not
+  mount the side region, but it still renders the header toggle; clicking it
+  changes only stored layout state. Widen the desktop window past 768px to use
+  the built-in review and side panel.
+- **Inbox layout without a shell tab.** The host keys the side region by shell
+  tab and silently drops side-region writes for routed sessions that have no
+  shell tab. This is upstream issue
+  [anomalyco/opencode#67681](https://github.com/anomalyco/opencode/issues/67681);
+  the fix PR
+  [#67716](https://github.com/anomalyco/opencode/pull/67716) is still open and
+  unmerged as of OpenCode 2.5.1.
+
+The plugin does not require the host side panel to open its board. Use the
+command palette entry **Open Fleet board** (or the `/fleet` slash command, the
+session panel menu item, or the titlebar **Fleet** item). When the side region
+cannot be shown—an Inbox-routed session without a shell tab, or a window
+narrower than 768px—the plugin opens the board in a centered pop-up instead.
+This works without changing the Interface layout or editing `drafts.sqlite`,
+and it is independent of the upstream fix.
+
 ## Rollback
 
 - Restore the backed-up OpenCode config if the plugin entry needs to revert.
