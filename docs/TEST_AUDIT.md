@@ -6,15 +6,15 @@ and `plugin/test`, classifies each by the boundary kinds defined in
 that are integrated in the sense used there: a test whose result depends on more
 than one non-trivial behavior of our own code.
 
-- Baseline: `dev` at `f43c594`, the merged tree measured for this revision.
+- Baseline: `dev` at `2248cdb`, the merged tree measured for this revision.
 - Scope: 63 .NET test files — files that declare at least one `[Fact]` or
   `[Theory]`, including the four shared board-port contract suites under
   `tests/OcFleet.Tests/Contracts`; the raw directory count of 70 includes seven
-  declaration-free support files. Plugin scope is 35 test files, excluding the
-  three shared contract modules whose contract cases are included in the 1,263
+  declaration-free support files. Plugin scope is 37 test files, excluding the
+  three shared contract modules whose contract cases are included in the 1,306
   plugin cases, plus setup/support files.
 - Verification: measured on this revision. `dotnet test --list-tests` lists
-  2,090 cases; the plugin node suite runs 1,016 cases and the JSX suite 247
+  2,090 cases; the plugin node suite runs 1,016 cases and the JSX suite 290
   cases. .NET inventory counts are declaration counts (`[Fact]` plus
   `[Theory]`); plugin inventory counts are run cases, with shared contract
   registrations counted on the contract rows and one-off contract-module cases
@@ -54,19 +54,21 @@ listed once and its groups are named in the group column.
 | Area | Files | Cases | Dominant kinds | Integrated clusters |
 | --- | --- | --- | --- | --- |
 | .NET tests | 63 | 2,090 | unit, collaboration, contract, thin boundary | 5 |
-| Plugin tests | 35 | 1,263 (1,016 node + 247 JSX) | unit, collaboration, contract, thin boundary | 1 |
+| Plugin tests | 37 | 1,306 (1,016 node + 290 JSX) | unit, collaboration, contract, thin boundary | 0 |
 
 The .NET integrated-cluster figure counts the open register: A1, A3, A5, A6,
-A8. The plugin figure counts A20. A13 is a deferred consolidation of
-contract-classified tests and is not an integrated cluster.
+A8. The plugin has no open integrated cluster: A20 is complete. A13 is a
+deferred consolidation of contract-classified tests and is not an integrated
+cluster.
 
 The .NET suite is mostly healthy microtests, collaboration tests, contract
 tests, and thin boundary tests. The remaining integrated coverage sits in
 board lifecycle and delivery, and spans `LifecycleCoverageTests`,
 `BoardSmokeTests`, `BehaviorTests`, and `DeliveryCoverageTests`; the register
-below itemizes it. The plugin suite is mostly
-focused collaboration and unit tests; the remaining integrated cluster is the
-task detail render sweep and shell smokes in `gui.test.tsx`.
+below itemizes it. The plugin suite is focused collaboration, unit, contract,
+and region-scoped render microtests; the task detail render sweep and shell
+smokes in `gui.test.tsx` are split into focused files, so no plugin integrated
+cluster remains.
 
 ## Completed migrations
 
@@ -118,7 +120,7 @@ replacement. The assertions that remain at a real boundary are thin.
   bridge token provision, per-method forwarding including tick defaults, pause
   inbox clearing and failure logging, panel-list closed/open, and the command,
   menu item, and titlebar titles.
-- **Plugin GUI setup actions, board render, and rules panel (A20, partial).**
+- **Plugin GUI setup actions, board render, and rules panel (A20).**
   `gui.test.tsx` splits the setup action sweep and multi-region board render
   into one-Act collaboration tests over the fake shell, bridge, and dialog ports
   plus region-scoped render microtests for the header, lanes, card fields,
@@ -127,8 +129,20 @@ replacement. The assertions that remain at a real boundary are thin.
   refresh/add/close/backdrop/archive/task-link actions and board rules
   open/refresh/add/archive are one-Act collaboration tests. Board task-detail
   link navigation, trail return, refresh, close, and task-action flows are also
-  one-Act collaboration tests. The task-detail render sweep and remaining shell
-  smokes stay under A20.
+  one-Act collaboration tests.
+- **Plugin GUI task detail and shell smoke remainder (A20).**
+  `gui-task-detail-render.test.tsx` replaces the task detail render sweep with
+  state-based render microtests for loading, error, cleared, loaded, status,
+  section, empty-collection, placeholder, hidden-optional, busy, nullable
+  collection, and cleared-task metadata states, plus one-Act collaboration
+  tests for close, refresh, actions, back, trail, parent, dependency, child, and
+  non-clickable self-parent controls. `gui-shell-smoke.test.tsx` replaces the
+  remaining shell smokes with one-Act collaboration tests for the command,
+  narrow-window popup, titlebar, view toggle, stored-tab cleanup, board retry,
+  background failure, and board-card detail surfaces plus region-scoped render
+  microtests for the
+  Inbox popup, side panel, mounted-session board, missing-board notice, refresh
+  error, and loading spinner. All original assertions are preserved.
 - **Attachment board round-trips (A14).** `AttachmentTests` drives board
   attach/list/open/remove through `RecordingAttachmentStore`, one behavior per
   command; restart and schema-upgrade cases remain real database and filesystem
@@ -204,21 +218,19 @@ R-0003: a migration candidate, not a fifth boundary kind, whose replacement
 slices are state-based unit, collaboration, and contract tests. Each entry
 names the coupled non-trivial behaviors, the replacement coverage that already
 exists, the smallest replacement slice, and the owning follow-up. A1, A3, A5,
-A6, A8 depend on the five C# port slices; A20 has its seams and its remaining
-slice is in progress. A1 and A5 have partial slices landed: the pure finish
-guards and their unit, collaboration, and thin boundary replacements.
+A6, A8 depend on the five C# port slices. A1 and A5 have partial slices
+landed: the pure finish guards and their unit, collaboration, and thin boundary
+replacements.
 
 | Item | Prerequisite | State |
 | --- | --- | --- |
 | A1, A3, A5, A6, A8 | *Complete the git port and remove static git access*; *Extract board store port and move board construction to composition roots*; *Add a process port for quota, delivery, and sync*; *Add a filesystem port for file-backed Core state*; *Unify the clock port and remove remaining singleton defaults* | git, store, process, and filesystem ports landed; clock port in progress; A1/A5 finish-guard slices landed, remaining migrations open |
-| A20 | *Extract plugin engine process, clock, and environment ports*; *Extract plugin filesystem ports for loading log and version lookup*; *Extract plugin server, session-state, and loop ports* | landed; migration remaining |
 
 The port chain runs in order: the git, store, and process ports are landed;
 *Add a filesystem port for file-backed Core state* is landed; *Unify the clock
 port and remove remaining singleton defaults* is in progress. The filesystem and
 clock ports depend on the process port. The umbrella migration stays open: five
-items still wait on the remaining C# port slices, and the remaining plugin
-cluster has its seams and its remaining slice is in progress.
+items still wait on the remaining C# port slices.
 
 ### A1 (partial) — `BoardSmokeTests.CanInitializeClaimSubmitReviewAndFinish`
 
@@ -338,29 +350,6 @@ verification, archive)
   delivery, and sync* (landed), with the git and store ports landed; see the
   register table.
 
-### A20 — Plugin render/wiring tests
-
-- Tests: `gui.test.tsx` task detail render sweep and remaining shell smokes;
-  bridge wiring, surface registration, the setup action sweep, board render,
-  rules panel render/actions, and board rules/task-detail interactions are
-  migrated to one-Act collaboration tests and region-scoped render microtests
-  (see Completed migrations). The `tui.test.tsx` populated-panel render is split
-  into region-scoped microtests.
-- Coupled behaviors: the remaining task detail render sweep, and rendered
-  regions in the remaining GUI shell smokes.
-- Existing replacement: `gui-ipc`, `gui-controller`, `tui-view`, `tui-panel`,
-  `tui.test.tsx` region-scoped render and interaction wiring, the `gui.test.tsx`
-  bridge and registration collaboration tests, and the split `gui.test.tsx`
-  setup-action collaboration, board render, board interaction, rules panel, and
-  board task-detail interaction tests cover the individual behaviors.
-- Smallest slice: region-scoped render microtests for the remaining task detail
-  GUI render, and one shell smoke per surface.
-- Owner: *Migrate remaining integrated tests to unit, collaboration, and
-  contract tests*; prerequisites: *Extract plugin engine process, clock, and
-  environment ports*, *Extract plugin filesystem ports for loading log and
-  version lookup*, and *Extract plugin server, session-state, and loop ports*
-  (all landed; the migration itself remains).
-
 ## Deferred consolidation
 
 - **A13 — `EngineTests.BoardAdapter_*` (39 tests).** These are per-member
@@ -465,7 +454,9 @@ counted once.
 | `gui-board.test.ts` | lanes, spinner, navigation, reset | 9 | Unit | Pure helpers. |
 | `gui-controller.test.ts` | controller helpers, detail, refresh, rules, setup | 76 | Unit / Collaboration | Fake ports; header-line and delivery-metadata tests are split by helper and field group. |
 | `gui-ipc.test.ts` | IPC bridge and schema | 12 | Collaboration / Contract | Injected HTTP and timer port; schema validation. |
-| `gui.test.tsx` | GUI shell | 111 | Collaboration / Unit / Integrated | Bridge wiring and panel/command/menu/titlebar registration, setup actions, board render, rules panel render/actions, and board rules/task-detail interactions are split into one-Act collaboration and region-scoped render microtests; the remaining task detail render sweep and shell smokes are integrated (A20). |
+| `gui-shell-smoke.test.tsx` | shell command/titlebar/panel/board surfaces | 21 | Collaboration / Unit | One-Act collaboration tests for command, narrow-window popup, titlebar, view toggle, stored-tab cleanup, board retry, background failure, and board-card detail; region-scoped render microtests for the Inbox popup, side panel, mounted-session board, missing-board notice, refresh error, and loading spinner. |
+| `gui-task-detail-render.test.tsx` | task detail render and controls | 39 | Unit / Collaboration | State-based render microtests for loading, error, cleared, loaded, status, section, empty-collection, placeholder, hidden-optional, busy, nullable-collection, and cleared-task metadata states; one-Act collaboration tests for close, refresh, actions, back, trail, and task links. |
+| `gui.test.tsx` | GUI shell | 94 | Collaboration / Unit | Bridge wiring and panel/command/menu/titlebar registration, setup actions, board render, rules panel render/actions, and board rules/task-detail interactions are one-Act collaboration and region-scoped render microtests. Task detail render and shell smokes live in focused files. |
 | `harness.test.tsx` | harness verification | 1 | Unit | Solid/DOM test harness. |
 | `loading-log.test.ts` | JSONL append/rotate/redaction | 14 | Boundary / Unit | Real filesystem and sanitization units. Includes seven one-off tests declared in the filesystem contract module; the shared contract suite registrations are counted on the contract row. |
 | `loop-policy.test.ts` | tick decision state, attempt limit, compaction carry/reset, rotation transitions | 7 | Unit | State-based unit tables for the pure tick policy; no collaborators. |
@@ -483,7 +474,7 @@ counted once.
 | `tui-panel.test.ts` | panel actions, selection, scroll | 12 | Unit / Collaboration | Focused. |
 | `tui-parity.test.ts` | cross-surface parity | 8 | Contract | Shared format and model behavior. |
 | `tui-view.test.ts` | header, pause, tick, capacity, detail, footer | 76 | Unit | View models. |
-| `tui.test.tsx` | board shell, detail, interaction wiring, host wiring | 71 | Unit / Collaboration / Integrated | The populated-panel render is split into region-scoped microtests; A20 remains open for the remaining GUI task detail render sweep and shell smoke pieces. |
+| `tui.test.tsx` | board shell, detail, interaction wiring, host wiring | 71 | Unit / Collaboration | Board and detail renders, interaction wiring, host wiring, sorting, and width hardening are region-scoped render microtests and one-Act collaboration tests. |
 | `ui-actions.test.ts` | task actions, menus, rules | 51 | Unit / Collaboration | Fake action API; refine tests split by field and abort path. |
 | `ui-model.test.ts` | detail, delivery, sync, loop, quota, stats | 50 | Unit | View models. |
 | `ui-parity.test.ts` | command registry, sync fields, detail sections | 6 | Contract | Cross-surface parity. |
@@ -504,16 +495,9 @@ Only the open items remain here.
    adapter tests. The git, store, process, and filesystem ports are in place;
    the clock port follows them.
 
-### P1 — plugin and GUI
-
-2. A20 (partial): region-scoped render microtests for the remaining task
-   detail GUI render and one shell smoke per surface; bridge/registration
-   collaboration tests, setup-action/board-render splits, and the rules-panel
-   render/action split are landed.
-
 ### P2 — consolidation
 
-3. A13: the board port contract suite replaces the per-member adapter
+2. A13: the board port contract suite replaces the per-member adapter
    forwarding cluster.
 
 ### Sequencing constraints
@@ -521,7 +505,7 @@ Only the open items remain here.
 - The C# port slices have landed the git, store, process, and filesystem ports.
   The clock port remains; it depends on the process port, and A1, A3, A5, A6,
   A8 wait on that chain.
-- The three plugin port slices have landed, so A20 has its seams.
+- The three plugin port slices have landed, and A20 is complete.
 - The contract-suite task has landed, so A8 and A13 have contract-backed
   doubles.
 
@@ -570,7 +554,7 @@ each claimed behavior also has its own assertion.
 
 | Owner (task title) | Scope | State |
 | --- | --- | --- |
-| *Migrate remaining integrated tests to unit, collaboration, and contract tests* | Executes the open A1, A3, A5, A6, A8, and A20 slices in the priority order above. | Umbrella; thirteen completed migrations cover fourteen items (A2, A4, A7, A9, A10, A11, A12, A14, A15, A16, A17, A18, A19, A21), and the A1/A5 finish-guard slice is partial. |
+| *Migrate remaining integrated tests to unit, collaboration, and contract tests* | Executes the open A1, A3, A5, A6, and A8 slices in the priority order above. | Umbrella; fourteen completed migrations cover fifteen items (A2, A4, A7, A9, A10, A11, A12, A14, A15, A16, A17, A18, A19, A20, A21), and the A1/A5 finish-guard slice is partial. |
 | *Complete the git port and remove static git access* | Provides the injectable git seam needed by P0. | Landed. |
 | *Extract board store port and move board construction to composition roots* | Provides the board store seam and composition roots needed by P0. | Landed. |
 | *Add a process port for quota, delivery, and sync* | Provides the process seam needed by P0. | Landed. |
