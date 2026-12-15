@@ -556,13 +556,17 @@ public sealed class DeliveryCoverageTests
     [Fact]
     public void StatusSummaryIncludesDeliveryBaseAndStackMetadata()
     {
+        // Arrange
         using var harness = new Harness();
         var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Doing, title: "parent");
         var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
         _ = harness.Store.Save(StackedDelivery(child, parent));
 
-        var pending = Assert.Single(harness.Board.StatusSummary().DeliveryPending);
+        // Act
+        var summary = harness.Board.StatusSummary();
 
+        // Assert
+        var pending = Assert.Single(summary.DeliveryPending);
         Assert.Equal("fleet/" + parent, pending.BaseBranch);
         Assert.Equal(parent, pending.StackParentId);
         Assert.Equal(2, pending.StackOrder);
@@ -904,26 +908,49 @@ public sealed class DeliveryCoverageTests
     [Fact]
     public void RefreshDeliveryFailsWhenTheRetargetPushFails()
     {
+        // Arrange
         using var harness = new Harness();
         var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Doing, title: "parent");
         _ = harness.Store.Save(Delivery(parent, head: "parent-head", merged: true));
         var child = harness.NewTask(harness.Worktree, branch: null, title: "child");
         _ = harness.Store.Save(StackedDelivery(child, parent));
+        var rebased = false;
         harness.Process.GitHandler = (_, arguments) =>
-            arguments[0] == "push"
+        {
+            if (arguments[0] == "rebase")
+            {
+                rebased = true;
+                return new GitResult(0, string.Empty, string.Empty);
+            }
+
+            return arguments[0] == "push"
                 ? new GitResult(1, string.Empty, "remote rejected")
                 : new GitResult(0, string.Empty, string.Empty);
+        };
+        harness.Process.GitOutputHandler = (_, arguments) => arguments[0] switch
+        {
+            "remote" => GithubRemote,
+            "rev-parse" => rebased ? "rebased-head" : Head,
+            _ => null,
+        };
         Script(
             harness.Process,
             Ok(GithubView(state: "MERGED", headRefOid: "parent-head")),
             Ok(GithubView()));
 
+        // Act
         var error = Assert.Throws<FleetException>(() => harness.Board.RefreshDelivery(child));
 
+        // Assert
         Assert.Equal("delivery_push_failed", error.Code);
         Assert.Contains("remote rejected", error.Message, StringComparison.Ordinal);
+        Assert.Contains("rebase --onto origin/main parent-head", harness.Process.GitCalls);
         Assert.Equal(2, harness.Process.ProviderCalls.Count);
         Assert.Equal(0, RetargetEvents(harness, child));
+        var saved = harness.Store.Get(child)!;
+        Assert.Equal("rebased-head", saved.PendingRetargetHeadSha);
+        Assert.Equal("main", saved.PendingRetargetBaseBranch);
+        Assert.Equal(Head, saved.HeadSha);
     }
 
     [Fact]
@@ -1528,6 +1555,47 @@ public sealed class DeliveryCoverageTests
         Assert.Null(record.LastError);
         Assert.Equal("success", record.ChecksState);
         Assert.NotNull(record.UpdatedAt);
+    }
+
+    [Fact]
+    public void RefreshDeliveryReadsTheClockOnceForAResolvedGithubRefresh()
+    {
+        // Arrange
+        var clock = new SequencedClock();
+        using var harness = new Harness(clock: clock);
+        var id = harness.NewTask(harness.Worktree);
+        _ = harness.Store.Save(Delivery(id));
+        Script(harness.Process, Ok(GithubView(state: "OPEN")));
+        var stamp = FleetTime.Parse("2026-01-02T03:04:05Z")
+                    ?? throw new InvalidOperationException("invalid timestamp");
+        clock.Set(stamp, stamp.AddSeconds(10));
+
+        // Act
+        var record = harness.Board.RefreshDelivery(id);
+
+        // Assert
+        Assert.Equal(FleetTime.Format(stamp), record.UpdatedAt);
+        Assert.Equal(FleetTime.Format(stamp), harness.Store.Get(id)!.UpdatedAt);
+    }
+
+    [Fact]
+    public void RefreshDeliveryDoesNotReadTheClockForAStrictProviderFailure()
+    {
+        // Arrange
+        var clock = new SequencedClock();
+        using var harness = new Harness(clock: clock);
+        var id = harness.NewTask(harness.Worktree);
+        _ = harness.Store.Save(Delivery(id));
+        Script(harness.Process, Fail("github is offline"));
+        clock.FailOnRead = true;
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => harness.Board.MergeDelivery(id));
+
+        // Assert
+        Assert.Equal("delivery_unsafe", error.Code);
+        Assert.Contains("cannot confirm the pull request is open:", error.Message, StringComparison.Ordinal);
+        Assert.Contains("github is offline", error.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -2668,7 +2736,8 @@ public sealed class DeliveryCoverageTests
             bool recordRemote = true,
             Func<string, string?>? readConfig = null,
             IDeliveryReadPort? deliveryRead = null,
-            IDeliveryWritePort? deliveryWrite = null)
+            IDeliveryWritePort? deliveryWrite = null,
+            IClock? clock = null)
         {
             _repo = new RepoFixture();
             if (recordRemote)
@@ -2690,7 +2759,7 @@ public sealed class DeliveryCoverageTests
             Board = new FleetBoard(
                 _repo.Root,
                 new FleetDbContextFactory(_repo.Root),
-                TestClocks.Real(),
+                clock ?? TestClocks.Real(),
                 Config,
                 Process,
                 TestProcesses.Runner(),
@@ -2767,6 +2836,39 @@ public sealed class DeliveryCoverageTests
         public void Dispose() => _repo.Dispose();
     }
 
+    private sealed class SequencedClock : IClock
+    {
+        private readonly Queue<DateTimeOffset> _values = new();
+
+        public bool FailOnRead { get; set; }
+
+        public void Set(params DateTimeOffset[] values)
+        {
+            _values.Clear();
+            foreach (var value in values)
+            {
+                _values.Enqueue(value);
+            }
+        }
+
+        public DateTimeOffset UtcNow
+        {
+            get
+            {
+                if (FailOnRead)
+                {
+                    throw new InvalidOperationException("unexpected clock read");
+                }
+
+                return _values.Count > 0 ? _values.Dequeue() : DateTimeOffset.UnixEpoch;
+            }
+        }
+
+        public void Sleep(TimeSpan duration)
+        {
+        }
+    }
+
     private sealed class InMemoryDeliveryStore : IDeliveryReadPort, IDeliveryWritePort
     {
         private readonly Dictionary<string, DeliveryRecord> _records = new(StringComparer.Ordinal);
@@ -2819,7 +2921,13 @@ public sealed class DeliveryCoverageTests
 
     private sealed class RealGitFakeProvider : IDeliveryProcess
     {
-        private readonly SystemDeliveryProcess _git =
+        private static readonly IReadOnlyDictionary<string, string?> IsolatedGitEnvironment =
+            new Dictionary<string, string?>
+            {
+                ["GIT_CONFIG_COUNT"] = "0",
+            };
+
+        private readonly SystemDeliveryProcess _commands =
             new(new SystemProcessRunner(), new SystemGitProbe());
 
         public Func<string, IReadOnlyList<string>, ProcessResult> ProviderHandler { get; set; } =
@@ -2827,11 +2935,21 @@ public sealed class DeliveryCoverageTests
 
         public List<string> ProviderCalls { get; } = [];
 
-        public GitResult Git(string root, IReadOnlyList<string> arguments) =>
-            _git.Git(root, arguments);
+        public GitResult Git(string root, IReadOnlyList<string> arguments)
+        {
+            var result = ProcessRunner.Run(
+                "git",
+                ["-C", root, .. arguments],
+                root,
+                environment: IsolatedGitEnvironment);
+            return new GitResult(result.ExitCode, result.StdOut.Trim(), result.StdErr.Trim());
+        }
 
-        public string? GitOutput(string root, IReadOnlyList<string> arguments) =>
-            _git.GitOutput(root, arguments);
+        public string? GitOutput(string root, IReadOnlyList<string> arguments)
+        {
+            var result = Git(root, arguments);
+            return result.ExitCode == 0 ? result.StdOut : null;
+        }
 
         public ProcessResult Provider(string command, string root, IReadOnlyList<string> arguments)
         {
@@ -2839,7 +2957,7 @@ public sealed class DeliveryCoverageTests
             return ProviderHandler(command, arguments);
         }
 
-        public bool HasCommand(string command) => command == "gh" || _git.HasCommand(command);
+        public bool HasCommand(string command) => command == "gh" || _commands.HasCommand(command);
     }
 
     private sealed class FakeDeliveryProcess : IDeliveryProcess
@@ -2911,6 +3029,7 @@ public sealed class DeliveryCoverageTests
             GitRunner.Ensure(Root, "init", "-q", "--initial-branch=main");
             GitRunner.Ensure(Root, "config", "user.email", "fleet@example.test");
             GitRunner.Ensure(Root, "config", "user.name", "Fleet Test");
+            GitRunner.Ensure(Root, "config", "commit.gpgsign", "false");
             File.WriteAllText(Path.Combine(Root, "README.md"), "test\n");
             GitRunner.Ensure(Root, "add", "README.md");
             GitRunner.Ensure(Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
@@ -3102,23 +3221,34 @@ public sealed class DeliveryRetargetPlannerTests
         // Arrange - inputs above describe the observed remote and ancestry.
 
         // Act
-        var act = () => DeliveryRetargetPlanner.PushArguments(
-            branch,
-            retarget,
-            remoteHead,
-            ancestorExit,
-            ancestorDetail);
+        string[]? actual = null;
+        FleetException? error = null;
+        try
+        {
+            actual = DeliveryRetargetPlanner.PushArguments(
+                branch,
+                retarget,
+                remoteHead,
+                ancestorExit,
+                ancestorDetail);
+        }
+        catch (FleetException exception)
+        {
+            error = exception;
+        }
 
         // Assert
         if (expected is null)
         {
-            var error = Assert.Throws<FleetException>(act);
-            Assert.Equal("delivery_remote_unreadable", error.Code);
+            Assert.Null(actual);
+            Assert.NotNull(error);
+            Assert.Equal("delivery_remote_unreadable", error!.Code);
             Assert.Contains($"cannot compare remote head {remoteHead} with HEAD: {ancestorDetail}", error.Message, StringComparison.Ordinal);
         }
         else
         {
-            Assert.Equal(expected, act());
+            Assert.Null(error);
+            Assert.Equal(expected, actual);
         }
     }
 
@@ -3140,17 +3270,28 @@ public sealed class DeliveryRetargetPlannerTests
         // Arrange - inputs above describe one ls-remote result.
 
         // Act
-        var act = () => DeliveryRetargetPlanner.ReadRemoteBranchHead("fleet/T-0001", exit, stdout, "boom");
+        string? actual = null;
+        FleetException? error = null;
+        try
+        {
+            actual = DeliveryRetargetPlanner.ReadRemoteBranchHead("fleet/T-0001", exit, stdout, "boom");
+        }
+        catch (FleetException exception)
+        {
+            error = exception;
+        }
 
         // Assert
         if (expectedError is null)
         {
-            Assert.Equal(expectedHead, act());
+            Assert.Null(error);
+            Assert.Equal(expectedHead, actual);
         }
         else
         {
-            var error = Assert.Throws<FleetException>(act);
-            Assert.Equal("delivery_remote_unreadable", error.Code);
+            Assert.Null(actual);
+            Assert.NotNull(error);
+            Assert.Equal("delivery_remote_unreadable", error!.Code);
             Assert.Equal(expectedError, error.Message);
         }
     }
@@ -3279,18 +3420,29 @@ public sealed class DeliveryRetargetPlannerTests
         var parent = Delivery("T-0001") with { Merged = parentMerged, HeadSha = parentHead };
 
         // Act
-        var act = () => DeliveryRetargetPlanner.RetargetBaseSha("T-0002", "T-0001", previous, parent);
+        string? actual = null;
+        FleetException? error = null;
+        try
+        {
+            actual = DeliveryRetargetPlanner.RetargetBaseSha("T-0002", "T-0001", previous, parent);
+        }
+        catch (FleetException exception)
+        {
+            error = exception;
+        }
 
         // Assert
         if (throws)
         {
-            var error = Assert.Throws<FleetException>(act);
-            Assert.Equal("delivery_parent_unknown", error.Code);
+            Assert.Null(actual);
+            Assert.NotNull(error);
+            Assert.Equal("delivery_parent_unknown", error!.Code);
             Assert.Contains("stack parent T-0001 of T-0002 has no recorded base to rebase from", error.Message, StringComparison.Ordinal);
         }
         else
         {
-            Assert.Equal(expected, act());
+            Assert.Null(error);
+            Assert.Equal(expected, actual);
         }
     }
 
@@ -3313,18 +3465,29 @@ public sealed class DeliveryRetargetPlannerTests
         var head = headCase == "same" ? "pending-head" : "other-head";
 
         // Act
-        var act = () => DeliveryRetargetPlanner.ShouldResumeRetarget("T-0001", previous, baseBranch, head);
+        var actual = false;
+        FleetException? error = null;
+        try
+        {
+            actual = DeliveryRetargetPlanner.ShouldResumeRetarget("T-0001", previous, baseBranch, head);
+        }
+        catch (FleetException exception)
+        {
+            error = exception;
+        }
 
         // Assert
         if (headCase == "same" && pendingBase == "other")
         {
-            var error = Assert.Throws<FleetException>(() => { _ = act(); });
-            Assert.Equal("delivery_retarget_base_changed", error.Code);
+            Assert.False(actual);
+            Assert.NotNull(error);
+            Assert.Equal("delivery_retarget_base_changed", error!.Code);
             Assert.Contains("retarget was interrupted after rebasing onto a base other than fleet/T-0001", error.Message, StringComparison.Ordinal);
         }
         else
         {
-            Assert.Equal(expected, act());
+            Assert.Null(error);
+            Assert.Equal(expected, actual);
         }
     }
 
@@ -3363,17 +3526,28 @@ public sealed class DeliveryRetargetPlannerTests
         // Arrange - inputs above describe one merge-base check.
 
         // Act
-        var act = () => DeliveryRetargetPlanner.AfterParentAncestry("main", "parent-head", exit, "boom");
+        var actual = (RetargetAncestry)(-1);
+        FleetException? error = null;
+        try
+        {
+            actual = DeliveryRetargetPlanner.AfterParentAncestry("parent-head", exit, "boom");
+        }
+        catch (FleetException exception)
+        {
+            error = exception;
+        }
 
         // Assert
         if (expectedError is null)
         {
-            Assert.Equal(expectedStep, act().ToString());
+            Assert.Null(error);
+            Assert.Equal(expectedStep, actual.ToString());
         }
         else
         {
-            var error = Assert.Throws<FleetException>(() => { _ = act(); });
-            Assert.Equal("delivery_rebase_failed", error.Code);
+            Assert.Equal((RetargetAncestry)(-1), actual);
+            Assert.NotNull(error);
+            Assert.Equal("delivery_rebase_failed", error!.Code);
             Assert.Equal(expectedError, error.Message);
         }
     }
@@ -3880,7 +4054,7 @@ public sealed class DeliveryRefreshMapperTests
             """);
 
         // Act
-        var mapped = DeliveryRefreshMapper.MapGithub(json, previous, Now, requireOpen: true);
+        var mapped = DeliveryRefreshMapper.MapGithub(json, previous, () => Now, requireOpen: true);
 
         // Assert
         Assert.Equal("https://github.com/acme/repo/pull/8", mapped.Url);
@@ -3902,7 +4076,7 @@ public sealed class DeliveryRefreshMapperTests
         var json = Json("""{"state":"CLOSED","mergedAt":null,"mergeCommit":null}""");
 
         // Act
-        var mapped = DeliveryRefreshMapper.MapGithub(json, previous, Now, requireOpen: false);
+        var mapped = DeliveryRefreshMapper.MapGithub(json, previous, () => Now, requireOpen: false);
 
         // Assert
         Assert.True(mapped.Closed);
@@ -3923,7 +4097,7 @@ public sealed class DeliveryRefreshMapperTests
         var json = Json("""{"state":"MERGED","mergedAt":"2026-01-01T00:00:00Z","mergeCommit":{"oid":"merge-sha"}}""");
 
         // Act
-        var mapped = DeliveryRefreshMapper.MapGithub(json, previous, Now, requireOpen: true);
+        var mapped = DeliveryRefreshMapper.MapGithub(json, previous, () => Now, requireOpen: true);
 
         // Assert
         Assert.True(mapped.Merged);
@@ -3940,7 +4114,7 @@ public sealed class DeliveryRefreshMapperTests
         var json = Json("""{"state":"MERGED","mergedAt":null,"mergeCommit":"not-an-object"}""");
 
         // Act
-        var mapped = DeliveryRefreshMapper.MapGithub(json, previous, Now, requireOpen: true);
+        var mapped = DeliveryRefreshMapper.MapGithub(json, previous, () => Now, requireOpen: true);
 
         // Assert
         Assert.True(mapped.Merged);
@@ -3963,7 +4137,7 @@ public sealed class DeliveryRefreshMapperTests
         var json = Json($$"""{"state":{{(state is null ? "null" : JsonSerializer.Serialize(state))}}}""");
 
         // Act
-        var act = () => DeliveryRefreshMapper.MapGithub(json, previous, Now, requireOpen: true);
+        var act = () => DeliveryRefreshMapper.MapGithub(json, previous, () => Now, requireOpen: true);
 
         // Assert
         if (expectedCode is null)
@@ -4467,7 +4641,7 @@ public sealed class DeliveryRefreshMapperTests
             requireOpen,
             failOnProviderError,
             "boom",
-            Now);
+            () => Now);
 
         // Assert
         if (expectedCode is not null)

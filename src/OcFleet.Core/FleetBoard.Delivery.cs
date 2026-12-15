@@ -739,7 +739,6 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             worktree,
             ["merge-base", "--is-ancestor", parentHead, "HEAD"]);
         var step = DeliveryRetargetPlanner.AfterParentAncestry(
-            baseBranch,
             parentHead,
             ancestor.ExitCode,
             ancestor.Detail);
@@ -1120,14 +1119,14 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
                 requireOpen,
                 failOnProviderError,
                 result.Combined,
-                FleetTime.Format(_clock.UtcNow));
+                () => FleetTime.Format(_clock.UtcNow));
         }
 
         using var document = DeliveryRefreshMapper.ParseJson(result.StdOut, "gh pr view");
         return DeliveryRefreshMapper.MapGithub(
             document.RootElement,
             record,
-            FleetTime.Format(_clock.UtcNow),
+            () => FleetTime.Format(_clock.UtcNow),
             requireOpen);
     }
 
@@ -1146,7 +1145,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
                 requireOpen,
                 failOnProviderError,
                 result.Combined,
-                FleetTime.Format(_clock.UtcNow));
+                () => FleetTime.Format(_clock.UtcNow));
         }
 
         using var document = DeliveryRefreshMapper.ParseJson(result.StdOut, "glab mr view");
@@ -1568,7 +1567,6 @@ internal static class DeliveryRetargetPlanner
     }
 
     public static RetargetAncestry AfterParentAncestry(
-        string baseBranch,
         string parentHead,
         int exitCode,
         string detail)
@@ -1748,7 +1746,7 @@ internal static class DeliveryRefreshMapper
         bool requireOpen,
         bool failOnProviderError,
         string detail,
-        string now)
+        Func<string> now)
     {
         if (requireOpen)
         {
@@ -1767,14 +1765,14 @@ internal static class DeliveryRefreshMapper
         return record with
         {
             LastError = detail,
-            UpdatedAt = now,
+            UpdatedAt = now(),
         };
     }
 
     public static DeliveryRecord MapGithub(
         JsonElement item,
         DeliveryRecord record,
-        string now,
+        Func<string> now,
         bool requireOpen)
     {
         var checks = ReadChecks(item);
@@ -1812,7 +1810,7 @@ internal static class DeliveryRefreshMapper
             Mergeable = Text(item, "mergeable"),
             MergeState = Text(item, "mergeStateStatus"),
             Merged = merged,
-            MergedAt = merged ? mergedAt ?? now : null,
+            MergedAt = merged ? mergedAt ?? now() : null,
             MergeSha = mergeSha,
             Closed = closed,
         }, record);
