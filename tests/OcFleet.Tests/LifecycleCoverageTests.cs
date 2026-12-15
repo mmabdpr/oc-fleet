@@ -402,6 +402,34 @@ public sealed class LifecycleCoverageTests
             git.RunCalls.Select(call => call.Arguments));
     }
 
+    // Boundary kind (R-0003): one-Act collaboration regression through
+    // injected git and filesystem ports. Two boards sharing the real SQLite
+    // file race to claim two ready tasks; a duplicated claim would collapse
+    // the distinct ids or overfill the Doing count.
+    [Fact]
+    public async Task ConcurrentClaimsDoNotDuplicateATaskThroughInjectedPorts()
+    {
+        // Arrange
+        using var repo = new Repo();
+        Configure(repo.Root, config => config.Wip.Doing = 2);
+        var first = OpenClaimBoard(repo.Root, new ClaimGit(), new ClaimFileSystem());
+        _ = AddReady(first, "parallel one");
+        _ = AddReady(first, "parallel two");
+        var second = OpenClaimBoard(repo.Root, new ClaimGit(), new ClaimFileSystem());
+
+        // Act
+        var claimed = await Task.WhenAll(
+            Task.Run(() => first.ClaimNext("worker-1")),
+            Task.Run(() => second.ClaimNext("worker-2")));
+
+        // Assert
+        Assert.All(claimed, task => Assert.NotNull(task));
+        Assert.Equal(
+            2,
+            claimed.Select(task => task!.Id).Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(2, first.StatusSummary().Counts.Doing);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -2210,13 +2238,6 @@ public sealed class LifecycleCoverageTests
         database.SaveChanges();
     }
 
-    private static string CreateConflictingWorktree(string root, FleetTask task)
-    {
-        var path = Path.Combine(root, ".fleet", "conflict-" + task.Id);
-        GitRunner.Ensure(root, "worktree", "add", "-b", FleetBoard.BranchName(task.Id), path, "HEAD");
-        return path;
-    }
-
     private static string InitRepository(string path)
     {
         Directory.CreateDirectory(path);
@@ -3473,16 +3494,15 @@ public sealed class WorktreeRulesTests
             : Path.Combine(root, worktreeDir, suffix);
 
         // Act
+        string? resolved = null;
         var error = Record.Exception(
-            () => _ = WorktreeRules.ResolveManagedPath(root, worktreeDir, candidate));
+            () => resolved = WorktreeRules.ResolveManagedPath(root, worktreeDir, candidate));
 
         // Assert
         if (allowed)
         {
             Assert.Null(error);
-            Assert.Equal(
-                Path.GetFullPath(candidate),
-                WorktreeRules.ResolveManagedPath(root, worktreeDir, candidate));
+            Assert.Equal(Path.GetFullPath(candidate), resolved);
         }
         else
         {

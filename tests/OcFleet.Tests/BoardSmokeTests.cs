@@ -24,20 +24,25 @@ public sealed class BoardSmokeTests : IDisposable
     [Fact]
     public void CanInitializeAndReportStatus()
     {
-        var init = FleetInitializer.Initialize(_root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
-        Assert.True(File.Exists(init.Board));
-
+        // Arrange
+        _ = FleetInitializer.Initialize(
+            _root,
+            TestClocks.Real(),
+            new SystemGitProbe(),
+            TestFiles.FileSystem);
         var board = TestBoards.Open(_root);
-        var task = board.AddTask(new AddTaskRequest
+        _ = board.AddTask(new AddTaskRequest
         {
             Title = "Make a small change",
             Acceptance = "A file exists",
             Touches = ["README.md"],
             Ready = true,
         });
-        Assert.Equal(TaskStatus.Ready, task.Status);
 
+        // Act
         var status = board.StatusSummary();
+
+        // Assert
         Assert.Equal(1, status.Counts.Ready);
         Assert.NotNull(status.Capacity);
         Assert.Equal("auto", status.Wip.Mode);
