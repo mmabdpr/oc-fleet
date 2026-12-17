@@ -15,6 +15,7 @@ import {
 import { homedir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
+import type { AttachmentSource, AttachmentSourceEntry } from "./attachment-capture.ts"
 
 /** Narrow readable stream the engine client consumes. */
 export type EngineProcessStream = {
@@ -122,6 +123,7 @@ export type SessionRecord = {
 export type SessionMessage = {
     readonly type: string
     readonly text: string
+    readonly files?: readonly AttachmentSourceEntry[]
     readonly tokens?: {
         readonly input?: number
         readonly cache?: { readonly read?: number }
@@ -271,6 +273,32 @@ export function createSessionClient(host: SessionHost): SessionClient {
         },
     }
     return { ...query, ...command }
+}
+
+/**
+ * Adapt the current session's user-message attachments to the narrow
+ * attachment-source read port. Only `session.context` is read; non-user
+ * messages are ignored and URI paths are never opened.
+ */
+export function createSessionAttachmentSource(
+    query: Pick<SessionQuery, "context">,
+    sessionID: string,
+): AttachmentSource {
+    return {
+        async read() {
+            const messages = await query.context(sessionID)
+            const entries: AttachmentSourceEntry[] = []
+            for (const message of messages) {
+                if (message.type !== "user") {
+                    continue
+                }
+                for (const file of message.files ?? []) {
+                    entries.push(file)
+                }
+            }
+            return entries
+        },
+    }
 }
 
 export function nodeSpawn(command: string, args: readonly string[], options: EngineSpawnOptions): EngineProcess {
