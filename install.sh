@@ -95,6 +95,37 @@ replace_dir() {
   swap_dest=""
 }
 
+# Confirm a packaged or installed plugin exposes the Psychoscript GUI manifest
+# through its package export. The installed plugin runs from its own folder, so
+# the manifest must travel with the package rather than resolve to a checkout.
+verify_gui_package() {
+  local plugin_dir="$1"
+  if [ ! -f "$plugin_dir/gui/plugin.toml" ]; then
+    echo "install: plugin package at $plugin_dir is missing gui/plugin.toml" >&2
+    return 1
+  fi
+  node -e '
+    const fs = require("node:fs")
+    const path = require("node:path")
+    const { createRequire } = require("node:module")
+    const root = process.argv[1]
+    const manifest = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"))
+    const expected = path.resolve(root, "gui", "plugin.toml")
+    if (!manifest.exports || manifest.exports["./gui-experimental"] !== "./gui/plugin.toml") {
+      throw new Error("package.json does not export ./gui-experimental as ./gui/plugin.toml")
+    }
+    const resolved = createRequire(path.join(root, "package.json")).resolve(
+      `${manifest.name}/gui-experimental`,
+    )
+    if (
+      !fs.existsSync(resolved) ||
+      fs.realpathSync(resolved) !== fs.realpathSync(expected)
+    ) {
+      throw new Error(`./gui-experimental resolved to ${resolved} instead of ${expected}`)
+    }
+  ' "$plugin_dir"
+}
+
 remove_stale_install_dirs
 
 echo "publishing the oc-fleet engine…"
@@ -117,6 +148,8 @@ fi
 cp "$repo/plugin/package.json" "$repo/plugin/package-lock.json" "$release_dir/plugin/"
 cp -R "$repo/plugin/src" "$release_dir/plugin/src"
 cp -R "$repo/plugin/dist" "$release_dir/plugin/dist"
+cp -R "$repo/plugin/gui" "$release_dir/plugin/gui"
+verify_gui_package "$release_dir/plugin"
 (cd "$release_dir/plugin" && npm ci --omit=dev --no-audit --no-fund)
 if [ -d "$repo/artifacts/engine" ]; then
   cp -R "$repo/artifacts/engine/." "$release_dir/engine/"
@@ -133,6 +166,7 @@ cp "$release_archive" "$installed_release_archive"
 
 echo "installing the OpenCode plugin…"
 replace_dir "$release_dir/plugin" "$plugin_install_dir" "$config_dir"
+verify_gui_package "$plugin_install_dir"
 
 engine_installed=0
 if [ -f "$release_dir/engine/oc-fleet-engine.dll" ]; then
