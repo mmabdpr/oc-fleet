@@ -334,6 +334,79 @@ Reviewers reject a test that cannot be classified, a collaboration test whose
 stub has no corresponding contract test, a mock of an unowned type, and an
 integrated test used for our own basic correctness.
 
+## Real TUI interaction harness
+
+The TUI interaction harness drives the actual plugin TUI through a real
+pseudoterminal and terminal emulator. It exists for interaction behavior that a
+jsdom render test cannot observe: mouse press and release routing, host dialog
+dismissal, keyboard dispatch through the OpenTUI key handler, focus changes, and
+layout-dependent clicks. Mouse, keyboard, focus, popover, panel, and sorting
+changes need interaction-level coverage here; unit and component tests remain
+the first place for state and collaboration coverage.
+
+The harness lives under `plugin/test/e2e/`:
+
+- `harness/input.ts` encodes terminal keyboard bytes and SGR mouse press/release
+  sequences (`M` for press, `m` for release) at 1-based terminal cells.
+- `harness/pty.ts` defines the owned `TerminalProcess` port and the
+  `@lydell/node-pty` adapter that spawns a process on a real PTY.
+- `harness/screen.ts` defines the owned `TerminalScreen` port and the
+  `@xterm/headless` adapter that parses PTY output into a readable screen,
+  answers terminal capability queries, and locates text with 1-based cell
+  coordinates.
+- `harness/terminal-host.ts` is the composition root: it launches the host
+  fixture with the local Bun runtime, connects the PTY and terminal emulator,
+  and exposes `press`, `release`, `click`, `key`, `waitForText`, and
+  `waitForTextGone` helpers.
+- `fixtures/tui-host.tsx` is the terminal host fixture. It creates a real
+  OpenTUI/Solid renderer, supplies the narrow OpenCode host surface the plugin
+  uses, runs the real plugin `setup`, and renders the plugin's
+  `session.panel` slot claim. Its host dialog overlay mimics the real host's
+  behavior: a dialog opened by a mouse press receives the matching release and
+  dismisses. The fixture does not reimplement board rendering or sorting.
+- `tui-interaction.test.tsx` contains the true external-boundary integration
+  tests. They assert observable terminal output: the sort dialog stays open
+  after a full press and release, a press alone does not open it, selecting an
+  option with the mouse or keyboard applies the sort and changes card order,
+  and a keyboard shortcut toggles the board view.
+- `harness.test.tsx` contains state-based unit tests for input encoding and
+  screen text lookup. `terminal-host.test.tsx` contains collaboration tests for
+  the harness composition root using the owned process and screen ports; the
+  real adapters are exercised by the integration tests above.
+
+The sort-menu mouse-release regression is reproduced by the host dialog
+contract: dialog-opening controls must act on mouse release. If a control opens
+a dialog on mouse press, the matching release lands on the newly opened dialog
+or its backdrop and dismisses it, so the dialog is gone after a full click. The
+integration test clicks the column sort label and asserts the dialog remains
+visible after the release. Deterministic press-only and press-plus-release
+coverage for the same behavior lives in `plugin/test/tui.test.tsx` as
+collaboration and state-based render tests, so the fast plugin suite localizes
+the behavior while the PTY test proves the real terminal path.
+
+### Running the harness
+
+The harness uses dev dependencies installed by `npm ci` in `plugin/`: the
+`bun` package supplies a local Bun binary (OpenTUI requires a runtime with its
+native FFI support; the harness does not require a global Bun install),
+`@lydell/node-pty` supplies the PTY adapter, and `@xterm/headless` supplies the
+terminal emulator. No terminal application or display server is needed.
+
+Run the interaction harness from the plugin directory:
+
+```sh
+cd plugin
+npm ci
+npm run test:e2e
+```
+
+`npm run test:e2e` runs the harness unit, collaboration, and real-terminal
+integration tests. `npm run test:jsx` also runs every `test/**/*.test.tsx` file,
+including `test/e2e`, and `npm run test:coverage` runs the same Vitest suite as
+part of the coverage gate. The plugin CI job invokes both `npm run test:jsx`
+and `npm run test:coverage`, so the real-terminal interaction tests run
+automatically in CI without a separate workflow.
+
 ## Primary sources
 
 Both series are by J.B. Rainsberger and are hosted on

@@ -1,0 +1,279 @@
+import { describe, expect, it } from "vitest"
+import { launchTuiHost } from "./harness/terminal-host.ts"
+import type { TerminalExit, TerminalProcess, TerminalSpawnOptions } from "./harness/pty.ts"
+import { findTextInLines, type ScreenPoint, type TerminalScreen } from "./harness/screen.ts"
+
+// Collaboration tests for the harness composition root. The owned process and
+// screen ports are exercised against the real PTY and terminal emulator in
+// tui-interaction.test.tsx.
+
+function createFakeProcess() {
+    const writes: string[] = []
+    const dataListeners = new Set<(data: string) => void>()
+    const exitListeners = new Set<(event: TerminalExit) => void>()
+    let killed = false
+    const process: TerminalProcess = {
+        write(data) {
+            writes.push(data)
+        },
+        onData(listener) {
+            dataListeners.add(listener)
+            return () => dataListeners.delete(listener)
+        },
+        onExit(listener) {
+            exitListeners.add(listener)
+            return () => exitListeners.delete(listener)
+        },
+        kill() {
+            killed = true
+            for (const listener of [...exitListeners]) listener({ exitCode: 0 })
+        },
+    }
+    return {
+        process,
+        writes,
+        emitData(data: string) {
+            for (const listener of [...dataListeners]) listener(data)
+        },
+        emitExit(event: TerminalExit) {
+            for (const listener of [...exitListeners]) listener(event)
+        },
+        isKilled: () => killed,
+    }
+}
+
+function createFakeScreen(initialLines: string[] = []) {
+    let lines = initialLines
+    let responseWriter: ((data: string) => void) | undefined
+    let disposed = false
+    const feeds: string[] = []
+    const screen: TerminalScreen = {
+        feed(data) {
+            feeds.push(data)
+        },
+        async flush() {},
+        lines: () => lines,
+        text: () => lines.join("\n"),
+        find(needle, occurrence) {
+            return findTextInLines(lines, needle, occurrence)
+        },
+        dispose() {
+            disposed = true
+        },
+    }
+    return {
+        screen,
+        setResponseWriter(writer: (data: string) => void) {
+            responseWriter = writer
+        },
+        respond(data: string) {
+            responseWriter?.(data)
+        },
+        setLines(next: string[]) {
+            lines = next
+        },
+        feeds,
+        isDisposed: () => disposed,
+    }
+}
+
+function launchWithFakes(options: { cols?: number; rows?: number } = {}, initialLines: string[] = []) {
+    const fakeProcess = createFakeProcess()
+    const fakeScreen = createFakeScreen(initialLines)
+    let capturedSpawn: TerminalSpawnOptions | undefined
+    let capturedSize: { cols: number; rows: number } | undefined
+    const host = launchTuiHost(options, {
+        spawnProcess: (spawnOptions) => {
+            capturedSpawn = spawnOptions
+            return fakeProcess.process
+        },
+        createScreen: (size, writeResponse) => {
+            capturedSize = size
+            fakeScreen.setResponseWriter(writeResponse)
+            return fakeScreen.screen
+        },
+    })
+    return {
+        host,
+        fakeProcess,
+        fakeScreen,
+        spawnOptions: () => capturedSpawn,
+        screenSize: () => capturedSize,
+    }
+}
+
+describe("terminal host orchestration (collaboration tests)", () => {
+    it("launches the Bun fixture with terminal environment and viewport size", async () => {
+        // Arrange
+        const fakeProcess = createFakeProcess()
+        const fakeScreen = createFakeScreen()
+        let spawnOptions: TerminalSpawnOptions | undefined
+        let screenSize: { cols: number; rows: number } | undefined
+
+        // Act
+        const host = launchTuiHost(
+            { cols: 80, rows: 24 },
+            {
+                spawnProcess: (options) => {
+                    spawnOptions = options
+                    return fakeProcess.process
+                },
+                createScreen: (size, writeResponse) => {
+                    screenSize = size
+                    fakeScreen.setResponseWriter(writeResponse)
+                    return fakeScreen.screen
+                },
+            },
+        )
+
+        // Assert
+        try {
+            expect(spawnOptions).toBeDefined()
+            expect(spawnOptions!.command).toMatch(/node_modules[\\/]\.bin[\\/]bun$/)
+            expect(spawnOptions!.args).toEqual([
+                "--preload",
+                "@opentui/solid/preload",
+                expect.stringMatching(/test[\\/]e2e[\\/]fixtures[\\/]tui-host\.tsx$/),
+            ])
+            expect(spawnOptions!.env.TERM).toBe("xterm-256color")
+            expect(spawnOptions!.env.TUI_HOST_COLS).toBe("80")
+            expect(spawnOptions!.env.TUI_HOST_ROWS).toBe("24")
+            expect(spawnOptions!.cols).toBe(80)
+            expect(spawnOptions!.rows).toBe(24)
+            expect(screenSize).toEqual({ cols: 80, rows: 24 })
+        } finally {
+            await host.dispose()
+        }
+    })
+
+    it("feeds process output into the terminal screen", () => {
+        // Arrange
+        const setup = launchWithFakes()
+
+        // Act
+        setup.fakeProcess.emitData("board output")
+
+        // Assert
+        expect(setup.fakeScreen.feeds).toEqual(["board output"])
+    })
+
+    it("writes terminal query replies back to the process", () => {
+        // Arrange
+        const setup = launchWithFakes()
+
+        // Act
+        setup.fakeScreen.respond("terminal reply")
+
+        // Assert
+        expect(setup.fakeProcess.writes).toEqual(["terminal reply"])
+    })
+
+    it("writes a click as a press and release at the screen cell", () => {
+        // Arrange
+        const setup = launchWithFakes()
+
+        // Act
+        setup.host.click({ column: 5, row: 2 })
+
+        // Assert
+        expect(setup.fakeProcess.writes).toEqual(["\x1b[<0;5;2M\x1b[<0;5;2m"])
+    })
+
+    it("writes a named key as a terminal escape sequence", () => {
+        // Arrange
+        const setup = launchWithFakes()
+
+        // Act
+        setup.host.key("down")
+
+        // Assert
+        expect(setup.fakeProcess.writes).toEqual(["\x1b[B"])
+    })
+
+    it("waits for text and returns its screen cell", async () => {
+        // Arrange
+        const setup = launchWithFakes({}, ["Fleet board", "Ready"])
+
+        // Act
+        const point: ScreenPoint = await setup.host.waitForText("Ready")
+
+        // Assert
+        expect(point).toEqual({ column: 1, row: 2 })
+    })
+
+    it("times out while waiting for text that never appears", async () => {
+        // Arrange
+        const setup = launchWithFakes({}, ["Fleet board"])
+
+        // Act
+        const waiting = setup.host.waitForText("Ready", 0, 10)
+
+        // Assert
+        await expect(waiting).rejects.toThrow(/Timed out waiting for "Ready"/)
+    })
+
+    it("times out while waiting for text that never disappears", async () => {
+        // Arrange
+        const setup = launchWithFakes({}, ["Fleet board"])
+
+        // Act
+        const waiting = setup.host.waitForTextGone("Fleet board", 10)
+
+        // Assert
+        await expect(waiting).rejects.toThrow(/Timed out waiting for "Fleet board" to disappear/)
+    })
+
+    it("reports an exited process while waiting for text", async () => {
+        // Arrange
+        const setup = launchWithFakes({}, ["Fleet board"])
+        setup.fakeProcess.emitExit({ exitCode: 2 })
+
+        // Act
+        const waiting = setup.host.waitForText("Ready", 0, 100)
+
+        // Assert
+        await expect(waiting).rejects.toThrow(/exited with code 2/)
+    })
+
+    it("kills the process and disposes the screen on shutdown", async () => {
+        // Arrange
+        const setup = launchWithFakes()
+
+        // Act
+        await setup.host.dispose()
+
+        // Assert
+        expect(setup.fakeProcess.isKilled()).toBe(true)
+        expect(setup.fakeScreen.isDisposed()).toBe(true)
+    })
+
+    it("selects the Windows Bun shim on win32", async () => {
+        // Arrange
+        const fakeProcess = createFakeProcess()
+        const fakeScreen = createFakeScreen()
+        let spawnOptions: TerminalSpawnOptions | undefined
+
+        // Act
+        const host = launchTuiHost(
+            { platform: "win32" },
+            {
+                spawnProcess: (options) => {
+                    spawnOptions = options
+                    return fakeProcess.process
+                },
+                createScreen: (_size, writeResponse) => {
+                    fakeScreen.setResponseWriter(writeResponse)
+                    return fakeScreen.screen
+                },
+            },
+        )
+
+        // Assert
+        try {
+            expect(spawnOptions).toBeDefined()
+            expect(spawnOptions!.command).toMatch(/node_modules[\\/]\.bin[\\/]bun\.cmd$/)
+        } finally {
+            await host.dispose()
+        }
+    })
+})
