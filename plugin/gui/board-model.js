@@ -1,0 +1,554 @@
+/* global module */
+
+// Pure read-model and projection helpers for the board GUI. Sorting mirrors
+// the shared TUI/GUI sort model in plugin/src/ui-model.ts; a parity contract
+// test keeps both surfaces on the same observable semantics. This module has
+// no host, storage, or transport side effects.
+
+const BOARD_COLUMNS = Object.freeze([
+    { id: "backlog", title: "Backlog" },
+    { id: "ready", title: "Ready" },
+    { id: "doing", title: "Doing" },
+    { id: "review", title: "Review" },
+    { id: "blocked", title: "Blocked" },
+    { id: "done", title: "Done" },
+    { id: "cancelled", title: "Cancelled" },
+])
+
+const SORT_CHOICES = Object.freeze([
+    { id: "default", label: "Default order", short: "Sort" },
+    { id: "priority", label: "Priority", short: "P" },
+    { id: "created", label: "Created time", short: "Created" },
+    { id: "updated", label: "Last changed", short: "Changed" },
+    { id: "completed", label: "Completed time", short: "Done" },
+    { id: "started", label: "Started working", short: "Started" },
+    { id: "title", label: "Title", short: "Title" },
+    { id: "size", label: "Size", short: "Size" },
+])
+
+const COLUMN_SORT_CHOICES = Object.freeze({
+    backlog: Object.freeze(["default", "priority", "created", "updated", "title", "size"]),
+    ready: Object.freeze(["default", "priority", "created", "updated", "title", "size"]),
+    doing: Object.freeze(["default", "priority", "created", "updated", "started", "title", "size"]),
+    review: Object.freeze(["default", "priority", "created", "updated", "started", "title", "size"]),
+    blocked: Object.freeze(["default", "priority", "created", "updated", "started", "title", "size"]),
+    done: Object.freeze(["default", "priority", "created", "updated", "completed", "started", "title", "size"]),
+    cancelled: Object.freeze(["default", "priority", "created", "updated", "started", "title", "size"]),
+    archived: Object.freeze(["default", "priority", "created", "updated", "completed", "started", "title", "size"]),
+})
+
+const SIZE_RANK = Object.freeze({ XS: 0, S: 1, M: 2, L: 3 })
+const DEFAULT_SORT = Object.freeze({ key: "updated", direction: "desc" })
+const EMPTY_DETAIL = Object.freeze({ id: "", task: null, history: Object.freeze([]), loading: false, error: "" })
+const EMPTY_RULES = Object.freeze({ open: false, rules: Object.freeze([]), loading: false, error: "" })
+
+function sortKeyLabel(choice) {
+    const item = SORT_CHOICES.find((entry) => entry.id === choice)
+    return item ? item.label : "Default order"
+}
+
+function sortKeyShort(choice) {
+    const item = SORT_CHOICES.find((entry) => entry.id === choice)
+    return item ? item.short : "Sort"
+}
+
+function defaultDirection(key) {
+    switch (key) {
+        case "created":
+        case "updated":
+        case "completed":
+        case "started":
+            return "desc"
+        default:
+            return "asc"
+    }
+}
+
+function otherDirection(direction) {
+    return direction === "asc" ? "desc" : "asc"
+}
+
+function directionGlyph(direction) {
+    return direction === "asc" ? "↑" : "↓"
+}
+
+function columnSort(sorts, column) {
+    return sorts ? sorts[column] : undefined
+}
+
+function sortValue(task, key) {
+    switch (key) {
+        case "priority":
+            return Number.isFinite(task.priority) ? task.priority : undefined
+        case "created":
+            return task.created_at || undefined
+        case "updated":
+            return task.updated_at || undefined
+        case "completed":
+            return task.completed_at || undefined
+        case "started":
+            return task.started_at || undefined
+        case "title":
+            return task.title.toLowerCase()
+        case "size":
+            return SIZE_RANK[task.size]
+        default:
+            return undefined
+    }
+}
+
+function compareValues(left, right, direction) {
+    if (left === undefined) return right === undefined ? 0 : 1
+    if (right === undefined) return -1
+    let comparison
+    if (typeof left === "number" && typeof right === "number") comparison = left - right
+    else if (String(left) < String(right)) comparison = -1
+    else if (String(left) > String(right)) comparison = 1
+    else comparison = 0
+    const normalized = comparison < 0 ? -1 : comparison > 0 ? 1 : 0
+    return direction === "asc" ? normalized : -normalized
+}
+
+function compareTasks(left, right, sort) {
+    const comparison = compareValues(sortValue(left, sort.key), sortValue(right, sort.key), sort.direction)
+    if (comparison !== 0) return comparison
+    if (left.id < right.id) return -1
+    return left.id > right.id ? 1 : 0
+}
+
+function sortTasks(tasks, sort) {
+    if (!sort) return [...tasks]
+    return [...tasks].sort((left, right) => compareTasks(left, right, sort))
+}
+
+function withColumnSort(sorts, column, sort) {
+    if (!sort) {
+        const next = { ...sorts }
+        delete next[column]
+        return next
+    }
+    return { ...sorts, [column]: sort }
+}
+
+function toggledColumnSorts(sorts, column) {
+    const sort = sorts[column]
+    if (!sort) return sorts
+    return { ...sorts, [column]: { ...sort, direction: otherDirection(sort.direction) } }
+}
+
+function sortedColumns(sort, existing) {
+    const next = {}
+    for (const column of [...Object.keys(COLUMN_SORT_CHOICES), ...Object.keys(existing)]) {
+        next[column] = { ...sort }
+    }
+    return next
+}
+
+function defaultSortState() {
+    return { sync: true, active: { ...DEFAULT_SORT }, columns: sortedColumns(DEFAULT_SORT, {}) }
+}
+
+function applyColumnSort(state, column, choice, direction) {
+    if (choice === "default") {
+        if (state.sync) return { ...state, active: undefined, columns: {} }
+        return { ...state, active: undefined, columns: withColumnSort(state.columns, column) }
+    }
+    const sort = { key: choice, direction: direction || defaultDirection(choice) }
+    if (state.sync) return { ...state, active: sort, columns: sortedColumns(sort, state.columns) }
+    return { ...state, active: sort, columns: withColumnSort(state.columns, column, sort) }
+}
+
+function flipColumnSort(state, column) {
+    const current = columnSort(state.columns, column)
+    if (!current) return state
+    const sort = { ...current, direction: otherDirection(current.direction) }
+    if (state.sync) return { ...state, active: sort, columns: sortedColumns(sort, state.columns) }
+    return { ...state, active: sort, columns: withColumnSort(state.columns, column, sort) }
+}
+
+function toggleSortSync(state) {
+    if (state.sync) return { ...state, sync: false }
+    if (!state.active) return { ...state, sync: true, columns: {} }
+    return { ...state, sync: true, columns: sortedColumns(state.active, state.columns) }
+}
+
+function sortChoiceOptions(column) {
+    let allowed
+    if (column !== undefined) {
+        allowed = COLUMN_SORT_CHOICES[column] || SORT_CHOICES.map((item) => item.id)
+    }
+    return SORT_CHOICES.filter((item) => !allowed || allowed.includes(item.id)).map(({ id, label }) => ({
+        id,
+        label,
+    }))
+}
+
+function sortDirectionOptions() {
+    return [
+        { id: "asc", label: "Ascending ↑" },
+        { id: "desc", label: "Descending ↓" },
+    ]
+}
+
+function message(error) {
+    if (error instanceof Error) return error.message
+    if (typeof error === "object" && error !== null && "message" in error) return String(error.message)
+    return String(error)
+}
+
+function visibleTasks(tasks, status, filter) {
+    const query = filter.trim().toLowerCase()
+    return tasks.filter((task) => {
+        if (task.status !== status) return false
+        if (query.length === 0) return true
+        const haystack = `${task.id} ${task.title} ${task.owner || ""}`.toLowerCase()
+        return haystack.includes(query)
+    })
+}
+
+function statusTone(status) {
+    switch (status) {
+        case "doing":
+            return "#61afef"
+        case "review":
+            return "#c678dd"
+        case "done":
+            return "#98c379"
+        case "blocked":
+            return "#e06c75"
+        case "cancelled":
+            return "#777"
+        default:
+            return "#d19a66"
+    }
+}
+
+function riskColor(risk) {
+    switch (risk) {
+        case "high":
+            return "#e06c75"
+        case "low":
+            return "#98c379"
+        default:
+            return "#d19a66"
+    }
+}
+
+function countsLine(status) {
+    const paused = status.paused ? `PAUSED${status.paused_reason ? ` · ${status.paused_reason}` : ""} · ` : ""
+    const counts = status.counts || {}
+    return `${paused}${counts.ready || 0} ready · ${counts.doing || 0} doing · ${counts.review || 0} review · ${counts.blocked || 0} blocked · ${counts.done || 0} done`
+}
+
+function loadLine(status) {
+    const wip = status.wip || {}
+    const capacity = status.capacity || {}
+    return `load ${wip.load || 0}/${wip.max_load || 0} (${wip.mode || "auto"}) · ${capacity.reason || ""}`
+}
+
+function tickLine(status, loop) {
+    const reasons = status.reasons && status.reasons.length ? ` · ${status.reasons.join("; ")}` : ""
+    const loopText = loop && loop.session ? ` · loop ${loop.running ? "running" : "idle"}` : ""
+    if (status.paused) {
+        const pausedReason = status.paused_reason ? `: ${status.paused_reason}` : ""
+        const pausedReasons = status.paused_reason ? "" : reasons
+        return `needs tick: suppressed (paused${pausedReason})${pausedReasons}${loopText}`
+    }
+    return `needs tick: ${status.needs_tick ? "yes" : "no"}${reasons}${loopText}`
+}
+
+function coordinatorId(loop, sessionId) {
+    const parent = loop && loop.parent
+    return parent && parent !== sessionId ? parent : ""
+}
+
+function coordinatorLabel(loop, sessionId, openLabel, backLabel) {
+    return loop && loop.session === sessionId ? backLabel : openLabel
+}
+
+function deliveryStack(delivery) {
+    if (!delivery || !delivery.stack_parent_id) return ""
+    const base = delivery.base_branch ? `base ${delivery.base_branch}` : "base ?"
+    const order = delivery.stack_order ? `#${delivery.stack_order}` : "#?"
+    return `${base} · stack ${delivery.stack_parent_id} ${order}`
+}
+
+function detailMetaRows(task) {
+    const delivery = task.delivery
+    const checks = delivery
+        ? `${delivery.checks_passing || 0}/${delivery.checks_total || 0} passing · ${delivery.checks_pending || 0} pending · ${delivery.checks_failing || 0} failing`
+        : "—"
+    const merged = delivery && delivery.merged ? "merged" : "—"
+    return [
+        ["Priority", `P${task.priority}`],
+        ["Size", task.size || "—"],
+        ["Risk", task.risk || "—"],
+        ["Parent", task.parent_id || "—"],
+        ["Owner", task.owner || "—"],
+        ["Created", task.created_at || "—"],
+        ["Updated", task.updated_at || "—"],
+        ["PR/MR", (delivery && delivery.url) || "—"],
+        ["CI", checks],
+        ["PR review", (delivery && delivery.review_state) || "—"],
+        ["Merged", merged],
+    ]
+}
+
+function taskLinkOf(tasks, id) {
+    const known = tasks.find((item) => item.id === id)
+    return { id, title: known ? known.title : id, status: known ? known.status : "unknown" }
+}
+
+function detailTrail(history, current, tasks) {
+    const ids = current ? [...history, current] : [...history]
+    return ids.map((id) => taskLinkOf(tasks, id))
+}
+
+function detailSections(task) {
+    const sections = []
+    if (task.blocked_reason) sections.push({ key: "blocked", title: "Blocked reason", lines: [task.blocked_reason] })
+    if (task.acceptance)
+        sections.push({ key: "acceptance", title: "Acceptance criteria", lines: task.acceptance.split("\n") })
+    if (task.checkpoint)
+        sections.push({ key: "checkpoint", title: "Checkpoint", lines: String(task.checkpoint).split("\n") })
+    if (task.body) sections.push({ key: "description", title: "Description", lines: task.body.split("\n") })
+    if (task.deps && task.deps.length > 0) {
+        sections.push({ key: "dependencies", title: "Dependencies", lines: [task.deps.join(", ")] })
+    }
+    if (task.children && task.children.length > 0) {
+        sections.push({
+            key: "children",
+            title: "Children",
+            lines: task.children.map((child) => `${child.id} · ${child.title} (${child.status})`),
+        })
+    }
+    if (task.reviews && task.reviews.length > 0) {
+        sections.push({
+            key: "reviews",
+            title: "Reviews",
+            lines: task.reviews.map((review) => `${review.verdict} ${review.model_family} · ${review.summary}`),
+        })
+    }
+    if (task.verifications && task.verifications.length > 0) {
+        sections.push({
+            key: "verification",
+            title: "Verification",
+            lines: task.verifications.map((item) => `${item.status} · ${item.evidence}`),
+        })
+    }
+    if (task.delivery) {
+        const delivery = task.delivery
+        const lines = [
+            deliveryStack(delivery) ||
+                `${delivery.url || "delivery"} · CI ${delivery.checks_state || "?"} · review ${delivery.review_state || "?"}`,
+        ]
+        sections.push({ key: "delivery", title: "Delivery", lines })
+    }
+    if (task.events && task.events.length > 0) {
+        sections.push({
+            key: "events",
+            title: "Activity",
+            lines: task.events
+                .slice(-10)
+                .map((event) => `${event.at || ""} ${event.kind}${event.actor ? ` · ${event.actor}` : ""}`.trim()),
+        })
+    }
+    return sections
+}
+
+function cardModel(task) {
+    const flags = []
+    if (task.owner) flags.push(task.owner)
+    if (task.deps && task.deps.length > 0) flags.push(`deps ${task.deps.length}`)
+    if (task.review_count > 0) flags.push(`review ${task.approvals || 0}/${task.review_count}`)
+    if (task.lease_expired) flags.push("lease expired")
+    if (task.integrated_at) flags.push("integrated")
+    if (task.delivery && task.delivery.pull_request_number) {
+        flags.push(
+            `PR #${task.delivery.pull_request_number} · CI ${task.delivery.checks_state || "?"} · review ${task.delivery.review_state || "?"}`,
+        )
+    }
+    const stack = deliveryStack(task.delivery)
+    if (stack) flags.push(stack)
+    return {
+        id: task.id,
+        title: task.title,
+        size: task.size,
+        risk: task.risk,
+        riskColor: riskColor(task.risk),
+        priority: `P${task.priority}`,
+        flags: flags.join(" · "),
+        blocked: task.blocked_reason
+            ? `${task.status === "cancelled" ? "Cancelled" : "Blocked"}: ${task.blocked_reason}`
+            : "",
+    }
+}
+
+function rulesModel(rules) {
+    return {
+        loading: rules.loading,
+        error: rules.error,
+        empty: !rules.loading && rules.error === "" && rules.rules.length === 0,
+        rules: rules.rules.map((rule) => ({
+            id: rule.id,
+            title: rule.title,
+            meta: `${rule.severity || "should"} · ${rule.kind || "requirement"}`,
+            text: rule.text || "",
+        })),
+    }
+}
+
+function detailModel(detail, tasks) {
+    const task = detail.task
+    const sections = task ? detailSections(task) : []
+    return {
+        id: detail.id,
+        loading: detail.loading,
+        error: detail.error,
+        title: task ? task.title : detail.id,
+        statusLine: task ? `${task.status} · P${task.priority} · ${task.size || "?"}/${task.risk || "?"}` : "",
+        meta: task ? detailMetaRows(task) : [],
+        sections,
+        trail: detailTrail(detail.history, detail.id, tasks),
+        canBack: detail.history.length > 0,
+    }
+}
+
+function preferredView(mode, surface) {
+    if (surface.narrow || !surface.hasShellTab) return { mode: "popup", forced: true }
+    return { mode: mode === "popup" ? "popup" : "side", forced: false }
+}
+
+function toggledView(mode, surface) {
+    if (surface.narrow || !surface.hasShellTab) return { mode: "popup", forced: true }
+    return { mode: mode === "popup" ? "side" : "popup", forced: false }
+}
+
+function initialBoardState() {
+    return {
+        tasks: [],
+        status: null,
+        loop: null,
+        loaded: false,
+        refreshing: false,
+        fleetMissing: false,
+        filter: "",
+        sort: defaultSortState(),
+        detail: { ...EMPTY_DETAIL, history: [] },
+        rules: { ...EMPTY_RULES, rules: [] },
+        viewMode: "side",
+        sessionId: "",
+        placement: "side",
+        error: "",
+        notice: "",
+    }
+}
+
+function boardModel(state, signalVersion) {
+    const status = state.status
+    const loop = state.loop
+    const filter = state.filter || ""
+    const sort = state.sort || defaultSortState()
+    const columns = BOARD_COLUMNS.map((column) => {
+        const activeSort = columnSort(sort.columns, column.id)
+        const items = state.loaded
+            ? sortTasks(visibleTasks(state.tasks || [], column.id, filter), activeSort).map(cardModel)
+            : []
+        return {
+            id: column.id,
+            title: column.title,
+            sortLabel: activeSort ? sortKeyShort(activeSort.key) : "Sort",
+            direction: activeSort ? directionGlyph(activeSort.direction) : "",
+            hasSort: Boolean(activeSort),
+            items,
+            countText: state.loaded ? String(items.length) : "…",
+            empty: state.loaded && items.length === 0,
+            loading: !state.loaded,
+        }
+    })
+    const placement = state.placement || "side"
+    const detail = state.detail && state.detail.id ? detailModel(state.detail, state.tasks || []) : null
+    return {
+        version: `${state.version}:${signalVersion}`,
+        placement,
+        compact: placement === "mobile",
+        directory: state.directory || "",
+        sessionId: state.sessionId || "",
+        phase: state.phase || "idle",
+        missing: Boolean(state.fleetMissing) && state.phase !== "loading",
+        loaded: Boolean(state.loaded),
+        refreshing: Boolean(state.refreshing),
+        busy: Boolean(state.busy),
+        canAct:
+            !state.busy &&
+            state.phase === "ready" &&
+            Boolean(state.directory) &&
+            Boolean(state.initialized) &&
+            !state.fleetMissing,
+        paused: Boolean(status && status.paused),
+        filter,
+        filterActive: filter.trim().length > 0,
+        sync: Boolean(sort.sync),
+        syncLabel: sort.sync ? "Sync: on" : "Sync: off",
+        viewMode: state.viewMode || "side",
+        viewLabel: state.viewMode === "popup" ? "Side panel" : "Popup",
+        counts: status ? countsLine(status) : "",
+        load: status ? loadLine(status) : "",
+        tick: status ? tickLine(status, loop) : "",
+        loadingText: state.loadingStage || "loading…",
+        error: state.error || "",
+        notice: state.notice || "",
+        hasLoop: Boolean(loop && loop.session),
+        coordinator: coordinatorId(loop, state.sessionId || ""),
+        coordinatorLabel: coordinatorLabel(loop, state.sessionId || "", "Open coordinator", "Return to coordinator"),
+        columns,
+        detail,
+        rules: state.rules && state.rules.open ? rulesModel(state.rules) : null,
+    }
+}
+
+module.exports = {
+    BOARD_COLUMNS,
+    COLUMN_SORT_CHOICES,
+    DEFAULT_SORT,
+    EMPTY_DETAIL,
+    EMPTY_RULES,
+    SORT_CHOICES,
+    applyColumnSort,
+    boardModel,
+    cardModel,
+    columnSort,
+    compareTasks,
+    coordinatorId,
+    coordinatorLabel,
+    countsLine,
+    defaultDirection,
+    defaultSortState,
+    deliveryStack,
+    detailMetaRows,
+    detailModel,
+    detailSections,
+    detailTrail,
+    directionGlyph,
+    flipColumnSort,
+    initialBoardState,
+    loadLine,
+    message,
+    otherDirection,
+    preferredView,
+    riskColor,
+    rulesModel,
+    sortChoiceOptions,
+    sortDirectionOptions,
+    sortKeyLabel,
+    sortKeyShort,
+    sortTasks,
+    statusTone,
+    taskLinkOf,
+    tickLine,
+    toggleSortSync,
+    toggledColumnSorts,
+    toggledView,
+    visibleTasks,
+    withColumnSort,
+}

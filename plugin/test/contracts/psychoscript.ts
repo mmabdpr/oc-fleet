@@ -224,14 +224,14 @@ const cases: readonly ContractCase<RpcContractSubject>[] = [
             const params = { ready: true }
 
             // Act
-            const result = await subject.bridge.query.call(root, "status", params)
+            const result = await subject.bridge.query.call(root, "doctor", params)
 
             // Assert
-            assert.deepEqual(result, { result: { method: "status", params: { ready: true } } })
+            assert.deepEqual(result, { result: { method: "doctor", params: { ready: true } } })
             assert.deepEqual(subject.calls().at(-1), {
                 rpcId: "oc-fleet",
                 method: "call",
-                input: { root: "/repo", method: "status", params: { ready: true } },
+                input: { root: "/repo", method: "doctor", params: { ready: true } },
                 directory: "/repo",
             })
         },
