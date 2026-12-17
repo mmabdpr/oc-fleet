@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import test from "node:test"
@@ -182,6 +182,33 @@ test("fails the coverage gate when an expected source file is missing from the r
 
     // Assert
     assert.deepEqual(failures, [`missing from the all-source report: ${missing}`])
+})
+
+test("reports a dropped gui module as missing from the merged report", () => {
+    // Arrange
+    const root = mkdtempSync(join(tmpdir(), "oc-fleet-coverage-merge-"))
+    try {
+        const srcDir = join(root, "src")
+        const guiDir = join(root, "gui")
+        mkdirSync(srcDir)
+        mkdirSync(guiDir)
+        const runtime = join(srcDir, "runtime.ts")
+        const shell = join(guiDir, "shell.js")
+        writeFileSync(runtime, "export const answer: number = 42\n")
+        writeFileSync(shell, "module.exports = { answer: 42 }\n")
+        const nodeReport = {
+            [runtime]: allSourcePlaceholder(runtime, 1),
+        }
+
+        // Act
+        const result = mergeCoverageReports({}, nodeReport, [srcDir, guiDir])
+
+        // Assert
+        assert.deepEqual(result.missing, [shell])
+        assert.deepEqual(result.omitted, [])
+    } finally {
+        rmSync(root, { recursive: true, force: true })
+    }
 })
 
 test("still reports a declaration-only module missing from both reports", () => {

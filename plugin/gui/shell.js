@@ -68,6 +68,7 @@ function createShellController(ports) {
     }
     const onChange = ports.onChange
     let state = initialShellState()
+    let refreshGeneration = 0
 
     // Publish applies every transition to the current snapshot rather than to
     // the snapshot captured when an async operation started, so overlapping
@@ -97,12 +98,22 @@ function createShellController(ports) {
         if (root.length === 0) {
             return publish((current) => failRefresh(current, "no workspace folder is available"))
         }
+        refreshGeneration += 1
+        const generation = refreshGeneration
         publish((current) => beginRefresh(current, root))
         try {
             const ensured = await bridge.command.ensure(root)
             const loop = await bridge.query.loop(root)
+            // A newer refresh owns the state now; an older request must not
+            // publish its initialized or loop values over the newer directory.
+            if (generation !== refreshGeneration) {
+                return state
+            }
             return publish((current) => completeRefresh(current, ensured.initialized === true, loop))
         } catch (error) {
+            if (generation !== refreshGeneration) {
+                return state
+            }
             return publish((current) => failRefresh(current, failureMessage(error)))
         }
     }

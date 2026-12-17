@@ -673,6 +673,105 @@ test("a routed refresh racing an in-flight pause keeps the latest directory and 
     assert.equal(controller.state().busy, false)
 })
 
+test("overlapping routed refreshes that complete out of order keep the newer initialized and loop state", async () => {
+    // Arrange
+    const oldEnsure = deferred<{ initialized: boolean }>()
+    const oldLoop = deferred<{ paused: boolean; ticks: number }>()
+    const newEnsure = deferred<{ initialized: boolean }>()
+    const newLoop = deferred<{ paused: boolean; ticks: number }>()
+    const recorder = bridgeRecorder({
+        ensure: async (root) => (root === "/old" ? await oldEnsure.promise : await newEnsure.promise),
+        loop: async (root) => (root === "/old" ? await oldLoop.promise : await newLoop.promise),
+    })
+    const snapshots: ShellState[] = []
+    const controller = shellModule.createShellController({
+        bridge: recorder.bridge,
+        onChange: (state) => {
+            snapshots.push(state)
+        },
+    })
+
+    // Act
+    const oldRefresh = controller.refresh("/old")
+    const newRefresh = controller.refresh("/new")
+    newEnsure.resolve({ initialized: true })
+    newLoop.resolve({ paused: false, ticks: 9 })
+    const newState = await newRefresh
+    oldEnsure.resolve({ initialized: false })
+    oldLoop.resolve({ paused: true, ticks: 1 })
+    const oldState = await oldRefresh
+    const state = controller.state()
+
+    // Assert
+    assert.equal(newState.phase, "ready")
+    assert.equal(newState.directory, "/new")
+    assert.equal(newState.initialized, true)
+    assert.deepEqual(newState.loop, { paused: false, ticks: 9 })
+    assert.equal(oldState, newState)
+    assert.equal(state.directory, "/new")
+    assert.equal(state.phase, "ready")
+    assert.equal(state.initialized, true)
+    assert.deepEqual(state.loop, { paused: false, ticks: 9 })
+    assert.equal(snapshots.filter((snapshot) => snapshot.phase === "ready").length, 1)
+})
+
+test("a stale refresh failure leaves the current directory and busy state intact", async () => {
+    // Arrange
+    const tick = deferred<{ started: boolean; session?: string }>()
+    const oldEnsure = deferred<{ initialized: boolean }>()
+    const newEnsure = deferred<{ initialized: boolean }>()
+    const newLoop = deferred<{ paused: boolean; ticks: number }>()
+    const recorder = bridgeRecorder({
+        ensure: async (root) => {
+            if (root === "/repo") return { initialized: true }
+            return root === "/old" ? await oldEnsure.promise : await newEnsure.promise
+        },
+        loop: async (root) => {
+            if (root === "/repo") return { paused: false, ticks: 3 }
+            return await newLoop.promise
+        },
+        tick: () => tick.promise,
+    })
+    const snapshots: ShellState[] = []
+    const controller = shellModule.createShellController({
+        bridge: recorder.bridge,
+        onChange: (state) => {
+            snapshots.push(state)
+        },
+    })
+    await controller.refresh("/repo")
+    snapshots.length = 0
+
+    // Act
+    const action = controller.runTick()
+    const oldRefresh = controller.refresh("/old")
+    const newRefresh = controller.refresh("/new")
+    newEnsure.resolve({ initialized: true })
+    newLoop.resolve({ paused: false, ticks: 7 })
+    await newRefresh
+    oldEnsure.reject(new Error("stale failure"))
+    const staleState = await oldRefresh
+    const state = controller.state()
+    tick.resolve({ started: true, session: "ses_loop" })
+    const finalState = await action
+
+    // Assert
+    assert.equal(staleState, state)
+    assert.equal(state.phase, "ready")
+    assert.equal(state.error, "")
+    assert.equal(state.busy, true)
+    assert.equal(state.directory, "/new")
+    assert.equal(state.initialized, true)
+    assert.deepEqual(state.loop, { paused: false, ticks: 7 })
+    assert.equal(
+        snapshots.some((snapshot) => snapshot.phase === "error"),
+        false,
+    )
+    assert.equal(finalState.busy, false)
+    assert.equal(finalState.directory, "/new")
+    assert.equal(finalState.error, "")
+})
+
 // Boundary kind (R-0003): contract guardrail for CQRS (R-0011). The pure-core
 // panel shell and RPC bridge contain no direct store, board, filesystem, or
 // network writes; every mutation goes through the injected command bridge.
