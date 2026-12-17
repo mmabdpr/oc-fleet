@@ -380,12 +380,6 @@ function findByText(container: ParentNode, label: string): Element {
     return match
 }
 
-function press(container: ParentNode, label: string) {
-    const element = findByText(container, label)
-    element.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))
-    return element
-}
-
 function findExactNth(container: ParentNode, label: string, index: number): Element {
     const matches = [...container.querySelectorAll("text")].filter((node) => node.textContent === label)
     const element = matches[index]
@@ -399,6 +393,25 @@ function mousePress(element: Element) {
 
 function mouseRelease(element: Element) {
     element.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true }))
+}
+
+// A full mouse click is the default test interaction: host dialogs open on
+// release, so a press alone must not activate them.
+function click(container: ParentNode, label: string) {
+    const element = findByText(container, label)
+    mousePress(element)
+    mouseRelease(element)
+    return element
+}
+
+function press(container: ParentNode, label: string) {
+    return click(container, label)
+}
+
+function pressOnly(container: ParentNode, label: string) {
+    const element = findByText(container, label)
+    mousePress(element)
+    return element
 }
 
 function pressExact(container: ParentNode, label: string) {
@@ -1593,6 +1606,182 @@ describe("TUI board interaction wiring", () => {
         await command(fallback, "oc-fleet.run").run()
         expect(fallback.engine.calls.some((call) => call.method === "tick")).toBe(true)
         expect(fallback.toasts.at(-1)?.message).toBe("nothing to do")
+    })
+})
+
+describe("TUI dialog triggers on mouse release (collaboration tests)", () => {
+    it("does not open board actions on mouse press alone", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness)
+        const mounted = await mount(harness)
+        try {
+            // Act
+            pressOnly(mounted.container, "[ actions ]")
+            await settle()
+
+            // Assert
+            expect(harness.dialogs.calls).toHaveLength(0)
+            expect(layer(harness, 50).enabled?.()).toBe(true)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("keeps the board actions dialog open after a full mouse press and release", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness)
+        harness.dialogs.gate()
+        const mounted = await mount(harness)
+        try {
+            // Act
+            click(mounted.container, "[ actions ]")
+            await settle()
+
+            // Assert
+            expect(harness.dialogs.calls).toHaveLength(1)
+            const call = harness.dialogs.calls[0]
+            expect(call?.kind).toBe("select")
+            expect(call?.options.title).toBe("T-0300 · Ready work")
+            expect(layer(harness, 50).enabled?.()).toBe(false)
+        } finally {
+            harness.dialogs.release()
+            await settle()
+            mounted.dispose()
+        }
+    })
+
+    it("does not open detail actions on mouse press alone", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness)
+        const mounted = await mount(harness)
+        try {
+            press(mounted.container, "T-0100  Populated detail")
+            await settle()
+
+            // Act
+            pressOnly(mounted.container, "[ actions ]")
+            await settle()
+
+            // Assert
+            expect(harness.dialogs.calls).toHaveLength(0)
+            expect(layer(harness, 60).enabled?.()).toBe(true)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("keeps the detail actions dialog open after a full mouse press and release", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness)
+        const mounted = await mount(harness)
+        try {
+            press(mounted.container, "T-0100  Populated detail")
+            await settle()
+            harness.dialogs.gate()
+
+            // Act
+            click(mounted.container, "[ actions ]")
+            await settle()
+
+            // Assert
+            expect(harness.dialogs.calls).toHaveLength(1)
+            const call = harness.dialogs.calls[0]
+            expect(call?.kind).toBe("select")
+            expect(call?.options.title).toBe("T-0100 · Populated detail")
+            expect(layer(harness, 60).enabled?.()).toBe(false)
+        } finally {
+            harness.dialogs.release()
+            await settle()
+            mounted.dispose()
+        }
+    })
+
+    it("does not open the filter prompt on mouse press alone", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness)
+        const mounted = await mount(harness)
+        try {
+            // Act
+            pressOnly(mounted.container, "[ filter ]")
+            await settle()
+
+            // Assert
+            expect(harness.dialogs.calls).toHaveLength(0)
+            expect(layer(harness, 50).enabled?.()).toBe(true)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("keeps the filter prompt open after a full mouse press and release", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness)
+        harness.dialogs.gate()
+        const mounted = await mount(harness)
+        try {
+            // Act
+            click(mounted.container, "[ filter ]")
+            await settle()
+
+            // Assert
+            expect(harness.dialogs.calls).toHaveLength(1)
+            const call = harness.dialogs.calls[0]
+            expect(call?.kind).toBe("prompt")
+            expect(call?.options.title).toBe("Filter tasks")
+            expect(layer(harness, 50).enabled?.()).toBe(false)
+        } finally {
+            harness.dialogs.release()
+            await settle()
+            mounted.dispose()
+        }
+    })
+
+    it("does not open the fleet actions dialog on mouse press alone", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness)
+        const mounted = await mount(harness)
+        try {
+            // Act
+            pressOnly(mounted.container, "[ fleet actions ]")
+            await settle()
+
+            // Assert
+            expect(harness.dialogs.calls).toHaveLength(0)
+            expect(layer(harness, 50).enabled?.()).toBe(true)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("keeps the fleet actions dialog open after a full mouse press and release", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness)
+        harness.dialogs.gate()
+        const mounted = await mount(harness)
+        try {
+            // Act
+            click(mounted.container, "[ fleet actions ]")
+            await settle()
+
+            // Assert
+            expect(harness.dialogs.calls).toHaveLength(1)
+            const call = harness.dialogs.calls[0]
+            expect(call?.kind).toBe("select")
+            expect(call?.options.title).toBe("Fleet action group")
+            expect(layer(harness, 50).enabled?.()).toBe(false)
+        } finally {
+            harness.dialogs.release()
+            await settle()
+            mounted.dispose()
+        }
     })
 })
 
