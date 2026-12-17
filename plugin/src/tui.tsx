@@ -863,9 +863,10 @@ export function DetailView(props: {
                                         >
                                             {"  [ open ]"}
                                         </text>
+                                        {/* Open the host dialog on release so its matching mouseup cannot dismiss it. */}
                                         <text
                                             fg={errorColor}
-                                            onMouseDown={() => void props.onAttachment?.("remove", attachment)}
+                                            onMouseUp={() => void props.onAttachment?.("remove", attachment)}
                                         >
                                             {"[ remove ]"}
                                         </text>
@@ -874,7 +875,8 @@ export function DetailView(props: {
                             )}
                         </For>
                     </Show>
-                    <text fg={accent} onMouseDown={() => void props.onAttachment?.("add")}>
+                    {/* Open the host dialog on release so its matching mouseup cannot dismiss it. */}
+                    <text fg={accent} onMouseUp={() => void props.onAttachment?.("add")}>
                         {"  [ add attachment ]"}
                     </text>
 
