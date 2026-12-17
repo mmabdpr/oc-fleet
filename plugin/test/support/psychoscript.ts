@@ -107,7 +107,9 @@ export type PanelModel = {
 }
 
 export type ShellQueryPort = {
-    loop(root: string): Promise<{ paused: boolean; ticks: number }>
+    loop(
+        root: string,
+    ): Promise<{ paused: boolean; ticks: number; session?: string; running?: boolean; parent?: string } | null>
 }
 
 export type ShellCommandPort = {
@@ -137,8 +139,449 @@ export type ShellModule = {
     }): ShellController
 }
 
+export type BoardTask = {
+    id: string
+    title: string
+    status: string
+    priority: number
+    size?: string
+    risk?: string
+    owner?: string
+    blocked_reason?: string
+    acceptance?: string
+    checkpoint?: string
+    body?: string
+    parent_id?: string
+    created_at?: string
+    updated_at?: string
+    completed_at?: string
+    started_at?: string
+    integrated_at?: string
+    lease_until?: string
+    branch?: string
+    attempts?: number
+    sync_reference?: string
+    archived_at?: string
+    touches?: string[]
+    verify_required?: boolean
+    verified?: boolean
+    attachment_count?: number
+    attachments?: BoardAttachment[]
+    deps?: string[]
+    children?: Array<{ id: string; title: string; status: string }>
+    reviews?: Array<{ verdict: string; model_family: string; summary: string; at?: string }>
+    verifications?: Array<{ status: string; evidence: string; at?: string }>
+    events?: Array<{ at?: string; kind: string; actor?: string }>
+    review_count?: number
+    approvals?: number
+    lease_expired?: boolean
+    delivery?: {
+        url?: string
+        pull_request_number?: number
+        checks_state?: string
+        checks_passing?: number
+        checks_total?: number
+        checks_pending?: number
+        checks_failing?: number
+        review_state?: string
+        merged?: boolean
+        stack_parent_id?: string
+        stack_order?: number
+        base_branch?: string
+    }
+}
+
+export type BoardAttachment = {
+    id: string
+    display_name: string
+    media_type: string
+    byte_size: number
+    storage_path: string
+    sha256: string
+    created_at?: string
+}
+
+export type BoardLoop = {
+    paused?: boolean
+    ticks?: number
+    session?: string
+    running?: boolean
+    parent?: string
+}
+
+export type BoardStatus = {
+    paused?: boolean
+    paused_reason?: string
+    counts?: Record<string, number>
+    wip?: { load?: number; max_load?: number; mode?: string }
+    capacity?: { reason?: string }
+    needs_tick?: boolean
+    reasons?: string[]
+    plugin_version?: string
+    engine_version?: string
+    engine_protocol?: number
+}
+
+export type BoardSort = { key: string; direction: "asc" | "desc" }
+export type BoardSortState = {
+    sync: boolean
+    active?: BoardSort
+    columns: Record<string, BoardSort>
+}
+
+export type BoardRule = {
+    id: string
+    title: string
+    text?: string
+    severity?: string
+    kind?: string
+    enforcement?: string
+    check?: string
+    scope?: string[]
+    source?: string
+    source_task?: string
+    prevention_task?: string
+    active?: boolean
+}
+
+export type BoardState = {
+    version: number
+    phase?: "idle" | "loading" | "ready" | "error"
+    directory?: string
+    initialized?: boolean
+    tasks: BoardTask[]
+    status: BoardStatus | null
+    loop: BoardLoop | null
+    loaded: boolean
+    refreshing: boolean
+    fleetMissing: boolean
+    filter: string
+    sort: BoardSortState
+    detail: { id: string; task: BoardTask | null; history: string[]; loading: boolean; error: string }
+    rules: { open?: boolean; rules: BoardRule[]; loading: boolean; error: string }
+    viewMode: "side" | "popup"
+    sessionId: string
+    placement: "side" | "mobile"
+    busy?: boolean
+    notice?: string
+    error?: string
+    loadingStage?: string
+}
+
+export type BoardColumnModel = {
+    id: string
+    title: string
+    sortLabel: string
+    direction: string
+    hasSort: boolean
+    countText: string
+    empty: boolean
+    loading: boolean
+    items: Array<{
+        id: string
+        title: string
+        size?: string
+        risk?: string
+        riskColor: string
+        priority: string
+        flags: string
+        blocked: string
+    }>
+}
+
+export type BoardModel = {
+    version: string
+    placement: "side" | "mobile"
+    compact: boolean
+    directory: string
+    sessionId: string
+    phase: string
+    missing: boolean
+    loaded: boolean
+    refreshing: boolean
+    busy: boolean
+    canAct: boolean
+    paused: boolean
+    filter: string
+    filterActive: boolean
+    sync: boolean
+    syncLabel: string
+    viewMode: "side" | "popup"
+    viewLabel: string
+    counts: string
+    versionLabel: string
+    load: string
+    tick: string
+    loadingText: string
+    error: string
+    notice: string
+    hasLoop: boolean
+    coordinator: string
+    coordinatorLabel: string
+    columns: BoardColumnModel[]
+    detail: {
+        id: string
+        loading: boolean
+        error: string
+        title: string
+        statusLine: string
+        reviewSummary: string
+        meta: Array<{ label: string; value: string; linkId: string }>
+        sections: Array<{
+            key: string
+            title: string
+            lines: string[]
+            links?: Array<{ id: string; title: string; status: string }>
+        }>
+        trail: Array<{ id: string; title: string; status: string }>
+        attachments: Array<{
+            id: string
+            displayName: string
+            mediaType: string
+            sizeLabel: string
+            storagePath: string
+            sha256: string
+            byteSize: number
+        }>
+        canBack: boolean
+    } | null
+    rules: {
+        loading: boolean
+        error: string
+        empty: boolean
+        rules: Array<{
+            id: string
+            title: string
+            meta: string
+            severity: string
+            kind: string
+            enforcement: string
+            check: string
+            scope: string[]
+            scopeLabel: string
+            source: string
+            sourceTask: string
+            preventionTask: string
+            active: boolean
+            archived: boolean
+            text: string
+        }>
+    } | null
+}
+
+export type BoardAttachmentModel = NonNullable<BoardModel["detail"]>["attachments"][number]
+
+export type BoardModelModule = {
+    EMPTY_DETAIL: BoardState["detail"]
+    EMPTY_RULES: BoardState["rules"]
+    TASK_ACTION_LABELS: Record<string, string>
+    BOARD_COLUMNS: ReadonlyArray<{ id: string; title: string }>
+    SORT_CHOICES: ReadonlyArray<{ id: string; label: string; short: string }>
+    COLUMN_SORT_CHOICES: Readonly<Record<string, readonly string[]>>
+    DEFAULT_SORT: BoardSort
+    applyColumnSort(state: BoardSortState, column: string, choice: string, direction?: string): BoardSortState
+    attachmentRows(attachments: BoardAttachment[]): string[]
+    attachmentSize(bytes: number): string
+    availableTaskActions(task?: BoardTask): string[]
+    boardModel(state: BoardState, signalVersion: number): BoardModel
+    cardModel(task: BoardTask): BoardColumnModel["items"][number]
+    columnSort(sorts: Record<string, BoardSort> | undefined, column: string): BoardSort | undefined
+    compareTasks(left: BoardTask, right: BoardTask, sort: BoardSort): number
+    coordinatorId(loop: BoardLoop | null, sessionId: string): string
+    coordinatorLabel(loop: BoardLoop | null, sessionId: string, openLabel: string, backLabel: string): string
+    countsLine(status: BoardStatus): string
+    defaultDirection(key: string): string
+    defaultSortState(): BoardSortState
+    deliveryStack(delivery: BoardTask["delivery"]): string
+    detailMetaRows(task: BoardTask): Array<[string, string]>
+    detailModel(detail: BoardState["detail"], tasks: BoardTask[]): BoardModel["detail"]
+    detailSections(
+        task: BoardTask,
+        tasks: BoardTask[],
+    ): Array<{
+        key: string
+        title: string
+        lines: string[]
+        links?: Array<{ id: string; title: string; status: string }>
+    }>
+    detailTrail(
+        history: string[],
+        current: string,
+        tasks: BoardTask[],
+    ): Array<{ id: string; title: string; status: string }>
+    directionGlyph(direction: string): string
+    flipColumnSort(state: BoardSortState, column: string): BoardSortState
+    formatWhen(value?: string): string
+    initialBoardState(): BoardState
+    loadLine(status: BoardStatus): string
+    message(error: unknown): string
+    otherDirection(direction: string): string
+    preferredView(
+        mode: string,
+        surface: { narrow: boolean; hasShellTab: boolean },
+    ): { mode: "side" | "popup"; forced: boolean }
+    riskColor(risk?: string): string
+    rulesModel(rules: BoardState["rules"]): NonNullable<BoardModel["rules"]>
+    sortChoiceOptions(column?: string): Array<{ id: string; label: string }>
+    sortDirectionOptions(): Array<{ id: string; label: string }>
+    sortKeyLabel(choice: string): string
+    sortKeyShort(choice: string): string
+    sortTasks(tasks: BoardTask[], sort?: BoardSort): BoardTask[]
+    statusTone(status: string): string
+    taskLinkOf(tasks: BoardTask[], id: string): { id: string; title: string; status: string }
+    tickLine(status: BoardStatus, loop: BoardLoop | null): string
+    toggleSortSync(state: BoardSortState): BoardSortState
+    toggledColumnSorts(sorts: Record<string, BoardSort>, column: string): Record<string, BoardSort>
+    toggledView(
+        mode: string,
+        surface: { narrow: boolean; hasShellTab: boolean },
+    ): { mode: "side" | "popup"; forced: boolean }
+    versionLabel(status: BoardStatus): string
+    visibleTasks(tasks: BoardTask[], status: string, filter: string): BoardTask[]
+    withColumnSort(sorts: Record<string, BoardSort>, column: string, sort?: BoardSort): Record<string, BoardSort>
+}
+
+export type BoardDialogPrompt = { title: string; placeholder?: string; initial?: string }
+export type BoardDialogSelect = {
+    title: string
+    options: Array<{ value: string; label: string }>
+    value?: string
+}
+export type BoardDialogConfirm = {
+    title: string
+    body?: string
+    confirmLabel?: string
+    destructive?: boolean
+}
+export type BoardDialogAlert = { title: string; body?: string }
+
+export type BoardDialogsPort = {
+    prompt(options: BoardDialogPrompt): Promise<string | null | undefined> | string | null | undefined
+    select(options: BoardDialogSelect): Promise<string | null | undefined> | string | null | undefined
+    confirm(options: BoardDialogConfirm): Promise<boolean> | boolean
+    alert(options: BoardDialogAlert): Promise<void> | void
+}
+
+export type BoardNotifyVariant = "default" | "success" | "error"
+
+export type BoardSession = { id: string; directory: string }
+
+export type BoardControllerPorts = {
+    shellFactory: (ports?: {
+        bridge?: { query?: ShellQueryPort; command?: ShellCommandPort }
+        onChange?: (state: ShellState) => void
+    }) => ShellController
+    model: BoardModelModule
+    bridge: {
+        query: ShellQueryPort & {
+            call(root: string, method: string, params?: Record<string, unknown>): Promise<unknown>
+        }
+        command: ShellCommandPort & {
+            call(root: string, method: string, params?: Record<string, unknown>): Promise<unknown>
+        }
+    }
+    dialogs: BoardDialogsPort
+    notify(text: string, variant?: BoardNotifyVariant): void
+    tabs: { openSession(sessionId: string): void }
+    view: {
+        openSide(data: { sessionId: string; directory: string }): void
+        openPopup(data: { sessionId: string; directory: string }): void
+        closePopup(): void
+    }
+    surface: {
+        availability(sessionId: string): { narrow: boolean; hasShellTab: boolean }
+    }
+    onChange(state: BoardState): void
+}
+
+export type BoardController = {
+    state(): BoardState
+    refresh(directory: unknown): Promise<BoardState>
+    focus(session: BoardSession | null): Promise<BoardState>
+    runTick(): Promise<BoardState>
+    togglePause(): Promise<BoardState>
+    pauseFleet(): Promise<BoardState>
+    resumeFleet(): Promise<BoardState>
+    add(): Promise<BoardState>
+    search(): Promise<BoardState>
+    setFilter(value: unknown): BoardState
+    clearFilter(): BoardState
+    chooseSort(column: string): Promise<BoardState>
+    flipSort(column: string): BoardState
+    toggleSync(): BoardState
+    openRules(): Promise<BoardState>
+    closeRules(): BoardState
+    refreshRules(): Promise<BoardState>
+    addRule(): Promise<BoardState>
+    updateRule(rule: BoardRule): Promise<BoardState>
+    archiveRule(rule: BoardRule): Promise<BoardState>
+    reviewRules(): Promise<BoardState>
+    rulesMenu(): Promise<BoardState>
+    maintenanceMenu(): Promise<BoardState>
+    syncMenu(): Promise<BoardState>
+    openTask(id: string): Promise<BoardState>
+    openLinkedTask(id: string): Promise<BoardState>
+    backDetail(): Promise<BoardState>
+    jumpDetail(id: string, index: number): Promise<BoardState>
+    refreshDetail(): Promise<BoardState>
+    closeDetail(): BoardState
+    addAttachment(): Promise<BoardState>
+    openAttachment(attachment: BoardAttachmentModel): Promise<BoardState>
+    removeAttachment(attachment: BoardAttachmentModel): Promise<BoardState>
+    taskActions(preset?: string): Promise<BoardState>
+    context(): Promise<BoardState>
+    fleetActions(): Promise<BoardState>
+    openLoop(): BoardState
+    openCoordinator(): BoardState
+    openView(session: BoardSession): Promise<BoardState>
+    switchView(session: BoardSession | null): Promise<BoardState>
+}
+
+export type BoardControllerModule = {
+    createBoardController(ports: BoardControllerPorts): BoardController
+}
+
+export type BoardViewModule = {
+    renderBoard(ui: FakeUi, view: FakeView, model: BoardModel, handlers: BoardViewHandlers): FakeUiNode | null
+}
+
+export type BoardViewHandlers = {
+    refresh: () => void
+    tick: () => void
+    pause: () => void
+    resume: () => void
+    add: () => void
+    search: () => void
+    clearFilter: () => void
+    toggleSync: () => void
+    chooseSort: (column: string) => void
+    flipSort: (column: string) => void
+    switchView: () => void
+    openTask: (id: string) => void
+    openLinkedTask: (id: string) => void
+    taskActions: () => void
+    fleetActions: () => void
+    openRules: () => void
+    closeRules: () => void
+    refreshRules: () => void
+    addRule: () => void
+    updateRule: (rule: { id: string; title?: string; text?: string }) => void
+    archiveRule: (rule: { id: string }) => void
+    reviewRules: () => void
+    closeDetail: () => void
+    refreshDetail: () => void
+    addAttachment: () => void
+    openAttachment: (attachment: BoardAttachmentModel) => void
+    removeAttachment: (attachment: BoardAttachmentModel) => void
+    backDetail: () => void
+    jumpDetail: (id: string, index: number) => void
+    openLoop: () => void
+    openCoordinator: () => void
+}
+
 export type HostModule = {
     COMMAND_ID: string
+    DIALOG_ID: string
     PANEL_ID: string
     mapResponse(response: {
         ok: boolean
@@ -153,13 +596,22 @@ export type HostModule = {
         task: { spawn(callback: () => unknown): unknown },
     ): {
         transport: RpcTransport
+        dialogs: BoardDialogsPort
         signal: { fire(): void; version(): number }
         spawn(callback: () => unknown): void
+        notify(text: string, variant?: BoardNotifyVariant): void
+        routedSession(): RoutedSession | null
         togglePanel(): void
+        openSide(data: { sessionId: string; directory: string }): void
+        openPopup(data: { sessionId: string; directory: string }): void
+        closePopup(): void
+        availability(sessionId: string): { narrow: boolean; hasShellTab: boolean }
+        openSession(sessionId: string): void
         onRoutedChanged(listener: (session: RoutedSession | null) => void): void
         addPanel(spec: PsychoscriptPanelSpec): unknown
         addCommand(spec: PsychoscriptCommandSpec): unknown
-        renderPanel(view: FakeView, model: PanelModel, handlers: PanelHandlers): FakeUiNode
+        addDialog(spec: PsychoscriptDialogSpec): unknown
+        renderBoard(view: FakeView, model: BoardModel, handlers: BoardViewHandlers): FakeUiNode | null
     }
 }
 
@@ -187,11 +639,18 @@ export type FakeUi = {
 }
 
 export function createFakeUi(): FakeUi {
+    // The real @opencode/ui node constructors return immutable nodes. Freezing
+    // the double surfaces any post-construction node mutation as a failure.
+    const node = (value: FakeUiNode): FakeUiNode => {
+        if (value.children) Object.freeze(value.children)
+        Object.freeze(value.props)
+        return Object.freeze(value)
+    }
     return {
-        col: (props, children) => ({ type: "col", props, children }),
-        row: (props, children) => ({ type: "row", props, children }),
-        text: (text, props) => ({ type: "text", props, text }),
-        button: (props) => ({ type: "button", props }),
+        col: (props, children) => node({ type: "col", props, children }),
+        row: (props, children) => node({ type: "row", props, children }),
+        text: (text, props) => node({ type: "text", props, text }),
+        button: (props) => node({ type: "button", props }),
     }
 }
 
@@ -271,24 +730,63 @@ export type RpcCallRecord = {
     options?: { directory?: string }
 }
 
+export type PsychoscriptDialogData = { sessionId?: string; directory?: string }
+
+export type PsychoscriptDialogProps = {
+    data?: PsychoscriptDialogData
+}
+
+export type PsychoscriptDialogSpec = {
+    id: string
+    title?: string
+    size?: string
+    render(view: FakeView, props: PsychoscriptDialogProps): FakeUiNode | null | undefined
+    onDismiss?: () => void
+}
+
 export type PsychoscriptHostContext = {
     GetService(name: string): unknown
     CreateSignal(): { Fire(): void; Version(): number }
     AddPanel(spec: PsychoscriptPanelSpec): { Withdraw(): void; Refresh(): void }
     AddCommand(spec: PsychoscriptCommandSpec): { Withdraw(): void; Refresh(): void }
+    AddDialog(spec: PsychoscriptDialogSpec): { Withdraw(): void; Refresh(): void }
+}
+
+export type TabRecord = {
+    id?: string
+    kind?: string
+    title?: string
+    server?: string
+    directory?: string
+    sessionId?: string
+    active?: boolean
+}
+
+export type DialogCallRecord = {
+    kind: "open" | "close" | "prompt" | "select" | "confirm" | "alert"
+    id?: string
+    data?: unknown
+    options?: Record<string, unknown>
 }
 
 export type PsychoscriptHostFixture = {
     ctx: PsychoscriptHostContext
     panels: PsychoscriptPanelSpec[]
     commands: PsychoscriptCommandSpec[]
+    dialogs: PsychoscriptDialogSpec[]
     rpcCalls: RpcCallRecord[]
     layoutCalls: Array<{ panelId: string; options: Record<string, unknown> | undefined }>
+    layoutOpenCalls: Array<{ panelId: string; options: Record<string, unknown> | undefined }>
+    dialogCalls: DialogCallRecord[]
+    toastCalls: Array<Record<string, unknown>>
+    tabOpenCalls: Array<{ sessionId?: string; focus?: boolean }>
     routedListeners: Array<(session: RoutedSession | null) => void>
     contributions: Array<{ Withdraw(): void; Refresh(): void }>
     signalFires: () => number
     setRouted(session: RoutedSession | null): void
     emitRouted(session: RoutedSession | null): void
+    setNarrow(narrow: boolean): void
+    setTabs(tabs: TabRecord[]): void
 }
 
 export class PsychoscriptHostUnavailableError extends Error {
@@ -298,7 +796,56 @@ export class PsychoscriptHostUnavailableError extends Error {
     }
 }
 
+export type HostFixtureOptions = {
+    rpc?: (call: RpcCallRecord) => FakeHostResponse | Promise<FakeHostResponse>
+    layoutError?: Error
+    narrow?: boolean
+    tabs?: TabRecord[]
+    routed?: RoutedSession | null
+    dialog?: {
+        prompt?: (options: Record<string, unknown>) => Promise<string | null | undefined> | string | null | undefined
+        select?: (options: Record<string, unknown>) => Promise<string | null | undefined> | string | null | undefined
+        confirm?: (options: Record<string, unknown>) => Promise<boolean> | boolean
+        alert?: (options: Record<string, unknown>) => Promise<void> | void
+    }
+}
+
 export function defaultRpcOutput(request: { method: string; input: Record<string, unknown> }): unknown {
+    if (request.method === "call") {
+        const params = (request.input.params ?? {}) as Record<string, unknown>
+        switch (request.input.method) {
+            case "board_tasks":
+                return { result: [] }
+            case "status":
+                return {
+                    result: {
+                        paused: false,
+                        needs_tick: false,
+                        reasons: [],
+                        counts: { ready: 0, doing: 0, review: 0, blocked: 0, done: 0 },
+                        wip: { load: 0, max_load: 1, mode: "auto" },
+                        capacity: { reason: "ok" },
+                    },
+                }
+            case "rules":
+                return { result: { rules: [] } }
+            case "show":
+                return {
+                    result: {
+                        id: params.id,
+                        title: "Task",
+                        status: "ready",
+                        priority: 1,
+                        size: "S",
+                        risk: "low",
+                    },
+                }
+            case "context":
+                return { result: { text: "Repository context" } }
+            default:
+                return { result: { method: request.input.method, params } }
+        }
+    }
     switch (request.method) {
         case "ping":
             return { ok: true, root: request.input.root, initialized: true }
@@ -319,26 +866,26 @@ export function defaultRpcOutput(request: { method: string; input: Record<string
             return { paused: true }
         case "resume":
             return { paused: false }
-        case "call":
-            return { result: { method: request.input.method, params: request.input.params ?? {} } }
         default:
             throw new Error(`unexpected RPC method: ${request.method}`)
     }
 }
 
-export function createPsychoscriptHostFixture(
-    options: {
-        rpc?: (call: RpcCallRecord) => FakeHostResponse | Promise<FakeHostResponse>
-        layoutError?: Error
-    } = {},
-): PsychoscriptHostFixture {
+export function createPsychoscriptHostFixture(options: HostFixtureOptions = {}): PsychoscriptHostFixture {
     const panels: PsychoscriptPanelSpec[] = []
     const commands: PsychoscriptCommandSpec[] = []
+    const dialogs: PsychoscriptDialogSpec[] = []
     const rpcCalls: RpcCallRecord[] = []
     const layoutCalls: Array<{ panelId: string; options: Record<string, unknown> | undefined }> = []
+    const layoutOpenCalls: Array<{ panelId: string; options: Record<string, unknown> | undefined }> = []
+    const dialogCalls: DialogCallRecord[] = []
+    const toastCalls: Array<Record<string, unknown>> = []
+    const tabOpenCalls: Array<{ sessionId?: string; focus?: boolean }> = []
     const routedListeners: Array<(session: RoutedSession | null) => void> = []
     const contributions: Array<{ Withdraw(): void; Refresh(): void }> = []
-    let routed: RoutedSession | null = null
+    let routed: RoutedSession | null = options.routed ?? null
+    let narrow = options.narrow ?? false
+    let tabs: TabRecord[] = options.tabs ?? []
     let signalFires = 0
 
     const services: Record<string, unknown> = {
@@ -365,6 +912,13 @@ export function createPsychoscriptHostFixture(
                 layoutCalls.push({ panelId, options: panelOptions })
                 if (options.layoutError) throw options.layoutError
             },
+            OpenPanel(panelId: string, panelOptions?: Record<string, unknown>) {
+                layoutOpenCalls.push({ panelId, options: panelOptions })
+                if (options.layoutError) throw options.layoutError
+            },
+            Narrow() {
+                return narrow
+            },
         },
         Sessions: {
             Routed() {
@@ -375,6 +929,45 @@ export function createPsychoscriptHostFixture(
                     routedListeners.push(listener)
                     return { Disconnect() {} }
                 },
+            },
+        },
+        Tabs: {
+            List() {
+                return tabs
+            },
+            Open(spec: { sessionId?: string; focus?: boolean }) {
+                tabOpenCalls.push(spec)
+                return "tab-1"
+            },
+        },
+        Dialog: {
+            Open(id: string, data?: unknown) {
+                dialogCalls.push({ kind: "open", id, data })
+            },
+            Close() {
+                dialogCalls.push({ kind: "close" })
+            },
+            async PromptAsync(dialogOptions: Record<string, unknown>) {
+                dialogCalls.push({ kind: "prompt", options: dialogOptions })
+                return options.dialog?.prompt ? await options.dialog.prompt(dialogOptions) : null
+            },
+            async SelectAsync(dialogOptions: Record<string, unknown>) {
+                dialogCalls.push({ kind: "select", options: dialogOptions })
+                return options.dialog?.select ? await options.dialog.select(dialogOptions) : null
+            },
+            async ConfirmAsync(dialogOptions: Record<string, unknown>) {
+                dialogCalls.push({ kind: "confirm", options: dialogOptions })
+                return options.dialog?.confirm ? await options.dialog.confirm(dialogOptions) : false
+            },
+            async AlertAsync(dialogOptions: Record<string, unknown>) {
+                dialogCalls.push({ kind: "alert", options: dialogOptions })
+                if (options.dialog?.alert) await options.dialog.alert(dialogOptions)
+            },
+        },
+        Toast: {
+            Show(spec: Record<string, unknown>) {
+                toastCalls.push(spec)
+                return { Dismiss() {} }
             },
         },
     }
@@ -409,14 +1002,25 @@ export function createPsychoscriptHostFixture(
             contributions.push(contribution)
             return contribution
         },
+        AddDialog(spec) {
+            dialogs.push(spec)
+            const contribution = { Withdraw() {}, Refresh() {} }
+            contributions.push(contribution)
+            return contribution
+        },
     }
 
     return {
         ctx,
         panels,
         commands,
+        dialogs,
         rpcCalls,
         layoutCalls,
+        layoutOpenCalls,
+        dialogCalls,
+        toastCalls,
+        tabOpenCalls,
         routedListeners,
         contributions,
         signalFires: () => signalFires,
@@ -427,12 +1031,32 @@ export function createPsychoscriptHostFixture(
             routed = session
             for (const listener of routedListeners) listener(session)
         },
+        setNarrow(value) {
+            narrow = value
+        },
+        setTabs(next) {
+            tabs = next
+        },
     }
 }
 
 // Failure doubles raise the responses the pinned Psychoscript host contract
 // allows. The RPC double models a failing server response; the layout double
 // models a command whose host service rejects.
+export class BoardUiHandlerFailureError extends Error {
+    constructor(message: string) {
+        super(message)
+        this.name = "BoardUiHandlerFailureError"
+    }
+}
+
+export class BoardUiNodeUnavailableError extends Error {
+    constructor(message: string) {
+        super(message)
+        this.name = "BoardUiNodeUnavailableError"
+    }
+}
+
 export function failingRpcServer(): FakeHostResponse {
     return { ok: false, status: 503, text: "unavailable", error: "server offline" }
 }

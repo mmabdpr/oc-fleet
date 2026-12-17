@@ -1,0 +1,785 @@
+import assert from "node:assert/strict"
+import { defineContractSuite, type ContractCase, type ContractImplementation } from "./contract-suite.ts"
+import {
+    BoardUiHandlerFailureError,
+    createFakeUi,
+    createFakeView,
+    createPsychoscriptHostFixture,
+    findUiNode,
+    loadPsychoscript,
+    psychoscriptPath,
+    type BoardModel,
+    type BoardModelModule,
+    type BoardState,
+    type BoardTask,
+    type BoardViewHandlers,
+    type BoardViewModule,
+    type FakeUiNode,
+    type HostModule,
+} from "../support/psychoscript.ts"
+
+// Boundary kind (R-0003): contract tests for the Psychoscript @opencode/ui
+// board view adapter. The same semantic cases run against the pure view module
+// rendered with the owned UI double and against the real host adapter wired
+// through the documented Psychoscript window context. Cases assert node
+// semantics, memo versioning, conditional rendering, and event dispatch to the
+// owned controller handlers without touching host storage or engine state.
+
+type RenderedBoard = {
+    node: FakeUiNode
+    memos: Array<{ key: string; version: string | number }>
+}
+
+type BoardUiSubject = {
+    render(model: BoardModel, handlers: BoardViewHandlers): RenderedBoard
+}
+
+const modelModule = loadPsychoscript<BoardModelModule>(psychoscriptPath("board-model.js"))
+const viewModule = loadPsychoscript<BoardViewModule>(psychoscriptPath("view.js"))
+const hostModule = loadPsychoscript<HostModule>(psychoscriptPath("host.js"))
+
+function assertRendered(node: FakeUiNode | null | undefined): FakeUiNode {
+    if (!node) throw new Error("board render returned no node")
+    return node
+}
+
+const implementations: readonly ContractImplementation<BoardUiSubject>[] = [
+    {
+        name: "owned view module with UI contract double",
+        create() {
+            const ui = createFakeUi()
+            return {
+                render(model, handlers) {
+                    const fixture = createFakeView()
+                    const node = assertRendered(viewModule.renderBoard(ui, fixture.view, model, handlers))
+                    return { node, memos: fixture.memos }
+                },
+            }
+        },
+    },
+    {
+        name: "host adapter @opencode/ui boundary",
+        create() {
+            const fixture = createPsychoscriptHostFixture()
+            const host = hostModule.createPsychoscriptHost(fixture.ctx, createFakeUi(), { spawn() {} })
+            return {
+                render(model, handlers) {
+                    const viewFixture = createFakeView()
+                    const node = assertRendered(host.renderBoard(viewFixture.view, model, handlers))
+                    return { node, memos: viewFixture.memos }
+                },
+            }
+        },
+    },
+]
+
+const HANDLER_NAMES: ReadonlyArray<keyof BoardViewHandlers> = [
+    "refresh",
+    "tick",
+    "pause",
+    "resume",
+    "add",
+    "search",
+    "clearFilter",
+    "toggleSync",
+    "chooseSort",
+    "flipSort",
+    "switchView",
+    "openTask",
+    "openLinkedTask",
+    "taskActions",
+    "fleetActions",
+    "openRules",
+    "closeRules",
+    "refreshRules",
+    "addRule",
+    "updateRule",
+    "archiveRule",
+    "reviewRules",
+    "closeDetail",
+    "refreshDetail",
+    "addAttachment",
+    "openAttachment",
+    "removeAttachment",
+    "backDetail",
+    "jumpDetail",
+    "openLoop",
+    "openCoordinator",
+]
+
+type RecordedCall = { name: string; args: unknown[] }
+
+function createRecorder(overrides: Partial<BoardViewHandlers> = {}): {
+    handlers: BoardViewHandlers
+    calls: RecordedCall[]
+} {
+    const calls: RecordedCall[] = []
+    const handlers: Record<string, (...args: unknown[]) => void> = {}
+    for (const name of HANDLER_NAMES) {
+        handlers[name] = (...args: unknown[]) => {
+            calls.push({ name, args })
+        }
+    }
+    return {
+        calls,
+        handlers: { ...handlers, ...overrides } as unknown as BoardViewHandlers,
+    }
+}
+
+const richTask: BoardTask = {
+    id: "T-0001",
+    title: "Ready task",
+    status: "ready",
+    priority: 2,
+    size: "M",
+    risk: "high",
+    owner: "worker",
+    blocked_reason: "waiting on review",
+    acceptance: "Line one\nLine two",
+    checkpoint: "Checkpoint notes",
+    body: "Body notes",
+    parent_id: "T-0000",
+    lease_until: "2026-01-02T03:04:05Z",
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-02T00:00:00Z",
+    completed_at: "2026-01-03T00:00:00Z",
+    started_at: "started",
+    integrated_at: "2026-01-04T00:00:00Z",
+    branch: "task/ready",
+    attempts: 3,
+    sync_reference: "#24",
+    touches: ["plugin/gui"],
+    verify_required: true,
+    verified: false,
+    attachments: [
+        {
+            id: "att1",
+            display_name: "notes.txt",
+            media_type: "text/plain",
+            byte_size: 2048,
+            storage_path: ".fleet/attachments/notes.txt",
+            sha256: "abc123",
+        },
+    ],
+    deps: ["T-0000", "T-0009"],
+    children: [{ id: "T-0003", title: "Child task", status: "ready" }],
+    reviews: [{ verdict: "APPROVE", model_family: "primary", summary: "Looks good" }],
+    verifications: [{ status: "PASS", evidence: "Tests pass" }],
+    events: [{ at: "t0", kind: "created", actor: "worker" }, { kind: "claimed" }],
+    review_count: 2,
+    approvals: 1,
+    lease_expired: true,
+    delivery: {
+        url: "https://example.test/pr/42",
+        pull_request_number: 42,
+        checks_state: "passing",
+        checks_passing: 2,
+        checks_total: 3,
+        checks_pending: 0,
+        checks_failing: 1,
+        review_state: "approved",
+        merged: true,
+        stack_parent_id: "T-0000",
+        stack_order: 2,
+        base_branch: "dev",
+    },
+}
+
+const quietTask: BoardTask = {
+    id: "T-0002",
+    title: "Doing task",
+    status: "doing",
+    priority: 1,
+    size: "S",
+    risk: "low",
+}
+
+const baseState: BoardState = {
+    ...modelModule.initialBoardState(),
+    version: 5,
+    phase: "ready",
+    directory: "/repo",
+    initialized: true,
+    loaded: true,
+    sessionId: "ses_child",
+    tasks: [richTask, quietTask],
+    status: {
+        paused: false,
+        counts: { ready: 1, doing: 1, review: 0, blocked: 0, done: 0 },
+        wip: { load: 1, max_load: 4, mode: "auto" },
+        capacity: { reason: "ok" },
+        needs_tick: true,
+        reasons: ["dirty"],
+        plugin_version: "0.8.23",
+        engine_version: "0.8.1",
+        engine_protocol: 12,
+    },
+    loop: { session: "ses_child", running: true, parent: "ses_parent", ticks: 3, paused: false },
+    detail: {
+        id: "T-0001",
+        task: richTask,
+        history: ["T-0000"],
+        loading: false,
+        error: "",
+    },
+    rules: {
+        open: true,
+        rules: [
+            {
+                id: "R-0001",
+                title: "Rule one",
+                text: "Always test.",
+                severity: "must",
+                kind: "policy",
+                enforcement: "command",
+                check: "npm test",
+                scope: ["plugin/gui"],
+                source: "user",
+                source_task: "T-0020",
+                prevention_task: "T-0021",
+                active: true,
+            },
+            { id: "R-0002", title: "Rule two" },
+            { id: "R-0003", title: "Rule three", active: false },
+        ],
+        loading: false,
+        error: "",
+    },
+}
+
+function modelFor(overrides: Partial<BoardState> = {}): BoardModel {
+    return modelModule.boardModel({ ...baseState, ...overrides }, 3)
+}
+
+const fullModel = modelFor()
+
+function eventFor(key: string): { kind: string; key: string } {
+    return { kind: "press", key }
+}
+
+type ControlCase = {
+    key: string
+    handler: string
+    model?: BoardModel
+    derivedArgs?: unknown[]
+    derivedRule?: boolean
+    derivedTrail?: { id: string; index: number }
+    derivedAttachment?: boolean
+}
+
+const controls: readonly ControlCase[] = [
+    { key: "fleet-refresh", handler: "refresh" },
+    { key: "fleet-switch-view", handler: "switchView" },
+    { key: "fleet-run", handler: "tick" },
+    { key: "fleet-pause", handler: "pause" },
+    {
+        key: "fleet-pause",
+        handler: "resume",
+        model: modelFor({ status: { ...baseState.status, paused: true } }),
+    },
+    { key: "fleet-add", handler: "add" },
+    { key: "fleet-task-actions", handler: "taskActions" },
+    { key: "fleet-fleet-actions", handler: "fleetActions" },
+    { key: "fleet-rules", handler: "openRules" },
+    { key: "fleet-search", handler: "search" },
+    { key: "fleet-sync", handler: "toggleSync" },
+    { key: "fleet-clear-filter", handler: "clearFilter", model: modelFor({ filter: "worker" }) },
+    { key: "fleet-open-loop", handler: "openLoop" },
+    { key: "fleet-open-coordinator", handler: "openCoordinator" },
+    { key: "fleet-sort-ready", handler: "chooseSort", derivedArgs: ["ready"] },
+    { key: "fleet-sort-flip-ready", handler: "flipSort", derivedArgs: ["ready"] },
+    { key: "fleet-card-T-0001", handler: "openTask", derivedArgs: ["T-0001"] },
+    { key: "fleet-rules-refresh", handler: "refreshRules" },
+    { key: "fleet-rules-add", handler: "addRule" },
+    { key: "fleet-rules-review", handler: "reviewRules" },
+    { key: "fleet-rules-close", handler: "closeRules" },
+    { key: "fleet-rule-update-R-0001", handler: "updateRule", derivedRule: true },
+    { key: "fleet-rule-archive-R-0001", handler: "archiveRule", derivedRule: true },
+    { key: "fleet-rule-source-task-R-0001", handler: "openLinkedTask", derivedArgs: ["T-0020"] },
+    { key: "fleet-rule-prevention-task-R-0001", handler: "openLinkedTask", derivedArgs: ["T-0021"] },
+    { key: "fleet-detail-meta-link-3", handler: "openLinkedTask", derivedArgs: ["T-0000"] },
+    { key: "fleet-detail-link-dependencies-0", handler: "openLinkedTask", derivedArgs: ["T-0000"] },
+    { key: "fleet-detail-link-dependencies-1", handler: "openLinkedTask", derivedArgs: ["T-0009"] },
+    { key: "fleet-detail-link-children-0", handler: "openLinkedTask", derivedArgs: ["T-0003"] },
+    { key: "fleet-detail-back", handler: "backDetail" },
+    { key: "fleet-detail-refresh", handler: "refreshDetail" },
+    { key: "fleet-detail-close", handler: "closeDetail" },
+    { key: "fleet-attachment-add", handler: "addAttachment" },
+    { key: "fleet-attachment-open-att1", handler: "openAttachment", derivedAttachment: true },
+    { key: "fleet-attachment-remove-att1", handler: "removeAttachment", derivedAttachment: true },
+    { key: "fleet-detail-trail-0", handler: "jumpDetail", derivedTrail: { id: "T-0000", index: 0 } },
+    { key: "fleet-detail-trail-1", handler: "jumpDetail", derivedTrail: { id: "T-0001", index: 1 } },
+    {
+        key: "fleet-retry",
+        handler: "refresh",
+        model: modelFor({ loaded: true, error: "connection refused", notice: "retrying" }),
+    },
+]
+
+const cases: ContractCase<BoardUiSubject>[] = [
+    {
+        name: "memoizes the board root by model version and renders the desktop layout",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+
+            // Act
+            const rendered = subject.render(fullModel, handlers)
+
+            // Assert
+            assert.deepEqual(rendered.memos, [{ key: "fleet-panel", version: `${baseState.version}:3` }])
+            assert.equal(rendered.node.type, "col")
+            assert.equal(rendered.node.props.key, "fleet-panel")
+            assert.equal(rendered.node.props.pad, 12)
+            assert.equal(rendered.node.props.scrollY, true)
+            assert.equal(findUiNode(rendered.node, "fleet-title")?.text, "Fleet board")
+        },
+    },
+    {
+        name: "uses compact padding on a mobile placement",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+
+            // Act
+            const rendered = subject.render(modelFor({ placement: "mobile" }), handlers)
+
+            // Assert
+            assert.equal(rendered.node.props.pad, 8)
+        },
+    },
+    {
+        name: "renders header counts with the workspace directory",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+
+            // Act
+            const rendered = subject.render(fullModel, handlers)
+
+            // Assert
+            assert.equal(findUiNode(rendered.node, "fleet-directory")?.text, "/repo")
+            assert.match(String(findUiNode(rendered.node, "fleet-counts")?.text), /1 ready/)
+            assert.equal(findUiNode(rendered.node, "fleet-version")?.text, "plugin 0.8.23 · engine 0.8.1 · protocol 12")
+        },
+    },
+    {
+        name: "renders a workspace fallback when the directory is empty",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+
+            // Act
+            const rendered = subject.render(modelFor({ directory: "" }), handlers)
+
+            // Assert
+            assert.equal(findUiNode(rendered.node, "fleet-directory")?.text, "No workspace")
+        },
+    },
+    {
+        name: "renders loading columns without status lines and hides empty text",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+
+            // Act
+            const rendered = subject.render(
+                modelFor({
+                    loaded: false,
+                    status: null,
+                    loop: null,
+                    detail: { ...modelModule.EMPTY_DETAIL, history: [] },
+                    rules: { open: false, rules: [], loading: false, error: "" },
+                }),
+                handlers,
+            )
+
+            // Assert
+            assert.equal(findUiNode(rendered.node, "fleet-column-loading-ready")?.text, "loading…")
+            assert.equal(findUiNode(rendered.node, "fleet-empty-ready"), undefined)
+            assert.equal(findUiNode(rendered.node, "fleet-load"), undefined)
+            assert.equal(findUiNode(rendered.node, "fleet-version"), undefined)
+            assert.equal(findUiNode(rendered.node, "fleet-tick-line"), undefined)
+            assert.equal(findUiNode(rendered.node, "fleet-open-loop"), undefined)
+            assert.equal(findUiNode(rendered.node, "fleet-open-coordinator"), undefined)
+        },
+    },
+    {
+        name: "renders empty columns",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+
+            // Act
+            const rendered = subject.render(modelFor({ tasks: [] }), handlers)
+
+            // Assert
+            assert.equal(findUiNode(rendered.node, "fleet-empty-ready")?.text, "No tasks")
+            assert.equal(findUiNode(rendered.node, "fleet-column-count-ready")?.text, "0")
+        },
+    },
+    {
+        name: "renders sorted column headers with the flip control between the sort and count nodes",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+
+            // Act
+            const rendered = subject.render(fullModel, handlers)
+
+            // Assert
+            const header = findUiNode(rendered.node, "fleet-column-header-ready")
+            assert.deepEqual(
+                header?.children?.map((child) => child.props.key),
+                ["fleet-column-title-ready", "fleet-sort-ready", "fleet-sort-flip-ready", "fleet-column-count-ready"],
+            )
+        },
+    },
+    {
+        name: "renders unsorted column controls without a flip control",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+
+            // Act
+            const rendered = subject.render(modelFor({ sort: { sync: false, columns: {} }, loaded: true }), handlers)
+
+            // Assert
+            assert.equal(findUiNode(rendered.node, "fleet-sort-ready")?.props.text, "Sort")
+            assert.equal(findUiNode(rendered.node, "fleet-sort-flip-ready"), undefined)
+        },
+    },
+    {
+        name: "renders task cards with flags, blocked labels, and sort controls",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+
+            // Act
+            const rendered = subject.render(fullModel, handlers)
+
+            // Assert
+            assert.equal(findUiNode(rendered.node, "fleet-column-title-ready")?.text, "Ready")
+            assert.match(String(findUiNode(rendered.node, "fleet-card-flags-T-0001")?.text), /PR #42/)
+            assert.equal(findUiNode(rendered.node, "fleet-card-blocked-T-0001")?.text, "Blocked: waiting on review")
+            assert.equal(findUiNode(rendered.node, "fleet-card-flags-T-0002"), undefined)
+            assert.equal(findUiNode(rendered.node, "fleet-card-blocked-T-0002"), undefined)
+            assert.equal(findUiNode(rendered.node, "fleet-sort-ready")?.props.text, "Changed")
+            assert.equal(findUiNode(rendered.node, "fleet-sort-flip-ready")?.props.text, "↓")
+        },
+    },
+    {
+        name: "renders refreshing, error, and notice status lines",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+
+            // Act
+            const rendered = subject.render(
+                modelFor({ loaded: true, refreshing: true, error: "connection refused", notice: "retrying" }),
+                handlers,
+            )
+
+            // Assert
+            assert.ok(findUiNode(rendered.node, "fleet-loading"))
+            assert.equal(findUiNode(rendered.node, "fleet-error-text")?.text, "connection refused")
+            assert.equal(findUiNode(rendered.node, "fleet-error-text")?.props.color, "status-danger")
+            assert.equal(findUiNode(rendered.node, "fleet-notice")?.text, "retrying")
+            assert.equal(String(findUiNode(rendered.node, "fleet-load")?.text).includes("load 1/4"), true)
+            assert.equal(String(findUiNode(rendered.node, "fleet-tick-line")?.text).includes("needs tick: yes"), true)
+        },
+    },
+    {
+        name: "renders the missing-board state and hides columns and loading rows",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+
+            // Act
+            const rendered = subject.render(
+                modelFor({
+                    fleetMissing: true,
+                    phase: "ready",
+                    loaded: false,
+                    refreshing: true,
+                    tasks: [],
+                    status: null,
+                    detail: { ...modelModule.EMPTY_DETAIL, history: [] },
+                    rules: { open: false, rules: [], loading: false, error: "" },
+                }),
+                handlers,
+            )
+
+            // Assert
+            assert.equal(findUiNode(rendered.node, "fleet-missing-title")?.text, "No Fleet board in this workspace")
+            assert.equal(findUiNode(rendered.node, "fleet-missing-workspace")?.text, "Workspace: /repo")
+            assert.equal(findUiNode(rendered.node, "fleet-columns"), undefined)
+            assert.equal(findUiNode(rendered.node, "fleet-loading"), undefined)
+        },
+    },
+    {
+        name: "renders rules loading state",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+
+            // Act
+            const rendered = subject.render(
+                modelFor({ rules: { open: true, rules: [], loading: true, error: "" } }),
+                handlers,
+            )
+
+            // Assert
+            assert.equal(findUiNode(rendered.node, "fleet-rules-loading")?.text, "Loading rules…")
+            assert.equal(findUiNode(rendered.node, "fleet-rules-refresh")?.props.loading, true)
+        },
+    },
+    {
+        name: "renders rules error state without the empty message",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+
+            // Act
+            const rendered = subject.render(
+                modelFor({ rules: { open: true, rules: [], loading: false, error: "rules down" } }),
+                handlers,
+            )
+
+            // Assert
+            assert.equal(findUiNode(rendered.node, "fleet-rules-error")?.text, "rules down")
+            assert.equal(findUiNode(rendered.node, "fleet-rules-empty"), undefined)
+        },
+    },
+    {
+        name: "renders rules empty state",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+
+            // Act
+            const rendered = subject.render(
+                modelFor({ rules: { open: true, rules: [], loading: false, error: "" } }),
+                handlers,
+            )
+
+            // Assert
+            assert.equal(findUiNode(rendered.node, "fleet-rules-empty")?.text, "No project rules.")
+        },
+    },
+    {
+        name: "renders populated rules rows with optional rule text",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+
+            // Act
+            const rendered = subject.render(fullModel, handlers)
+
+            // Assert
+            assert.equal(findUiNode(rendered.node, "fleet-rule-title-R-0001")?.text, "Rule one")
+            assert.equal(findUiNode(rendered.node, "fleet-rule-text-R-0001")?.text, "Always test.")
+            assert.equal(findUiNode(rendered.node, "fleet-rule-enforcement-R-0001")?.text, "command")
+            assert.equal(findUiNode(rendered.node, "fleet-rule-archived-R-0001"), undefined)
+            assert.equal(findUiNode(rendered.node, "fleet-rule-scope-R-0001")?.text, "plugin/gui")
+            assert.equal(findUiNode(rendered.node, "fleet-rule-scope-R-0002")?.text, "repo-wide")
+            assert.equal(findUiNode(rendered.node, "fleet-rule-check-R-0001")?.text, "check: npm test")
+            assert.equal(findUiNode(rendered.node, "fleet-rule-check-R-0002"), undefined)
+            assert.equal(findUiNode(rendered.node, "fleet-rule-source-R-0001")?.text, "source: user")
+            assert.equal(findUiNode(rendered.node, "fleet-rule-source-R-0002"), undefined)
+            assert.equal(findUiNode(rendered.node, "fleet-rule-source-task-R-0001")?.props.text, "from T-0020")
+            assert.equal(
+                findUiNode(rendered.node, "fleet-rule-prevention-task-R-0001")?.props.text,
+                "prevention T-0021",
+            )
+            assert.equal(findUiNode(rendered.node, "fleet-rule-archived-R-0003")?.text, "archived")
+            assert.equal(findUiNode(rendered.node, "fleet-rule-text-R-0002"), undefined)
+        },
+    },
+    {
+        name: "renders detail loading state",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+
+            // Act
+            const rendered = subject.render(
+                modelFor({ detail: { id: "T-0002", task: null, history: [], loading: true, error: "" } }),
+                handlers,
+            )
+
+            // Assert
+            assert.equal(findUiNode(rendered.node, "fleet-detail-title")?.text, "T-0002")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-loading")?.text, "Loading task…")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-back")?.props.disabled, true)
+            assert.equal(findUiNode(rendered.node, "fleet-detail-refresh")?.props.loading, true)
+            assert.equal(findUiNode(rendered.node, "fleet-detail-status"), undefined)
+        },
+    },
+    {
+        name: "renders detail error state",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+
+            // Act
+            const rendered = subject.render(
+                modelFor({ detail: { id: "T-0002", task: null, history: [], loading: false, error: "detail failed" } }),
+                handlers,
+            )
+
+            // Assert
+            assert.equal(findUiNode(rendered.node, "fleet-detail-error")?.text, "detail failed")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-loading"), undefined)
+        },
+    },
+    {
+        name: "renders populated detail metadata, sections, and trail links",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+
+            // Act
+            const rendered = subject.render(fullModel, handlers)
+
+            // Assert
+            assert.equal(findUiNode(rendered.node, "fleet-detail-status")?.text, "ready · P2 · M/high")
+            assert.equal(
+                findUiNode(rendered.node, "fleet-detail-review-summary")?.text,
+                "1/2 approvals · verification required",
+            )
+            assert.equal(findUiNode(rendered.node, "fleet-detail-meta-0")?.text, "Priority: P2")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-meta-5")?.text, "Lease: 2026-01-02 03:04:05")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-meta-10")?.text, "Sync: #24")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-meta-12")?.text, "Attempts: 3")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-meta-label-3")?.text, "Parent:")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-meta-link-3")?.props.text, "T-0000")
+            assert.equal(
+                findUiNode(rendered.node, "fleet-detail-link-dependencies-0")?.props.text,
+                "T-0000 · T-0000 (unknown)",
+            )
+            assert.equal(
+                findUiNode(rendered.node, "fleet-detail-link-children-0")?.props.text,
+                "T-0003 · Child task (ready)",
+            )
+            assert.equal(findUiNode(rendered.node, "fleet-detail-section-sync")?.text, "Remote sync")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-line-sync-0")?.text, "#24")
+            assert.equal(findUiNode(rendered.node, "fleet-attachment-name-att1")?.text, "notes.txt")
+            assert.equal(findUiNode(rendered.node, "fleet-attachment-meta-att1")?.text, "text/plain · 2.0 KiB")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-section-attachments")?.text, "Attachments")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-section-acceptance")?.text, "Acceptance criteria")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-line-acceptance-0")?.text, "Line one")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-line-acceptance-1")?.text, "Line two")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-trail-0")?.props.text, "T-0000 · T-0000")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-trail-1")?.props.text, "T-0001 · Ready task")
+        },
+    },
+]
+
+for (const control of controls) {
+    cases.push({
+        name: `control ${control.key} dispatches ${control.handler}`,
+        run(_t, subject) {
+            // Arrange
+            const recorder = createRecorder()
+            const event = eventFor(control.key)
+            const rendered = subject.render(control.model ?? fullModel, recorder.handlers)
+            const node = findUiNode(rendered.node, control.key)
+            assert.ok(node, `missing control ${control.key}`)
+            const onPress = node.props.onPress
+            assert.equal(typeof onPress, "function")
+
+            // Act
+            ;(onPress as (...args: unknown[]) => void)(event)
+
+            // Assert
+            assert.equal(recorder.calls.length, 1)
+            const call = recorder.calls[0]
+            assert.equal(call?.name, control.handler)
+            if (control.derivedArgs) {
+                assert.deepEqual(call?.args, control.derivedArgs)
+            } else if (control.derivedRule) {
+                assert.deepEqual(call?.args, [
+                    {
+                        id: "R-0001",
+                        title: "Rule one",
+                        meta: "must · policy",
+                        severity: "must",
+                        kind: "policy",
+                        enforcement: "command",
+                        check: "npm test",
+                        scope: ["plugin/gui"],
+                        scopeLabel: "plugin/gui",
+                        source: "user",
+                        sourceTask: "T-0020",
+                        preventionTask: "T-0021",
+                        active: true,
+                        archived: false,
+                        text: "Always test.",
+                    },
+                ])
+            } else if (control.derivedAttachment) {
+                assert.deepEqual(call?.args, [
+                    {
+                        id: "att1",
+                        displayName: "notes.txt",
+                        mediaType: "text/plain",
+                        sizeLabel: "2.0 KiB",
+                        storagePath: ".fleet/attachments/notes.txt",
+                        sha256: "abc123",
+                        byteSize: 2048,
+                    },
+                ])
+            } else if (control.derivedTrail) {
+                assert.deepEqual(call?.args, [control.derivedTrail.id, control.derivedTrail.index])
+            } else {
+                assert.deepEqual(call?.args, [event])
+            }
+        },
+    })
+}
+
+cases.push({
+    name: "rendering reads the projected model without dispatching any handler",
+    run(_t, subject) {
+        // Arrange
+        const recorder = createRecorder()
+
+        // Act
+        const rendered = subject.render(fullModel, recorder.handlers)
+
+        // Assert
+        assert.ok(findUiNode(rendered.node, "fleet-card-T-0001"))
+        assert.deepEqual(recorder.calls, [])
+    },
+})
+
+cases.push({
+    name: "a failing handler double propagates its error through the event wrapper",
+    run(_t, subject) {
+        // Arrange
+        const failure = new BoardUiHandlerFailureError("refresh handler failed")
+        const recorder = createRecorder({
+            refresh: () => {
+                throw failure
+            },
+        })
+        const rendered = subject.render(fullModel, recorder.handlers)
+        const onPress = findUiNode(rendered.node, "fleet-refresh")?.props.onPress as (...args: unknown[]) => void
+
+        // Act
+        let caught: unknown
+        try {
+            onPress(eventFor("fleet-refresh"))
+        } catch (error) {
+            caught = error
+        }
+
+        // Assert
+        assert.equal(caught, failure)
+    },
+})
+
+export function defineBoardUiContracts(): void {
+    defineContractSuite("psychoscript board view adapter", implementations, cases)
+}

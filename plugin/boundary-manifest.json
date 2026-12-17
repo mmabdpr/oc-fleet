@@ -18,7 +18,9 @@
     "src/ui-model.ts",
     "src/version-label.ts",
     "gui/bridge.js",
-    "gui/shell.js"
+    "gui/shell.js",
+    "gui/board-model.js",
+    "gui/board-controller.js"
   ],
   "adapters": [
     "src/engine.ts",
@@ -33,6 +35,7 @@
     "src/tui.tsx",
     "src/version.ts",
     "gui/host.js",
-    "gui/init.js"
+    "gui/init.js",
+    "gui/view.js"
   ]
 }
