@@ -95,24 +95,38 @@ replace_dir() {
   swap_dest=""
 }
 
-# Confirm a packaged or installed plugin exposes the Psychoscript GUI manifest
-# through its package export. The installed plugin runs from its own folder, so
-# the manifest must travel with the package rather than resolve to a checkout.
+# Confirm a packaged or installed plugin exposes the Psychoscript GUI release:
+# the package export resolves its manifest, the entry module and every GUI asset
+# are present as zero-build CommonJS source, and the boundary manifest classifies
+# each packaged module exactly once. The installed plugin runs from its own
+# folder, so these files must travel with the package rather than resolve to a
+# checkout.
 verify_gui_package() {
   local plugin_dir="$1"
   if [ ! -f "$plugin_dir/gui/plugin.toml" ]; then
     echo "install: plugin package at $plugin_dir is missing gui/plugin.toml" >&2
     return 1
   fi
+  if [ ! -f "$plugin_dir/boundary-manifest.json" ]; then
+    echo "install: plugin package at $plugin_dir is missing boundary-manifest.json" >&2
+    return 1
+  fi
   node -e '
     const fs = require("node:fs")
     const path = require("node:path")
+    const vm = require("node:vm")
     const { createRequire } = require("node:module")
     const root = process.argv[1]
+    const gui = path.join(root, "gui")
     const manifest = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"))
-    const expected = path.resolve(root, "gui", "plugin.toml")
+    const expected = path.join(gui, "plugin.toml")
     if (!manifest.exports || manifest.exports["./gui-experimental"] !== "./gui/plugin.toml") {
       throw new Error("package.json does not export ./gui-experimental as ./gui/plugin.toml")
+    }
+    for (const required of ["gui", "boundary-manifest.json"]) {
+      if (!Array.isArray(manifest.files) || !manifest.files.includes(required)) {
+        throw new Error(`package.json files must include ${required}`)
+      }
     }
     const resolved = createRequire(path.join(root, "package.json")).resolve(
       `${manifest.name}/gui-experimental`,
@@ -122,6 +136,68 @@ verify_gui_package() {
       fs.realpathSync(resolved) !== fs.realpathSync(expected)
     ) {
       throw new Error(`./gui-experimental resolved to ${resolved} instead of ${expected}`)
+    }
+    const toml = fs.readFileSync(expected, "utf8")
+    const entryMatch = /^entry\s*=\s*"([^"]+)"\s*$/m.exec(toml)
+    if (!entryMatch) {
+      throw new Error("gui/plugin.toml does not declare an entry module")
+    }
+    const entryName = entryMatch[1]
+    const entryFile = path.resolve(gui, entryName)
+    if (!entryFile.startsWith(gui + path.sep) || !fs.existsSync(entryFile)) {
+      throw new Error(`gui/plugin.toml entry ${entryName} is missing from the package`)
+    }
+    const entries = fs.readdirSync(gui, { withFileTypes: true })
+    const guiModules = entries
+      .filter((item) => item.isFile() && item.name.endsWith(".js"))
+      .map((item) => item.name)
+      .sort()
+    if (guiModules.length === 0 || !guiModules.includes(path.basename(entryFile))) {
+      throw new Error("gui folder does not contain the entry module as a plain JS file")
+    }
+    for (const item of entries) {
+      if (item.isSymbolicLink() || !item.isFile()) {
+        throw new Error(`gui/${item.name} is not a plain file`)
+      }
+      if (item.name !== "plugin.toml" && !item.name.endsWith(".js")) {
+        throw new Error(`unexpected gui asset ${item.name}`)
+      }
+    }
+    for (const name of guiModules) {
+      const source = fs.readFileSync(path.join(gui, name), "utf8")
+      if (!source.includes("module.exports")) {
+        throw new Error(`gui/${name} is not zero-build CommonJS source`)
+      }
+      if (/^\s*(?:import|export)\b/m.test(source)) {
+        throw new Error(`gui/${name} contains ESM syntax`)
+      }
+      try {
+        vm.compileFunction(source, ["exports", "require", "module", "__filename", "__dirname"], {
+          filename: name,
+        })
+      } catch (error) {
+        throw new Error(
+          `gui/${name} does not compile as CommonJS: ${error instanceof Error ? error.message : String(error)}`,
+        )
+      }
+    }
+    const boundary = JSON.parse(fs.readFileSync(path.join(root, "boundary-manifest.json"), "utf8"))
+    if (!Array.isArray(boundary.pureCore) || !Array.isArray(boundary.adapters)) {
+      throw new Error("boundary-manifest.json must declare pureCore and adapters lists")
+    }
+    const classified = [...boundary.pureCore, ...boundary.adapters]
+    if (classified.length === 0 || new Set(classified).size !== classified.length) {
+      throw new Error("boundary-manifest.json must classify each module exactly once")
+    }
+    for (const name of classified) {
+      if (!fs.existsSync(path.join(root, name))) {
+        throw new Error(`boundary-manifest.json references missing module ${name}`)
+      }
+    }
+    for (const name of guiModules) {
+      if (classified.filter((item) => item === `gui/${name}`).length !== 1) {
+        throw new Error(`boundary-manifest.json must classify gui/${name} exactly once`)
+      }
     }
   ' "$plugin_dir"
 }
@@ -149,6 +225,7 @@ cp "$repo/plugin/package.json" "$repo/plugin/package-lock.json" "$release_dir/pl
 cp -R "$repo/plugin/src" "$release_dir/plugin/src"
 cp -R "$repo/plugin/dist" "$release_dir/plugin/dist"
 cp -R "$repo/plugin/gui" "$release_dir/plugin/gui"
+cp "$repo/plugin/boundary-manifest.json" "$release_dir/plugin/"
 verify_gui_package "$release_dir/plugin"
 (cd "$release_dir/plugin" && npm ci --omit=dev --no-audit --no-fund)
 if [ -d "$repo/artifacts/engine" ]; then
@@ -229,4 +306,4 @@ echo "    { \"package\": \"./plugins/oc-fleet\" }"
 echo "  ]"
 echo
 echo "The package path is relative to the OpenCode config directory; do not point it at a repository checkout."
-echo "Then reload OpenCode (/reload) or restart the OpenCode service."
+echo "Then reload OpenCode (/reload) or restart the OpenCode service or Desktop app."
