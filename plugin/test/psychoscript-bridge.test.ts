@@ -62,8 +62,10 @@ test("the query and command method allowlists are populated", () => {
     assert.equal(populated, true)
     assert.ok(query.includes("status"))
     assert.ok(query.includes("export"))
+    assert.equal(query.includes("ensure"), false)
     assert.ok(command.includes("add"))
     assert.ok(command.includes("delivery"))
+    assert.ok(command.includes("ensure"))
 })
 
 test("the query and command method allowlists are disjoint", () => {
@@ -139,16 +141,72 @@ function captureFailure(run: () => unknown): string {
     }
 }
 
-test("query ensure rejects a missing root before touching the transport", () => {
+test("command ensure rejects a missing root before touching the transport", () => {
     // Arrange
     const { bridge, calls } = bridgeWith(success("unused"))
 
     // Act
-    const failure = captureFailure(() => bridge.query.ensure(undefined as unknown as string))
+    const failure = captureFailure(() => bridge.command.ensure(undefined as unknown as string))
 
     // Assert
     assert.equal(failure, "fleet RPC request requires a project root")
     assert.equal(calls.length, 0)
+})
+
+test("the query port does not expose an ensure entry point", () => {
+    // Arrange
+    const { bridge } = bridgeWith(success("unused"))
+
+    // Act
+    const exposed = Object.prototype.hasOwnProperty.call(bridge.query, "ensure")
+
+    // Assert
+    assert.equal(exposed, false)
+})
+
+test("query call rejects ensure before touching the transport", () => {
+    // Arrange
+    const { bridge, calls } = bridgeWith(success("unused"))
+    let failure: unknown
+
+    // Act
+    try {
+        bridge.query.call("/repo", "ensure", {})
+    } catch (error) {
+        failure = error
+    }
+
+    // Assert
+    assert.ok(failure instanceof Error)
+    assert.match(failure.message, /query cannot invoke "ensure"/)
+    assert.equal(calls.length, 0)
+})
+
+test("command ensure sends the dedicated ensure RPC method with a trimmed root", async () => {
+    // Arrange
+    const { bridge, calls } = bridgeWith(success({ initialized: true }))
+
+    // Act
+    await bridge.command.ensure(" /repo ")
+
+    // Assert
+    assert.deepEqual(calls[0], {
+        rpcId: "oc-fleet",
+        method: "ensure",
+        input: { root: "/repo" },
+        directory: "/repo",
+    })
+})
+
+test("command call forwards ensure through the server call handler", async () => {
+    // Arrange
+    const { bridge, calls } = bridgeWith(success({ ok: true }))
+
+    // Act
+    await bridge.command.call("/repo", "ensure")
+
+    // Assert
+    assert.deepEqual(calls[0]?.input, { root: "/repo", method: "ensure", params: {} })
 })
 
 test("query call rejects a blank root before touching the transport", () => {
@@ -270,7 +328,7 @@ test("failure responses surface body error object messages", async () => {
     })
 
     // Act
-    const failure = await bridge.query.ensure("/repo").catch((error: unknown) => error)
+    const failure = await bridge.command.ensure("/repo").catch((error: unknown) => error)
 
     // Assert
     assert.ok(failure instanceof Error)
@@ -288,7 +346,7 @@ test("failure responses surface string body errors", async () => {
     })
 
     // Act
-    const failure = await bridge.query.ensure("/repo").catch((error: unknown) => error)
+    const failure = await bridge.command.ensure("/repo").catch((error: unknown) => error)
 
     // Assert
     assert.ok(failure instanceof Error)
@@ -305,7 +363,7 @@ test("failure responses surface body messages when the error object has no messa
     })
 
     // Act
-    const failure = await bridge.query.ensure("/repo").catch((error: unknown) => error)
+    const failure = await bridge.command.ensure("/repo").catch((error: unknown) => error)
 
     // Assert
     assert.ok(failure instanceof Error)
@@ -317,7 +375,7 @@ test("failure responses surface the transport error when the body is absent", as
     const { bridge } = bridgeWith({ ok: false, status: 502, text: "", error: "gateway down" })
 
     // Act
-    const failure = await bridge.query.ensure("/repo").catch((error: unknown) => error)
+    const failure = await bridge.command.ensure("/repo").catch((error: unknown) => error)
 
     // Assert
     assert.ok(failure instanceof Error)
@@ -329,7 +387,7 @@ test("failure responses fall back to the status when no body or transport messag
     const { bridge } = bridgeWith({ ok: false, status: 503, json: null, text: "", error: "" })
 
     // Act
-    const failure = await bridge.query.ensure("/repo").catch((error: unknown) => error)
+    const failure = await bridge.command.ensure("/repo").catch((error: unknown) => error)
 
     // Assert
     assert.ok(failure instanceof Error)
@@ -341,7 +399,7 @@ test("missing response objects fail with the opaque status message", async () =>
     const { bridge } = bridgeWith(undefined)
 
     // Act
-    const failure = await bridge.query.ensure("/repo").catch((error: unknown) => error)
+    const failure = await bridge.command.ensure("/repo").catch((error: unknown) => error)
 
     // Assert
     assert.ok(failure instanceof Error)
@@ -353,7 +411,7 @@ test("a failed response with no error field still reports its status", async () 
     const { bridge } = bridgeWith({ ok: false, status: 0, text: "" })
 
     // Act
-    const failure = await bridge.query.ensure("/repo").catch((error: unknown) => error)
+    const failure = await bridge.command.ensure("/repo").catch((error: unknown) => error)
 
     // Assert
     assert.ok(failure instanceof Error)
@@ -363,7 +421,7 @@ test("a failed response with no error field still reports its status", async () 
 async function missingOutputFailure(response: OwnedRpcResponse): Promise<string> {
     const { bridge } = bridgeWith(response)
     try {
-        await bridge.query.ensure("/repo")
+        await bridge.command.ensure("/repo")
         return "resolved"
     } catch (error) {
         return error instanceof Error ? error.message : String(error)

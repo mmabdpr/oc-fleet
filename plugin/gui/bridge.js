@@ -54,6 +54,7 @@ const COMMAND_METHODS = Object.freeze([
     "delivery",
     "delivery_review",
     "dep",
+    "ensure",
     "finish",
     "gc",
     "handoff",
@@ -156,7 +157,6 @@ function createRpcBridge(options) {
 
     const query = {
         ping: rootMethod("ping"),
-        ensure: rootMethod("ensure"),
         loop: rootMethod("loop"),
         call(root, method, params) {
             const directory = assertRoot(root)
@@ -182,6 +182,7 @@ function createRpcBridge(options) {
         },
         pause: rootMethod("pause"),
         resume: rootMethod("resume"),
+        ensure: rootMethod("ensure"),
         call(root, method, params) {
             const directory = assertRoot(root)
             if (!commandMethods.has(method)) {

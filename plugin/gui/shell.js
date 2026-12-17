@@ -96,7 +96,8 @@ function createShellController(ports) {
         }
         const loading = publish(beginRefresh(state, root))
         try {
-            const [ensured, loop] = await Promise.all([bridge.query.ensure(root), bridge.query.loop(root)])
+            const ensured = await bridge.command.ensure(root)
+            const loop = await bridge.query.loop(root)
             return publish(completeRefresh(loading, ensured.initialized === true, loop))
         } catch (error) {
             return publish(failRefresh(loading, failureMessage(error)))

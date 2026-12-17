@@ -49,7 +49,7 @@ type BridgeRecorder = {
 
 function bridgeRecorder(
     overrides: {
-        ensure?: ShellQueryPort["ensure"]
+        ensure?: ShellCommandPort["ensure"]
         loop?: ShellQueryPort["loop"]
         tick?: ShellCommandPort["tick"]
         pause?: ShellCommandPort["pause"]
@@ -61,11 +61,6 @@ function bridgeRecorder(
         calls,
         bridge: {
             query: {
-                async ensure(root) {
-                    calls.push({ port: "query", method: "ensure", args: [root] })
-                    if (overrides.ensure) return await overrides.ensure(root)
-                    return { initialized: true }
-                },
                 async loop(root) {
                     calls.push({ port: "query", method: "loop", args: [root] })
                     if (overrides.loop) return await overrides.loop(root)
@@ -73,6 +68,11 @@ function bridgeRecorder(
                 },
             },
             command: {
+                async ensure(root) {
+                    calls.push({ port: "command", method: "ensure", args: [root] })
+                    if (overrides.ensure) return await overrides.ensure(root)
+                    return { initialized: true }
+                },
                 async tick(root, options) {
                     calls.push({ port: "command", method: "tick", args: [root, options] })
                     if (overrides.tick) return await overrides.tick(root, options)
@@ -324,7 +324,7 @@ test("the controller starts idle and publishes nothing before an action", () => 
     assert.deepEqual(recorder.calls, [])
 })
 
-test("refresh queries ensure and loop through the query port and publishes loading then ready", async () => {
+test("refresh runs the command ensure before querying loop state and publishes loading then ready", async () => {
     // Arrange
     const recorder = bridgeRecorder()
     const snapshots: ShellState[] = []
@@ -342,7 +342,7 @@ test("refresh queries ensure and loop through the query port and publishes loadi
     assert.deepEqual(
         recorder.calls.map((call) => ({ port: call.port, method: call.method, args: call.args })),
         [
-            { port: "query", method: "ensure", args: ["/repo"] },
+            { port: "command", method: "ensure", args: ["/repo"] },
             { port: "query", method: "loop", args: ["/repo"] },
         ],
     )
@@ -403,7 +403,7 @@ test("refresh rejects a blank directory without calling the bridge", async () =>
 test("refresh converts a non-Error query rejection into text", async () => {
     // Arrange
     const recorder = bridgeRecorder({
-        ensure: async () => {
+        loop: async () => {
             throw "server offline"
         },
     })
@@ -423,6 +423,27 @@ test("refresh converts a non-Error query rejection into text", async () => {
     assert.equal(state.error, "server offline")
     assert.equal(state.busy, false)
     assert.ok(snapshots.every((snapshot) => snapshot.phase !== "ready"))
+})
+
+test("refresh fails before querying loop when the command ensure rejects", async () => {
+    // Arrange
+    const recorder = bridgeRecorder({
+        ensure: async () => {
+            throw new Error("ensure failed")
+        },
+    })
+    const controller = shellModule.createShellController({ bridge: recorder.bridge, onChange: () => {} })
+
+    // Act
+    const state = await controller.refresh("/repo")
+
+    // Assert
+    assert.equal(state.phase, "error")
+    assert.equal(state.error, "ensure failed")
+    assert.deepEqual(
+        recorder.calls.map((call) => ({ port: call.port, method: call.method })),
+        [{ port: "command", method: "ensure" }],
+    )
 })
 
 test("runTick calls only the command port and reports the started session", async () => {
@@ -574,6 +595,21 @@ test("guardrail: pure-core shell and bridge modules contain no direct board or s
         readFileSync(psychoscriptPath("bridge.js"), "utf8"),
     ]
     const forbidden = /\brequire\s*\(|\bsqlite\b|board\.sqlite3|\bStore\b|\bwriteFile\b|\bfetch\s*\(|\bprocess\./i
+
+    // Act
+    const violations = sources.filter((source) => forbidden.test(source))
+
+    // Assert
+    assert.deepEqual(violations, [])
+})
+
+test("guardrail: the shell and bridge never route ensure through the query port", () => {
+    // Arrange
+    const sources = [
+        readFileSync(psychoscriptPath("shell.js"), "utf8"),
+        readFileSync(psychoscriptPath("bridge.js"), "utf8"),
+    ]
+    const forbidden = /\bquery\.ensure\b/
 
     // Act
     const violations = sources.filter((source) => forbidden.test(source))

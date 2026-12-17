@@ -40,8 +40,11 @@ The Psychoscript RPC bridge contract runs the same semantic cases against the
 host adapter transport and the exported memory transport. Its query cases only
 use `query` methods and must reject engine command names before the transport
 is called; its command cases only use `command` methods and must reject query
-names before the transport is called. A query call therefore cannot reach a
-write handler, and the panel shell has no board or store write path of its own.
+names before the transport is called. `ensure` is a command: the query port has
+no `ensure` entry point, query `call` rejects it before the transport, and the
+panel shell runs the command ensure before querying loop state. A query call
+therefore cannot reach a write handler, and the panel shell has no board or
+store write path of its own.
 
 ## Crash-test doubles
 
@@ -120,7 +123,10 @@ floor.
   `Layout.TogglePanel`, `Sessions.RoutedChanged`, `AddPanel`, `AddCommand`,
   `CreateSignal`, and `task.spawn`) without importing unowned host types. The
   package contract test also pins the `plugin.toml` manifest, package export,
-  and zero-build CommonJS packaging against that contract.
+  and zero-build CommonJS packaging against that contract, and runs
+  `install.sh` in an isolated temporary repository and home to verify the
+  installed package contains `gui/plugin.toml` and resolves its own
+  `./gui-experimental` export.
 - `EngineClock` is a wall clock. The contract requires a finite integer
   epoch-millisecond value, not monotonicity, because the system clock can move
   backwards; `memoryClock.set` can also move time backwards by design. Callers

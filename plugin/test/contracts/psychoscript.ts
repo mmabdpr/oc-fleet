@@ -95,13 +95,13 @@ const implementations: readonly ContractImplementation<RpcContractSubject>[] = [
 
 const cases: readonly ContractCase<RpcContractSubject>[] = [
     {
-        name: "query ensure sends the trimmed root and returns the ensured state",
+        name: "command ensure sends the trimmed root and returns the ensured state",
         async run(_t, subject) {
             // Arrange
             const root = " /repo "
 
             // Act
-            const result = await subject.bridge.query.ensure(root)
+            const result = await subject.bridge.command.ensure(root)
 
             // Assert
             assert.deepEqual(result, {
@@ -254,6 +254,59 @@ const cases: readonly ContractCase<RpcContractSubject>[] = [
                 input: { root: "/repo", method: "rule_add", params: { title: "Ship it" } },
                 directory: "/repo",
             })
+        },
+    },
+    {
+        name: "command call forwards ensure through the server call handler",
+        async run(_t, subject) {
+            // Arrange
+            const root = "/repo"
+            const params = { root: "/repo" }
+
+            // Act
+            const result = await subject.bridge.command.call(root, "ensure", params)
+
+            // Assert
+            assert.deepEqual(result, { result: { method: "ensure", params: { root: "/repo" } } })
+            assert.deepEqual(subject.calls().at(-1), {
+                rpcId: "oc-fleet",
+                method: "call",
+                input: { root: "/repo", method: "ensure", params: { root: "/repo" } },
+                directory: "/repo",
+            })
+        },
+    },
+    {
+        name: "guardrail: the query port exposes no ensure entry point",
+        async run(_t, subject) {
+            // Arrange
+            const query = subject.bridge.query as unknown as Record<string, unknown>
+
+            // Act
+            const ensure = query.ensure
+
+            // Assert
+            assert.equal(ensure, undefined)
+        },
+    },
+    {
+        name: "guardrail: a query call cannot invoke ensure",
+        async run(_t, subject) {
+            // Arrange
+            const before = subject.calls().length
+            let failure: unknown
+
+            // Act
+            try {
+                subject.bridge.query.call("/repo", "ensure", {})
+            } catch (error) {
+                failure = error
+            }
+
+            // Assert
+            assert.ok(failure instanceof Error)
+            assert.match(failure.message, /query cannot invoke "ensure"/)
+            assert.equal(subject.calls().length, before)
         },
     },
     {

@@ -75,7 +75,6 @@ export type BridgeModule = {
     createRpcBridge(options: { transport?: RpcTransport }): {
         query: {
             ping(root: string): Promise<unknown>
-            ensure(root: string): Promise<unknown>
             loop(root: string): Promise<unknown>
             call(root: string, method: string, params?: Record<string, unknown>): Promise<unknown>
         }
@@ -83,6 +82,7 @@ export type BridgeModule = {
             tick(root: string, options?: { force?: boolean; parent?: string }): Promise<unknown>
             pause(root: string): Promise<unknown>
             resume(root: string): Promise<unknown>
+            ensure(root: string): Promise<unknown>
             call(root: string, method: string, params?: Record<string, unknown>): Promise<unknown>
         }
     }
@@ -107,11 +107,11 @@ export type PanelModel = {
 }
 
 export type ShellQueryPort = {
-    ensure(root: string): Promise<{ initialized?: boolean }>
     loop(root: string): Promise<{ paused: boolean; ticks: number }>
 }
 
 export type ShellCommandPort = {
+    ensure(root: string): Promise<{ initialized?: boolean }>
     tick(
         root: string,
         options?: { force?: boolean; parent?: string },

@@ -206,7 +206,7 @@ test("focusing the panel schedules a refresh task", () => {
     assert.equal(fixture.rpcCalls.length, 0)
 })
 
-test("running the focus refresh queries ensure and loop through the host adapter", async () => {
+test("running the focus refresh ensures the workspace then queries loop through the host adapter", async () => {
     // Arrange
     const { fixture, task, panel } = startPlugin()
     panel.onFocus?.(props)
@@ -308,7 +308,7 @@ test("the panel renders the ready shell after a refresh", async () => {
     assert.equal(findUiNode(node, "fleet-resume")?.props.disabled, false)
 })
 
-test("the panel refresh button reloads through only the query RPC methods", async () => {
+test("the panel refresh button ensures the workspace then queries loop through the host adapter", async () => {
     // Arrange
     const { fixture, task, panel } = startPlugin()
     panel.onFocus?.(props)
@@ -372,7 +372,7 @@ test("the panel Resume button sends the resume command", async () => {
     assert.deepEqual(fixture.rpcCalls.at(-1)?.input, { root: "/repo" })
 })
 
-test("a failing server response is surfaced by the panel failure double", async () => {
+test("a failing server response is surfaced by the command failure double before querying loop", async () => {
     // Arrange
     const { fixture, task, panel } = startPlugin(createFailingRpcHostFixture())
     panel.onFocus?.(props)
@@ -383,7 +383,7 @@ test("a failing server response is surfaced by the panel failure double", async 
     // Assert
     assert.deepEqual(
         fixture.rpcCalls.map((call) => call.method),
-        ["ensure", "loop"],
+        ["ensure"],
     )
     assert.equal(fixture.signalFires(), 2)
 })
