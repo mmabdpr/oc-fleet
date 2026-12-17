@@ -98,6 +98,7 @@ const COMMAND_TOOLS = [
     "fleet_dep",
     "fleet_attach",
     "fleet_attach_file",
+    "fleet_capture_attachment",
     "fleet_remove_attachment",
     "fleet_heartbeat",
     "fleet_unblock",
@@ -180,8 +181,15 @@ const ENGINE_COMMAND_METHODS = new Set<string>([
     "verify",
 ])
 
+// `fleet_capture_attachment` has no new engine method of its own: it attaches
+// through the existing `fleet_attach_file` command tool, whose engine method is
+// `attach_file`.
+const ENGINE_TOOL_METHOD_ALIASES: Record<string, string> = {
+    fleet_capture_attachment: "attach_file",
+}
+
 function engineMethod(tool: string): string {
-    return tool.slice("fleet_".length)
+    return ENGINE_TOOL_METHOD_ALIASES[tool] ?? tool.slice("fleet_".length)
 }
 
 // Tools reached through the generic tool dispatcher, whose engine method must
@@ -488,7 +496,29 @@ for (const name of COMMAND_TOOLS) {
         const h = await harness()
         const board = createEngineBoard()
         installEngine(h, board)
-        const input = name === "fleet_pause" ? { reason: "maintenance" } : {}
+        const capturedBytes = Buffer.from("captured image").toString("base64")
+        if (name === "fleet_capture_attachment") {
+            h.behavior.context = async () => [
+                {
+                    type: "user",
+                    text: "@pasted-image-1.png",
+                    files: [
+                        {
+                            data: capturedBytes,
+                            mime: "image/png",
+                            source: { type: "inline" },
+                            name: "pasted-image-1.png",
+                        },
+                    ],
+                },
+            ]
+        }
+        const input =
+            name === "fleet_pause"
+                ? { reason: "maintenance" }
+                : name === "fleet_capture_attachment"
+                  ? { id: "T-capture", reference: "@pasted-image-1.png" }
+                  : {}
         try {
             // Act
             const result = await h.tool(name).execute(input, { sessionID: "ses_command" })
@@ -512,6 +542,25 @@ for (const name of COMMAND_TOOLS) {
                 )
                 assert.deepEqual(board.mutations, ["loop_resume"])
                 assert.deepEqual(JSON.parse(result.content), { paused: false })
+            } else if (name === "fleet_capture_attachment") {
+                assert.deepEqual(
+                    h.engineCalls.map((call) => call.method),
+                    ["tool"],
+                )
+                assert.deepEqual(board.mutations, ["attach_file"])
+                assert.deepEqual(board.toolCalls, [
+                    {
+                        name: "fleet_attach_file",
+                        input: {
+                            id: "T-capture",
+                            file_name: "pasted-image-1.png",
+                            media_type: "image/png",
+                            content: capturedBytes,
+                        },
+                        session: "ses_command",
+                    },
+                ])
+                assert.deepEqual(JSON.parse(result.content), { command: "attach_file" })
             } else {
                 const method = name.slice("fleet_".length)
                 assert.deepEqual(

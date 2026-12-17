@@ -94,6 +94,71 @@ cp -p "$config" "$config.bak"
 Change only the plugin entry and preserve unrelated settings. If your config
 uses `opencode.json` instead of `opencode.jsonc`, back up and edit that file.
 
+## Capturing pasted or attached files
+
+OpenCode Desktop and CLI keep pasted images and attached files in the session's
+user-message attachment data (inline base64 content or an embedded-data URI
+source), not as standalone files in the project, temporary directories, or
+application support folders. A reference such as `@pasted-image-1.png` in a
+message is therefore a mention of attachment data carried by the message, not
+a path you can find on disk.
+
+The `fleet_capture_attachment` tool copies one such attachment into a board
+task through the existing attachment command:
+
+- `id` (required): the board task that receives the file.
+- `reference` (optional): a filename or mention text, with or without a
+  leading `@` (for example `pasted-image-1.png`, `@pasted-image-1.png`,
+  `[Image 1]`, or `clipboard`). When omitted, the most recent attachment in the
+  current session's user messages is used.
+
+The capture reads only embedded bytes from user messages in the current
+session. It accepts inline sources and URI sources that carry embedded data;
+it never opens filesystem paths or follows a source URI. Path-only sources and
+other non-approved source types are rejected. The bytes, filename, and media
+type are then submitted through the same board attachment command as
+`fleet_attach_file`, so they are stored locally in the task attachment store
+and returned with the attachment metadata. Use `fleet_attachments` to list the
+task's attachments and `fleet_open_attachment` to retrieve the stored metadata
+with base64 bytes.
+
+A missing, expired, path-only, unreadable, or rejected attachment returns a
+structured error instead of throwing or blocking the rest of the work:
+
+```json
+{
+  "ok": false,
+  "error": {
+    "code": "attachment_unavailable",
+    "message": "attachment has no embedded bytes in the session; it may have expired or been stored only as a path. Paste or attach the file again."
+  }
+}
+```
+
+Typical codes are `attachment_not_found`, `attachment_unavailable`,
+`attachment_source_not_approved`, `attachment_invalid`,
+`attachment_source_failed`, and `attachment_command_failed`. If a source has
+expired or is stored only as a path, ask the user to paste or attach the file
+again in the current session, then retry the capture.
+
+To make a pasted file available after a task is created:
+
+1. In the session where the user pasted or attached the file (for example, the
+   orchestrator's session), call `fleet_capture_attachment` with the task id and
+   the mention or filename if needed.
+2. Any worker, scout, or other session working on that task can then call
+   `fleet_attachments` for metadata and `fleet_open_attachment` for the stored
+   bytes. A worker or scout whose own session contains the paste can instead
+   call `fleet_capture_attachment` directly with the task id.
+
+Do not read arbitrary filesystem paths or copy files from the host to recover
+an attachment; the capture tool is limited to approved session-message
+attachment data. See [`ATTACHMENTS.md`](ATTACHMENTS.md) for the attachment
+storage layout, media type and size limits, and the other attachment tools.
+After upgrading to a release that includes this tool, run `./install.sh` and
+reload OpenCode as described in [Reload and verify](#reload-and-verify) so the
+shared installed plugin exposes capture in every workspace.
+
 ## Reload and verify
 
 After installing a new local release:
