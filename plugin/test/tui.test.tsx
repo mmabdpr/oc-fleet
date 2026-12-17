@@ -386,17 +386,33 @@ function press(container: ParentNode, label: string) {
     return element
 }
 
-function pressExact(container: ParentNode, label: string) {
-    const element = [...container.querySelectorAll("text")].find((node) => node.textContent === label)
-    if (!element) throw new Error(`missing exact text: ${label}\n${text(container)}`)
-    element.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))
-}
-
-function pressNthExact(container: ParentNode, label: string, index: number) {
+function findExactNth(container: ParentNode, label: string, index: number): Element {
     const matches = [...container.querySelectorAll("text")].filter((node) => node.textContent === label)
     const element = matches[index]
     if (!element) throw new Error(`missing exact text: ${label} (#${index})\n${text(container)}`)
+    return element
+}
+
+function mousePress(element: Element) {
     element.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))
+}
+
+function mouseRelease(element: Element) {
+    element.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true }))
+}
+
+function pressExact(container: ParentNode, label: string) {
+    mousePress(findExactNth(container, label, 0))
+}
+
+function pressNthExact(container: ParentNode, label: string, index: number) {
+    mousePress(findExactNth(container, label, index))
+}
+
+function clickNthExact(container: ParentNode, label: string, index: number) {
+    const element = findExactNth(container, label, index)
+    mousePress(element)
+    mouseRelease(element)
 }
 
 function command(harness: Harness, id: string): KeyCommand {
@@ -1925,6 +1941,50 @@ describe("TUI board column sorting (collaboration and state-based render tests)"
         }
     })
 
+    it("does not open the sort dialog on mouse press alone", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness, { tasks: multiColumnTasks })
+        harness.dialogs.queue.selects.push("priority")
+        const mounted = await mount(harness)
+        try {
+            // Act
+            pressNthExact(mounted.container, "Changed", 1)
+            await settle()
+
+            // Assert
+            expect(mounted.harness.dialogs.calls).toHaveLength(0)
+            expect(layer(harness, 50).enabled?.()).toBe(true)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("keeps the sort dialog open after a full mouse press and release", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness, { tasks: multiColumnTasks })
+        harness.dialogs.queue.selects.push("priority")
+        harness.dialogs.gate()
+        const mounted = await mount(harness)
+        try {
+            // Act
+            clickNthExact(mounted.container, "Changed", 1)
+            await settle()
+
+            // Assert
+            expect(mounted.harness.dialogs.calls).toHaveLength(1)
+            const call = mounted.harness.dialogs.calls[0]
+            expect(call?.kind).toBe("select")
+            expect(call?.options.title).toBe("Sort ready")
+            expect(layer(harness, 50).enabled?.()).toBe(false)
+        } finally {
+            harness.dialogs.release()
+            await settle()
+            mounted.dispose()
+        }
+    })
+
     it("opens one column-filtered dialog and syncs every column with the key default direction", async () => {
         // Arrange
         const harness = createHarness()
@@ -1935,7 +1995,7 @@ describe("TUI board column sorting (collaboration and state-based render tests)"
             const callsBefore = harness.engine.calls.length
 
             // Act
-            pressNthExact(mounted.container, "Changed", 1)
+            clickNthExact(mounted.container, "Changed", 1)
             await settle()
 
             // Assert
@@ -1955,15 +2015,16 @@ describe("TUI board column sorting (collaboration and state-based render tests)"
         }
     })
 
-    it("offers backlog only applicable sort choices and keeps state when dismissed", async () => {
+    it("offers backlog only applicable sort choices and restores board shortcuts when dismissed", async () => {
         // Arrange
+        // The host dialog resolves select with undefined for both Escape and outside clicks.
         const harness = createHarness()
         wireFullBoard(harness, { tasks: multiColumnTasks })
         harness.dialogs.queue.selects.push(undefined)
         const mounted = await mount(harness)
         try {
             // Act
-            pressNthExact(mounted.container, "Changed", 0)
+            clickNthExact(mounted.container, "Changed", 0)
             await settle()
 
             // Assert
@@ -1973,6 +2034,7 @@ describe("TUI board column sorting (collaboration and state-based render tests)"
             expect(selectOptions(call)).toEqual(["default", "priority", "created", "updated", "title", "size"])
             expectOrder(mounted.container, ["T-3102", "T-3103", "T-3101"])
             expect(mounted.harness.sort).toEqual({})
+            expect(layer(harness, 50).enabled?.()).toBe(true)
         } finally {
             mounted.dispose()
         }
@@ -1986,7 +2048,7 @@ describe("TUI board column sorting (collaboration and state-based render tests)"
         const mounted = await mount(harness)
         try {
             // Act
-            pressNthExact(mounted.container, "Changed", 5)
+            clickNthExact(mounted.container, "Changed", 5)
             await settle()
 
             // Assert
@@ -2155,7 +2217,7 @@ describe("TUI board column sorting (collaboration and state-based render tests)"
         const mounted = await mount(harness)
         try {
             // Act
-            pressNthExact(mounted.container, "Changed", 1)
+            clickNthExact(mounted.container, "Changed", 1)
             await settle()
 
             // Assert
@@ -2208,7 +2270,7 @@ describe("TUI board column sorting (collaboration and state-based render tests)"
         const mounted = await mount(harness)
         try {
             // Act
-            pressNthExact(mounted.container, "Sort", 1)
+            clickNthExact(mounted.container, "Sort", 1)
             await settle()
 
             // Assert
@@ -2237,7 +2299,7 @@ describe("TUI board column sorting (collaboration and state-based render tests)"
         const mounted = await mount(harness)
         try {
             // Act
-            pressNthExact(mounted.container, "P", 1)
+            clickNthExact(mounted.container, "P", 1)
             await settle()
 
             // Assert
