@@ -2,6 +2,29 @@
 
 const MISSING_BOARD = /(not initialized|missing board|board not found|no fleet board)/i
 const REQUIRED_PORTS = ["onChange", "bridge", "dialogs", "notify", "tabs", "view", "surface", "shellFactory", "model"]
+const PLACEHOLDER = "—"
+const CANCELLED = { cancelled: true }
+const SYNC_MAPPING_KEYS = ["backlog", "ready", "doing", "review", "blocked", "done"]
+const DEFAULT_SYNC_MAPPING = {
+    backlog: "Todo",
+    ready: "Todo",
+    doing: "In Progress",
+    review: "In Review",
+    blocked: "Blocked",
+    done: "Done",
+}
+
+function orDash(value) {
+    return value ? value : PLACEHOLDER
+}
+
+function joinDash(values) {
+    return values && values.length ? values.join(", ") : PLACEHOLDER
+}
+
+function defaultTo(value, fallback) {
+    return value === undefined || value === null ? fallback : value
+}
 
 function createBoardController(ports) {
     if (!ports || REQUIRED_PORTS.some((name) => !ports[name])) {
@@ -12,7 +35,10 @@ function createBoardController(ports) {
 
     const {
         EMPTY_DETAIL,
+        EMPTY_RULES,
+        TASK_ACTION_LABELS,
         applyColumnSort,
+        availableTaskActions,
         columnSort,
         coordinatorId,
         flipColumnSort,
@@ -29,6 +55,7 @@ function createBoardController(ports) {
     let refreshSeq = 0
     let loadSeq = 0
     let detailSeq = 0
+    const syncDrafts = new Map()
 
     const shell = ports.shellFactory({
         bridge: ports.bridge,
@@ -69,6 +96,60 @@ function createBoardController(ports) {
         return root
     }
 
+    function clearReadModel(patch = {}) {
+        board = {
+            ...board,
+            tasks: [],
+            status: null,
+            loop: null,
+            loaded: false,
+            refreshing: false,
+            fleetMissing: false,
+            detail: { ...EMPTY_DETAIL, history: [] },
+            rules: { ...EMPTY_RULES, rules: [] },
+            error: "",
+            notice: "",
+            ...patch,
+        }
+    }
+
+    async function promptText(title, initial) {
+        const value = await ports.dialogs.prompt(initial === undefined ? { title } : { title, initial })
+        if (typeof value !== "string") throw CANCELLED
+        return value.trim()
+    }
+
+    async function promptRequired(title, initial) {
+        const value = await promptText(title, initial)
+        if (!value) throw CANCELLED
+        return value
+    }
+
+    async function selectRequired(title, options, value) {
+        const picked = await ports.dialogs.select(value === undefined ? { title, options } : { title, options, value })
+        if (typeof picked !== "string") throw CANCELLED
+        return picked
+    }
+
+    async function confirmRequired(title, body) {
+        const confirmed = await ports.dialogs.confirm({ title, body })
+        if (confirmed !== true) throw CANCELLED
+        return true
+    }
+
+    function ruleList(result) {
+        return result && Array.isArray(result.rules) ? result.rules : []
+    }
+
+    function editableValue(value) {
+        return value === undefined ? "" : String(value)
+    }
+
+    async function fetchRules(root, includeInactive) {
+        const response = await ports.bridge.query.call(root, "rules", { include_inactive: includeInactive })
+        return response.result || {}
+    }
+
     async function loadBoard(root) {
         const seq = ++loadSeq
         try {
@@ -92,17 +173,9 @@ function createBoardController(ports) {
         } catch (error) {
             if (seq !== loadSeq) return snapshot()
             if (MISSING_BOARD.test(message(error))) {
-                board = {
-                    ...board,
-                    tasks: [],
-                    status: null,
-                    loaded: false,
-                    refreshing: false,
-                    fleetMissing: true,
-                    error: "",
-                }
+                clearReadModel({ fleetMissing: true })
             } else {
-                board = { ...board, refreshing: false, error: message(error) }
+                clearReadModel({ error: message(error) })
             }
         }
         publish()
@@ -111,25 +184,19 @@ function createBoardController(ports) {
 
     async function refresh(directory) {
         const ticket = ++refreshSeq
-        board = { ...board, refreshing: true, error: "", notice: "", fleetMissing: false }
+        const normalized = typeof directory === "string" ? directory.trim() : ""
+        if (normalized !== shell.state().directory) clearReadModel({ refreshing: true })
+        else board = { ...board, refreshing: true, error: "", notice: "", fleetMissing: false }
         publish()
         const shellState = await shell.refresh(directory)
         if (ticket !== refreshSeq) return snapshot()
         if (shellState.phase !== "ready") {
-            board = { ...board, refreshing: false, loaded: false }
+            clearReadModel()
             publish()
             return snapshot()
         }
         if (!shellState.initialized) {
-            board = {
-                ...board,
-                tasks: [],
-                status: null,
-                loop: null,
-                loaded: false,
-                refreshing: false,
-                fleetMissing: true,
-            }
+            clearReadModel({ fleetMissing: true })
             publish()
             return snapshot()
         }
@@ -137,8 +204,11 @@ function createBoardController(ports) {
     }
 
     async function focus(session) {
+        const nextDirectory = session ? session.directory : ""
+        const sessionChanged = !session || session.id !== board.sessionId || nextDirectory !== shell.state().directory
         if (session) board = { ...board, sessionId: session.id }
-        return refresh(session ? session.directory : "")
+        if (sessionChanged) clearReadModel()
+        return refresh(nextDirectory)
     }
 
     async function runTick() {
@@ -148,6 +218,7 @@ function createBoardController(ports) {
             return snapshot()
         }
         const next = await shell.runTick()
+        if (next.busy) return snapshot()
         if (next.error) {
             ports.notify(next.error, "error")
             return snapshot()
@@ -164,6 +235,7 @@ function createBoardController(ports) {
             return snapshot()
         }
         const next = await run(shell)
+        if (next.busy) return snapshot()
         if (next.error) {
             ports.notify(next.error, "error")
             return snapshot()
@@ -375,6 +447,53 @@ function createBoardController(ports) {
         return snapshot()
     }
 
+    async function updateRule(rule) {
+        const root = requireRoot()
+        if (!root) return snapshot()
+        try {
+            const title = await promptRequired("Rule title", rule.title)
+            const text = await promptRequired("Rule text", rule.text)
+            await ports.bridge.command.call(root, "rule_update", { id: rule.id, title, text })
+            await refreshRules()
+            ports.notify(`${rule.id} updated.`, "success")
+        } catch (error) {
+            if (error === CANCELLED) return snapshot()
+            ports.notify(message(error), "error")
+        }
+        return snapshot()
+    }
+
+    async function reviewTaskFlow(statusMethod, commandMethod, label, after) {
+        const root = shell.state().directory
+        const statusResponse = await ports.bridge.query.call(root, statusMethod, {})
+        const status = statusResponse.result || {}
+        if (!status.due) {
+            await ports.dialogs.alert({ title: label, body: "Not due" })
+            return
+        }
+        const suffix = status.task_id ? ` (${status.task_id})` : ""
+        await confirmRequired(label, `A ${label.toLowerCase()} is due${suffix}. Create or reuse its task?`)
+        const createdResponse = await ports.bridge.command.call(root, commandMethod, {})
+        const created = createdResponse.result || {}
+        ports.notify(
+            created.created ? `Review task ${created.task_id} created` : `Review task ${created.task_id} already open`,
+            created.created ? "success" : "default",
+        )
+        await after()
+    }
+
+    async function reviewRules() {
+        const root = requireRoot()
+        if (!root) return snapshot()
+        try {
+            await reviewTaskFlow("rules_review_status", "rules_review", "Rules review", refreshRules)
+        } catch (error) {
+            if (error === CANCELLED) return snapshot()
+            ports.notify(`Rules review failed: ${message(error)}`, "error")
+        }
+        return snapshot()
+    }
+
     async function loadDetail(id, history) {
         const root = shell.state().directory
         if (!root) {
@@ -433,53 +552,348 @@ function createBoardController(ports) {
         return snapshot()
     }
 
+    async function addAttachment() {
+        const root = requireRoot()
+        if (!root) return snapshot()
+        const id = board.detail.id
+        if (!id) {
+            ports.notify("Open a task first.", "default")
+            return snapshot()
+        }
+        try {
+            const fileName = await promptRequired("Attachment file name")
+            const mediaType = await promptRequired("Attachment media type")
+            const content = await promptRequired("Attachment content (base64)")
+            await ports.bridge.command.call(root, "attach_file", {
+                id,
+                file_name: fileName,
+                media_type: mediaType,
+                content,
+            })
+            ports.notify(`${id} attachment added`, "success")
+            await refreshDetail()
+        } catch (error) {
+            if (error === CANCELLED) return snapshot()
+            ports.notify(`Attachment add failed: ${message(error)}`, "error")
+        }
+        return snapshot()
+    }
+
+    async function openAttachment(attachment) {
+        const root = requireRoot()
+        if (!root) return snapshot()
+        try {
+            const response = await ports.bridge.query.call(root, "open_attachment", {
+                id: board.detail.id,
+                attachment_id: attachment.id,
+            })
+            const opened = response.result || {}
+            await ports.dialogs.alert({
+                title: `Attachment ${attachment.displayName}`,
+                body: [
+                    `${attachment.mediaType} · ${attachment.sizeLabel}`,
+                    `sha256 ${attachment.sha256}`,
+                    `stored ${attachment.storagePath}`,
+                    `bytes ${defaultTo(opened.content_base64, "").length}`,
+                ].join("\n"),
+            })
+        } catch (error) {
+            ports.notify(`Attachment open failed: ${message(error)}`, "error")
+        }
+        return snapshot()
+    }
+
+    async function removeAttachment(attachment) {
+        const root = requireRoot()
+        if (!root) return snapshot()
+        const id = board.detail.id
+        try {
+            await confirmRequired("Remove attachment", `Remove ${attachment.displayName}?`)
+            await ports.bridge.command.call(root, "remove_attachment", {
+                id,
+                attachment_id: attachment.id,
+            })
+            ports.notify(`${id} attachment removed`, "success")
+            await refreshDetail()
+        } catch (error) {
+            if (error === CANCELLED) return snapshot()
+            ports.notify(`Attachment remove failed: ${message(error)}`, "error")
+        }
+        return snapshot()
+    }
+
+    async function runTaskAction(root, task, action) {
+        const id = task.id
+        const call = (method, params = {}) => ports.bridge.command.call(root, method, { id, ...params })
+        try {
+            switch (action) {
+                case "claim": {
+                    const owner = await promptRequired("Claim owner", "tui")
+                    await call("claim", { owner })
+                    ports.notify(`${id} claimed`, "success")
+                    break
+                }
+                case "attach": {
+                    const session = await promptRequired("Session id to attach")
+                    await call("attach", { session })
+                    ports.notify(`${id} attached`, "success")
+                    break
+                }
+                case "checkpoint": {
+                    const note = await promptRequired("Checkpoint note")
+                    const next = await promptText("Next step", "")
+                    await call("checkpoint", { note, next })
+                    ports.notify(`${id} checkpointed`, "success")
+                    break
+                }
+                case "handoff": {
+                    const note = await promptRequired("Handoff note")
+                    const next = await promptRequired("Next step")
+                    await call("handoff", { note, next })
+                    ports.notify(`${id} handed off`, "success")
+                    break
+                }
+                case "submit": {
+                    const summary = await promptText("Submit summary", "")
+                    const evidence = await promptText("Evidence", "")
+                    await call("submit", { summary, evidence })
+                    ports.notify(`${id} submitted`, "success")
+                    break
+                }
+                case "review": {
+                    const family = await selectRequired(
+                        "Review role",
+                        [
+                            { value: "fallback", label: "Fallback" },
+                            { value: "secondary", label: "Secondary" },
+                            { value: "primary", label: "Primary" },
+                        ],
+                        "fallback",
+                    )
+                    const verdict = await selectRequired(
+                        "Verdict",
+                        [
+                            { value: "APPROVE", label: "Approve" },
+                            { value: "APPROVE_WITH_NOTES", label: "Approve with notes" },
+                            { value: "BLOCK", label: "Block" },
+                        ],
+                        "APPROVE",
+                    )
+                    const summary = await promptText("Review summary", "")
+                    const findings = await promptText("Findings (file:line)", "")
+                    await call("review", { family, verdict, summary, findings })
+                    ports.notify(`${id} review recorded`, "success")
+                    break
+                }
+                case "verify": {
+                    const status = await selectRequired(
+                        "Verification",
+                        [
+                            { value: "PASS", label: "PASS" },
+                            { value: "FAIL", label: "FAIL" },
+                        ],
+                        "PASS",
+                    )
+                    const evidence = await promptText("Verification evidence", "")
+                    await call("verify", { status, evidence })
+                    ports.notify(`${id} verification recorded`, "success")
+                    break
+                }
+                case "finish": {
+                    await confirmRequired("Finish task", `Finish ${id} now?`)
+                    const summary = await promptText("Finish summary", "")
+                    const degraded = await promptText("Degraded review reason (optional)", "")
+                    await call("finish", { summary, ...(degraded ? { degraded_review: degraded } : {}) })
+                    ports.notify(`${id} finished`, "success")
+                    break
+                }
+                case "deliver": {
+                    await confirmRequired("Deliver", `Push ${id} and create/reuse its PR/MR?`)
+                    await call("deliver")
+                    ports.notify(`${id} delivery started`, "success")
+                    break
+                }
+                case "delivery": {
+                    const response = await call("delivery")
+                    const result = response.result || {}
+                    const number = result.pull_request_number ? `#${result.pull_request_number}` : ""
+                    ports.notify(`Delivery ${number} ${defaultTo(result.checks_state, "refreshed")}`, "default")
+                    break
+                }
+                case "delivery_review": {
+                    const verdict = await selectRequired(
+                        "Delivery review",
+                        [
+                            { value: "APPROVE", label: "Approve" },
+                            { value: "APPROVE_WITH_NOTES", label: "Approve with notes" },
+                            { value: "BLOCK", label: "Block" },
+                        ],
+                        "APPROVE",
+                    )
+                    const reviewer = await promptRequired("Reviewer", "tui")
+                    const summary = await promptText("Summary", "")
+                    await call("delivery_review", { verdict, reviewer, summary })
+                    ports.notify(`${id} delivery review recorded`, "success")
+                    break
+                }
+                case "merge": {
+                    await confirmRequired("Merge delivery", `Merge the PR/MR for ${id}?`)
+                    await call("merge_pr")
+                    ports.notify(`${id} merge requested`, "success")
+                    break
+                }
+                case "refine": {
+                    const field = await selectRequired(
+                        "Refine field",
+                        [
+                            { value: "title", label: "Title" },
+                            { value: "body", label: "Body" },
+                            { value: "acceptance", label: "Acceptance" },
+                            { value: "touches", label: "Touches" },
+                            { value: "size", label: "Size" },
+                            { value: "risk", label: "Risk" },
+                            { value: "priority", label: "Priority" },
+                            { value: "review_count", label: "Review count" },
+                            { value: "verify_required", label: "Verify required" },
+                        ],
+                        "priority",
+                    )
+                    const params = { ready: false }
+                    if (field === "size") {
+                        params.size = await selectRequired(
+                            "Size",
+                            ["XS", "S", "M", "L"].map((value) => ({ value, label: value })),
+                            task.size,
+                        )
+                    } else if (field === "risk") {
+                        params.risk = await selectRequired(
+                            "Risk",
+                            ["low", "standard", "risky"].map((value) => ({ value, label: value })),
+                            task.risk,
+                        )
+                    } else if (field === "verify_required") {
+                        params.verify_required = !task.verify_required
+                    } else if (field === "touches") {
+                        const value = await promptText("Touches (comma separated)", task.touches.join(", "))
+                        params.touches = value
+                            .split(",")
+                            .map((item) => item.trim())
+                            .filter(Boolean)
+                    } else {
+                        const value = await promptText(field, editableValue(task[field]))
+                        if (field === "priority" || field === "review_count") {
+                            const number = Number.parseInt(value, 10)
+                            if (!Number.isFinite(number)) return snapshot()
+                            params[field] = number
+                        } else {
+                            params[field] = value
+                        }
+                    }
+                    await call("refine", params)
+                    ports.notify(`${id} refined`, "success")
+                    break
+                }
+                case "dep": {
+                    const dependsOn = await promptRequired("Depends on task id")
+                    await call("dep", { depends_on: [dependsOn] })
+                    ports.notify(`${id} dependency added`, "success")
+                    break
+                }
+                case "block": {
+                    const reason = await promptRequired("Block reason")
+                    await confirmRequired("Block task", `Block ${id}?\n\n${reason}`)
+                    await call("block", { reason })
+                    ports.notify(`${id} blocked`, "default")
+                    break
+                }
+                case "unblock": {
+                    await confirmRequired("Unblock task", `Return ${id} to the board?`)
+                    await call("unblock")
+                    ports.notify(`${id} unblocked`, "success")
+                    break
+                }
+                case "cancel": {
+                    const reason = await promptRequired("Cancel reason")
+                    await confirmRequired("Cancel task", `Cancel ${id}?\n\n${reason}`)
+                    await call("cancel", { reason })
+                    ports.notify(`${id} cancelled`, "default")
+                    break
+                }
+                case "retry": {
+                    await confirmRequired("Retry task", `Retry ${id}?`)
+                    await call("retry")
+                    ports.notify(`${id} retried`, "success")
+                    break
+                }
+                case "archive": {
+                    const reason = await promptRequired("Archive reason", "archived from TUI")
+                    await confirmRequired("Archive task", `Archive ${id}?`)
+                    await call("archive", { reason })
+                    ports.notify(`${id} archived`, "success")
+                    break
+                }
+                case "restore": {
+                    await confirmRequired("Restore task", `Restore ${id} to the board?`)
+                    await call("restore")
+                    ports.notify(`${id} restored`, "success")
+                    break
+                }
+                case "rules": {
+                    const response = await ports.bridge.query.call(root, "rules", {
+                        touches: task.touches,
+                        include_inactive: true,
+                    })
+                    const data = response.result || {}
+                    await ports.dialogs.alert({
+                        title: `Rules for ${id}`,
+                        body: data.markdown || `${data.count || 0} rules`,
+                    })
+                    break
+                }
+            }
+            await loadBoard(root)
+            await refreshDetail()
+        } catch (error) {
+            if (error === CANCELLED) return snapshot()
+            ports.notify(`${TASK_ACTION_LABELS[action]} failed: ${message(error)}`, "error")
+        }
+        return snapshot()
+    }
+
     async function taskActions(preset) {
         const root = requireRoot()
         if (!root) return snapshot()
-        let id = preset || board.detail.id
-        if (!id) {
-            if (board.tasks.length === 0) {
-                ports.notify("No tasks", "default")
+        try {
+            let id = preset || board.detail.id
+            if (!id) {
+                if (board.tasks.length === 0) {
+                    ports.notify("No tasks", "default")
+                    return snapshot()
+                }
+                id = await selectRequired(
+                    "Task actions",
+                    board.tasks.map((task) => ({ value: task.id, label: `${task.id} · ${task.title}` })),
+                )
+            }
+            const response = await ports.bridge.query.call(root, "show", { id, reviews: true })
+            const task = response.result
+            if (!task) {
+                ports.notify(`Task ${id} not found`, "error")
                 return snapshot()
             }
-            const picked = await ports.dialogs.select({
-                title: "Task actions",
-                options: board.tasks.map((task) => ({ value: task.id, label: `${task.id} · ${task.title}` })),
-            })
-            if (typeof picked !== "string") return snapshot()
-            id = picked
-        }
-        const action = await ports.dialogs.select({
-            title: `Task ${id}`,
-            options: [
-                { value: "open", label: "Open details" },
-                { value: "claim", label: "Claim" },
-                { value: "unblock", label: "Unblock" },
-                { value: "retry", label: "Retry" },
-                { value: "block", label: "Block" },
-                { value: "cancel", label: "Cancel" },
-            ],
-        })
-        if (typeof action !== "string") return snapshot()
-        if (action === "open") return openTask(id)
-        let params = { id }
-        if (action === "block" || action === "cancel") {
-            const reason = await ports.dialogs.prompt({
-                title: action === "block" ? "Block reason" : "Cancel reason",
-                placeholder: "Reason",
-            })
-            if (typeof reason !== "string" || reason.trim().length === 0) return snapshot()
-            params = { id, reason: reason.trim() }
-        }
-        try {
-            await ports.bridge.command.call(root, action, params)
-            ports.notify(`${action} sent.`, "success")
-            await loadBoard(root)
-            if (board.detail.id) await refreshDetail()
+            const actions = availableTaskActions(task)
+            const action = await selectRequired(
+                `${task.id} · ${task.title}`,
+                actions.map((value) => ({ value, label: TASK_ACTION_LABELS[value] })),
+                actions[0],
+            )
+            if (action === "show") return openTask(id)
+            return await runTaskAction(root, task, action)
         } catch (error) {
-            ports.notify(message(error), "error")
+            if (error === CANCELLED) return snapshot()
+            ports.notify(`Task action failed: ${message(error)}`, "error")
+            return snapshot()
         }
-        return snapshot()
     }
 
     async function context() {
@@ -496,19 +910,497 @@ function createBoardController(ports) {
         return snapshot()
     }
 
+    async function rulesMenu() {
+        const root = requireRoot()
+        if (!root) return snapshot()
+        try {
+            const action = await selectRequired(
+                "Project rules",
+                [
+                    { value: "list", label: "List rules" },
+                    { value: "add", label: "Add rule" },
+                    { value: "update", label: "Update rule" },
+                    { value: "archive", label: "Archive rule" },
+                    { value: "review", label: "Rules review status / create" },
+                ],
+                "list",
+            )
+            if (action === "list") {
+                const data = await fetchRules(root, true)
+                await ports.dialogs.alert({
+                    title: "Project rules",
+                    body: data.markdown || `${data.count || 0} rules`,
+                })
+                return snapshot()
+            }
+            if (action === "add") {
+                const title = await promptRequired("Rule title")
+                const text = await promptRequired("Rule text (must/never)")
+                const kind = await selectRequired(
+                    "Rule kind",
+                    [
+                        { value: "requirement", label: "Requirement" },
+                        { value: "forbidden", label: "Forbidden" },
+                        { value: "convention", label: "Convention" },
+                    ],
+                    "requirement",
+                )
+                const severity = await selectRequired(
+                    "Severity",
+                    [
+                        { value: "must", label: "Must" },
+                        { value: "should", label: "Should" },
+                    ],
+                    "must",
+                )
+                await ports.bridge.command.call(root, "rule_add", { title, text, kind, severity })
+                ports.notify("Rule added", "success")
+                await refreshRules()
+                return snapshot()
+            }
+            if (action === "review") {
+                return reviewRules()
+            }
+            const data = await fetchRules(root, true)
+            const rules = ruleList(data)
+            const rule = await selectRequired(
+                "Select rule",
+                rules.map((item) => ({ value: item.id, label: `${item.id} · ${item.title}` })),
+            )
+            if (action === "archive") {
+                await confirmRequired("Archive rule", `Archive ${rule}?`)
+                await ports.bridge.command.call(root, "rule_archive", { id: rule })
+                ports.notify(`${rule} archived`, "success")
+            } else {
+                const existing = rules.find((item) => item.id === rule) || {}
+                const title = await promptRequired("Rule title", existing.title)
+                const text = await promptRequired("Rule text", existing.text)
+                await ports.bridge.command.call(root, "rule_update", { id: rule, title, text })
+                ports.notify(`${rule} updated`, "success")
+            }
+            await refreshRules()
+            return snapshot()
+        } catch (error) {
+            if (error === CANCELLED) return snapshot()
+            ports.notify(`Rules action failed: ${message(error)}`, "error")
+            return snapshot()
+        }
+    }
+
+    async function postmortemsMenu(root) {
+        const response = await ports.bridge.query.call(root, "postmortems", { include_closed: true })
+        const data = response.result || {}
+        const choice = await selectRequired(
+            "Postmortems",
+            [
+                { value: "list", label: "List postmortems" },
+                { value: "show", label: "Show postmortem" },
+                { value: "add", label: "Add postmortem" },
+                { value: "update", label: "Update postmortem" },
+                { value: "close", label: "Close postmortem" },
+            ],
+            "list",
+        )
+        if (choice === "list") {
+            await ports.dialogs.alert({
+                title: "Postmortems",
+                body: data.markdown || `${data.count || 0} postmortems`,
+            })
+            return
+        }
+        if (choice === "add") {
+            const title = await promptRequired("Postmortem title")
+            const rootCause = await promptRequired("Root cause")
+            const resolution = await promptRequired("Resolution")
+            await ports.bridge.command.call(root, "postmortem_add", {
+                title,
+                root_cause: rootCause,
+                resolution,
+            })
+            ports.notify("Postmortem opened", "success")
+            return
+        }
+        const list = ruleList({ rules: data.postmortems })
+        const filtered = choice === "close" ? list.filter((item) => item.status !== "closed") : list
+        const item = await selectRequired(
+            "Select postmortem",
+            filtered.map((entry) => ({ value: entry.id, label: `${entry.id} · ${entry.title}` })),
+        )
+        if (choice === "show") {
+            const shown = await ports.bridge.query.call(root, "postmortem_show", { id: item })
+            const pm = shown.result || {}
+            await ports.dialogs.alert({
+                title: `${pm.id} · ${pm.title}`,
+                body: [
+                    `status ${pm.status} · severity ${pm.severity}`,
+                    `impact: ${orDash(pm.impact)}`,
+                    `root cause: ${pm.root_cause}`,
+                    `detection: ${orDash(pm.detection)}`,
+                    `resolution: ${pm.resolution}`,
+                    `prevention: ${orDash(pm.prevention)}`,
+                    `rules: ${joinDash(pm.rule_ids)}`,
+                    `gates: ${joinDash(pm.gate_task_ids)}`,
+                ].join("\n"),
+            })
+            return
+        }
+        if (choice === "close") {
+            await confirmRequired("Close postmortem", `Close ${item}?`)
+            await ports.bridge.command.call(root, "postmortem_close", { id: item })
+            ports.notify(`${item} closed`, "success")
+            return
+        }
+        const existing = list.find((entry) => entry.id === item) || {}
+        const title = await promptRequired("Title", existing.title)
+        const summary = await promptText("Summary", existing.summary)
+        const status = await selectRequired(
+            "Status",
+            [
+                { value: "open", label: "Open" },
+                { value: "monitoring", label: "Monitoring" },
+                { value: "closed", label: "Closed" },
+            ],
+            existing.status === "closed" ? "closed" : existing.status === "monitoring" ? "monitoring" : "open",
+        )
+        const rootCause = await promptRequired("Root cause", existing.root_cause)
+        const resolution = await promptRequired("Resolution", existing.resolution)
+        const prevention = await promptText("Prevention", existing.prevention)
+        await ports.bridge.command.call(root, "postmortem_update", {
+            id: item,
+            title,
+            summary,
+            status,
+            root_cause: rootCause,
+            resolution,
+            prevention,
+        })
+        ports.notify(`${item} updated`, "success")
+    }
+
+    async function maintenanceMenu() {
+        const root = requireRoot()
+        if (!root) return snapshot()
+        try {
+            const action = await selectRequired("Maintenance", [
+                { value: "rules", label: "Rules" },
+                { value: "rules_review", label: "Rules review" },
+                { value: "rules_complete", label: "Complete rules review" },
+                { value: "postmortems", label: "Postmortems" },
+                { value: "board_review", label: "Board review" },
+                { value: "board_complete", label: "Complete board review" },
+            ])
+            if (action === "rules") return rulesMenu()
+            if (action === "rules_review") {
+                await reviewTaskFlow("rules_review_status", "rules_review", "Rules review", refreshRules)
+                return snapshot()
+            }
+            if (action === "rules_complete") {
+                await confirmRequired("Complete rules review", "Mark the current rules review complete?")
+                await ports.bridge.command.call(root, "rules_review_complete", {})
+                ports.notify("Rules review completed", "success")
+                await refreshRules()
+            } else if (action === "postmortems") {
+                await postmortemsMenu(root)
+                await loadBoard(root)
+            } else if (action === "board_review") {
+                await reviewTaskFlow("board_review_status", "board_review", "Board review", () => loadBoard(root))
+            } else {
+                await confirmRequired("Complete board review", "Mark the current board review complete?")
+                await ports.bridge.command.call(root, "board_review_complete", {})
+                ports.notify("Board review completed", "success")
+                await loadBoard(root)
+            }
+            return snapshot()
+        } catch (error) {
+            if (error === CANCELLED) return snapshot()
+            ports.notify(`Maintenance action failed: ${message(error)}`, "error")
+            return snapshot()
+        }
+    }
+
+    function normalizeMapping(mapping) {
+        const normalized = { ...DEFAULT_SYNC_MAPPING }
+        for (const [key, value] of Object.entries(defaultTo(mapping, {}))) {
+            if (value === null || value === undefined) continue
+            normalized[key] = value
+        }
+        return normalized
+    }
+
+    function syncDraftFor(root, status) {
+        const stored = syncDrafts.get(root)
+        if (stored) return stored
+        const config = defaultTo(status.config, {})
+        const boardConfig = defaultTo(config.board, {})
+        return {
+            provider: config.provider === "gitlab" ? "gitlab" : "github",
+            mode:
+                config.mode === "import" || config.mode === "export" || config.mode === "bidirectional"
+                    ? config.mode
+                    : "bidirectional",
+            owner: defaultTo(boardConfig.owner, ""),
+            repo: defaultTo(boardConfig.repo, ""),
+            number: boardConfig.number === undefined ? "" : String(boardConfig.number),
+            name: defaultTo(boardConfig.name, ""),
+            importNew: defaultTo(config.import_new, true),
+            exportNew: defaultTo(config.export_new, false),
+            closeRemoteOnDone: defaultTo(config.close_remote_on_done, false),
+            conflictPolicy: config.conflict_policy === "block" ? "block" : "skip",
+            mapping: normalizeMapping(config.mapping),
+        }
+    }
+
+    async function collectSyncConfig(root, status) {
+        const current = syncDraftFor(root, status)
+        const provider = await selectRequired(
+            "Provider",
+            [
+                { value: "github", label: "GitHub" },
+                { value: "gitlab", label: "GitLab" },
+            ],
+            current.provider,
+        )
+        const mode = await selectRequired(
+            "Sync mode",
+            [
+                { value: "bidirectional", label: "Bidirectional" },
+                { value: "import", label: "Pull/import only" },
+                { value: "export", label: "Push/export only" },
+            ],
+            current.mode,
+        )
+        const owner = await promptText("Board owner/group", current.owner)
+        const repo = await promptText("Repository (optional full project path)", current.repo)
+        const numberText = await promptText("Project/board number (optional)", current.number)
+        const name = await promptText("Board name (optional)", current.name)
+        const importNewChoice = await selectRequired(
+            "Import new remote issues",
+            [
+                { value: "true", label: "Yes" },
+                { value: "false", label: "No" },
+            ],
+            String(current.importNew),
+        )
+        const exportNewChoice = await selectRequired(
+            "Export new local tasks",
+            [
+                { value: "false", label: "No" },
+                { value: "true", label: "Yes, create remote items" },
+            ],
+            String(current.exportNew),
+        )
+        const closeRemoteChoice = await selectRequired(
+            "Close remote items when Fleet is Done",
+            [
+                { value: "false", label: "Never (safe)" },
+                { value: "true", label: "Requested (not applied; never closes)" },
+            ],
+            String(current.closeRemoteOnDone),
+        )
+        const conflictPolicy = await selectRequired(
+            "Conflict policy",
+            [
+                { value: "skip", label: "Skip and mark conflict" },
+                { value: "block", label: "Block the Fleet task" },
+            ],
+            current.conflictPolicy,
+        )
+        const mapping = {}
+        for (const key of SYNC_MAPPING_KEYS) {
+            mapping[key] = await promptText(`Mapping: ${key}`, current.mapping[key])
+        }
+        let number
+        if (numberText) {
+            number = Number.parseInt(numberText, 10)
+            if (!Number.isFinite(number)) {
+                ports.notify("Board number must be numeric", "error")
+                return undefined
+            }
+        }
+        const boardConfig = { owner }
+        if (repo) boardConfig.repo = repo
+        if (number !== undefined) boardConfig.number = number
+        if (name) boardConfig.name = name
+        const importNew = importNewChoice === "true"
+        const exportNew = exportNewChoice === "true"
+        const closeRemoteOnDone = closeRemoteChoice === "true"
+        syncDrafts.set(root, {
+            provider,
+            mode,
+            owner,
+            repo,
+            number: numberText,
+            name,
+            importNew,
+            exportNew,
+            closeRemoteOnDone,
+            conflictPolicy,
+            mapping,
+        })
+        const config = {
+            provider,
+            mode,
+            board: boardConfig,
+            mapping,
+            import_new: importNew,
+            export_new: exportNew,
+            close_remote_on_done: closeRemoteOnDone,
+            conflict_policy: conflictPolicy,
+        }
+        const boardLine = `board ${orDash(owner)}${repo ? `/${repo}` : ""}${number !== undefined ? `#${number}` : ""}${name ? ` (${name})` : ""}`
+        const summary = [
+            `${provider}/${mode}`,
+            boardLine,
+            `import_new=${importNew} export_new=${exportNew} close_remote_on_done=${closeRemoteOnDone} conflict_policy=${conflictPolicy}`,
+            `mapping ${SYNC_MAPPING_KEYS.map((key) => `${key}=${mapping[key]}`).join(", ")}`,
+        ].join("\n")
+        return { config, summary }
+    }
+
+    async function syncMenu() {
+        const root = requireRoot()
+        if (!root) return snapshot()
+        try {
+            const statusResponse = await ports.bridge.query.call(root, "sync_status", {})
+            const status = statusResponse.result || {}
+            const action = await selectRequired(
+                "Board sync",
+                [
+                    { value: "status", label: "Status" },
+                    { value: "plan", label: "Plan" },
+                    { value: "enable", label: "Enable" },
+                    { value: "now", label: "Sync now" },
+                    { value: "disable", label: "Disable" },
+                ],
+                "status",
+            )
+            if (action === "status") {
+                const config = defaultTo(status.config, {})
+                const boardConfig = defaultTo(config.board, {})
+                const mapping = defaultTo(config.mapping, {})
+                await ports.dialogs.alert({
+                    title: "Board sync",
+                    body: [
+                        `config: ${
+                            status.config_exists
+                                ? `${config.provider}/${config.mode} enabled=${config.enabled}`
+                                : "missing"
+                        }`,
+                        `board: ${orDash(boardConfig.owner)}${boardConfig.repo ? `/${boardConfig.repo}` : ""}${boardConfig.number ? `#${boardConfig.number}` : ""}`,
+                        `flags: import_new=${config.import_new} export_new=${config.export_new} close_remote_on_done=${config.close_remote_on_done} conflict_policy=${config.conflict_policy}`,
+                        `mapping: ${
+                            Object.entries(mapping)
+                                .map(([key, value]) => `${key}=${value}`)
+                                .join(", ") || PLACEHOLDER
+                        }`,
+                        `links: ${status.link_count} ${JSON.stringify(status.by_status)}`,
+                        `last: ${defaultTo(status.state, {}).last_run_at ?? "never"} · ${defaultTo(status.state, {}).last_result ?? PLACEHOLDER}`,
+                        `conflicts: ${defaultTo(status.state, {}).conflicts}`,
+                    ].join("\n"),
+                })
+                return snapshot()
+            }
+            if (action === "disable") {
+                await confirmRequired("Disable sync", "Stop future board sync? Remote items are left untouched.")
+                await ports.bridge.command.call(root, "sync_disable", {})
+                ports.notify("Board sync disabled", "success")
+                await loadBoard(root)
+                return snapshot()
+            }
+            if (action === "now") {
+                const dryRunChoice = await selectRequired(
+                    "Sync mode",
+                    [
+                        { value: "false", label: "Apply safe actions" },
+                        { value: "true", label: "Dry run" },
+                    ],
+                    "false",
+                )
+                const dryRun = dryRunChoice === "true"
+                if (!dryRun) {
+                    await confirmRequired("Sync now", "Apply imports, export_new creates, and mapped-field pushes?")
+                }
+                const response = await ports.bridge.command.call(root, "sync_now", { dry_run: dryRun })
+                const result = response.result || {}
+                ports.notify(
+                    `sync: +${result.imported} pull ${result.pulled} push ${result.pushed} conflicts ${result.conflicts}`,
+                    result.conflicts > 0 ? "error" : "success",
+                )
+                await loadBoard(root)
+                return snapshot()
+            }
+            const collected = await collectSyncConfig(root, status)
+            if (!collected) return snapshot()
+            const planResponse = await ports.bridge.query.call(root, "sync_plan", collected.config)
+            const plan = planResponse.result || {}
+            const planBoard = defaultTo(plan.board, {})
+            const boardLabel = planBoard.exists
+                ? defaultTo(defaultTo(planBoard.name, planBoard.url), "found")
+                : "missing"
+            const boardError = planBoard.error ? ` (${planBoard.error})` : ""
+            const actions = Array.isArray(plan.actions) ? plan.actions : []
+            const actionText =
+                actions
+                    .map(
+                        (item) =>
+                            `${item.action}${item.task_id ? ` ${item.task_id}` : ""}${item.remote_id ? ` ${item.remote_id}` : ""}`,
+                    )
+                    .join(", ") || "none"
+            const warnings = Array.isArray(plan.warnings) ? plan.warnings : []
+            const warningText =
+                warnings.length > 0 ? `warnings:\n${warnings.map((item) => `- ${item}`).join("\n")}` : "warnings: none"
+            const summary = [
+                collected.summary,
+                `board: ${boardLabel}${boardError}`,
+                `remote: ${plan.remote_count} · linked: ${plan.linked_count}`,
+                `actions: ${actionText}`,
+                warningText,
+            ].join("\n")
+            if (action === "plan") {
+                await ports.dialogs.alert({ title: "Sync plan", body: summary })
+                return snapshot()
+            }
+            if (!planBoard.exists) {
+                await ports.dialogs.alert({
+                    title: "Sync plan",
+                    body: `${summary}\n\nThe board is missing; sync was not enabled.`,
+                })
+                return snapshot()
+            }
+            await confirmRequired("Enable sync", `${summary}\n\nEnable this configuration?`)
+            await ports.bridge.command.call(root, "sync_enable", { ...collected.config, confirmed: true })
+            ports.notify("Board sync enabled", "success")
+            await loadBoard(root)
+            return snapshot()
+        } catch (error) {
+            if (error === CANCELLED) return snapshot()
+            ports.notify(`Sync action failed: ${message(error)}`, "error")
+            return snapshot()
+        }
+    }
+
     async function fleetActions() {
         const choice = await ports.dialogs.select({
             title: "Fleet actions",
             options: [
                 { value: "context", label: "Repository context" },
                 { value: "loop", label: "Open loop" },
+                { value: "task", label: "Task actions" },
                 { value: "rules", label: "Project rules" },
+                { value: "maintenance", label: "Maintenance" },
+                { value: "sync", label: "Board sync" },
             ],
         })
         if (typeof choice !== "string") return snapshot()
         if (choice === "context") return context()
         if (choice === "loop") return openLoop()
-        return openRules()
+        if (choice === "task") {
+            const task = board.detail.task
+            return taskActions(task ? task.id : undefined)
+        }
+        if (choice === "rules") return rulesMenu()
+        if (choice === "maintenance") return maintenanceMenu()
+        return syncMenu()
     }
 
     function openLoop() {
@@ -543,7 +1435,7 @@ function createBoardController(ports) {
         return refresh(session.directory)
     }
 
-    function switchView(session) {
+    async function switchView(session) {
         if (!session || !session.directory) {
             ports.notify("Open a session first.", "default")
             return snapshot()
@@ -556,16 +1448,15 @@ function createBoardController(ports) {
         if (next.forced) {
             ports.view.openPopup(data)
             ports.notify("This layout opens the Fleet board as a popup.", "default")
-            return snapshot()
-        }
-        if (next.mode === "popup") {
+        } else if (next.mode === "popup") {
             ports.view.openPopup(data)
             ports.notify("Fleet board opens as a popup.", "default")
-            return snapshot()
+        } else {
+            ports.view.closePopup()
+            ports.view.openSide(data)
+            ports.notify("Fleet board opens in the side panel.", "default")
         }
-        ports.view.closePopup()
-        ports.view.openSide(data)
-        ports.notify("Fleet board opens in the side panel.", "default")
+        await refresh(session.directory)
         return snapshot()
     }
 
@@ -588,13 +1479,21 @@ function createBoardController(ports) {
         closeRules,
         refreshRules,
         addRule,
+        updateRule,
         archiveRule,
+        reviewRules,
+        rulesMenu,
+        maintenanceMenu,
+        syncMenu,
         openTask,
         openLinkedTask,
         backDetail,
         jumpDetail,
         refreshDetail,
         closeDetail,
+        addAttachment,
+        openAttachment,
+        removeAttachment,
         taskActions,
         context,
         fleetActions,

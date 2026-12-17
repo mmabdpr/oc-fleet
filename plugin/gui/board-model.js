@@ -42,6 +42,31 @@ const DEFAULT_SORT = Object.freeze({ key: "updated", direction: "desc" })
 const EMPTY_DETAIL = Object.freeze({ id: "", task: null, history: Object.freeze([]), loading: false, error: "" })
 const EMPTY_RULES = Object.freeze({ open: false, rules: Object.freeze([]), loading: false, error: "" })
 
+const TASK_ACTION_LABELS = Object.freeze({
+    show: "Show detail",
+    claim: "Claim task",
+    attach: "Attach session",
+    checkpoint: "Checkpoint",
+    handoff: "Handoff",
+    submit: "Submit for review",
+    review: "Record review",
+    verify: "Record verification",
+    finish: "Finish",
+    deliver: "Deliver PR/MR",
+    delivery: "Refresh delivery",
+    delivery_review: "Review delivery",
+    merge: "Merge PR/MR",
+    refine: "Refine",
+    dep: "Add dependency",
+    block: "Block",
+    unblock: "Unblock",
+    cancel: "Cancel",
+    retry: "Retry",
+    archive: "Archive",
+    restore: "Restore",
+    rules: "Rules for task",
+})
+
 function sortKeyLabel(choice) {
     const item = SORT_CHOICES.find((entry) => entry.id === choice)
     return item ? item.label : "Default order"
@@ -273,6 +298,44 @@ function deliveryStack(delivery) {
     return `${base} · stack ${delivery.stack_parent_id} ${order}`
 }
 
+function formatWhen(value) {
+    return value ? String(value).replace("T", " ").replace("Z", "") : "—"
+}
+
+function attachmentSize(bytes) {
+    if (bytes < 1024) return `${bytes} B`
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`
+}
+
+function attachmentRows(attachments) {
+    return attachments.map(
+        (attachment) =>
+            `${attachment.id} · ${attachment.display_name} · ${attachment.media_type} · ${attachmentSize(attachment.byte_size)}`,
+    )
+}
+
+function availableTaskActions(task) {
+    if (!task) return []
+    if (task.archived_at) return ["show", "restore", "rules"]
+    const actions = ["show"]
+    const terminal = task.status === "done" || task.status === "cancelled"
+    if (!terminal) {
+        if (task.status === "backlog" || task.status === "ready") actions.push("claim")
+        if (task.status === "doing") actions.push("attach", "checkpoint", "handoff", "submit")
+        if (task.status === "review") actions.push("review", "verify", "finish", "deliver")
+        actions.push("refine", "dep")
+        if (task.status !== "blocked") actions.push("block")
+        if (task.status === "blocked") actions.push("unblock", "retry")
+        actions.push("cancel")
+    }
+    if (task.delivery) actions.push("delivery", "delivery_review")
+    if (task.delivery && !task.delivery.merged) actions.push("merge")
+    if (terminal) actions.push("archive")
+    actions.push("rules")
+    return [...new Set(actions)]
+}
+
 function detailMetaRows(task) {
     const delivery = task.delivery
     const checks = delivery
@@ -285,8 +348,14 @@ function detailMetaRows(task) {
         ["Risk", task.risk || "—"],
         ["Parent", task.parent_id || "—"],
         ["Owner", task.owner || "—"],
-        ["Created", task.created_at || "—"],
-        ["Updated", task.updated_at || "—"],
+        ["Lease", formatWhen(task.lease_until)],
+        ["Created", formatWhen(task.created_at)],
+        ["Updated", formatWhen(task.updated_at)],
+        ["Completed", formatWhen(task.completed_at)],
+        ["Integrated", formatWhen(task.integrated_at)],
+        ["Sync", task.sync_reference || "—"],
+        ["Branch", task.branch || "—"],
+        ["Attempts", String(task.attempts ?? "—")],
         ["PR/MR", (delivery && delivery.url) || "—"],
         ["CI", checks],
         ["PR review", (delivery && delivery.review_state) || "—"],
@@ -343,6 +412,12 @@ function detailSections(task) {
                 `${delivery.url || "delivery"} · CI ${delivery.checks_state || "?"} · review ${delivery.review_state || "?"}`,
         ]
         sections.push({ key: "delivery", title: "Delivery", lines })
+    }
+    if (task.sync_reference) {
+        sections.push({ key: "sync", title: "Remote sync", lines: [task.sync_reference] })
+    }
+    if (task.attachments && task.attachments.length > 0) {
+        sections.push({ key: "attachments", title: "Attachments", lines: attachmentRows(task.attachments) })
     }
     if (task.events && task.events.length > 0) {
         sections.push({
@@ -409,6 +484,18 @@ function detailModel(detail, tasks) {
         statusLine: task ? `${task.status} · P${task.priority} · ${task.size || "?"}/${task.risk || "?"}` : "",
         meta: task ? detailMetaRows(task) : [],
         sections,
+        attachments:
+            task && task.attachments
+                ? task.attachments.map((item) => ({
+                      id: item.id,
+                      displayName: item.display_name,
+                      mediaType: item.media_type,
+                      sizeLabel: attachmentSize(item.byte_size),
+                      storagePath: item.storage_path,
+                      sha256: item.sha256,
+                      byteSize: item.byte_size,
+                  }))
+                : [],
         trail: detailTrail(detail.history, detail.id, tasks),
         canBack: detail.history.length > 0,
     }
@@ -514,7 +601,11 @@ module.exports = {
     EMPTY_DETAIL,
     EMPTY_RULES,
     SORT_CHOICES,
+    TASK_ACTION_LABELS,
     applyColumnSort,
+    attachmentRows,
+    attachmentSize,
+    availableTaskActions,
     boardModel,
     cardModel,
     columnSort,
@@ -531,6 +622,7 @@ module.exports = {
     detailTrail,
     directionGlyph,
     flipColumnSort,
+    formatWhen,
     initialBoardState,
     loadLine,
     message,

@@ -24,20 +24,12 @@ module.exports = plugin.defineWindow((ctx) => {
             },
         },
         view: {
-            openSide(data) {
-                host.openSide(data)
-            },
-            openPopup(data) {
-                host.openPopup(data)
-            },
-            closePopup() {
-                host.closePopup()
-            },
+            openSide: host.openSide,
+            openPopup: host.openPopup,
+            closePopup: host.closePopup,
         },
         surface: {
-            availability(sessionId) {
-                return host.availability(sessionId)
-            },
+            availability: host.availability,
         },
         onChange: () => {
             host.signal.fire()
@@ -64,8 +56,13 @@ module.exports = plugin.defineWindow((ctx) => {
             closeRules: () => controller.closeRules(),
             refreshRules: () => host.spawn(() => controller.refreshRules()),
             addRule: () => host.spawn(() => controller.addRule()),
+            updateRule: (rule) => host.spawn(() => controller.updateRule(rule)),
             archiveRule: (rule) => host.spawn(() => controller.archiveRule(rule)),
+            reviewRules: () => host.spawn(() => controller.reviewRules()),
             closeDetail: () => controller.closeDetail(),
+            addAttachment: () => host.spawn(() => controller.addAttachment()),
+            openAttachment: (attachment) => host.spawn(() => controller.openAttachment(attachment)),
+            removeAttachment: (attachment) => host.spawn(() => controller.removeAttachment(attachment)),
             refreshDetail: () => host.spawn(() => controller.refreshDetail()),
             backDetail: () => host.spawn(() => controller.backDetail()),
             jumpDetail: (id, index) => host.spawn(() => controller.jumpDetail(id, index)),
@@ -141,13 +138,21 @@ module.exports = plugin.defineWindow((ctx) => {
         },
     })
 
+    function routedAction(action) {
+        return host.spawn(async () => {
+            const session = host.routedSession()
+            if (session) await controller.focus(session)
+            return action()
+        })
+    }
+
     host.addCommand({
         id: "run",
         title: "Fleet: Run tick",
         description: "Advance the Fleet board loop once",
         keywords: "fleet tick run",
         section: "session",
-        run: () => host.spawn(() => controller.runTick()),
+        run: () => routedAction(() => controller.runTick()),
     })
 
     host.addCommand({
@@ -156,7 +161,7 @@ module.exports = plugin.defineWindow((ctx) => {
         description: "Add a task to the Fleet board",
         keywords: "fleet add task",
         section: "session",
-        run: () => host.spawn(() => controller.add()),
+        run: () => routedAction(() => controller.add()),
     })
 
     host.addCommand({
@@ -165,7 +170,7 @@ module.exports = plugin.defineWindow((ctx) => {
         description: "Pause automatic Fleet loop ticks",
         keywords: "fleet pause",
         section: "session",
-        run: () => host.spawn(() => controller.pauseFleet()),
+        run: () => routedAction(() => controller.pauseFleet()),
     })
 
     host.addCommand({
@@ -174,7 +179,7 @@ module.exports = plugin.defineWindow((ctx) => {
         description: "Resume automatic Fleet loop ticks",
         keywords: "fleet resume",
         section: "session",
-        run: () => host.spawn(() => controller.resumeFleet()),
+        run: () => routedAction(() => controller.resumeFleet()),
     })
 
     host.addCommand({
@@ -183,7 +188,7 @@ module.exports = plugin.defineWindow((ctx) => {
         description: "Show the current Fleet repository context",
         keywords: "fleet context status",
         section: "session",
-        run: () => host.spawn(() => controller.context()),
+        run: () => routedAction(() => controller.context()),
     })
 
     host.addPanel({

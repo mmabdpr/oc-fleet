@@ -157,10 +157,19 @@ export type BoardTask = {
     completed_at?: string
     started_at?: string
     integrated_at?: string
+    lease_until?: string
+    branch?: string
+    attempts?: number
+    sync_reference?: string
+    archived_at?: string
+    touches?: string[]
+    verify_required?: boolean
+    attachment_count?: number
+    attachments?: BoardAttachment[]
     deps?: string[]
     children?: Array<{ id: string; title: string; status: string }>
-    reviews?: Array<{ verdict: string; model_family: string; summary: string }>
-    verifications?: Array<{ status: string; evidence: string }>
+    reviews?: Array<{ verdict: string; model_family: string; summary: string; at?: string }>
+    verifications?: Array<{ status: string; evidence: string; at?: string }>
     events?: Array<{ at?: string; kind: string; actor?: string }>
     review_count?: number
     approvals?: number
@@ -179,6 +188,16 @@ export type BoardTask = {
         stack_order?: number
         base_branch?: string
     }
+}
+
+export type BoardAttachment = {
+    id: string
+    display_name: string
+    media_type: string
+    byte_size: number
+    storage_path: string
+    sha256: string
+    created_at?: string
 }
 
 export type BoardLoop = {
@@ -297,6 +316,15 @@ export type BoardModel = {
         meta: Array<[string, string]>
         sections: Array<{ key: string; title: string; lines: string[] }>
         trail: Array<{ id: string; title: string; status: string }>
+        attachments: Array<{
+            id: string
+            displayName: string
+            mediaType: string
+            sizeLabel: string
+            storagePath: string
+            sha256: string
+            byteSize: number
+        }>
         canBack: boolean
     } | null
     rules: {
@@ -307,14 +335,20 @@ export type BoardModel = {
     } | null
 }
 
+export type BoardAttachmentModel = NonNullable<BoardModel["detail"]>["attachments"][number]
+
 export type BoardModelModule = {
     EMPTY_DETAIL: BoardState["detail"]
     EMPTY_RULES: BoardState["rules"]
+    TASK_ACTION_LABELS: Record<string, string>
     BOARD_COLUMNS: ReadonlyArray<{ id: string; title: string }>
     SORT_CHOICES: ReadonlyArray<{ id: string; label: string; short: string }>
     COLUMN_SORT_CHOICES: Readonly<Record<string, readonly string[]>>
     DEFAULT_SORT: BoardSort
     applyColumnSort(state: BoardSortState, column: string, choice: string, direction?: string): BoardSortState
+    attachmentRows(attachments: BoardAttachment[]): string[]
+    attachmentSize(bytes: number): string
+    availableTaskActions(task?: BoardTask): string[]
     boardModel(state: BoardState, signalVersion: number): BoardModel
     cardModel(task: BoardTask): BoardColumnModel["items"][number]
     columnSort(sorts: Record<string, BoardSort> | undefined, column: string): BoardSort | undefined
@@ -335,6 +369,7 @@ export type BoardModelModule = {
     ): Array<{ id: string; title: string; status: string }>
     directionGlyph(direction: string): string
     flipColumnSort(state: BoardSortState, column: string): BoardSortState
+    formatWhen(value?: string): string
     initialBoardState(): BoardState
     loadLine(status: BoardStatus): string
     message(error: unknown): string
@@ -435,20 +470,28 @@ export type BoardController = {
     closeRules(): BoardState
     refreshRules(): Promise<BoardState>
     addRule(): Promise<BoardState>
+    updateRule(rule: BoardRule): Promise<BoardState>
     archiveRule(rule: BoardRule): Promise<BoardState>
+    reviewRules(): Promise<BoardState>
+    rulesMenu(): Promise<BoardState>
+    maintenanceMenu(): Promise<BoardState>
+    syncMenu(): Promise<BoardState>
     openTask(id: string): Promise<BoardState>
     openLinkedTask(id: string): Promise<BoardState>
     backDetail(): Promise<BoardState>
     jumpDetail(id: string, index: number): Promise<BoardState>
     refreshDetail(): Promise<BoardState>
     closeDetail(): BoardState
+    addAttachment(): Promise<BoardState>
+    openAttachment(attachment: BoardAttachmentModel): Promise<BoardState>
+    removeAttachment(attachment: BoardAttachmentModel): Promise<BoardState>
     taskActions(preset?: string): Promise<BoardState>
     context(): Promise<BoardState>
     fleetActions(): Promise<BoardState>
     openLoop(): BoardState
     openCoordinator(): BoardState
     openView(session: BoardSession): Promise<BoardState>
-    switchView(session: BoardSession | null): BoardState
+    switchView(session: BoardSession | null): Promise<BoardState>
 }
 
 export type BoardControllerModule = {
@@ -478,9 +521,14 @@ export type BoardViewHandlers = {
     closeRules: () => void
     refreshRules: () => void
     addRule: () => void
+    updateRule: (rule: { id: string; title?: string; text?: string }) => void
     archiveRule: (rule: { id: string }) => void
+    reviewRules: () => void
     closeDetail: () => void
     refreshDetail: () => void
+    addAttachment: () => void
+    openAttachment: (attachment: BoardAttachmentModel) => void
+    removeAttachment: (attachment: BoardAttachmentModel) => void
     backDetail: () => void
     jumpDetail: (id: string, index: number) => void
     openLoop: () => void

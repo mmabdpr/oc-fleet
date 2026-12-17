@@ -1,6 +1,15 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import {
+    attachmentRows as sharedAttachmentRows,
+    attachmentSize as sharedAttachmentSize,
+    detailMeta as sharedDetailMeta,
+} from "../src/ui-model.ts"
+import {
+    availableTaskActions as sharedAvailableTaskActions,
+    TASK_ACTION_LABELS as SHARED_TASK_ACTION_LABELS,
+} from "../src/ui-actions.ts"
+import {
     applyColumnSort as sharedApply,
     COLUMN_SORT_CHOICES as SHARED_COLUMN_SORT_CHOICES,
     columnSort as sharedColumnSort,
@@ -733,8 +742,14 @@ unitCases("detailMetaRows", (item: BoardTask) => model.detailMetaRows(item), [
         input: task("T-0001", {
             owner: "worker",
             parent_id: "T-0000",
-            created_at: "created",
-            updated_at: "updated",
+            lease_until: "2026-01-02T03:04:05Z",
+            created_at: "2026-01-01T00:00:00Z",
+            updated_at: "2026-01-02T00:00:00Z",
+            completed_at: "2026-01-03T00:00:00Z",
+            integrated_at: "2026-01-04T00:00:00Z",
+            sync_reference: "#24",
+            branch: "task/full",
+            attempts: 3,
             delivery: {
                 url: "https://example.test/pr/1",
                 checks_passing: 2,
@@ -754,8 +769,14 @@ unitCases("detailMetaRows", (item: BoardTask) => model.detailMetaRows(item), [
             ["Risk", "standard"],
             ["Parent", "T-0000"],
             ["Owner", "worker"],
-            ["Created", "created"],
-            ["Updated", "updated"],
+            ["Lease", "2026-01-02 03:04:05"],
+            ["Created", "2026-01-01 00:00:00"],
+            ["Updated", "2026-01-02 00:00:00"],
+            ["Completed", "2026-01-03 00:00:00"],
+            ["Integrated", "2026-01-04 00:00:00"],
+            ["Sync", "#24"],
+            ["Branch", "task/full"],
+            ["Attempts", "3"],
             ["PR/MR", "https://example.test/pr/1"],
             ["CI", "2/3 passing · 1 pending · 4 failing"],
             ["PR review", "approved"],
@@ -771,8 +792,14 @@ unitCases("detailMetaRows", (item: BoardTask) => model.detailMetaRows(item), [
             ["Risk", "—"],
             ["Parent", "—"],
             ["Owner", "—"],
+            ["Lease", "—"],
             ["Created", "—"],
             ["Updated", "—"],
+            ["Completed", "—"],
+            ["Integrated", "—"],
+            ["Sync", "—"],
+            ["Branch", "—"],
+            ["Attempts", "—"],
             ["PR/MR", "—"],
             ["CI", "—"],
             ["PR review", "—"],
@@ -788,8 +815,14 @@ unitCases("detailMetaRows", (item: BoardTask) => model.detailMetaRows(item), [
             ["Risk", "standard"],
             ["Parent", "—"],
             ["Owner", "—"],
+            ["Lease", "—"],
             ["Created", "—"],
             ["Updated", "—"],
+            ["Completed", "—"],
+            ["Integrated", "—"],
+            ["Sync", "—"],
+            ["Branch", "—"],
+            ["Attempts", "—"],
             ["PR/MR", "—"],
             ["CI", "0/0 passing · 0 pending · 0 failing"],
             ["PR review", "—"],
@@ -970,6 +1003,17 @@ const fullDetailTask = task("T-0001", {
     reviews: [{ verdict: "APPROVE", model_family: "primary", summary: "looks good" }],
     verifications: [{ status: "PASS", evidence: "tests pass" }],
     delivery: { url: "https://example.test/pr/1", checks_state: "passing", review_state: "approved" },
+    sync_reference: "#24",
+    attachments: [
+        {
+            id: "att1",
+            display_name: "notes.txt",
+            media_type: "text/plain",
+            byte_size: 2048,
+            storage_path: ".fleet/attachments/notes.txt",
+            sha256: "abc",
+        },
+    ],
     events: Array.from({ length: 12 }, (_, index) => ({
         at: `t${index}`,
         kind: "event",
@@ -998,6 +1042,8 @@ test("detailSections renders every optional section and trims activity to the la
             "reviews",
             "verification",
             "delivery",
+            "sync",
+            "attachments",
             "events",
         ],
     )
@@ -1007,6 +1053,12 @@ test("detailSections renders every optional section and trims activity to the la
     assert.deepEqual(byKey.get("reviews")?.lines, ["APPROVE primary · looks good"])
     assert.deepEqual(byKey.get("verification")?.lines, ["PASS · tests pass"])
     assert.equal(byKey.get("delivery")?.lines[0], "https://example.test/pr/1 · CI passing · review approved")
+    assert.deepEqual(byKey.get("sync"), { key: "sync", title: "Remote sync", lines: ["#24"] })
+    assert.deepEqual(byKey.get("attachments"), {
+        key: "attachments",
+        title: "Attachments",
+        lines: ["att1 · notes.txt · text/plain · 2.0 KiB"],
+    })
     assert.deepEqual(byKey.get("events")?.lines, [
         "t2 event · worker",
         "t3 event",
@@ -1637,4 +1689,142 @@ test("parity: columnSort matches the shared ui-model semantics", () => {
 
     // Assert
     assert.deepEqual(actual, expected)
+})
+
+const metadataParityCases: BoardTask[] = [
+    task("T-0001"),
+    task("T-0001", {
+        owner: "worker",
+        parent_id: "T-0000",
+        lease_until: "2026-01-02T03:04:05Z",
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-02T00:00:00Z",
+        completed_at: "2026-01-03T00:00:00Z",
+        integrated_at: "2026-01-04T00:00:00Z",
+        sync_reference: "#24",
+        branch: "task/parity",
+        attempts: 2,
+        delivery: { url: "https://example.test/pr/1", merged: true },
+    }),
+]
+
+for (const entry of metadataParityCases) {
+    test(`parity: detail metadata for ${entry.id} matches the shared ui-model`, () => {
+        // Arrange
+        const input = { ...entry, attempts: entry.attempts ?? 0 } as Parameters<typeof sharedDetailMeta>[0]
+
+        // Act
+        const actual = model.detailMetaRows(input as BoardTask).slice(0, 13)
+
+        // Assert
+        assert.deepEqual(actual, sharedDetailMeta(input))
+    })
+}
+
+test("parity: task action labels match the shared ui-actions table", () => {
+    // Arrange
+    const expected = SHARED_TASK_ACTION_LABELS
+
+    // Act
+    const actual = model.TASK_ACTION_LABELS
+
+    // Assert
+    assert.deepEqual(actual, expected)
+})
+
+const actionParityCases: Array<{ name: string; input: BoardTask | undefined }> = [
+    { name: "undefined task", input: undefined },
+    { name: "archived task", input: task("T-0001", { archived_at: "2026-01-01" }) },
+    { name: "backlog task", input: task("T-0001", { status: "backlog" }) },
+    { name: "ready task", input: task("T-0001", { status: "ready" }) },
+    { name: "doing task", input: task("T-0001", { status: "doing" }) },
+    { name: "review task", input: task("T-0001", { status: "review" }) },
+    { name: "blocked task", input: task("T-0001", { status: "blocked" }) },
+    { name: "done unmerged delivery", input: task("T-0001", { status: "done", delivery: {} }) },
+    { name: "cancelled merged delivery", input: task("T-0001", { status: "cancelled", delivery: { merged: true } }) },
+]
+
+for (const entry of actionParityCases) {
+    test(`parity: available task actions for ${entry.name} matches ui-actions`, () => {
+        // Arrange
+        const input = entry.input
+
+        // Act
+        const actual = model.availableTaskActions(input)
+
+        // Assert
+        assert.deepEqual(
+            actual,
+            sharedAvailableTaskActions(input as unknown as Parameters<typeof sharedAvailableTaskActions>[0]),
+        )
+    })
+}
+
+test("formatWhen formats timestamps and placeholders", () => {
+    // Arrange
+    const inputs: Array<string | undefined> = ["2026-01-02T03:04:05Z", undefined]
+
+    // Act
+    const actual = inputs.map((input) => model.formatWhen(input))
+
+    // Assert
+    assert.deepEqual(actual, ["2026-01-02 03:04:05", "—"])
+})
+
+const sizeCases: Array<{ bytes: number; expected: string }> = [
+    { bytes: 512, expected: "512 B" },
+    { bytes: 2048, expected: "2.0 KiB" },
+    { bytes: 2 * 1024 * 1024, expected: "2.0 MiB" },
+]
+
+for (const entry of sizeCases) {
+    test(`attachmentSize formats ${entry.bytes} bytes`, () => {
+        // Arrange
+        const bytes = entry.bytes
+
+        // Act
+        const actual = model.attachmentSize(bytes)
+
+        // Assert
+        assert.equal(actual, entry.expected)
+        assert.equal(actual, sharedAttachmentSize(bytes))
+    })
+}
+
+test("attachmentRows matches the shared ui-model output", () => {
+    // Arrange
+    const attachments = fullDetailTask.attachments ?? []
+
+    // Act
+    const actual = model.attachmentRows(attachments)
+
+    // Assert
+    assert.deepEqual(actual, sharedAttachmentRows(attachments as unknown as Parameters<typeof sharedAttachmentRows>[0]))
+})
+
+test("detailModel projects attachment controls and counts", () => {
+    // Arrange
+    const detail = {
+        id: "T-0001",
+        task: fullDetailTask,
+        history: [],
+        loading: false,
+        error: "",
+    }
+
+    // Act
+    const actual = model.detailModel(detail, [fullDetailTask])
+
+    // Assert
+    assert.deepEqual(actual?.attachments, [
+        {
+            id: "att1",
+            displayName: "notes.txt",
+            mediaType: "text/plain",
+            sizeLabel: "2.0 KiB",
+            storagePath: ".fleet/attachments/notes.txt",
+            sha256: "abc",
+            byteSize: 2048,
+        },
+    ])
 })

@@ -196,6 +196,7 @@ function rulesNode(ui, view, rules, handlers) {
             txt(ui, "fleet-rules-title", "Project rules", 13, "text-base"),
             btn(ui, view, "fleet-rules-refresh", "Refresh", "ghost", false, rules.loading, handlers.refreshRules),
             btn(ui, view, "fleet-rules-add", "Add rule", "neutral", false, false, handlers.addRule),
+            btn(ui, view, "fleet-rules-review", "Review", "neutral", false, false, handlers.reviewRules),
             btn(ui, view, "fleet-rules-close", "Close", "ghost", false, false, handlers.closeRules),
         ]),
     ]
@@ -208,6 +209,9 @@ function rulesNode(ui, view, rules, handlers) {
                 txt(ui, `fleet-rule-id-${rule.id}`, rule.id, 11, "text-weak"),
                 txt(ui, `fleet-rule-title-${rule.id}`, rule.title, 12, "text-base"),
                 txt(ui, `fleet-rule-meta-${rule.id}`, rule.meta, 10, "text-weak"),
+                btn(ui, view, `fleet-rule-update-${rule.id}`, "Update", "ghost", false, false, () =>
+                    handlers.updateRule(rule),
+                ),
                 btn(ui, view, `fleet-rule-archive-${rule.id}`, "Archive", "ghost", false, false, () =>
                     handlers.archiveRule(rule),
                 ),
@@ -240,6 +244,7 @@ function detailNode(ui, view, detail, handlers) {
         children.push(txt(ui, `fleet-detail-meta-${index}`, `${label}: ${value}`, 11, "text-weak"))
     })
     for (const section of detail.sections) {
+        if (section.key === "attachments") continue
         children.push(
             ui.text(section.title, {
                 key: `fleet-detail-section-${section.key}`,
@@ -251,6 +256,39 @@ function detailNode(ui, view, detail, handlers) {
         section.lines.forEach((line, index) => {
             children.push(txt(ui, `fleet-detail-line-${section.key}-${index}`, line, 11, "text-base"))
         })
+    }
+    const attachments = detail.attachments
+    children.push(
+        ui.row({ key: "fleet-attachments-header", w: "full", gap: 6, align: "center", wrap: true }, [
+            ui.text("Attachments", {
+                key: "fleet-detail-section-attachments",
+                size: 12,
+                color: "text-base",
+                weight: 600,
+            }),
+            btn(ui, view, "fleet-attachment-add", "Add attachment", "ghost", false, false, handlers.addAttachment),
+        ]),
+    )
+    for (const attachment of attachments) {
+        children.push(
+            ui.row({ key: `fleet-attachment-${attachment.id}`, w: "full", gap: 6, align: "center", wrap: true }, [
+                txt(ui, `fleet-attachment-name-${attachment.id}`, attachment.displayName, 11, "text-base"),
+                txt(
+                    ui,
+                    `fleet-attachment-meta-${attachment.id}`,
+                    `${attachment.mediaType} · ${attachment.sizeLabel}`,
+                    10,
+                    "text-weak",
+                ),
+                txt(ui, `fleet-attachment-path-${attachment.id}`, attachment.storagePath, 10, "text-weak"),
+                btn(ui, view, `fleet-attachment-open-${attachment.id}`, "Open", "ghost", false, false, () =>
+                    handlers.openAttachment(attachment),
+                ),
+                btn(ui, view, `fleet-attachment-remove-${attachment.id}`, "Remove", "ghost", false, false, () =>
+                    handlers.removeAttachment(attachment),
+                ),
+            ]),
+        )
     }
     if (detail.trail.length > 0) {
         children.push(

@@ -92,9 +92,14 @@ const HANDLER_NAMES: ReadonlyArray<keyof BoardViewHandlers> = [
     "closeRules",
     "refreshRules",
     "addRule",
+    "updateRule",
     "archiveRule",
+    "reviewRules",
     "closeDetail",
     "refreshDetail",
+    "addAttachment",
+    "openAttachment",
+    "removeAttachment",
     "backDetail",
     "jumpDetail",
     "openLoop",
@@ -133,11 +138,27 @@ const richTask: BoardTask = {
     checkpoint: "Checkpoint notes",
     body: "Body notes",
     parent_id: "T-0000",
-    created_at: "created",
-    updated_at: "updated",
-    completed_at: "completed",
+    lease_until: "2026-01-02T03:04:05Z",
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-02T00:00:00Z",
+    completed_at: "2026-01-03T00:00:00Z",
     started_at: "started",
-    integrated_at: "integrated",
+    integrated_at: "2026-01-04T00:00:00Z",
+    branch: "task/ready",
+    attempts: 3,
+    sync_reference: "#24",
+    touches: ["plugin/gui"],
+    verify_required: true,
+    attachments: [
+        {
+            id: "att1",
+            display_name: "notes.txt",
+            media_type: "text/plain",
+            byte_size: 2048,
+            storage_path: ".fleet/attachments/notes.txt",
+            sha256: "abc123",
+        },
+    ],
     deps: ["T-0000", "T-0009"],
     children: [{ id: "T-0003", title: "Child task", status: "ready" }],
     reviews: [{ verdict: "APPROVE", model_family: "primary", summary: "Looks good" }],
@@ -224,6 +245,7 @@ type ControlCase = {
     derivedArgs?: unknown[]
     derivedRule?: boolean
     derivedTrail?: { id: string; index: number }
+    derivedAttachment?: boolean
 }
 
 const controls: readonly ControlCase[] = [
@@ -246,11 +268,16 @@ const controls: readonly ControlCase[] = [
     { key: "fleet-card-T-0001", handler: "openTask", derivedArgs: ["T-0001"] },
     { key: "fleet-rules-refresh", handler: "refreshRules" },
     { key: "fleet-rules-add", handler: "addRule" },
+    { key: "fleet-rules-review", handler: "reviewRules" },
     { key: "fleet-rules-close", handler: "closeRules" },
+    { key: "fleet-rule-update-R-0001", handler: "updateRule", derivedRule: true },
     { key: "fleet-rule-archive-R-0001", handler: "archiveRule", derivedRule: true },
     { key: "fleet-detail-back", handler: "backDetail" },
     { key: "fleet-detail-refresh", handler: "refreshDetail" },
     { key: "fleet-detail-close", handler: "closeDetail" },
+    { key: "fleet-attachment-add", handler: "addAttachment" },
+    { key: "fleet-attachment-open-att1", handler: "openAttachment", derivedAttachment: true },
+    { key: "fleet-attachment-remove-att1", handler: "removeAttachment", derivedAttachment: true },
     { key: "fleet-detail-trail-0", handler: "jumpDetail", derivedTrail: { id: "T-0000", index: 0 } },
     { key: "fleet-detail-trail-1", handler: "jumpDetail", derivedTrail: { id: "T-0001", index: 1 } },
     {
@@ -573,6 +600,14 @@ const cases: ContractCase<BoardUiSubject>[] = [
             // Assert
             assert.equal(findUiNode(rendered.node, "fleet-detail-status")?.text, "ready · P2 · M/high")
             assert.equal(findUiNode(rendered.node, "fleet-detail-meta-0")?.text, "Priority: P2")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-meta-5")?.text, "Lease: 2026-01-02 03:04:05")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-meta-10")?.text, "Sync: #24")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-meta-12")?.text, "Attempts: 3")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-section-sync")?.text, "Remote sync")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-line-sync-0")?.text, "#24")
+            assert.equal(findUiNode(rendered.node, "fleet-attachment-name-att1")?.text, "notes.txt")
+            assert.equal(findUiNode(rendered.node, "fleet-attachment-meta-att1")?.text, "text/plain · 2.0 KiB")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-section-attachments")?.text, "Attachments")
             assert.equal(findUiNode(rendered.node, "fleet-detail-section-acceptance")?.text, "Acceptance criteria")
             assert.equal(findUiNode(rendered.node, "fleet-detail-line-acceptance-0")?.text, "Line one")
             assert.equal(findUiNode(rendered.node, "fleet-detail-line-acceptance-1")?.text, "Line two")
@@ -607,6 +642,18 @@ for (const control of controls) {
             } else if (control.derivedRule) {
                 assert.deepEqual(call?.args, [
                     { id: "R-0001", title: "Rule one", meta: "must · policy", text: "Always test." },
+                ])
+            } else if (control.derivedAttachment) {
+                assert.deepEqual(call?.args, [
+                    {
+                        id: "att1",
+                        displayName: "notes.txt",
+                        mediaType: "text/plain",
+                        sizeLabel: "2.0 KiB",
+                        storagePath: ".fleet/attachments/notes.txt",
+                        sha256: "abc123",
+                        byteSize: 2048,
+                    },
                 ])
             } else if (control.derivedTrail) {
                 assert.deepEqual(call?.args, [control.derivedTrail.id, control.derivedTrail.index])

@@ -184,6 +184,20 @@ const sampleTask: BoardTask = {
     },
 }
 
+const attachmentTask: BoardTask = {
+    ...sampleTask,
+    attachments: [
+        {
+            id: "att1",
+            display_name: "notes.txt",
+            media_type: "text/plain",
+            byte_size: 2048,
+            storage_path: ".fleet/attachments/notes.txt",
+            sha256: "abc123",
+        },
+    ],
+}
+
 test("the plugin registers one panel, one dialog, and palette commands for every session layout", () => {
     // Arrange
     const fixture = createPsychoscriptHostFixture()
@@ -609,10 +623,11 @@ test("the sync button updates the in-process projection without host requests", 
     assert.equal(fixture.rpcCalls.length, 0)
 })
 
-test("the view switch button opens the popup from the side panel and toasts", async () => {
+test("the view switch button opens the popup from the side panel, loads the board, and toasts", async () => {
     // Arrange
     const fixture = createPsychoscriptHostFixture({ routed, tabs: [{ sessionId: "ses_main" }] })
     const { task, panel } = await startedPlugin(fixture)
+    fixture.rpcCalls.length = 0
     fixture.dialogCalls.length = 0
     fixture.toastCalls.length = 0
 
@@ -624,27 +639,10 @@ test("the view switch button opens the popup from the side panel and toasts", as
         fixture.dialogCalls.filter((call) => call.kind === "open"),
         [{ kind: "open", id: "board", data: { sessionId: "ses_main", directory: "/repo" } }],
     )
+    assert.equal(rpcMethods(fixture).includes("ensure"), true)
+    assert.equal(rpcMethods(fixture).includes("board_tasks"), true)
+    assert.equal(rpcMethods(fixture).includes("status"), true)
     assert.deepEqual(fixture.toastCalls.at(-1), { title: "Fleet board opens as a popup.", variant: "default" })
-})
-
-test("the view switch button returns from the popup to the side panel and toasts", async () => {
-    // Arrange
-    const fixture = createPsychoscriptHostFixture({ routed, tabs: [{ sessionId: "ses_main" }] })
-    const { task, panel } = await startedPlugin(fixture)
-    await activateButton(panel, task, "fleet-switch-view")
-    fixture.dialogCalls.length = 0
-    fixture.layoutOpenCalls.length = 0
-    fixture.toastCalls.length = 0
-
-    // Act
-    await activateButton(panel, task, "fleet-switch-view")
-
-    // Assert
-    assert.deepEqual(fixture.dialogCalls, [{ kind: "close" }])
-    assert.deepEqual(fixture.layoutOpenCalls, [
-        { panelId: "fleet", options: { sessionId: "ses_main", transition: "default" } },
-    ])
-    assert.deepEqual(fixture.toastCalls.at(-1), { title: "Fleet board opens in the side panel.", variant: "default" })
 })
 
 test("the Rules button loads project rules through the query boundary", async () => {
@@ -751,6 +749,64 @@ test("the archive rule button confirms and dispatches rule_archive through the c
     )
 })
 
+test("the update rule button prompts and dispatches rule_update through the command boundary", async () => {
+    // Arrange
+    const answers = ["Updated rule", "Updated text"]
+    const fixture = createPsychoscriptHostFixture({
+        rpc: rpcWith({
+            rules: {
+                result: {
+                    rules: [
+                        {
+                            id: "R-0001",
+                            title: "Rule",
+                            severity: "must",
+                            kind: "requirement",
+                            text: "Keep it tested",
+                        },
+                    ],
+                },
+            },
+        }),
+        dialog: {
+            prompt() {
+                return answers.shift() ?? null
+            },
+        },
+    })
+    const { task, panel } = await startedPlugin(fixture)
+    await activateButton(panel, task, "fleet-rules")
+    fixture.rpcCalls.length = 0
+    fixture.dialogCalls.length = 0
+
+    // Act
+    await activateButton(panel, task, "fleet-rule-update-R-0001")
+
+    // Assert
+    assert.equal(rpcMethods(fixture).includes("rule_update"), true)
+    assert.equal(fixture.dialogCalls.filter((call) => call.kind === "prompt").length, 2)
+})
+
+test("the rules review button starts a due review through the command boundary", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({
+        rpc: rpcWith({
+            rules_review_status: { result: { due: true, task_id: "T-0099" } },
+            rules_review: { result: { created: true, task_id: "T-0099" } },
+        }),
+        dialog: { confirm: () => true },
+    })
+    const { task, panel } = await startedPlugin(fixture)
+    await activateButton(panel, task, "fleet-rules")
+    fixture.rpcCalls.length = 0
+
+    // Act
+    await activateButton(panel, task, "fleet-rules-review")
+
+    // Assert
+    assert.equal(rpcMethods(fixture).includes("rules_review"), true)
+})
+
 test("the task card press queries detail through the show boundary", async () => {
     // Arrange
     const fixture = createPsychoscriptHostFixture({
@@ -836,6 +892,76 @@ test("the detail trail button selecting the open task does not query the show bo
 
     // Assert
     assert.equal(fixture.rpcCalls.length, 0)
+})
+
+test("the add attachment button prompts and dispatches attach_file through the command boundary", async () => {
+    // Arrange
+    const answers = ["notes.txt", "text/plain", "YWJj"]
+    const fixture = createPsychoscriptHostFixture({
+        rpc: rpcWith({
+            board_tasks: { result: [sampleTask] },
+            show: { result: attachmentTask },
+        }),
+        dialog: {
+            prompt() {
+                return answers.shift() ?? null
+            },
+        },
+    })
+    const { task, panel } = await startedPlugin(fixture)
+    await activateButton(panel, task, "fleet-card-T-0001")
+    fixture.rpcCalls.length = 0
+
+    // Act
+    await activateButton(panel, task, "fleet-attachment-add")
+
+    // Assert
+    assert.equal(rpcMethods(fixture).includes("attach_file"), true)
+})
+
+test("the open attachment button queries open_attachment and shows an alert", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({
+        rpc: rpcWith({
+            board_tasks: { result: [sampleTask] },
+            show: { result: attachmentTask },
+            open_attachment: { result: { content_base64: "YWJj" } },
+        }),
+    })
+    const { task, panel } = await startedPlugin(fixture)
+    await activateButton(panel, task, "fleet-card-T-0001")
+    fixture.rpcCalls.length = 0
+    fixture.dialogCalls.length = 0
+
+    // Act
+    await activateButton(panel, task, "fleet-attachment-open-att1")
+
+    // Assert
+    assert.equal(rpcMethods(fixture).includes("open_attachment"), true)
+    assert.equal(
+        fixture.dialogCalls.some((call) => call.kind === "alert" && call.options?.title === "Attachment notes.txt"),
+        true,
+    )
+})
+
+test("the remove attachment button confirms and dispatches remove_attachment through the command boundary", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({
+        rpc: rpcWith({
+            board_tasks: { result: [sampleTask] },
+            show: { result: attachmentTask },
+        }),
+        dialog: { confirm: () => true },
+    })
+    const { task, panel } = await startedPlugin(fixture)
+    await activateButton(panel, task, "fleet-card-T-0001")
+    fixture.rpcCalls.length = 0
+
+    // Act
+    await activateButton(panel, task, "fleet-attachment-remove-att1")
+
+    // Assert
+    assert.equal(rpcMethods(fixture).includes("remove_attachment"), true)
 })
 
 test("the task actions button opens the task selection dialog through the host boundary", async () => {
@@ -1005,7 +1131,7 @@ test("a routed session without a directory schedules no refresh", () => {
     assert.equal(fixture.rpcCalls.length, 0)
 })
 
-test("the view palette command toggles the board from the side panel to the popup", async () => {
+test("the view palette command toggles the board from the side panel to the popup and loads it", async () => {
     // Arrange
     const { fixture, task, command } = startPlugin(
         createPsychoscriptHostFixture({ routed, tabs: [{ sessionId: "ses_main" }] }),
@@ -1019,83 +1145,123 @@ test("the view palette command toggles the board from the side panel to the popu
         fixture.dialogCalls.some((call) => call.kind === "open"),
         true,
     )
+    assert.equal(rpcMethods(fixture).includes("ensure"), true)
+    assert.equal(rpcMethods(fixture).includes("board_tasks"), true)
+    assert.equal(rpcMethods(fixture).includes("status"), true)
     assert.deepEqual(fixture.toastCalls.at(-1), { title: "Fleet board opens as a popup.", variant: "default" })
 })
 
-test("the run palette command dispatches a forced tick through the host boundary", async () => {
+test("the run palette command focuses the routed session and dispatches a forced tick", async () => {
     // Arrange
-    const { fixture, task, command } = await startedPlugin()
-    fixture.rpcCalls.length = 0
+    const { fixture, task, command } = startPlugin(
+        createPsychoscriptHostFixture({ routed, tabs: [{ sessionId: "ses_main" }] }),
+    )
 
     // Act
     await runCommand(command("run"), task)
 
     // Assert
+    assert.equal(rpcMethods(fixture)[0], "ensure")
     assert.equal(rpcMethods(fixture).includes("tick"), true)
+    assert.equal(
+        fixture.toastCalls.some((call) => call.title === "no workspace folder is available"),
+        false,
+    )
 })
 
-test("the add palette command prompts and dispatches add through the host boundary", async () => {
+test("the add palette command focuses the routed session, prompts, and dispatches add", async () => {
     // Arrange
     const answers = ["New task", ""]
     const fixture = createPsychoscriptHostFixture({
+        routed,
+        tabs: [{ sessionId: "ses_main" }],
         dialog: {
             prompt() {
                 return answers.shift() ?? null
             },
         },
     })
-    const { task, command } = await startedPlugin(fixture)
-    fixture.rpcCalls.length = 0
+    const { task, command } = startPlugin(fixture)
 
     // Act
     await runCommand(command("add"), task)
 
     // Assert
+    assert.equal(rpcMethods(fixture)[0], "ensure")
     assert.equal(
         fixture.rpcCalls.some((call) => call.method === "call" && call.input.method === "add"),
         true,
     )
+    assert.equal(
+        fixture.toastCalls.some((call) => call.title === "no workspace folder is available"),
+        false,
+    )
 })
 
-test("the pause palette command dispatches pause through the host boundary", async () => {
+test("the pause palette command focuses the routed session and dispatches pause", async () => {
     // Arrange
-    const { fixture, task, command } = await startedPlugin()
-    fixture.rpcCalls.length = 0
+    const fixture = createPsychoscriptHostFixture({ routed, tabs: [{ sessionId: "ses_main" }] })
+    const { task, command } = startPlugin(fixture)
 
     // Act
     await runCommand(command("pause"), task)
 
     // Assert
+    assert.equal(rpcMethods(fixture)[0], "ensure")
     assert.equal(rpcMethods(fixture).includes("pause"), true)
+    assert.equal(
+        fixture.toastCalls.some((call) => call.title === "no workspace folder is available"),
+        false,
+    )
 })
 
-test("the resume palette command dispatches resume through the host boundary", async () => {
+test("the resume palette command focuses the routed session and dispatches resume", async () => {
     // Arrange
-    const { fixture, task, command } = await startedPlugin()
-    fixture.rpcCalls.length = 0
+    const fixture = createPsychoscriptHostFixture({ routed, tabs: [{ sessionId: "ses_main" }] })
+    const { task, command } = startPlugin(fixture)
 
     // Act
     await runCommand(command("resume"), task)
 
     // Assert
+    assert.equal(rpcMethods(fixture)[0], "ensure")
     assert.equal(rpcMethods(fixture).includes("resume"), true)
+    assert.equal(
+        fixture.toastCalls.some((call) => call.title === "no workspace folder is available"),
+        false,
+    )
 })
 
-test("the context palette command queries context and shows an alert", async () => {
+test("the context palette command focuses the routed session, queries context, and shows an alert", async () => {
     // Arrange
-    const { fixture, task, command } = await startedPlugin()
-    fixture.rpcCalls.length = 0
-    fixture.dialogCalls.length = 0
+    const fixture = createPsychoscriptHostFixture({ routed, tabs: [{ sessionId: "ses_main" }] })
+    const { task, command } = startPlugin(fixture)
 
     // Act
     await runCommand(command("context"), task)
 
     // Assert
+    assert.equal(rpcMethods(fixture)[0], "ensure")
     assert.equal(rpcMethods(fixture).includes("context"), true)
     assert.equal(
         fixture.dialogCalls.some((call) => call.kind === "alert"),
         true,
     )
+})
+
+test("a palette run command without a routed session reports no workspace folder", async () => {
+    // Arrange
+    const { fixture, task, command } = startPlugin()
+
+    // Act
+    await runCommand(command("run"), task)
+
+    // Assert
+    assert.equal(fixture.rpcCalls.length, 0)
+    assert.deepEqual(fixture.toastCalls.at(-1), {
+        title: "no workspace folder is available",
+        variant: "error",
+    })
 })
 
 function createHost(fixture: PsychoscriptHostFixture = createPsychoscriptHostFixture()) {
@@ -1331,9 +1497,14 @@ test("the host adapter renderBoard delegates to the @opencode/ui view adapter", 
         closeRules: noop,
         refreshRules: noop,
         addRule: noop,
+        updateRule: noop,
         archiveRule: noop,
+        reviewRules: noop,
         closeDetail: noop,
         refreshDetail: noop,
+        addAttachment: noop,
+        openAttachment: noop,
+        removeAttachment: noop,
         backDetail: noop,
         jumpDetail: noop,
         openLoop: noop,

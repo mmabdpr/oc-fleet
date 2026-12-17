@@ -35,6 +35,7 @@ type HarnessOptions = {
     rules?: BoardRule[]
     rulesResult?: unknown
     contextText?: string | null
+    queryResults?: Record<string, unknown>
     queryErrors?: Partial<Record<string, Error>>
     commandErrors?: Partial<Record<string, Error>>
     commandResults?: Record<string, unknown>
@@ -42,6 +43,9 @@ type HarnessOptions = {
     tickError?: Error
     pauseError?: Error
     resumeError?: Error
+    tickGate?: Promise<void>
+    pauseGate?: Promise<void>
+    resumeGate?: Promise<void>
     tickResult?: { started: boolean; session?: string; reason?: string }
     availability?: { narrow: boolean; hasShellTab: boolean }
     prompts?: Array<string | null | undefined>
@@ -62,6 +66,12 @@ function defaultTask(overrides: Partial<BoardTask> = {}): BoardTask {
         priority: 2,
         size: "S",
         risk: "standard",
+        attempts: 1,
+        touches: ["plugin/gui"],
+        review_count: 1,
+        verify_required: false,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-02T00:00:00Z",
         ...overrides,
     }
 }
@@ -81,6 +91,7 @@ function createBoardHarness(options: HarnessOptions = {}) {
         rules: options.rules ?? [],
         rulesResult: options.rulesResult,
         contextText: options.contextText === undefined ? "context text" : options.contextText,
+        queryResults: options.queryResults ?? {},
         queryErrors: options.queryErrors ?? {},
         commandErrors: options.commandErrors ?? {},
         commandResults: {
@@ -92,6 +103,9 @@ function createBoardHarness(options: HarnessOptions = {}) {
         tickError: options.tickError,
         pauseError: options.pauseError,
         resumeError: options.resumeError,
+        tickGate: options.tickGate,
+        pauseGate: options.pauseGate,
+        resumeGate: options.resumeGate,
         tickResult: options.tickResult ?? { started: true, session: "ses_tick" },
         availability: options.availability ?? { narrow: false, hasShellTab: true },
         showResult: options.showResult ?? ((id: string) => tasks.find((task) => task.id === id) ?? null),
@@ -151,6 +165,9 @@ function createBoardHarness(options: HarnessOptions = {}) {
                 if (method === "context") {
                     return { result: config.contextText === null ? {} : { text: config.contextText } }
                 }
+                if (Object.prototype.hasOwnProperty.call(config.queryResults, method)) {
+                    return { result: config.queryResults[method] }
+                }
                 return { result: {} }
             },
         },
@@ -162,23 +179,29 @@ function createBoardHarness(options: HarnessOptions = {}) {
             },
             async tick(root, tickOptions) {
                 calls.tick.push({ root, options: tickOptions })
+                if (config.tickGate) await config.tickGate
                 if (config.tickError) throw config.tickError
                 return config.tickResult
             },
             async pause(root) {
                 calls.pause.push(root)
+                if (config.pauseGate) await config.pauseGate
                 if (config.pauseError) throw config.pauseError
                 return {}
             },
             async resume(root) {
                 calls.resume.push(root)
+                if (config.resumeGate) await config.resumeGate
                 if (config.resumeError) throw config.resumeError
                 return {}
             },
             async call(root, method, params) {
                 calls.command.push({ root, method, params })
                 if (config.commandErrors[method]) throw config.commandErrors[method]
-                return { result: config.commandResults[method] ?? {} }
+                const result = Object.prototype.hasOwnProperty.call(config.commandResults, method)
+                    ? config.commandResults[method]
+                    : {}
+                return { result }
             },
         },
     }
@@ -1262,11 +1285,9 @@ test("openLinkedTask ignores an empty id", async () => {
 
 test("openLinkedTask ignores the task that is already open", async () => {
     // Arrange
-    const harness = await readyHarness({
-        initialStateOverrides: {
-            detail: { id: "T-0001", task: null, history: [], loading: false, error: "" },
-        },
-    })
+    const harness = await readyHarness()
+    await harness.controller.openTask("T-0001")
+    harness.calls.query.length = 0
 
     // Act
     await harness.controller.openLinkedTask("T-0001")
@@ -1289,11 +1310,8 @@ test("openLinkedTask from no detail keeps an empty history", async () => {
 
 test("openLinkedTask appends the current task to the history trail", async () => {
     // Arrange
-    const harness = await readyHarness({
-        initialStateOverrides: {
-            detail: { id: "T-0001", task: null, history: [], loading: false, error: "" },
-        },
-    })
+    const harness = await readyHarness()
+    await harness.controller.openTask("T-0001")
 
     // Act
     const state = await harness.controller.openLinkedTask("T-0002")
@@ -1317,11 +1335,9 @@ test("backDetail without history is a no-op", async () => {
 
 test("backDetail returns to the previous task in the history", async () => {
     // Arrange
-    const harness = await readyHarness({
-        initialStateOverrides: {
-            detail: { id: "T-0002", task: null, history: ["T-0001"], loading: false, error: "" },
-        },
-    })
+    const harness = await readyHarness()
+    await harness.controller.openTask("T-0001")
+    await harness.controller.openLinkedTask("T-0002")
 
     // Act
     const state = await harness.controller.backDetail()
@@ -1333,11 +1349,9 @@ test("backDetail returns to the previous task in the history", async () => {
 
 test("jumpDetail ignores the link to the task already open", async () => {
     // Arrange
-    const harness = await readyHarness({
-        initialStateOverrides: {
-            detail: { id: "T-0001", task: null, history: [], loading: false, error: "" },
-        },
-    })
+    const harness = await readyHarness()
+    await harness.controller.openTask("T-0001")
+    harness.calls.query.length = 0
 
     // Act
     const state = await harness.controller.jumpDetail("T-0001", 0)
@@ -1349,11 +1363,9 @@ test("jumpDetail ignores the link to the task already open", async () => {
 
 test("jumpDetail trims the history to the selected trail entry", async () => {
     // Arrange
-    const harness = await readyHarness({
-        initialStateOverrides: {
-            detail: { id: "T-0002", task: null, history: ["T-0001"], loading: false, error: "" },
-        },
-    })
+    const harness = await readyHarness()
+    await harness.controller.openTask("T-0001")
+    await harness.controller.openLinkedTask("T-0002")
 
     // Act
     const state = await harness.controller.jumpDetail("T-0001", 0)
@@ -1377,11 +1389,10 @@ test("refreshDetail without an open task is a no-op", async () => {
 
 test("refreshDetail reloads the open task with its history intact", async () => {
     // Arrange
-    const harness = await readyHarness({
-        initialStateOverrides: {
-            detail: { id: "T-0002", task: null, history: ["T-0001"], loading: false, error: "" },
-        },
-    })
+    const harness = await readyHarness()
+    await harness.controller.openTask("T-0001")
+    await harness.controller.openLinkedTask("T-0002")
+    harness.calls.query.length = 0
 
     // Act
     const state = await harness.controller.refreshDetail()
@@ -1458,7 +1469,7 @@ test("taskActions keeps state when the action selection is cancelled", async () 
 
 test("taskActions opens the selected task detail with a preset task id", async () => {
     // Arrange
-    const harness = await readyHarness({ selects: ["open"] })
+    const harness = await readyHarness({ selects: ["show"] })
 
     // Act
     const state = await harness.controller.taskActions("T-0001")
@@ -1471,7 +1482,7 @@ test("taskActions opens the selected task detail with a preset task id", async (
 
 test("taskActions selects a task when none is open and runs a simple command", async () => {
     // Arrange
-    const harness = await readyHarness({ selects: ["T-0001", "retry"] })
+    const harness = await readyHarness({ selects: ["T-0001", "claim"], prompts: ["worker"] })
 
     // Act
     await harness.controller.taskActions()
@@ -1479,27 +1490,27 @@ test("taskActions selects a task when none is open and runs a simple command", a
     // Assert
     assert.deepEqual(harness.calls.command.at(-1), {
         root: "/repo",
-        method: "retry",
-        params: { id: "T-0001" },
+        method: "claim",
+        params: { id: "T-0001", owner: "worker" },
     })
-    assert.deepEqual(harness.calls.notify.at(-1), { text: "retry sent.", variant: "success" })
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "T-0001 claimed", variant: "success" })
 })
 
 test("taskActions uses the open detail task and refreshes that detail after a command", async () => {
     // Arrange
     const harness = await readyHarness({
         selects: ["claim"],
-        initialStateOverrides: {
-            detail: { id: "T-0001", task: null, history: [], loading: false, error: "" },
-        },
+        prompts: ["worker"],
     })
+    await harness.controller.openTask("T-0001")
+    harness.calls.query.length = 0
 
     // Act
     await harness.controller.taskActions()
 
     // Assert
-    assert.deepEqual(harness.calls.command.at(-1)?.params, { id: "T-0001" })
-    assert.equal(harness.calls.query.filter((call) => call.method === "show").length, 1)
+    assert.deepEqual(harness.calls.command.at(-1)?.params, { id: "T-0001", owner: "worker" })
+    assert.equal(harness.calls.query.filter((call) => call.method === "show").length, 2)
 })
 
 test("taskActions block prompt cancellation returns without a command", async () => {
@@ -1526,7 +1537,11 @@ test("taskActions block rejects a blank reason", async () => {
 
 test("taskActions block sends the trimmed reason through the command port", async () => {
     // Arrange
-    const harness = await readyHarness({ selects: ["block"], prompts: ["  waiting on build  "] })
+    const harness = await readyHarness({
+        selects: ["block"],
+        prompts: ["  waiting on build  "],
+        confirms: [true],
+    })
 
     // Act
     await harness.controller.taskActions("T-0001")
@@ -1542,7 +1557,11 @@ test("taskActions block sends the trimmed reason through the command port", asyn
 
 test("taskActions cancel sends the trimmed reason through the command port", async () => {
     // Arrange
-    const harness = await readyHarness({ selects: ["cancel"], prompts: ["obsolete"] })
+    const harness = await readyHarness({
+        selects: ["cancel"],
+        prompts: ["obsolete"],
+        confirms: [true],
+    })
 
     // Act
     await harness.controller.taskActions("T-0001")
@@ -1559,7 +1578,9 @@ test("taskActions cancel sends the trimmed reason through the command port", asy
 test("taskActions reports command failures", async () => {
     // Arrange
     const harness = await readyHarness({
+        tasks: [defaultTask({ status: "blocked", blocked_reason: "waiting" })],
         selects: ["unblock"],
+        confirms: [true],
         commandErrors: { unblock: new Error("unblock failed") },
     })
 
@@ -1567,7 +1588,10 @@ test("taskActions reports command failures", async () => {
     await harness.controller.taskActions("T-0001")
 
     // Assert
-    assert.deepEqual(harness.calls.notify.at(-1), { text: "unblock failed", variant: "error" })
+    assert.deepEqual(harness.calls.notify.at(-1), {
+        text: "Unblock failed: unblock failed",
+        variant: "error",
+    })
 })
 
 test("context requires a workspace", async () => {
@@ -1649,15 +1673,22 @@ test("fleetActions opens the loop session", async () => {
     assert.deepEqual(harness.calls.tabs, ["ses_child"])
 })
 
-test("fleetActions opens the project rules panel", async () => {
+test("fleetActions opens the project rules menu", async () => {
     // Arrange
-    const harness = await readyHarness({ selects: ["rules"] })
+    const harness = await readyHarness({
+        selects: ["rules", "list"],
+        rulesResult: { count: 1, markdown: "- R-0001 must test" },
+    })
 
     // Act
     const state = await harness.controller.fleetActions()
 
     // Assert
-    assert.equal(state.rules.open, true)
+    assert.equal(state.rules.open, false)
+    assert.deepEqual(harness.calls.alerts.at(-1), {
+        title: "Project rules",
+        body: "- R-0001 must test",
+    })
 })
 
 test("openLoop reports when no loop session exists", async () => {
@@ -1790,19 +1821,19 @@ test("switchView with no session asks the user to open one first", async () => {
     const harness = createBoardHarness()
 
     // Act
-    const state = harness.controller.switchView(null)
+    const state = await harness.controller.switchView(null)
 
     // Assert
     assert.deepEqual(harness.calls.notify, [{ text: "Open a session first.", variant: "default" }])
     assert.equal(state.viewMode, "side")
 })
 
-test("switchView with a session lacking a directory asks the user to open one first", () => {
+test("switchView with a session lacking a directory asks the user to open one first", async () => {
     // Arrange
     const harness = createBoardHarness()
 
     // Act
-    harness.controller.switchView({ id: "ses_1", directory: "" })
+    await harness.controller.switchView({ id: "ses_1", directory: "" })
 
     // Assert
     assert.deepEqual(harness.calls.notify, [{ text: "Open a session first.", variant: "default" }])
@@ -1811,9 +1842,11 @@ test("switchView with a session lacking a directory asks the user to open one fi
 test("switchView forces the popup in a narrow layout", async () => {
     // Arrange
     const harness = await readyHarness({ availability: { narrow: true, hasShellTab: true } })
+    harness.calls.ensure.length = 0
+    harness.calls.query.length = 0
 
     // Act
-    const state = harness.controller.switchView({ id: "ses_1", directory: "/repo" })
+    const state = await harness.controller.switchView({ id: "ses_1", directory: "/repo" })
 
     // Assert
     assert.equal(state.viewMode, "popup")
@@ -1822,6 +1855,11 @@ test("switchView forces the popup in a narrow layout", async () => {
         text: "This layout opens the Fleet board as a popup.",
         variant: "default",
     })
+    assert.deepEqual(harness.calls.ensure, ["/repo"])
+    assert.deepEqual(
+        harness.calls.query.map((call) => call.method),
+        ["board_tasks", "status"],
+    )
 })
 
 test("switchView forces the popup when the session has no shell tab", async () => {
@@ -1829,7 +1867,7 @@ test("switchView forces the popup when the session has no shell tab", async () =
     const harness = await readyHarness({ availability: { narrow: false, hasShellTab: false } })
 
     // Act
-    harness.controller.switchView({ id: "ses_1", directory: "/repo" })
+    await harness.controller.switchView({ id: "ses_1", directory: "/repo" })
 
     // Assert
     assert.equal(harness.calls.openPopup.length, 1)
@@ -1839,14 +1877,17 @@ test("switchView forces the popup when the session has no shell tab", async () =
 test("switchView toggles from the side panel to the popup", async () => {
     // Arrange
     const harness = await readyHarness({ availability: { narrow: false, hasShellTab: true } })
+    harness.calls.ensure.length = 0
 
     // Act
-    const state = harness.controller.switchView({ id: "ses_1", directory: "/repo" })
+    const state = await harness.controller.switchView({ id: "ses_1", directory: "/repo" })
 
     // Assert
     assert.equal(state.viewMode, "popup")
     assert.deepEqual(harness.calls.openPopup, [{ sessionId: "ses_1", directory: "/repo" }])
     assert.deepEqual(harness.calls.notify.at(-1), { text: "Fleet board opens as a popup.", variant: "default" })
+    assert.deepEqual(harness.calls.ensure, ["/repo"])
+    assert.equal(harness.calls.query.filter((call) => call.method === "board_tasks").length, 2)
 })
 
 test("switchView toggles from the popup back to the side panel", async () => {
@@ -1857,7 +1898,7 @@ test("switchView toggles from the popup back to the side panel", async () => {
     })
 
     // Act
-    const state = harness.controller.switchView({ id: "ses_1", directory: "/repo" })
+    const state = await harness.controller.switchView({ id: "ses_1", directory: "/repo" })
 
     // Assert
     assert.equal(state.viewMode, "side")
@@ -1867,4 +1908,2168 @@ test("switchView toggles from the popup back to the side panel", async () => {
         text: "Fleet board opens in the side panel.",
         variant: "default",
     })
+    assert.equal(harness.calls.query.filter((call) => call.method === "board_tasks").length, 2)
+})
+
+test("refresh clears stale read-model state after a general load failure", async () => {
+    // Arrange
+    const harness = await readyHarness({ rules: [{ id: "R-1", title: "Rule", text: "Text" }] })
+    await harness.controller.openTask("T-0001")
+    await harness.controller.openRules()
+    harness.config.queryErrors.board_tasks = new Error("server offline")
+
+    // Act
+    const state = await harness.controller.refresh("/other")
+
+    // Assert
+    assert.equal(state.error, "server offline")
+    assert.deepEqual(state.tasks, [])
+    assert.equal(state.status, null)
+    assert.equal(state.loaded, false)
+    assert.equal(state.detail.id, "")
+    assert.deepEqual(state.rules.rules, [])
+})
+
+test("refresh clears stale read-model state when the board is missing", async () => {
+    // Arrange
+    const harness = await readyHarness({ rules: [{ id: "R-1", title: "Rule", text: "Text" }] })
+    await harness.controller.openTask("T-0001")
+    await harness.controller.openRules()
+    harness.config.queryErrors.board_tasks = new Error("board not initialized")
+
+    // Act
+    const state = await harness.controller.refresh("/repo")
+
+    // Assert
+    assert.equal(state.fleetMissing, true)
+    assert.equal(state.loaded, false)
+    assert.deepEqual(state.tasks, [])
+    assert.equal(state.detail.id, "")
+    assert.deepEqual(state.rules.rules, [])
+})
+
+test("refresh clears stale read-model state when the shell enters an error phase", async () => {
+    // Arrange
+    const harness = await readyHarness({ rules: [{ id: "R-1", title: "Rule", text: "Text" }] })
+    await harness.controller.openTask("T-0001")
+    await harness.controller.openRules()
+    harness.config.ensureError = new Error("workspace unavailable")
+
+    // Act
+    const state = await harness.controller.refresh("/repo")
+
+    // Assert
+    assert.equal(state.phase, "error")
+    assert.deepEqual(state.tasks, [])
+    assert.equal(state.status, null)
+    assert.equal(state.detail.id, "")
+    assert.deepEqual(state.rules.rules, [])
+})
+
+test("refresh treats a non-string directory as an empty workspace", async () => {
+    // Arrange
+    const harness = createBoardHarness()
+
+    // Act
+    const state = await harness.controller.refresh(null)
+
+    // Assert
+    assert.equal(state.error, "no workspace folder is available")
+    assert.equal(harness.calls.ensure.length, 0)
+})
+
+test("focus clears stale read-model state when the session changes", async () => {
+    // Arrange
+    const harness = await readyHarness({ rules: [{ id: "R-1", title: "Rule", text: "Text" }] })
+    await harness.controller.openTask("T-0001")
+    await harness.controller.openRules()
+    harness.config.queryErrors.board_tasks = new Error("load failed")
+    const before = harness.config.tasks
+
+    // Act
+    const state = await harness.controller.focus({ id: "ses_other", directory: "/other" })
+
+    // Assert
+    assert.deepEqual(before.length, 1)
+    assert.deepEqual(state.tasks, [])
+    assert.equal(state.status, null)
+    assert.equal(state.detail.id, "")
+    assert.deepEqual(state.rules.rules, [])
+    assert.equal(state.error, "load failed")
+})
+
+test("focus on the unchanged session keeps the current read model until reload", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        initialStateOverrides: { sessionId: "ses_same" },
+        rules: [{ id: "R-1", title: "Rule", text: "Text" }],
+    })
+    await harness.controller.openTask("T-0001")
+    await harness.controller.openRules()
+    harness.config.queryErrors.board_tasks = new Error("load failed")
+
+    // Act
+    const state = await harness.controller.focus({ id: "ses_same", directory: "/repo" })
+
+    // Assert
+    assert.equal(state.error, "load failed")
+    assert.deepEqual(state.tasks, [])
+    assert.equal(state.sessionId, "ses_same")
+})
+
+test("runTick returns quietly while another shell action is busy", async () => {
+    // Arrange
+    const gate = deferred<void>()
+    const harness = await readyHarness({ tickGate: gate.promise })
+    harness.calls.notify.length = 0
+    harness.calls.query.length = 0
+    const first = harness.controller.runTick()
+    await flush()
+
+    // Act
+    const state = await harness.controller.runTick()
+
+    // Assert
+    assert.equal(state.busy, true)
+    assert.equal(harness.calls.notify.length, 0)
+    assert.equal(harness.calls.query.length, 0)
+    gate.resolve()
+    await first
+})
+
+test("pauseFleet returns quietly while another shell action is busy", async () => {
+    // Arrange
+    const gate = deferred<void>()
+    const harness = await readyHarness({ pauseGate: gate.promise })
+    harness.calls.notify.length = 0
+    harness.calls.query.length = 0
+    const first = harness.controller.pauseFleet()
+    await flush()
+
+    // Act
+    const state = await harness.controller.pauseFleet()
+
+    // Assert
+    assert.equal(state.busy, true)
+    assert.equal(harness.calls.notify.length, 0)
+    assert.equal(harness.calls.query.length, 0)
+    gate.resolve()
+    await first
+})
+
+test("addAttachment requires a workspace", async () => {
+    // Arrange
+    const harness = createBoardHarness()
+
+    // Act
+    const state = await harness.controller.addAttachment()
+
+    // Assert
+    assert.deepEqual(harness.calls.notify, [{ text: "no workspace folder is available", variant: "error" }])
+    assert.equal(harness.calls.command.length, 0)
+    assert.equal(state.loaded, false)
+})
+
+test("addAttachment asks for an open task first", async () => {
+    // Arrange
+    const harness = await readyHarness()
+
+    // Act
+    await harness.controller.addAttachment()
+
+    // Assert
+    assert.deepEqual(harness.calls.notify, [{ text: "Open a task first.", variant: "default" }])
+    assert.equal(harness.calls.command.length, 0)
+})
+
+test("addAttachment returns when the file prompt is cancelled", async () => {
+    // Arrange
+    const harness = await readyHarness({ prompts: [null] })
+    await harness.controller.openTask("T-0001")
+
+    // Act
+    await harness.controller.addAttachment()
+
+    // Assert
+    assert.equal(harness.calls.command.length, 0)
+})
+
+test("addAttachment prompts for metadata and dispatches attach_file", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        prompts: ["notes.txt", "text/plain", "YWJj"],
+        showResult: () => defaultTask({ attachments: [] }),
+    })
+    await harness.controller.openTask("T-0001")
+
+    // Act
+    await harness.controller.addAttachment()
+
+    // Assert
+    assert.deepEqual(harness.calls.command.at(-1), {
+        root: "/repo",
+        method: "attach_file",
+        params: { id: "T-0001", file_name: "notes.txt", media_type: "text/plain", content: "YWJj" },
+    })
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "T-0001 attachment added", variant: "success" })
+})
+
+test("addAttachment reports command failures", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        prompts: ["notes.txt", "text/plain", "YWJj"],
+        commandErrors: { attach_file: new Error("too large") },
+    })
+    await harness.controller.openTask("T-0001")
+
+    // Act
+    await harness.controller.addAttachment()
+
+    // Assert
+    assert.deepEqual(harness.calls.notify.at(-1), {
+        text: "Attachment add failed: too large",
+        variant: "error",
+    })
+})
+
+test("openAttachment requires a workspace", async () => {
+    // Arrange
+    const harness = createBoardHarness()
+    const attachment = {
+        id: "att1",
+        displayName: "notes.txt",
+        mediaType: "text/plain",
+        sizeLabel: "2 B",
+        storagePath: "notes.txt",
+        sha256: "abc",
+        byteSize: 2,
+    }
+
+    // Act
+    await harness.controller.openAttachment(attachment)
+
+    // Assert
+    assert.deepEqual(harness.calls.notify, [{ text: "no workspace folder is available", variant: "error" }])
+    assert.equal(harness.calls.query.length, 0)
+})
+
+test("openAttachment shows attachment metadata and decoded length", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        queryResults: { open_attachment: { content_base64: "YWJj" } },
+    })
+    const attachment = {
+        id: "att1",
+        displayName: "notes.txt",
+        mediaType: "text/plain",
+        sizeLabel: "2 B",
+        storagePath: "notes.txt",
+        sha256: "abc",
+        byteSize: 2,
+    }
+
+    // Act
+    await harness.controller.openAttachment(attachment)
+
+    // Assert
+    assert.deepEqual(harness.calls.query.at(-1), {
+        root: "/repo",
+        method: "open_attachment",
+        params: { id: "", attachment_id: "att1" },
+    })
+    assert.equal(harness.calls.alerts.at(-1)?.title, "Attachment notes.txt")
+    assert.equal(harness.calls.alerts.at(-1)?.body?.includes("bytes 4"), true)
+})
+
+test("openAttachment falls back to an empty response and reports failures", async () => {
+    // Arrange
+    const harness = await readyHarness({ queryResults: { open_attachment: null } })
+    const attachment = {
+        id: "att1",
+        displayName: "notes.txt",
+        mediaType: "text/plain",
+        sizeLabel: "2 B",
+        storagePath: "notes.txt",
+        sha256: "abc",
+        byteSize: 2,
+    }
+
+    // Act
+    await harness.controller.openAttachment(attachment)
+
+    // Assert
+    assert.equal(harness.calls.alerts.at(-1)?.body?.includes("bytes 0"), true)
+})
+
+test("openAttachment reports query failures as a toast", async () => {
+    // Arrange
+    const harness = await readyHarness({ queryErrors: { open_attachment: new Error("missing bytes") } })
+    const attachment = {
+        id: "att1",
+        displayName: "notes.txt",
+        mediaType: "text/plain",
+        sizeLabel: "2 B",
+        storagePath: "notes.txt",
+        sha256: "abc",
+        byteSize: 2,
+    }
+
+    // Act
+    await harness.controller.openAttachment(attachment)
+
+    // Assert
+    assert.deepEqual(harness.calls.notify.at(-1), {
+        text: "Attachment open failed: missing bytes",
+        variant: "error",
+    })
+})
+
+test("removeAttachment requires a workspace", async () => {
+    // Arrange
+    const harness = createBoardHarness()
+    const attachment = {
+        id: "att1",
+        displayName: "notes.txt",
+        mediaType: "text/plain",
+        sizeLabel: "2 B",
+        storagePath: "notes.txt",
+        sha256: "abc",
+        byteSize: 2,
+    }
+
+    // Act
+    await harness.controller.removeAttachment(attachment)
+
+    // Assert
+    assert.deepEqual(harness.calls.notify, [{ text: "no workspace folder is available", variant: "error" }])
+})
+
+test("removeAttachment returns when confirmation is declined", async () => {
+    // Arrange
+    const harness = await readyHarness({ confirms: [false] })
+    const attachment = {
+        id: "att1",
+        displayName: "notes.txt",
+        mediaType: "text/plain",
+        sizeLabel: "2 B",
+        storagePath: "notes.txt",
+        sha256: "abc",
+        byteSize: 2,
+    }
+
+    // Act
+    await harness.controller.removeAttachment(attachment)
+
+    // Assert
+    assert.equal(harness.calls.command.length, 0)
+})
+
+test("removeAttachment confirms and dispatches remove_attachment", async () => {
+    // Arrange
+    const harness = await readyHarness({ confirms: [true] })
+    await harness.controller.openTask("T-0001")
+    const attachment = {
+        id: "att1",
+        displayName: "notes.txt",
+        mediaType: "text/plain",
+        sizeLabel: "2 B",
+        storagePath: "notes.txt",
+        sha256: "abc",
+        byteSize: 2,
+    }
+
+    // Act
+    await harness.controller.removeAttachment(attachment)
+
+    // Assert
+    assert.deepEqual(harness.calls.command.at(-1), {
+        root: "/repo",
+        method: "remove_attachment",
+        params: { id: "T-0001", attachment_id: "att1" },
+    })
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "T-0001 attachment removed", variant: "success" })
+})
+
+test("removeAttachment reports command failures", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        confirms: [true],
+        commandErrors: { remove_attachment: new Error("locked") },
+    })
+    await harness.controller.openTask("T-0001")
+    const attachment = {
+        id: "att1",
+        displayName: "notes.txt",
+        mediaType: "text/plain",
+        sizeLabel: "2 B",
+        storagePath: "notes.txt",
+        sha256: "abc",
+        byteSize: 2,
+    }
+
+    // Act
+    await harness.controller.removeAttachment(attachment)
+
+    // Assert
+    assert.deepEqual(harness.calls.notify.at(-1), {
+        text: "Attachment remove failed: locked",
+        variant: "error",
+    })
+})
+
+test("taskActions attaches a session for a doing task", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        tasks: [defaultTask({ status: "doing" })],
+        selects: ["attach"],
+        prompts: ["ses_child"],
+    })
+
+    // Act
+    await harness.controller.taskActions("T-0001")
+
+    // Assert
+    assert.deepEqual(harness.calls.command.at(-1), {
+        root: "/repo",
+        method: "attach",
+        params: { id: "T-0001", session: "ses_child" },
+    })
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "T-0001 attached", variant: "success" })
+})
+
+test("taskActions records a checkpoint for a doing task", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        tasks: [defaultTask({ status: "doing" })],
+        selects: ["checkpoint"],
+        prompts: ["note", "next"],
+    })
+
+    // Act
+    await harness.controller.taskActions("T-0001")
+
+    // Assert
+    assert.deepEqual(harness.calls.command.at(-1), {
+        root: "/repo",
+        method: "checkpoint",
+        params: { id: "T-0001", note: "note", next: "next" },
+    })
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "T-0001 checkpointed", variant: "success" })
+})
+
+test("taskActions hands off a doing task", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        tasks: [defaultTask({ status: "doing" })],
+        selects: ["handoff"],
+        prompts: ["note", "next"],
+    })
+
+    // Act
+    await harness.controller.taskActions("T-0001")
+
+    // Assert
+    assert.deepEqual(harness.calls.command.at(-1), {
+        root: "/repo",
+        method: "handoff",
+        params: { id: "T-0001", note: "note", next: "next" },
+    })
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "T-0001 handed off", variant: "success" })
+})
+
+test("taskActions submits a doing task", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        tasks: [defaultTask({ status: "doing" })],
+        selects: ["submit"],
+        prompts: ["summary", "evidence"],
+    })
+
+    // Act
+    await harness.controller.taskActions("T-0001")
+
+    // Assert
+    assert.deepEqual(harness.calls.command.at(-1), {
+        root: "/repo",
+        method: "submit",
+        params: { id: "T-0001", summary: "summary", evidence: "evidence" },
+    })
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "T-0001 submitted", variant: "success" })
+})
+
+test("taskActions records a review for a review task", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        tasks: [defaultTask({ status: "review" })],
+        selects: ["review", "primary", "BLOCK"],
+        prompts: ["summary", "findings"],
+    })
+
+    // Act
+    await harness.controller.taskActions("T-0001")
+
+    // Assert
+    assert.deepEqual(harness.calls.command.at(-1), {
+        root: "/repo",
+        method: "review",
+        params: { id: "T-0001", family: "primary", verdict: "BLOCK", summary: "summary", findings: "findings" },
+    })
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "T-0001 review recorded", variant: "success" })
+})
+
+test("taskActions records a verification for a review task", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        tasks: [defaultTask({ status: "review" })],
+        selects: ["verify", "FAIL"],
+        prompts: ["evidence"],
+    })
+
+    // Act
+    await harness.controller.taskActions("T-0001")
+
+    // Assert
+    assert.deepEqual(harness.calls.command.at(-1), {
+        root: "/repo",
+        method: "verify",
+        params: { id: "T-0001", status: "FAIL", evidence: "evidence" },
+    })
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "T-0001 verification recorded", variant: "success" })
+})
+
+test("taskActions finishes a review task with a degraded reason", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        tasks: [defaultTask({ status: "review" })],
+        selects: ["finish"],
+        confirms: [true],
+        prompts: ["summary", "degraded"],
+    })
+
+    // Act
+    await harness.controller.taskActions("T-0001")
+
+    // Assert
+    assert.deepEqual(harness.calls.command.at(-1), {
+        root: "/repo",
+        method: "finish",
+        params: { id: "T-0001", summary: "summary", degraded_review: "degraded" },
+    })
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "T-0001 finished", variant: "success" })
+})
+
+test("taskActions finishes a review task without a degraded reason", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        tasks: [defaultTask({ status: "review" })],
+        selects: ["finish"],
+        confirms: [true],
+        prompts: ["summary", ""],
+    })
+
+    // Act
+    await harness.controller.taskActions("T-0001")
+
+    // Assert
+    assert.deepEqual(harness.calls.command.at(-1), {
+        root: "/repo",
+        method: "finish",
+        params: { id: "T-0001", summary: "summary" },
+    })
+})
+
+test("taskActions starts delivery for a review task", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        tasks: [defaultTask({ status: "review" })],
+        selects: ["deliver"],
+        confirms: [true],
+    })
+
+    // Act
+    await harness.controller.taskActions("T-0001")
+
+    // Assert
+    assert.deepEqual(harness.calls.command.at(-1), {
+        root: "/repo",
+        method: "deliver",
+        params: { id: "T-0001" },
+    })
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "T-0001 delivery started", variant: "success" })
+})
+
+test("taskActions refreshes delivery and reports its summary", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        tasks: [defaultTask({ delivery: { merged: false } })],
+        selects: ["delivery"],
+        commandResults: { delivery: { pull_request_number: 7, checks_state: "passing" } },
+    })
+
+    // Act
+    await harness.controller.taskActions("T-0001")
+
+    // Assert
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "Delivery #7 passing", variant: "default" })
+})
+
+test("taskActions refreshes delivery with empty defaults", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        tasks: [defaultTask({ delivery: { merged: false } })],
+        selects: ["delivery"],
+        commandResults: { delivery: null },
+    })
+
+    // Act
+    await harness.controller.taskActions("T-0001")
+
+    // Assert
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "Delivery  refreshed", variant: "default" })
+})
+
+test("taskActions records a delivery review", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        tasks: [defaultTask({ delivery: { merged: false } })],
+        selects: ["delivery_review", "APPROVE"],
+        prompts: ["reviewer", "summary"],
+    })
+
+    // Act
+    await harness.controller.taskActions("T-0001")
+
+    // Assert
+    assert.deepEqual(harness.calls.command.at(-1), {
+        root: "/repo",
+        method: "delivery_review",
+        params: { id: "T-0001", verdict: "APPROVE", reviewer: "reviewer", summary: "summary" },
+    })
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "T-0001 delivery review recorded", variant: "success" })
+})
+
+test("taskActions merges an unmerged delivery", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        tasks: [defaultTask({ delivery: { merged: false } })],
+        selects: ["merge"],
+        confirms: [true],
+    })
+
+    // Act
+    await harness.controller.taskActions("T-0001")
+
+    // Assert
+    assert.deepEqual(harness.calls.command.at(-1), {
+        root: "/repo",
+        method: "merge_pr",
+        params: { id: "T-0001" },
+    })
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "T-0001 merge requested", variant: "success" })
+})
+
+test("taskActions refines the title", async () => {
+    // Arrange
+    const harness = await readyHarness({ selects: ["refine", "title"], prompts: ["New title"] })
+
+    // Act
+    await harness.controller.taskActions("T-0001")
+
+    // Assert
+    assert.deepEqual(harness.calls.command.at(-1)?.params, { id: "T-0001", ready: false, title: "New title" })
+})
+
+test("taskActions refines an absent body through its editable default", async () => {
+    // Arrange
+    const harness = await readyHarness({ selects: ["refine", "body"], prompts: [""] })
+
+    // Act
+    await harness.controller.taskActions("T-0001")
+
+    // Assert
+    assert.deepEqual(harness.calls.command.at(-1)?.params, { id: "T-0001", ready: false, body: "" })
+})
+
+test("taskActions refines acceptance criteria", async () => {
+    // Arrange
+    const harness = await readyHarness({ selects: ["refine", "acceptance"], prompts: ["Done"] })
+
+    // Act
+    await harness.controller.taskActions("T-0001")
+
+    // Assert
+    assert.deepEqual(harness.calls.command.at(-1)?.params, {
+        id: "T-0001",
+        ready: false,
+        acceptance: "Done",
+    })
+})
+
+test("taskActions refines touches from a comma list", async () => {
+    // Arrange
+    const harness = await readyHarness({ selects: ["refine", "touches"], prompts: [" plugin/gui, plugin/src "] })
+
+    // Act
+    await harness.controller.taskActions("T-0001")
+
+    // Assert
+    assert.deepEqual(harness.calls.command.at(-1)?.params, {
+        id: "T-0001",
+        ready: false,
+        touches: ["plugin/gui", "plugin/src"],
+    })
+})
+
+test("taskActions refines the size", async () => {
+    // Arrange
+    const harness = await readyHarness({ selects: ["refine", "size", "M"] })
+
+    // Act
+    await harness.controller.taskActions("T-0001")
+
+    // Assert
+    assert.deepEqual(harness.calls.command.at(-1)?.params, { id: "T-0001", ready: false, size: "M" })
+})
+
+test("taskActions refines the risk", async () => {
+    // Arrange
+    const harness = await readyHarness({ selects: ["refine", "risk", "risky"] })
+
+    // Act
+    await harness.controller.taskActions("T-0001")
+
+    // Assert
+    assert.deepEqual(harness.calls.command.at(-1)?.params, { id: "T-0001", ready: false, risk: "risky" })
+})
+
+test("taskActions toggles verify_required", async () => {
+    // Arrange
+    const harness = await readyHarness({ selects: ["refine", "verify_required"] })
+
+    // Act
+    await harness.controller.taskActions("T-0001")
+
+    // Assert
+    assert.deepEqual(harness.calls.command.at(-1)?.params, {
+        id: "T-0001",
+        ready: false,
+        verify_required: true,
+    })
+})
+
+test("taskActions refines the priority as a number", async () => {
+    // Arrange
+    const harness = await readyHarness({ selects: ["refine", "priority"], prompts: ["5"] })
+
+    // Act
+    await harness.controller.taskActions("T-0001")
+
+    // Assert
+    assert.deepEqual(harness.calls.command.at(-1)?.params, { id: "T-0001", ready: false, priority: 5 })
+})
+
+test("taskActions refines the review count as a number", async () => {
+    // Arrange
+    const harness = await readyHarness({ selects: ["refine", "review_count"], prompts: ["3"] })
+
+    // Act
+    await harness.controller.taskActions("T-0001")
+
+    // Assert
+    assert.deepEqual(harness.calls.command.at(-1)?.params, { id: "T-0001", ready: false, review_count: 3 })
+})
+
+test("taskActions returns without refining when a number field is not numeric", async () => {
+    // Arrange
+    const harness = await readyHarness({ selects: ["refine", "priority"], prompts: ["nope"] })
+
+    // Act
+    await harness.controller.taskActions("T-0001")
+
+    // Assert
+    assert.equal(
+        harness.calls.command.some((call) => call.method === "refine"),
+        false,
+    )
+})
+
+test("taskActions adds a dependency", async () => {
+    // Arrange
+    const harness = await readyHarness({ selects: ["dep"], prompts: ["T-0009"] })
+
+    // Act
+    await harness.controller.taskActions("T-0001")
+
+    // Assert
+    assert.deepEqual(harness.calls.command.at(-1), {
+        root: "/repo",
+        method: "dep",
+        params: { id: "T-0001", depends_on: ["T-0009"] },
+    })
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "T-0001 dependency added", variant: "success" })
+})
+
+test("taskActions unblocks a blocked task", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        tasks: [defaultTask({ status: "blocked" })],
+        selects: ["unblock"],
+        confirms: [true],
+    })
+
+    // Act
+    await harness.controller.taskActions("T-0001")
+
+    // Assert
+    assert.deepEqual(harness.calls.command.at(-1), {
+        root: "/repo",
+        method: "unblock",
+        params: { id: "T-0001" },
+    })
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "T-0001 unblocked", variant: "success" })
+})
+
+test("taskActions retries a blocked task", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        tasks: [defaultTask({ status: "blocked" })],
+        selects: ["retry"],
+        confirms: [true],
+    })
+
+    // Act
+    await harness.controller.taskActions("T-0001")
+
+    // Assert
+    assert.deepEqual(harness.calls.command.at(-1), {
+        root: "/repo",
+        method: "retry",
+        params: { id: "T-0001" },
+    })
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "T-0001 retried", variant: "success" })
+})
+
+test("taskActions archives a terminal task", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        tasks: [defaultTask({ status: "done" })],
+        selects: ["archive"],
+        prompts: ["reason"],
+        confirms: [true],
+    })
+
+    // Act
+    await harness.controller.taskActions("T-0001")
+
+    // Assert
+    assert.deepEqual(harness.calls.command.at(-1), {
+        root: "/repo",
+        method: "archive",
+        params: { id: "T-0001", reason: "reason" },
+    })
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "T-0001 archived", variant: "success" })
+})
+
+test("taskActions restores an archived task", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        tasks: [defaultTask({ archived_at: "2026-01-03T00:00:00Z" })],
+        selects: ["restore"],
+        confirms: [true],
+    })
+
+    // Act
+    await harness.controller.taskActions("T-0001")
+
+    // Assert
+    assert.deepEqual(harness.calls.command.at(-1), {
+        root: "/repo",
+        method: "restore",
+        params: { id: "T-0001" },
+    })
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "T-0001 restored", variant: "success" })
+})
+
+test("taskActions shows rules for a task using markdown", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        rulesResult: { markdown: "# Rules" },
+        selects: ["rules"],
+    })
+
+    // Act
+    await harness.controller.taskActions("T-0001")
+
+    // Assert
+    assert.deepEqual(harness.calls.alerts.at(-1), { title: "Rules for T-0001", body: "# Rules" })
+})
+
+test("taskActions shows a rules count fallback", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        rulesResult: { count: 2 },
+        selects: ["rules"],
+    })
+
+    // Act
+    await harness.controller.taskActions("T-0001")
+
+    // Assert
+    assert.deepEqual(harness.calls.alerts.at(-1), { title: "Rules for T-0001", body: "2 rules" })
+})
+
+test("taskActions shows zero rules when the result is null", async () => {
+    // Arrange
+    const harness = await readyHarness({ rulesResult: null, selects: ["rules"] })
+
+    // Act
+    await harness.controller.taskActions("T-0001")
+
+    // Assert
+    assert.deepEqual(harness.calls.alerts.at(-1), { title: "Rules for T-0001", body: "0 rules" })
+})
+
+test("taskActions reports a missing task", async () => {
+    // Arrange
+    const harness = await readyHarness({ showResult: () => null })
+
+    // Act
+    await harness.controller.taskActions("T-0001")
+
+    // Assert
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "Task T-0001 not found", variant: "error" })
+})
+
+test("taskActions reports show query failures", async () => {
+    // Arrange
+    const harness = await readyHarness({ queryErrors: { show: new Error("lookup failed") } })
+
+    // Act
+    await harness.controller.taskActions("T-0001")
+
+    // Assert
+    assert.deepEqual(harness.calls.notify.at(-1), {
+        text: "Task action failed: lookup failed",
+        variant: "error",
+    })
+})
+
+test("updateRule requires a workspace", async () => {
+    // Arrange
+    const harness = createBoardHarness()
+
+    // Act
+    await harness.controller.updateRule({ id: "R-1", title: "Rule", text: "Text" })
+
+    // Assert
+    assert.deepEqual(harness.calls.notify, [{ text: "no workspace folder is available", variant: "error" }])
+})
+
+test("updateRule prompts and dispatches rule_update", async () => {
+    // Arrange
+    const harness = await readyHarness({ prompts: ["Updated", "New text"] })
+
+    // Act
+    await harness.controller.updateRule({ id: "R-1", title: "Rule", text: "Text" })
+
+    // Assert
+    assert.deepEqual(harness.calls.command.at(-1), {
+        root: "/repo",
+        method: "rule_update",
+        params: { id: "R-1", title: "Updated", text: "New text" },
+    })
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "R-1 updated.", variant: "success" })
+    assert.equal(harness.calls.query.at(-1)?.method, "rules")
+})
+
+test("updateRule returns silently when a prompt is cancelled", async () => {
+    // Arrange
+    const harness = await readyHarness({ prompts: [null] })
+
+    // Act
+    await harness.controller.updateRule({ id: "R-1", title: "Rule", text: "Text" })
+
+    // Assert
+    assert.equal(harness.calls.command.length, 0)
+    assert.equal(harness.calls.notify.length, 0)
+})
+
+test("updateRule reports command failures", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        prompts: ["Updated", "New text"],
+        commandErrors: { rule_update: new Error("stale") },
+    })
+
+    // Act
+    await harness.controller.updateRule({ id: "R-1", title: "Rule", text: "Text" })
+
+    // Assert
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "stale", variant: "error" })
+})
+
+test("reviewRules requires a workspace", async () => {
+    // Arrange
+    const harness = createBoardHarness()
+
+    // Act
+    await harness.controller.reviewRules()
+
+    // Assert
+    assert.deepEqual(harness.calls.notify, [{ text: "no workspace folder is available", variant: "error" }])
+})
+
+test("reviewRules shows not due when the status payload is null", async () => {
+    // Arrange
+    const harness = await readyHarness({ queryResults: { rules_review_status: null } })
+
+    // Act
+    await harness.controller.reviewRules()
+
+    // Assert
+    assert.deepEqual(harness.calls.alerts, [{ title: "Rules review", body: "Not due" }])
+    assert.equal(harness.calls.confirms.length, 0)
+})
+
+test("reviewRules confirms and reports an already-open review task", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        queryResults: { rules_review_status: { due: true } },
+        commandResults: { rules_review: { created: false, task_id: "T-0009" } },
+        confirms: [true],
+    })
+
+    // Act
+    await harness.controller.reviewRules()
+
+    // Assert
+    assert.equal(harness.calls.confirms[0]?.body, "A rules review is due. Create or reuse its task?")
+    assert.deepEqual(harness.calls.command.at(-1)?.method, "rules_review")
+    assert.deepEqual(harness.calls.notify.at(-1), {
+        text: "Review task T-0009 already open",
+        variant: "default",
+    })
+})
+
+test("reviewRules confirms and reports a newly-created review task with its task id", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        queryResults: { rules_review_status: { due: true, task_id: "T-0004" } },
+        commandResults: { rules_review: { created: true, task_id: "T-0004" } },
+        confirms: [true],
+    })
+
+    // Act
+    await harness.controller.reviewRules()
+
+    // Assert
+    assert.equal(harness.calls.confirms[0]?.body, "A rules review is due (T-0004). Create or reuse its task?")
+    assert.deepEqual(harness.calls.notify.at(-1), {
+        text: "Review task T-0004 created",
+        variant: "success",
+    })
+})
+
+test("reviewRules returns silently when confirmation is declined", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        queryResults: { rules_review_status: { due: true } },
+        confirms: [false],
+    })
+
+    // Act
+    await harness.controller.reviewRules()
+
+    // Assert
+    assert.equal(harness.calls.command.length, 0)
+    assert.equal(harness.calls.notify.length, 0)
+})
+
+test("reviewRules handles a null command result", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        queryResults: { rules_review_status: { due: true, task_id: "T-0004" } },
+        commandResults: { rules_review: null },
+        confirms: [true],
+    })
+
+    // Act
+    await harness.controller.reviewRules()
+
+    // Assert
+    assert.deepEqual(harness.calls.notify.at(-1), {
+        text: "Review task undefined already open",
+        variant: "default",
+    })
+})
+
+test("reviewRules reports status query failures", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        queryErrors: { rules_review_status: new Error("offline") },
+    })
+
+    // Act
+    await harness.controller.reviewRules()
+
+    // Assert
+    assert.deepEqual(harness.calls.notify.at(-1), {
+        text: "Rules review failed: offline",
+        variant: "error",
+    })
+})
+
+test("rulesMenu requires a workspace", async () => {
+    // Arrange
+    const harness = createBoardHarness()
+
+    // Act
+    await harness.controller.rulesMenu()
+
+    // Assert
+    assert.deepEqual(harness.calls.notify, [{ text: "no workspace folder is available", variant: "error" }])
+})
+
+test("rulesMenu lists rules markdown", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        rulesResult: { markdown: "# Rules" },
+        selects: ["list"],
+    })
+
+    // Act
+    await harness.controller.rulesMenu()
+
+    // Assert
+    assert.deepEqual(harness.calls.alerts, [{ title: "Project rules", body: "# Rules" }])
+    assert.deepEqual(harness.calls.query.at(-1), {
+        root: "/repo",
+        method: "rules",
+        params: { include_inactive: true },
+    })
+})
+
+test("rulesMenu lists a rule count fallback", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        rulesResult: { count: 2 },
+        selects: ["list"],
+    })
+
+    // Act
+    await harness.controller.rulesMenu()
+
+    // Assert
+    assert.deepEqual(harness.calls.alerts, [{ title: "Project rules", body: "2 rules" }])
+})
+
+test("rulesMenu lists zero rules when the result is null", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        rulesResult: null,
+        selects: ["list"],
+    })
+
+    // Act
+    await harness.controller.rulesMenu()
+
+    // Assert
+    assert.deepEqual(harness.calls.alerts, [{ title: "Project rules", body: "0 rules" }])
+})
+
+test("rulesMenu adds a rule", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        prompts: ["Rule title", "Rule text"],
+        selects: ["add", "convention", "should"],
+    })
+
+    // Act
+    await harness.controller.rulesMenu()
+
+    // Assert
+    assert.deepEqual(harness.calls.command.at(-1), {
+        root: "/repo",
+        method: "rule_add",
+        params: { title: "Rule title", text: "Rule text", kind: "convention", severity: "should" },
+    })
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "Rule added", variant: "success" })
+})
+
+test("rulesMenu delegates review", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        queryResults: { rules_review_status: { due: false } },
+        selects: ["review"],
+    })
+
+    // Act
+    await harness.controller.rulesMenu()
+
+    // Assert
+    assert.deepEqual(harness.calls.alerts, [{ title: "Rules review", body: "Not due" }])
+})
+
+test("rulesMenu archives a selected rule", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        rules: [{ id: "R-1", title: "Rule", text: "Text" }],
+        selects: ["archive", "R-1"],
+        confirms: [true],
+    })
+
+    // Act
+    await harness.controller.rulesMenu()
+
+    // Assert
+    assert.deepEqual(harness.calls.command.at(-1), {
+        root: "/repo",
+        method: "rule_archive",
+        params: { id: "R-1" },
+    })
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "R-1 archived", variant: "success" })
+})
+
+test("rulesMenu updates a selected rule", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        rules: [{ id: "R-1", title: "Rule", text: "Text" }],
+        selects: ["update", "R-1"],
+        prompts: ["Updated", "New text"],
+    })
+
+    // Act
+    await harness.controller.rulesMenu()
+
+    // Assert
+    assert.deepEqual(harness.calls.command.at(-1), {
+        root: "/repo",
+        method: "rule_update",
+        params: { id: "R-1", title: "Updated", text: "New text" },
+    })
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "R-1 updated", variant: "success" })
+})
+
+test("rulesMenu updates a missing rule with empty defaults", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        rulesResult: { rules: null },
+        selects: ["update", "R-9"],
+        prompts: ["New", "Text"],
+    })
+
+    // Act
+    await harness.controller.rulesMenu()
+
+    // Assert
+    assert.equal(harness.calls.prompts[0]?.initial, undefined)
+    assert.deepEqual(harness.calls.command.at(-1), {
+        root: "/repo",
+        method: "rule_update",
+        params: { id: "R-9", title: "New", text: "Text" },
+    })
+})
+
+test("rulesMenu returns silently when the menu selection is cancelled", async () => {
+    // Arrange
+    const harness = await readyHarness({ selects: [null] })
+
+    // Act
+    await harness.controller.rulesMenu()
+
+    // Assert
+    assert.equal(
+        harness.calls.query.some((call) => call.method === "rules"),
+        false,
+    )
+    assert.equal(harness.calls.notify.length, 0)
+})
+
+test("rulesMenu reports query failures", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        queryErrors: { rules: new Error("offline") },
+        selects: ["list"],
+    })
+
+    // Act
+    await harness.controller.rulesMenu()
+
+    // Assert
+    assert.deepEqual(harness.calls.notify.at(-1), {
+        text: "Rules action failed: offline",
+        variant: "error",
+    })
+})
+
+test("fleetActions opens task actions from the open detail", async () => {
+    // Arrange
+    const harness = await readyHarness({ selects: ["task", "show"] })
+    await harness.controller.openTask("T-0001")
+
+    // Act
+    await harness.controller.fleetActions()
+
+    // Assert
+    assert.equal(harness.calls.selects[0]?.title, "Fleet actions")
+    assert.equal(harness.calls.selects[1]?.title, "T-0001 · First task")
+    assert.equal(harness.calls.selects[1]?.value, "show")
+})
+
+test("fleetActions opens task actions without an open detail", async () => {
+    // Arrange
+    const harness = await readyHarness({ selects: ["task", "show"] })
+
+    // Act
+    await harness.controller.fleetActions()
+
+    // Assert
+    assert.equal(harness.calls.selects[1]?.title, "Task actions")
+})
+
+test("fleetActions delegates maintenance", async () => {
+    // Arrange
+    const harness = await readyHarness({ selects: ["maintenance", null] })
+
+    // Act
+    await harness.controller.fleetActions()
+
+    // Assert
+    assert.equal(harness.calls.selects.at(-1)?.title, "Maintenance")
+})
+
+test("fleetActions delegates board sync", async () => {
+    // Arrange
+    const harness = await readyHarness({ selects: ["sync", null] })
+
+    // Act
+    await harness.controller.fleetActions()
+
+    // Assert
+    assert.equal(harness.calls.selects.at(-1)?.title, "Board sync")
+})
+
+test("maintenanceMenu requires a workspace", async () => {
+    // Arrange
+    const harness = createBoardHarness()
+
+    // Act
+    await harness.controller.maintenanceMenu()
+
+    // Assert
+    assert.deepEqual(harness.calls.notify, [{ text: "no workspace folder is available", variant: "error" }])
+})
+
+test("maintenanceMenu delegates rules", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        rulesResult: { markdown: "# Rules" },
+        selects: ["rules", "list"],
+    })
+
+    // Act
+    await harness.controller.maintenanceMenu()
+
+    // Assert
+    assert.deepEqual(harness.calls.alerts, [{ title: "Project rules", body: "# Rules" }])
+})
+
+test("maintenanceMenu runs a rules review", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        queryResults: { rules_review_status: { due: false } },
+        selects: ["rules_review"],
+    })
+
+    // Act
+    await harness.controller.maintenanceMenu()
+
+    // Assert
+    assert.deepEqual(harness.calls.alerts, [{ title: "Rules review", body: "Not due" }])
+})
+
+test("maintenanceMenu completes a rules review", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        selects: ["rules_complete"],
+        confirms: [true],
+    })
+
+    // Act
+    await harness.controller.maintenanceMenu()
+
+    // Assert
+    assert.deepEqual(harness.calls.command.at(-1), {
+        root: "/repo",
+        method: "rules_review_complete",
+        params: {},
+    })
+    assert.deepEqual(harness.calls.notify.at(-1), {
+        text: "Rules review completed",
+        variant: "success",
+    })
+})
+
+test("maintenanceMenu lists postmortem markdown", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        queryResults: { postmortems: { markdown: "# PM" } },
+        selects: ["postmortems", "list"],
+    })
+
+    // Act
+    await harness.controller.maintenanceMenu()
+
+    // Assert
+    assert.deepEqual(harness.calls.alerts, [{ title: "Postmortems", body: "# PM" }])
+    assert.equal(
+        harness.calls.query.some((call) => call.method === "board_tasks"),
+        true,
+    )
+})
+
+test("maintenanceMenu lists a postmortem count fallback", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        queryResults: { postmortems: { count: 2 } },
+        selects: ["postmortems", "list"],
+    })
+
+    // Act
+    await harness.controller.maintenanceMenu()
+
+    // Assert
+    assert.deepEqual(harness.calls.alerts, [{ title: "Postmortems", body: "2 postmortems" }])
+})
+
+test("maintenanceMenu lists zero postmortems without a count", async () => {
+    // Arrange
+    const harness = await readyHarness({ selects: ["postmortems", "list"] })
+
+    // Act
+    await harness.controller.maintenanceMenu()
+
+    // Assert
+    assert.deepEqual(harness.calls.alerts, [{ title: "Postmortems", body: "0 postmortems" }])
+})
+
+test("maintenanceMenu adds a postmortem", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        selects: ["postmortems", "add"],
+        prompts: ["Outage", "Root cause", "Resolution"],
+    })
+
+    // Act
+    await harness.controller.maintenanceMenu()
+
+    // Assert
+    assert.deepEqual(harness.calls.command.at(-1), {
+        root: "/repo",
+        method: "postmortem_add",
+        params: { title: "Outage", root_cause: "Root cause", resolution: "Resolution" },
+    })
+    assert.deepEqual(harness.calls.notify.at(-1), {
+        text: "Postmortem opened",
+        variant: "success",
+    })
+})
+
+test("maintenanceMenu shows a populated postmortem", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        queryResults: {
+            postmortems: {
+                postmortems: [
+                    { id: "P-1", title: "Outage", status: "closed" },
+                    { id: "P-2", title: "Other", status: "open" },
+                ],
+            },
+            postmortem_show: {
+                id: "P-1",
+                title: "Outage",
+                status: "closed",
+                severity: "major",
+                impact: "users",
+                root_cause: "bug",
+                detection: "test",
+                resolution: "fix",
+                prevention: "gate",
+                rule_ids: ["R-1"],
+                gate_task_ids: ["T-2"],
+            },
+        },
+        selects: ["postmortems", "show", "P-1"],
+    })
+
+    // Act
+    await harness.controller.maintenanceMenu()
+
+    // Assert
+    assert.equal(harness.calls.alerts.at(-1)?.title, "P-1 · Outage")
+    assert.equal(harness.calls.alerts.at(-1)?.body?.includes("impact: users"), true)
+    assert.equal(harness.calls.alerts.at(-1)?.body?.includes("rules: R-1"), true)
+    assert.equal(harness.calls.alerts.at(-1)?.body?.includes("gates: T-2"), true)
+})
+
+test("maintenanceMenu shows a sparse postmortem with dash fallbacks", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        queryResults: { postmortems: null, postmortem_show: null },
+        selects: ["postmortems", "show", "P-9"],
+    })
+
+    // Act
+    await harness.controller.maintenanceMenu()
+
+    // Assert
+    assert.equal(harness.calls.alerts.at(-1)?.body?.includes("impact: —"), true)
+    assert.equal(harness.calls.alerts.at(-1)?.body?.includes("rules: —"), true)
+    assert.equal(harness.calls.alerts.at(-1)?.body?.includes("gates: —"), true)
+})
+
+test("maintenanceMenu closes an open postmortem and filters closed entries", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        queryResults: {
+            postmortems: {
+                postmortems: [
+                    { id: "P-1", title: "Open", status: "open" },
+                    { id: "P-2", title: "Closed", status: "closed" },
+                ],
+            },
+        },
+        selects: ["postmortems", "close", "P-1"],
+        confirms: [true],
+    })
+
+    // Act
+    await harness.controller.maintenanceMenu()
+
+    // Assert
+    assert.deepEqual(harness.calls.selects.at(-1)?.options, [{ value: "P-1", label: "P-1 · Open" }])
+    assert.deepEqual(harness.calls.command.at(-1), {
+        root: "/repo",
+        method: "postmortem_close",
+        params: { id: "P-1" },
+    })
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "P-1 closed", variant: "success" })
+})
+
+test("maintenanceMenu updates a closed postmortem", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        queryResults: {
+            postmortems: {
+                postmortems: [
+                    {
+                        id: "P-1",
+                        title: "Outage",
+                        status: "closed",
+                        summary: "sum",
+                        root_cause: "root",
+                        resolution: "res",
+                        prevention: "prev",
+                    },
+                ],
+            },
+        },
+        selects: ["postmortems", "update", "P-1", "closed"],
+        prompts: ["New", "New sum", "Root", "Resolution", "Prevention"],
+    })
+
+    // Act
+    await harness.controller.maintenanceMenu()
+
+    // Assert
+    assert.deepEqual(harness.calls.command.at(-1), {
+        root: "/repo",
+        method: "postmortem_update",
+        params: {
+            id: "P-1",
+            title: "New",
+            summary: "New sum",
+            status: "closed",
+            root_cause: "Root",
+            resolution: "Resolution",
+            prevention: "Prevention",
+        },
+    })
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "P-1 updated", variant: "success" })
+})
+
+test("maintenanceMenu updates a monitoring postmortem", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        queryResults: {
+            postmortems: {
+                postmortems: [
+                    {
+                        id: "P-1",
+                        title: "Outage",
+                        status: "monitoring",
+                        root_cause: "root",
+                        resolution: "res",
+                    },
+                ],
+            },
+        },
+        selects: ["postmortems", "update", "P-1", "monitoring"],
+        prompts: ["Title", "Summary", "Root", "Resolution", "Prevention"],
+    })
+
+    // Act
+    await harness.controller.maintenanceMenu()
+
+    // Assert
+    assert.equal(harness.calls.command.at(-1)?.method, "postmortem_update")
+    assert.equal(harness.calls.command.at(-1)?.params?.status, "monitoring")
+})
+
+test("maintenanceMenu updates a missing postmortem with open defaults", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        queryResults: { postmortems: { postmortems: [] } },
+        selects: ["postmortems", "update", "P-9", "open"],
+        prompts: ["Title", "Summary", "Root", "Resolution", "Prevention"],
+    })
+
+    // Act
+    await harness.controller.maintenanceMenu()
+
+    // Assert
+    assert.equal(harness.calls.command.at(-1)?.params?.status, "open")
+    assert.equal(harness.calls.prompts[0]?.initial, undefined)
+})
+
+test("maintenanceMenu runs a board review", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        queryResults: { board_review_status: { due: true, task_id: "T-3" } },
+        commandResults: { board_review: { created: true, task_id: "T-3" } },
+        selects: ["board_review"],
+        confirms: [true],
+    })
+
+    // Act
+    await harness.controller.maintenanceMenu()
+
+    // Assert
+    assert.deepEqual(harness.calls.command.at(-1)?.method, "board_review")
+    assert.deepEqual(harness.calls.notify.at(-1), {
+        text: "Review task T-3 created",
+        variant: "success",
+    })
+})
+
+test("maintenanceMenu completes a board review", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        selects: ["board_complete"],
+        confirms: [true],
+    })
+
+    // Act
+    await harness.controller.maintenanceMenu()
+
+    // Assert
+    assert.deepEqual(harness.calls.command.at(-1), {
+        root: "/repo",
+        method: "board_review_complete",
+        params: {},
+    })
+    assert.deepEqual(harness.calls.notify.at(-1), {
+        text: "Board review completed",
+        variant: "success",
+    })
+})
+
+test("maintenanceMenu returns silently when the menu selection is cancelled", async () => {
+    // Arrange
+    const harness = await readyHarness({ selects: [null] })
+
+    // Act
+    await harness.controller.maintenanceMenu()
+
+    // Assert
+    assert.equal(harness.calls.command.length, 0)
+    assert.equal(harness.calls.notify.length, 0)
+})
+
+test("maintenanceMenu reports command failures", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        selects: ["rules_complete"],
+        confirms: [true],
+        commandErrors: { rules_review_complete: new Error("offline") },
+    })
+
+    // Act
+    await harness.controller.maintenanceMenu()
+
+    // Assert
+    assert.deepEqual(harness.calls.notify.at(-1), {
+        text: "Maintenance action failed: offline",
+        variant: "error",
+    })
+})
+
+test("syncMenu requires a workspace", async () => {
+    // Arrange
+    const harness = createBoardHarness()
+
+    // Act
+    await harness.controller.syncMenu()
+
+    // Assert
+    assert.deepEqual(harness.calls.notify, [{ text: "no workspace folder is available", variant: "error" }])
+})
+
+test("syncMenu shows configured status with state details", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        queryResults: {
+            sync_status: {
+                config_exists: true,
+                config: {
+                    provider: "gitlab",
+                    mode: "bidirectional",
+                    enabled: true,
+                    board: { owner: "org", repo: "repo", number: 12 },
+                    import_new: true,
+                    export_new: false,
+                    close_remote_on_done: false,
+                    conflict_policy: "skip",
+                    mapping: { backlog: "Todo", ready: "Ready" },
+                },
+                link_count: 3,
+                by_status: { open: 2 },
+                state: { last_run_at: "2026-01-01", last_result: "ok", conflicts: 1 },
+            },
+        },
+        selects: ["status"],
+    })
+
+    // Act
+    await harness.controller.syncMenu()
+
+    // Assert
+    const body = harness.calls.alerts.at(-1)?.body ?? ""
+    assert.equal(body.includes("config: gitlab/bidirectional enabled=true"), true)
+    assert.equal(body.includes("board: org/repo#12"), true)
+    assert.equal(body.includes("mapping: backlog=Todo, ready=Ready"), true)
+    assert.equal(body.includes("last: 2026-01-01 · ok"), true)
+    assert.equal(body.includes("conflicts: 1"), true)
+})
+
+test("syncMenu shows missing status with empty defaults", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        queryResults: { sync_status: null },
+        selects: ["status"],
+    })
+
+    // Act
+    await harness.controller.syncMenu()
+
+    // Assert
+    const body = harness.calls.alerts.at(-1)?.body ?? ""
+    assert.equal(body.includes("config: missing"), true)
+    assert.equal(body.includes("board: —"), true)
+    assert.equal(body.includes("mapping: —"), true)
+    assert.equal(body.includes("last: never · —"), true)
+})
+
+test("syncMenu disables sync after confirmation", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        selects: ["disable"],
+        confirms: [true],
+    })
+
+    // Act
+    await harness.controller.syncMenu()
+
+    // Assert
+    assert.deepEqual(harness.calls.command.at(-1), {
+        root: "/repo",
+        method: "sync_disable",
+        params: {},
+    })
+    assert.deepEqual(harness.calls.notify.at(-1), {
+        text: "Board sync disabled",
+        variant: "success",
+    })
+})
+
+test("syncMenu returns silently when disable is declined", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        selects: ["disable"],
+        confirms: [false],
+    })
+
+    // Act
+    await harness.controller.syncMenu()
+
+    // Assert
+    assert.equal(
+        harness.calls.command.some((call) => call.method === "sync_disable"),
+        false,
+    )
+    assert.equal(harness.calls.notify.length, 0)
+})
+
+test("syncMenu runs a dry-run sync without confirmation", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        selects: ["now", "true"],
+        commandResults: { sync_now: null },
+    })
+
+    // Act
+    await harness.controller.syncMenu()
+
+    // Assert
+    assert.deepEqual(harness.calls.command.at(-1), {
+        root: "/repo",
+        method: "sync_now",
+        params: { dry_run: true },
+    })
+    assert.deepEqual(harness.calls.confirms, [])
+    assert.deepEqual(harness.calls.notify.at(-1), {
+        text: "sync: +undefined pull undefined push undefined conflicts undefined",
+        variant: "success",
+    })
+})
+
+test("syncMenu applies sync now with conflict warnings", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        selects: ["now", "false"],
+        confirms: [true],
+        commandResults: { sync_now: { imported: 1, pulled: 2, pushed: 3, conflicts: 2 } },
+    })
+
+    // Act
+    await harness.controller.syncMenu()
+
+    // Assert
+    assert.deepEqual(harness.calls.command.at(-1), {
+        root: "/repo",
+        method: "sync_now",
+        params: { dry_run: false },
+    })
+    assert.deepEqual(harness.calls.notify.at(-1), {
+        text: "sync: +1 pull 2 push 3 conflicts 2",
+        variant: "error",
+    })
+})
+
+test("syncMenu returns silently when apply sync now is declined", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        selects: ["now", "false"],
+        confirms: [false],
+    })
+
+    // Act
+    await harness.controller.syncMenu()
+
+    // Assert
+    assert.equal(
+        harness.calls.command.some((call) => call.method === "sync_now"),
+        false,
+    )
+    assert.equal(harness.calls.notify.length, 0)
+})
+
+test("syncMenu rejects a non-numeric project number before planning", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        selects: ["plan", "github", "bidirectional", "true", "false", "false", "skip"],
+        prompts: ["owner", "repo", "abc", "name", "Todo", "Todo", "In Progress", "In Review", "Blocked", "Done"],
+    })
+
+    // Act
+    await harness.controller.syncMenu()
+
+    // Assert
+    assert.deepEqual(harness.calls.notify.at(-1), {
+        text: "Board number must be numeric",
+        variant: "error",
+    })
+    assert.equal(
+        harness.calls.query.some((call) => call.method === "sync_plan"),
+        false,
+    )
+})
+
+test("syncMenu plans a full configuration with actions and warnings", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        queryResults: {
+            sync_status: {
+                config_exists: true,
+                config: {
+                    provider: "gitlab",
+                    mode: "import",
+                    enabled: true,
+                    board: { owner: "old", repo: "old", number: 5, name: "Old" },
+                    import_new: false,
+                    export_new: true,
+                    close_remote_on_done: true,
+                    conflict_policy: "block",
+                    mapping: { backlog: "B", ready: null, doing: undefined },
+                },
+            },
+            sync_plan: {
+                board: { exists: true, name: "Remote", url: "u" },
+                remote_count: 4,
+                linked_count: 2,
+                actions: [
+                    { action: "import", task_id: "T-1", remote_id: "I-1" },
+                    { action: "push", task_id: "T-2" },
+                    { action: "skip", remote_id: "I-3" },
+                    { action: "noop" },
+                ],
+                warnings: ["careful", "mind"],
+            },
+        },
+        selects: ["plan", "gitlab", "import", "false", "true", "true", "block"],
+        prompts: ["group", "project", "12", "Board", "B", "R", "D", "V", "K", "C"],
+    })
+
+    // Act
+    await harness.controller.syncMenu()
+
+    // Assert
+    const body = harness.calls.alerts.at(-1)?.body ?? ""
+    assert.equal(body.includes("gitlab/import"), true)
+    assert.equal(body.includes("board group/project#12 (Board)"), true)
+    assert.equal(body.includes("board: Remote"), true)
+    assert.equal(body.includes("warnings:\n- careful\n- mind"), true)
+    assert.equal(harness.calls.query.at(-1)?.method, "sync_plan")
+    assert.deepEqual(harness.calls.query.at(-1)?.params, {
+        provider: "gitlab",
+        mode: "import",
+        board: { owner: "group", repo: "project", number: 12, name: "Board" },
+        mapping: { backlog: "B", ready: "R", doing: "D", review: "V", blocked: "K", done: "C" },
+        import_new: false,
+        export_new: true,
+        close_remote_on_done: true,
+        conflict_policy: "block",
+    })
+})
+
+test("syncMenu plans a sparse configuration with fallback labels", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        queryResults: {
+            sync_status: {
+                config_exists: true,
+                config: { provider: "github", mode: "export", board: {} },
+            },
+            sync_plan: {
+                board: { exists: true, url: "https://example.test/board" },
+                remote_count: 0,
+                linked_count: 0,
+                actions: [],
+                warnings: [],
+            },
+        },
+        selects: ["plan", "github", "export", "false", "true", "false", "skip"],
+        prompts: ["", "", "", "", "", "", "", "", "", ""],
+    })
+
+    // Act
+    await harness.controller.syncMenu()
+
+    // Assert
+    const body = harness.calls.alerts.at(-1)?.body ?? ""
+    assert.equal(body.includes("board —"), true)
+    assert.equal(body.includes("board: https://example.test/board"), true)
+    assert.equal(body.includes("actions: none"), true)
+    assert.equal(body.includes("warnings: none"), true)
+})
+
+test("syncMenu enables a planned configuration after confirmation", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        queryResults: {
+            sync_status: {
+                config_exists: true,
+                config: {
+                    provider: "github",
+                    mode: "bidirectional",
+                    enabled: false,
+                    board: { owner: "o" },
+                    import_new: true,
+                    export_new: true,
+                    close_remote_on_done: false,
+                    conflict_policy: "skip",
+                },
+            },
+            sync_plan: {
+                board: { exists: true, error: "oops" },
+                remote_count: 1,
+                linked_count: 1,
+                actions: [
+                    { action: "import", task_id: "T-1" },
+                    { action: "push", remote_id: "I-2" },
+                ],
+                warnings: ["warn"],
+            },
+        },
+        selects: ["enable", "github", "bidirectional", "true", "true", "true", "block"],
+        prompts: ["o", "", "", "", "", "", "", "", "", ""],
+        confirms: [true],
+    })
+
+    // Act
+    await harness.controller.syncMenu()
+
+    // Assert
+    assert.deepEqual(harness.calls.command.at(-1), {
+        root: "/repo",
+        method: "sync_enable",
+        params: {
+            provider: "github",
+            mode: "bidirectional",
+            board: { owner: "o" },
+            mapping: { backlog: "", ready: "", doing: "", review: "", blocked: "", done: "" },
+            import_new: true,
+            export_new: true,
+            close_remote_on_done: true,
+            conflict_policy: "block",
+            confirmed: true,
+        },
+    })
+    assert.deepEqual(harness.calls.notify.at(-1), {
+        text: "Board sync enabled",
+        variant: "success",
+    })
+    assert.equal(
+        harness.calls.query.some((call) => call.method === "board_tasks"),
+        true,
+    )
+})
+
+test("syncMenu refuses to enable when the planned board is missing", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        queryResults: {
+            sync_status: {
+                config_exists: true,
+                config: {
+                    provider: "github",
+                    mode: "weird",
+                    board: { owner: "o" },
+                },
+            },
+            sync_plan: null,
+        },
+        selects: ["enable", "github", "bidirectional", "true", "false", "true", "skip"],
+        prompts: ["o", "", "", "", "", "", "", "", "", ""],
+    })
+
+    // Act
+    await harness.controller.syncMenu()
+
+    // Assert
+    const body = harness.calls.alerts.at(-1)?.body ?? ""
+    assert.equal(body.includes("The board is missing; sync was not enabled."), true)
+    assert.equal(
+        harness.calls.command.some((call) => call.method === "sync_enable"),
+        false,
+    )
+})
+
+test("syncMenu returns silently when the action menu is cancelled", async () => {
+    // Arrange
+    const harness = await readyHarness({ selects: [null] })
+
+    // Act
+    await harness.controller.syncMenu()
+
+    // Assert
+    assert.equal(harness.calls.notify.length, 0)
+    assert.equal(harness.calls.command.length, 0)
+})
+
+test("syncMenu reports status query failures", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        queryErrors: { sync_status: new Error("offline") },
+    })
+
+    // Act
+    await harness.controller.syncMenu()
+
+    // Assert
+    assert.deepEqual(harness.calls.notify.at(-1), {
+        text: "Sync action failed: offline",
+        variant: "error",
+    })
+})
+
+test("syncMenu reuses a stored draft across menu openings", async () => {
+    // Arrange
+    const selects = [
+        "plan",
+        "github",
+        "bidirectional",
+        "true",
+        "false",
+        "false",
+        "skip",
+        "plan",
+        "gitlab",
+        "export",
+        "false",
+        "true",
+        "true",
+        "block",
+    ]
+    const prompts = [
+        "first",
+        "repo",
+        "1",
+        "Name",
+        "a",
+        "b",
+        "c",
+        "d",
+        "e",
+        "f",
+        "second",
+        "repo2",
+        "2",
+        "Name2",
+        "g",
+        "h",
+        "i",
+        "j",
+        "k",
+        "l",
+    ]
+    const harness = await readyHarness({
+        queryResults: {
+            sync_status: { config_exists: false },
+            sync_plan: { board: { exists: true }, remote_count: 0, linked_count: 0 },
+        },
+        selects,
+        prompts,
+    })
+    await harness.controller.syncMenu()
+    harness.calls.query.length = 0
+
+    // Act
+    await harness.controller.syncMenu()
+
+    // Assert
+    assert.equal(
+        harness.calls.query.some((call) => call.method === "sync_plan"),
+        true,
+    )
 })
