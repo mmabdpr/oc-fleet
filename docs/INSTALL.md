@@ -19,14 +19,19 @@ Install or update a local release by running this from the repository root:
 The script is repeatable and performs the full local release/install:
 
 1. Publishes the C# engine to `artifacts/engine`.
-2. Installs plugin dependencies and builds the plugin GUI bundle
-   (`plugin/dist/gui-experimental.cjs`).
+2. Installs plugin dependencies, builds the plugin compatibility assets, and
+   verifies the zero-build Psychoscript GUI package (`plugin/gui/plugin.toml`,
+   `plugin/gui/*.js`, and `plugin/boundary-manifest.json`). The package export
+   `./gui-experimental` must resolve to `./gui/plugin.toml`; every GUI module
+   must be plain CommonJS source that compiles without a build step; and the
+   boundary manifest must classify each packaged module exactly once.
 3. Packages the version from `plugin/package.json` as
    `artifacts/releases/oc-fleet-<version>/` with a matching
    `artifacts/releases/oc-fleet-<version>.tar.gz` archive. The release contains
-   the plugin sources and built assets with production dependencies, the
-   published engine, the agent prompts, and a `RELEASE.json` version marker. If
-   an archive for the same version already exists, it is kept as
+   the plugin sources, the zero-build Psychoscript GUI manifest and modules, the
+   boundary manifest, built assets with production dependencies, the published
+   engine, the agent prompts, and a `RELEASE.json` version marker. If an archive
+   for the same version already exists, it is kept as
    `oc-fleet-<version>-<timestamp>.tar.gz` before the new archive is written.
 4. Replaces the installed plugin, engine, and agent prompt copies under the
    standard local locations below, and stores the release archive in the local
@@ -55,7 +60,9 @@ touches an existing board. It requires .NET SDK 11 and Node.js 25+/npm 11+.
 
 OpenCode discovers package directories under the global plugin directory. Keep
 the explicit entry in the global config as well so the installed package is
-selected consistently by the TUI and desktop app.
+selected consistently by the TUI and desktop app. The installed plugin directory
+contains `package.json`, `src/`, `dist/`, `gui/` (zero-build Psychoscript modules
+and `plugin.toml`), and `boundary-manifest.json`.
 
 The installer prepares temporary staging and backup directories under the
 OpenCode config directory (for the plugin) and the oc-fleet data directory (for
@@ -164,29 +171,62 @@ shared installed plugin exposes capture in every workspace.
 After installing a new local release:
 
 1. Run `/reload` in OpenCode to reload plugins, commands, and agents.
-2. If the background service keeps the previous plugin modules, restart it
-   with `opencode service restart` or restart the OpenCode app. A fresh session
-   then loads the installed release.
+2. In OpenCode Desktop 2.6.1, reload or restart the app so it reads the
+   installed Psychoscript GUI manifest again:
+   - `OpenCode` > `Reload Webview` or `View` > `Reload` reloads the window UI.
+   - `OpenCode` > `Restart` (or quit and reopen the app) starts a fresh desktop
+     app process.
+   - If the background service keeps previous plugin modules or a cached package
+     resolution, restart it with `opencode service restart` or quit and reopen
+     OpenCode Desktop. A fresh service process is required when the service
+     previously loaded a different `./gui-experimental` export for the same
+     package name.
 3. Confirm the installed package is present and complete:
 
    ```sh
    config_dir="${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}"
    ls "$config_dir/plugins/oc-fleet/package.json" \
+     "$config_dir/plugins/oc-fleet/gui/plugin.toml" \
+     "$config_dir/plugins/oc-fleet/gui/init.js" \
+     "$config_dir/plugins/oc-fleet/boundary-manifest.json" \
      "$config_dir/plugins/oc-fleet/src/server.ts" \
-     "$config_dir/plugins/oc-fleet/src/tui.tsx" \
-     "$config_dir/plugins/oc-fleet/src/rpc.ts" \
-     "$config_dir/plugins/oc-fleet/dist/gui-experimental.cjs" \
      "$HOME/.local/share/oc-fleet/engine/oc-fleet-engine.dll"
    ```
 
-4. Confirm the config still parses and its `plugins` entry is
+   The `gui/` directory contains the zero-build Psychoscript modules:
+   `init.js`, `host.js`, `bridge.js`, `shell.js`, `board-model.js`,
+   `board-controller.js`, and `view.js`. The `plugin.toml` manifest declares
+   Psychoscript contract `1.21`, entry `init.js`, and the `server-write`
+   capability.
+4. Confirm the installed package's `./gui-experimental` export resolves to its
+   own `gui/plugin.toml`:
+
+   ```sh
+   config_dir="${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}"
+   node -e '
+     const path = require("node:path")
+     const fs = require("node:fs")
+     const { createRequire } = require("node:module")
+     const root = process.argv[1]
+     const resolved = createRequire(path.join(root, "package.json")).resolve("oc-fleet/gui-experimental")
+     const expected = path.join(root, "gui", "plugin.toml")
+     console.log(resolved)
+     if (fs.realpathSync(resolved) !== fs.realpathSync(expected)) process.exit(1)
+   ' "$config_dir/plugins/oc-fleet"
+   ```
+
+5. Confirm the config still parses and its `plugins` entry is
    `./plugins/oc-fleet`.
-5. In the server log (`$HOME/.local/share/opencode/log/opencode.log`), the
-   oc-fleet plugin entrypoint should resolve inside the installed plugin
-   directory, not inside the repository checkout.
+6. In the server log (`$HOME/.local/share/opencode/log/opencode.log`), the
+   oc-fleet entrypoint should resolve inside the installed plugin directory, not
+   inside the repository checkout, and the Psychoscript GUI should load from the
+   installed `gui/plugin.toml`. If the log reports that the legacy Electron
+   `.cjs` GUI bundle is no longer supported and asks you to migrate to
+   Psychoscript `plugin.toml`, the background service is still using an old
+   package resolution; restart the service or app as described above.
 
 The script itself only creates/updates files and prints the config shape; the
-manual `/reload` or service restart activates the installed release.
+manual `/reload` or app/service restart activates the installed release.
 
 ## Updating a running installation
 
@@ -203,10 +243,13 @@ To make a plugin or engine fix active in the running fleet:
    checkout.
 
 2. Run `/reload` in OpenCode. If the background service keeps the previous
-   plugin module or an engine child from the old build, run
-   `opencode service restart` or restart the OpenCode app. Replacing the
-   installed engine files alone does not update a server process that has not
-   reloaded.
+   plugin module, an old package resolution, or an engine child from the old
+   build, restart it with `opencode service restart` or restart OpenCode Desktop
+   (`OpenCode` > `Restart`, or quit and reopen the app).
+   `OpenCode` > `Reload Webview` and `View` > `Reload` refresh the desktop
+   window UI, but they do not replace a cached server-side plugin module.
+   Replacing the installed engine files alone does not update a server process
+   that has not reloaded.
 
 3. Confirm the installed engine matches the build output from the checkout:
 
@@ -252,8 +295,9 @@ Upgrade order:
 
 1. Run `./install.sh` from the repository root to publish and install the local
    release (never point OpenCode at the checkout).
-2. Run `/reload`; if the service keeps the previous modules, run
-   `opencode service restart` or restart the OpenCode app.
+2. Run `/reload`; if the service keeps the previous modules or package
+   resolution, run `opencode service restart` or restart OpenCode Desktop
+   (`OpenCode` > `Restart`, or quit and reopen the app).
 3. Confirm the installed release files and config entry as in
    [Reload and verify](#reload-and-verify), then open a generic workspace and
    check the board and backup tools are available.
@@ -267,31 +311,52 @@ on the next attempt. Reopen the project, confirm the board and attachments load,
 then reload if needed. Restore only from a verified archive; corrupt or
 incompatible archives fail with stable error codes before any target write.
 
-## Side-panel toggle limitations in OpenCode Desktop 2.5.1
+## Psychoscript GUI in OpenCode Desktop 2.6.1
 
-The top-right side-panel/review toggle belongs to OpenCode Desktop, not this
-plugin. In OpenCode Desktop 2.5.1 (the current latest release at the time of
-writing), the toggle can still appear to do nothing in two host states:
+OpenCode Desktop 2.6.1 loads plugin GUIs through Psychoscript contract `1.21`.
+The installed package exports `./gui-experimental` as `./gui/plugin.toml`; the
+manifest declares `id = "oc-fleet"`, `name = "Fleet"`, `entry = "init.js"`, and
+`capabilities = ["server-write"]`. The GUI consists of zero-build CommonJS
+modules under `gui/`, so there is no separate GUI bundle to build or point at.
 
-- **Narrow window.** Below the host's 768px desktop breakpoint the app does not
-  mount the side region, but it still renders the header toggle; clicking it
-  changes only stored layout state. Widen the desktop window past 768px to use
-  the built-in review and side panel.
-- **Inbox layout without a shell tab.** The host keys the side region by shell
-  tab and silently drops side-region writes for routed sessions that have no
-  shell tab. This is upstream issue
-  [anomalyco/opencode#67681](https://github.com/anomalyco/opencode/issues/67681);
-  the fix PR
-  [#67716](https://github.com/anomalyco/opencode/pull/67716) is still open and
-  unmerged as of OpenCode 2.5.1.
+The plugin registers these entry points in Desktop 2.6.1:
 
-The plugin does not require the host side panel to open its board. Use the
-command palette entry **Open Fleet board** (or the `/fleet` slash command, the
-session panel menu item, or the titlebar **Fleet** item). When the side region
-cannot be shown—an Inbox-routed session without a shell tab, or a window
-narrower than 768px—the plugin opens the board in a centered pop-up instead.
-This works without changing the Interface layout or editing `drafts.sqlite`,
-and it is independent of the upstream fix.
+- **Fleet** panel tab in the session side region, with a drawer view declared
+  for narrow windows.
+- **Fleet: Toggle panel** in the command palette (section `session`, keywords
+  `fleet board tasks`), also available as the `/fleet` slash command. With a
+  routed session it opens the board in the side panel when that surface is
+  available, and otherwise opens the **Fleet board** popup. With no routed
+  session it toggles the Fleet panel directly.
+- **Fleet: Switch board view**, which toggles between the side panel and the
+  popup.
+- **Fleet: Run tick**, **Fleet: Add task**, **Fleet: Pause auto ticks**,
+  **Fleet: Resume auto ticks**, and **Fleet: Show context** session commands.
+- **Fleet board**, the x-large dialog used for the popup path.
+
+Settings > Interface layout in Desktop 2.6.1 offers **Inbox**, **Side tabs**, and
+**Top tabs**. The plugin works in all of them without changing the Interface
+layout or editing `drafts.sqlite`.
+
+- When the routed session has an open tab in the tab strip (`Tabs.List()`
+  contains a tab with that `sessionId`) and the window is not narrow
+  (`Layout.Narrow()` is false), the board opens in the session side region via
+  `Layout.OpenPanel("fleet", ...)`.
+- In a narrow window, or when a routed session has no open tab—for example a
+  session routed in **Inbox** layout without a session tab—the plugin detects
+  the unavailable side surface and opens the **Fleet board** popup via
+  `Dialog.Open("board", ...)` instead. **Fleet: Switch board view** also forces
+  the popup in that state and reports that the layout opens the Fleet board as a
+  popup.
+- The popup fallback is independent of the host side-panel toggle and does not
+  require changing the layout, editing `drafts.sqlite`, or reopening the session.
+  The host limitation where a side region is keyed by a session tab is described
+  upstream in
+  [anomalyco/opencode#67681](https://github.com/anomalyco/opencode/issues/67681),
+  with the corresponding host change in
+  [#67716](https://github.com/anomalyco/opencode/pull/67716); the plugin's
+  command-palette and popup path covers it in Desktop 2.6.1 without depending on
+  a layout change.
 
 ## Rollback
 
