@@ -175,6 +175,7 @@ function press(container: ParentNode, label: string) {
     const element = [...container.querySelectorAll("text")].find((node) => node.textContent?.includes(label))
     if (!element) throw new Error(`missing rendered text: ${label}\n${container.textContent ?? ""}`)
     element.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))
+    element.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true }))
 }
 
 /** Fixture that runs the detached runner and captures its child error listener. */

@@ -1038,6 +1038,124 @@ describe("TUI detail view (state-based render tests)", () => {
     })
 })
 
+describe("TUI detail attachment dialogs (collaboration tests)", () => {
+    // Collaboration tests between the DetailView attachment controls, the
+    // attachment handler, and the host dialog port.
+    const detailAttachment: AttachmentMetadata = {
+        id: "A-0200",
+        task_id: "T-0200",
+        original_file_name: "diagram.png",
+        display_name: "diagram.png",
+        media_type: "image/png",
+        byte_size: 2048,
+        sha256: "abc123",
+        created_at: "2026-01-03T00:00:00Z",
+        storage_path: "attachments/T-0200/A-0200",
+    }
+    const attachmentTask = {
+        ...makeTask({ id: "T-0200", title: "Attachment task" }),
+        attachments: [detailAttachment],
+        attachment_count: 1,
+    }
+
+    async function mountAttachmentDetail() {
+        const harness = createHarness()
+        wireFullBoard(harness, { tasks: [attachmentTask] })
+        const mounted = await mount(harness)
+        await command(harness, "oc-fleet.board.open").run()
+        await settle()
+        return { harness, mounted }
+    }
+
+    it("does not open the remove-attachment confirm dialog on mouse press alone", async () => {
+        // Arrange
+        const { harness, mounted } = await mountAttachmentDetail()
+
+        try {
+            // Act
+            pressOnly(mounted.container, "[ remove ]")
+            await settle()
+
+            // Assert
+            expect(harness.dialogs.calls).toHaveLength(0)
+            expect(layer(harness, 60).enabled?.()).toBe(true)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("opens the remove-attachment confirm dialog on release and keeps it open after a full click", async () => {
+        // Arrange
+        const { harness, mounted } = await mountAttachmentDetail()
+        harness.dialogs.queue.confirms.push(true)
+        harness.dialogs.gate()
+
+        try {
+            // Act
+            click(mounted.container, "[ remove ]")
+            await settle()
+
+            // Assert
+            expect(harness.dialogs.calls).toHaveLength(1)
+            const call = harness.dialogs.calls[0]
+            expect(call?.kind).toBe("confirm")
+            expect(call?.options).toMatchObject({
+                title: "Remove attachment",
+                message: "Remove diagram.png?",
+            })
+            expect(layer(harness, 60).enabled?.()).toBe(false)
+        } finally {
+            harness.dialogs.release()
+            await settle()
+            mounted.dispose()
+        }
+    })
+
+    it("does not open the add-attachment prompt on mouse press alone", async () => {
+        // Arrange
+        const { harness, mounted } = await mountAttachmentDetail()
+
+        try {
+            // Act
+            pressOnly(mounted.container, "[ add attachment ]")
+            await settle()
+
+            // Assert
+            expect(harness.dialogs.calls).toHaveLength(0)
+            expect(layer(harness, 60).enabled?.()).toBe(true)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("opens the add-attachment prompt on release and keeps it open after a full click", async () => {
+        // Arrange
+        const { harness, mounted } = await mountAttachmentDetail()
+        harness.dialogs.queue.prompts.push(undefined)
+        harness.dialogs.gate()
+
+        try {
+            // Act
+            click(mounted.container, "[ add attachment ]")
+            await settle()
+
+            // Assert
+            expect(harness.dialogs.calls).toHaveLength(1)
+            const call = harness.dialogs.calls[0]
+            expect(call?.kind).toBe("prompt")
+            expect(call?.options).toMatchObject({
+                title: "Attachment path",
+                placeholder: "/path/to/file",
+            })
+            expect(layer(harness, 60).enabled?.()).toBe(false)
+        } finally {
+            harness.dialogs.release()
+            await settle()
+            mounted.dispose()
+        }
+    })
+})
+
 describe("TUI board interaction wiring", () => {
     it("drives the board and detail keymaps and click targets", async () => {
         const harness = createHarness()
