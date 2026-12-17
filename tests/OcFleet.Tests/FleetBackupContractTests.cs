@@ -187,9 +187,33 @@ public sealed class FleetBackupContractTests
             .ToArray();
 
         // Assert
+        string[] expected =
+        [
+            "src/OcFleet.Cli/Composition.cs",
+            "src/OcFleet.Engine/Program.cs",
+        ];
         Assert.Equal(
-            ["src/OcFleet.Cli/Composition.cs", "src/OcFleet.Engine/Program.cs"],
-            owners);
+            OwnerPathsInStableOrder(expected),
+            OwnerPathsInStableOrder(owners));
+    }
+
+    // Test kind: state-based unit test for the order-independent composition-root comparison.
+    [Fact]
+    public void CompositionRootOwnerComparisonIgnoresFileEnumerationOrder()
+    {
+        // Arrange
+        string[] expected =
+        [
+            "src/OcFleet.Cli/Composition.cs",
+            "src/OcFleet.Engine/Program.cs",
+        ];
+        string[] reversed = [.. expected.Reverse()];
+
+        // Act
+        var actual = OwnerPathsInStableOrder(reversed);
+
+        // Assert
+        Assert.Equal(expected, actual);
     }
 
     // Test kind: state-based unit test.
@@ -2658,6 +2682,9 @@ public sealed class FleetBackupContractTests
             })
             .ToArray();
     }
+
+    private static string[] OwnerPathsInStableOrder(IEnumerable<string> owners) =>
+        owners.Order(StringComparer.Ordinal).ToArray();
 
     private static string ReadSource(string relativePath) =>
         File.ReadAllText(Path.Combine(RepositoryRoot(), relativePath));
