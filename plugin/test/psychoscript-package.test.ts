@@ -136,7 +136,16 @@ test("the plugin folder contains only plugin.toml and plain developer JS modules
     // Assert
     assert.equal(plainFiles, true)
     assert.deepEqual(disallowed, [])
-    assert.deepEqual(names, ["bridge.js", "host.js", "init.js", "plugin.toml", "shell.js"])
+    assert.deepEqual(names, [
+        "board-controller.js",
+        "board-model.js",
+        "bridge.js",
+        "host.js",
+        "init.js",
+        "plugin.toml",
+        "shell.js",
+        "view.js",
+    ])
 })
 
 test("every Psychoscript module is valid zero-build CommonJS source", () => {
@@ -204,10 +213,16 @@ test("the boundary manifest classifies every Psychoscript module exactly once", 
     assert.deepEqual(classified, modules)
     assert.deepEqual(overlap, [])
     assert.deepEqual(manifest.pureCore.filter((name) => name.startsWith("gui/")).sort(), [
+        "gui/board-controller.js",
+        "gui/board-model.js",
         "gui/bridge.js",
         "gui/shell.js",
     ])
-    assert.deepEqual(manifest.adapters.filter((name) => name.startsWith("gui/")).sort(), ["gui/host.js", "gui/init.js"])
+    assert.deepEqual(manifest.adapters.filter((name) => name.startsWith("gui/")).sort(), [
+        "gui/host.js",
+        "gui/init.js",
+        "gui/view.js",
+    ])
 })
 
 test("the packaged plugin does not depend on paths outside its folder", () => {

@@ -128,6 +128,14 @@ floor.
   `install.sh` in an isolated temporary repository and home to verify the
   installed package contains `gui/plugin.toml` and resolves its own
   `./gui-experimental` export.
+- `test/psychoscript-host.test.ts` is a host adapter contract suite, not a
+  true external-boundary integration test: the Desktop host cannot be launched
+  from plugin tests. It pins only the documented boundary (registration,
+  generic-workspace and Inbox layout routing, RPC request shape, host adapter
+  ports, and failure doubles). Controller and view behavior live in
+  collaboration tests through owned ports and the `@opencode/ui` contract
+  suite, so no integrated test drives the full stack to assert our own
+  components' basic correctness.
 - `EngineClock` is a wall clock. The contract requires a finite integer
   epoch-millisecond value, not monotonicity, because the system clock can move
   backwards; `memoryClock.set` can also move time backwards by design. Callers
