@@ -25,6 +25,10 @@ import { defineContractSuite, type ContractCase } from "./contract-suite.ts"
 type RealSessionHost = Plugin.Context["session"]
 type Assert<T extends true> = T
 type IsAny<T> = 0 extends 1 & T ? true : false
+type RealUserFiles = NonNullable<
+    Extract<Awaited<ReturnType<RealSessionHost["context"]>>[number], { type: "user" }>["files"]
+>
+type AdapterFiles = NonNullable<SessionMessage["files"]>
 
 /**
  * Compile-time structural checks against the installed OpenCode SDK. These
@@ -45,6 +49,7 @@ export type SessionSdkConformance = {
     contextInput: Assert<
         Parameters<SessionHost["context"]>[0] extends Parameters<RealSessionHost["context"]>[0] ? true : false
     >
+    contextUserFiles: Assert<RealUserFiles[number] extends AdapterFiles[number] ? true : false>
     forms: Assert<RealSessionHost["form"]["list"] extends SessionHost["form"]["list"] ? true : false>
     compact: Assert<RealSessionHost["compact"] extends SessionHost["compact"] ? true : false>
     wait: Assert<RealSessionHost["wait"] extends SessionHost["wait"] ? true : false>

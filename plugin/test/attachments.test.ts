@@ -1,11 +1,29 @@
-// Contract tests: the four attachment tools are registered with narrow inputs
-// and send a typed `tool` request the engine board API understands. The fake
+// Contract tests: the attachment tools are registered with narrow inputs and
+// send a typed `tool` request the engine board API understands. The fake
 // engine below implements the attachment RPC contract so add/list/open/remove
-// round-trip without touching a real board database.
+// round-trip without touching a real board database. Capture contract tests
+// prove a pasted session attachment reaches the existing attach_file command
+// path with exact bytes and metadata, and that missing, expired, unreadable, or
+// unapproved sources fail clearly without host or board-store writes.
 import assert from "node:assert/strict"
 import test from "node:test"
-import { flush, harness } from "./support/server-boundary.ts"
+import { ROOT, flush, harness } from "./support/server-boundary.ts"
 import type { EngineHandler } from "./support/server-boundary.ts"
+
+type Harness = Awaited<ReturnType<typeof harness>>
+
+function assertNoHostMutations(h: Harness): void {
+    assert.deepEqual(h.storage.sets, [])
+    assert.deepEqual(h.storage.removes, [])
+    assert.deepEqual(h.sessionCalls.switchAgent, [])
+    assert.deepEqual(h.sessionCalls.update, [])
+    assert.deepEqual(h.sessionCalls.remove, [])
+    assert.deepEqual(h.sessionCalls.compact, [])
+    assert.deepEqual(h.sessionCalls.wait, [])
+    assert.deepEqual(h.sessionCalls.create, [])
+    assert.deepEqual(h.sessionCalls.interrupt, [])
+    assert.deepEqual(h.sessionCalls.prompt, [])
+}
 
 type StoredAttachment = {
     id: string
@@ -236,6 +254,377 @@ test("fleet_attach still records only the session id", async () => {
         assert.deepEqual(call?.params.name, "fleet_attach")
         assert.deepEqual(call?.params.input, { id: "T-1", session: "ses_worker" })
         assert.equal(result.content, "tool output")
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("fleet_capture_attachment is registered with a required task id and optional reference", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        // Act
+        const capture = h.tool("fleet_capture_attachment")
+
+        // Assert
+        assert.deepEqual(capture.input.required, ["id"])
+        assert.deepEqual(capture.input.properties, {
+            id: { type: "string" },
+            reference: { type: "string" },
+        })
+        assert.equal(capture.input.additionalProperties, false)
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("capture guardrail: user-message bytes attach through the existing attach_file command in a generic workspace with no direct writes", async () => {
+    // Arrange
+    const h = await harness()
+    const backend = attachmentBackend()
+    h.setEngine("tool", backend.handler)
+    const content = Buffer.from("pasted screenshot").toString("base64")
+    const decoy = Buffer.from("assistant decoy").toString("base64")
+    h.behavior.context = async () => [
+        {
+            type: "user",
+            text: "@pasted-image-1.png",
+            files: [
+                {
+                    data: content,
+                    mime: "image/png",
+                    source: { type: "inline" },
+                    name: "pasted-image-1.png",
+                    mention: { text: "@pasted-image-1.png" },
+                },
+            ],
+        },
+        {
+            type: "assistant",
+            text: "ignored assistant file",
+            files: [
+                {
+                    data: decoy,
+                    mime: "image/png",
+                    source: { type: "inline" },
+                    name: "pasted-image-1.png",
+                },
+            ],
+        },
+    ]
+    try {
+        // Act
+        const result = await h
+            .tool("fleet_capture_attachment")
+            .execute({ id: "T-1", reference: "@pasted-image-1.png" }, { sessionID: "ses_main" })
+
+        // Assert
+        assert.equal(h.engineCalls.length, 1)
+        const call = h.engineCalls[0]
+        assert.equal(call?.method, "tool")
+        assert.equal(call?.root, ROOT)
+        assert.deepEqual(call?.params, {
+            name: "fleet_attach_file",
+            input: {
+                id: "T-1",
+                file_name: "pasted-image-1.png",
+                media_type: "image/png",
+                content,
+            },
+            session: "ses_main",
+        })
+        assert.deepEqual(h.sessionCalls.context, ["ses_main"])
+        assertNoHostMutations(h)
+        const attachment = JSON.parse(result.content) as StoredAttachment
+        assert.equal(attachment.original_file_name, "pasted-image-1.png")
+        assert.equal(attachment.media_type, "image/png")
+        assert.equal(attachment.byte_size, Buffer.from("pasted screenshot").length)
+        assert.equal(backend.files.get(attachment.id), content)
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("fleet_capture_attachment attaches the most recent user attachment when reference is omitted", async () => {
+    // Arrange
+    const h = await harness()
+    const backend = attachmentBackend()
+    h.setEngine("tool", backend.handler)
+    const imageBytes = Buffer.from("older image").toString("base64")
+    const fileBytes = Buffer.from("newer notes").toString("base64")
+    h.behavior.context = async () => [
+        {
+            type: "user",
+            text: "@older.png",
+            files: [
+                {
+                    data: imageBytes,
+                    mime: "image/png",
+                    source: { type: "inline" },
+                    name: "older.png",
+                },
+            ],
+        },
+        {
+            type: "user",
+            text: "@notes.txt",
+            files: [
+                {
+                    data: fileBytes,
+                    mime: "TEXT/PLAIN",
+                    source: { type: "uri", uri: "file:///workspace/notes.txt" },
+                    name: "notes.txt",
+                },
+            ],
+        },
+    ]
+    try {
+        // Act
+        const result = await h.tool("fleet_capture_attachment").execute({ id: "T-2" }, { sessionID: "ses_main" })
+
+        // Assert
+        const call = h.engineCalls.find((entry) => entry.method === "tool")
+        assert.deepEqual(call?.params, {
+            name: "fleet_attach_file",
+            input: {
+                id: "T-2",
+                file_name: "notes.txt",
+                media_type: "text/plain",
+                content: fileBytes,
+            },
+            session: "ses_main",
+        })
+        assertNoHostMutations(h)
+        const attachment = JSON.parse(result.content) as StoredAttachment
+        assert.equal(attachment.original_file_name, "notes.txt")
+        assert.equal(attachment.media_type, "text/plain")
+        assert.equal(backend.files.get(attachment.id), fileBytes)
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("fleet_capture_attachment reports an unknown reference clearly without calling the board command", async () => {
+    // Arrange
+    const h = await harness()
+    h.behavior.context = async () => [
+        {
+            type: "user",
+            text: "@present.png",
+            files: [
+                {
+                    data: Buffer.from("present").toString("base64"),
+                    mime: "image/png",
+                    source: { type: "inline" },
+                    name: "present.png",
+                },
+            ],
+        },
+    ]
+    try {
+        // Act
+        const result = await h
+            .tool("fleet_capture_attachment")
+            .execute({ id: "T-1", reference: "@missing.png" }, { sessionID: "ses_main" })
+
+        // Assert
+        assert.equal(result.content.startsWith("fleet error:"), false)
+        assert.deepEqual(JSON.parse(result.content), {
+            ok: false,
+            error: {
+                code: "attachment_not_found",
+                message: 'no pasted or attached file matches "missing.png" in the current session',
+            },
+        })
+        assert.equal(h.engineCalls.length, 0)
+        assert.deepEqual(h.sessionCalls.context, ["ses_main"])
+        assertNoHostMutations(h)
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("fleet_capture_attachment reports an expired uri-only attachment without leaking the path", async () => {
+    // Arrange
+    const h = await harness()
+    h.behavior.context = async () => [
+        {
+            type: "user",
+            text: "@expired.png",
+            files: [
+                {
+                    mime: "image/png",
+                    source: { type: "uri", uri: "file:///workspace/private/expired.png" },
+                    name: "expired.png",
+                },
+            ],
+        },
+    ]
+    try {
+        // Act
+        const result = await h
+            .tool("fleet_capture_attachment")
+            .execute({ id: "T-1", reference: "expired.png" }, { sessionID: "ses_main" })
+
+        // Assert
+        const body = JSON.parse(result.content) as {
+            ok: false
+            error: { code: string; message: string }
+        }
+        assert.equal(result.content.startsWith("fleet error:"), false)
+        assert.equal(body.ok, false)
+        assert.equal(body.error.code, "attachment_unavailable")
+        assert.match(body.error.message, /expired or been stored only as a path/)
+        assert.equal(body.error.message.includes("file:///"), false)
+        assert.equal(h.engineCalls.length, 0)
+        assert.deepEqual(h.sessionCalls.context, ["ses_main"])
+        assertNoHostMutations(h)
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("fleet_capture_attachment rejects an unapproved path source without reading it", async () => {
+    // Arrange
+    const h = await harness()
+    h.behavior.context = async () => [
+        {
+            type: "user",
+            text: "@secret.png",
+            files: [
+                {
+                    data: Buffer.from("secret").toString("base64"),
+                    mime: "image/png",
+                    source: { type: "path", uri: "file:///workspace/secret.png" },
+                    name: "secret.png",
+                },
+            ],
+        },
+    ]
+    try {
+        // Act
+        const result = await h
+            .tool("fleet_capture_attachment")
+            .execute({ id: "T-1", reference: "secret.png" }, { sessionID: "ses_main" })
+
+        // Assert
+        const body = JSON.parse(result.content) as {
+            ok: false
+            error: { code: string; message: string }
+        }
+        assert.equal(body.error.code, "attachment_source_not_approved")
+        assert.equal(body.error.message.includes("secret.png"), false)
+        assert.equal(h.engineCalls.length, 0)
+        assert.deepEqual(h.sessionCalls.context, ["ses_main"])
+        assertNoHostMutations(h)
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("fleet_capture_attachment rejects a missing task id before reading session context", async () => {
+    // Arrange
+    const h = await harness()
+    h.behavior.context = async () => {
+        throw new Error("context must not be read")
+    }
+    try {
+        // Act
+        const result = await h.tool("fleet_capture_attachment").execute({}, { sessionID: "ses_main" })
+
+        // Assert
+        assert.deepEqual(JSON.parse(result.content), {
+            ok: false,
+            error: { code: "attachment_invalid", message: "a task id is required to attach a captured file" },
+        })
+        assert.deepEqual(h.sessionCalls.context, [])
+        assert.equal(h.engineCalls.length, 0)
+        assertNoHostMutations(h)
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("fleet_capture_attachment reports a session context failure without calling the board command", async () => {
+    // Arrange
+    const h = await harness()
+    h.behavior.context = async () => {
+        throw new Error("context read failed")
+    }
+    try {
+        // Act
+        const result = await h.tool("fleet_capture_attachment").execute({ id: "T-1" }, { sessionID: "ses_main" })
+
+        // Assert
+        assert.deepEqual(JSON.parse(result.content), {
+            ok: false,
+            error: {
+                code: "attachment_source_failed",
+                message: "could not read pasted or attached files from the current session",
+            },
+        })
+        assert.equal(h.engineCalls.length, 0)
+        assert.deepEqual(h.sessionCalls.context, ["ses_main"])
+        assertNoHostMutations(h)
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("fleet_capture_attachment surfaces a board command failure as a structured error", async () => {
+    // Arrange
+    const h = await harness()
+    h.setEngine("tool", () => {
+        throw new Error("board unavailable")
+    })
+    const content = Buffer.from("pasted image").toString("base64")
+    h.behavior.context = async () => [
+        {
+            type: "user",
+            text: "@shot.png",
+            files: [
+                {
+                    data: content,
+                    mime: "image/png",
+                    source: { type: "inline" },
+                    name: "shot.png",
+                },
+            ],
+        },
+    ]
+    try {
+        // Act
+        const result = await h
+            .tool("fleet_capture_attachment")
+            .execute({ id: "T-1", reference: "@shot.png" }, { sessionID: "ses_main" })
+
+        // Assert
+        const body = JSON.parse(result.content) as {
+            ok: false
+            error: { code: string; message: string }
+        }
+        assert.equal(result.content.startsWith("fleet error:"), false)
+        assert.equal(body.error.code, "attachment_command_failed")
+        assert.equal(body.error.message, "could not attach shot.png: board unavailable")
+        assert.equal(h.engineCalls.length, 1)
+        const call = h.engineCalls[0]
+        assert.equal(call?.method, "tool")
+        assert.deepEqual(call?.params, {
+            name: "fleet_attach_file",
+            input: { id: "T-1", file_name: "shot.png", media_type: "image/png", content },
+            session: "ses_main",
+        })
+        assert.deepEqual(h.sessionCalls.context, ["ses_main"])
+        assertNoHostMutations(h)
     } finally {
         h.runCleanup()
         await flush()

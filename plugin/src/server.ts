@@ -1,4 +1,6 @@
 import { Plugin } from "@opencode/plugin"
+import { captureAttachment } from "./attachment-capture.ts"
+import type { BoardAttachmentCommand } from "./attachment-capture.ts"
 import { assertFleetToolAllowed } from "./fleet-guard.ts"
 import { engineFor } from "./engine.ts"
 import { createLoadingLog } from "./loading-log.ts"
@@ -10,7 +12,7 @@ import {
     requestsLoopCompaction,
 } from "./loop-policy.ts"
 import type { LoopDecision } from "./loop-policy.ts"
-import { createSessionClient, nodeClock, nodeEnginePorts, nodeIds } from "./ports.ts"
+import { createSessionAttachmentSource, createSessionClient, nodeClock, nodeEnginePorts, nodeIds } from "./ports.ts"
 import type { EngineClock, PluginFilesystem, PluginIds, SessionForm, SessionHost, SessionRecord } from "./ports.ts"
 import {
     LOOP_AGENT,
@@ -1113,27 +1115,31 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         throw new Error(`fleet tool session ${requestSession} has no project root`)
     }
 
-    const toolResult = async (method: string, params: JsonObject, session?: string): Promise<{ content: string }> => {
+    const toolResult = async (
+        method: string,
+        params: JsonObject,
+        requestSession?: string,
+    ): Promise<{ content: string }> => {
         const started = deps.clock.now()
         let projectRoot: string = root
         const name = method
         try {
-            projectRoot = await sessionRoot(session)
-            loading(projectRoot, "tool_start", { method: name, session })
+            projectRoot = await sessionRoot(requestSession)
+            loading(projectRoot, "tool_start", { method: name, session: requestSession })
             if (name === "fleet_pause" || name === "fleet_resume") {
                 const result =
                     name === "fleet_pause"
                         ? await pauseFleet(
                               projectRoot,
                               typeof params.reason === "string" ? params.reason : undefined,
-                              session,
+                              requestSession,
                               true,
                           )
                         : await resumeFleet(projectRoot)
                 const content = JSON.stringify(result)
                 loading(projectRoot, "tool_end", {
                     method: name,
-                    session,
+                    session: requestSession,
                     ok: true,
                     duration_ms: deps.clock.now() - started,
                     content_chars: content.length,
@@ -1159,7 +1165,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                     const content = JSON.stringify({ action: "error", reason: message(error) })
                     loading(projectRoot, "tool_end", {
                         method: name,
-                        session,
+                        session: requestSession,
                         ok: false,
                         duration_ms: deps.clock.now() - started,
                         content_chars: content.length,
@@ -1177,10 +1183,48 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 })
                 loading(projectRoot, "tool_end", {
                     method: name,
-                    session,
+                    session: requestSession,
                     ok: true,
                     duration_ms: deps.clock.now() - started,
                     content_chars: content.length,
+                })
+                return { content }
+            }
+            if (name === "fleet_capture_attachment") {
+                const taskId = typeof params.id === "string" ? params.id : ""
+                const reference = typeof params.reference === "string" ? params.reference : undefined
+                const command: BoardAttachmentCommand = {
+                    async attachFile(input) {
+                        const result = await deps.engine(projectRoot).call<{ content?: string }>(
+                            "tool",
+                            {
+                                name: "fleet_attach_file",
+                                input: {
+                                    id: input.task_id,
+                                    file_name: input.file_name,
+                                    media_type: input.media_type,
+                                    content: input.content_base64,
+                                },
+                                session: requestSession,
+                            },
+                            projectRoot,
+                        )
+                        return { content: result.content }
+                    },
+                }
+                const result = await captureAttachment(
+                    createSessionAttachmentSource(session, String(requestSession)),
+                    command,
+                    { task_id: taskId, reference },
+                )
+                const content = result.ok ? result.content : JSON.stringify({ ok: false, error: result.error })
+                loading(projectRoot, "tool_end", {
+                    method: name,
+                    session: requestSession,
+                    ok: result.ok,
+                    duration_ms: deps.clock.now() - started,
+                    content_chars: content.length,
+                    ...(result.ok ? {} : { error: result.error.code }),
                 })
                 return { content }
             }
@@ -1189,14 +1233,14 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 {
                     name,
                     input: params,
-                    session,
+                    session: requestSession,
                 },
                 projectRoot,
             )
             const content = result.content ?? ""
             loading(projectRoot, "tool_end", {
                 method: name,
-                session,
+                session: requestSession,
                 ok: true,
                 duration_ms: deps.clock.now() - started,
                 content_chars: content.length,
@@ -1205,7 +1249,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         } catch (error) {
             loading(projectRoot, "tool_end", {
                 method: name,
-                session,
+                session: requestSession,
                 ok: false,
                 duration_ms: deps.clock.now() - started,
                 error: message(error),
@@ -1843,6 +1887,14 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 ["id", "file_name", "media_type", "content"],
             ),
             execute: runTool("fleet_attach_file"),
+        })
+
+        editor.add({
+            name: "fleet_capture_attachment",
+            description:
+                "Capture a pasted or attached file from the current OpenCode session's user messages and attach it to a task through the board attachment command. Matches an optional filename or mention (for example @pasted-image-1.png or [Image 1]); omits the reference to use the most recent file. Only embedded bytes from approved session attachments are read, never arbitrary filesystem paths. Missing, expired, or path-only attachments return a clear error without blocking other work.",
+            input: schema({ id: { type: "string" }, reference: { type: "string" } }, ["id"]),
+            execute: runTool("fleet_capture_attachment"),
         })
 
         editor.add({

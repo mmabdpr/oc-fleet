@@ -31,6 +31,7 @@ builds the fixture.
 | `EnginePorts`                     | `nodeEnginePorts`     | n/a (composition contract)                                                                                 | `engine-ports.ts`   |
 | `SessionQuery` / `SessionCommand` | `createSessionClient` | `memorySessionClient`; `sessionHostFixture` host fixture; `deniedSessionHost` crash double                 | `session-client.ts` |
 | `PsychoscriptRpcTransport`        | Psychoscript host adapter (`Server.RpcAsync`) | `createMemoryRpcTransport`; `createPsychoscriptHostFixture` host fixture; `createFailingRpcHostFixture` / `failingRpcServer`, `createFailingLayoutHostFixture` command failure doubles | `psychoscript.ts`   |
+| `AttachmentSource`                | `createSessionAttachmentSource` | Empty-context missing case; uri-only expired-metadata case; rejected-context unreadable failure | `attachment-source.ts` |
 
 The real process and filesystem cases are thin true external-boundary checks.
 They prove the adapter and our understanding of the platform; the port
