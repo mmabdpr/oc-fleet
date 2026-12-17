@@ -29,18 +29,20 @@ const { pureCoreBoundaryRules } = (await import(boundaryConfigUrl)) as {
     pureCoreBoundaryRules: Linter.RulesRecord
 }
 
-function collectSourceModules(directory: string): string[] {
+function collectSourceModules(directory: string, extensions: readonly string[] = [".ts", ".tsx"]): string[] {
     // Walk recursively so a module in a subdirectory cannot escape the
     // classification guard.
     return readdirSync(directory, { encoding: "utf8", recursive: true })
         .map((name) => name.replaceAll(sep, "/"))
-        .filter((name) => name.endsWith(".ts") || name.endsWith(".tsx"))
+        .filter((name) => extensions.some((extension) => name.endsWith(extension)))
         .sort()
 }
 
 function sourceModules(): string[] {
-    const directory = fileURLToPath(new URL("../src/", import.meta.url))
-    return collectSourceModules(directory).map((name) => `src/${name}`)
+    const pluginRoot = fileURLToPath(new URL("../", import.meta.url))
+    const source = collectSourceModules(join(pluginRoot, "src")).map((name) => `src/${name}`)
+    const gui = collectSourceModules(join(pluginRoot, "gui"), [".js"]).map((name) => `gui/${name}`)
+    return [...source, ...gui].sort()
 }
 
 function verifyBoundarySpecifier(source: string): Linter.LintMessage[] {
@@ -61,6 +63,25 @@ test("every source module is classified as pure core or an adapter", () => {
 
     // Assert
     assert.deepEqual(sortedClassified, modules)
+})
+
+// Boundary kind (R-0003): contract guardrail over packaged zero-build modules.
+// The ESPree boundary rules catch ESM imports; these Psychoscript modules use
+// CommonJS, so this guard also pins that pure-core GUI files cannot pull in
+// host packages, Node builtins, ambient globals, or store/filesystem access.
+test("pure-core Psychoscript modules contain no host, Node, or store access", () => {
+    // Arrange
+    const pluginRoot = fileURLToPath(new URL("../", import.meta.url))
+    const pureCoreGui = manifest.pureCore.filter((module) => module.startsWith("gui/"))
+    const forbidden =
+        /\brequire\s*\(|^\s*(?:import|export)\b|\bglobalThis\b|\bprocess\b|\bfetch\s*\(|\bStore\b|\bsqlite\b|\bwriteFile\b/m
+
+    // Act
+    const violations = pureCoreGui.filter((module) => forbidden.test(readFileSync(join(pluginRoot, module), "utf8")))
+
+    // Assert
+    assert.ok(pureCoreGui.length > 0)
+    assert.deepEqual(violations, [])
 })
 
 test("the source walk covers modules in subdirectories", (t) => {

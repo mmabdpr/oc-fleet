@@ -15,7 +15,9 @@
     "src/tui-view.ts",
     "src/ui-actions.ts",
     "src/ui-model.ts",
-    "src/version-label.ts"
+    "src/version-label.ts",
+    "gui/bridge.js",
+    "gui/shell.js"
   ],
   "adapters": [
     "src/engine.ts",
@@ -28,6 +30,8 @@
     "src/rpc.ts",
     "src/server.ts",
     "src/tui.tsx",
-    "src/version.ts"
+    "src/version.ts",
+    "gui/host.js",
+    "gui/init.js"
   ]
 }

@@ -1,0 +1,181 @@
+/* global module */
+
+function initialShellState() {
+    return {
+        phase: "idle",
+        directory: "",
+        initialized: false,
+        loop: null,
+        notice: "",
+        error: "",
+        busy: false,
+        version: 0,
+    }
+}
+
+function failureMessage(error) {
+    return error instanceof Error ? error.message : String(error)
+}
+
+function beginRefresh(state, directory) {
+    return { ...state, phase: "loading", directory, notice: "", error: "", version: state.version + 1 }
+}
+
+function completeRefresh(state, initialized, loop) {
+    return { ...state, phase: "ready", initialized, loop, notice: "", error: "", version: state.version + 1 }
+}
+
+function failRefresh(state, message) {
+    return { ...state, phase: "error", notice: "", error: message, version: state.version + 1 }
+}
+
+function beginAction(state) {
+    return { ...state, busy: true, notice: "", error: "", version: state.version + 1 }
+}
+
+function completeAction(state, notice) {
+    return { ...state, busy: false, notice, error: "", version: state.version + 1 }
+}
+
+function failAction(state, message) {
+    return { ...state, busy: false, notice: "", error: message, version: state.version + 1 }
+}
+
+function tickNotice(result) {
+    if (result.started) {
+        return result.session ? `tick started (${result.session})` : "tick started"
+    }
+    return result.reason || "tick was not started"
+}
+
+function actionGuard(state) {
+    if (state.directory.length === 0) {
+        return { allowed: false, reason: "no workspace folder is available" }
+    }
+    if (state.busy) {
+        return { allowed: false, reason: "" }
+    }
+    return { allowed: true }
+}
+
+function createShellController(ports) {
+    if (!ports || typeof ports.onChange !== "function") {
+        throw new TypeError("fleet shell requires bridge query/command ports and an onChange callback")
+    }
+    const bridge = ports.bridge
+    if (!bridge || !bridge.query || !bridge.command) {
+        throw new TypeError("fleet shell requires bridge query/command ports and an onChange callback")
+    }
+    const onChange = ports.onChange
+    let state = initialShellState()
+
+    // Publish applies every transition to the current snapshot rather than to
+    // the snapshot captured when an async operation started, so overlapping
+    // refreshes and actions keep the latest directory and busy state.
+    const publish = (transition) => {
+        state = transition(state)
+        onChange(state)
+        return state
+    }
+
+    const perform = async (run) => {
+        const guarded = actionGuard(state)
+        if (!guarded.allowed) {
+            return publish((current) => (guarded.reason ? failAction(current, guarded.reason) : current))
+        }
+        const active = publish(beginAction)
+        try {
+            const notice = await run(active.directory)
+            return publish((current) => completeAction(current, notice))
+        } catch (error) {
+            return publish((current) => failAction(current, failureMessage(error)))
+        }
+    }
+
+    async function refresh(directory) {
+        const root = typeof directory === "string" ? directory.trim() : ""
+        if (root.length === 0) {
+            return publish((current) => failRefresh(current, "no workspace folder is available"))
+        }
+        publish((current) => beginRefresh(current, root))
+        try {
+            const ensured = await bridge.command.ensure(root)
+            const loop = await bridge.query.loop(root)
+            return publish((current) => completeRefresh(current, ensured.initialized === true, loop))
+        } catch (error) {
+            return publish((current) => failRefresh(current, failureMessage(error)))
+        }
+    }
+
+    return {
+        state() {
+            return state
+        },
+        refresh,
+        runTick() {
+            return perform(async (directory) => {
+                const result = await bridge.command.tick(directory, { force: true })
+                return tickNotice(result)
+            })
+        },
+        pauseFleet() {
+            return perform(async (directory) => {
+                await bridge.command.pause(directory)
+                return "fleet paused"
+            })
+        },
+        resumeFleet() {
+            return perform(async (directory) => {
+                await bridge.command.resume(directory)
+                return "fleet resumed"
+            })
+        },
+    }
+}
+
+function statusText(state) {
+    if (state.phase === "idle") {
+        return "Open a session to inspect the fleet board."
+    }
+    if (state.phase === "loading") {
+        return "Loading fleet…"
+    }
+    if (state.phase === "error") {
+        return state.error
+    }
+    return state.initialized
+        ? "Fleet board ready."
+        : "Fleet is not initialized in this workspace. Run /fleet init to create a board."
+}
+
+function describeLoop(loop) {
+    return `Loop: ${loop.paused ? "paused" : "running"}, ${loop.ticks} ticks`
+}
+
+function panelModel(state, signalVersion) {
+    const lines = [
+        {
+            key: "status",
+            text: statusText(state),
+            color: state.phase === "error" ? "status-danger" : "text-weak",
+        },
+    ]
+    if (state.loop) {
+        lines.push({ key: "loop", text: describeLoop(state.loop), color: "text-weak" })
+    }
+    if (state.error && state.phase !== "error") {
+        lines.push({ key: "error", text: state.error, color: "status-danger" })
+    }
+    if (state.notice) {
+        lines.push({ key: "notice", text: state.notice, color: "text-weak" })
+    }
+    const canAct = !state.busy && state.phase === "ready" && state.directory.length > 0
+    return {
+        version: `${state.version}:${signalVersion}`,
+        lines,
+        busy: state.busy,
+        canAct,
+    }
+}
+
+module.exports = { createShellController, initialShellState, panelModel }
