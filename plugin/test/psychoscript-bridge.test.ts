@@ -61,7 +61,9 @@ test("the query and command method allowlists are populated", () => {
     // Assert
     assert.equal(populated, true)
     assert.ok(query.includes("status"))
+    assert.ok(query.includes("export"))
     assert.ok(command.includes("add"))
+    assert.ok(command.includes("delivery"))
 })
 
 test("the query and command method allowlists are disjoint", () => {

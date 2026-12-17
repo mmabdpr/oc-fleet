@@ -277,6 +277,46 @@ const cases: readonly ContractCase<RpcContractSubject>[] = [
         },
     },
     {
+        name: "guardrail: a query call cannot invoke the delivery write handler",
+        async run(_t, subject) {
+            // Arrange
+            const before = subject.calls().length
+            let failure: unknown
+
+            // Act
+            try {
+                subject.bridge.query.call("/repo", "delivery", { id: "del_pending" })
+            } catch (error) {
+                failure = error
+            }
+
+            // Assert
+            assert.ok(failure instanceof Error)
+            assert.match(failure.message, /query cannot invoke "delivery"/)
+            assert.equal(subject.calls().length, before)
+        },
+    },
+    {
+        name: "guardrail: a command call cannot invoke the export query",
+        async run(_t, subject) {
+            // Arrange
+            const before = subject.calls().length
+            let failure: unknown
+
+            // Act
+            try {
+                subject.bridge.command.call("/repo", "export", { archive: "fleet-backup.tgz" })
+            } catch (error) {
+                failure = error
+            }
+
+            // Assert
+            assert.ok(failure instanceof Error)
+            assert.match(failure.message, /command cannot invoke "export"/)
+            assert.equal(subject.calls().length, before)
+        },
+    },
+    {
         name: "guardrail: a command call cannot invoke a query handler",
         async run(_t, subject) {
             // Arrange

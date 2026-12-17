@@ -16,10 +16,14 @@ export function psychoscriptPath(name: string): string {
 
 export type LoadPsychoscriptOptions = {
     modules?: Readonly<Record<string, unknown>>
+    globals?: Readonly<Record<string, unknown>>
 }
 
 export function loadPsychoscript<T>(entryPath: string, options: LoadPsychoscriptOptions = {}): T {
     const cache = new Map<string, { exports: unknown }>()
+    const globalNames = Object.keys(options.globals ?? {})
+    const globalValues = globalNames.map((name) => options.globals?.[name])
+    const parameters = ["exports", "require", "module", "__filename", "__dirname", ...globalNames]
     const load = (filePath: string): unknown => {
         const resolved = resolve(filePath)
         const cached = cache.get(resolved)
@@ -27,7 +31,7 @@ export function loadPsychoscript<T>(entryPath: string, options: LoadPsychoscript
         const module = { exports: {} }
         cache.set(resolved, module)
         const source = readFileSync(resolved, "utf8")
-        const wrapper = vm.compileFunction(source, ["exports", "require", "module", "__filename", "__dirname"], {
+        const wrapper = vm.compileFunction(source, parameters, {
             filename: resolved,
         })
         const requireFromModule = (specifier: string): unknown => {
@@ -40,7 +44,7 @@ export function loadPsychoscript<T>(entryPath: string, options: LoadPsychoscript
             }
             throw new Error(`unexpected require("${specifier}") from ${resolved}`)
         }
-        wrapper(module.exports, requireFromModule, module, resolved, dirname(resolved))
+        wrapper(module.exports, requireFromModule, module, resolved, dirname(resolved), ...globalValues)
         return module.exports
     }
     return load(entryPath) as T
@@ -471,17 +475,6 @@ export function createFakeTask(): FakeTask {
                 if (callback) await callback()
             }
         },
-    }
-}
-
-export function withGlobalPsychoscriptTask<T>(task: { spawn(callback: () => unknown): unknown }, run: () => T): T {
-    const globals = globalThis as { task?: unknown }
-    const previous = globals.task
-    globals.task = task
-    try {
-        return run()
-    } finally {
-        globals.task = previous
     }
 }
 

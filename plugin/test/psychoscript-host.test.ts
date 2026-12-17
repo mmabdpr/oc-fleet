@@ -11,7 +11,6 @@ import {
     loadPsychoscript,
     psychoscriptPath,
     PsychoscriptHostUnavailableError,
-    withGlobalPsychoscriptTask,
     type FakeTask,
     type FakeUiNode,
     type FakeView,
@@ -34,16 +33,22 @@ type WindowHalf = {
     setup(ctx: PsychoscriptHostContext): void
 }
 
-const windowHalf = loadPsychoscript<WindowHalf>(psychoscriptPath("init.js"), {
-    modules: {
-        "@opencode/plugin": {
-            defineWindow(setup: (ctx: PsychoscriptHostContext) => void): WindowHalf {
-                return { kind: "window", setup }
+// The installed Psychoscript VM exposes bare globals declared by the host
+// contract (`task`) and has no Node `globalThis`. Match that scope by passing
+// `task` as a bare global and shadowing `globalThis` with undefined.
+function loadWindowHalf(task: FakeTask["task"]): WindowHalf {
+    return loadPsychoscript<WindowHalf>(psychoscriptPath("init.js"), {
+        modules: {
+            "@opencode/plugin": {
+                defineWindow(setup: (ctx: PsychoscriptHostContext) => void): WindowHalf {
+                    return { kind: "window", setup }
+                },
             },
+            "@opencode/ui": createFakeUi(),
         },
-        "@opencode/ui": createFakeUi(),
-    },
-})
+        globals: { task, globalThis: undefined },
+    })
+}
 
 function startPlugin(
     fixture: PsychoscriptHostFixture = createPsychoscriptHostFixture(),
@@ -54,7 +59,7 @@ function startPlugin(
     panel: PsychoscriptPanelSpec
     command: PsychoscriptCommandSpec
 } {
-    withGlobalPsychoscriptTask(taskFixture.task, () => windowHalf.setup(fixture.ctx))
+    loadWindowHalf(taskFixture.task).setup(fixture.ctx)
     const panel = fixture.panels[0]
     const command = fixture.commands[0]
     if (!panel || !command) throw new Error("plugin did not register its panel and command")
@@ -122,13 +127,13 @@ test("the plugin registers one panel and one command for every session layout", 
             keywords: "fleet board tasks",
             section: "session",
             slash: { name: "fleet" },
-            requiresSession: true,
+            requiresSession: undefined,
         },
     )
 })
 
-test("the palette command toggles the Fleet panel through the Layout service", () => {
-    // Arrange
+test("the palette command toggles the Fleet panel in the Inbox layout with no routed session", () => {
+    // Arrange: the fixture starts with no routed session, as in the Inbox layout.
     const { fixture, task, command } = startPlugin()
 
     // Act

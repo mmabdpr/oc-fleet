@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-require-imports -- Psychoscript modules are zero-build CommonJS */
-/* global module, require */
+/* global module, require, task */
 
 const plugin = require("@opencode/plugin")
 const ui = require("@opencode/ui")
@@ -8,7 +8,7 @@ const { createPsychoscriptHost, COMMAND_ID, PANEL_ID } = require("./host")
 const { createShellController, panelModel } = require("./shell")
 
 module.exports = plugin.defineWindow((ctx) => {
-    const host = createPsychoscriptHost(ctx, ui, globalThis.task)
+    const host = createPsychoscriptHost(ctx, ui, task)
     const bridge = createRpcBridge({ transport: host.transport })
     const controller = createShellController({
         bridge,
@@ -30,7 +30,6 @@ module.exports = plugin.defineWindow((ctx) => {
         keywords: "fleet board tasks",
         section: "session",
         slash: { name: "fleet" },
-        requiresSession: true,
         run: () => {
             host.togglePanel()
         },
