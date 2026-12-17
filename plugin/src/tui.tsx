@@ -472,9 +472,11 @@ function BoardPanel(props: {
                     <text fg={accent} onMouseDown={controller.closeDetail}>
                         [ ← back ]
                     </text>
+                    {/* Host dialogs dismiss on the release that follows a press, so
+                        dialog-opening controls trigger on mouse release. */}
                     <text
                         fg={muted}
-                        onMouseDown={() => {
+                        onMouseUp={() => {
                             void panel.actOn(board().detail!)
                         }}
                     >
@@ -594,19 +596,19 @@ function BoardPanel(props: {
                         </text>
                         <text
                             fg={muted}
-                            onMouseDown={() => {
+                            onMouseUp={() => {
                                 const task = currentTask()
                                 if (task) void panel.actOn(task)
                             }}
                         >
                             [ actions ]
                         </text>
-                        <text fg={muted} onMouseDown={() => void panel.filter()}>
+                        <text fg={muted} onMouseUp={() => void panel.filter()}>
                             {line(`[ filter${board().query ? `: ${truncate(board().query, 24)}` : ""} ]`)}
                         </text>
                         <text
                             fg={muted}
-                            onMouseDown={() =>
+                            onMouseUp={() =>
                                 void chooseFleetCommand(api(), currentTask(), "tui", () => controller.refresh())
                             }
                         >
