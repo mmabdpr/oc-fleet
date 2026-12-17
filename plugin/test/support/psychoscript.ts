@@ -547,11 +547,18 @@ export type FakeUi = {
 }
 
 export function createFakeUi(): FakeUi {
+    // The real @opencode/ui node constructors return immutable nodes. Freezing
+    // the double surfaces any post-construction node mutation as a failure.
+    const node = (value: FakeUiNode): FakeUiNode => {
+        if (value.children) Object.freeze(value.children)
+        Object.freeze(value.props)
+        return Object.freeze(value)
+    }
     return {
-        col: (props, children) => ({ type: "col", props, children }),
-        row: (props, children) => ({ type: "row", props, children }),
-        text: (text, props) => ({ type: "text", props, text }),
-        button: (props) => ({ type: "button", props }),
+        col: (props, children) => node({ type: "col", props, children }),
+        row: (props, children) => node({ type: "row", props, children }),
+        text: (text, props) => node({ type: "text", props, text }),
+        button: (props) => node({ type: "button", props }),
     }
 }
 

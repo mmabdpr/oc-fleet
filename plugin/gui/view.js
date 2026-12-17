@@ -102,25 +102,26 @@ function statusLines(ui, view, model, handlers) {
 }
 
 function columnNode(ui, view, column, handlers) {
-    const children = [
-        ui.row({ key: `fleet-column-header-${column.id}`, w: "full", gap: 4, align: "center", wrap: true }, [
-            txt(ui, `fleet-column-title-${column.id}`, column.title, 13, "text-base"),
-            btn(ui, view, `fleet-sort-${column.id}`, column.sortLabel, "ghost", false, false, () =>
-                handlers.chooseSort(column.id),
-            ),
-            txt(ui, `fleet-column-count-${column.id}`, column.countText, 11, "text-weak"),
-        ]),
+    const headerChildren = [
+        txt(ui, `fleet-column-title-${column.id}`, column.title, 13, "text-base"),
+        btn(ui, view, `fleet-sort-${column.id}`, column.sortLabel, "ghost", false, false, () =>
+            handlers.chooseSort(column.id),
+        ),
     ]
     if (column.hasSort) {
-        const header = children[0]
-        header.children.splice(
-            2,
-            0,
+        headerChildren.push(
             btn(ui, view, `fleet-sort-flip-${column.id}`, column.direction, "ghost", false, false, () =>
                 handlers.flipSort(column.id),
             ),
         )
     }
+    headerChildren.push(txt(ui, `fleet-column-count-${column.id}`, column.countText, 11, "text-weak"))
+    const children = [
+        ui.row(
+            { key: `fleet-column-header-${column.id}`, w: "full", gap: 4, align: "center", wrap: true },
+            headerChildren,
+        ),
+    ]
     if (column.loading) {
         children.push(txt(ui, `fleet-column-loading-${column.id}`, "loading…", 11, "text-weak"))
     }

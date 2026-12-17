@@ -361,6 +361,23 @@ const cases: ContractCase<BoardUiSubject>[] = [
         },
     },
     {
+        name: "renders sorted column headers with the flip control between the sort and count nodes",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+
+            // Act
+            const rendered = subject.render(fullModel, handlers)
+
+            // Assert
+            const header = findUiNode(rendered.node, "fleet-column-header-ready")
+            assert.deepEqual(
+                header?.children?.map((child) => child.props.key),
+                ["fleet-column-title-ready", "fleet-sort-ready", "fleet-sort-flip-ready", "fleet-column-count-ready"],
+            )
+        },
+    },
+    {
         name: "renders unsorted column controls without a flip control",
         run(_t, subject) {
             // Arrange

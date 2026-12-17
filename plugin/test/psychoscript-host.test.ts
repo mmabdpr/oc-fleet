@@ -12,7 +12,9 @@ import {
     loadPsychoscript,
     psychoscriptPath,
     PsychoscriptHostUnavailableError,
+    type BoardModel,
     type BoardTask,
+    type BoardViewHandlers,
     type FakeHostResponse,
     type FakeTask,
     type FakeUiNode,
@@ -28,12 +30,13 @@ import {
     type RpcCallRecord,
 } from "./support/psychoscript.ts"
 
-// Boundary kind (R-0003): true external-boundary integration against the
-// pinned Psychoscript host contract. The host fixture models the documented
-// host surface (defineWindow, ctx services, AddPanel/AddCommand/AddDialog,
-// Layout, Dialog, Tabs, Toast, Server, signal, task) without importing or
-// mocking unowned host types. Inner model, controller, and view behavior is
-// exercised separately with owned ports and contract tests.
+// Boundary kind (R-0003): contract tests for the host adapter and composition
+// root against the pinned Psychoscript host fixture. The real @opencode/ui and
+// Psychoscript window host exist only inside OpenCode Desktop, so this suite
+// checks the documented host contract (registration, layout routing, RPC
+// request shape, host adapter ports, and failure doubles) rather than launching
+// a real Desktop host. Controller and view semantics are covered separately by
+// collaboration tests through owned ports and the @opencode/ui contract suite.
 
 type WindowHalf = {
     kind: "window"
@@ -88,6 +91,17 @@ function startPlugin(
 
 const props: PsychoscriptPanelProps = { sessionId: "ses_main", directory: "/repo" }
 const routed: { id: string; directory: string } = { id: "ses_main", directory: "/repo" }
+const hostModule = loadPsychoscript<HostModule>(psychoscriptPath("host.js"))
+
+async function startedPlugin(
+    fixture: PsychoscriptHostFixture = createPsychoscriptHostFixture(),
+    taskFixture: FakeTask = createFakeTask(),
+): Promise<ReturnType<typeof startPlugin>> {
+    const plugin = startPlugin(fixture, taskFixture)
+    plugin.panel.onFocus?.(props)
+    await taskFixture.runAll()
+    return plugin
+}
 
 function renderedNode(panel: PsychoscriptPanelSpec, view: FakeView = createFakeView().view): FakeUiNode {
     const node = panel.render(view, props)
@@ -107,6 +121,24 @@ async function activateButton(
     if (typeof onPress !== "function") throw new Error(`missing button handler: ${key}`)
     onPress()
     await task.runAll()
+}
+
+async function runCommand(command: PsychoscriptCommandSpec, task: FakeTask): Promise<void> {
+    command.run()
+    await task.runAll()
+}
+
+async function emitRoutedSession(
+    fixture: PsychoscriptHostFixture,
+    task: FakeTask,
+    session: { id: string; directory: string } | null,
+): Promise<void> {
+    fixture.emitRouted(session)
+    await task.runAll()
+}
+
+function rpcMethods(fixture: PsychoscriptHostFixture): string[] {
+    return fixture.rpcCalls.map((call) => (call.method === "call" ? String(call.input.method) : call.method))
 }
 
 function rpcWith(overrides: Record<string, unknown>): HostFixtureOptions["rpc"] {
@@ -243,8 +275,7 @@ test("the generic workspace command opens the side panel and loads the board thr
     )
 
     // Act
-    command("open").run()
-    await task.runAll()
+    await runCommand(command("open"), task)
 
     // Assert
     assert.deepEqual(fixture.layoutOpenCalls, [
@@ -280,8 +311,7 @@ test("an Inbox routed session without a shell tab falls back to the layout-indep
     const { fixture, task, command } = startPlugin(createPsychoscriptHostFixture({ routed, narrow: false, tabs: [] }))
 
     // Act
-    command("open").run()
-    await task.runAll()
+    await runCommand(command("open"), task)
 
     // Assert
     assert.deepEqual(fixture.layoutOpenCalls, [])
@@ -299,8 +329,7 @@ test("a narrow layout routes the board to the popup even when a shell tab exists
     )
 
     // Act
-    command("open").run()
-    await task.runAll()
+    await runCommand(command("open"), task)
 
     // Assert
     assert.equal(fixture.layoutOpenCalls.length, 0)
@@ -325,10 +354,6 @@ test("the idle panel renders board controls through the host UI adapter", () => 
     assert.equal(findUiNode(node, "fleet-directory")?.text, "/repo")
     assert.equal(findUiNode(node, "fleet-refresh")?.props.disabled, false)
     assert.equal(findUiNode(node, "fleet-run")?.props.disabled, true)
-    assert.equal(findUiNode(node, "fleet-pause")?.props.disabled, true)
-    assert.equal(findUiNode(node, "fleet-resume")?.props.disabled, true)
-    assert.equal(findUiNode(node, "fleet-sync")?.props.pressed, true)
-    assert.equal(findUiNode(node, "fleet-sync")?.props.text, "Sync: on")
     assert.equal(findUiNode(node, "fleet-column-loading-ready")?.text, "loading…")
 })
 
@@ -343,6 +368,19 @@ test("a mobile panel render uses compact spacing", () => {
     // Assert
     assert.equal(node?.props.key, "fleet-panel")
     assert.equal(node?.props.pad, 8)
+})
+
+test("a panel render falls back to the last focused session directory when props are empty", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({ routed })
+    const { task, panel } = startPlugin(fixture)
+    await emitRoutedSession(fixture, task, routed)
+
+    // Act
+    const node = panel.render(createFakeView().view, { sessionId: "", directory: "" })
+
+    // Assert
+    assert.equal(findUiNode(node, "fleet-directory")?.text, "/repo")
 })
 
 test("focusing the panel schedules a refresh task", () => {
@@ -395,81 +433,22 @@ test("running the focus refresh ensures the workspace then loads board state thr
     assert.equal(task.queue.length, 0)
 })
 
-test("the panel renders loaded board columns and enabled controls after refresh", async () => {
+test("the panel refresh button schedules a workspace refresh through the host boundary", async () => {
     // Arrange
-    const { panel, task } = startPlugin()
-    panel.onFocus?.(props)
-    await task.runAll()
-    const viewFixture = createFakeView()
-
-    // Act
-    const node = renderedNode(panel, viewFixture.view)
-
-    // Assert
-    assert.deepEqual(viewFixture.memos, [{ key: "fleet-panel", version: "4:4" }])
-    assert.equal(findUiNode(node, "fleet-counts")?.text?.includes("0 ready"), true)
-    assert.equal(findUiNode(node, "fleet-load")?.text, "load 0/1 (auto) · ok")
-    assert.equal(findUiNode(node, "fleet-tick-line")?.text?.includes("needs tick: no"), true)
-    assert.equal(findUiNode(node, "fleet-empty-ready")?.text, "No tasks")
-    assert.equal(findUiNode(node, "fleet-run")?.props.disabled, false)
-    assert.equal(findUiNode(node, "fleet-pause")?.props.disabled, false)
-    assert.equal(findUiNode(node, "fleet-resume")?.props.disabled, false)
-})
-
-test("the panel renders task cards from the read model and opens detail through the show query", async () => {
-    // Arrange
-    const fixture = createPsychoscriptHostFixture({
-        rpc: rpcWith({
-            board_tasks: { result: [sampleTask] },
-            show: { result: { ...sampleTask, acceptance: "View renders\nController dispatches command ports" } },
-        }),
-    })
-    const { panel, task } = startPlugin(fixture)
-    panel.onFocus?.(props)
-    await task.runAll()
-    const viewFixture = createFakeView()
-    const node = renderedNode(panel, viewFixture.view)
-    const card = findUiNode(node, "fleet-card-T-0001")
-    const onPress = card?.props.onPress
-
-    // Act
-    if (typeof onPress !== "function") throw new Error("card has no press handler")
-    onPress()
-    await task.runAll()
-    const detailNode = renderedNode(panel, createFakeView().view)
-
-    // Assert
-    assert.equal(findUiNode(node, "fleet-card-title-T-0001")?.text, "Migrate board view")
-    assert.ok(String(findUiNode(node, "fleet-card-flags-T-0001")?.text).includes("PR #42"))
-    assert.equal(findUiNode(detailNode, "fleet-detail-title")?.text, "Migrate board view")
-    assert.equal(findUiNode(detailNode, "fleet-detail-line-acceptance-0")?.text, "View renders")
-    assert.equal(findUiNode(detailNode, "fleet-detail-line-acceptance-1")?.text, "Controller dispatches command ports")
-    const showCall = fixture.rpcCalls.find((call) => call.method === "call" && call.input.method === "show")
-    assert.deepEqual(showCall?.input, { root: "/repo", method: "show", params: { id: "T-0001", reviews: true } })
-})
-
-test("the panel refresh button reloads the workspace through query ports", async () => {
-    // Arrange
-    const { fixture, task, panel } = startPlugin()
-    panel.onFocus?.(props)
-    await task.runAll()
+    const { fixture, task, panel } = await startedPlugin()
+    fixture.rpcCalls.length = 0
 
     // Act
     await activateButton(panel, task, "fleet-refresh")
 
     // Assert
-    assert.deepEqual(
-        fixture.rpcCalls.map((call) => call.method),
-        ["ensure", "loop", "call", "call", "loop", "ensure", "loop", "call", "call", "loop"],
-    )
-    assert.equal(fixture.signalFires(), 8)
+    assert.equal(fixture.rpcCalls[0]?.method, "ensure")
+    assert.equal(rpcMethods(fixture).includes("board_tasks"), true)
 })
 
-test("the panel Run tick button sends a forced tick command and reloads the board", async () => {
+test("the panel Run tick button sends a forced tick command through the host boundary", async () => {
     // Arrange
-    const { fixture, task, panel } = startPlugin()
-    panel.onFocus?.(props)
-    await task.runAll()
+    const { fixture, task, panel } = await startedPlugin()
     fixture.rpcCalls.length = 0
 
     // Act
@@ -482,53 +461,46 @@ test("the panel Run tick button sends a forced tick command and reloads the boar
         input: { root: "/repo", force: true },
         options: { directory: "/repo" },
     })
-    assert.equal(
-        fixture.rpcCalls.some((call) => call.input.method === "board_tasks"),
-        true,
-    )
-    assert.deepEqual(fixture.toastCalls.at(-1), { title: "tick started (ses_loop)", variant: "default" })
+    assert.equal(rpcMethods(fixture).includes("board_tasks"), true)
 })
 
-test("the panel Pause and Resume buttons send commands and toast success", async () => {
+test("the panel Pause button sends a pause command and toasts success", async () => {
     // Arrange
-    const { fixture, task, panel } = startPlugin()
-    panel.onFocus?.(props)
-    await task.runAll()
+    const { fixture, task, panel } = await startedPlugin()
     fixture.rpcCalls.length = 0
 
     // Act
     await activateButton(panel, task, "fleet-pause")
+
+    // Assert
+    assert.equal(rpcMethods(fixture).includes("pause"), true)
+    assert.deepEqual(fixture.toastCalls.at(-1), { title: "Auto ticks paused.", variant: "success" })
+})
+
+test("the panel Resume button sends a resume command and toasts success", async () => {
+    // Arrange
+    const { fixture, task, panel } = await startedPlugin()
+    fixture.rpcCalls.length = 0
+
+    // Act
     await activateButton(panel, task, "fleet-resume")
 
     // Assert
-    assert.equal(
-        fixture.rpcCalls.some((call) => call.method === "pause"),
-        true,
-    )
-    assert.equal(
-        fixture.rpcCalls.some((call) => call.method === "resume"),
-        true,
-    )
-    assert.deepEqual(
-        fixture.toastCalls.map((toast) => toast.title),
-        ["Auto ticks paused.", "Auto ticks resumed."],
-    )
+    assert.equal(rpcMethods(fixture).includes("resume"), true)
+    assert.deepEqual(fixture.toastCalls.at(-1), { title: "Auto ticks resumed.", variant: "success" })
 })
 
-test("the Add task button prompts and dispatches the add command through the command port", async () => {
+test("the Add task button prompts and dispatches the add command through the host boundary", async () => {
     // Arrange
-    let promptIndex = 0
-    const promptAnswers = ["New task", "Done when tests pass"]
+    const answers = ["New task", "Done when tests pass"]
     const fixture = createPsychoscriptHostFixture({
         dialog: {
             prompt() {
-                return promptAnswers[promptIndex++] ?? null
+                return answers.shift() ?? null
             },
         },
     })
-    const { panel, task } = startPlugin(fixture)
-    panel.onFocus?.(props)
-    await task.runAll()
+    const { task, panel } = await startedPlugin(fixture)
     fixture.rpcCalls.length = 0
     fixture.dialogCalls.length = 0
 
@@ -543,88 +515,207 @@ test("the Add task button prompts and dispatches the add command through the com
         method: "add",
         params: { title: "New task", acceptance: "Done when tests pass", ready: true },
     })
-    assert.deepEqual(fixture.toastCalls.at(-1), { title: "Task created.", variant: "success" })
 })
 
-test("the filter and sort controls update the in-process read model without write requests", async () => {
+test("the filter button prompts for a filter without sending a write request", async () => {
     // Arrange
-    let promptResponse: string | null = "migrate"
-    let selectResponse: string | null = "priority"
     const fixture = createPsychoscriptHostFixture({
-        rpc: rpcWith({ board_tasks: { result: [sampleTask] } }),
         dialog: {
             prompt() {
-                return promptResponse
-            },
-            select() {
-                return selectResponse
+                return "migrate"
             },
         },
     })
-    const { panel, task } = startPlugin(fixture)
-    panel.onFocus?.(props)
-    await task.runAll()
+    const { task, panel } = await startedPlugin(fixture)
     fixture.rpcCalls.length = 0
+    fixture.dialogCalls.length = 0
 
     // Act
     await activateButton(panel, task, "fleet-search")
-    await activateButton(panel, task, "fleet-sort-ready")
-    const node = renderedNode(panel)
-    const sortLabel = findUiNode(node, "fleet-sort-ready")?.props.text
-    promptResponse = null
-    selectResponse = null
-    await activateButton(panel, task, "fleet-sort-flip-ready")
-    await activateButton(panel, task, "fleet-sort-doing")
-    await activateButton(panel, task, "fleet-sync")
-    const finalNode = renderedNode(panel)
 
     // Assert
-    assert.equal(findUiNode(node, "fleet-clear-filter")?.type, "button")
-    assert.equal(sortLabel, "P")
-    assert.equal(findUiNode(finalNode, "fleet-sort-flip-ready")?.props.text, "↓")
-    assert.equal(findUiNode(finalNode, "fleet-sync")?.props.text, "Sync: off")
-    assert.equal(
-        fixture.rpcCalls.some((call) => call.method === "call"),
-        false,
-    )
+    assert.equal(fixture.dialogCalls.filter((call) => call.kind === "prompt").length, 1)
     assert.equal(fixture.rpcCalls.length, 0)
 })
 
-test("the view switch button toggles popup and side panel with notifications", async () => {
+test("the clear filter button updates the in-process projection without host requests", async () => {
     // Arrange
     const fixture = createPsychoscriptHostFixture({
-        routed,
-        tabs: [{ sessionId: "ses_main" }],
-        dialog: { select: () => "priority" },
+        dialog: {
+            prompt() {
+                return "worker"
+            },
+        },
     })
-    const { panel, task } = startPlugin(fixture)
-    panel.onFocus?.(props)
-    await task.runAll()
+    const { task, panel } = await startedPlugin(fixture)
+    await activateButton(panel, task, "fleet-search")
+    fixture.rpcCalls.length = 0
+    const signalFires = fixture.signalFires()
 
-    // Act: side preference toggles to popup, then back to side.
-    await activateButton(panel, task, "fleet-switch-view")
-    const firstToast = fixture.toastCalls.at(-1)
-    await activateButton(panel, task, "fleet-switch-view")
-    const secondToast = fixture.toastCalls.at(-1)
+    // Act
+    await activateButton(panel, task, "fleet-clear-filter")
 
     // Assert
-    assert.equal(
-        fixture.dialogCalls.some((call) => call.kind === "open"),
-        true,
-    )
-    assert.equal(
-        fixture.dialogCalls.some((call) => call.kind === "close"),
-        true,
-    )
-    assert.deepEqual(fixture.layoutOpenCalls.at(-1), {
-        panelId: "fleet",
-        options: { sessionId: "ses_main", transition: "default" },
-    })
-    assert.equal(firstToast?.title, "Fleet board opens as a popup.")
-    assert.equal(secondToast?.title, "Fleet board opens in the side panel.")
+    assert.equal(fixture.signalFires() > signalFires, true)
+    assert.equal(fixture.rpcCalls.length, 0)
 })
 
-test("the Rules button loads project rules into the rendered panel", async () => {
+test("the sort button opens the sort choice dialog without sending a write request", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({
+        dialog: {
+            select() {
+                return "priority"
+            },
+        },
+    })
+    const { task, panel } = await startedPlugin(fixture)
+    fixture.rpcCalls.length = 0
+    fixture.dialogCalls.length = 0
+
+    // Act
+    await activateButton(panel, task, "fleet-sort-ready")
+
+    // Assert
+    assert.equal(fixture.dialogCalls.filter((call) => call.kind === "select").length, 1)
+    assert.equal(fixture.rpcCalls.length, 0)
+})
+
+test("the flip sort button updates the in-process projection without host requests", async () => {
+    // Arrange
+    const { fixture, task, panel } = await startedPlugin()
+    fixture.rpcCalls.length = 0
+    const signalFires = fixture.signalFires()
+
+    // Act
+    await activateButton(panel, task, "fleet-sort-flip-ready")
+
+    // Assert
+    assert.equal(fixture.signalFires() > signalFires, true)
+    assert.equal(fixture.rpcCalls.length, 0)
+})
+
+test("the sync button updates the in-process projection without host requests", async () => {
+    // Arrange
+    const { fixture, task, panel } = await startedPlugin()
+    fixture.rpcCalls.length = 0
+    const signalFires = fixture.signalFires()
+
+    // Act
+    await activateButton(panel, task, "fleet-sync")
+
+    // Assert
+    assert.equal(fixture.signalFires() > signalFires, true)
+    assert.equal(fixture.rpcCalls.length, 0)
+})
+
+test("the view switch button opens the popup from the side panel and toasts", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({ routed, tabs: [{ sessionId: "ses_main" }] })
+    const { task, panel } = await startedPlugin(fixture)
+    fixture.dialogCalls.length = 0
+    fixture.toastCalls.length = 0
+
+    // Act
+    await activateButton(panel, task, "fleet-switch-view")
+
+    // Assert
+    assert.deepEqual(
+        fixture.dialogCalls.filter((call) => call.kind === "open"),
+        [{ kind: "open", id: "board", data: { sessionId: "ses_main", directory: "/repo" } }],
+    )
+    assert.deepEqual(fixture.toastCalls.at(-1), { title: "Fleet board opens as a popup.", variant: "default" })
+})
+
+test("the view switch button returns from the popup to the side panel and toasts", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({ routed, tabs: [{ sessionId: "ses_main" }] })
+    const { task, panel } = await startedPlugin(fixture)
+    await activateButton(panel, task, "fleet-switch-view")
+    fixture.dialogCalls.length = 0
+    fixture.layoutOpenCalls.length = 0
+    fixture.toastCalls.length = 0
+
+    // Act
+    await activateButton(panel, task, "fleet-switch-view")
+
+    // Assert
+    assert.deepEqual(fixture.dialogCalls, [{ kind: "close" }])
+    assert.deepEqual(fixture.layoutOpenCalls, [
+        { panelId: "fleet", options: { sessionId: "ses_main", transition: "default" } },
+    ])
+    assert.deepEqual(fixture.toastCalls.at(-1), { title: "Fleet board opens in the side panel.", variant: "default" })
+})
+
+test("the Rules button loads project rules through the query boundary", async () => {
+    // Arrange
+    const { fixture, task, panel } = await startedPlugin()
+    fixture.rpcCalls.length = 0
+
+    // Act
+    await activateButton(panel, task, "fleet-rules")
+
+    // Assert
+    assert.equal(rpcMethods(fixture).at(-1), "rules")
+})
+
+test("the rules refresh button reloads rules through the query boundary", async () => {
+    // Arrange
+    const { fixture, task, panel } = await startedPlugin()
+    await activateButton(panel, task, "fleet-rules")
+    fixture.rpcCalls.length = 0
+
+    // Act
+    await activateButton(panel, task, "fleet-rules-refresh")
+
+    // Assert
+    assert.equal(rpcMethods(fixture).at(-1), "rules")
+})
+
+test("the rules close button updates the in-process projection without host requests", async () => {
+    // Arrange
+    const { fixture, task, panel } = await startedPlugin()
+    await activateButton(panel, task, "fleet-rules")
+    fixture.rpcCalls.length = 0
+    const signalFires = fixture.signalFires()
+
+    // Act
+    await activateButton(panel, task, "fleet-rules-close")
+
+    // Assert
+    assert.equal(fixture.signalFires() > signalFires, true)
+    assert.equal(fixture.rpcCalls.length, 0)
+})
+
+test("the add rule button prompts and dispatches rule_add through the command boundary", async () => {
+    // Arrange
+    const prompts = ["Rule title", "Rule text", "src/**", "npm test"]
+    const selects = ["must", "requirement"]
+    const fixture = createPsychoscriptHostFixture({
+        dialog: {
+            prompt() {
+                return prompts.shift() ?? null
+            },
+            select() {
+                return selects.shift() ?? null
+            },
+        },
+    })
+    const { task, panel } = await startedPlugin(fixture)
+    await activateButton(panel, task, "fleet-rules")
+    fixture.rpcCalls.length = 0
+    fixture.dialogCalls.length = 0
+
+    // Act
+    await activateButton(panel, task, "fleet-rules-add")
+
+    // Assert
+    assert.equal(rpcMethods(fixture).includes("rule_add"), true)
+    assert.equal(fixture.dialogCalls.filter((call) => call.kind === "prompt").length, 4)
+    assert.equal(fixture.dialogCalls.filter((call) => call.kind === "select").length, 2)
+})
+
+test("the archive rule button confirms and dispatches rule_archive through the command boundary", async () => {
     // Arrange
     const fixture = createPsychoscriptHostFixture({
         rpc: rpcWith({
@@ -633,36 +724,188 @@ test("the Rules button loads project rules into the rendered panel", async () =>
                     rules: [
                         {
                             id: "R-0001",
-                            title: "Tests cover everything",
+                            title: "Rule",
                             severity: "must",
                             kind: "requirement",
-                            text: "100%",
+                            text: "Keep it tested",
                         },
                     ],
                 },
             },
         }),
+        dialog: { confirm: () => true },
     })
-    const { panel, task } = startPlugin(fixture)
-    panel.onFocus?.(props)
-    await task.runAll()
+    const { task, panel } = await startedPlugin(fixture)
+    await activateButton(panel, task, "fleet-rules")
+    fixture.rpcCalls.length = 0
+    fixture.dialogCalls.length = 0
 
     // Act
-    await activateButton(panel, task, "fleet-rules")
-    const node = renderedNode(panel)
+    await activateButton(panel, task, "fleet-rule-archive-R-0001")
 
     // Assert
-    assert.equal(findUiNode(node, "fleet-rules-panel")?.type, "col")
-    assert.equal(findUiNode(node, "fleet-rule-title-R-0001")?.text, "Tests cover everything")
-    assert.equal(findUiNode(node, "fleet-rule-archive-R-0001")?.type, "button")
+    assert.equal(rpcMethods(fixture).includes("rule_archive"), true)
+    assert.equal(
+        fixture.dialogCalls.some((call) => call.kind === "confirm" && call.options?.title === "Archive R-0001?"),
+        true,
+    )
 })
 
-test("the popup dialog renderer shows the same board model for the Inbox fallback", async () => {
+test("the task card press queries detail through the show boundary", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({
+        rpc: rpcWith({ board_tasks: { result: [sampleTask] } }),
+    })
+    const { task, panel } = await startedPlugin(fixture)
+    fixture.rpcCalls.length = 0
+
+    // Act
+    await activateButton(panel, task, "fleet-card-T-0001")
+
+    // Assert
+    assert.equal(
+        fixture.rpcCalls.some((call) => call.method === "call" && call.input.method === "show"),
+        true,
+    )
+})
+
+test("the detail refresh button reloads the open task through the show boundary", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({
+        rpc: rpcWith({ board_tasks: { result: [sampleTask] } }),
+    })
+    const { task, panel } = await startedPlugin(fixture)
+    await activateButton(panel, task, "fleet-card-T-0001")
+    fixture.rpcCalls.length = 0
+
+    // Act
+    await activateButton(panel, task, "fleet-detail-refresh")
+
+    // Assert
+    assert.equal(
+        fixture.rpcCalls.some((call) => call.method === "call" && call.input.method === "show"),
+        true,
+    )
+})
+
+test("the detail close button clears detail without host requests", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({
+        rpc: rpcWith({ board_tasks: { result: [sampleTask] } }),
+    })
+    const { task, panel } = await startedPlugin(fixture)
+    await activateButton(panel, task, "fleet-card-T-0001")
+    fixture.rpcCalls.length = 0
+    const signalFires = fixture.signalFires()
+
+    // Act
+    await activateButton(panel, task, "fleet-detail-close")
+
+    // Assert
+    assert.equal(fixture.signalFires() > signalFires, true)
+    assert.equal(fixture.rpcCalls.length, 0)
+})
+
+test("the detail back button without history does not query the show boundary", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({
+        rpc: rpcWith({ board_tasks: { result: [sampleTask] } }),
+    })
+    const { task, panel } = await startedPlugin(fixture)
+    await activateButton(panel, task, "fleet-card-T-0001")
+    fixture.rpcCalls.length = 0
+
+    // Act
+    await activateButton(panel, task, "fleet-detail-back")
+
+    // Assert
+    assert.equal(fixture.rpcCalls.length, 0)
+})
+
+test("the detail trail button selecting the open task does not query the show boundary", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({
+        rpc: rpcWith({ board_tasks: { result: [sampleTask] } }),
+    })
+    const { task, panel } = await startedPlugin(fixture)
+    await activateButton(panel, task, "fleet-card-T-0001")
+    fixture.rpcCalls.length = 0
+
+    // Act
+    await activateButton(panel, task, "fleet-detail-trail-0")
+
+    // Assert
+    assert.equal(fixture.rpcCalls.length, 0)
+})
+
+test("the task actions button opens the task selection dialog through the host boundary", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({
+        rpc: rpcWith({ board_tasks: { result: [sampleTask] } }),
+    })
+    const { task, panel } = await startedPlugin(fixture)
+    fixture.dialogCalls.length = 0
+
+    // Act
+    await activateButton(panel, task, "fleet-task-actions")
+
+    // Assert
+    assert.equal(
+        fixture.dialogCalls.some((call) => call.kind === "select" && call.options?.title === "Task actions"),
+        true,
+    )
+})
+
+test("the fleet actions button opens the fleet selection dialog through the host boundary", async () => {
+    // Arrange
+    const { fixture, task, panel } = await startedPlugin()
+    fixture.dialogCalls.length = 0
+
+    // Act
+    await activateButton(panel, task, "fleet-fleet-actions")
+
+    // Assert
+    assert.equal(
+        fixture.dialogCalls.some((call) => call.kind === "select" && call.options?.title === "Fleet actions"),
+        true,
+    )
+})
+
+test("the open loop button opens the loop session through the tab boundary", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({
+        rpc: rpcWith({ loop: { session: "ses_loop", parent: "ses_parent", running: true } }),
+    })
+    const { task, panel } = await startedPlugin(fixture)
+    fixture.tabOpenCalls.length = 0
+
+    // Act
+    await activateButton(panel, task, "fleet-open-loop")
+
+    // Assert
+    assert.deepEqual(fixture.tabOpenCalls, [{ sessionId: "ses_loop", focus: true }])
+})
+
+test("the open coordinator button opens the parent session through the tab boundary", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({
+        rpc: rpcWith({ loop: { session: "ses_loop", parent: "ses_parent", running: true } }),
+    })
+    const { task, panel } = await startedPlugin(fixture)
+    fixture.tabOpenCalls.length = 0
+
+    // Act
+    await activateButton(panel, task, "fleet-open-coordinator")
+
+    // Assert
+    assert.deepEqual(fixture.tabOpenCalls, [{ sessionId: "ses_parent", focus: true }])
+})
+
+test("the popup dialog renderer shows the board model for the Inbox fallback", async () => {
     // Arrange
     const fixture = createPsychoscriptHostFixture({ routed, tabs: [] })
     const { task, dialog, command } = startPlugin(fixture)
-    command("open").run()
-    await task.runAll()
+    await runCommand(command("open"), task)
     const viewFixture = createFakeView()
 
     // Act
@@ -675,6 +918,18 @@ test("the popup dialog renderer shows the same board model for the Inbox fallbac
     assert.equal(findUiNode(node, "fleet-directory")?.text, "/repo")
 })
 
+test("the popup dialog renderer falls back to an empty session when data is missing", () => {
+    // Arrange
+    const { dialog } = startPlugin()
+
+    // Act
+    const node = dialog.render(createFakeView().view, {})
+
+    // Assert
+    assert.equal(node?.props.key, "fleet-panel")
+    assert.equal(findUiNode(node, "fleet-directory")?.text, "No workspace")
+})
+
 test("a failing server response surfaces the board error and retry control", async () => {
     // Arrange
     const { fixture, task, panel } = startPlugin(createFailingRpcHostFixture())
@@ -682,17 +937,15 @@ test("a failing server response surfaces the board error and retry control", asy
 
     // Act
     await task.runAll()
-    const node = renderedNode(panel)
 
     // Assert
+    const node = renderedNode(panel)
     assert.deepEqual(
         fixture.rpcCalls.map((call) => call.method),
         ["ensure"],
     )
     assert.equal(findUiNode(node, "fleet-error-text")?.text, "server offline")
-    assert.equal(findUiNode(node, "fleet-error-text")?.props.color, "status-danger")
     assert.equal(findUiNode(node, "fleet-retry")?.type, "button")
-    assert.equal(findUiNode(node, "fleet-run")?.props.disabled, true)
 })
 
 test("a routed session change schedules and loads the new workspace", async () => {
@@ -700,8 +953,7 @@ test("a routed session change schedules and loads the new workspace", async () =
     const { fixture, task } = startPlugin()
 
     // Act
-    fixture.emitRouted({ id: "ses_other", directory: "/other" })
-    await task.runAll()
+    await emitRoutedSession(fixture, task, { id: "ses_other", directory: "/other" })
 
     // Assert
     assert.deepEqual(
@@ -753,17 +1005,14 @@ test("a routed session without a directory schedules no refresh", () => {
     assert.equal(fixture.rpcCalls.length, 0)
 })
 
-test("the view switch command schedules a popup-to-side or side-to-popup transition", async () => {
+test("the view palette command toggles the board from the side panel to the popup", async () => {
     // Arrange
     const { fixture, task, command } = startPlugin(
         createPsychoscriptHostFixture({ routed, tabs: [{ sessionId: "ses_main" }] }),
     )
-    command("open").run()
-    await task.runAll()
 
     // Act
-    command("view").run()
-    await task.runAll()
+    await runCommand(command("view"), task)
 
     // Assert
     assert.equal(
@@ -773,252 +1022,334 @@ test("the view switch command schedules a popup-to-side or side-to-popup transit
     assert.deepEqual(fixture.toastCalls.at(-1), { title: "Fleet board opens as a popup.", variant: "default" })
 })
 
-test("the remaining palette commands dispatch their controller actions", async () => {
+test("the run palette command dispatches a forced tick through the host boundary", async () => {
     // Arrange
-    const fixture = createPsychoscriptHostFixture({ routed })
-    const { task, panel, command } = startPlugin(fixture)
-    panel.onFocus?.(props)
-    await task.runAll()
+    const { fixture, task, command } = await startedPlugin()
+    fixture.rpcCalls.length = 0
+
+    // Act
+    await runCommand(command("run"), task)
+
+    // Assert
+    assert.equal(rpcMethods(fixture).includes("tick"), true)
+})
+
+test("the add palette command prompts and dispatches add through the host boundary", async () => {
+    // Arrange
+    const answers = ["New task", ""]
+    const fixture = createPsychoscriptHostFixture({
+        dialog: {
+            prompt() {
+                return answers.shift() ?? null
+            },
+        },
+    })
+    const { task, command } = await startedPlugin(fixture)
+    fixture.rpcCalls.length = 0
+
+    // Act
+    await runCommand(command("add"), task)
+
+    // Assert
+    assert.equal(
+        fixture.rpcCalls.some((call) => call.method === "call" && call.input.method === "add"),
+        true,
+    )
+})
+
+test("the pause palette command dispatches pause through the host boundary", async () => {
+    // Arrange
+    const { fixture, task, command } = await startedPlugin()
+    fixture.rpcCalls.length = 0
+
+    // Act
+    await runCommand(command("pause"), task)
+
+    // Assert
+    assert.equal(rpcMethods(fixture).includes("pause"), true)
+})
+
+test("the resume palette command dispatches resume through the host boundary", async () => {
+    // Arrange
+    const { fixture, task, command } = await startedPlugin()
+    fixture.rpcCalls.length = 0
+
+    // Act
+    await runCommand(command("resume"), task)
+
+    // Assert
+    assert.equal(rpcMethods(fixture).includes("resume"), true)
+})
+
+test("the context palette command queries context and shows an alert", async () => {
+    // Arrange
+    const { fixture, task, command } = await startedPlugin()
     fixture.rpcCalls.length = 0
     fixture.dialogCalls.length = 0
 
     // Act
-    for (const id of ["run", "pause", "resume", "context"]) {
-        command(id).run()
-        await task.runAll()
-    }
+    await runCommand(command("context"), task)
 
     // Assert
-    const methods = fixture.rpcCalls.map((call) => (call.method === "call" ? String(call.input.method) : call.method))
-    assert.ok(methods.includes("tick"))
-    assert.ok(methods.includes("pause"))
-    assert.ok(methods.includes("resume"))
-    assert.ok(methods.includes("context"))
+    assert.equal(rpcMethods(fixture).includes("context"), true)
     assert.equal(
         fixture.dialogCalls.some((call) => call.kind === "alert"),
         true,
     )
-    assert.ok(fixture.toastCalls.some((toast) => toast.variant === "success"))
 })
 
-test("panel controls cover rules CRUD, detail navigation, task/fleet actions, and loop tabs", async () => {
+function createHost(fixture: PsychoscriptHostFixture = createPsychoscriptHostFixture()) {
+    return {
+        fixture,
+        host: hostModule.createPsychoscriptHost(fixture.ctx, createFakeUi(), createFakeTask().task),
+    }
+}
+
+test("the host adapter returns the routed session id and directory", () => {
     // Arrange
-    const fixture = createPsychoscriptHostFixture({
-        routed,
-        dialog: {
-            prompt(options) {
-                switch (options.title) {
-                    case "Filter tasks":
-                        return "migrate"
-                    case "Add task":
-                        return "New task"
-                    case "Acceptance criteria":
-                        return "Ready"
-                    case "New project rule":
-                        return "Coverage"
-                    case "Rule requirement":
-                        return "Cover everything"
-                    case "Scope globs":
-                        return "plugin"
-                    case "Optional check command":
-                        return "npm test"
-                    default:
-                        return null
-                }
-            },
-            select(options) {
-                switch (options.title) {
-                    case "Task actions":
-                        return "T-0001"
-                    case "Task T-0001":
-                        return "retry"
-                    case "Fleet actions":
-                        return "loop"
-                    case "Severity":
-                        return "must"
-                    case "Rule kind":
-                        return "requirement"
-                    default:
-                        return null
-                }
-            },
-            confirm() {
-                return true
-            },
-            alert() {},
-        },
-        rpc: rpcWith({
-            loop: { session: "ses_loop", parent: "ses_parent", running: true },
-            board_tasks: { result: [sampleTask] },
-            rules: {
-                result: {
-                    rules: [
-                        {
-                            id: "R-0001",
-                            title: "Rule",
-                            severity: "must",
-                            kind: "requirement",
-                            text: "Keep it tested",
-                        },
-                    ],
-                },
-            },
-        }),
-    })
-    const { task, panel, dialog, command } = startPlugin(fixture)
-    panel.onFocus?.(props)
-    await task.runAll()
-
-    // Act
-    await activateButton(panel, task, "fleet-search")
-    await activateButton(panel, task, "fleet-clear-filter")
-    await activateButton(panel, task, "fleet-rules")
-    await activateButton(panel, task, "fleet-rules-refresh")
-    await activateButton(panel, task, "fleet-rules-add")
-    await activateButton(panel, task, "fleet-rule-archive-R-0001")
-    await activateButton(panel, task, "fleet-rules-close")
-    await activateButton(panel, task, "fleet-card-T-0001")
-    await activateButton(panel, task, "fleet-detail-refresh")
-    await activateButton(panel, task, "fleet-detail-back")
-    await activateButton(panel, task, "fleet-detail-trail-0")
-    await activateButton(panel, task, "fleet-task-actions")
-    await activateButton(panel, task, "fleet-fleet-actions")
-    await activateButton(panel, task, "fleet-open-loop")
-    await activateButton(panel, task, "fleet-open-coordinator")
-    await activateButton(panel, task, "fleet-detail-close")
-    command("add").run()
-    await task.runAll()
-    const fallbackPanel = renderedNode(panel, createFakeView().view)
-    const fallbackPanelNode = panel.render(createFakeView().view, { sessionId: "", directory: "" })
-    const fallbackDialogNode = dialog.render(createFakeView().view, {})
-
-    // Assert
-    const methods = fixture.rpcCalls.map((call) => (call.method === "call" ? String(call.input.method) : call.method))
-    assert.ok(methods.includes("rule_add"))
-    assert.ok(methods.includes("rule_archive"))
-    assert.ok(methods.includes("show"))
-    assert.ok(methods.includes("retry"))
-    assert.ok(methods.includes("add"))
-    assert.equal(
-        fixture.tabOpenCalls.some((call) => call.sessionId === "ses_loop"),
-        true,
-    )
-    assert.equal(
-        fixture.tabOpenCalls.some((call) => call.sessionId === "ses_parent"),
-        true,
-    )
-    assert.equal(
-        fixture.dialogCalls.some((call) => call.kind === "confirm" && call.options?.title === "Archive R-0001?"),
-        true,
-    )
-    assert.equal(findUiNode(fallbackPanel, "fleet-directory")?.text, "/repo")
-    assert.equal(findUiNode(fallbackPanelNode, "fleet-directory")?.text, "/repo")
-    assert.equal(findUiNode(fallbackDialogNode, "fleet-directory")?.text, "/repo")
-})
-
-test("the host adapter exposes owned dialog, toast, layout, tab, and board render ports", async () => {
-    // Arrange
-    const fixture = createPsychoscriptHostFixture({
-        narrow: true,
-        tabs: [{ sessionId: "ses_main" }],
-        routed,
-    })
-    const hostModule = loadPsychoscript<HostModule>(psychoscriptPath("host.js"))
-    const host = hostModule.createPsychoscriptHost(fixture.ctx, createFakeUi(), createFakeTask().task)
+    const { host } = createHost(createPsychoscriptHostFixture({ routed }))
 
     // Act
     const routedSession = host.routedSession()
-    const availability = host.availability("ses_main")
-    await host.dialogs.prompt({ title: "Prompt", placeholder: "Type" })
-    await host.dialogs.select({ title: "Select", options: [{ value: "a", label: "A" }], value: "a" })
-    await host.dialogs.confirm({ title: "Confirm", body: "Body", confirmLabel: "Yes", destructive: true })
-    await host.dialogs.alert({ title: "Alert", body: "Body" })
-    host.notify("Saved", "success")
-    host.openSide({ sessionId: "ses_main", directory: "/repo" })
-    host.openPopup({ sessionId: "ses_main", directory: "/repo" })
-    host.closePopup()
-    host.openSession("ses_main")
-    const rendered = host.renderBoard(
-        createFakeView().view,
-        {
-            version: "1:1",
-            placement: "side",
-            compact: false,
-            directory: "/repo",
-            sessionId: "ses_main",
-            phase: "ready",
-            missing: false,
-            loaded: true,
-            refreshing: false,
-            busy: false,
-            canAct: true,
-            paused: false,
-            filter: "",
-            filterActive: false,
-            sync: true,
-            syncLabel: "Sync: on",
-            viewMode: "side",
-            viewLabel: "Popup",
-            counts: "",
-            load: "",
-            tick: "",
-            loadingText: "loading…",
-            error: "",
-            notice: "",
-            hasLoop: false,
-            coordinator: "",
-            coordinatorLabel: "Open coordinator",
-            columns: [],
-            detail: null,
-            rules: null,
-        },
-        {
-            refresh() {},
-            tick() {},
-            pause() {},
-            resume() {},
-            add() {},
-            search() {},
-            clearFilter() {},
-            toggleSync() {},
-            chooseSort() {},
-            flipSort() {},
-            switchView() {},
-            openTask() {},
-            taskActions() {},
-            fleetActions() {},
-            openRules() {},
-            closeRules() {},
-            refreshRules() {},
-            addRule() {},
-            archiveRule() {},
-            closeDetail() {},
-            refreshDetail() {},
-            backDetail() {},
-            jumpDetail() {},
-            openLoop() {},
-            openCoordinator() {},
-        },
-    )
 
     // Assert
     assert.deepEqual(routedSession, routed)
+})
+
+test("the host adapter returns no routed session when none is routed", () => {
+    // Arrange
+    const { host } = createHost()
+
+    // Act
+    const routedSession = host.routedSession()
+
+    // Assert
+    assert.equal(routedSession, null)
+})
+
+test("the host adapter returns no routed session when the directory is empty", () => {
+    // Arrange
+    const { host } = createHost(createPsychoscriptHostFixture({ routed: { id: "ses_main", directory: "" } }))
+
+    // Act
+    const routedSession = host.routedSession()
+
+    // Assert
+    assert.equal(routedSession, null)
+})
+
+test("the host adapter availability reports a narrow layout and a matching shell tab", () => {
+    // Arrange
+    const { host } = createHost(createPsychoscriptHostFixture({ narrow: true, tabs: [{ sessionId: "ses_main" }] }))
+
+    // Act
+    const availability = host.availability("ses_main")
+
+    // Assert
     assert.deepEqual(availability, { narrow: true, hasShellTab: true })
-    assert.deepEqual(
-        fixture.dialogCalls.map((call) => call.kind),
-        ["prompt", "select", "confirm", "alert", "open", "close"],
-    )
+})
+
+test("the host adapter availability reports no shell tab for an empty session id", () => {
+    // Arrange
+    const { host } = createHost(createPsychoscriptHostFixture({ narrow: false, tabs: [{ sessionId: "ses_main" }] }))
+
+    // Act
+    const availability = host.availability("")
+
+    // Assert
+    assert.deepEqual(availability, { narrow: false, hasShellTab: false })
+})
+
+test("the host adapter dialog prompt forwards its fields to the dialog service", async () => {
+    // Arrange
+    const { fixture, host } = createHost()
+
+    // Act
+    await host.dialogs.prompt({ title: "Prompt", placeholder: "Type", initial: "Init" })
+
+    // Assert
+    assert.deepEqual(fixture.dialogCalls, [
+        { kind: "prompt", options: { title: "Prompt", placeholder: "Type", initial: "Init" } },
+    ])
+})
+
+test("the host adapter dialog select forwards its fields to the dialog service", async () => {
+    // Arrange
+    const { fixture, host } = createHost()
+
+    // Act
+    await host.dialogs.select({ title: "Select", options: [{ value: "a", label: "A" }], value: "a" })
+
+    // Assert
+    assert.deepEqual(fixture.dialogCalls, [
+        {
+            kind: "select",
+            options: { title: "Select", options: [{ value: "a", label: "A" }], value: "a" },
+        },
+    ])
+})
+
+test("the host adapter dialog confirm forwards its fields to the dialog service", async () => {
+    // Arrange
+    const { fixture, host } = createHost()
+
+    // Act
+    await host.dialogs.confirm({ title: "Confirm", body: "Body", confirmLabel: "Yes", destructive: true })
+
+    // Assert
+    assert.deepEqual(fixture.dialogCalls, [
+        {
+            kind: "confirm",
+            options: { title: "Confirm", body: "Body", confirmLabel: "Yes", destructive: true },
+        },
+    ])
+})
+
+test("the host adapter dialog alert forwards its fields to the dialog service", async () => {
+    // Arrange
+    const { fixture, host } = createHost()
+
+    // Act
+    await host.dialogs.alert({ title: "Alert", body: "Body" })
+
+    // Assert
+    assert.deepEqual(fixture.dialogCalls, [{ kind: "alert", options: { title: "Alert", body: "Body" } }])
+})
+
+test("the host adapter notify shows a toast through the toast service", () => {
+    // Arrange
+    const { fixture, host } = createHost()
+
+    // Act
+    host.notify("Saved", "success")
+
+    // Assert
     assert.deepEqual(fixture.toastCalls, [{ title: "Saved", variant: "success" }])
+})
+
+test("the host adapter openSide opens the panel through the layout service", () => {
+    // Arrange
+    const { fixture, host } = createHost()
+
+    // Act
+    host.openSide({ sessionId: "ses_main", directory: "/repo" })
+
+    // Assert
     assert.deepEqual(fixture.layoutOpenCalls, [
         { panelId: "fleet", options: { sessionId: "ses_main", transition: "default" } },
     ])
+})
+
+test("the host adapter openPopup opens the board dialog through the dialog service", () => {
+    // Arrange
+    const { fixture, host } = createHost()
+
+    // Act
+    host.openPopup({ sessionId: "ses_main", directory: "/repo" })
+
+    // Assert
+    assert.deepEqual(fixture.dialogCalls, [
+        { kind: "open", id: "board", data: { sessionId: "ses_main", directory: "/repo" } },
+    ])
+})
+
+test("the host adapter closePopup closes the board dialog through the dialog service", () => {
+    // Arrange
+    const { fixture, host } = createHost()
+
+    // Act
+    host.closePopup()
+
+    // Assert
+    assert.deepEqual(fixture.dialogCalls, [{ kind: "close" }])
+})
+
+test("the host adapter openSession opens a focused tab through the tab service", () => {
+    // Arrange
+    const { fixture, host } = createHost()
+
+    // Act
+    host.openSession("ses_main")
+
+    // Assert
     assert.deepEqual(fixture.tabOpenCalls, [{ sessionId: "ses_main", focus: true }])
+})
+
+test("the host adapter renderBoard delegates to the @opencode/ui view adapter", () => {
+    // Arrange
+    const { host } = createHost()
+    const viewFixture = createFakeView()
+    const model: BoardModel = {
+        version: "1:1",
+        placement: "side",
+        compact: false,
+        directory: "/repo",
+        sessionId: "ses_main",
+        phase: "ready",
+        missing: false,
+        loaded: true,
+        refreshing: false,
+        busy: false,
+        canAct: true,
+        paused: false,
+        filter: "",
+        filterActive: false,
+        sync: true,
+        syncLabel: "Sync: on",
+        viewMode: "side",
+        viewLabel: "Popup",
+        counts: "",
+        load: "",
+        tick: "",
+        loadingText: "loading…",
+        error: "",
+        notice: "",
+        hasLoop: false,
+        coordinator: "",
+        coordinatorLabel: "Open coordinator",
+        columns: [],
+        detail: null,
+        rules: null,
+    }
+    const noop = () => {}
+    const handlers: BoardViewHandlers = {
+        refresh: noop,
+        tick: noop,
+        pause: noop,
+        resume: noop,
+        add: noop,
+        search: noop,
+        clearFilter: noop,
+        toggleSync: noop,
+        chooseSort: noop,
+        flipSort: noop,
+        switchView: noop,
+        openTask: noop,
+        taskActions: noop,
+        fleetActions: noop,
+        openRules: noop,
+        closeRules: noop,
+        refreshRules: noop,
+        addRule: noop,
+        archiveRule: noop,
+        closeDetail: noop,
+        refreshDetail: noop,
+        backDetail: noop,
+        jumpDetail: noop,
+        openLoop: noop,
+        openCoordinator: noop,
+    }
+
+    // Act
+    const rendered = host.renderBoard(viewFixture.view, model, handlers)
+
+    // Assert
     assert.equal(rendered?.props.key, "fleet-panel")
+    assert.deepEqual(viewFixture.memos, [{ key: "fleet-panel", version: "1:1" }])
 })
 
 test("the host adapter maps an RPC response without json or error fields", () => {
     // Arrange
-    const hostModule = loadPsychoscript<HostModule>(psychoscriptPath("host.js"))
     const response = { ok: true, status: 204, text: "" }
 
     // Act
@@ -1026,4 +1357,27 @@ test("the host adapter maps an RPC response without json or error fields", () =>
 
     // Assert
     assert.deepEqual(mapped, { ok: true, status: 204, json: null, text: "", error: "" })
+})
+
+test("the host adapter maps an RPC response with json and error fields", () => {
+    // Arrange
+    const response = {
+        ok: false,
+        status: 503,
+        json: { output: null },
+        text: "unavailable",
+        error: "server offline",
+    }
+
+    // Act
+    const mapped = hostModule.mapResponse(response)
+
+    // Assert
+    assert.deepEqual(mapped, {
+        ok: false,
+        status: 503,
+        json: { output: null },
+        text: "unavailable",
+        error: "server offline",
+    })
 })

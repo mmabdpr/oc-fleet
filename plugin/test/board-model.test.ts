@@ -24,6 +24,7 @@ import {
     psychoscriptPath,
     type BoardModelModule,
     type BoardSort,
+    type BoardSortState,
     type BoardState,
     type BoardStatus,
     type BoardTask,
@@ -34,20 +35,26 @@ import {
 // are asserted. Parity cases keep the GUI projection aligned with the shared
 // ui-model.ts sorting semantics used by the TUI.
 
-// State-based unit and contract tests for the board read-model projection.
-// The parity block keeps sort semantics identical to the shared src/ui-model.ts
-// projection used by the TUI and legacy GUI surfaces.
 const model = loadPsychoscript<BoardModelModule>(psychoscriptPath("board-model.js"))
 
-function readyState(overrides: Partial<BoardState> = {}): BoardState {
-    return {
-        ...model.initialBoardState(),
-        version: 2,
-        phase: "ready",
-        directory: "/repo",
-        initialized: true,
-        loaded: true,
-        ...overrides,
+type TableCase<Input, Output> = { name: string; input: Input; expected: Output }
+
+function unitCases<Input, Output>(
+    group: string,
+    act: (input: Input) => Output,
+    cases: readonly TableCase<Input, Output>[],
+): void {
+    for (const entry of cases) {
+        test(`${group}: ${entry.name}`, () => {
+            // Arrange
+            const input = entry.input
+
+            // Act
+            const actual = act(input)
+
+            // Assert
+            assert.deepEqual(actual, entry.expected)
+        })
     }
 }
 
@@ -63,493 +70,922 @@ function task(id: string, overrides: Partial<BoardTask> = {}): BoardTask {
     }
 }
 
+function defaultSortFixture(): BoardSortState {
+    const columns: Record<string, BoardSort> = {}
+    for (const column of ["backlog", "ready", "doing", "review", "blocked", "done", "cancelled", "archived"]) {
+        columns[column] = { key: "updated", direction: "desc" }
+    }
+    return { sync: true, active: { key: "updated", direction: "desc" }, columns }
+}
+
+function baseState(overrides: Partial<BoardState> = {}): BoardState {
+    return {
+        version: 1,
+        phase: "idle",
+        directory: "",
+        initialized: false,
+        tasks: [],
+        status: null,
+        loop: null,
+        loaded: false,
+        refreshing: false,
+        fleetMissing: false,
+        filter: "",
+        sort: defaultSortFixture(),
+        detail: { id: "", task: null, history: [], loading: false, error: "" },
+        rules: { open: false, rules: [], loading: false, error: "" },
+        viewMode: "side",
+        sessionId: "",
+        placement: "side",
+        error: "",
+        notice: "",
+        ...overrides,
+    }
+}
+
+function readyState(overrides: Partial<BoardState> = {}): BoardState {
+    return baseState({
+        version: 2,
+        phase: "ready",
+        directory: "/repo",
+        initialized: true,
+        loaded: true,
+        ...overrides,
+    })
+}
+
 function sortedIds(tasks: BoardTask[], sort?: BoardSort): string[] {
     return model.sortTasks(tasks, sort).map((entry) => entry.id)
 }
 
-test("sort key labels and glyph helpers cover known, unknown, and both directions", () => {
+function projectSortState(state: BoardSortState): {
+    sync: boolean
+    active?: BoardSort
+    columns: Record<string, BoardSort | undefined>
+} {
+    return {
+        sync: state.sync,
+        active: state.active,
+        columns: {
+            ready: state.columns.ready,
+            doing: state.columns.doing,
+            done: state.columns.done,
+        },
+    }
+}
+
+const unsortedTasks = [
+    task("T-0004", { title: "Bravo", priority: 2, size: "S", updated_at: undefined }),
+    task("T-0002", { title: "alpha", priority: Number.NaN, size: "XL", updated_at: "2026-01-02T00:00:00Z" }),
+    task("T-0001", { title: "alpha", priority: 1, size: "L", updated_at: "2026-01-02T00:00:00Z" }),
+    task("T-0003", { title: "Bravo", priority: 2, size: "XS", updated_at: "2026-01-01T00:00:00Z" }),
+]
+
+unitCases("sortKeyLabel", (choice: string) => model.sortKeyLabel(choice), [
+    { name: "priority", input: "priority", expected: "Priority" },
+    { name: "created", input: "created", expected: "Created time" },
+    { name: "updated", input: "updated", expected: "Last changed" },
+    { name: "completed", input: "completed", expected: "Completed time" },
+    { name: "started", input: "started", expected: "Started working" },
+    { name: "title", input: "title", expected: "Title" },
+    { name: "size", input: "size", expected: "Size" },
+    { name: "default", input: "default", expected: "Default order" },
+    { name: "unknown", input: "unknown", expected: "Default order" },
+])
+
+unitCases("sortKeyShort", (choice: string) => model.sortKeyShort(choice), [
+    { name: "priority", input: "priority", expected: "P" },
+    { name: "updated", input: "updated", expected: "Changed" },
+    { name: "default", input: "default", expected: "Sort" },
+    { name: "unknown", input: "unknown", expected: "Sort" },
+])
+
+unitCases("defaultDirection", (key: string) => model.defaultDirection(key), [
+    { name: "created descends", input: "created", expected: "desc" },
+    { name: "updated descends", input: "updated", expected: "desc" },
+    { name: "completed descends", input: "completed", expected: "desc" },
+    { name: "started descends", input: "started", expected: "desc" },
+    { name: "priority ascends", input: "priority", expected: "asc" },
+    { name: "title ascends", input: "title", expected: "asc" },
+    { name: "size ascends", input: "size", expected: "asc" },
+    { name: "unknown ascends", input: "unknown", expected: "asc" },
+])
+
+unitCases("otherDirection", (direction: string) => model.otherDirection(direction), [
+    { name: "asc becomes desc", input: "asc", expected: "desc" },
+    { name: "desc becomes asc", input: "desc", expected: "asc" },
+])
+
+unitCases("directionGlyph", (direction: string) => model.directionGlyph(direction), [
+    { name: "asc", input: "asc", expected: "↑" },
+    { name: "desc", input: "desc", expected: "↓" },
+])
+
+unitCases(
+    "columnSort",
+    (input: { sorts?: Record<string, BoardSort>; column: string }) => model.columnSort(input.sorts, input.column),
+    [
+        {
+            name: "reads a configured column",
+            input: { sorts: { ready: { key: "priority", direction: "asc" as const } }, column: "ready" },
+            expected: { key: "priority", direction: "asc" },
+        },
+        {
+            name: "returns undefined for a missing column",
+            input: { sorts: { ready: { key: "priority", direction: "asc" as const } }, column: "doing" },
+            expected: undefined,
+        },
+        {
+            name: "returns undefined without a sort map",
+            input: { sorts: undefined, column: "ready" },
+            expected: undefined,
+        },
+    ],
+)
+
+unitCases("sortTasks", (input: { tasks: BoardTask[]; sort?: BoardSort }) => sortedIds(input.tasks, input.sort), [
+    {
+        name: "orders by priority with missing values last",
+        input: { tasks: unsortedTasks, sort: { key: "priority", direction: "asc" } },
+        expected: ["T-0001", "T-0003", "T-0004", "T-0002"],
+    },
+    {
+        name: "orders by title case-insensitively",
+        input: { tasks: unsortedTasks, sort: { key: "title", direction: "asc" } },
+        expected: ["T-0001", "T-0002", "T-0003", "T-0004"],
+    },
+    {
+        name: "orders by size rank descending",
+        input: { tasks: unsortedTasks, sort: { key: "size", direction: "desc" } },
+        expected: ["T-0001", "T-0004", "T-0003", "T-0002"],
+    },
+    {
+        name: "orders by updated time descending with missing values last",
+        input: { tasks: unsortedTasks, sort: { key: "updated", direction: "desc" } },
+        expected: ["T-0001", "T-0002", "T-0003", "T-0004"],
+    },
+    {
+        name: "keeps input order without a sort",
+        input: { tasks: unsortedTasks, sort: undefined },
+        expected: ["T-0004", "T-0002", "T-0001", "T-0003"],
+    },
+    {
+        name: "treats absent created timestamps as missing",
+        input: {
+            tasks: [task("T-0002", { created_at: undefined }), task("T-0001", { created_at: "2026-01-01T00:00:00Z" })],
+            sort: { key: "created", direction: "asc" },
+        },
+        expected: ["T-0001", "T-0002"],
+    },
+    {
+        name: "falls back to id order for an unknown sort key",
+        input: { tasks: [task("T-0002"), task("T-0001")], sort: { key: "unknown", direction: "asc" } },
+        expected: ["T-0001", "T-0002"],
+    },
+    {
+        name: "breaks ties by id when both values are missing",
+        input: {
+            tasks: [task("T-0002", { updated_at: undefined }), task("T-0001", { updated_at: undefined })],
+            sort: { key: "updated", direction: "desc" },
+        },
+        expected: ["T-0001", "T-0002"],
+    },
+])
+
+test("sortTasks returns a new array without mutating the input", () => {
     // Arrange
-    const inputs = [
-        model.sortKeyLabel("priority"),
-        model.sortKeyLabel("unknown"),
-        model.sortKeyShort("updated"),
-        model.sortKeyShort("unknown"),
-        model.otherDirection("asc"),
-        model.otherDirection("desc"),
-        model.directionGlyph("asc"),
-        model.directionGlyph("desc"),
-    ]
+    const tasks = [task("T-0002"), task("T-0001")]
+    const original = [...tasks]
 
     // Act
-    const actual = inputs
+    const sorted = model.sortTasks(tasks)
 
     // Assert
-    assert.deepEqual(actual, ["Priority", "Default order", "Changed", "Sort", "desc", "asc", "↑", "↓"])
+    assert.notEqual(sorted, tasks)
+    assert.deepEqual(tasks, original)
 })
 
-test("default sort direction is descending for timestamps and ascending for the rest", () => {
+unitCases(
+    "compareTasks",
+    (input: { left: BoardTask; right: BoardTask; sort: BoardSort }) =>
+        model.compareTasks(input.left, input.right, input.sort),
+    [
+        {
+            name: "returns zero for the same task",
+            input: {
+                left: task("T-0001"),
+                right: task("T-0001"),
+                sort: { key: "priority", direction: "asc" },
+            },
+            expected: 0,
+        },
+        {
+            name: "breaks ties by id ascending",
+            input: {
+                left: task("T-0001"),
+                right: task("T-0002"),
+                sort: { key: "priority", direction: "asc" },
+            },
+            expected: -1,
+        },
+        {
+            name: "breaks ties by id descending",
+            input: {
+                left: task("T-0002"),
+                right: task("T-0001"),
+                sort: { key: "priority", direction: "asc" },
+            },
+            expected: 1,
+        },
+    ],
+)
+
+test("withColumnSort removes a column sort without mutating the input map", () => {
     // Arrange
-    const keys = ["created", "updated", "completed", "started", "priority", "title", "size"]
-
-    // Act
-    const directions = keys.map((key) => model.defaultDirection(key))
-
-    // Assert
-    assert.deepEqual(directions, ["desc", "desc", "desc", "desc", "asc", "asc", "asc"])
-})
-
-test("columnSort reads a column or returns undefined for missing state", () => {
-    // Arrange
-    const sorts = { ready: { key: "priority", direction: "asc" as const } }
-
-    // Act
-    const found = model.columnSort(sorts, "ready")
-    const missing = model.columnSort(sorts, "doing")
-    const absent = model.columnSort(undefined, "ready")
-
-    // Assert
-    assert.deepEqual(found, { key: "priority", direction: "asc" })
-    assert.equal(missing, undefined)
-    assert.equal(absent, undefined)
-})
-
-test("sortTasks handles missing values, numeric values, text values, ties, and absent sort", () => {
-    // Arrange
-    const tasks = [
-        task("T-0004", { title: "Bravo", priority: 2, size: "S", updated_at: undefined }),
-        task("T-0002", { title: "alpha", priority: Number.NaN, size: "XL", updated_at: "2026-01-02T00:00:00Z" }),
-        task("T-0001", { title: "alpha", priority: 1, size: "L", updated_at: "2026-01-02T00:00:00Z" }),
-        task("T-0003", { title: "Bravo", priority: 2, size: "XS", updated_at: "2026-01-01T00:00:00Z" }),
-    ]
-
-    // Act
-    const byPriority = sortedIds(tasks, { key: "priority", direction: "asc" })
-    const byTitle = sortedIds(tasks, { key: "title", direction: "asc" })
-    const bySize = sortedIds(tasks, { key: "size", direction: "desc" })
-    const byUpdated = sortedIds(tasks, { key: "updated", direction: "desc" })
-    const defaultOrder = sortedIds(tasks, undefined)
-
-    // Assert
-    assert.deepEqual(byPriority, ["T-0001", "T-0003", "T-0004", "T-0002"])
-    assert.deepEqual(byTitle, ["T-0001", "T-0002", "T-0003", "T-0004"])
-    assert.deepEqual(bySize, ["T-0001", "T-0004", "T-0003", "T-0002"])
-    assert.deepEqual(byUpdated, ["T-0001", "T-0002", "T-0003", "T-0004"])
-    assert.deepEqual(defaultOrder, ["T-0004", "T-0002", "T-0001", "T-0003"])
-    assert.notEqual(model.sortTasks(tasks), tasks)
-})
-
-test("compareTasks returns zero for identical tasks and breaks ties by id", () => {
-    // Arrange
-    const first = task("T-0001")
-    const second = task("T-0002")
-    const sort: BoardSort = { key: "priority", direction: "asc" }
-
-    // Act
-    const same = model.compareTasks(first, first, sort)
-    const lower = model.compareTasks(first, second, sort)
-    const higher = model.compareTasks(second, first, sort)
-
-    // Assert
-    assert.equal(same, 0)
-    assert.equal(lower, -1)
-    assert.equal(higher, 1)
-})
-
-test("withColumnSort and toggledColumnSorts update copies without mutating input maps", () => {
-    // Arrange
-    const original = { ready: { key: "priority" as const, direction: "asc" as const } }
+    const original: Record<string, BoardSort> = { ready: { key: "priority", direction: "asc" } }
 
     // Act
     const removed = model.withColumnSort(original, "ready")
-    const added = model.withColumnSort(original, "doing", { key: "size", direction: "desc" })
-    const flipped = model.toggledColumnSorts(original, "ready")
-    const untouched = model.toggledColumnSorts(original, "doing")
 
     // Assert
-    assert.deepEqual(original, { ready: { key: "priority", direction: "asc" } })
     assert.deepEqual(removed, {})
+    assert.deepEqual(original, { ready: { key: "priority", direction: "asc" } })
+})
+
+test("withColumnSort adds a column sort without mutating the input map", () => {
+    // Arrange
+    const original: Record<string, BoardSort> = { ready: { key: "priority", direction: "asc" } }
+
+    // Act
+    const added = model.withColumnSort(original, "doing", { key: "size", direction: "desc" })
+
+    // Assert
     assert.deepEqual(added, {
         ready: { key: "priority", direction: "asc" },
         doing: { key: "size", direction: "desc" },
     })
+    assert.deepEqual(original, { ready: { key: "priority", direction: "asc" } })
+})
+
+test("toggledColumnSorts flips the direction of an existing column", () => {
+    // Arrange
+    const original: Record<string, BoardSort> = { ready: { key: "priority", direction: "asc" } }
+
+    // Act
+    const flipped = model.toggledColumnSorts(original, "ready")
+
+    // Assert
     assert.deepEqual(flipped, { ready: { key: "priority", direction: "desc" } })
+    assert.deepEqual(original, { ready: { key: "priority", direction: "asc" } })
+})
+
+test("toggledColumnSorts returns the same map when the column is absent", () => {
+    // Arrange
+    const original: Record<string, BoardSort> = { ready: { key: "priority", direction: "asc" } }
+
+    // Act
+    const untouched = model.toggledColumnSorts(original, "doing")
+
+    // Assert
     assert.equal(untouched, original)
 })
 
-test("applyColumnSort covers sync on and off for default and keyed choices", () => {
+unitCases(
+    "applyColumnSort",
+    (input: { state: BoardSortState; choice: string; direction?: string }) =>
+        projectSortState(model.applyColumnSort(input.state, "ready", input.choice, input.direction)),
+    [
+        {
+            name: "sync default clears active and column sorts",
+            input: { state: defaultSortFixture(), choice: "default" },
+            expected: {
+                sync: true,
+                active: undefined,
+                columns: { ready: undefined, doing: undefined, done: undefined },
+            },
+        },
+        {
+            name: "sync keyed choice applies to all columns",
+            input: { state: defaultSortFixture(), choice: "priority" },
+            expected: {
+                sync: true,
+                active: { key: "priority", direction: "asc" },
+                columns: {
+                    ready: { key: "priority", direction: "asc" },
+                    doing: { key: "priority", direction: "asc" },
+                    done: { key: "priority", direction: "asc" },
+                },
+            },
+        },
+        {
+            name: "sync explicit direction overrides the default",
+            input: { state: defaultSortFixture(), choice: "created", direction: "asc" },
+            expected: {
+                sync: true,
+                active: { key: "created", direction: "asc" },
+                columns: {
+                    ready: { key: "created", direction: "asc" },
+                    doing: { key: "created", direction: "asc" },
+                    done: { key: "created", direction: "asc" },
+                },
+            },
+        },
+        {
+            name: "unsynced default clears only the selected column",
+            input: { state: { ...defaultSortFixture(), sync: false }, choice: "default" },
+            expected: {
+                sync: false,
+                active: undefined,
+                columns: {
+                    ready: undefined,
+                    doing: { key: "updated", direction: "desc" },
+                    done: { key: "updated", direction: "desc" },
+                },
+            },
+        },
+        {
+            name: "unsynced keyed choice updates only the selected column",
+            input: { state: { ...defaultSortFixture(), sync: false }, choice: "size" },
+            expected: {
+                sync: false,
+                active: { key: "size", direction: "asc" },
+                columns: {
+                    ready: { key: "size", direction: "asc" },
+                    doing: { key: "updated", direction: "desc" },
+                    done: { key: "updated", direction: "desc" },
+                },
+            },
+        },
+    ],
+)
+
+test("flipColumnSort ignores a column without an active sort", () => {
     // Arrange
-    const synced = model.defaultSortState()
-    const unsynced: typeof synced = { sync: false, active: synced.active, columns: synced.columns }
+    const defaulted: BoardSortState = { sync: true, active: undefined, columns: {} }
 
     // Act
-    const syncedDefault = model.applyColumnSort(synced, "ready", "default")
-    const syncedKey = model.applyColumnSort(synced, "ready", "priority")
-    const syncedExplicit = model.applyColumnSort(synced, "ready", "created", "asc")
-    const unsyncedDefault = model.applyColumnSort(unsynced, "ready", "default")
-    const unsyncedKey = model.applyColumnSort(unsynced, "ready", "size")
+    const actual = model.flipColumnSort(defaulted, "ready")
 
     // Assert
-    assert.deepEqual(syncedDefault, { sync: true, active: undefined, columns: {} })
-    assert.deepEqual(syncedKey.columns.ready, { key: "priority", direction: "asc" })
-    assert.equal(syncedKey.columns.done?.direction, "asc")
-    assert.deepEqual(syncedExplicit.active, { key: "created", direction: "asc" })
-    assert.deepEqual(unsyncedDefault.columns.ready, undefined)
-    assert.equal(unsyncedDefault.columns.doing?.key, "updated")
-    assert.deepEqual(unsyncedKey.columns.ready, { key: "size", direction: "asc" })
-    assert.equal(unsyncedKey.columns.doing?.key, "updated")
+    assert.equal(actual, defaulted)
 })
 
-test("flipColumnSort ignores default columns and flips synced or unsynced columns", () => {
+unitCases(
+    "flipColumnSort",
+    (input: { state: BoardSortState }) => projectSortState(model.flipColumnSort(input.state, "ready")),
+    [
+        {
+            name: "flips every column when sync is on",
+            input: { state: defaultSortFixture() },
+            expected: {
+                sync: true,
+                active: { key: "updated", direction: "asc" },
+                columns: {
+                    ready: { key: "updated", direction: "asc" },
+                    doing: { key: "updated", direction: "asc" },
+                    done: { key: "updated", direction: "asc" },
+                },
+            },
+        },
+        {
+            name: "flips only the selected column when sync is off",
+            input: { state: { ...defaultSortFixture(), sync: false } },
+            expected: {
+                sync: false,
+                active: { key: "updated", direction: "asc" },
+                columns: {
+                    ready: { key: "updated", direction: "asc" },
+                    doing: { key: "updated", direction: "desc" },
+                    done: { key: "updated", direction: "desc" },
+                },
+            },
+        },
+    ],
+)
+
+unitCases(
+    "toggleSortSync",
+    (input: { state: BoardSortState }) => {
+        const next = model.toggleSortSync(input.state)
+        return { sync: next.sync, active: next.active, columns: next.columns }
+    },
+    [
+        {
+            name: "turns sync off while preserving column sorts",
+            input: { state: defaultSortFixture() },
+            expected: {
+                sync: false,
+                active: { key: "updated", direction: "desc" },
+                columns: defaultSortFixture().columns,
+            },
+        },
+        {
+            name: "clears columns when turning sync on without an active sort",
+            input: {
+                state: {
+                    sync: false,
+                    active: undefined,
+                    columns: { ready: { key: "priority", direction: "asc" } },
+                },
+            },
+            expected: { sync: true, active: undefined, columns: {} },
+        },
+        {
+            name: "reapplies the active sort when turning sync on",
+            input: { state: { ...defaultSortFixture(), sync: false } },
+            expected: {
+                sync: true,
+                active: { key: "updated", direction: "desc" },
+                columns: defaultSortFixture().columns,
+            },
+        },
+    ],
+)
+
+unitCases("sortChoiceOptions", (column: string | undefined) => model.sortChoiceOptions(column).map((item) => item.id), [
+    {
+        name: "returns all choices without a column",
+        input: undefined,
+        expected: SHARED_SORT_CHOICES.map((item) => item.id),
+    },
+    {
+        name: "filters choices for a known column",
+        input: "ready",
+        expected: [...SHARED_COLUMN_SORT_CHOICES.ready],
+    },
+    {
+        name: "falls back to all choices for an unknown column",
+        input: "mystery",
+        expected: SHARED_SORT_CHOICES.map((item) => item.id),
+    },
+])
+
+test("sortDirectionOptions lists ascending and descending labels", () => {
     // Arrange
-    const synced = model.defaultSortState()
-    const unsynced = { ...synced, sync: false }
-    const defaulted = { sync: true, active: undefined, columns: {} }
-
-    // Act
-    const noColumn = model.flipColumnSort(defaulted, "ready")
-    const syncedFlip = model.flipColumnSort(synced, "ready")
-    const unsyncedFlip = model.flipColumnSort(unsynced, "ready")
-
-    // Assert
-    assert.equal(noColumn, defaulted)
-    assert.deepEqual(syncedFlip.active, { key: "updated", direction: "asc" })
-    assert.equal(syncedFlip.columns.ready?.direction, "asc")
-    assert.equal(unsyncedFlip.columns.ready?.direction, "asc")
-    assert.equal(unsyncedFlip.columns.doing?.direction, "desc")
-})
-
-test("toggleSortSync disables sync, clears columns without active sort, and reapplies active sort", () => {
-    // Arrange
-    const synced = model.defaultSortState()
-    const unsynced = { ...synced, sync: false }
-    const inactive = {
-        sync: false,
-        active: undefined,
-        columns: { ready: { key: "priority" as const, direction: "asc" as const } },
-    }
-
-    // Act
-    const off = model.toggleSortSync(synced)
-    const cleared = model.toggleSortSync(inactive)
-    const on = model.toggleSortSync(unsynced)
-
-    // Assert
-    assert.equal(off.sync, false)
-    assert.deepEqual(cleared, { sync: true, active: undefined, columns: {} })
-    assert.equal(on.sync, true)
-    assert.equal(on.columns.ready?.key, "updated")
-})
-
-test("sort menus filter by column and fall back to all choices for unknown columns", () => {
-    // Arrange
-    const all = SHARED_SORT_CHOICES.map((item) => item.id)
-
-    // Act
-    const every = model.sortChoiceOptions()
-    const ready = model.sortChoiceOptions("ready")
-    const unknown = model.sortChoiceOptions("mystery")
-    const directions = model.sortDirectionOptions()
-
-    // Assert
-    assert.deepEqual(
-        every.map((item) => item.id),
-        all,
-    )
-    assert.deepEqual(
-        ready.map((item) => item.id),
-        [...SHARED_COLUMN_SORT_CHOICES.ready],
-    )
-    assert.deepEqual(
-        unknown.map((item) => item.id),
-        all,
-    )
-    assert.deepEqual(directions, model.sortDirectionOptions())
-    assert.deepEqual(directions, [
+    const expected = [
         { id: "asc", label: "Ascending ↑" },
         { id: "desc", label: "Descending ↓" },
-    ])
-})
-
-test("message converts Error objects, message-like objects, and primitives to text", () => {
-    // Arrange
-    const inputs: unknown[] = [new Error("boom"), { message: "object boom" }, "plain"]
-
-    // Act
-    const messages = inputs.map((input) => model.message(input))
-
-    // Assert
-    assert.deepEqual(messages, ["boom", "object boom", "plain"])
-})
-
-test("visibleTasks filters by status and case-insensitive query across id, title, and owner", () => {
-    // Arrange
-    const tasks = [
-        task("T-0001", { title: "Alpha", owner: "worker" }),
-        task("T-0002", { title: "Beta", owner: "reviewer" }),
-        task("T-0003", { title: "Gamma", status: "doing" }),
     ]
 
     // Act
-    const ready = model.visibleTasks(tasks, "ready", "")
-    const byOwner = model.visibleTasks(tasks, "ready", " WORKER ")
-    const byId = model.visibleTasks(tasks, "ready", "0002")
-    const byStatus = model.visibleTasks(tasks, "doing", "gamma")
+    const actual = model.sortDirectionOptions()
 
     // Assert
-    assert.deepEqual(
-        ready.map((item) => item.id),
-        ["T-0001", "T-0002"],
-    )
-    assert.deepEqual(
-        byOwner.map((item) => item.id),
-        ["T-0001"],
-    )
-    assert.deepEqual(
-        byId.map((item) => item.id),
-        ["T-0002"],
-    )
-    assert.deepEqual(
-        byStatus.map((item) => item.id),
-        ["T-0003"],
-    )
+    assert.deepEqual(actual, expected)
 })
 
-test("status, risk, count, and load helpers format display text with defaults", () => {
-    // Arrange
-    const statuses = ["doing", "review", "done", "blocked", "cancelled", "ready"]
-    const risks: Array<string | undefined> = ["high", "low", undefined]
-    const paused: BoardStatus = {
-        paused: true,
-        paused_reason: "maintenance",
-        counts: { ready: 2, doing: 1, review: 3, blocked: 4, done: 5 },
-    }
-    const empty: BoardStatus = {}
+unitCases("message", (error: unknown) => model.message(error), [
+    { name: "uses an Error message", input: new Error("boom"), expected: "boom" },
+    { name: "uses a message-like object", input: { message: "object boom" }, expected: "object boom" },
+    { name: "stringifies a primitive", input: "plain", expected: "plain" },
+    { name: "stringifies null", input: null, expected: "null" },
+    { name: "stringifies an object without a message", input: {}, expected: "[object Object]" },
+])
 
-    // Act
-    const tones = statuses.map((status) => model.statusTone(status))
-    const riskColors = risks.map((risk) => model.riskColor(risk))
-    const pausedLine = model.countsLine(paused)
-    const emptyLine = model.countsLine(empty)
-    const pausedLoad = model.loadLine({ wip: { load: 1, max_load: 4, mode: "manual" }, capacity: { reason: "busy" } })
-    const emptyLoad = model.loadLine({})
-
-    // Assert
-    assert.deepEqual(tones, ["#61afef", "#c678dd", "#98c379", "#e06c75", "#777", "#d19a66"])
-    assert.deepEqual(riskColors, ["#e06c75", "#98c379", "#d19a66"])
-    assert.equal(pausedLine, "PAUSED · maintenance · 2 ready · 1 doing · 3 review · 4 blocked · 5 done")
-    assert.equal(emptyLine, "0 ready · 0 doing · 0 review · 0 blocked · 0 done")
-    assert.equal(pausedLoad, "load 1/4 (manual) · busy")
-    assert.equal(emptyLoad, "load 0/0 (auto) · ")
-})
-
-test("tickLine explains paused, suggested tick, reasons, and loop state", () => {
-    // Arrange
-    const loop = { session: "ses_loop", running: true }
-    const idleLoop = { session: "ses_loop", running: false }
-
-    // Act
-    const paused = model.tickLine({ paused: true, paused_reason: "operator" }, null)
-    const pausedNoReason = model.tickLine({ paused: true, reasons: ["dirty"] }, loop)
-    const suggested = model.tickLine({ needs_tick: true, reasons: ["dirty", "ready"] }, idleLoop)
-    const notNeeded = model.tickLine({ needs_tick: false }, null)
-
-    // Assert
-    assert.equal(paused, "needs tick: suppressed (paused: operator)")
-    assert.equal(pausedNoReason, "needs tick: suppressed (paused) · dirty · loop running")
-    assert.equal(suggested, "needs tick: yes · dirty; ready · loop idle")
-    assert.equal(notNeeded, "needs tick: no")
-})
-
-test("coordinator helpers pick the parent session and switch labels for the loop session", () => {
-    // Arrange
-    const loop = { session: "ses_child", parent: "ses_parent" }
-
-    // Act
-    const coordinator = model.coordinatorId(loop, "ses_child")
-    const mismatched = model.coordinatorId(loop, "ses_parent")
-    const none = model.coordinatorId(null, "ses_child")
-    const sameSession = model.coordinatorLabel(loop, "ses_child", "Open coordinator", "Return to coordinator")
-    const otherSession = model.coordinatorLabel(loop, "ses_parent", "Open coordinator", "Return to coordinator")
-
-    // Assert
-    assert.equal(coordinator, "ses_parent")
-    assert.equal(mismatched, "")
-    assert.equal(none, "")
-    assert.equal(sameSession, "Return to coordinator")
-    assert.equal(otherSession, "Open coordinator")
-})
-
-test("deliveryStack and detailMetaRows summarize delivery and missing values", () => {
-    // Arrange
-    const full = task("T-0001", {
-        owner: "worker",
-        parent_id: "T-0000",
-        created_at: "created",
-        updated_at: "updated",
-        delivery: {
-            url: "https://example.test/pr/1",
-            checks_passing: 2,
-            checks_total: 3,
-            checks_pending: 1,
-            checks_failing: 4,
-            review_state: "approved",
-            merged: true,
-            stack_parent_id: "T-0000",
-            stack_order: 2,
-            base_branch: "dev",
+unitCases(
+    "visibleTasks",
+    (input: { tasks: BoardTask[]; status: string; filter: string }) =>
+        model.visibleTasks(input.tasks, input.status, input.filter).map((item) => item.id),
+    [
+        {
+            name: "filters by status",
+            input: {
+                tasks: [
+                    task("T-0001", { title: "Alpha", owner: "worker" }),
+                    task("T-0002", { title: "Beta", owner: "reviewer" }),
+                    task("T-0003", { title: "Gamma", status: "doing" }),
+                ],
+                status: "ready",
+                filter: "",
+            },
+            expected: ["T-0001", "T-0002"],
         },
-    })
-    const sparse = task("T-0002", { size: undefined, risk: undefined })
-    const stackPartial = task("T-0003", { delivery: { stack_parent_id: "T-0000" } })
-
-    // Act
-    const fullMeta = model.detailMetaRows(full)
-    const sparseMeta = model.detailMetaRows(sparse)
-    const noStack = model.deliveryStack(undefined)
-    const fullStack = model.deliveryStack(full.delivery)
-    const partialStack = model.deliveryStack(stackPartial.delivery)
-
-    // Assert
-    assert.equal(noStack, "")
-    assert.equal(fullStack, "base dev · stack T-0000 #2")
-    assert.equal(partialStack, "base ? · stack T-0000 #?")
-    assert.deepEqual(fullMeta, [
-        ["Priority", "P2"],
-        ["Size", "M"],
-        ["Risk", "standard"],
-        ["Parent", "T-0000"],
-        ["Owner", "worker"],
-        ["Created", "created"],
-        ["Updated", "updated"],
-        ["PR/MR", "https://example.test/pr/1"],
-        ["CI", "2/3 passing · 1 pending · 4 failing"],
-        ["PR review", "approved"],
-        ["Merged", "merged"],
-    ])
-    assert.equal(sparseMeta[1]?.[1], "—")
-    assert.equal(sparseMeta[2]?.[1], "—")
-    assert.equal(sparseMeta[7]?.[1], "—")
-    assert.equal(sparseMeta[8]?.[1], "—")
-    assert.equal(sparseMeta[10]?.[1], "—")
-})
-
-test("cardModel renders flags for ownership, dependencies, reviews, lease, integration, pull requests, and stacks", () => {
-    // Arrange
-    const full = task("T-0001", {
-        owner: "worker",
-        deps: ["T-0000"],
-        review_count: 2,
-        approvals: 1,
-        lease_expired: true,
-        integrated_at: "2026-01-01",
-        blocked_reason: "waiting",
-        delivery: {
-            pull_request_number: 42,
-            checks_state: "passing",
-            review_state: "approved",
-            stack_parent_id: "T-0000",
-            stack_order: 2,
-            base_branch: "dev",
+        {
+            name: "matches the owner case-insensitively with trimmed input",
+            input: {
+                tasks: [
+                    task("T-0001", { title: "Alpha", owner: "worker" }),
+                    task("T-0002", { title: "Beta", owner: "reviewer" }),
+                ],
+                status: "ready",
+                filter: " WORKER ",
+            },
+            expected: ["T-0001"],
         },
-    })
-    const cancelled = task("T-0002", { status: "cancelled", blocked_reason: "duplicate" })
-    const plain = task("T-0003")
+        {
+            name: "matches the task id",
+            input: {
+                tasks: [task("T-0001", { title: "Alpha" }), task("T-0002", { title: "Beta" })],
+                status: "ready",
+                filter: "0002",
+            },
+            expected: ["T-0002"],
+        },
+        {
+            name: "matches a query within another status",
+            input: {
+                tasks: [task("T-0001", { title: "Alpha" }), task("T-0003", { title: "Gamma", status: "doing" })],
+                status: "doing",
+                filter: "gamma",
+            },
+            expected: ["T-0003"],
+        },
+    ],
+)
 
-    // Act
-    const fullCard = model.cardModel(full)
-    const cancelledCard = model.cardModel(cancelled)
-    const plainCard = model.cardModel(plain)
+unitCases("statusTone", (status: string) => model.statusTone(status), [
+    { name: "doing", input: "doing", expected: "#61afef" },
+    { name: "review", input: "review", expected: "#c678dd" },
+    { name: "done", input: "done", expected: "#98c379" },
+    { name: "blocked", input: "blocked", expected: "#e06c75" },
+    { name: "cancelled", input: "cancelled", expected: "#777" },
+    { name: "ready", input: "ready", expected: "#d19a66" },
+    { name: "unknown", input: "mystery", expected: "#d19a66" },
+])
 
-    // Assert
-    assert.equal(
-        fullCard.flags,
-        "worker · deps 1 · review 1/2 · lease expired · integrated · PR #42 · CI passing · review approved · base dev · stack T-0000 #2",
-    )
-    assert.equal(fullCard.blocked, "Blocked: waiting")
-    assert.equal(cancelledCard.blocked, "Cancelled: duplicate")
-    assert.equal(plainCard.flags, "")
-    assert.equal(plainCard.blocked, "")
-    assert.equal(plainCard.riskColor, "#d19a66")
-})
+unitCases("riskColor", (risk: string | undefined) => model.riskColor(risk), [
+    { name: "high", input: "high", expected: "#e06c75" },
+    { name: "low", input: "low", expected: "#98c379" },
+    { name: "standard", input: "standard", expected: "#d19a66" },
+    { name: "undefined", input: undefined, expected: "#d19a66" },
+])
 
-test("rulesModel projects loading, error, empty, and rule rows", () => {
-    // Arrange
-    const loading = { rules: [], loading: true, error: "" }
-    const failed = { rules: [], loading: false, error: "offline" }
-    const empty = { rules: [], loading: false, error: "" }
-    const populated = {
-        rules: [
-            { id: "R-0001", title: "Coverage", text: "100%", severity: "must", kind: "requirement" },
-            { id: "R-0002", title: "Defaults" },
+unitCases("countsLine", (status: BoardStatus) => model.countsLine(status), [
+    {
+        name: "includes the pause reason and all counts",
+        input: {
+            paused: true,
+            paused_reason: "maintenance",
+            counts: { ready: 2, doing: 1, review: 3, blocked: 4, done: 5 },
+        },
+        expected: "PAUSED · maintenance · 2 ready · 1 doing · 3 review · 4 blocked · 5 done",
+    },
+    {
+        name: "defaults missing counts to zero",
+        input: {},
+        expected: "0 ready · 0 doing · 0 review · 0 blocked · 0 done",
+    },
+    {
+        name: "renders a paused status without a reason",
+        input: { paused: true, counts: {} },
+        expected: "PAUSED · 0 ready · 0 doing · 0 review · 0 blocked · 0 done",
+    },
+])
+
+unitCases("loadLine", (status: BoardStatus) => model.loadLine(status), [
+    {
+        name: "formats wip and capacity",
+        input: { wip: { load: 1, max_load: 4, mode: "manual" }, capacity: { reason: "busy" } },
+        expected: "load 1/4 (manual) · busy",
+    },
+    { name: "defaults missing fields", input: {}, expected: "load 0/0 (auto) · " },
+])
+
+unitCases(
+    "tickLine",
+    (input: { status: BoardStatus; loop: { session?: string; running?: boolean } | null }) =>
+        model.tickLine(input.status, input.loop),
+    [
+        {
+            name: "paused with a reason suppresses the tick",
+            input: { status: { paused: true, paused_reason: "operator" }, loop: null },
+            expected: "needs tick: suppressed (paused: operator)",
+        },
+        {
+            name: "paused without a reason keeps reasons and loop state",
+            input: {
+                status: { paused: true, reasons: ["dirty"] },
+                loop: { session: "ses_loop", running: true },
+            },
+            expected: "needs tick: suppressed (paused) · dirty · loop running",
+        },
+        {
+            name: "suggested tick with reasons and idle loop",
+            input: {
+                status: { needs_tick: true, reasons: ["dirty", "ready"] },
+                loop: { session: "ses_loop", running: false },
+            },
+            expected: "needs tick: yes · dirty; ready · loop idle",
+        },
+        {
+            name: "no tick needed without reasons or loop",
+            input: { status: { needs_tick: false }, loop: null },
+            expected: "needs tick: no",
+        },
+    ],
+)
+
+unitCases(
+    "coordinatorId",
+    (input: { loop: { session?: string; parent?: string } | null; sessionId: string }) =>
+        model.coordinatorId(input.loop, input.sessionId),
+    [
+        {
+            name: "picks the parent session",
+            input: { loop: { session: "ses_child", parent: "ses_parent" }, sessionId: "ses_child" },
+            expected: "ses_parent",
+        },
+        {
+            name: "ignores a parent matching the current session",
+            input: { loop: { session: "ses_child", parent: "ses_parent" }, sessionId: "ses_parent" },
+            expected: "",
+        },
+        { name: "returns empty without a loop", input: { loop: null, sessionId: "ses_child" }, expected: "" },
+    ],
+)
+
+unitCases(
+    "coordinatorLabel",
+    (input: { loop: { session: string }; sessionId: string }) =>
+        model.coordinatorLabel(input.loop, input.sessionId, "Open coordinator", "Return to coordinator"),
+    [
+        {
+            name: "labels the loop session as return",
+            input: { loop: { session: "ses_child" }, sessionId: "ses_child" },
+            expected: "Return to coordinator",
+        },
+        {
+            name: "labels another session as open",
+            input: { loop: { session: "ses_child" }, sessionId: "ses_parent" },
+            expected: "Open coordinator",
+        },
+    ],
+)
+
+unitCases("deliveryStack", (delivery: BoardTask["delivery"]) => model.deliveryStack(delivery), [
+    { name: "empty without delivery", input: undefined, expected: "" },
+    { name: "empty without a stack parent", input: { base_branch: "dev" }, expected: "" },
+    {
+        name: "formats base branch and stack order",
+        input: { stack_parent_id: "T-0000", stack_order: 2, base_branch: "dev" },
+        expected: "base dev · stack T-0000 #2",
+    },
+    {
+        name: "uses placeholders for missing base and order",
+        input: { stack_parent_id: "T-0000" },
+        expected: "base ? · stack T-0000 #?",
+    },
+])
+
+unitCases("detailMetaRows", (item: BoardTask) => model.detailMetaRows(item), [
+    {
+        name: "summarizes a full task",
+        input: task("T-0001", {
+            owner: "worker",
+            parent_id: "T-0000",
+            created_at: "created",
+            updated_at: "updated",
+            delivery: {
+                url: "https://example.test/pr/1",
+                checks_passing: 2,
+                checks_total: 3,
+                checks_pending: 1,
+                checks_failing: 4,
+                review_state: "approved",
+                merged: true,
+                stack_parent_id: "T-0000",
+                stack_order: 2,
+                base_branch: "dev",
+            },
+        }),
+        expected: [
+            ["Priority", "P2"],
+            ["Size", "M"],
+            ["Risk", "standard"],
+            ["Parent", "T-0000"],
+            ["Owner", "worker"],
+            ["Created", "created"],
+            ["Updated", "updated"],
+            ["PR/MR", "https://example.test/pr/1"],
+            ["CI", "2/3 passing · 1 pending · 4 failing"],
+            ["PR review", "approved"],
+            ["Merged", "merged"],
         ],
-        loading: false,
-        error: "",
-    }
+    },
+    {
+        name: "renders placeholders for a sparse task",
+        input: task("T-0002", { size: undefined, risk: undefined }),
+        expected: [
+            ["Priority", "P2"],
+            ["Size", "—"],
+            ["Risk", "—"],
+            ["Parent", "—"],
+            ["Owner", "—"],
+            ["Created", "—"],
+            ["Updated", "—"],
+            ["PR/MR", "—"],
+            ["CI", "—"],
+            ["PR review", "—"],
+            ["Merged", "—"],
+        ],
+    },
+    {
+        name: "renders zero delivery checks for an empty delivery payload",
+        input: task("T-0001", { delivery: {} }),
+        expected: [
+            ["Priority", "P2"],
+            ["Size", "M"],
+            ["Risk", "standard"],
+            ["Parent", "—"],
+            ["Owner", "—"],
+            ["Created", "—"],
+            ["Updated", "—"],
+            ["PR/MR", "—"],
+            ["CI", "0/0 passing · 0 pending · 0 failing"],
+            ["PR review", "—"],
+            ["Merged", "—"],
+        ],
+    },
+])
 
-    // Act
-    const loadingModel = model.rulesModel(loading)
-    const failedModel = model.rulesModel(failed)
-    const emptyModel = model.rulesModel(empty)
-    const populatedModel = model.rulesModel(populated)
+unitCases(
+    "cardModel",
+    (item: BoardTask) => {
+        const card = model.cardModel(item)
+        return {
+            id: card.id,
+            title: card.title,
+            size: card.size,
+            risk: card.risk,
+            priority: card.priority,
+            riskColor: card.riskColor,
+            flags: card.flags,
+            blocked: card.blocked,
+        }
+    },
+    [
+        {
+            name: "renders flags for ownership, dependencies, reviews, lease, integration, pull requests, and stacks",
+            input: task("T-0001", {
+                owner: "worker",
+                deps: ["T-0000"],
+                review_count: 2,
+                approvals: 1,
+                lease_expired: true,
+                integrated_at: "2026-01-01",
+                blocked_reason: "waiting",
+                delivery: {
+                    pull_request_number: 42,
+                    checks_state: "passing",
+                    review_state: "approved",
+                    stack_parent_id: "T-0000",
+                    stack_order: 2,
+                    base_branch: "dev",
+                },
+            }),
+            expected: {
+                id: "T-0001",
+                title: "Task T-0001",
+                size: "M",
+                risk: "standard",
+                priority: "P2",
+                riskColor: "#d19a66",
+                flags: "worker · deps 1 · review 1/2 · lease expired · integrated · PR #42 · CI passing · review approved · base dev · stack T-0000 #2",
+                blocked: "Blocked: waiting",
+            },
+        },
+        {
+            name: "renders cancelled blockers",
+            input: task("T-0002", { status: "cancelled", blocked_reason: "duplicate" }),
+            expected: {
+                id: "T-0002",
+                title: "Task T-0002",
+                size: "M",
+                risk: "standard",
+                priority: "P2",
+                riskColor: "#d19a66",
+                flags: "",
+                blocked: "Cancelled: duplicate",
+            },
+        },
+        {
+            name: "renders empty flags for a plain task",
+            input: task("T-0003"),
+            expected: {
+                id: "T-0003",
+                title: "Task T-0003",
+                size: "M",
+                risk: "standard",
+                priority: "P2",
+                riskColor: "#d19a66",
+                flags: "",
+                blocked: "",
+            },
+        },
+        {
+            name: "handles a PR without review state and a review count without approvals",
+            input: task("T-0001", {
+                review_count: 1,
+                delivery: { pull_request_number: 7 },
+            }),
+            expected: {
+                id: "T-0001",
+                title: "Task T-0001",
+                size: "M",
+                risk: "standard",
+                priority: "P2",
+                riskColor: "#d19a66",
+                flags: "review 0/1 · PR #7 · CI ? · review ?",
+                blocked: "",
+            },
+        },
+    ],
+)
 
-    // Assert
-    assert.equal(loadingModel.empty, false)
-    assert.equal(failedModel.empty, false)
-    assert.equal(emptyModel.empty, true)
-    assert.deepEqual(populatedModel.rules, [
-        { id: "R-0001", title: "Coverage", meta: "must · requirement", text: "100%" },
-        { id: "R-0002", title: "Defaults", meta: "should · requirement", text: "" },
-    ])
-})
+unitCases("rulesModel", (rules: BoardState["rules"]) => model.rulesModel(rules), [
+    {
+        name: "loading state",
+        input: { rules: [], loading: true, error: "" },
+        expected: { loading: true, error: "", empty: false, rules: [] },
+    },
+    {
+        name: "error state",
+        input: { rules: [], loading: false, error: "offline" },
+        expected: { loading: false, error: "offline", empty: false, rules: [] },
+    },
+    {
+        name: "empty state",
+        input: { rules: [], loading: false, error: "" },
+        expected: { loading: false, error: "", empty: true, rules: [] },
+    },
+    {
+        name: "populated rules default optional fields",
+        input: {
+            rules: [
+                { id: "R-0001", title: "Coverage", text: "100%", severity: "must", kind: "requirement" },
+                { id: "R-0002", title: "Defaults" },
+            ],
+            loading: false,
+            error: "",
+        },
+        expected: {
+            loading: false,
+            error: "",
+            empty: false,
+            rules: [
+                { id: "R-0001", title: "Coverage", meta: "must · requirement", text: "100%" },
+                { id: "R-0002", title: "Defaults", meta: "should · requirement", text: "" },
+            ],
+        },
+    },
+])
 
-test("detailTrail resolves known tasks and falls back for unknown links", () => {
-    // Arrange
-    const tasks = [task("T-0001", { title: "Known" })]
+unitCases(
+    "detailTrail",
+    (input: { history: string[]; current: string; tasks: BoardTask[] }) =>
+        model.detailTrail(input.history, input.current, input.tasks),
+    [
+        {
+            name: "resolves known tasks and falls back for unknown links",
+            input: { history: ["T-0000"], current: "T-0001", tasks: [task("T-0001", { title: "Known" })] },
+            expected: [
+                { id: "T-0000", title: "T-0000", status: "unknown" },
+                { id: "T-0001", title: "Known", status: "ready" },
+            ],
+        },
+        { name: "empty without history or current", input: { history: [], current: "", tasks: [] }, expected: [] },
+    ],
+)
 
-    // Act
-    const trail = model.detailTrail(["T-0000"], "T-0001", tasks)
-    const empty = model.detailTrail([], "", tasks)
+unitCases("taskLinkOf", (input: { tasks: BoardTask[]; id: string }) => model.taskLinkOf(input.tasks, input.id), [
+    {
+        name: "resolves a known task",
+        input: { tasks: [task("T-0001", { title: "Known" })], id: "T-0001" },
+        expected: { id: "T-0001", title: "Known", status: "ready" },
+    },
+    {
+        name: "falls back for an unknown id",
+        input: { tasks: [], id: "T-0404" },
+        expected: { id: "T-0404", title: "T-0404", status: "unknown" },
+    },
+])
 
-    // Assert
-    assert.deepEqual(trail, [
-        { id: "T-0000", title: "T-0000", status: "unknown" },
-        { id: "T-0001", title: "Known", status: "ready" },
-    ])
-    assert.deepEqual(empty, [])
-    assert.deepEqual(model.taskLinkOf(tasks, "T-0001"), { id: "T-0001", title: "Known", status: "ready" })
+const fullDetailTask = task("T-0001", {
+    blocked_reason: "waiting",
+    acceptance: "line one\nline two",
+    checkpoint: { note: "markdown" } as unknown as string,
+    body: "body line",
+    deps: ["T-0000", "T-0002"],
+    children: [{ id: "T-0003", title: "Child", status: "ready" }],
+    reviews: [{ verdict: "APPROVE", model_family: "primary", summary: "looks good" }],
+    verifications: [{ status: "PASS", evidence: "tests pass" }],
+    delivery: { url: "https://example.test/pr/1", checks_state: "passing", review_state: "approved" },
+    events: Array.from({ length: 12 }, (_, index) => ({
+        at: `t${index}`,
+        kind: "event",
+        actor: index % 2 === 0 ? "worker" : undefined,
+    })),
 })
 
 test("detailSections renders every optional section and trims activity to the latest ten events", () => {
     // Arrange
-    const events = Array.from({ length: 12 }, (_, index) => ({
-        at: `t${index}`,
-        kind: "event",
-        actor: index % 2 === 0 ? "worker" : undefined,
-    }))
-    const full = task("T-0001", {
-        blocked_reason: "waiting",
-        acceptance: "line one\nline two",
-        checkpoint: { note: "markdown" } as unknown as string,
-        body: "body line",
-        deps: ["T-0000", "T-0002"],
-        children: [{ id: "T-0003", title: "Child", status: "ready" }],
-        reviews: [{ verdict: "APPROVE", model_family: "primary", summary: "looks good" }],
-        verifications: [{ status: "PASS", evidence: "tests pass" }],
-        delivery: { url: "https://example.test/pr/1", checks_state: "passing", review_state: "approved" },
-        events,
-    })
-    const stacked = task("T-0002", {
-        delivery: { stack_parent_id: "T-0000", stack_order: 1, base_branch: "dev" },
-    })
-    const bare = task("T-0003")
+    const full = fullDetailTask
 
     // Act
     const sections = model.detailSections(full)
-    const stackedSections = model.detailSections(stacked)
-    const bareSections = model.detailSections(bare)
-    const byKey = new Map(sections.map((section) => [section.key, section]))
 
     // Assert
+    const byKey = new Map(sections.map((section) => [section.key, section]))
     assert.deepEqual(
         sections.map((section) => section.key),
         [
@@ -583,125 +1019,284 @@ test("detailSections renders every optional section and trims activity to the la
         "t10 event · worker",
         "t11 event",
     ])
-    assert.equal(stackedSections[0]?.lines[0], "base dev · stack T-0000 #1")
-    assert.deepEqual(bareSections, [])
 })
 
-test("detailModel projects loading, task metadata, and trail state", () => {
+test("detailSections renders a stacked delivery line", () => {
     // Arrange
-    const tasks = [task("T-0001", { title: "Known", status: "doing" })]
-    const loaded = { id: "T-0001", task: tasks[0], history: ["T-0000"], loading: false, error: "" }
-    const loading = { id: "T-0002", task: null, history: [], loading: true, error: "" }
+    const stacked = task("T-0002", {
+        delivery: { stack_parent_id: "T-0000", stack_order: 1, base_branch: "dev" },
+    })
 
     // Act
-    const loadedModel = model.detailModel(loaded, tasks)
-    const loadingModel = model.detailModel(loading, tasks)
+    const sections = model.detailSections(stacked)
 
     // Assert
-    assert.equal(loadedModel?.title, "Known")
-    assert.equal(loadedModel?.statusLine, "doing · P2 · M/standard")
-    assert.equal(loadedModel?.canBack, true)
-    assert.equal(loadedModel?.trail.length, 2)
-    assert.equal(loadingModel?.title, "T-0002")
-    assert.equal(loadingModel?.statusLine, "")
-    assert.equal(loadingModel?.canBack, false)
+    assert.deepEqual(sections, [{ key: "delivery", title: "Delivery", lines: ["base dev · stack T-0000 #1"] }])
 })
 
-test("view preference helpers force popup on narrow layouts or missing shell tabs", () => {
+test("detailSections returns no sections for a bare task", () => {
     // Arrange
-    const normal = { narrow: false, hasShellTab: true }
-    const narrow = { narrow: true, hasShellTab: true }
-    const inbox = { narrow: false, hasShellTab: false }
+    const bare = task("T-0003")
 
     // Act
-    const preferredSide = model.preferredView("side", normal)
-    const preferredPopup = model.preferredView("popup", normal)
-    const forcedNarrow = model.preferredView("side", narrow)
-    const forcedInbox = model.preferredView("side", inbox)
-    const toggledSide = model.toggledView("side", normal)
-    const toggledPopup = model.toggledView("popup", normal)
-    const toggledForced = model.toggledView("side", inbox)
+    const sections = model.detailSections(bare)
 
     // Assert
-    assert.deepEqual(preferredSide, { mode: "side", forced: false })
-    assert.deepEqual(preferredPopup, { mode: "popup", forced: false })
-    assert.deepEqual(forcedNarrow, { mode: "popup", forced: true })
-    assert.deepEqual(forcedInbox, { mode: "popup", forced: true })
-    assert.deepEqual(toggledSide, { mode: "popup", forced: false })
-    assert.deepEqual(toggledPopup, { mode: "side", forced: false })
-    assert.deepEqual(toggledForced, { mode: "popup", forced: true })
+    assert.deepEqual(sections, [])
 })
 
-test("initialBoardState and boardModel project loading, loaded, missing, detail, rules, and mobile state", () => {
+test("detailSections falls back for delivery placeholders and events without metadata", () => {
     // Arrange
-    const initial = model.initialBoardState()
-    const status: BoardStatus = {
-        paused: true,
-        paused_reason: "operator",
-        counts: { ready: 1 },
-        wip: { load: 1, max_load: 2, mode: "auto" },
-        capacity: { reason: "ok" },
-        needs_tick: true,
-        reasons: ["dirty"],
+    const item = task("T-0001", {
+        delivery: {},
+        events: [{ kind: "created" }],
+    })
+
+    // Act
+    const sections = model.detailSections(item)
+
+    // Assert
+    assert.deepEqual(sections, [
+        { key: "delivery", title: "Delivery", lines: ["delivery · CI ? · review ?"] },
+        { key: "events", title: "Activity", lines: ["created"] },
+    ])
+})
+
+unitCases(
+    "detailModel",
+    (input: { detail: BoardState["detail"]; tasks: BoardTask[] }) => {
+        const projected = model.detailModel(input.detail, input.tasks)
+        return {
+            title: projected?.title,
+            statusLine: projected?.statusLine,
+            canBack: projected?.canBack,
+            trailLength: projected?.trail.length,
+        }
+    },
+    [
+        {
+            name: "projects a loaded task with metadata and history",
+            input: {
+                detail: {
+                    id: "T-0001",
+                    task: task("T-0001", { title: "Known", status: "doing" }),
+                    history: ["T-0000"],
+                    loading: false,
+                    error: "",
+                },
+                tasks: [task("T-0001", { title: "Known", status: "doing" })],
+            },
+            expected: { title: "Known", statusLine: "doing · P2 · M/standard", canBack: true, trailLength: 2 },
+        },
+        {
+            name: "projects a loading task without a task body",
+            input: {
+                detail: { id: "T-0002", task: null, history: [], loading: true, error: "" },
+                tasks: [],
+            },
+            expected: { title: "T-0002", statusLine: "", canBack: false, trailLength: 1 },
+        },
+        {
+            name: "renders placeholder size and risk for a sparse task",
+            input: {
+                detail: {
+                    id: "T-0001",
+                    task: task("T-0001", { size: undefined, risk: undefined }),
+                    history: [],
+                    loading: false,
+                    error: "",
+                },
+                tasks: [task("T-0001", { size: undefined, risk: undefined })],
+            },
+            expected: { title: "Task T-0001", statusLine: "ready · P2 · ?/?", canBack: false, trailLength: 1 },
+        },
+    ],
+)
+
+unitCases(
+    "preferredView",
+    (input: { mode: string; surface: { narrow: boolean; hasShellTab: boolean } }) =>
+        model.preferredView(input.mode, input.surface),
+    [
+        {
+            name: "keeps side mode on a supported layout",
+            input: { mode: "side", surface: { narrow: false, hasShellTab: true } },
+            expected: { mode: "side", forced: false },
+        },
+        {
+            name: "keeps popup mode on a supported layout",
+            input: { mode: "popup", surface: { narrow: false, hasShellTab: true } },
+            expected: { mode: "popup", forced: false },
+        },
+        {
+            name: "forces popup on a narrow layout",
+            input: { mode: "side", surface: { narrow: true, hasShellTab: true } },
+            expected: { mode: "popup", forced: true },
+        },
+        {
+            name: "forces popup when the session has no shell tab",
+            input: { mode: "side", surface: { narrow: false, hasShellTab: false } },
+            expected: { mode: "popup", forced: true },
+        },
+    ],
+)
+
+unitCases(
+    "toggledView",
+    (input: { mode: string; surface: { narrow: boolean; hasShellTab: boolean } }) =>
+        model.toggledView(input.mode, input.surface),
+    [
+        {
+            name: "toggles side to popup",
+            input: { mode: "side", surface: { narrow: false, hasShellTab: true } },
+            expected: { mode: "popup", forced: false },
+        },
+        {
+            name: "toggles popup to side",
+            input: { mode: "popup", surface: { narrow: false, hasShellTab: true } },
+            expected: { mode: "side", forced: false },
+        },
+        {
+            name: "forces popup when the layout has no shell tab",
+            input: { mode: "side", surface: { narrow: false, hasShellTab: false } },
+            expected: { mode: "popup", forced: true },
+        },
+    ],
+)
+
+test("initialBoardState returns the idle in-process board projection", () => {
+    // Arrange
+    const expected = {
+        tasks: [],
+        status: null,
+        loop: null,
+        loaded: false,
+        refreshing: false,
+        fleetMissing: false,
+        filter: "",
+        sort: defaultSortFixture(),
+        detail: { id: "", task: null, history: [], loading: false, error: "" },
+        rules: { open: false, rules: [], loading: false, error: "" },
+        viewMode: "side",
+        sessionId: "",
+        placement: "side",
+        error: "",
+        notice: "",
     }
-    const loaded = readyState({
+
+    // Act
+    const state = model.initialBoardState()
+
+    // Assert
+    assert.deepEqual(state, expected)
+})
+
+test("boardModel projects an idle unloaded board", () => {
+    // Arrange
+    const state = baseState({ version: 0 })
+
+    // Act
+    const projected = model.boardModel(state, 0)
+
+    // Assert
+    assert.equal(projected.version, "0:0")
+    assert.equal(projected.canAct, false)
+    assert.equal(projected.loadingText, "loading…")
+    assert.equal(projected.columns.length, 7)
+    assert.equal(projected.columns[0]?.loading, true)
+    assert.equal(projected.columns[0]?.countText, "…")
+    assert.equal(projected.detail, null)
+    assert.equal(projected.rules, null)
+    assert.equal(projected.missing, false)
+})
+
+test("boardModel projects a loaded mobile board with filters, detail, rules, and coordinator state", () => {
+    // Arrange
+    const state = readyState({
         tasks: [
             task("T-0001", { status: "ready", priority: 1, title: "First" }),
             task("T-0002", { status: "ready", priority: 2, title: "Second", owner: "worker" }),
         ],
-        status,
+        status: {
+            paused: true,
+            paused_reason: "operator",
+            counts: { ready: 1 },
+            wip: { load: 1, max_load: 2, mode: "auto" },
+            capacity: { reason: "ok" },
+            needs_tick: true,
+            reasons: ["dirty"],
+        },
         loop: { session: "ses_child", running: true, parent: "ses_parent", ticks: 4 },
         filter: "worker",
         viewMode: "popup",
         sessionId: "ses_child",
         placement: "mobile",
-        detail: { id: "T-0001", task: task("T-0001", { acceptance: "ok" }), history: [], loading: false, error: "" },
+        detail: {
+            id: "T-0001",
+            task: task("T-0001", { acceptance: "ok" }),
+            history: [],
+            loading: false,
+            error: "",
+        },
         rules: { open: true, rules: [{ id: "R-0001", title: "Rule" }], loading: false, error: "" },
     })
-    const missing = readyState({ fleetMissing: true, loaded: false })
-    const loadedNoFilter = readyState({ viewMode: "side", sessionId: "ses_main", loop: null })
-    const loadingPhase = readyState({ fleetMissing: true, phase: "loading", loaded: false })
 
     // Act
-    const initialModel = model.boardModel({ ...initial, version: 0 }, 0)
-    const loadedModel = model.boardModel(loaded, 5)
-    const missingModel = model.boardModel(missing, 1)
-    const sideModel = model.boardModel(loadedNoFilter, 2)
-    const loadingModel = model.boardModel(loadingPhase, 3)
+    const projected = model.boardModel(state, 5)
 
     // Assert
-    assert.equal(initialModel.version, "0:0")
-    assert.equal(initialModel.canAct, false)
-    assert.equal(initialModel.loadingText, "loading…")
-    assert.equal(initialModel.columns.length, 7)
-    assert.equal(initialModel.columns[0]?.loading, true)
-    assert.equal(initialModel.columns[0]?.countText, "…")
-    assert.equal(initialModel.columns[0]?.loading, true)
-    assert.equal(initialModel.detail, null)
-    assert.equal(initialModel.rules, null)
-    assert.equal(initialModel.missing, false)
-    assert.equal(loadedModel.version, "2:5")
-    assert.equal(loadedModel.compact, true)
-    assert.equal(loadedModel.placement, "mobile")
-    assert.equal(loadedModel.canAct, true)
-    assert.equal(loadedModel.paused, true)
-    assert.equal(loadedModel.filterActive, true)
-    assert.equal(loadedModel.coordinator, "ses_parent")
-    assert.equal(loadedModel.coordinatorLabel, "Return to coordinator")
-    assert.equal(loadedModel.hasLoop, true)
-    assert.equal(loadedModel.viewLabel, "Side panel")
-    assert.equal(loadedModel.tick.includes("paused: operator"), true)
-    assert.equal(loadedModel.columns[1]?.empty, false)
-    assert.equal(loadedModel.columns[1]?.items.length, 1)
-    assert.equal(loadedModel.columns[1]?.items[0]?.id, "T-0002")
-    assert.equal(loadedModel.detail?.title, "Task T-0001")
-    assert.equal(loadedModel.rules?.rules[0]?.id, "R-0001")
-    assert.equal(missingModel.missing, true)
-    assert.equal(missingModel.canAct, false)
-    assert.equal(sideModel.viewLabel, "Popup")
-    assert.equal(sideModel.columns[1]?.items.length, 0)
-    assert.equal(sideModel.columns[1]?.empty, true)
-    assert.equal(loadingModel.missing, false)
+    assert.equal(projected.version, "2:5")
+    assert.equal(projected.compact, true)
+    assert.equal(projected.placement, "mobile")
+    assert.equal(projected.canAct, true)
+    assert.equal(projected.paused, true)
+    assert.equal(projected.filterActive, true)
+    assert.equal(projected.coordinator, "ses_parent")
+    assert.equal(projected.coordinatorLabel, "Return to coordinator")
+    assert.equal(projected.hasLoop, true)
+    assert.equal(projected.viewLabel, "Side panel")
+    assert.equal(projected.tick.includes("paused: operator"), true)
+    assert.equal(projected.columns[1]?.empty, false)
+    assert.equal(projected.columns[1]?.items.length, 1)
+    assert.equal(projected.columns[1]?.items[0]?.id, "T-0002")
+    assert.equal(projected.detail?.title, "Task T-0001")
+    assert.equal(projected.rules?.rules[0]?.id, "R-0001")
+})
+
+test("boardModel marks an uninitialized board as missing", () => {
+    // Arrange
+    const state = readyState({ fleetMissing: true, loaded: false })
+
+    // Act
+    const projected = model.boardModel(state, 1)
+
+    // Assert
+    assert.equal(projected.missing, true)
+    assert.equal(projected.canAct, false)
+})
+
+test("boardModel projects a side-panel board with empty columns and popup label", () => {
+    // Arrange
+    const state = readyState({ viewMode: "side", sessionId: "ses_main", loop: null })
+
+    // Act
+    const projected = model.boardModel(state, 2)
+
+    // Assert
+    assert.equal(projected.viewLabel, "Popup")
+    assert.equal(projected.columns[1]?.items.length, 0)
+    assert.equal(projected.columns[1]?.empty, true)
+})
+
+test("boardModel hides the missing state while loading", () => {
+    // Arrange
+    const state = readyState({ fleetMissing: true, phase: "loading", loaded: false })
+
+    // Act
+    const projected = model.boardModel(state, 3)
+
+    // Assert
+    assert.equal(projected.missing, false)
 })
 
 test("boardModel labels the coordinator link for the coordinator's own session", () => {
@@ -718,133 +1313,25 @@ test("boardModel labels the coordinator link for the coordinator's own session",
     assert.equal(projected.coordinatorLabel, "Return to coordinator")
 })
 
-test("sortTasks treats absent created timestamps as missing values", () => {
-    // Arrange
-    const withoutCreated = task("T-0002", { created_at: undefined })
-    const withCreated = task("T-0001", { created_at: "2026-01-01T00:00:00Z" })
-
-    // Act
-    const sorted = model.sortTasks([withoutCreated, withCreated], { key: "created", direction: "asc" })
-
-    // Assert
-    assert.deepEqual(
-        sorted.map((item) => item.id),
-        ["T-0001", "T-0002"],
-    )
-})
-
-test("sortTasks falls back to id order for an unknown sort key", () => {
-    // Arrange
-    const tasks = [task("T-0002"), task("T-0001")]
-
-    // Act
-    const sorted = model.sortTasks(tasks, { key: "unknown", direction: "asc" })
-
-    // Assert
-    assert.deepEqual(
-        sorted.map((item) => item.id),
-        ["T-0001", "T-0002"],
-    )
-})
-
-test("compareValues treats two missing values as equal and breaks the tie by id", () => {
-    // Arrange
-    const first = task("T-0002", { updated_at: undefined })
-    const second = task("T-0001", { updated_at: undefined })
-
-    // Act
-    const sorted = model.sortTasks([first, second], { key: "updated", direction: "desc" })
-
-    // Assert
-    assert.deepEqual(
-        sorted.map((item) => item.id),
-        ["T-0001", "T-0002"],
-    )
-})
-
-test("countsLine renders a paused status without a reason", () => {
-    // Arrange
-    const status: BoardStatus = { paused: true, counts: {} }
-
-    // Act
-    const line = model.countsLine(status)
-
-    // Assert
-    assert.equal(line, "PAUSED · 0 ready · 0 doing · 0 review · 0 blocked · 0 done")
-})
-
-test("detailMetaRows renders zero delivery checks for an empty delivery payload", () => {
-    // Arrange
-    const item = task("T-0001", { delivery: {} })
-
-    // Act
-    const rows = model.detailMetaRows(item)
-
-    // Assert
-    assert.equal(rows[8]?.[1], "0/0 passing · 0 pending · 0 failing")
-})
-
-test("detailSections falls back for delivery placeholders and events without metadata", () => {
-    // Arrange
-    const item = task("T-0001", {
-        delivery: {},
-        events: [{ kind: "created" }],
-    })
-
-    // Act
-    const sections = model.detailSections(item)
-    const delivery = sections.find((section) => section.key === "delivery")
-    const events = sections.find((section) => section.key === "events")
-
-    // Assert
-    assert.deepEqual(delivery?.lines, ["delivery · CI ? · review ?"])
-    assert.deepEqual(events?.lines, ["created"])
-})
-
-test("cardModel handles a PR without review state and a review count without approvals", () => {
-    // Arrange
-    const item = task("T-0001", {
-        review_count: 1,
-        delivery: { pull_request_number: 7 },
-    })
-
-    // Act
-    const card = model.cardModel(item)
-
-    // Assert
-    assert.equal(card.flags, "review 0/1 · PR #7 · CI ? · review ?")
-})
-
-test("detailModel renders placeholder size and risk for a sparse task", () => {
-    // Arrange
-    const sparse = task("T-0001", { size: undefined, risk: undefined })
-    const detail = { id: "T-0001", task: sparse, history: [], loading: false, error: "" }
-
-    // Act
-    const projected = model.detailModel(detail, [sparse])
-
-    // Assert
-    assert.equal(projected?.statusLine, "ready · P2 · ?/?")
-})
-
 test("boardModel supplies defaults for missing tasks, sort, placement, view mode, and detail tasks", () => {
     // Arrange
-    const detail = { id: "T-0001", task: null, history: [], loading: false, error: "" }
     const state = {
-        ...model.initialBoardState(),
+        ...baseState(),
         version: 1,
+        phase: undefined,
         loaded: true,
         tasks: undefined,
         sort: undefined,
         placement: "",
         viewMode: "",
-        detail,
+        detail: { id: "T-0001", task: null, history: [], loading: false, error: "" },
     } as unknown as BoardState
 
     // Act
     const projected = model.boardModel(state, 0)
 
     // Assert
+    assert.equal(projected.phase, "idle")
     assert.equal(projected.placement, "side")
     assert.equal(projected.viewMode, "side")
     assert.equal(
@@ -870,142 +1357,284 @@ test("boardModel labels unsorted columns when the sort table has no entries", ()
     assert.equal(projected.columns[0]?.direction, "")
 })
 
-test("parity: sorting, choices, and sort state transitions match the shared ui-model semantics", () => {
+test("boardModel projects error, notice, busy, and custom loading text", () => {
     // Arrange
-    const tasks = [
-        task("T-0004", {
-            title: "Bravo",
-            priority: 2,
-            size: "S",
-            updated_at: "2026-01-03",
-            created_at: "2026-01-01",
-            started_at: "2026-01-02",
-            completed_at: "2026-01-04",
-        }),
-        task("T-0002", {
-            title: "alpha",
-            priority: 1,
-            size: "M",
-            updated_at: undefined,
-            created_at: "2026-01-02",
-            started_at: undefined,
-            completed_at: undefined,
-        }),
-        task("T-0001", {
-            title: "Alpha",
-            priority: 2,
-            size: "L",
-            updated_at: "2026-01-01",
-            created_at: "2026-01-03",
-            started_at: "2026-01-01",
-            completed_at: "2026-01-02",
-        }),
-        task("T-0003", {
-            title: "charlie",
-            priority: 3,
-            size: "XS",
-            updated_at: "2026-01-02",
-            created_at: "2026-01-04",
-            started_at: "2026-01-03",
-            completed_at: "2026-01-01",
-        }),
-    ]
-    const keys = ["priority", "created", "updated", "completed", "started", "title", "size"] as const
-    const sharedTasks = tasks.map((entry) => ({
-        ...entry,
-        size: entry.size ?? "",
-        created_at: entry.created_at ?? null,
-        updated_at: entry.updated_at ?? null,
-        completed_at: entry.completed_at ?? null,
-        started_at: entry.started_at ?? null,
-    }))
+    const state = readyState({
+        phase: "error",
+        loaded: false,
+        error: "boom",
+        notice: "warning",
+        busy: true,
+        loadingStage: "Loading tasks…",
+    })
 
     // Act
-    const sortParity = keys.flatMap((key) =>
-        (["asc", "desc"] as const).map((direction) => ({
-            gui: sortedIds(tasks, { key, direction }),
-            shared: sharedSortTasks(sharedTasks, { key, direction }).map((entry) => entry.id),
-        })),
-    )
-    const menuParity = {
-        labels: [
-            SHARED_SORT_CHOICES.map((item) => model.sortKeyLabel(item.id)),
-            SHARED_SORT_CHOICES.map((item) => sharedSortKeyLabel(item.id)),
-        ],
-        shorts: [
-            SHARED_SORT_CHOICES.map((item) => model.sortKeyShort(item.id)),
-            SHARED_SORT_CHOICES.map((item) => sharedSortKeyShort(item.id)),
-        ],
-        directions: [keys.map((key) => model.defaultDirection(key)), keys.map((key) => sharedDefaultDirection(key))],
-        options: [model.sortChoiceOptions("doing"), sharedSortChoiceOptions("doing")],
-        allOptions: [model.sortChoiceOptions(), sharedSortChoiceOptions()],
-        directionOptions: [model.sortDirectionOptions(), sharedSortDirectionOptions()],
-        glyphs: [
-            [
-                model.otherDirection("asc"),
-                model.otherDirection("desc"),
-                model.directionGlyph("asc"),
-                model.directionGlyph("desc"),
-            ],
-            [
-                sharedOtherDirection("asc"),
-                sharedOtherDirection("desc"),
-                sharedDirectionGlyph("asc"),
-                sharedDirectionGlyph("desc"),
-            ],
-        ],
-    }
-    const baseGui = model.defaultSortState()
-    const baseShared = sharedDefaultSortState()
-    const transitionParity = {
-        defaultState: [baseGui.columns, baseShared.columns],
-        applyDefaultSync: [
-            model.applyColumnSort(baseGui, "ready", "default"),
-            sharedApply(baseShared, "ready", "default"),
-        ],
-        applyPrioritySync: [
-            model.applyColumnSort(baseGui, "ready", "priority"),
-            sharedApply(baseShared, "ready", "priority"),
-        ],
-        applySizeUnsynced: [
-            model.applyColumnSort({ ...baseGui, sync: false }, "ready", "size"),
-            sharedApply({ ...baseShared, sync: false }, "ready", "size"),
-        ],
-        flipSync: [model.flipColumnSort(baseGui, "ready"), sharedFlip(baseShared, "ready")],
-        flipUnsynced: [
-            model.flipColumnSort({ ...baseGui, sync: false }, "ready"),
-            sharedFlip({ ...baseShared, sync: false }, "ready"),
-        ],
-        toggleOff: [model.toggleSortSync(baseGui), sharedToggleSortSync(baseShared)],
-        toggleOn: [
-            model.toggleSortSync({ ...baseShared, sync: false } as typeof baseGui),
-            sharedToggleSortSync({ ...baseShared, sync: false }),
-        ],
-        withColumn: [
-            model.withColumnSort(baseGui.columns, "ready", { key: "priority", direction: "asc" }),
-            sharedWithColumnSort(baseShared.columns, "ready", { key: "priority", direction: "asc" }),
-        ],
-        toggledColumn: [
-            model.toggledColumnSorts(baseGui.columns, "ready"),
-            sharedToggledColumnSorts(baseShared.columns, "ready"),
-        ],
-        columnSort: [model.columnSort(baseGui.columns, "ready"), sharedColumnSort(baseShared.columns, "ready")],
-    }
+    const projected = model.boardModel(state, 0)
 
     // Assert
-    assert.equal(
-        sortParity.every((entry) => JSON.stringify(entry.gui) === JSON.stringify(entry.shared)),
-        true,
-    )
-    assert.deepEqual(menuParity.labels[0], menuParity.labels[1])
-    assert.deepEqual(menuParity.shorts[0], menuParity.shorts[1])
-    assert.deepEqual(menuParity.directions[0], menuParity.directions[1])
-    assert.deepEqual(menuParity.options[0], menuParity.options[1])
-    assert.deepEqual(menuParity.allOptions[0], menuParity.allOptions[1])
-    assert.deepEqual(menuParity.directionOptions[0], menuParity.directionOptions[1])
-    assert.deepEqual(menuParity.glyphs[0], menuParity.glyphs[1])
-    assert.equal(transitionParity.defaultState[0]?.ready?.key, transitionParity.defaultState[1]?.ready?.key)
-    for (const [pairKey, pair] of Object.entries(transitionParity).filter(([key]) => key !== "defaultState")) {
-        assert.deepEqual(pair[0], pair[1], pairKey)
+    assert.equal(projected.error, "boom")
+    assert.equal(projected.notice, "warning")
+    assert.equal(projected.busy, true)
+    assert.equal(projected.loadingText, "Loading tasks…")
+    assert.equal(projected.canAct, false)
+})
+
+const parityTasks = [
+    task("T-0004", {
+        title: "Bravo",
+        priority: 2,
+        size: "S",
+        updated_at: "2026-01-03",
+        created_at: "2026-01-01",
+        started_at: "2026-01-02",
+        completed_at: "2026-01-04",
+    }),
+    task("T-0002", {
+        title: "alpha",
+        priority: 1,
+        size: "M",
+        updated_at: undefined,
+        created_at: "2026-01-02",
+        started_at: undefined,
+        completed_at: undefined,
+    }),
+    task("T-0001", {
+        title: "Alpha",
+        priority: 2,
+        size: "L",
+        updated_at: "2026-01-01",
+        created_at: "2026-01-03",
+        started_at: "2026-01-01",
+        completed_at: "2026-01-02",
+    }),
+    task("T-0003", {
+        title: "charlie",
+        priority: 3,
+        size: "XS",
+        updated_at: "2026-01-02",
+        created_at: "2026-01-04",
+        started_at: "2026-01-03",
+        completed_at: "2026-01-01",
+    }),
+]
+
+const paritySharedTasks = parityTasks.map((entry) => ({
+    ...entry,
+    size: entry.size ?? "",
+    created_at: entry.created_at ?? null,
+    updated_at: entry.updated_at ?? null,
+    completed_at: entry.completed_at ?? null,
+    started_at: entry.started_at ?? null,
+}))
+
+const sortKeys = ["priority", "created", "updated", "completed", "started", "title", "size"] as const
+
+for (const key of sortKeys) {
+    for (const direction of ["asc", "desc"] as const) {
+        test(`parity: sortTasks ${key} ${direction} matches the shared ui-model semantics`, () => {
+            // Arrange
+            const sort = { key, direction }
+            const expected = sharedSortTasks(paritySharedTasks, sort).map((entry) => entry.id)
+
+            // Act
+            const actual = sortedIds(parityTasks, sort)
+
+            // Assert
+            assert.deepEqual(actual, expected)
+        })
     }
+}
+
+for (const choice of SHARED_SORT_CHOICES) {
+    test(`parity: sortKeyLabel ${choice.id} matches the shared ui-model semantics`, () => {
+        // Arrange
+        const expected = sharedSortKeyLabel(choice.id)
+
+        // Act
+        const actual = model.sortKeyLabel(choice.id)
+
+        // Assert
+        assert.equal(actual, expected)
+    })
+}
+
+for (const choice of SHARED_SORT_CHOICES) {
+    test(`parity: sortKeyShort ${choice.id} matches the shared ui-model semantics`, () => {
+        // Arrange
+        const expected = sharedSortKeyShort(choice.id)
+
+        // Act
+        const actual = model.sortKeyShort(choice.id)
+
+        // Assert
+        assert.equal(actual, expected)
+    })
+}
+
+for (const key of sortKeys) {
+    test(`parity: defaultDirection ${key} matches the shared ui-model semantics`, () => {
+        // Arrange
+        const expected = sharedDefaultDirection(key)
+
+        // Act
+        const actual = model.defaultDirection(key)
+
+        // Assert
+        assert.equal(actual, expected)
+    })
+}
+
+for (const column of ["doing", undefined]) {
+    test(`parity: sortChoiceOptions ${column ?? "all"} matches the shared ui-model semantics`, () => {
+        // Arrange
+        const expected = sharedSortChoiceOptions(column)
+
+        // Act
+        const actual = model.sortChoiceOptions(column)
+
+        // Assert
+        assert.deepEqual(actual, expected)
+    })
+}
+
+test("parity: sortDirectionOptions matches the shared ui-model semantics", () => {
+    // Arrange
+    const expected = sharedSortDirectionOptions()
+
+    // Act
+    const actual = model.sortDirectionOptions()
+
+    // Assert
+    assert.deepEqual(actual, expected)
+})
+
+for (const direction of ["asc", "desc"] as const) {
+    test(`parity: otherDirection ${direction} matches the shared ui-model semantics`, () => {
+        // Arrange
+        const expected = sharedOtherDirection(direction)
+
+        // Act
+        const actual = model.otherDirection(direction)
+
+        // Assert
+        assert.equal(actual, expected)
+    })
+}
+
+for (const direction of ["asc", "desc"] as const) {
+    test(`parity: directionGlyph ${direction} matches the shared ui-model semantics`, () => {
+        // Arrange
+        const expected = sharedDirectionGlyph(direction)
+
+        // Act
+        const actual = model.directionGlyph(direction)
+
+        // Assert
+        assert.equal(actual, expected)
+    })
+}
+
+test("parity: defaultSortState matches the shared ui-model semantics", () => {
+    // Arrange
+    const expected = sharedDefaultSortState()
+
+    // Act
+    const actual = model.defaultSortState()
+
+    // Assert
+    assert.deepEqual(actual, expected)
+})
+
+const applyParityCases: ReadonlyArray<{
+    name: string
+    state: BoardSortState
+    choice: string
+    direction?: string
+}> = [
+    { name: "sync default", state: defaultSortFixture(), choice: "default" },
+    { name: "sync priority", state: defaultSortFixture(), choice: "priority" },
+    { name: "unsynced size", state: { ...defaultSortFixture(), sync: false }, choice: "size" },
+]
+
+for (const entry of applyParityCases) {
+    test(`parity: applyColumnSort ${entry.name} matches the shared ui-model semantics`, () => {
+        // Arrange
+        const sharedState = entry.state as unknown as Parameters<typeof sharedApply>[0]
+        const expected = sharedApply(sharedState, "ready", entry.choice as never, entry.direction as never)
+
+        // Act
+        const actual = model.applyColumnSort(entry.state, "ready", entry.choice, entry.direction)
+
+        // Assert
+        assert.deepEqual(actual, expected)
+    })
+}
+
+for (const sync of [true, false]) {
+    test(`parity: flipColumnSort sync ${sync} matches the shared ui-model semantics`, () => {
+        // Arrange
+        const state = { ...defaultSortFixture(), sync }
+        const expected = sharedFlip(state as unknown as Parameters<typeof sharedFlip>[0], "ready")
+
+        // Act
+        const actual = model.flipColumnSort(state, "ready")
+
+        // Assert
+        assert.deepEqual(actual, expected)
+    })
+}
+
+for (const state of [defaultSortFixture(), { sync: false, active: undefined, columns: {} } as BoardSortState]) {
+    test(`parity: toggleSortSync from sync ${state.sync} and active ${state.active?.key ?? "none"} matches the shared ui-model semantics`, () => {
+        // Arrange
+        const expected = sharedToggleSortSync(state as unknown as Parameters<typeof sharedToggleSortSync>[0])
+
+        // Act
+        const actual = model.toggleSortSync(state)
+
+        // Assert
+        assert.deepEqual(actual, expected)
+    })
+}
+
+test("parity: withColumnSort matches the shared ui-model semantics", () => {
+    // Arrange
+    const sorts = defaultSortFixture().columns
+    const expected = sharedWithColumnSort(sorts as unknown as Parameters<typeof sharedWithColumnSort>[0], "ready", {
+        key: "priority",
+        direction: "asc",
+    })
+
+    // Act
+    const actual = model.withColumnSort(sorts, "ready", { key: "priority", direction: "asc" })
+
+    // Assert
+    assert.deepEqual(actual, expected)
+})
+
+test("parity: toggledColumnSorts matches the shared ui-model semantics", () => {
+    // Arrange
+    const sorts = defaultSortFixture().columns
+    const expected = sharedToggledColumnSorts(
+        sorts as unknown as Parameters<typeof sharedToggledColumnSorts>[0],
+        "ready",
+    )
+
+    // Act
+    const actual = model.toggledColumnSorts(sorts, "ready")
+
+    // Assert
+    assert.deepEqual(actual, expected)
+})
+
+test("parity: columnSort matches the shared ui-model semantics", () => {
+    // Arrange
+    const sorts = defaultSortFixture().columns
+    const expected = sharedColumnSort(sorts as unknown as Parameters<typeof sharedColumnSort>[0], "ready")
+
+    // Act
+    const actual = model.columnSort(sorts, "ready")
+
+    // Assert
+    assert.deepEqual(actual, expected)
 })

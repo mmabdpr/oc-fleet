@@ -48,6 +48,7 @@ type HarnessOptions = {
     selects?: Array<string | null | undefined>
     confirms?: boolean[]
     showResult?: (id: string) => BoardTask | null
+    initialStateOverrides?: Partial<BoardState>
 }
 
 type QueryCall = { root: string; method: string; params?: Record<string, unknown> }
@@ -184,7 +185,12 @@ function createBoardHarness(options: HarnessOptions = {}) {
 
     const ports: BoardControllerPorts = {
         shellFactory: shellModule.createShellController,
-        model,
+        model: {
+            ...model,
+            initialBoardState() {
+                return { ...model.initialBoardState(), ...(options.initialStateOverrides ?? {}) }
+            },
+        },
         bridge,
         dialogs: {
             async prompt(prompt) {
@@ -258,17 +264,26 @@ async function flush() {
     await new Promise<void>((resolve) => setImmediate(resolve))
 }
 
-test("createBoardController rejects missing ports with a clear TypeError", () => {
+test("createBoardController rejects undefined ports with a clear TypeError", () => {
+    // Arrange
+    const missingPorts = undefined as unknown as BoardControllerPorts
+
+    // Act
+    const create = () => controllerModule.createBoardController(missingPorts)
+
+    // Assert
+    assert.throws(create, /requires/)
+})
+
+test("createBoardController rejects incomplete ports with a clear TypeError", () => {
     // Arrange
     const partial = {} as BoardControllerPorts
 
     // Act
-    const missing = () => controllerModule.createBoardController(undefined as unknown as BoardControllerPorts)
-    const incomplete = () => controllerModule.createBoardController(partial)
+    const create = () => controllerModule.createBoardController(partial)
 
     // Assert
-    assert.throws(missing, /requires/)
-    assert.throws(incomplete, /requires/)
+    assert.throws(create, /requires/)
 })
 
 test("controller exposes an idle read-only projection before any refresh", () => {
@@ -715,8 +730,7 @@ test("search requires a workspace", async () => {
 
 test("search keeps the current filter when the prompt is cancelled", async () => {
     // Arrange
-    const harness = await readyHarness({ prompts: [null] })
-    harness.controller.setFilter("existing")
+    const harness = await readyHarness({ prompts: [null], initialStateOverrides: { filter: "existing" } })
 
     // Act
     const state = await harness.controller.search()
@@ -738,10 +752,9 @@ test("search applies a typed filter in the read-model projection", async () => {
     assert.equal(harness.calls.query.filter((call) => call.method === "board_tasks").length, 1)
 })
 
-test("setFilter ignores non-string values", async () => {
+test("setFilter clears the filter for non-string values", async () => {
     // Arrange
-    const harness = await readyHarness()
-    harness.controller.setFilter("worker")
+    const harness = await readyHarness({ initialStateOverrides: { filter: "worker" } })
 
     // Act
     const state = harness.controller.setFilter(42)
@@ -752,8 +765,7 @@ test("setFilter ignores non-string values", async () => {
 
 test("clearFilter resets the read-model filter", async () => {
     // Arrange
-    const harness = await readyHarness()
-    harness.controller.setFilter("worker")
+    const harness = await readyHarness({ initialStateOverrides: { filter: "worker" } })
 
     // Act
     const state = harness.controller.clearFilter()
@@ -787,10 +799,12 @@ test("chooseSort applies a column sort choice through the shared projection", as
     assert.equal(state.sort.columns.ready?.key, "priority")
 })
 
-test("chooseSort supports a column with no active sort after clearing all sorts", async () => {
+test("chooseSort supports a column with no active sort", async () => {
     // Arrange
-    const harness = await readyHarness({ selects: ["default", "title"] })
-    await harness.controller.chooseSort("ready")
+    const harness = await readyHarness({
+        selects: ["title"],
+        initialStateOverrides: { sort: { sync: true, active: undefined, columns: {} } },
+    })
 
     // Act
     const state = await harness.controller.chooseSort("ready")
@@ -827,8 +841,9 @@ test("toggleSync turns synchronization off while preserving column sorts", async
 
 test("toggleSync turns synchronization back on and restores the active sort", async () => {
     // Arrange
-    const harness = await readyHarness()
-    harness.controller.toggleSync()
+    const harness = await readyHarness({
+        initialStateOverrides: { sort: { ...model.defaultSortState(), sync: false } },
+    })
 
     // Act
     const state = harness.controller.toggleSync()
@@ -908,8 +923,9 @@ test("refreshRules reports query failures inline", async () => {
 
 test("closeRules hides the rules projection", async () => {
     // Arrange
-    const harness = await readyHarness()
-    await harness.controller.openRules()
+    const harness = await readyHarness({
+        initialStateOverrides: { rules: { open: true, rules: [], loading: false, error: "" } },
+    })
 
     // Act
     const state = harness.controller.closeRules()
@@ -1246,15 +1262,17 @@ test("openLinkedTask ignores an empty id", async () => {
 
 test("openLinkedTask ignores the task that is already open", async () => {
     // Arrange
-    const harness = await readyHarness()
-    await harness.controller.openTask("T-0001")
-    const showCalls = harness.calls.query.filter((call) => call.method === "show").length
+    const harness = await readyHarness({
+        initialStateOverrides: {
+            detail: { id: "T-0001", task: null, history: [], loading: false, error: "" },
+        },
+    })
 
     // Act
     await harness.controller.openLinkedTask("T-0001")
 
     // Assert
-    assert.equal(harness.calls.query.filter((call) => call.method === "show").length, showCalls)
+    assert.equal(harness.calls.query.filter((call) => call.method === "show").length, 0)
 })
 
 test("openLinkedTask from no detail keeps an empty history", async () => {
@@ -1271,8 +1289,11 @@ test("openLinkedTask from no detail keeps an empty history", async () => {
 
 test("openLinkedTask appends the current task to the history trail", async () => {
     // Arrange
-    const harness = await readyHarness()
-    await harness.controller.openTask("T-0001")
+    const harness = await readyHarness({
+        initialStateOverrides: {
+            detail: { id: "T-0001", task: null, history: [], loading: false, error: "" },
+        },
+    })
 
     // Act
     const state = await harness.controller.openLinkedTask("T-0002")
@@ -1296,9 +1317,11 @@ test("backDetail without history is a no-op", async () => {
 
 test("backDetail returns to the previous task in the history", async () => {
     // Arrange
-    const harness = await readyHarness()
-    await harness.controller.openTask("T-0001")
-    await harness.controller.openLinkedTask("T-0002")
+    const harness = await readyHarness({
+        initialStateOverrides: {
+            detail: { id: "T-0002", task: null, history: ["T-0001"], loading: false, error: "" },
+        },
+    })
 
     // Act
     const state = await harness.controller.backDetail()
@@ -1310,23 +1333,27 @@ test("backDetail returns to the previous task in the history", async () => {
 
 test("jumpDetail ignores the link to the task already open", async () => {
     // Arrange
-    const harness = await readyHarness()
-    await harness.controller.openTask("T-0001")
-    const showCalls = harness.calls.query.filter((call) => call.method === "show").length
+    const harness = await readyHarness({
+        initialStateOverrides: {
+            detail: { id: "T-0001", task: null, history: [], loading: false, error: "" },
+        },
+    })
 
     // Act
     const state = await harness.controller.jumpDetail("T-0001", 0)
 
     // Assert
     assert.equal(state.detail.id, "T-0001")
-    assert.equal(harness.calls.query.filter((call) => call.method === "show").length, showCalls)
+    assert.equal(harness.calls.query.filter((call) => call.method === "show").length, 0)
 })
 
 test("jumpDetail trims the history to the selected trail entry", async () => {
     // Arrange
-    const harness = await readyHarness()
-    await harness.controller.openTask("T-0001")
-    await harness.controller.openLinkedTask("T-0002")
+    const harness = await readyHarness({
+        initialStateOverrides: {
+            detail: { id: "T-0002", task: null, history: ["T-0001"], loading: false, error: "" },
+        },
+    })
 
     // Act
     const state = await harness.controller.jumpDetail("T-0001", 0)
@@ -1350,9 +1377,11 @@ test("refreshDetail without an open task is a no-op", async () => {
 
 test("refreshDetail reloads the open task with its history intact", async () => {
     // Arrange
-    const harness = await readyHarness()
-    await harness.controller.openTask("T-0001")
-    await harness.controller.openLinkedTask("T-0002")
+    const harness = await readyHarness({
+        initialStateOverrides: {
+            detail: { id: "T-0002", task: null, history: ["T-0001"], loading: false, error: "" },
+        },
+    })
 
     // Act
     const state = await harness.controller.refreshDetail()
@@ -1360,13 +1389,16 @@ test("refreshDetail reloads the open task with its history intact", async () => 
     // Assert
     assert.equal(state.detail.id, "T-0002")
     assert.deepEqual(state.detail.history, ["T-0001"])
-    assert.equal(harness.calls.query.filter((call) => call.method === "show").length, 3)
+    assert.equal(harness.calls.query.filter((call) => call.method === "show").length, 1)
 })
 
 test("closeDetail clears the open task and history", async () => {
     // Arrange
-    const harness = await readyHarness()
-    await harness.controller.openTask("T-0001")
+    const harness = await readyHarness({
+        initialStateOverrides: {
+            detail: { id: "T-0001", task: defaultTask(), history: ["T-0000"], loading: false, error: "" },
+        },
+    })
 
     // Act
     const state = harness.controller.closeDetail()
@@ -1455,16 +1487,19 @@ test("taskActions selects a task when none is open and runs a simple command", a
 
 test("taskActions uses the open detail task and refreshes that detail after a command", async () => {
     // Arrange
-    const harness = await readyHarness({ selects: ["claim"] })
-    await harness.controller.openTask("T-0001")
-    const showCalls = harness.calls.query.filter((call) => call.method === "show").length
+    const harness = await readyHarness({
+        selects: ["claim"],
+        initialStateOverrides: {
+            detail: { id: "T-0001", task: null, history: [], loading: false, error: "" },
+        },
+    })
 
     // Act
     await harness.controller.taskActions()
 
     // Assert
     assert.deepEqual(harness.calls.command.at(-1)?.params, { id: "T-0001" })
-    assert.equal(harness.calls.query.filter((call) => call.method === "show").length, showCalls + 1)
+    assert.equal(harness.calls.query.filter((call) => call.method === "show").length, 1)
 })
 
 test("taskActions block prompt cancellation returns without a command", async () => {
@@ -1661,8 +1696,10 @@ test("openCoordinator reports when no coordinator session exists", async () => {
 
 test("openCoordinator treats the coordinator's own session as no parent link", async () => {
     // Arrange
-    const harness = await readyHarness({ loop: { session: "ses_child", parent: "ses_child" } })
-    await harness.controller.focus({ id: "ses_child", directory: "/repo" })
+    const harness = await readyHarness({
+        loop: { session: "ses_child", parent: "ses_child" },
+        initialStateOverrides: { sessionId: "ses_child" },
+    })
 
     // Act
     harness.controller.openCoordinator()
@@ -1734,15 +1771,17 @@ test("openView falls back to the popup when the session has no shell tab", async
 
 test("openView preserves a popup preference when the layout supports a side panel", async () => {
     // Arrange
-    const harness = createBoardHarness({ availability: { narrow: false, hasShellTab: true } })
-    harness.controller.switchView({ id: "ses_1", directory: "/repo" })
+    const harness = await readyHarness({
+        availability: { narrow: false, hasShellTab: true },
+        initialStateOverrides: { viewMode: "popup" },
+    })
 
     // Act
     const state = await harness.controller.openView({ id: "ses_1", directory: "/repo" })
 
     // Assert
     assert.equal(state.viewMode, "popup")
-    assert.equal(harness.calls.openPopup.length, 2)
+    assert.equal(harness.calls.openPopup.length, 1)
     assert.equal(harness.calls.openSide.length, 0)
 })
 
@@ -1812,8 +1851,10 @@ test("switchView toggles from the side panel to the popup", async () => {
 
 test("switchView toggles from the popup back to the side panel", async () => {
     // Arrange
-    const harness = await readyHarness({ availability: { narrow: false, hasShellTab: true } })
-    harness.controller.switchView({ id: "ses_1", directory: "/repo" })
+    const harness = await readyHarness({
+        availability: { narrow: false, hasShellTab: true },
+        initialStateOverrides: { viewMode: "popup" },
+    })
 
     // Act
     const state = harness.controller.switchView({ id: "ses_1", directory: "/repo" })
