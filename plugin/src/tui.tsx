@@ -737,7 +737,9 @@ function BoardColumns(props: {
                                                 </text>
                                             )}
                                         </Show>
-                                        <text fg={muted} onMouseDown={() => props.onSort(lane.id)}>
+                                        {/* Open the host dialog on release: a dialog opened
+                                            on press receives the matching release and dismisses. */}
+                                        <text fg={muted} onMouseUp={() => props.onSort(lane.id)}>
                                             {sort() ? sortKeyShort(sort()!.key) : "Sort"}
                                         </text>
                                         <text fg={muted}>{items().length}</text>
