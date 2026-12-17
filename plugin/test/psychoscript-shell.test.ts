@@ -585,6 +585,94 @@ test("a second action while one is in flight is ignored without calling the brid
     }
 })
 
+// Collaboration tests through the owned bridge and onChange ports: a routed
+// refresh can overlap an in-flight action, so completion transitions must use
+// the current snapshot rather than the snapshot captured before the await.
+test("a routed refresh racing an in-flight tick keeps the latest directory and clears busy when the tick finishes first", async () => {
+    // Arrange
+    const tick = deferred<{ started: boolean; session?: string }>()
+    const ensured = deferred<{ initialized: boolean }>()
+    const loop = deferred<{ paused: boolean; ticks: number }>()
+    let ensureCalls = 0
+    let loopCalls = 0
+    const recorder = bridgeRecorder({
+        tick: () => tick.promise,
+        ensure: async () => {
+            ensureCalls += 1
+            return ensureCalls === 1 ? { initialized: true } : await ensured.promise
+        },
+        loop: async () => {
+            loopCalls += 1
+            return loopCalls === 1 ? { paused: false, ticks: 3 } : await loop.promise
+        },
+    })
+    const controller = shellModule.createShellController({
+        bridge: recorder.bridge,
+        onChange: () => {},
+    })
+    await controller.refresh("/old")
+
+    // Act
+    const action = controller.runTick()
+    const refresh = controller.refresh("/new")
+    tick.resolve({ started: true, session: "ses_loop" })
+    await action
+    ensured.resolve({ initialized: true })
+    loop.resolve({ paused: false, ticks: 3 })
+    const state = await refresh
+
+    // Assert
+    assert.equal(state.phase, "ready")
+    assert.equal(state.busy, false)
+    assert.equal(state.directory, "/new")
+    assert.equal(controller.state().directory, "/new")
+    assert.equal(controller.state().busy, false)
+})
+
+test("a routed refresh racing an in-flight pause keeps the latest directory and clears busy when the refresh finishes first", async () => {
+    // Arrange
+    const pause = deferred<{ paused: boolean }>()
+    const ensured = deferred<{ initialized: boolean }>()
+    const loop = deferred<{ paused: boolean; ticks: number }>()
+    let ensureCalls = 0
+    let loopCalls = 0
+    const recorder = bridgeRecorder({
+        pause: () => pause.promise,
+        ensure: async () => {
+            ensureCalls += 1
+            return ensureCalls === 1 ? { initialized: true } : await ensured.promise
+        },
+        loop: async () => {
+            loopCalls += 1
+            return loopCalls === 1 ? { paused: false, ticks: 3 } : await loop.promise
+        },
+    })
+    const controller = shellModule.createShellController({
+        bridge: recorder.bridge,
+        onChange: () => {},
+    })
+    await controller.refresh("/old")
+
+    // Act
+    const action = controller.pauseFleet()
+    const refresh = controller.refresh("/new")
+    ensured.resolve({ initialized: true })
+    loop.resolve({ paused: false, ticks: 3 })
+    await refresh
+    const refreshState = controller.state()
+    pause.resolve({ paused: true })
+    const state = await action
+
+    // Assert
+    assert.equal(refreshState.phase, "ready")
+    assert.equal(refreshState.busy, true)
+    assert.equal(refreshState.directory, "/new")
+    assert.equal(state.phase, "ready")
+    assert.equal(state.busy, false)
+    assert.equal(state.directory, "/new")
+    assert.equal(controller.state().busy, false)
+})
+
 // Boundary kind (R-0003): contract guardrail for CQRS (R-0011). The pure-core
 // panel shell and RPC bridge contain no direct store, board, filesystem, or
 // network writes; every mutation goes through the injected command bridge.

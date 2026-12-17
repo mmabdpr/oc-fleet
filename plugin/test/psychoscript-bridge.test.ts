@@ -63,9 +63,11 @@ test("the query and command method allowlists are populated", () => {
     assert.ok(query.includes("status"))
     assert.ok(query.includes("export"))
     assert.equal(query.includes("ensure"), false)
+    assert.equal(query.includes("loop_decision"), false)
     assert.ok(command.includes("add"))
     assert.ok(command.includes("delivery"))
     assert.ok(command.includes("ensure"))
+    assert.ok(command.includes("loop_decision"))
 })
 
 test("the query and command method allowlists are disjoint", () => {
@@ -207,6 +209,40 @@ test("command call forwards ensure through the server call handler", async () =>
 
     // Assert
     assert.deepEqual(calls[0]?.input, { root: "/repo", method: "ensure", params: {} })
+})
+
+test("query call rejects loop_decision before touching the transport", () => {
+    // Arrange
+    const { bridge, calls } = bridgeWith(success("unused"))
+    let failure: unknown
+
+    // Act
+    try {
+        bridge.query.call("/repo", "loop_decision", { force: true })
+    } catch (error) {
+        failure = error
+    }
+
+    // Assert
+    assert.ok(failure instanceof Error)
+    assert.match(failure.message, /query cannot invoke "loop_decision"/)
+    assert.equal(calls.length, 0)
+})
+
+test("command call forwards loop_decision through the server call handler", async () => {
+    // Arrange
+    const { bridge, calls } = bridgeWith(success({ action: "tick" }))
+
+    // Act
+    const result = await bridge.command.call("/repo", "loop_decision", { force: true })
+
+    // Assert
+    assert.deepEqual(result, { action: "tick" })
+    assert.deepEqual(calls[0]?.input, {
+        root: "/repo",
+        method: "loop_decision",
+        params: { force: true },
+    })
 })
 
 test("query call rejects a blank root before touching the transport", () => {

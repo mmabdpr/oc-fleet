@@ -26,7 +26,7 @@ function completeRefresh(state, initialized, loop) {
 }
 
 function failRefresh(state, message) {
-    return { ...state, phase: "error", busy: false, notice: "", error: message, version: state.version + 1 }
+    return { ...state, phase: "error", notice: "", error: message, version: state.version + 1 }
 }
 
 function beginAction(state) {
@@ -50,12 +50,12 @@ function tickNotice(result) {
 
 function actionGuard(state) {
     if (state.directory.length === 0) {
-        return { allowed: false, state: failAction(state, "no workspace folder is available") }
+        return { allowed: false, reason: "no workspace folder is available" }
     }
     if (state.busy) {
-        return { allowed: false, state }
+        return { allowed: false, reason: "" }
     }
-    return { allowed: true, state: beginAction(state) }
+    return { allowed: true }
 }
 
 function createShellController(ports) {
@@ -69,8 +69,11 @@ function createShellController(ports) {
     const onChange = ports.onChange
     let state = initialShellState()
 
-    const publish = (next) => {
-        state = next
+    // Publish applies every transition to the current snapshot rather than to
+    // the snapshot captured when an async operation started, so overlapping
+    // refreshes and actions keep the latest directory and busy state.
+    const publish = (transition) => {
+        state = transition(state)
         onChange(state)
         return state
     }
@@ -78,29 +81,29 @@ function createShellController(ports) {
     const perform = async (run) => {
         const guarded = actionGuard(state)
         if (!guarded.allowed) {
-            return publish(guarded.state)
+            return publish((current) => (guarded.reason ? failAction(current, guarded.reason) : current))
         }
-        const active = publish(guarded.state)
+        const active = publish(beginAction)
         try {
             const notice = await run(active.directory)
-            return publish(completeAction(active, notice))
+            return publish((current) => completeAction(current, notice))
         } catch (error) {
-            return publish(failAction(active, failureMessage(error)))
+            return publish((current) => failAction(current, failureMessage(error)))
         }
     }
 
     async function refresh(directory) {
         const root = typeof directory === "string" ? directory.trim() : ""
         if (root.length === 0) {
-            return publish(failRefresh(state, "no workspace folder is available"))
+            return publish((current) => failRefresh(current, "no workspace folder is available"))
         }
-        const loading = publish(beginRefresh(state, root))
+        publish((current) => beginRefresh(current, root))
         try {
             const ensured = await bridge.command.ensure(root)
             const loop = await bridge.query.loop(root)
-            return publish(completeRefresh(loading, ensured.initialized === true, loop))
+            return publish((current) => completeRefresh(current, ensured.initialized === true, loop))
         } catch (error) {
-            return publish(failRefresh(loading, failureMessage(error)))
+            return publish((current) => failRefresh(current, failureMessage(error)))
         }
     }
 

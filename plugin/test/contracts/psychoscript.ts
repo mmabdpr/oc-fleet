@@ -277,6 +277,26 @@ const cases: readonly ContractCase<RpcContractSubject>[] = [
         },
     },
     {
+        name: "command call forwards loop_decision through the server call handler",
+        async run(_t, subject) {
+            // Arrange
+            const root = "/repo"
+            const params = { force: true }
+
+            // Act
+            const result = await subject.bridge.command.call(root, "loop_decision", params)
+
+            // Assert
+            assert.deepEqual(result, { result: { method: "loop_decision", params: { force: true } } })
+            assert.deepEqual(subject.calls().at(-1), {
+                rpcId: "oc-fleet",
+                method: "call",
+                input: { root: "/repo", method: "loop_decision", params: { force: true } },
+                directory: "/repo",
+            })
+        },
+    },
+    {
         name: "guardrail: the query port exposes no ensure entry point",
         async run(_t, subject) {
             // Arrange
@@ -346,6 +366,26 @@ const cases: readonly ContractCase<RpcContractSubject>[] = [
             // Assert
             assert.ok(failure instanceof Error)
             assert.match(failure.message, /query cannot invoke "delivery"/)
+            assert.equal(subject.calls().length, before)
+        },
+    },
+    {
+        name: "guardrail: a query call cannot invoke the loop_decision write handler",
+        async run(_t, subject) {
+            // Arrange
+            const before = subject.calls().length
+            let failure: unknown
+
+            // Act
+            try {
+                subject.bridge.query.call("/repo", "loop_decision", { force: true })
+            } catch (error) {
+                failure = error
+            }
+
+            // Assert
+            assert.ok(failure instanceof Error)
+            assert.match(failure.message, /query cannot invoke "loop_decision"/)
             assert.equal(subject.calls().length, before)
         },
     },
