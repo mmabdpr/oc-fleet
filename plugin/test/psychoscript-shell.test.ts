@@ -1,0 +1,583 @@
+import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import test from "node:test"
+import {
+    loadPsychoscript,
+    psychoscriptPath,
+    type ShellCommandPort,
+    type ShellController,
+    type ShellModule,
+    type ShellQueryPort,
+    type ShellState,
+} from "./support/psychoscript.ts"
+
+// State-based unit tests and collaboration tests for the panel shell. Pure
+// state transitions and panel models are asserted directly from fixed inputs;
+// controller tests drive the shell through its narrow owned bridge and
+// onChange ports and never mock unowned host types.
+
+const shellModule = loadPsychoscript<ShellModule>(psychoscriptPath("shell.js"))
+
+function readyState(overrides: Partial<ShellState> = {}): ShellState {
+    return {
+        phase: "ready",
+        directory: "/repo",
+        initialized: true,
+        loop: { paused: false, ticks: 3 },
+        notice: "",
+        error: "",
+        busy: false,
+        version: 2,
+        ...overrides,
+    }
+}
+
+function deferred<T>() {
+    let resolve!: (value: T) => void
+    let reject!: (error: unknown) => void
+    const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+        resolve = resolvePromise
+        reject = rejectPromise
+    })
+    return { promise, resolve, reject }
+}
+
+type BridgeRecorder = {
+    calls: Array<{ port: "query" | "command"; method: string; args: unknown[] }>
+    bridge: { query: ShellQueryPort; command: ShellCommandPort }
+}
+
+function bridgeRecorder(
+    overrides: {
+        ensure?: ShellQueryPort["ensure"]
+        loop?: ShellQueryPort["loop"]
+        tick?: ShellCommandPort["tick"]
+        pause?: ShellCommandPort["pause"]
+        resume?: ShellCommandPort["resume"]
+    } = {},
+): BridgeRecorder {
+    const calls: BridgeRecorder["calls"] = []
+    return {
+        calls,
+        bridge: {
+            query: {
+                async ensure(root) {
+                    calls.push({ port: "query", method: "ensure", args: [root] })
+                    if (overrides.ensure) return await overrides.ensure(root)
+                    return { initialized: true }
+                },
+                async loop(root) {
+                    calls.push({ port: "query", method: "loop", args: [root] })
+                    if (overrides.loop) return await overrides.loop(root)
+                    return { paused: false, ticks: 3 }
+                },
+            },
+            command: {
+                async tick(root, options) {
+                    calls.push({ port: "command", method: "tick", args: [root, options] })
+                    if (overrides.tick) return await overrides.tick(root, options)
+                    return { started: true, session: "ses_loop" }
+                },
+                async pause(root) {
+                    calls.push({ port: "command", method: "pause", args: [root] })
+                    if (overrides.pause) return await overrides.pause(root)
+                    return { paused: true }
+                },
+                async resume(root) {
+                    calls.push({ port: "command", method: "resume", args: [root] })
+                    if (overrides.resume) return await overrides.resume(root)
+                    return { paused: false }
+                },
+            },
+        },
+    }
+}
+
+async function readyController(
+    recorder = bridgeRecorder(),
+): Promise<{ controller: ShellController; recorder: BridgeRecorder; snapshots: ShellState[] }> {
+    const snapshots: ShellState[] = []
+    const controller = shellModule.createShellController({
+        bridge: recorder.bridge,
+        onChange: (state) => {
+            snapshots.push(state)
+        },
+    })
+    await controller.refresh("/repo")
+    snapshots.length = 0
+    recorder.calls.length = 0
+    return { controller, recorder, snapshots }
+}
+
+// ---------------------------------------------------------------------------
+// State-based panel model tests
+// ---------------------------------------------------------------------------
+
+test("the initial shell state is idle with no workspace data", () => {
+    // Act
+    const state = shellModule.initialShellState()
+
+    // Assert
+    assert.deepEqual(state, {
+        phase: "idle",
+        directory: "",
+        initialized: false,
+        loop: null,
+        notice: "",
+        error: "",
+        busy: false,
+        version: 0,
+    })
+})
+
+test("the idle panel prompts for a session and cannot act", () => {
+    // Arrange
+    const state = shellModule.initialShellState()
+
+    // Act
+    const model = shellModule.panelModel(state, 4)
+
+    // Assert
+    assert.deepEqual(model, {
+        version: "0:4",
+        lines: [{ key: "status", text: "Open a session to inspect the fleet board.", color: "text-weak" }],
+        busy: false,
+        canAct: false,
+    })
+})
+
+test("the loading panel shows a loading status", () => {
+    // Arrange
+    const state = readyState({ phase: "loading", directory: "", initialized: false, loop: null })
+
+    // Act
+    const model = shellModule.panelModel(state, 0)
+
+    // Assert
+    assert.equal(model.lines[0]?.text, "Loading fleet…")
+    assert.equal(model.lines[0]?.color, "text-weak")
+})
+
+test("the error panel shows the failure in the status line without duplicating it", () => {
+    // Arrange
+    const state = readyState({ phase: "error", initialized: false, loop: null, error: "server offline" })
+
+    // Act
+    const model = shellModule.panelModel(state, 1)
+
+    // Assert
+    assert.deepEqual(model.lines, [{ key: "status", text: "server offline", color: "status-danger" }])
+})
+
+test("the ready panel reports an initialized fleet with its loop state", () => {
+    // Arrange
+    const state = readyState({ loop: { paused: true, ticks: 7 } })
+
+    // Act
+    const model = shellModule.panelModel(state, 2)
+
+    // Assert
+    assert.equal(model.version, "2:2")
+    assert.equal(model.canAct, true)
+    assert.deepEqual(model.lines, [
+        { key: "status", text: "Fleet board ready.", color: "text-weak" },
+        { key: "loop", text: "Loop: paused, 7 ticks", color: "text-weak" },
+    ])
+})
+
+test("the ready panel reports an uninitialized workspace and a running loop", () => {
+    // Arrange
+    const state = readyState({
+        initialized: false,
+        loop: { paused: false, ticks: 0 },
+        notice: "tick started",
+    })
+
+    // Act
+    const model = shellModule.panelModel(state, 3)
+
+    // Assert
+    assert.deepEqual(model.lines, [
+        {
+            key: "status",
+            text: "Fleet is not initialized in this workspace. Run /fleet init to create a board.",
+            color: "text-weak",
+        },
+        { key: "loop", text: "Loop: running, 0 ticks", color: "text-weak" },
+        { key: "notice", text: "tick started", color: "text-weak" },
+    ])
+})
+
+test("an action error on a ready panel is shown as a separate error line", () => {
+    // Arrange
+    const state = readyState({ loop: null, error: "command failed" })
+
+    // Act
+    const model = shellModule.panelModel(state, 0)
+
+    // Assert
+    assert.deepEqual(model.lines, [
+        { key: "status", text: "Fleet board ready.", color: "text-weak" },
+        { key: "error", text: "command failed", color: "status-danger" },
+    ])
+})
+
+test("a busy panel disables actions even when a workspace is selected", () => {
+    // Arrange
+    const state = readyState({ busy: true, loop: null })
+
+    // Act
+    const model = shellModule.panelModel(state, 0)
+
+    // Assert
+    assert.equal(model.busy, true)
+    assert.equal(model.canAct, false)
+})
+
+test("a non-busy panel without a directory cannot act", () => {
+    // Arrange
+    const state = readyState({ directory: "", loop: null })
+
+    // Act
+    const model = shellModule.panelModel(state, 0)
+
+    // Assert
+    assert.equal(model.busy, false)
+    assert.equal(model.canAct, false)
+})
+
+// ---------------------------------------------------------------------------
+// Collaboration tests through the owned bridge and onChange ports
+// ---------------------------------------------------------------------------
+
+test("the controller requires ports with an onChange callback", () => {
+    // Arrange
+    const shell = shellModule
+
+    // Act
+    const create = () => shell.createShellController()
+
+    // Assert
+    assert.throws(create, /requires bridge query\/command ports and an onChange callback/)
+})
+
+test("the controller requires an onChange callback", () => {
+    // Arrange
+    const recorder = bridgeRecorder()
+
+    // Act
+    const create = () => shellModule.createShellController({ bridge: recorder.bridge })
+
+    // Assert
+    assert.throws(create, /requires bridge query\/command ports and an onChange callback/)
+})
+
+test("the controller requires a bridge port", () => {
+    // Arrange
+    const ports = { onChange: () => {} }
+
+    // Act
+    const create = () => shellModule.createShellController(ports)
+
+    // Assert
+    assert.throws(create, /requires bridge query\/command ports and an onChange callback/)
+})
+
+test("the controller requires a query port on the bridge", () => {
+    // Arrange
+    const ports = { onChange: () => {}, bridge: { command: bridgeRecorder().bridge.command } }
+
+    // Act
+    const create = () => shellModule.createShellController(ports)
+
+    // Assert
+    assert.throws(create, /requires bridge query\/command ports and an onChange callback/)
+})
+
+test("the controller requires a command port on the bridge", () => {
+    // Arrange
+    const ports = { onChange: () => {}, bridge: { query: bridgeRecorder().bridge.query } }
+
+    // Act
+    const create = () => shellModule.createShellController(ports)
+
+    // Assert
+    assert.throws(create, /requires bridge query\/command ports and an onChange callback/)
+})
+
+test("the controller starts idle and publishes nothing before an action", () => {
+    // Arrange
+    const recorder = bridgeRecorder()
+    const snapshots: ShellState[] = []
+
+    // Act
+    const controller = shellModule.createShellController({
+        bridge: recorder.bridge,
+        onChange: (state) => {
+            snapshots.push(state)
+        },
+    })
+
+    // Assert
+    assert.deepEqual(controller.state(), shellModule.initialShellState())
+    assert.deepEqual(snapshots, [])
+    assert.deepEqual(recorder.calls, [])
+})
+
+test("refresh queries ensure and loop through the query port and publishes loading then ready", async () => {
+    // Arrange
+    const recorder = bridgeRecorder()
+    const snapshots: ShellState[] = []
+    const controller = shellModule.createShellController({
+        bridge: recorder.bridge,
+        onChange: (state) => {
+            snapshots.push(state)
+        },
+    })
+
+    // Act
+    const state = await controller.refresh(" /repo ")
+
+    // Assert
+    assert.deepEqual(
+        recorder.calls.map((call) => ({ port: call.port, method: call.method, args: call.args })),
+        [
+            { port: "query", method: "ensure", args: ["/repo"] },
+            { port: "query", method: "loop", args: ["/repo"] },
+        ],
+    )
+    assert.deepEqual(
+        snapshots.map((snapshot) => snapshot.phase),
+        ["loading", "ready"],
+    )
+    assert.equal(state.phase, "ready")
+    assert.equal(state.directory, "/repo")
+    assert.equal(state.initialized, true)
+    assert.deepEqual(state.loop, { paused: false, ticks: 3 })
+    assert.equal(state.error, "")
+    assert.equal(state.notice, "")
+    assert.equal(state.version, 2)
+})
+
+test("refresh records an uninitialized workspace result", async () => {
+    // Arrange
+    const recorder = bridgeRecorder({ ensure: async () => ({ initialized: false }) })
+    const controller = shellModule.createShellController({ bridge: recorder.bridge, onChange: () => {} })
+
+    // Act
+    const state = await controller.refresh("/repo")
+
+    // Assert
+    assert.equal(state.phase, "ready")
+    assert.equal(state.initialized, false)
+})
+
+test("refresh reports a missing directory without calling the bridge", async () => {
+    // Arrange
+    const recorder = bridgeRecorder()
+    const controller = shellModule.createShellController({ bridge: recorder.bridge, onChange: () => {} })
+
+    // Act
+    const state = await controller.refresh(undefined)
+
+    // Assert
+    assert.equal(state.phase, "error")
+    assert.equal(state.error, "no workspace folder is available")
+    assert.deepEqual(recorder.calls, [])
+})
+
+test("refresh rejects a blank directory without calling the bridge", async () => {
+    // Arrange
+    const recorder = bridgeRecorder()
+    const controller = shellModule.createShellController({ bridge: recorder.bridge, onChange: () => {} })
+
+    // Act
+    const state = await controller.refresh("   ")
+
+    // Assert
+    assert.equal(state.phase, "error")
+    assert.equal(state.error, "no workspace folder is available")
+    assert.deepEqual(recorder.calls, [])
+})
+
+test("refresh converts a non-Error query rejection into text", async () => {
+    // Arrange
+    const recorder = bridgeRecorder({
+        ensure: async () => {
+            throw "server offline"
+        },
+    })
+    const snapshots: ShellState[] = []
+    const controller = shellModule.createShellController({
+        bridge: recorder.bridge,
+        onChange: (state) => {
+            snapshots.push(state)
+        },
+    })
+
+    // Act
+    const state = await controller.refresh("/repo")
+
+    // Assert
+    assert.equal(state.phase, "error")
+    assert.equal(state.error, "server offline")
+    assert.equal(state.busy, false)
+    assert.ok(snapshots.every((snapshot) => snapshot.phase !== "ready"))
+})
+
+test("runTick calls only the command port and reports the started session", async () => {
+    // Arrange
+    const { controller, recorder } = await readyController()
+
+    // Act
+    const state = await controller.runTick()
+
+    // Assert
+    assert.deepEqual(recorder.calls, [{ port: "command", method: "tick", args: ["/repo", { force: true }] }])
+    assert.equal(state.notice, "tick started (ses_loop)")
+    assert.equal(state.busy, false)
+    assert.equal(state.error, "")
+})
+
+test("runTick reports a started tick without a session", async () => {
+    // Arrange
+    const recorder = bridgeRecorder({ tick: async () => ({ started: true }) })
+    const { controller } = await readyController(recorder)
+
+    // Act
+    const state = await controller.runTick()
+
+    // Assert
+    assert.equal(state.notice, "tick started")
+})
+
+test("runTick reports the server reason when the tick cannot start", async () => {
+    // Arrange
+    const recorder = bridgeRecorder({
+        tick: async () => ({ started: false, reason: "a fleet tick is already running" }),
+    })
+    const { controller } = await readyController(recorder)
+
+    // Act
+    const state = await controller.runTick()
+
+    // Assert
+    assert.equal(state.notice, "a fleet tick is already running")
+})
+
+test("runTick falls back to a generic notice when no reason is returned", async () => {
+    // Arrange
+    const recorder = bridgeRecorder({ tick: async () => ({ started: false }) })
+    const { controller } = await readyController(recorder)
+
+    // Act
+    const state = await controller.runTick()
+
+    // Assert
+    assert.equal(state.notice, "tick was not started")
+})
+
+test("runTick surfaces a command Error and restores the ready state", async () => {
+    // Arrange
+    const recorder = bridgeRecorder({
+        tick: async () => {
+            throw new Error("command failed")
+        },
+    })
+    const { controller, snapshots } = await readyController(recorder)
+
+    // Act
+    const state = await controller.runTick()
+
+    // Assert
+    assert.equal(state.phase, "ready")
+    assert.equal(state.busy, false)
+    assert.equal(state.error, "command failed")
+    assert.equal(state.notice, "")
+    assert.deepEqual(
+        snapshots.map((snapshot) => snapshot.busy),
+        [true, false],
+    )
+})
+
+test("pauseFleet calls only the command pause port", async () => {
+    // Arrange
+    const { controller, recorder } = await readyController()
+
+    // Act
+    const state = await controller.pauseFleet()
+
+    // Assert
+    assert.deepEqual(recorder.calls, [{ port: "command", method: "pause", args: ["/repo"] }])
+    assert.equal(state.notice, "fleet paused")
+    assert.equal(state.error, "")
+})
+
+test("resumeFleet calls only the command resume port", async () => {
+    // Arrange
+    const { controller, recorder } = await readyController()
+
+    // Act
+    const state = await controller.resumeFleet()
+
+    // Assert
+    assert.deepEqual(recorder.calls, [{ port: "command", method: "resume", args: ["/repo"] }])
+    assert.equal(state.notice, "fleet resumed")
+    assert.equal(state.error, "")
+})
+
+test("an action before a workspace is loaded fails without touching either port", async () => {
+    // Arrange
+    const recorder = bridgeRecorder()
+    const controller = shellModule.createShellController({ bridge: recorder.bridge, onChange: () => {} })
+
+    // Act
+    const state = await controller.pauseFleet()
+
+    // Assert
+    assert.equal(state.error, "no workspace folder is available")
+    assert.deepEqual(recorder.calls, [])
+})
+
+test("a second action while one is in flight is ignored without calling the bridge", async () => {
+    // Arrange
+    const pending = deferred<{ started: boolean; session?: string }>()
+    const recorder = bridgeRecorder({ tick: () => pending.promise })
+    const { controller } = await readyController(recorder)
+    const inFlight = controller.runTick()
+    const callsBefore = recorder.calls.length
+
+    try {
+        // Act
+        const state = await controller.pauseFleet()
+
+        // Assert
+        assert.equal(state.busy, true)
+        assert.equal(recorder.calls.length, callsBefore)
+        assert.equal(
+            recorder.calls.some((call) => call.method === "pause"),
+            false,
+        )
+    } finally {
+        pending.resolve({ started: true })
+        await inFlight
+    }
+})
+
+// Boundary kind (R-0003): contract guardrail for CQRS (R-0011). The pure-core
+// panel shell and RPC bridge contain no direct store, board, filesystem, or
+// network writes; every mutation goes through the injected command bridge.
+test("guardrail: pure-core shell and bridge modules contain no direct board or store writes", () => {
+    // Arrange
+    const sources = [
+        readFileSync(psychoscriptPath("shell.js"), "utf8"),
+        readFileSync(psychoscriptPath("bridge.js"), "utf8"),
+    ]
+    const forbidden = /\brequire\s*\(|\bsqlite\b|board\.sqlite3|\bStore\b|\bwriteFile\b|\bfetch\s*\(|\bprocess\./i
+
+    // Act
+    const violations = sources.filter((source) => forbidden.test(source))
+
+    // Assert
+    assert.deepEqual(violations, [])
+})

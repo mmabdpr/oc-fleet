@@ -1,0 +1,7 @@
+id = "oc-fleet"
+name = "Fleet"
+version = "0.8.23"
+contract = "1.21"
+description = "OpenCode-native fleet board backed by the OcFleet C# engine"
+entry = "init.js"
+capabilities = ["server-write"]

@@ -30,10 +30,18 @@ builds the fixture.
 | `EngineSpawn`                     | `nodeSpawn`           | `scriptedSpawn` / `scriptedProcess`; missing-executable scenario                                           | `engine-ports.ts`   |
 | `EnginePorts`                     | `nodeEnginePorts`     | n/a (composition contract)                                                                                 | `engine-ports.ts`   |
 | `SessionQuery` / `SessionCommand` | `createSessionClient` | `memorySessionClient`; `sessionHostFixture` host fixture; `deniedSessionHost` crash double                 | `session-client.ts` |
+| `PsychoscriptRpcTransport`        | Psychoscript host adapter (`Server.RpcAsync`) | `createMemoryRpcTransport`; `createPsychoscriptHostFixture` host fixture; `createFailingRpcHostFixture` / `failingRpcServer`, `createFailingLayoutHostFixture` command failure doubles | `psychoscript.ts`   |
 
 The real process and filesystem cases are thin true external-boundary checks.
 They prove the adapter and our understanding of the platform; the port
 semantics they assert are the same cases the fakes run.
+
+The Psychoscript RPC bridge contract runs the same semantic cases against the
+host adapter transport and the exported memory transport. Its query cases only
+use `query` methods and must reject engine command names before the transport
+is called; its command cases only use `command` methods and must reject query
+names before the transport is called. A query call therefore cannot reach a
+write handler, and the panel shell has no board or store write path of its own.
 
 ## Crash-test doubles
 
@@ -49,6 +57,8 @@ collectively.
 | `readOnlyFilesystem`       | `EACCES` for writes and directory creation | the real adapter's permission failure class    |
 | `deniedSessionHost`        | every host call rejects                    | the session client's failure propagation cases |
 | scripted spawn `missing()` | the `error` event carries `ENOENT`         | the real spawn's missing-executable case       |
+| `failingRpcServer` / `createFailingRpcHostFixture` | server RPC returns `ok: false` with status 503 and error text | the RPC bridge failure propagation cases |
+| `createFailingLayoutHostFixture` | `Layout.TogglePanel` throws `PsychoscriptHostUnavailableError` | the palette command failure case in the host adapter suite |
 
 The permission failure class is a deliberate, documented scope. Arranging a
 real `EACCES` requires changing filesystem ownership or permissions, which is
@@ -83,7 +93,8 @@ import the `define*Contracts()` functions. `npm run lint`, `npm run
 format:check`, and `npm run typecheck` check the modules themselves, and the
 typecheck step also enforces the compile-time OpenCode SDK conformance in
 `session-client.ts`. `npm run test:jsx` and `npm run build:gui` do not execute
-these files. `npm run test:coverage` measures production code only, so these
+these files. `npm run test:coverage` measures production code only, including
+the `gui/**/*.js` CommonJS modules executed through the test loader, so these
 suites raise behavior coverage without changing the 100% production metric
 floor.
 
@@ -104,6 +115,12 @@ floor.
   typecheck time. It and `memorySessionClient` share the same faithful
   in-memory session store, so the filter, create, update, and remove cases run
   against both the adapter and the exported fake.
+- The real Psychoscript host exists only inside OpenCode Desktop. The host
+  fixture pins the documented Desktop 2.6.1 host contract (`Server.RpcAsync`,
+  `Layout.TogglePanel`, `Sessions.RoutedChanged`, `AddPanel`, `AddCommand`,
+  `CreateSignal`, and `task.spawn`) without importing unowned host types. The
+  package contract test also pins the `plugin.toml` manifest, package export,
+  and zero-build CommonJS packaging against that contract.
 - `EngineClock` is a wall clock. The contract requires a finite integer
   epoch-millisecond value, not monotonicity, because the system clock can move
   backwards; `memoryClock.set` can also move time backwards by design. Callers
