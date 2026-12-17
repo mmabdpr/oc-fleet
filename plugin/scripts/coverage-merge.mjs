@@ -11,7 +11,7 @@ const pluginRoot = path.resolve(path.dirname(modulePath), "..")
 const vitestReport = path.join(pluginRoot, "coverage/vitest/coverage-final.json")
 const nodeReport = path.join(pluginRoot, "coverage/node/coverage-final.json")
 const outputDir = path.join(pluginRoot, "coverage")
-const sourceRoot = path.join(pluginRoot, "src")
+const sourceRoots = [path.join(pluginRoot, "src"), path.join(pluginRoot, "gui")]
 const REQUIRED_COVERAGE = 100
 const COVERAGE_METRICS = ["statements", "branches", "functions", "lines"]
 
@@ -43,11 +43,29 @@ function sourceFiles(dir) {
         const full = path.join(dir, entry.name)
         if (entry.isDirectory()) {
             found.push(...sourceFiles(full))
-        } else if (entry.isFile() && (entry.name.endsWith(".ts") || entry.name.endsWith(".tsx"))) {
+        } else if (
+            entry.isFile() &&
+            (entry.name.endsWith(".ts") || entry.name.endsWith(".tsx") || entry.name.endsWith(".js"))
+        ) {
             found.push(full)
         }
     }
     return found
+}
+
+/**
+ * Collects the hand-written source files from one directory or a list of
+ * directories. The plugin's TypeScript modules live under src and its
+ * zero-build Psychoscript GUI modules live under gui, so both roots feed the
+ * missing-file and expected-file checks.
+ */
+function collectSourceFiles(sourceDirs) {
+    const dirs = Array.isArray(sourceDirs) ? sourceDirs : [sourceDirs]
+    const found = []
+    for (const dir of dirs) {
+        found.push(...sourceFiles(dir))
+    }
+    return found.map((file) => path.resolve(file)).sort()
 }
 
 function isNoRuntimeEffect(statement) {
@@ -106,7 +124,7 @@ export function isDeclarationOnlyModule(sourceText, fileName = "module.ts") {
  * reports line-level statements. Merging those two maps by id mixes unrelated
  * positions and corrupts the counts, so each file is taken from the runner that
  * actually exercised it. Ties (including fully uncovered files) use c8 because
- * `c8 --all --src src` carries the complete all-source denominator.
+ * `c8 --all --src src --src gui` carries the complete all-source denominator.
  *
  * Files that c8 only knows through its synthetic all-source placeholder and
  * that emit no runtime statements are declaration-only modules. They are
@@ -114,7 +132,7 @@ export function isDeclarationOnlyModule(sourceText, fileName = "module.ts") {
  * them explicitly. The missing-file list is computed before that removal so a
  * source file absent from both authoritative reports still fails the gate.
  */
-export function mergeCoverageReports(vitestReportData, nodeReportData, sourceRootDir) {
+export function mergeCoverageReports(vitestReportData, nodeReportData, sourceDirs) {
     const vitest = libCoverage.createCoverageMap(vitestReportData)
     const node = libCoverage.createCoverageMap(nodeReportData)
     const merged = libCoverage.createCoverageMap({})
@@ -138,9 +156,7 @@ export function mergeCoverageReports(vitestReportData, nodeReportData, sourceRoo
         }
     }
 
-    const allSourceFiles = sourceFiles(sourceRootDir)
-        .map((file) => path.resolve(file))
-        .sort()
+    const allSourceFiles = collectSourceFiles(sourceDirs)
     const missing = allSourceFiles.filter((file) => !merged.files().includes(file))
 
     const omitted = []
@@ -201,7 +217,7 @@ function run() {
     const { merged, omitted, missing } = mergeCoverageReports(
         readCoverageReport(vitestReport),
         readCoverageReport(nodeReport),
-        sourceRoot,
+        sourceRoots,
     )
 
     if (missing.length > 0) {
@@ -215,9 +231,7 @@ function run() {
     // mergeCoverageReports already failed above when a source file is absent
     // from both authoritative reports, before declaration-only omission. The
     // threshold gate therefore checks the remaining (non-omitted) files.
-    const expectedFiles = sourceFiles(sourceRoot)
-        .map((file) => path.resolve(file))
-        .filter((file) => !omitted.includes(file))
+    const expectedFiles = collectSourceFiles(sourceRoots).filter((file) => !omitted.includes(file))
     const failures = verifyCoverage(merged, expectedFiles)
     if (failures.length > 0) {
         fail(
