@@ -56,7 +56,7 @@ inject a narrow `IAttachmentFileStore`.
 
 ## Plugin tools
 
-The plugin exposes four attachment tools. They are distinct from `fleet_attach`,
+The plugin exposes five attachment tools. They are distinct from `fleet_attach`,
 which only records an OpenCode session id on a task. No tool uploads bytes to a
 remote service; attachment bytes stay in `.fleet/attachments/` on the board
 machine.
@@ -64,15 +64,62 @@ machine.
 | Tool | Input | Behavior |
 | --- | --- | --- |
 | `fleet_attach_file` | `id`, `file_name`, `media_type`, `content` | Add one attachment. `content` is the file bytes encoded as base64. |
+| `fleet_capture_attachment` | `id`, `reference` (optional) | Capture one pasted or attached file from the current OpenCode session's user messages and add it through the same board attachment command as `fleet_attach_file`. `reference` matches a filename or mention text with or without a leading `@`; omit it to use the most recent attachment. |
 | `fleet_attachments` | `id` | List ordered attachment metadata for the task. |
 | `fleet_open_attachment` | `id`, `attachment_id` | Return the attachment metadata and its bytes as `content_base64`. |
 | `fleet_remove_attachment` | `id`, `attachment_id` | Remove the metadata record and the stored bytes. |
 
 `fleet_show` includes `attachments` and `attachment_count` for the task. Other
 task payloads omit those fields so their shape stays unchanged. The engine RPC
-methods behind the tools are `attach_file`, `attachments`, `open_attachment`,
-and `remove_attachment`; they accept and return the same base64-encoded content
-as the plugin tools.
+methods behind the four direct attachment tools are `attach_file`,
+`attachments`, `open_attachment`, and `remove_attachment`; they accept and
+return the same base64-encoded content as the plugin tools.
+`fleet_capture_attachment` has no engine RPC of its own: it resolves embedded
+session bytes and then calls the existing board attachment command through the
+same `fleet_attach_file` / `attach_file` path, so attachment creation always
+goes through the existing handler and write port.
+
+### Capturing session attachments
+
+OpenCode keeps pasted images and attached files in the session's user-message
+attachment data, as inline base64 content or an embedded-data URI, rather than
+as standalone files in the project or temporary directories. A mention such as
+`@pasted-image-1.png` refers to that message attachment data, not to a file
+path on disk.
+
+To capture one of those files for a task:
+
+1. Call `fleet_capture_attachment` with the task `id` and, if needed, the
+   `reference` (filename or mention text, with or without a leading `@`). If
+   `reference` is omitted, the most recent attachment in the current session's
+   user messages is selected.
+2. The plugin reads only user-message attachments from the current session.
+   Inline sources and URI sources that carry embedded data are accepted; the
+   capture never opens a filesystem path or follows a source URI.
+3. The resolved filename, media type, and base64 bytes are submitted through
+   the existing board attachment command, which stores and validates them like
+   a `fleet_attach_file` upload. Any later session can then list the attachment
+   with `fleet_attachments` and read its metadata and bytes with
+   `fleet_open_attachment`.
+
+Missing, expired, path-only, unreadable, or rejected attachments return a
+structured error instead of throwing or blocking other work:
+
+```json
+{
+  "ok": false,
+  "error": {
+    "code": "attachment_unavailable",
+    "message": "attachment has no embedded bytes in the session; it may have expired or been stored only as a path. Paste or attach the file again."
+  }
+}
+```
+
+Typical codes are `attachment_not_found`, `attachment_unavailable`,
+`attachment_source_not_approved`, `attachment_invalid`,
+`attachment_source_failed`, and `attachment_command_failed`. When the embedded
+bytes are missing or expired, ask the user to paste or attach the file again in
+the current session, then retry the capture.
 
 ## Task detail in the clients
 
