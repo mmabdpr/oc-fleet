@@ -87,6 +87,7 @@ test("package metadata exports the Psychoscript manifest and packages the gui fo
     assert.equal(guiExport?.endsWith(".cjs"), false)
     assert.ok(metadata.files.includes("gui"))
     assert.ok(metadata.files.includes("src"))
+    assert.ok(metadata.files.includes("boundary-manifest.json"))
 })
 
 test("plugin.toml matches the package identity and declares the Psychoscript contract", () => {
@@ -225,6 +226,23 @@ test("the boundary manifest classifies every Psychoscript module exactly once", 
     ])
 })
 
+test("the boundary manifest classifies only modules packaged with the plugin", () => {
+    // Arrange
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as BoundaryManifest
+    const entries = [...manifest.pureCore, ...manifest.adapters]
+
+    // Act
+    const problems = entries.flatMap((entry, index) => {
+        const issues: string[] = []
+        if (!existsSync(join(pluginRoot, entry))) issues.push(`${entry}: missing`)
+        if (entries.indexOf(entry) !== index) issues.push(`${entry}: duplicate`)
+        return issues
+    })
+
+    // Assert
+    assert.deepEqual(problems, [])
+})
+
 test("the packaged plugin does not depend on paths outside its folder", () => {
     // Arrange
     const modules = guiFiles().filter((name) => name.endsWith(".js"))
@@ -238,19 +256,18 @@ test("the packaged plugin does not depend on paths outside its folder", () => {
     assert.equal(relative(pluginRoot, guiRoot).split(sep).join("/"), "gui")
 })
 
-// Boundary kind (R-0003): true external-boundary integration for the installer
-// packaging contract. Runs the real install.sh in an isolated temporary
-// repository and home with stubbed dotnet/npm executables, then checks the
-// installed package ships gui/plugin.toml and resolves its own export.
-test("install.sh installs a plugin package that contains gui/plugin.toml and resolves ./gui-experimental", (t) => {
-    // Arrange
+type InstallFixture = {
+    repository: string
+    home: string
+    installedPlugin: string
+    version: string
+    env: NodeJS.ProcessEnv
+}
+
+function createInstallFixture(includeBoundaryManifest: boolean): InstallFixture {
     const repository = mkdtempSync(join(tmpdir(), "oc-fleet-install-repo-"))
     const home = mkdtempSync(join(tmpdir(), "oc-fleet-install-home-"))
     const stubBin = join(home, "stub-bin")
-    t.after(() => {
-        rmSync(repository, { recursive: true, force: true })
-        rmSync(home, { recursive: true, force: true })
-    })
     mkdirSync(join(repository, "plugin"), { recursive: true })
     mkdirSync(join(repository, "agents"), { recursive: true })
     mkdirSync(stubBin, { recursive: true })
@@ -260,6 +277,9 @@ test("install.sh installs a plugin package that contains gui/plugin.toml and res
     cpSync(join(pluginRoot, "src"), join(repository, "plugin", "src"), { recursive: true })
     cpSync(join(pluginRoot, "dist"), join(repository, "plugin", "dist"), { recursive: true })
     cpSync(guiRoot, join(repository, "plugin", "gui"), { recursive: true })
+    if (includeBoundaryManifest) {
+        cpSync(manifestPath, join(repository, "plugin", "boundary-manifest.json"))
+    }
     cpSync(resolve(pluginRoot, "..", "agents"), join(repository, "agents"), { recursive: true })
     writeFileSync(join(stubBin, "dotnet"), "#!/bin/sh\nexit 0\n", { mode: 0o755 })
     writeFileSync(join(stubBin, "npm"), "#!/bin/sh\nexit 0\n", { mode: 0o755 })
@@ -271,20 +291,85 @@ test("install.sh installs a plugin package that contains gui/plugin.toml and res
         FLEET_BIN_DIR: join(home, "bin"),
         PATH: `${stubBin}:${process.env.PATH ?? ""}`,
     }
-    const installedPlugin = join(home, ".config", "opencode", "plugins", "oc-fleet")
+    return {
+        repository,
+        home,
+        installedPlugin: join(home, ".config", "opencode", "plugins", "oc-fleet"),
+        version: readPackageJson().version,
+        env,
+    }
+}
+
+function cleanupInstallFixture(fixture: InstallFixture): void {
+    rmSync(fixture.repository, { recursive: true, force: true })
+    rmSync(fixture.home, { recursive: true, force: true })
+}
+
+// Boundary kind (R-0003): true external-boundary integration for the installer
+// packaging contract. Runs the real install.sh in an isolated temporary
+// repository and home with stubbed dotnet/npm executables, then checks the
+// packaged release and installed package ship the Psychoscript manifest,
+// zero-build GUI modules, and boundary manifest and resolve their own export.
+test("install.sh packages and installs the Psychoscript GUI release", (t) => {
+    // Arrange
+    const fixture = createInstallFixture(true)
+    t.after(() => cleanupInstallFixture(fixture))
 
     // Act
     const result = spawnSync("/bin/bash", ["install.sh"], {
-        cwd: repository,
-        env,
+        cwd: fixture.repository,
+        env: fixture.env,
         encoding: "utf8",
         timeout: 60_000,
     })
 
     // Assert
     assert.equal(result.status, 0, result.stderr)
-    assert.equal(existsSync(join(installedPlugin, "gui", "plugin.toml")), true)
-    const manifest = JSON.parse(readFileSync(join(installedPlugin, "package.json"), "utf8")) as PackageJson
-    const resolved = createRequire(join(installedPlugin, "package.json")).resolve(`${manifest.name}/gui-experimental`)
-    assert.equal(realpathSync(resolved), realpathSync(join(installedPlugin, "gui", "plugin.toml")))
+    const installedGui = join(fixture.installedPlugin, "gui")
+    assert.equal(existsSync(join(installedGui, "plugin.toml")), true)
+    assert.equal(existsSync(join(installedGui, "init.js")), true)
+    assert.equal(existsSync(join(fixture.installedPlugin, "boundary-manifest.json")), true)
+    const expectedGuiFiles = readdirSync(guiRoot, { encoding: "utf8" }).sort()
+    assert.deepEqual(readdirSync(installedGui, { encoding: "utf8" }).sort(), expectedGuiFiles)
+    for (const name of expectedGuiFiles) {
+        assert.equal(
+            readFileSync(join(installedGui, name), "utf8"),
+            readFileSync(join(guiRoot, name), "utf8"),
+            `installed gui/${name} differs from the packaged source`,
+        )
+    }
+    assert.equal(
+        readFileSync(join(fixture.installedPlugin, "boundary-manifest.json"), "utf8"),
+        readFileSync(manifestPath, "utf8"),
+    )
+    const metadata = JSON.parse(readFileSync(join(fixture.installedPlugin, "package.json"), "utf8")) as PackageJson
+    const resolved = createRequire(join(fixture.installedPlugin, "package.json")).resolve(
+        `${metadata.name}/gui-experimental`,
+    )
+    assert.equal(realpathSync(resolved), realpathSync(join(installedGui, "plugin.toml")))
+    const releaseRoot = join(fixture.repository, "artifacts", "releases")
+    const releasePlugin = join(releaseRoot, `oc-fleet-${fixture.version}`, "plugin")
+    assert.equal(existsSync(join(releasePlugin, "gui", "plugin.toml")), true)
+    assert.equal(existsSync(join(releasePlugin, "gui", "init.js")), true)
+    assert.equal(existsSync(join(releasePlugin, "boundary-manifest.json")), true)
+    assert.equal(existsSync(join(releaseRoot, `oc-fleet-${fixture.version}.tar.gz`)), true)
+})
+
+test("install.sh rejects a package missing the boundary manifest", (t) => {
+    // Arrange
+    const fixture = createInstallFixture(false)
+    t.after(() => cleanupInstallFixture(fixture))
+
+    // Act
+    const result = spawnSync("/bin/bash", ["install.sh"], {
+        cwd: fixture.repository,
+        env: fixture.env,
+        encoding: "utf8",
+        timeout: 60_000,
+    })
+
+    // Assert
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, /boundary-manifest\.json/)
+    assert.equal(existsSync(fixture.installedPlugin), false)
 })

@@ -13,7 +13,8 @@
   "files": [
     "src",
     "dist",
-    "gui"
+    "gui",
+    "boundary-manifest.json"
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
