@@ -1496,6 +1496,62 @@ test("taskActions selects a task when none is open and runs a simple command", a
     assert.deepEqual(harness.calls.notify.at(-1), { text: "T-0001 claimed", variant: "success" })
 })
 
+test("taskActions loads archived tasks through the list query for selection", async () => {
+    // Arrange
+    const archived = defaultTask({
+        id: "T-0009",
+        title: "Archived task",
+        archived_at: "2026-01-03T00:00:00Z",
+    })
+    const harness = await readyHarness({
+        tasks: [defaultTask()],
+        queryResults: { list: [archived] },
+        showResult: (id) => (id === "T-0009" ? archived : null),
+        selects: ["T-0009", "restore"],
+        confirms: [true],
+    })
+
+    // Act
+    await harness.controller.taskActions()
+
+    // Assert
+    assert.deepEqual(
+        harness.calls.query.find((call) => call.method === "list"),
+        {
+            root: "/repo",
+            method: "list",
+            params: { include_archived: true },
+        },
+    )
+    assert.deepEqual(harness.calls.selects[0]?.options, [{ value: "T-0009", label: "T-0009 · Archived task" }])
+    assert.deepEqual(harness.calls.command.at(-1), {
+        root: "/repo",
+        method: "restore",
+        params: { id: "T-0009" },
+    })
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "T-0009 restored", variant: "success" })
+})
+
+test("taskActions falls back to loaded board tasks when the list query fails", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        queryErrors: { list: new Error("list unavailable") },
+        selects: ["T-0001", "claim"],
+        prompts: ["worker"],
+    })
+
+    // Act
+    await harness.controller.taskActions()
+
+    // Assert
+    assert.deepEqual(harness.calls.command.at(-1), {
+        root: "/repo",
+        method: "claim",
+        params: { id: "T-0001", owner: "worker" },
+    })
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "T-0001 claimed", variant: "success" })
+})
+
 test("taskActions uses the open detail task and refreshes that detail after a command", async () => {
     // Arrange
     const harness = await readyHarness({

@@ -41,6 +41,7 @@ function emptyHandlers(): BoardViewHandlers {
         flipSort: noop,
         switchView: noop,
         openTask: noop,
+        openLinkedTask: noop,
         taskActions: noop,
         fleetActions: noop,
         openRules: noop,

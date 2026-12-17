@@ -866,13 +866,20 @@ function createBoardController(ports) {
         try {
             let id = preset || board.detail.id
             if (!id) {
-                if (board.tasks.length === 0) {
+                let tasks = board.tasks
+                try {
+                    const response = await ports.bridge.query.call(root, "list", { include_archived: true })
+                    if (Array.isArray(response.result)) tasks = response.result
+                } catch {
+                    // Fall back to the loaded board projection when the list query is unavailable.
+                }
+                if (tasks.length === 0) {
                     ports.notify("No tasks", "default")
                     return snapshot()
                 }
                 id = await selectRequired(
                     "Task actions",
-                    board.tasks.map((task) => ({ value: task.id, label: `${task.id} · ${task.title}` })),
+                    tasks.map((task) => ({ value: task.id, label: `${task.id} · ${task.title}` })),
                 )
             }
             const response = await ports.bridge.query.call(root, "show", { id, reviews: true })

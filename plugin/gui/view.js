@@ -26,6 +26,7 @@ function headerRow(ui, model) {
         txt(ui, "fleet-directory", model.directory || "No workspace", 11, "text-weak"),
     ]
     if (model.counts) children.push(txt(ui, "fleet-counts", model.counts, 11, "text-weak"))
+    if (model.versionLabel) children.push(txt(ui, "fleet-version", model.versionLabel, 11, "text-weak"))
     return ui.row({ key: "fleet-header", w: "full", gap: 8, align: "center", wrap: true }, children)
 }
 
@@ -35,8 +36,16 @@ function actionRows(ui, view, model, handlers) {
         btn(ui, view, "fleet-refresh", "Refresh", "neutral", false, model.refreshing, handlers.refresh),
         btn(ui, view, "fleet-switch-view", model.viewLabel, "ghost", false, false, handlers.switchView),
         btn(ui, view, "fleet-run", "Run tick", "contrast", disabled, model.busy, handlers.tick),
-        btn(ui, view, "fleet-pause", "Pause", "neutral", disabled, false, handlers.pause),
-        btn(ui, view, "fleet-resume", "Resume", "neutral", disabled, false, handlers.resume),
+        btn(
+            ui,
+            view,
+            "fleet-pause",
+            model.paused ? "Resume" : "Pause",
+            "neutral",
+            disabled,
+            false,
+            model.paused ? handlers.resume : handlers.pause,
+        ),
         btn(ui, view, "fleet-add", "Add task", "neutral", disabled, false, handlers.add),
         btn(ui, view, "fleet-task-actions", "Task actions", "ghost", disabled, false, handlers.taskActions),
         btn(ui, view, "fleet-fleet-actions", "Fleet actions", "ghost", disabled, false, handlers.fleetActions),
@@ -204,19 +213,62 @@ function rulesNode(ui, view, rules, handlers) {
     if (rules.error) children.push(txt(ui, "fleet-rules-error", rules.error, 11, "status-danger"))
     if (rules.empty) children.push(txt(ui, "fleet-rules-empty", "No project rules.", 11, "text-weak"))
     for (const rule of rules.rules) {
+        const ruleHeader = [
+            txt(ui, `fleet-rule-id-${rule.id}`, rule.id, 11, "text-weak"),
+            txt(ui, `fleet-rule-title-${rule.id}`, rule.title, 12, "text-base"),
+            txt(ui, `fleet-rule-meta-${rule.id}`, rule.meta, 10, "text-weak"),
+        ]
+        if (rule.enforcement) {
+            ruleHeader.push(txt(ui, `fleet-rule-enforcement-${rule.id}`, rule.enforcement, 10, "text-weak"))
+        }
+        if (rule.archived) ruleHeader.push(txt(ui, `fleet-rule-archived-${rule.id}`, "archived", 10, "text-weak"))
+        ruleHeader.push(
+            btn(ui, view, `fleet-rule-update-${rule.id}`, "Update", "ghost", false, false, () =>
+                handlers.updateRule(rule),
+            ),
+            btn(ui, view, `fleet-rule-archive-${rule.id}`, "Archive", "ghost", false, false, () =>
+                handlers.archiveRule(rule),
+            ),
+        )
         const ruleChildren = [
-            ui.row({ key: `fleet-rule-header-${rule.id}`, w: "full", gap: 6, align: "center", wrap: true }, [
-                txt(ui, `fleet-rule-id-${rule.id}`, rule.id, 11, "text-weak"),
-                txt(ui, `fleet-rule-title-${rule.id}`, rule.title, 12, "text-base"),
-                txt(ui, `fleet-rule-meta-${rule.id}`, rule.meta, 10, "text-weak"),
-                btn(ui, view, `fleet-rule-update-${rule.id}`, "Update", "ghost", false, false, () =>
-                    handlers.updateRule(rule),
-                ),
-                btn(ui, view, `fleet-rule-archive-${rule.id}`, "Archive", "ghost", false, false, () =>
-                    handlers.archiveRule(rule),
-                ),
+            ui.row({ key: `fleet-rule-header-${rule.id}`, w: "full", gap: 6, align: "center", wrap: true }, ruleHeader),
+            ui.row({ key: `fleet-rule-chips-${rule.id}`, w: "full", gap: 6, align: "center", wrap: true }, [
+                txt(ui, `fleet-rule-scope-${rule.id}`, rule.scopeLabel, 10, "text-weak"),
             ]),
         ]
+        if (rule.check)
+            ruleChildren.push(txt(ui, `fleet-rule-check-${rule.id}`, `check: ${rule.check}`, 10, "text-weak"))
+        if (rule.source) {
+            ruleChildren.push(txt(ui, `fleet-rule-source-${rule.id}`, `source: ${rule.source}`, 10, "text-weak"))
+        }
+        if (rule.sourceTask) {
+            ruleChildren.push(
+                btn(
+                    ui,
+                    view,
+                    `fleet-rule-source-task-${rule.id}`,
+                    `from ${rule.sourceTask}`,
+                    "ghost",
+                    false,
+                    false,
+                    () => handlers.openLinkedTask(rule.sourceTask),
+                ),
+            )
+        }
+        if (rule.preventionTask) {
+            ruleChildren.push(
+                btn(
+                    ui,
+                    view,
+                    `fleet-rule-prevention-task-${rule.id}`,
+                    `prevention ${rule.preventionTask}`,
+                    "ghost",
+                    false,
+                    false,
+                    () => handlers.openLinkedTask(rule.preventionTask),
+                ),
+            )
+        }
         if (rule.text) ruleChildren.push(txt(ui, `fleet-rule-text-${rule.id}`, rule.text, 11, "text-weak"))
         children.push(
             ui.col(
@@ -240,8 +292,22 @@ function detailNode(ui, view, detail, handlers) {
     if (detail.loading) children.push(txt(ui, "fleet-detail-loading", "Loading task…", 11, "text-weak"))
     if (detail.error) children.push(txt(ui, "fleet-detail-error", detail.error, 11, "status-danger"))
     if (detail.statusLine) children.push(txt(ui, "fleet-detail-status", detail.statusLine, 11, "text-weak"))
-    detail.meta.forEach(([label, value], index) => {
-        children.push(txt(ui, `fleet-detail-meta-${index}`, `${label}: ${value}`, 11, "text-weak"))
+    if (detail.reviewSummary) {
+        children.push(txt(ui, "fleet-detail-review-summary", detail.reviewSummary, 11, "text-weak"))
+    }
+    detail.meta.forEach((row, index) => {
+        if (row.linkId) {
+            children.push(
+                ui.row({ key: `fleet-detail-meta-${index}`, gap: 4, align: "center", wrap: true }, [
+                    txt(ui, `fleet-detail-meta-label-${index}`, `${row.label}:`, 11, "text-weak"),
+                    btn(ui, view, `fleet-detail-meta-link-${index}`, row.value, "ghost", false, false, () =>
+                        handlers.openLinkedTask(row.linkId),
+                    ),
+                ]),
+            )
+        } else {
+            children.push(txt(ui, `fleet-detail-meta-${index}`, `${row.label}: ${row.value}`, 11, "text-weak"))
+        }
     })
     for (const section of detail.sections) {
         if (section.key === "attachments") continue
@@ -253,9 +319,26 @@ function detailNode(ui, view, detail, handlers) {
                 weight: 600,
             }),
         )
-        section.lines.forEach((line, index) => {
-            children.push(txt(ui, `fleet-detail-line-${section.key}-${index}`, line, 11, "text-base"))
-        })
+        if (section.links && section.links.length > 0) {
+            section.links.forEach((link, index) => {
+                children.push(
+                    btn(
+                        ui,
+                        view,
+                        `fleet-detail-link-${section.key}-${index}`,
+                        `${link.id} · ${link.title} (${link.status})`,
+                        "ghost",
+                        false,
+                        false,
+                        () => handlers.openLinkedTask(link.id),
+                    ),
+                )
+            })
+        } else {
+            section.lines.forEach((line, index) => {
+                children.push(txt(ui, `fleet-detail-line-${section.key}-${index}`, line, 11, "text-base"))
+            })
+        }
     }
     const attachments = detail.attachments
     children.push(

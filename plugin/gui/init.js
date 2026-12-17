@@ -50,6 +50,7 @@ module.exports = plugin.defineWindow((ctx) => {
             flipSort: (column) => controller.flipSort(column),
             switchView: () => host.spawn(() => controller.switchView(session)),
             openTask: (id) => host.spawn(() => controller.openTask(id)),
+            openLinkedTask: (id) => host.spawn(() => controller.openLinkedTask(id)),
             taskActions: () => host.spawn(() => controller.taskActions()),
             fleetActions: () => host.spawn(() => controller.fleetActions()),
             openRules: () => host.spawn(() => controller.openRules()),

@@ -164,6 +164,7 @@ export type BoardTask = {
     archived_at?: string
     touches?: string[]
     verify_required?: boolean
+    verified?: boolean
     attachment_count?: number
     attachments?: BoardAttachment[]
     deps?: string[]
@@ -216,6 +217,9 @@ export type BoardStatus = {
     capacity?: { reason?: string }
     needs_tick?: boolean
     reasons?: string[]
+    plugin_version?: string
+    engine_version?: string
+    engine_protocol?: number
 }
 
 export type BoardSort = { key: string; direction: "asc" | "desc" }
@@ -231,6 +235,13 @@ export type BoardRule = {
     text?: string
     severity?: string
     kind?: string
+    enforcement?: string
+    check?: string
+    scope?: string[]
+    source?: string
+    source_task?: string
+    prevention_task?: string
+    active?: boolean
 }
 
 export type BoardState = {
@@ -298,6 +309,7 @@ export type BoardModel = {
     viewMode: "side" | "popup"
     viewLabel: string
     counts: string
+    versionLabel: string
     load: string
     tick: string
     loadingText: string
@@ -313,8 +325,14 @@ export type BoardModel = {
         error: string
         title: string
         statusLine: string
-        meta: Array<[string, string]>
-        sections: Array<{ key: string; title: string; lines: string[] }>
+        reviewSummary: string
+        meta: Array<{ label: string; value: string; linkId: string }>
+        sections: Array<{
+            key: string
+            title: string
+            lines: string[]
+            links?: Array<{ id: string; title: string; status: string }>
+        }>
         trail: Array<{ id: string; title: string; status: string }>
         attachments: Array<{
             id: string
@@ -331,7 +349,23 @@ export type BoardModel = {
         loading: boolean
         error: string
         empty: boolean
-        rules: Array<{ id: string; title: string; meta: string; text: string }>
+        rules: Array<{
+            id: string
+            title: string
+            meta: string
+            severity: string
+            kind: string
+            enforcement: string
+            check: string
+            scope: string[]
+            scopeLabel: string
+            source: string
+            sourceTask: string
+            preventionTask: string
+            active: boolean
+            archived: boolean
+            text: string
+        }>
     } | null
 }
 
@@ -361,7 +395,15 @@ export type BoardModelModule = {
     deliveryStack(delivery: BoardTask["delivery"]): string
     detailMetaRows(task: BoardTask): Array<[string, string]>
     detailModel(detail: BoardState["detail"], tasks: BoardTask[]): BoardModel["detail"]
-    detailSections(task: BoardTask): Array<{ key: string; title: string; lines: string[] }>
+    detailSections(
+        task: BoardTask,
+        tasks: BoardTask[],
+    ): Array<{
+        key: string
+        title: string
+        lines: string[]
+        links?: Array<{ id: string; title: string; status: string }>
+    }>
     detailTrail(
         history: string[],
         current: string,
@@ -394,6 +436,7 @@ export type BoardModelModule = {
         mode: string,
         surface: { narrow: boolean; hasShellTab: boolean },
     ): { mode: "side" | "popup"; forced: boolean }
+    versionLabel(status: BoardStatus): string
     visibleTasks(tasks: BoardTask[], status: string, filter: string): BoardTask[]
     withColumnSort(sorts: Record<string, BoardSort>, column: string, sort?: BoardSort): Record<string, BoardSort>
 }
@@ -515,6 +558,7 @@ export type BoardViewHandlers = {
     flipSort: (column: string) => void
     switchView: () => void
     openTask: (id: string) => void
+    openLinkedTask: (id: string) => void
     taskActions: () => void
     fleetActions: () => void
     openRules: () => void

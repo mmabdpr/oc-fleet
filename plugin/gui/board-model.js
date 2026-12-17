@@ -302,6 +302,13 @@ function formatWhen(value) {
     return value ? String(value).replace("T", " ").replace("Z", "") : "—"
 }
 
+function versionLabel(status) {
+    const plugin = status.plugin_version?.trim() || "?"
+    const engine = status.engine_version?.trim() || "?"
+    const protocol = status.engine_protocol ?? "?"
+    return `plugin ${plugin} · engine ${engine} · protocol ${protocol}`
+}
+
 function attachmentSize(bytes) {
     if (bytes < 1024) return `${bytes} B`
     if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`
@@ -373,7 +380,7 @@ function detailTrail(history, current, tasks) {
     return ids.map((id) => taskLinkOf(tasks, id))
 }
 
-function detailSections(task) {
+function detailSections(task, tasks) {
     const sections = []
     if (task.blocked_reason) sections.push({ key: "blocked", title: "Blocked reason", lines: [task.blocked_reason] })
     if (task.acceptance)
@@ -382,13 +389,19 @@ function detailSections(task) {
         sections.push({ key: "checkpoint", title: "Checkpoint", lines: String(task.checkpoint).split("\n") })
     if (task.body) sections.push({ key: "description", title: "Description", lines: task.body.split("\n") })
     if (task.deps && task.deps.length > 0) {
-        sections.push({ key: "dependencies", title: "Dependencies", lines: [task.deps.join(", ")] })
+        sections.push({
+            key: "dependencies",
+            title: "Dependencies",
+            lines: [task.deps.join(", ")],
+            links: task.deps.map((id) => taskLinkOf(tasks, id)),
+        })
     }
     if (task.children && task.children.length > 0) {
         sections.push({
             key: "children",
             title: "Children",
             lines: task.children.map((child) => `${child.id} · ${child.title} (${child.status})`),
+            links: task.children.map((child) => ({ id: child.id, title: child.title, status: child.status })),
         })
     }
     if (task.reviews && task.reviews.length > 0) {
@@ -464,25 +477,57 @@ function rulesModel(rules) {
         loading: rules.loading,
         error: rules.error,
         empty: !rules.loading && rules.error === "" && rules.rules.length === 0,
-        rules: rules.rules.map((rule) => ({
-            id: rule.id,
-            title: rule.title,
-            meta: `${rule.severity || "should"} · ${rule.kind || "requirement"}`,
-            text: rule.text || "",
-        })),
+        rules: rules.rules.map((rule) => {
+            const severity = rule.severity || "should"
+            const kind = rule.kind || "requirement"
+            const scope = Array.isArray(rule.scope) ? [...rule.scope] : []
+            const active = rule.active !== false
+            return {
+                id: rule.id,
+                title: rule.title,
+                meta: `${severity} · ${kind}`,
+                severity,
+                kind,
+                enforcement: rule.enforcement || "",
+                check: rule.check || "",
+                scope,
+                scopeLabel: scope.length > 0 ? scope.join(", ") : "repo-wide",
+                source: rule.source || "",
+                sourceTask: rule.source_task || "",
+                preventionTask: rule.prevention_task || "",
+                active,
+                archived: !active,
+                text: rule.text || "",
+            }
+        }),
     }
+}
+
+function detailMetaModel(task, currentId) {
+    return detailMetaRows(task).map(([label, value]) => ({
+        label,
+        value,
+        linkId: label === "Parent" && value !== "—" && value !== currentId ? value : "",
+    }))
+}
+
+function detailReviewSummary(task) {
+    const approvals = `${task.approvals || 0}/${task.review_count || 0} approvals`
+    if (!task.verify_required) return approvals
+    return `${approvals} · ${task.verified ? "verified" : "verification required"}`
 }
 
 function detailModel(detail, tasks) {
     const task = detail.task
-    const sections = task ? detailSections(task) : []
+    const sections = task ? detailSections(task, tasks) : []
     return {
         id: detail.id,
         loading: detail.loading,
         error: detail.error,
         title: task ? task.title : detail.id,
         statusLine: task ? `${task.status} · P${task.priority} · ${task.size || "?"}/${task.risk || "?"}` : "",
-        meta: task ? detailMetaRows(task) : [],
+        reviewSummary: task ? detailReviewSummary(task) : "",
+        meta: task ? detailMetaModel(task, detail.id) : [],
         sections,
         attachments:
             task && task.attachments
@@ -580,6 +625,7 @@ function boardModel(state, signalVersion) {
         viewMode: state.viewMode || "side",
         viewLabel: state.viewMode === "popup" ? "Side panel" : "Popup",
         counts: status ? countsLine(status) : "",
+        versionLabel: status ? versionLabel(status) : "",
         load: status ? loadLine(status) : "",
         tick: status ? tickLine(status, loop) : "",
         loadingText: state.loadingStage || "loading…",
@@ -641,6 +687,7 @@ module.exports = {
     toggleSortSync,
     toggledColumnSorts,
     toggledView,
+    versionLabel,
     visibleTasks,
     withColumnSort,
 }

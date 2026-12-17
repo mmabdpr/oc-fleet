@@ -493,11 +493,25 @@ test("the panel Pause button sends a pause command and toasts success", async ()
 
 test("the panel Resume button sends a resume command and toasts success", async () => {
     // Arrange
-    const { fixture, task, panel } = await startedPlugin()
+    const fixture = createPsychoscriptHostFixture({
+        rpc: rpcWith({
+            status: {
+                result: {
+                    paused: true,
+                    needs_tick: false,
+                    reasons: [],
+                    counts: { ready: 0, doing: 0, review: 0, blocked: 0, done: 0 },
+                    wip: { load: 0, max_load: 1, mode: "auto" },
+                    capacity: { reason: "ok" },
+                },
+            },
+        }),
+    })
+    const { task, panel } = await startedPlugin(fixture)
     fixture.rpcCalls.length = 0
 
     // Act
-    await activateButton(panel, task, "fleet-resume")
+    await activateButton(panel, task, "fleet-pause")
 
     // Assert
     assert.equal(rpcMethods(fixture).includes("resume"), true)
@@ -892,6 +906,32 @@ test("the detail trail button selecting the open task does not query the show bo
 
     // Assert
     assert.equal(fixture.rpcCalls.length, 0)
+})
+
+test("the detail parent link opens the linked task through the show boundary", async () => {
+    // Arrange
+    const linkedTask = { ...sampleTask, id: "T-0009", title: "Parent task" }
+    const childTask = { ...sampleTask, parent_id: "T-0009" }
+    const fixture = createPsychoscriptHostFixture({
+        rpc: rpcWith({
+            board_tasks: { result: [childTask, linkedTask] },
+            show: (call: RpcCallRecord) => ({
+                result: (call.input.params as Record<string, unknown>).id === "T-0009" ? linkedTask : childTask,
+            }),
+        }),
+    })
+    const { task, panel } = await startedPlugin(fixture)
+    await activateButton(panel, task, "fleet-card-T-0001")
+    fixture.rpcCalls.length = 0
+
+    // Act
+    await activateButton(panel, task, "fleet-detail-meta-link-3")
+
+    // Assert
+    assert.deepEqual(
+        fixture.rpcCalls.filter((call) => call.method === "call").map((call) => call.input),
+        [{ root: "/repo", method: "show", params: { id: "T-0009", reviews: true } }],
+    )
 })
 
 test("the add attachment button prompts and dispatches attach_file through the command boundary", async () => {
@@ -1465,6 +1505,7 @@ test("the host adapter renderBoard delegates to the @opencode/ui view adapter", 
         viewMode: "side",
         viewLabel: "Popup",
         counts: "",
+        versionLabel: "plugin 0.8.23 · engine 0.8.1 · protocol 12",
         load: "",
         tick: "",
         loadingText: "loading…",
@@ -1507,6 +1548,7 @@ test("the host adapter renderBoard delegates to the @opencode/ui view adapter", 
         removeAttachment: noop,
         backDetail: noop,
         jumpDetail: noop,
+        openLinkedTask: noop,
         openLoop: noop,
         openCoordinator: noop,
     }

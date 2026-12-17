@@ -956,8 +956,87 @@ unitCases("rulesModel", (rules: BoardState["rules"]) => model.rulesModel(rules),
             error: "",
             empty: false,
             rules: [
-                { id: "R-0001", title: "Coverage", meta: "must · requirement", text: "100%" },
-                { id: "R-0002", title: "Defaults", meta: "should · requirement", text: "" },
+                {
+                    id: "R-0001",
+                    title: "Coverage",
+                    meta: "must · requirement",
+                    severity: "must",
+                    kind: "requirement",
+                    enforcement: "",
+                    check: "",
+                    scope: [],
+                    scopeLabel: "repo-wide",
+                    source: "",
+                    sourceTask: "",
+                    preventionTask: "",
+                    active: true,
+                    archived: false,
+                    text: "100%",
+                },
+                {
+                    id: "R-0002",
+                    title: "Defaults",
+                    meta: "should · requirement",
+                    severity: "should",
+                    kind: "requirement",
+                    enforcement: "",
+                    check: "",
+                    scope: [],
+                    scopeLabel: "repo-wide",
+                    source: "",
+                    sourceTask: "",
+                    preventionTask: "",
+                    active: true,
+                    archived: false,
+                    text: "",
+                },
+            ],
+        },
+    },
+    {
+        name: "populated rules preserve scope, check, source, enforcement, and active metadata",
+        input: {
+            rules: [
+                {
+                    id: "R-0003",
+                    title: "Full rule",
+                    text: "Run checks.",
+                    severity: "must",
+                    kind: "policy",
+                    enforcement: "command",
+                    check: "npm test",
+                    scope: ["plugin/gui", "plugin/test"],
+                    source: "bug",
+                    source_task: "T-0002",
+                    prevention_task: "T-0003",
+                    active: false,
+                },
+            ],
+            loading: false,
+            error: "",
+        },
+        expected: {
+            loading: false,
+            error: "",
+            empty: false,
+            rules: [
+                {
+                    id: "R-0003",
+                    title: "Full rule",
+                    meta: "must · policy",
+                    severity: "must",
+                    kind: "policy",
+                    enforcement: "command",
+                    check: "npm test",
+                    scope: ["plugin/gui", "plugin/test"],
+                    scopeLabel: "plugin/gui, plugin/test",
+                    source: "bug",
+                    sourceTask: "T-0002",
+                    preventionTask: "T-0003",
+                    active: false,
+                    archived: true,
+                    text: "Run checks.",
+                },
             ],
         },
     },
@@ -1026,7 +1105,7 @@ test("detailSections renders every optional section and trims activity to the la
     const full = fullDetailTask
 
     // Act
-    const sections = model.detailSections(full)
+    const sections = model.detailSections(full, [])
 
     // Assert
     const byKey = new Map(sections.map((section) => [section.key, section]))
@@ -1049,7 +1128,12 @@ test("detailSections renders every optional section and trims activity to the la
     )
     assert.deepEqual(byKey.get("acceptance")?.lines, ["line one", "line two"])
     assert.deepEqual(byKey.get("dependencies")?.lines, ["T-0000, T-0002"])
+    assert.deepEqual(byKey.get("dependencies")?.links, [
+        { id: "T-0000", title: "T-0000", status: "unknown" },
+        { id: "T-0002", title: "T-0002", status: "unknown" },
+    ])
     assert.deepEqual(byKey.get("children")?.lines, ["T-0003 · Child (ready)"])
+    assert.deepEqual(byKey.get("children")?.links, [{ id: "T-0003", title: "Child", status: "ready" }])
     assert.deepEqual(byKey.get("reviews")?.lines, ["APPROVE primary · looks good"])
     assert.deepEqual(byKey.get("verification")?.lines, ["PASS · tests pass"])
     assert.equal(byKey.get("delivery")?.lines[0], "https://example.test/pr/1 · CI passing · review approved")
@@ -1073,6 +1157,22 @@ test("detailSections renders every optional section and trims activity to the la
     ])
 })
 
+test("detailSections resolves dependency links against the loaded board tasks", () => {
+    // Arrange
+    const full = fullDetailTask
+    const tasks = [task("T-0000", { title: "Dependency", status: "done" })]
+
+    // Act
+    const sections = model.detailSections(full, tasks)
+
+    // Assert
+    const dependencies = sections.find((section) => section.key === "dependencies")
+    assert.deepEqual(dependencies?.links, [
+        { id: "T-0000", title: "Dependency", status: "done" },
+        { id: "T-0002", title: "T-0002", status: "unknown" },
+    ])
+})
+
 test("detailSections renders a stacked delivery line", () => {
     // Arrange
     const stacked = task("T-0002", {
@@ -1080,7 +1180,7 @@ test("detailSections renders a stacked delivery line", () => {
     })
 
     // Act
-    const sections = model.detailSections(stacked)
+    const sections = model.detailSections(stacked, [])
 
     // Assert
     assert.deepEqual(sections, [{ key: "delivery", title: "Delivery", lines: ["base dev · stack T-0000 #1"] }])
@@ -1091,7 +1191,7 @@ test("detailSections returns no sections for a bare task", () => {
     const bare = task("T-0003")
 
     // Act
-    const sections = model.detailSections(bare)
+    const sections = model.detailSections(bare, [])
 
     // Assert
     assert.deepEqual(sections, [])
@@ -1105,7 +1205,7 @@ test("detailSections falls back for delivery placeholders and events without met
     })
 
     // Act
-    const sections = model.detailSections(item)
+    const sections = model.detailSections(item, [])
 
     // Assert
     assert.deepEqual(sections, [
@@ -1161,6 +1261,103 @@ unitCases(
                 tasks: [task("T-0001", { size: undefined, risk: undefined })],
             },
             expected: { title: "Task T-0001", statusLine: "ready · P2 · ?/?", canBack: false, trailLength: 1 },
+        },
+    ],
+)
+
+unitCases("versionLabel", (status: BoardStatus) => model.versionLabel(status), [
+    {
+        name: "renders full plugin, engine, and protocol versions",
+        input: { plugin_version: "0.8.23", engine_version: "0.8.1", engine_protocol: 12 },
+        expected: "plugin 0.8.23 · engine 0.8.1 · protocol 12",
+    },
+    {
+        name: "trims versions and preserves a zero protocol",
+        input: { plugin_version: " 0.8.23 ", engine_version: "   ", engine_protocol: 0 },
+        expected: "plugin 0.8.23 · engine ? · protocol 0",
+    },
+    {
+        name: "falls back for missing version metadata",
+        input: {},
+        expected: "plugin ? · engine ? · protocol ?",
+    },
+])
+
+unitCases(
+    "detailModel review and links",
+    (input: { detail: BoardState["detail"]; tasks: BoardTask[] }) => {
+        const projected = model.detailModel(input.detail, input.tasks)
+        return {
+            reviewSummary: projected?.reviewSummary,
+            links: projected?.meta.filter((row) => row.linkId !== ""),
+        }
+    },
+    [
+        {
+            name: "summarizes verified approvals and links the parent task",
+            input: {
+                detail: {
+                    id: "T-0001",
+                    task: task("T-0001", {
+                        parent_id: "T-0000",
+                        approvals: 1,
+                        review_count: 2,
+                        verify_required: true,
+                        verified: true,
+                    }),
+                    history: [],
+                    loading: false,
+                    error: "",
+                },
+                tasks: [],
+            },
+            expected: {
+                reviewSummary: "1/2 approvals · verified",
+                links: [{ label: "Parent", value: "T-0000", linkId: "T-0000" }],
+            },
+        },
+        {
+            name: "marks verification required and defaults missing approval counts",
+            input: {
+                detail: {
+                    id: "T-0001",
+                    task: task("T-0001", {
+                        parent_id: "T-0002",
+                        verify_required: true,
+                        verified: false,
+                    }),
+                    history: [],
+                    loading: false,
+                    error: "",
+                },
+                tasks: [],
+            },
+            expected: {
+                reviewSummary: "0/0 approvals · verification required",
+                links: [{ label: "Parent", value: "T-0002", linkId: "T-0002" }],
+            },
+        },
+        {
+            name: "omits verification and parent links when not applicable",
+            input: {
+                detail: { id: "T-0001", task: task("T-0001"), history: [], loading: false, error: "" },
+                tasks: [],
+            },
+            expected: { reviewSummary: "0/0 approvals", links: [] },
+        },
+        {
+            name: "does not link a task to itself as its own parent",
+            input: {
+                detail: {
+                    id: "T-0001",
+                    task: task("T-0001", { parent_id: "T-0001" }),
+                    history: [],
+                    loading: false,
+                    error: "",
+                },
+                tasks: [],
+            },
+            expected: { reviewSummary: "0/0 approvals", links: [] },
         },
     ],
 )
@@ -1253,6 +1450,7 @@ test("boardModel projects an idle unloaded board", () => {
     // Assert
     assert.equal(projected.version, "0:0")
     assert.equal(projected.canAct, false)
+    assert.equal(projected.versionLabel, "")
     assert.equal(projected.loadingText, "loading…")
     assert.equal(projected.columns.length, 7)
     assert.equal(projected.columns[0]?.loading, true)
@@ -1277,6 +1475,9 @@ test("boardModel projects a loaded mobile board with filters, detail, rules, and
             capacity: { reason: "ok" },
             needs_tick: true,
             reasons: ["dirty"],
+            plugin_version: "0.8.23",
+            engine_version: "0.8.1",
+            engine_protocol: 12,
         },
         loop: { session: "ses_child", running: true, parent: "ses_parent", ticks: 4 },
         filter: "worker",
@@ -1302,6 +1503,7 @@ test("boardModel projects a loaded mobile board with filters, detail, rules, and
     assert.equal(projected.placement, "mobile")
     assert.equal(projected.canAct, true)
     assert.equal(projected.paused, true)
+    assert.equal(projected.versionLabel, "plugin 0.8.23 · engine 0.8.1 · protocol 12")
     assert.equal(projected.filterActive, true)
     assert.equal(projected.coordinator, "ses_parent")
     assert.equal(projected.coordinatorLabel, "Return to coordinator")
