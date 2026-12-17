@@ -1213,7 +1213,8 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                     },
                 }
                 const result = await captureAttachment(
-                    createSessionAttachmentSource(session, String(requestSession)),
+                    // sessionRoot has already rejected requests without a session.
+                    createSessionAttachmentSource(session, requestSession!),
                     command,
                     { task_id: taskId, reference },
                 )
