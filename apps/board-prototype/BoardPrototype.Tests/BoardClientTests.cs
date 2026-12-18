@@ -406,6 +406,28 @@ public sealed class BoardClientTests
 
     // Test kind: collaboration test.
     [Fact]
+    public void RefreshSnapshotFailureKeepsTheSelectedDetailWithTheError()
+    {
+        // Arrange
+        var snapshots = new ScriptedSnapshotReadPort(
+            Snapshot(),
+            new FleetException("board offline", "board_read_failed"));
+        var details = new ScriptedDetailReadPort(Detail("sample-task-01", "Alpha detail"));
+        var client = new BoardClient(snapshots, details);
+        _ = client.LoadInitial();
+        _ = client.OpenDetail("sample-task-01");
+
+        // Act
+        var view = client.Refresh();
+
+        // Assert
+        Assert.Equal("Alpha detail", view.Detail!.Title);
+        Assert.Equal("board offline", view.Error);
+        Assert.Equal(3, view.Columns.Sum(column => column.Count));
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
     public void RefreshClearsDetailWhenTheSelectedTaskDisappears()
     {
         // Arrange

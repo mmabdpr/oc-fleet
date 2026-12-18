@@ -184,6 +184,25 @@ public sealed class BoardHostEntryTests
         Assert.Contains("no fleet board", error.ToString(), StringComparison.Ordinal);
     }
 
+    // Test kind: collaboration test.
+    [Fact]
+    public void RunWritesUnexpectedFailuresAndReturnsOne()
+    {
+        // Arrange
+        using var temp = new TestBoardRoot();
+        temp.SeedWithFixture();
+        var launcher = new ThrowingLauncher(new IOException("launch channel unavailable"));
+        using var error = new StringWriter();
+        string[] args = ["--root", temp.Root];
+
+        // Act
+        var exitCode = BoardHostEntry.Run(args, temp.Root, launcher, error);
+
+        // Assert
+        Assert.Equal(1, exitCode);
+        Assert.Contains("board read failed: launch channel unavailable", error.ToString(), StringComparison.Ordinal);
+    }
+
     private sealed class RecordingLauncher(int exitCode) : IBoardHostLauncher
     {
         public int Calls { get; private set; }
@@ -199,5 +218,10 @@ public sealed class BoardHostEntryTests
             Startup = startup;
             return exitCode;
         }
+    }
+
+    private sealed class ThrowingLauncher(Exception failure) : IBoardHostLauncher
+    {
+        public int Launch(string[] args, BoardHostStartup startup) => throw failure;
     }
 }

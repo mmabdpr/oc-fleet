@@ -38,11 +38,14 @@ public sealed class BoardSortModelTests
     [InlineData("unknown-column", new[] { "default", "priority", "created", "updated", "completed", "started", "title", "size" })]
     public void ChoicesForFiltersOptionsByColumn(string column, string[] expectedKeys)
     {
+        // Arrange
+        var expected = expectedKeys;
+
         // Act
         var options = BoardSortModel.ChoicesFor(column);
 
         // Assert
-        Assert.Equal(expectedKeys, options.Select(option => option.Key));
+        Assert.Equal(expected, options.Select(option => option.Key));
     }
 
     // Test kind: state-based unit/microtest.
@@ -56,11 +59,14 @@ public sealed class BoardSortModelTests
     [InlineData("started", "desc")]
     public void DefaultDirectionMatchesTheSharedSortTable(string key, string expected)
     {
+        // Arrange
+        var expectedDirection = expected;
+
         // Act
         var direction = BoardSortModel.DefaultDirection(key);
 
         // Assert
-        Assert.Equal(expected, direction);
+        Assert.Equal(expectedDirection, direction);
     }
 
     // Test kind: state-based unit/microtest.
@@ -81,8 +87,11 @@ public sealed class BoardSortModelTests
     [Fact]
     public void LabelReturnsTheLongChoiceLabel()
     {
+        // Arrange
+        const string key = "updated";
+
         // Act
-        var label = BoardSortModel.Label("updated");
+        var label = BoardSortModel.Label(key);
 
         // Assert
         Assert.Equal("Last changed", label);
@@ -92,8 +101,11 @@ public sealed class BoardSortModelTests
     [Fact]
     public void ShortLabelReturnsTheSharedShortLabel()
     {
+        // Arrange
+        const string key = "updated";
+
         // Act
-        var label = BoardSortModel.ShortLabel("updated");
+        var label = BoardSortModel.ShortLabel(key);
 
         // Assert
         Assert.Equal("Changed", label);
