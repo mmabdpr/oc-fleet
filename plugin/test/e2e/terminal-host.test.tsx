@@ -106,7 +106,7 @@ function createFakeScreen(initialLines: string[] = []) {
     }
 }
 
-function launchWithFakes(
+async function launchWithFakes(
     options: { cols?: number; rows?: number; gracefulExitMs?: number; forceKillMs?: number } = {},
     initialLines: string[] = [],
     processOptions: FakeProcessOptions = {},
@@ -115,8 +115,8 @@ function launchWithFakes(
     const fakeScreen = createFakeScreen(initialLines)
     let capturedSpawn: TerminalSpawnOptions | undefined
     let capturedSize: { cols: number; rows: number } | undefined
-    const host = launchTuiHost(options, {
-        spawnProcess: (spawnOptions) => {
+    const host = await launchTuiHost(options, {
+        spawnProcess: async (spawnOptions) => {
             capturedSpawn = spawnOptions
             return fakeProcess.process
         },
@@ -136,7 +136,7 @@ function launchWithFakes(
 }
 
 describe("terminal host orchestration (collaboration tests)", () => {
-    it("uses the real PTY and screen adapters when none are injected", () => {
+    it("uses the real PTY and screen adapters when none are injected", async () => {
         // Arrange
         const adapters = {}
 
@@ -158,10 +158,10 @@ describe("terminal host orchestration (collaboration tests)", () => {
         let screenSize: { cols: number; rows: number } | undefined
 
         // Act
-        const host = launchTuiHost(
+        const host = await launchTuiHost(
             { cols: 80, rows: 24 },
             {
-                spawnProcess: (options) => {
+                spawnProcess: async (options) => {
                     spawnOptions = options
                     return fakeProcess.process
                 },
@@ -193,9 +193,9 @@ describe("terminal host orchestration (collaboration tests)", () => {
         }
     })
 
-    it("feeds process output into the terminal screen", () => {
+    it("feeds process output into the terminal screen", async () => {
         // Arrange
-        const setup = launchWithFakes()
+        const setup = await launchWithFakes()
 
         // Act
         setup.fakeProcess.emitData("board output")
@@ -204,9 +204,9 @@ describe("terminal host orchestration (collaboration tests)", () => {
         expect(setup.fakeScreen.feeds).toEqual(["board output"])
     })
 
-    it("strips a frame acknowledgment from screen output", () => {
+    it("strips a frame acknowledgment from screen output", async () => {
         // Arrange
-        const setup = launchWithFakes()
+        const setup = await launchWithFakes()
 
         // Act
         setup.fakeProcess.emitData(`before${SYNC_ACK}after`)
@@ -215,9 +215,9 @@ describe("terminal host orchestration (collaboration tests)", () => {
         expect(setup.fakeScreen.feeds).toEqual(["beforeafter"])
     })
 
-    it("holds a partial frame acknowledgment until the next chunk", () => {
+    it("holds a partial frame acknowledgment until the next chunk", async () => {
         // Arrange
-        const setup = launchWithFakes()
+        const setup = await launchWithFakes()
         const split = SYNC_ACK.length - 5
 
         // Act
@@ -228,9 +228,9 @@ describe("terminal host orchestration (collaboration tests)", () => {
         expect(setup.fakeScreen.feeds).toEqual(["before", "after"])
     })
 
-    it("does not feed an empty chunk after a frame acknowledgment", () => {
+    it("does not feed an empty chunk after a frame acknowledgment", async () => {
         // Arrange
-        const setup = launchWithFakes()
+        const setup = await launchWithFakes()
 
         // Act
         setup.fakeProcess.emitData(SYNC_ACK)
@@ -239,9 +239,9 @@ describe("terminal host orchestration (collaboration tests)", () => {
         expect(setup.fakeScreen.feeds).toEqual([])
     })
 
-    it("writes terminal query replies back to the process", () => {
+    it("writes terminal query replies back to the process", async () => {
         // Arrange
-        const setup = launchWithFakes()
+        const setup = await launchWithFakes()
 
         // Act
         setup.fakeScreen.respond("terminal reply")
@@ -256,10 +256,10 @@ describe("terminal host orchestration (collaboration tests)", () => {
         const fakeScreen = createFakeScreen()
 
         // Act
-        const host = launchTuiHost(
+        const host = await launchTuiHost(
             {},
             {
-                spawnProcess: () => fakeProcess.process,
+                spawnProcess: async () => fakeProcess.process,
                 createScreen: (_size, writeResponse) => {
                     writeResponse("early reply")
                     return fakeScreen.screen
@@ -275,9 +275,9 @@ describe("terminal host orchestration (collaboration tests)", () => {
         }
     })
 
-    it("writes raw terminal input to the process", () => {
+    it("writes raw terminal input to the process", async () => {
         // Arrange
-        const setup = launchWithFakes()
+        const setup = await launchWithFakes()
 
         // Act
         setup.host.write("v")
@@ -286,9 +286,9 @@ describe("terminal host orchestration (collaboration tests)", () => {
         expect(setup.fakeProcess.writes).toEqual(["v"])
     })
 
-    it("writes a mouse press at the screen cell", () => {
+    it("writes a mouse press at the screen cell", async () => {
         // Arrange
-        const setup = launchWithFakes()
+        const setup = await launchWithFakes()
 
         // Act
         setup.host.press({ column: 7, row: 3 })
@@ -297,9 +297,9 @@ describe("terminal host orchestration (collaboration tests)", () => {
         expect(setup.fakeProcess.writes).toEqual(["\x1b[<0;7;3M"])
     })
 
-    it("writes a mouse release at the screen cell", () => {
+    it("writes a mouse release at the screen cell", async () => {
         // Arrange
-        const setup = launchWithFakes()
+        const setup = await launchWithFakes()
 
         // Act
         setup.host.release({ column: 7, row: 3 })
@@ -308,9 +308,9 @@ describe("terminal host orchestration (collaboration tests)", () => {
         expect(setup.fakeProcess.writes).toEqual(["\x1b[<0;7;3m"])
     })
 
-    it("writes a click as a press and release at the screen cell", () => {
+    it("writes a click as a press and release at the screen cell", async () => {
         // Arrange
-        const setup = launchWithFakes()
+        const setup = await launchWithFakes()
 
         // Act
         setup.host.click({ column: 5, row: 2 })
@@ -319,9 +319,9 @@ describe("terminal host orchestration (collaboration tests)", () => {
         expect(setup.fakeProcess.writes).toEqual(["\x1b[<0;5;2M\x1b[<0;5;2m"])
     })
 
-    it("writes a named key as a terminal escape sequence", () => {
+    it("writes a named key as a terminal escape sequence", async () => {
         // Arrange
-        const setup = launchWithFakes()
+        const setup = await launchWithFakes()
 
         // Act
         setup.host.key("down")
@@ -330,9 +330,9 @@ describe("terminal host orchestration (collaboration tests)", () => {
         expect(setup.fakeProcess.writes).toEqual(["\x1b[B"])
     })
 
-    it("finds text on the current screen", () => {
+    it("finds text on the current screen", async () => {
         // Arrange
-        const setup = launchWithFakes({}, ["Fleet board", "Ready"])
+        const setup = await launchWithFakes({}, ["Fleet board", "Ready"])
 
         // Act
         const point = setup.host.findText("Ready")
@@ -341,9 +341,9 @@ describe("terminal host orchestration (collaboration tests)", () => {
         expect(point).toEqual({ column: 1, row: 2 })
     })
 
-    it("returns the rendered screen text", () => {
+    it("returns the rendered screen text", async () => {
         // Arrange
-        const setup = launchWithFakes({}, ["Fleet board", "Ready"])
+        const setup = await launchWithFakes({}, ["Fleet board", "Ready"])
 
         // Act
         const text = setup.host.text()
@@ -354,7 +354,7 @@ describe("terminal host orchestration (collaboration tests)", () => {
 
     it("waits for text and returns its screen cell", async () => {
         // Arrange
-        const setup = launchWithFakes({}, ["Fleet board", "Ready"])
+        const setup = await launchWithFakes({}, ["Fleet board", "Ready"])
 
         // Act
         const point: ScreenPoint = await setup.host.waitForText("Ready")
@@ -365,7 +365,7 @@ describe("terminal host orchestration (collaboration tests)", () => {
 
     it("times out while waiting for text that never appears", async () => {
         // Arrange
-        const setup = launchWithFakes({}, ["Fleet board"])
+        const setup = await launchWithFakes({}, ["Fleet board"])
 
         // Act
         const waiting = setup.host.waitForText("Ready", 0, 10)
@@ -376,7 +376,7 @@ describe("terminal host orchestration (collaboration tests)", () => {
 
     it("times out while waiting for text that never disappears", async () => {
         // Arrange
-        const setup = launchWithFakes({}, ["Fleet board"])
+        const setup = await launchWithFakes({}, ["Fleet board"])
 
         // Act
         const waiting = setup.host.waitForTextGone("Fleet board", 10)
@@ -387,7 +387,7 @@ describe("terminal host orchestration (collaboration tests)", () => {
 
     it("returns when the awaited text disappears", async () => {
         // Arrange
-        const setup = launchWithFakes({}, ["Fleet board"])
+        const setup = await launchWithFakes({}, ["Fleet board"])
         setup.fakeScreen.setLines([])
 
         // Act
@@ -399,7 +399,7 @@ describe("terminal host orchestration (collaboration tests)", () => {
 
     it("reports an exited process while waiting for text", async () => {
         // Arrange
-        const setup = launchWithFakes({}, ["Fleet board"])
+        const setup = await launchWithFakes({}, ["Fleet board"])
         setup.fakeProcess.emitExit({ exitCode: 2 })
 
         // Act
@@ -411,7 +411,7 @@ describe("terminal host orchestration (collaboration tests)", () => {
 
     it("reports an exited process while waiting for text to disappear", async () => {
         // Arrange
-        const setup = launchWithFakes({}, ["Fleet board"])
+        const setup = await launchWithFakes({}, ["Fleet board"])
         setup.fakeProcess.emitExit({ exitCode: 3 })
 
         // Act
@@ -423,7 +423,7 @@ describe("terminal host orchestration (collaboration tests)", () => {
 
     it("waits for a rendered frame acknowledgment after a sync request", async () => {
         // Arrange
-        const setup = launchWithFakes({}, [], { ackSync: true })
+        const setup = await launchWithFakes({}, [], { ackSync: true })
 
         // Act
         await setup.host.sync(100)
@@ -434,7 +434,7 @@ describe("terminal host orchestration (collaboration tests)", () => {
 
     it("times out while waiting for a frame acknowledgment", async () => {
         // Arrange
-        const setup = launchWithFakes()
+        const setup = await launchWithFakes()
 
         // Act
         const syncing = setup.host.sync(10)
@@ -445,7 +445,7 @@ describe("terminal host orchestration (collaboration tests)", () => {
 
     it("reports an exited process while waiting for a frame acknowledgment", async () => {
         // Arrange
-        const setup = launchWithFakes()
+        const setup = await launchWithFakes()
         setup.fakeProcess.emitExit({ exitCode: 4 })
 
         // Act
@@ -457,7 +457,7 @@ describe("terminal host orchestration (collaboration tests)", () => {
 
     it("waits for a requested duration", async () => {
         // Arrange
-        const setup = launchWithFakes()
+        const setup = await launchWithFakes()
 
         // Act
         const waiting = setup.host.wait(1)
@@ -468,7 +468,7 @@ describe("terminal host orchestration (collaboration tests)", () => {
 
     it("kills the process and disposes the screen on shutdown", async () => {
         // Arrange
-        const setup = launchWithFakes()
+        const setup = await launchWithFakes()
 
         // Act
         await setup.host.dispose()
@@ -481,7 +481,7 @@ describe("terminal host orchestration (collaboration tests)", () => {
 
     it("does not repeat shutdown when dispose is called again", async () => {
         // Arrange
-        const setup = launchWithFakes()
+        const setup = await launchWithFakes()
         await setup.host.dispose()
 
         // Act
@@ -495,7 +495,7 @@ describe("terminal host orchestration (collaboration tests)", () => {
 
     it("skips cleanup signals and disposes the screen when the process already exited", async () => {
         // Arrange
-        const setup = launchWithFakes()
+        const setup = await launchWithFakes()
         setup.fakeProcess.emitExit({ exitCode: 0 })
 
         // Act
@@ -508,7 +508,7 @@ describe("terminal host orchestration (collaboration tests)", () => {
 
     it("escalates to a forced kill when graceful shutdown does not exit", async () => {
         // Arrange
-        const setup = launchWithFakes({ gracefulExitMs: 5, forceKillMs: 50 }, [], {
+        const setup = await launchWithFakes({ gracefulExitMs: 5, forceKillMs: 50 }, [], {
             exitOnKill: ["force"],
         })
 
@@ -520,9 +520,27 @@ describe("terminal host orchestration (collaboration tests)", () => {
         expect(setup.fakeScreen.isDisposed()).toBe(true)
     })
 
+    it("disposes the screen when the process fails to launch", async () => {
+        // Arrange
+        const fakeScreen = createFakeScreen()
+        const adapters = {
+            spawnProcess: async () => {
+                throw new Error("spawn failed")
+            },
+            createScreen: () => fakeScreen.screen,
+        }
+
+        // Act
+        const launching = launchTuiHost({}, adapters)
+
+        // Assert
+        await expect(launching).rejects.toThrow("spawn failed")
+        expect(fakeScreen.isDisposed()).toBe(true)
+    })
+
     it("fails shutdown when the process cannot be confirmed exited", async () => {
         // Arrange
-        const setup = launchWithFakes({ gracefulExitMs: 5, forceKillMs: 5 }, ["captured screen"], {
+        const setup = await launchWithFakes({ gracefulExitMs: 5, forceKillMs: 5 }, ["captured screen"], {
             exitOnKill: [],
             throwOnKill: ["graceful", "force"],
         })

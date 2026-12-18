@@ -88,10 +88,10 @@ function delay(ms: number): Promise<void> {
  * TUI host fixture under a pseudoterminal, feeds its output through a headless
  * terminal emulator, and sends terminal input bytes back to the process.
  */
-export function launchTuiHost(
+export async function launchTuiHost(
     options: TuiTerminalHostOptions = {},
     adapters: TuiTerminalHostAdapters = {},
-): TuiTerminalHost {
+): Promise<TuiTerminalHost> {
     const cols = options.cols ?? DEFAULT_COLS
     const rows = options.rows ?? DEFAULT_ROWS
     const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
@@ -111,14 +111,20 @@ export function launchTuiHost(
         if (processRef.current) processRef.current.write(data)
         else pendingResponses.push(data)
     })
-    const activeProcess = spawnProcess({
-        command: bunBinary,
-        args: ["--preload", "@opentui/solid/preload", fixture],
-        cwd: root,
-        env: childEnvironment(cols, rows),
-        cols,
-        rows,
-    })
+    let activeProcess: TerminalProcess
+    try {
+        activeProcess = await spawnProcess({
+            command: bunBinary,
+            args: ["--preload", "@opentui/solid/preload", fixture],
+            cwd: root,
+            env: childEnvironment(cols, rows),
+            cols,
+            rows,
+        })
+    } catch (error) {
+        screen.dispose()
+        throw error
+    }
     processRef.current = activeProcess
     for (const response of pendingResponses) activeProcess.write(response)
     pendingResponses.length = 0

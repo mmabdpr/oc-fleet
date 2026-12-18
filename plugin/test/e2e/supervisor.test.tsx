@@ -1,24 +1,29 @@
 import { afterEach, describe, expect, it } from "vitest"
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import net from "node:net"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import {
     SUPERVISOR_CONFIG_ENV,
     connectSupervisorControl,
     createNodeSupervisorRuntime,
+    createSupervisedChildAdapter,
     createSupervisorChannel,
+    encodeSupervisorExit,
+    parseSupervisorExit,
     runSupervisor,
     runSupervisorFromEnv,
     spawnSupervisedChild,
+    type SpawnedChildProcess,
+    type SupervisedChild,
     type SupervisorConfig,
     type SupervisorConnection,
     type SupervisorControl,
+    type SupervisorExitStatus,
     type SupervisorHost,
     type SupervisorRuntime,
     type SupervisorServer,
     type SupervisorServerFactory,
-    type SupervisedChild,
 } from "./harness/pty-supervisor.ts"
 
 // Collaboration tests for the POSIX supervisor control channel and process
@@ -126,10 +131,14 @@ function createFakeConnection() {
     const writes: string[] = []
     const errorListeners = new Set<(error: Error) => void>()
     const closeListeners = new Set<() => void>()
+    const dataListeners = new Set<(chunk: string) => void>()
     let destroyCount = 0
     const connection: SupervisorConnection = {
         write(data) {
             writes.push(data)
+        },
+        onData(listener) {
+            dataListeners.add(listener)
         },
         onClose(listener) {
             closeListeners.add(listener)
@@ -145,6 +154,9 @@ function createFakeConnection() {
         connection,
         writes,
         destroyCount: () => destroyCount,
+        emitData(chunk: string) {
+            for (const listener of [...dataListeners]) listener(chunk)
+        },
         emitError(error: Error) {
             for (const listener of [...errorListeners]) listener(error)
         },
@@ -154,15 +166,19 @@ function createFakeConnection() {
     }
 }
 
-function createFakeServer() {
+function createFakeServer(options: { listenError?: Error } = {}) {
     const listened: string[] = []
     let handler: ((connection: SupervisorConnection) => void) | undefined
     let closeCount = 0
+    let listening = false
     const factory: SupervisorServerFactory = (onConnection) => {
         handler = onConnection
         const server: SupervisorServer = {
             listen(socketPath) {
                 listened.push(socketPath)
+                if (options.listenError !== undefined) return Promise.reject(options.listenError)
+                listening = true
+                return Promise.resolve()
             },
             close() {
                 closeCount += 1
@@ -175,6 +191,7 @@ function createFakeServer() {
         listened,
         closeCount: () => closeCount,
         accept(connection: SupervisorConnection) {
+            if (!listening) throw new Error("control server is not listening")
             if (handler === undefined) throw new Error("control server was not created")
             handler(connection)
         },
@@ -184,6 +201,7 @@ function createFakeServer() {
 function createFakeControl() {
     const dataListeners = new Set<(chunk: string) => void>()
     const closeListeners = new Set<() => void>()
+    const sent: string[] = []
     let closeCount = 0
     const control: SupervisorControl = {
         onData(listener) {
@@ -192,12 +210,17 @@ function createFakeControl() {
         onClose(listener) {
             closeListeners.add(listener)
         },
+        send(data, onSent) {
+            sent.push(data)
+            onSent()
+        },
         close() {
             closeCount += 1
         },
     }
     return {
         control,
+        sent,
         closeCount: () => closeCount,
         emitData(chunk: string) {
             for (const listener of [...dataListeners]) listener(chunk)
@@ -239,7 +262,6 @@ function createFakeSupervisor() {
     const connected: string[] = []
     const spawned: SupervisorConfig[] = []
     const exits: number[] = []
-    const raised: NodeJS.Signals[] = []
     const runtime: SupervisorRuntime = {
         connect(socketPath) {
             connected.push(socketPath)
@@ -252,11 +274,40 @@ function createFakeSupervisor() {
         exit(code) {
             exits.push(code)
         },
-        raise(signal) {
-            raised.push(signal)
+    }
+    return { runtime, control, child, connected, spawned, exits }
+}
+
+function createFakeSpawnedProcess() {
+    const kills: NodeJS.Signals[] = []
+    const exitListeners = new Set<(code: number | null, signal: NodeJS.Signals | null) => void>()
+    const errorListeners = new Set<(error: Error) => void>()
+    let killResult = true
+    const process: SpawnedChildProcess = {
+        kill(signal) {
+            kills.push(signal)
+            return killResult
+        },
+        onExit(listener) {
+            exitListeners.add(listener)
+        },
+        onError(listener) {
+            errorListeners.add(listener)
         },
     }
-    return { runtime, control, child, connected, spawned, exits, raised }
+    return {
+        process,
+        kills,
+        setKillResult(value: boolean) {
+            killResult = value
+        },
+        emitExit(code: number | null, signal: NodeJS.Signals | null) {
+            for (const listener of [...exitListeners]) listener(code, signal)
+        },
+        emitError(error: Error) {
+            for (const listener of [...errorListeners]) listener(error)
+        },
+    }
 }
 
 function waitForChildExit(child: SupervisedChild): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
@@ -266,10 +317,33 @@ function waitForChildExit(child: SupervisedChild): Promise<{ code: number | null
 }
 
 describe("supervisor control channel (collaboration tests)", () => {
-    it("writes a graceful termination command to a connected supervisor", () => {
+    it("binds the control server to the requested socket path", async () => {
         // Arrange
         const server = createFakeServer()
-        const channel = createSupervisorChannel("control.sock", server.factory)
+
+        // Act
+        await createSupervisorChannel("control.sock", server.factory)
+
+        // Assert
+        expect(server.listened).toEqual(["control.sock"])
+    })
+
+    it("rejects channel creation when the control server fails to bind", async () => {
+        // Arrange
+        const server = createFakeServer({ listenError: new Error("bind failed") })
+
+        // Act
+        const creating = createSupervisorChannel("control.sock", server.factory)
+
+        // Assert
+        await expect(creating).rejects.toThrow("bind failed")
+        expect(server.closeCount()).toBe(1)
+    })
+
+    it("writes a graceful termination command to a connected supervisor", async () => {
+        // Arrange
+        const server = createFakeServer()
+        const channel = await createSupervisorChannel("control.sock", server.factory)
         const connection = createFakeConnection()
         server.accept(connection.connection)
 
@@ -278,13 +352,12 @@ describe("supervisor control channel (collaboration tests)", () => {
 
         // Assert
         expect(connection.writes).toEqual(["g"])
-        expect(server.listened).toEqual(["control.sock"])
     })
 
-    it("writes a forced termination command to a connected supervisor", () => {
+    it("writes a forced termination command to a connected supervisor", async () => {
         // Arrange
         const server = createFakeServer()
-        const channel = createSupervisorChannel("control.sock", server.factory)
+        const channel = await createSupervisorChannel("control.sock", server.factory)
         const connection = createFakeConnection()
         server.accept(connection.connection)
 
@@ -295,10 +368,10 @@ describe("supervisor control channel (collaboration tests)", () => {
         expect(connection.writes).toEqual(["f"])
     })
 
-    it("queues a termination request until the supervisor connects", () => {
+    it("queues a termination request until the supervisor connects", async () => {
         // Arrange
         const server = createFakeServer()
-        const channel = createSupervisorChannel("control.sock", server.factory)
+        const channel = await createSupervisorChannel("control.sock", server.factory)
         const connection = createFakeConnection()
         channel.terminate("graceful")
 
@@ -309,10 +382,10 @@ describe("supervisor control channel (collaboration tests)", () => {
         expect(connection.writes).toEqual(["g"])
     })
 
-    it("ignores a supervisor connection error", () => {
+    it("ignores a supervisor connection error", async () => {
         // Arrange
         const server = createFakeServer()
-        const channel = createSupervisorChannel("control.sock", server.factory)
+        const channel = await createSupervisorChannel("control.sock", server.factory)
         cleanups.push(() => channel.dispose())
         const connection = createFakeConnection()
         server.accept(connection.connection)
@@ -324,10 +397,10 @@ describe("supervisor control channel (collaboration tests)", () => {
         expect(emitError).not.toThrow()
     })
 
-    it("queues a termination request after the supervisor connection closes", () => {
+    it("queues a termination request after the supervisor connection closes", async () => {
         // Arrange
         const server = createFakeServer()
-        const channel = createSupervisorChannel("control.sock", server.factory)
+        const channel = await createSupervisorChannel("control.sock", server.factory)
         const first = createFakeConnection()
         const second = createFakeConnection()
         server.accept(first.connection)
@@ -342,10 +415,10 @@ describe("supervisor control channel (collaboration tests)", () => {
         expect(second.writes).toEqual(["f"])
     })
 
-    it("destroys the active connection and closes the server on dispose", () => {
+    it("destroys the active connection and closes the server on dispose", async () => {
         // Arrange
         const server = createFakeServer()
-        const channel = createSupervisorChannel("control.sock", server.factory)
+        const channel = await createSupervisorChannel("control.sock", server.factory)
         const connection = createFakeConnection()
         server.accept(connection.connection)
 
@@ -357,10 +430,10 @@ describe("supervisor control channel (collaboration tests)", () => {
         expect(server.closeCount()).toBe(1)
     })
 
-    it("closes the server when disposed before any supervisor connects", () => {
+    it("closes the server when disposed before any supervisor connects", async () => {
         // Arrange
         const server = createFakeServer()
-        const channel = createSupervisorChannel("control.sock", server.factory)
+        const channel = await createSupervisorChannel("control.sock", server.factory)
 
         // Act
         channel.dispose()
@@ -369,10 +442,10 @@ describe("supervisor control channel (collaboration tests)", () => {
         expect(server.closeCount()).toBe(1)
     })
 
-    it("ignores a repeated dispose call", () => {
+    it("ignores a repeated dispose call", async () => {
         // Arrange
         const server = createFakeServer()
-        const channel = createSupervisorChannel("control.sock", server.factory)
+        const channel = await createSupervisorChannel("control.sock", server.factory)
         const connection = createFakeConnection()
         server.accept(connection.connection)
         channel.dispose()
@@ -383,13 +456,93 @@ describe("supervisor control channel (collaboration tests)", () => {
         // Assert
         expect(connection.destroyCount()).toBe(1)
         expect(server.closeCount()).toBe(1)
+    })
+
+    it("marks the channel connected when the supervisor connects", async () => {
+        // Arrange
+        const server = createFakeServer()
+        const channel = await createSupervisorChannel("control.sock", server.factory)
+        const connection = createFakeConnection()
+
+        // Act
+        server.accept(connection.connection)
+
+        // Assert
+        expect(channel.isConnected()).toBe(true)
+    })
+
+    it("notifies listeners when the supervisor connection closes", async () => {
+        // Arrange
+        const server = createFakeServer()
+        const channel = await createSupervisorChannel("control.sock", server.factory)
+        const connection = createFakeConnection()
+        server.accept(connection.connection)
+        const events: string[] = []
+        channel.onDisconnect(() => events.push("disconnected"))
+
+        // Act
+        connection.emitClose()
+
+        // Assert
+        expect(events).toEqual(["disconnected"])
+        expect(channel.isConnected()).toBe(false)
+    })
+
+    it("reports a supervisor exit status to subscribed listeners", async () => {
+        // Arrange
+        const server = createFakeServer()
+        const channel = await createSupervisorChannel("control.sock", server.factory)
+        const connection = createFakeConnection()
+        server.accept(connection.connection)
+        const statuses: SupervisorExitStatus[] = []
+        channel.onExit((status) => statuses.push(status))
+
+        // Act
+        connection.emitData(encodeSupervisorExit({ code: 42, signal: null }))
+
+        // Assert
+        expect(statuses).toEqual([{ code: 42, signal: null }])
+    })
+
+    it("assembles a supervisor exit status split across chunks", async () => {
+        // Arrange
+        const server = createFakeServer()
+        const channel = await createSupervisorChannel("control.sock", server.factory)
+        const connection = createFakeConnection()
+        server.accept(connection.connection)
+        const statuses: SupervisorExitStatus[] = []
+        channel.onExit((status) => statuses.push(status))
+        const encoded = encodeSupervisorExit({ code: null, signal: "SIGPIPE" })
+        connection.emitData(encoded.slice(0, 10))
+
+        // Act
+        connection.emitData(encoded.slice(10))
+
+        // Assert
+        expect(statuses).toEqual([{ code: null, signal: "SIGPIPE" }])
+    })
+
+    it("ignores a malformed supervisor status line", async () => {
+        // Arrange
+        const server = createFakeServer()
+        const channel = await createSupervisorChannel("control.sock", server.factory)
+        const connection = createFakeConnection()
+        server.accept(connection.connection)
+        const statuses: SupervisorExitStatus[] = []
+        channel.onExit((status) => statuses.push(status))
+
+        // Act
+        connection.emitData("not-json\n")
+
+        // Assert
+        expect(statuses).toEqual([])
     })
 
     it("delivers termination commands over a real control socket", async () => {
         // Arrange
         const control = createControlSocketPath()
         cleanups.push(control.cleanup)
-        const channel = createSupervisorChannel(control.socketPath)
+        const channel = await createSupervisorChannel(control.socketPath)
         cleanups.push(() => channel.dispose())
         const client = await connectControlClient(control.socketPath)
         cleanups.push(() => {
@@ -406,6 +559,24 @@ describe("supervisor control channel (collaboration tests)", () => {
         // Assert
         await expect(received).resolves.toBe("g")
     })
+
+    it.skipIf(process.platform === "win32")(
+        "rejects channel creation when a real socket path cannot be bound",
+        async () => {
+            // Arrange
+            const control = createControlSocketPath()
+            cleanups.push(control.cleanup)
+            const blocking = control.socketPath
+            mkdirSync(dirname(blocking), { recursive: true })
+            writeFileSync(blocking, "occupied")
+
+            // Act
+            const creating = createSupervisorChannel(blocking)
+
+            // Assert
+            await expect(creating).rejects.toThrow(/EADDRINUSE/)
+        },
+    )
 })
 
 describe("supervisor control client (true external-boundary integration tests)", () => {
@@ -422,6 +593,27 @@ describe("supervisor control client (true external-boundary integration tests)",
 
         // Assert
         await expect(received).resolves.toBe("g")
+    })
+
+    it("sends control data to the harness server and reports when flushed", async () => {
+        // Arrange
+        const server = await startControlServer()
+        const control = connectSupervisorControl(server.socketPath)
+        cleanups.push(() => control.close())
+        const connection = await waitForServerConnection(server.connections)
+        connection.setEncoding("utf8")
+        const received = new Promise<string>((resolve) => connection.once("data", resolve))
+        let resolveFlush!: () => void
+        const flushed = new Promise<void>((resolve) => {
+            resolveFlush = resolve
+        })
+
+        // Act
+        control.send("payload", resolveFlush)
+
+        // Assert
+        await expect(received).resolves.toBe("payload")
+        await expect(flushed).resolves.toBeUndefined()
     })
 
     it("notifies when the control socket closes", async () => {
@@ -452,6 +644,77 @@ describe("supervisor control client (true external-boundary integration tests)",
     })
 })
 
+describe("supervised child adapter (collaboration tests)", () => {
+    it("delegates termination to the spawned process handle", () => {
+        // Arrange
+        const fake = createFakeSpawnedProcess()
+        const child = createSupervisedChildAdapter(fake.process)
+
+        // Act
+        const signaled = child.kill("SIGTERM")
+
+        // Assert
+        expect(signaled).toBe(true)
+        expect(fake.kills).toEqual(["SIGTERM"])
+    })
+
+    it("forwards a false termination result from the spawned process handle", () => {
+        // Arrange
+        const fake = createFakeSpawnedProcess()
+        fake.setKillResult(false)
+        const child = createSupervisedChildAdapter(fake.process)
+
+        // Act
+        const signaled = child.kill("SIGKILL")
+
+        // Assert
+        expect(signaled).toBe(false)
+    })
+
+    it("delivers the spawned child exit status", () => {
+        // Arrange
+        const fake = createFakeSpawnedProcess()
+        const child = createSupervisedChildAdapter(fake.process)
+        const events: { code: number | null; signal: NodeJS.Signals | null }[] = []
+        child.onExit((code, signal) => events.push({ code, signal }))
+
+        // Act
+        fake.emitExit(7, null)
+
+        // Assert
+        expect(events).toEqual([{ code: 7, signal: null }])
+    })
+
+    it("maps a spawn error to a deterministic exit status", () => {
+        // Arrange
+        const fake = createFakeSpawnedProcess()
+        const child = createSupervisedChildAdapter(fake.process)
+        const events: { code: number | null; signal: NodeJS.Signals | null }[] = []
+        child.onExit((code, signal) => events.push({ code, signal }))
+
+        // Act
+        fake.emitError(new Error("spawn failed"))
+
+        // Assert
+        expect(events).toEqual([{ code: 1, signal: null }])
+    })
+
+    it("ignores a spawn error after the child exit was reported", () => {
+        // Arrange
+        const fake = createFakeSpawnedProcess()
+        const child = createSupervisedChildAdapter(fake.process)
+        const events: { code: number | null; signal: NodeJS.Signals | null }[] = []
+        child.onExit((code, signal) => events.push({ code, signal }))
+        fake.emitExit(0, null)
+
+        // Act
+        fake.emitError(new Error("late spawn error"))
+
+        // Assert
+        expect(events).toEqual([{ code: 0, signal: null }])
+    })
+})
+
 describe("supervised child adapter (true external-boundary integration tests)", () => {
     it("removes the supervisor configuration from the child environment", async () => {
         // Arrange
@@ -479,6 +742,24 @@ describe("supervised child adapter (true external-boundary integration tests)", 
         const event = await waitForChildExit(child)
         expect(event.code).toBe(0)
         expect(readFileSync(marker, "utf8")).toBe("undefined")
+    })
+
+    it("maps a spawn failure to a deterministic exit status", async () => {
+        // Arrange
+        const directory = mkdtempSync(join(tmpdir(), "oc-fleet-supervised-"))
+        cleanups.push(() => rmSync(directory, { recursive: true, force: true }))
+        const child = spawnSupervisedChild({
+            command: "oc-fleet-command-that-does-not-exist",
+            args: [],
+            cwd: process.cwd(),
+            socketPath: join(directory, "unused.sock"),
+        })
+
+        // Act
+        const event = await waitForChildExit(child)
+
+        // Assert
+        expect(event).toEqual({ code: 1, signal: null })
     })
 
     it("forwards a termination signal to a running supervised child", async () => {
@@ -543,7 +824,7 @@ describe("supervised child adapter (true external-boundary integration tests)", 
 describe("node supervisor runtime wiring (collaboration tests)", () => {
     it("wires the node runtime to the supervisor adapters", () => {
         // Arrange
-        const host: SupervisorHost = { exit: () => {}, killSelf: () => {} }
+        const host: SupervisorHost = { exit: () => {} }
 
         // Act
         const runtime = createNodeSupervisorRuntime(host)
@@ -558,7 +839,6 @@ describe("node supervisor runtime wiring (collaboration tests)", () => {
         const exits: number[] = []
         const host: SupervisorHost = {
             exit: (code) => exits.push(code),
-            killSelf: () => {},
         }
         const runtime = createNodeSupervisorRuntime(host)
 
@@ -567,22 +847,6 @@ describe("node supervisor runtime wiring (collaboration tests)", () => {
 
         // Assert
         expect(exits).toEqual([7])
-    })
-
-    it("delegates runtime signal re-raise to the host", () => {
-        // Arrange
-        const signals: NodeJS.Signals[] = []
-        const host: SupervisorHost = {
-            exit: () => {},
-            killSelf: (signal) => signals.push(signal),
-        }
-        const runtime = createNodeSupervisorRuntime(host)
-
-        // Act
-        runtime.raise("SIGTERM")
-
-        // Assert
-        expect(signals).toEqual(["SIGTERM"])
     })
 })
 
@@ -651,7 +915,7 @@ describe("supervisor process loop (collaboration tests)", () => {
         expect(setup.child.kills).toEqual(["SIGKILL"])
     })
 
-    it("mirrors the child exit code and closes the control channel", () => {
+    it("mirrors the child exit code, sends the status, and closes the control channel", () => {
         // Arrange
         const setup = createFakeSupervisor()
         runSupervisor(createConfig(), setup.runtime)
@@ -660,8 +924,8 @@ describe("supervisor process loop (collaboration tests)", () => {
         setup.child.emitExit(7, null)
 
         // Assert
+        expect(setup.control.sent.map(parseSupervisorExit)).toEqual([{ code: 7, signal: null }])
         expect(setup.exits).toEqual([7])
-        expect(setup.raised).toEqual([])
         expect(setup.control.closeCount()).toBe(1)
     })
 
@@ -674,21 +938,21 @@ describe("supervisor process loop (collaboration tests)", () => {
         setup.child.emitExit(null, null)
 
         // Assert
+        expect(setup.control.sent.map(parseSupervisorExit)).toEqual([{ code: null, signal: null }])
         expect(setup.exits).toEqual([1])
-        expect(setup.raised).toEqual([])
     })
 
-    it("re-raises the child's terminating signal", () => {
+    it("reports the child's terminating signal over the control channel", () => {
         // Arrange
         const setup = createFakeSupervisor()
         runSupervisor(createConfig(), setup.runtime)
 
         // Act
-        setup.child.emitExit(null, "SIGTERM")
+        setup.child.emitExit(null, "SIGPIPE")
 
         // Assert
-        expect(setup.raised).toEqual(["SIGTERM"])
-        expect(setup.exits).toEqual([])
+        expect(setup.control.sent.map(parseSupervisorExit)).toEqual([{ code: null, signal: "SIGPIPE" }])
+        expect(setup.exits).toEqual([1])
         expect(setup.control.closeCount()).toBe(1)
     })
 
@@ -702,13 +966,39 @@ describe("supervisor process loop (collaboration tests)", () => {
         runSupervisor(createConfig(), setup.runtime)
 
         // Act
-        setup.control.emitData("f")
+        setup.control.emitData("ff")
 
         // Assert
         expect(setup.child.kills).toEqual(["SIGKILL"])
+        expect(setup.control.sent.map(parseSupervisorExit)).toEqual([{ code: 0, signal: null }])
         expect(setup.exits).toEqual([0])
-        expect(setup.raised).toEqual([])
         expect(setup.control.closeCount()).toBe(1)
+    })
+
+    it("ignores control commands after the child exits", () => {
+        // Arrange
+        const setup = createFakeSupervisor()
+        runSupervisor(createConfig(), setup.runtime)
+        setup.child.emitExit(0, null)
+
+        // Act
+        setup.control.emitData("g")
+
+        // Assert
+        expect(setup.child.kills).toEqual([])
+    })
+
+    it("does not signal the child when the control channel closes after exit", () => {
+        // Arrange
+        const setup = createFakeSupervisor()
+        runSupervisor(createConfig(), setup.runtime)
+        setup.child.emitExit(0, null)
+
+        // Act
+        setup.control.emitClose()
+
+        // Assert
+        expect(setup.child.kills).toEqual([])
     })
 
     it("runs the supervisor with configuration read from the environment", () => {

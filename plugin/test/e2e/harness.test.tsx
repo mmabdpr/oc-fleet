@@ -1,10 +1,24 @@
 import { describe, expect, it } from "vitest"
+import { existsSync } from "node:fs"
+import { dirname } from "node:path"
 import { mousePressSequence, mouseReleaseSequence, namedKeySequence } from "./harness/input.ts"
 import { findTextInLines } from "./harness/screen.ts"
 import { SYNC_ACK, scanSyncOutput } from "./harness/sync.ts"
 import { createBoardDataPort, createBoardFetch, type BoardDataPort } from "./harness/board-data.ts"
-import { nodePtySpawnOptions } from "./harness/pty.ts"
-import { killSignalForCommand, parseSupervisorConfig, supervisorConfigFromEnv } from "./harness/pty-supervisor.ts"
+import {
+    createControlEndpoint,
+    createControlSocketDirectory,
+    nodePtySpawnOptions,
+    terminalExitFromStatus,
+    type ControlDirectoryOptions,
+} from "./harness/pty.ts"
+import {
+    encodeSupervisorExit,
+    killSignalForCommand,
+    parseSupervisorConfig,
+    parseSupervisorExit,
+    supervisorConfigFromEnv,
+} from "./harness/pty-supervisor.ts"
 import { supportsRealTerminalHost } from "./harness/terminal-host.ts"
 
 describe("terminal input encoding (state-based unit tests)", () => {
@@ -239,6 +253,156 @@ describe("PTY spawn options (state-based unit tests)", () => {
     })
 })
 
+describe("PTY control socket endpoint (state-based unit tests)", () => {
+    it("skips a temp root whose socket path exceeds the platform limit", () => {
+        // Arrange
+        const longRoot = `/${"a".repeat(120)}`
+        const options: ControlDirectoryOptions = {
+            roots: [longRoot, "/short"],
+            createTempDirectory: (prefix) => `${prefix}abc123`,
+        }
+
+        // Act
+        const result = createControlSocketDirectory(options)
+
+        // Assert
+        expect(result).toEqual({
+            directory: "/short/ocf-pty-abc123",
+            socketPath: "/short/ocf-pty-abc123/control.sock",
+        })
+    })
+
+    it("falls back to the next root when creating a temp directory fails", () => {
+        // Arrange
+        const options: ControlDirectoryOptions = {
+            roots: ["/first", "/second"],
+            createTempDirectory: (prefix) => {
+                if (prefix === "/first/ocf-pty-") throw new Error("read-only")
+                return `${prefix}abc123`
+            },
+        }
+
+        // Act
+        const result = createControlSocketDirectory(options)
+
+        // Assert
+        expect(result.directory).toBe("/second/ocf-pty-abc123")
+    })
+
+    it("removes an oversized temp directory and tries the next root", () => {
+        // Arrange
+        let calls = 0
+        const oversized = `/tmp/ocf-pty-${"x".repeat(90)}`
+        const options: ControlDirectoryOptions = {
+            roots: ["/tmp", "/var/tmp"],
+            createTempDirectory: (prefix) => {
+                calls += 1
+                return calls === 1 ? oversized : `${prefix}abc123`
+            },
+        }
+
+        // Act
+        const result = createControlSocketDirectory(options)
+
+        // Assert
+        expect(result.directory).toBe("/var/tmp/ocf-pty-abc123")
+    })
+
+    it("throws when no temp root can hold a bounded socket path", () => {
+        // Arrange
+        const options: ControlDirectoryOptions = {
+            roots: [`/${"a".repeat(120)}`],
+            createTempDirectory: (prefix) => `${prefix}abc123`,
+        }
+
+        // Act
+        const create = () => createControlSocketDirectory(options)
+
+        // Assert
+        expect(create).toThrow(/platform path limit/)
+    })
+
+    it("creates a Windows named pipe control endpoint", () => {
+        // Arrange
+        const platform = "win32" as const
+
+        // Act
+        const endpoint = createControlEndpoint(platform)
+
+        // Assert
+        expect(endpoint.socketPath).toMatch(/^\\\\.\\pipe\\oc-fleet-pty-/)
+    })
+
+    it("treats Windows control endpoint cleanup as a no-op", () => {
+        // Arrange
+        const endpoint = createControlEndpoint("win32")
+
+        // Act
+        const cleanup = () => endpoint.cleanup()
+
+        // Assert
+        expect(cleanup).not.toThrow()
+    })
+
+    it("removes the POSIX control socket directory on cleanup", () => {
+        // Arrange
+        const endpoint = createControlEndpoint("linux")
+        const directory = dirname(endpoint.socketPath)
+
+        // Act
+        endpoint.cleanup()
+
+        // Assert
+        expect(existsSync(directory)).toBe(false)
+    })
+})
+
+describe("terminal exit status mapping (state-based unit tests)", () => {
+    it("maps a normal exit code", () => {
+        // Arrange
+        const status = { code: 42, signal: null }
+
+        // Act
+        const exit = terminalExitFromStatus(status)
+
+        // Assert
+        expect(exit).toEqual({ exitCode: 42 })
+    })
+
+    it("maps a missing code and signal to status 1", () => {
+        // Arrange
+        const status = { code: null, signal: null }
+
+        // Act
+        const exit = terminalExitFromStatus(status)
+
+        // Assert
+        expect(exit).toEqual({ exitCode: 1 })
+    })
+
+    it("maps a terminating signal to its numeric signal", () => {
+        // Arrange
+        const status = { code: null, signal: "SIGPIPE" as const }
+
+        // Act
+        const exit = terminalExitFromStatus(status)
+
+        // Assert
+        expect(exit).toEqual({ exitCode: 0, signal: 13 })
+    })
+
+    it("keeps a numeric code reported with a signal", () => {
+        // Arrange
+        const status = { code: 5, signal: "SIGTERM" as const }
+
+        // Act
+        const exit = terminalExitFromStatus(status)
+
+        // Assert
+        expect(exit).toEqual({ exitCode: 5, signal: 15 })
+    })
+})
+
 describe("PTY supervisor protocol (state-based unit tests)", () => {
     it.each([
         ["g", "SIGTERM"],
@@ -298,6 +462,45 @@ describe("PTY supervisor protocol (state-based unit tests)", () => {
 
         // Assert
         expect(parsed).toEqual(config)
+    })
+
+    it("encodes and parses a normal supervisor exit status", () => {
+        // Arrange
+        const status = { code: 42, signal: null }
+
+        // Act
+        const parsed = parseSupervisorExit(encodeSupervisorExit(status))
+
+        // Assert
+        expect(parsed).toEqual(status)
+    })
+
+    it("encodes and parses a signal supervisor exit status", () => {
+        // Arrange
+        const status = { code: null, signal: "SIGPIPE" as const }
+
+        // Act
+        const parsed = parseSupervisorExit(encodeSupervisorExit(status))
+
+        // Assert
+        expect(parsed).toEqual(status)
+    })
+
+    it.each([
+        ["malformed JSON", "not-json"],
+        ["non-object JSON", "42"],
+        ["null JSON", "null"],
+        ["non-numeric code", '{"code":"x","signal":null}'],
+        ["non-string signal", '{"code":1,"signal":9}'],
+    ] as const)("rejects a supervisor exit status with %s", (_name, line) => {
+        // Arrange
+        const raw = line
+
+        // Act
+        const parsed = parseSupervisorExit(raw)
+
+        // Assert
+        expect(parsed).toBeUndefined()
     })
 })
 

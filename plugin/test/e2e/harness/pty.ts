@@ -1,5 +1,6 @@
+import { randomUUID } from "node:crypto"
 import { mkdtempSync, rmSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { constants as osConstants, tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import pty from "@lydell/node-pty"
@@ -8,6 +9,7 @@ import {
     createSupervisorChannel,
     type SupervisorChannel,
     type SupervisorConfig,
+    type SupervisorExitStatus,
 } from "./pty-supervisor.ts"
 
 export type TerminalExit = {
@@ -38,16 +40,26 @@ export type TerminalProcess = {
     dispose(): void
 }
 
-export type SpawnTerminalProcess = (options: TerminalSpawnOptions) => TerminalProcess
+export type SpawnTerminalProcess = (options: TerminalSpawnOptions) => Promise<TerminalProcess>
 
 /**
- * Owned termination port. POSIX implementations send a command over the
- * supervisor control channel; the Windows implementation calls node-pty's
- * handle-based ConPTY termination path.
+ * Owned termination port. Termination commands travel over the supervisor
+ * control channel on every platform, so the harness never signals a numeric
+ * node-pty PID.
  */
 export type TerminalTermination = {
     terminate(mode: TerminalKillMode): void
     dispose(): void
+}
+
+/**
+ * Owned exit-status port for a supervised child. The supervisor reports the
+ * target's actual exit code or terminating signal over its control channel.
+ */
+export type TerminalExitPort = {
+    onExit(listener: (status: SupervisorExitStatus) => void): () => void
+    onDisconnect(listener: () => void): () => void
+    isConnected(): boolean
 }
 
 /**
@@ -72,20 +84,46 @@ export type NodePtySpawnOptions = {
 
 export type NodePtySpawner = (command: string, args: readonly string[], options: NodePtySpawnOptions) => NodePtyChild
 
+export type ControlEndpoint = {
+    socketPath: string
+    cleanup(): void
+}
+
+export type ControlSocketDirectory = {
+    directory: string
+    socketPath: string
+}
+
+export type ControlDirectoryOptions = {
+    roots?: readonly string[]
+    createTempDirectory?: (prefix: string) => string
+    removeDirectory?: (directory: string) => void
+}
+
 export type SpawnTerminalProcessDeps = {
     platform: NodeJS.Platform
     spawnPty: NodePtySpawner
-    createChannel: (socketPath: string) => SupervisorChannel
+    createChannel: (socketPath: string) => Promise<SupervisorChannel>
+    createEndpoint?: (platform: NodeJS.Platform) => ControlEndpoint
 }
+
+const CONTROL_SOCKET_FILE = "control.sock"
+const CONTROL_DIRECTORY_PREFIX = "ocf-pty-"
+const TEMP_DIRECTORY_SUFFIX_LENGTH = 6
+// Keep well below the smallest common Unix sun_path limit (103 bytes on
+// macOS, 107 bytes on Linux, including the terminating NUL).
+const MAX_CONTROL_SOCKET_PATH_BYTES = 100
+const FALLBACK_TMP_ROOTS = ["/tmp", "/var/tmp"] as const
 
 const SUPERVISOR_ENTRY = pathToFileURL(resolve(dirname(fileURLToPath(import.meta.url)), "pty-supervisor.ts")).href
 const SUPERVISOR_BOOTSTRAP = [
     `const module = await import(${JSON.stringify(SUPERVISOR_ENTRY)})`,
     "module.runSupervisorFromEnv(process.env, module.createNodeSupervisorRuntime({",
     "exit: (code) => process.exit(code),",
-    "killSelf: (signal) => process.kill(process.pid, signal),",
     "}))",
 ].join("\n")
+
+const SIGNAL_NUMBERS = osConstants.signals as Record<string, number>
 
 /**
  * Build the node-pty spawn options. Windows selects the bundled ConPTY
@@ -104,12 +142,92 @@ export function nodePtySpawnOptions(options: TerminalSpawnOptions, platform: Nod
     return spawnOptions
 }
 
-export function createTerminalProcess(child: NodePtyChild, termination: TerminalTermination): TerminalProcess {
+/**
+ * Create a private control socket directory whose full socket path stays under
+ * the platform limit, falling back to short system temp roots when the
+ * configured temp directory is too long. Failed or oversized directories are
+ * removed before trying the next candidate.
+ */
+export function createControlSocketDirectory(options: ControlDirectoryOptions = {}): ControlSocketDirectory {
+    const roots = options.roots ?? [tmpdir(), ...FALLBACK_TMP_ROOTS]
+    const createTempDirectory = options.createTempDirectory ?? ((prefix) => mkdtempSync(prefix))
+    const removeDirectory =
+        options.removeDirectory ?? ((directory) => rmSync(directory, { recursive: true, force: true }))
+    let lastError: unknown
+    for (const root of roots) {
+        const prefix = join(root, CONTROL_DIRECTORY_PREFIX)
+        const projectedSocketPath = join(`${prefix}${"X".repeat(TEMP_DIRECTORY_SUFFIX_LENGTH)}`, CONTROL_SOCKET_FILE)
+        if (Buffer.byteLength(projectedSocketPath) > MAX_CONTROL_SOCKET_PATH_BYTES) continue
+        let directory: string
+        try {
+            directory = createTempDirectory(prefix)
+        } catch (error) {
+            lastError = error
+            continue
+        }
+        const socketPath = join(directory, CONTROL_SOCKET_FILE)
+        if (Buffer.byteLength(socketPath) > MAX_CONTROL_SOCKET_PATH_BYTES) {
+            removeDirectory(directory)
+            continue
+        }
+        return { directory, socketPath }
+    }
+    throw new Error("unable to create a PTY control socket within the platform path limit", { cause: lastError })
+}
+
+/** Create the per-spawn supervisor control endpoint for a platform. */
+export function createControlEndpoint(platform: NodeJS.Platform): ControlEndpoint {
+    if (platform === "win32") {
+        return {
+            socketPath: `\\\\.\\pipe\\oc-fleet-pty-${randomUUID()}`,
+            cleanup() {},
+        }
+    }
+    const { directory, socketPath } = createControlSocketDirectory()
+    return {
+        socketPath,
+        cleanup() {
+            rmSync(directory, { recursive: true, force: true })
+        },
+    }
+}
+
+export function terminalExitFromStatus(status: SupervisorExitStatus): TerminalExit {
+    if (status.signal === null) return { exitCode: status.code ?? 1 }
+    return { exitCode: status.code ?? 0, signal: SIGNAL_NUMBERS[status.signal] }
+}
+
+export function createTerminalProcess(
+    child: NodePtyChild,
+    termination: TerminalTermination,
+    exitPort?: TerminalExitPort,
+): TerminalProcess {
     let exited = false
+    let statusReceived = false
+    let disconnected = false
+    let pendingChildExit: TerminalExit | undefined
     const exitListeners = new Set<(event: TerminalExit) => void>()
-    const exitSubscription = child.onExit((event) => {
+    const emitExit = (event: TerminalExit) => {
+        if (exited) return
         exited = true
         for (const listener of [...exitListeners]) listener(event)
+    }
+    const statusUnsubscribe = exitPort?.onExit((status) => {
+        statusReceived = true
+        emitExit(terminalExitFromStatus(status))
+    })
+    const disconnectUnsubscribe = exitPort?.onDisconnect(() => {
+        disconnected = true
+        if (pendingChildExit !== undefined) emitExit(pendingChildExit)
+    })
+    const exitSubscription = child.onExit((event) => {
+        if (exitPort === undefined) {
+            emitExit(event)
+            return
+        }
+        if (statusReceived) return
+        pendingChildExit = event
+        if (disconnected || !exitPort.isConnected()) emitExit(event)
     })
 
     return {
@@ -130,50 +248,54 @@ export function createTerminalProcess(child: NodePtyChild, termination: Terminal
         },
         dispose() {
             exitSubscription.dispose()
+            statusUnsubscribe?.()
+            disconnectUnsubscribe?.()
             termination.dispose()
             exitListeners.clear()
         },
     }
 }
 
-function spawnWindowsProcess(options: TerminalSpawnOptions, deps: SpawnTerminalProcessDeps): TerminalProcess {
-    const child = deps.spawnPty(options.command, [...options.args], nodePtySpawnOptions(options, "win32"))
-    return createTerminalProcess(child, {
-        terminate() {
-            child.kill()
-        },
-        dispose() {},
-    })
-}
-
-function spawnPosixProcess(options: TerminalSpawnOptions, deps: SpawnTerminalProcessDeps): TerminalProcess {
-    const directory = mkdtempSync(join(tmpdir(), "oc-fleet-pty-"))
-    const socketPath = join(directory, "control.sock")
-    const channel = deps.createChannel(socketPath)
-    const config: SupervisorConfig = {
-        command: options.command,
-        args: [...options.args],
-        cwd: options.cwd,
-        socketPath,
-    }
-    const spawnOptions = nodePtySpawnOptions(options, deps.platform)
-    spawnOptions.env[SUPERVISOR_CONFIG_ENV] = JSON.stringify(config)
-    const child = deps.spawnPty(process.execPath, ["--input-type=module", "-e", SUPERVISOR_BOOTSTRAP], spawnOptions)
-    return createTerminalProcess(child, {
-        terminate(mode) {
-            channel.terminate(mode)
-        },
-        dispose() {
-            channel.dispose()
-            rmSync(directory, { recursive: true, force: true })
-        },
-    })
-}
-
 export function createSpawnTerminalProcess(deps: SpawnTerminalProcessDeps): SpawnTerminalProcess {
-    return (options) => {
-        if (deps.platform === "win32") return spawnWindowsProcess(options, deps)
-        return spawnPosixProcess(options, deps)
+    const createEndpoint = deps.createEndpoint ?? createControlEndpoint
+    return async (options) => {
+        const endpoint = createEndpoint(deps.platform)
+        let channel: SupervisorChannel
+        try {
+            channel = await deps.createChannel(endpoint.socketPath)
+        } catch (error) {
+            endpoint.cleanup()
+            throw error
+        }
+        const config: SupervisorConfig = {
+            command: options.command,
+            args: [...options.args],
+            cwd: options.cwd,
+            socketPath: endpoint.socketPath,
+        }
+        const spawnOptions = nodePtySpawnOptions(options, deps.platform)
+        spawnOptions.env[SUPERVISOR_CONFIG_ENV] = JSON.stringify(config)
+        let child: NodePtyChild
+        try {
+            child = deps.spawnPty(process.execPath, ["--input-type=module", "-e", SUPERVISOR_BOOTSTRAP], spawnOptions)
+        } catch (error) {
+            channel.dispose()
+            endpoint.cleanup()
+            throw error
+        }
+        return createTerminalProcess(
+            child,
+            {
+                terminate(mode) {
+                    channel.terminate(mode)
+                },
+                dispose() {
+                    channel.dispose()
+                    endpoint.cleanup()
+                },
+            },
+            channel,
+        )
     }
 }
 

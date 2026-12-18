@@ -6,7 +6,7 @@ const TEST_TIMEOUT_MS = 45000
 const hosts: TuiTerminalHost[] = []
 
 async function openBoard(): Promise<TuiTerminalHost> {
-    const host = launchTuiHost({ timeoutMs: 15000 })
+    const host = await launchTuiHost({ timeoutMs: 15000 })
     hosts.push(host)
     await host.waitForText("Fleet board")
     await host.waitForText("T-0102")
