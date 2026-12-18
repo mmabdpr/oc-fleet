@@ -1,0 +1,127 @@
+using BoardPrototype.Core;
+
+namespace BoardPrototype.Tests;
+
+/// <summary>
+/// Collaboration tests for the pure startup/entry orchestration and contract
+/// coverage for the prepared startup over a real fixture board. The launcher
+/// is a narrow owned port; the test double belongs to this test project.
+/// </summary>
+public sealed class BoardHostEntryTests
+{
+    // Test kind: contract test.
+    [Fact]
+    public void CreateUsesTheExplicitRootAndLoadsTheFixtureBoard()
+    {
+        // Arrange
+        using var temp = new TestBoardRoot();
+        temp.SeedWithFixture();
+        string[] args = ["--root", temp.Root, "--refresh-ms", "250"];
+
+        // Act
+        var startup = BoardHostStartup.Create(args, "/unused-current-directory");
+
+        // Assert
+        Assert.Equal(temp.Root, startup.Options.Root);
+        Assert.Equal(250, startup.Options.RefreshMilliseconds);
+        Assert.Equal(Path.GetFileName(temp.Root), startup.InitialView.BoardName);
+        Assert.Equal(6, startup.InitialView.Columns.Count);
+        Assert.Equal(10, startup.InitialView.Columns.Sum(column => column.Count));
+    }
+
+    // Test kind: contract test.
+    [Fact]
+    public void CreateFallsBackToTheCurrentDirectoryWhenRootIsAbsent()
+    {
+        // Arrange
+        using var temp = new TestBoardRoot();
+        temp.SeedWithFixture();
+        string[] args = [];
+
+        // Act
+        var startup = BoardHostStartup.Create(args, temp.Root);
+
+        // Assert
+        Assert.Null(startup.Options.Root);
+        Assert.NotNull(startup.Loader);
+        Assert.Equal(Path.GetFileName(temp.Root), startup.InitialView.BoardName);
+        Assert.Equal(10, startup.InitialView.Columns.Sum(column => column.Count));
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void RunInvokesTheOwnedLauncherWithPreparedStartup()
+    {
+        // Arrange
+        using var temp = new TestBoardRoot();
+        temp.SeedWithFixture();
+        var launcher = new RecordingLauncher(7);
+        using var error = new StringWriter();
+        string[] args = ["--root", temp.Root];
+
+        // Act
+        var exitCode = BoardHostEntry.Run(args, temp.Root, launcher, error);
+
+        // Assert
+        Assert.Equal(7, exitCode);
+        Assert.Equal(1, launcher.Calls);
+        Assert.Same(args, launcher.Args);
+        Assert.NotNull(launcher.Startup);
+        Assert.Equal(temp.Root, launcher.Startup!.Options.Root);
+        Assert.NotNull(launcher.Startup.Loader);
+        Assert.Equal("", error.ToString());
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void RunWritesArgumentErrorsAndReturnsTwoWithoutLaunching()
+    {
+        // Arrange
+        using var temp = new TestBoardRoot();
+        var launcher = new RecordingLauncher(0);
+        using var error = new StringWriter();
+
+        // Act
+        var exitCode = BoardHostEntry.Run(["--unknown"], temp.Root, launcher, error);
+
+        // Assert
+        Assert.Equal(2, exitCode);
+        Assert.Equal(0, launcher.Calls);
+        Assert.Contains("unknown option '--unknown'", error.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void RunWritesBoardErrorsAndReturnsOneWithoutLaunching()
+    {
+        // Arrange
+        using var temp = new TestBoardRoot();
+        var launcher = new RecordingLauncher(0);
+        using var error = new StringWriter();
+
+        // Act
+        var exitCode = BoardHostEntry.Run(["--root", temp.Root], temp.Root, launcher, error);
+
+        // Assert
+        Assert.Equal(1, exitCode);
+        Assert.Equal(0, launcher.Calls);
+        Assert.Contains("no fleet board", error.ToString(), StringComparison.Ordinal);
+    }
+
+    private sealed class RecordingLauncher(int exitCode) : IBoardHostLauncher
+    {
+        public int Calls { get; private set; }
+
+        public string[]? Args { get; private set; }
+
+        public BoardHostStartup? Startup { get; private set; }
+
+        public int Launch(string[] args, BoardHostStartup startup)
+        {
+            Calls++;
+            Args = args;
+            Startup = startup;
+            return exitCode;
+        }
+    }
+}

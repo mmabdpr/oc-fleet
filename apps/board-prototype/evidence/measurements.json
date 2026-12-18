@@ -1,0 +1,124 @@
+{
+  "environment": {
+    "platform": "Darwin",
+    "machine": "arm64",
+    "release": "27.2.0"
+  },
+  "configuration": "Release, framework-dependent native host",
+  "fixture": {
+    "tasks": 10,
+    "columns": 6
+  },
+  "startup": {
+    "runs": 5,
+    "samplesMs": [
+      2048.8,
+      1170.3,
+      1311.0,
+      1183.6,
+      1247.9
+    ],
+    "medianMs": 1247.9,
+    "minMs": 1170.3,
+    "maxMs": 2048.8
+  },
+  "idle": {
+    "readyAtMs": 1398.0,
+    "samples": 15,
+    "rssMedianMiB": 228.3,
+    "rssPeakMiB": 228.3,
+    "rssMinMiB": 228.3,
+    "cpuAveragePercent": 0.32,
+    "cpuPsMedianPercent": 0.2,
+    "cpuPsPeakPercent": 11.6
+  },
+  "activeRefresh": {
+    "readyAtMs": 1242.6,
+    "samples": 15,
+    "rssMedianMiB": 238.6,
+    "rssPeakMiB": 246.0,
+    "rssMinMiB": 234.2,
+    "cpuAveragePercent": 47.28,
+    "cpuPsMedianPercent": 41.3,
+    "cpuPsPeakPercent": 78.6,
+    "refreshMs": 100
+  },
+  "footprint": {
+    "frameworkDependent": {
+      "totalMiB": 37.9,
+      "fileCount": 52,
+      "largestFiles": [
+        {
+          "name": "libSkiaSharp.dylib",
+          "sizeMiB": 14.5
+        },
+        {
+          "name": "Microsoft.EntityFrameworkCore.dll",
+          "sizeMiB": 2.89
+        },
+        {
+          "name": "libHarfBuzzSharp.dylib",
+          "sizeMiB": 2.79
+        },
+        {
+          "name": "Avalonia.Base.dll",
+          "sizeMiB": 2.25
+        },
+        {
+          "name": "Microsoft.EntityFrameworkCore.Relational.dll",
+          "sizeMiB": 2.17
+        },
+        {
+          "name": "Avalonia.Fonts.Inter.dll",
+          "sizeMiB": 1.81
+        },
+        {
+          "name": "libe_sqlite3.dylib",
+          "sizeMiB": 1.62
+        },
+        {
+          "name": "libAvaloniaNative.dylib",
+          "sizeMiB": 1.48
+        }
+      ]
+    },
+    "selfContained": {
+      "totalMiB": 123.4,
+      "fileCount": 247,
+      "largestFiles": [
+        {
+          "name": "System.Private.CoreLib.dll",
+          "sizeMiB": 18.12
+        },
+        {
+          "name": "libSkiaSharp.dylib",
+          "sizeMiB": 14.5
+        },
+        {
+          "name": "System.Private.Xml.dll",
+          "sizeMiB": 8.29
+        },
+        {
+          "name": "libcoreclr.dylib",
+          "sizeMiB": 5.2
+        },
+        {
+          "name": "System.Linq.Expressions.dll",
+          "sizeMiB": 4.6
+        },
+        {
+          "name": "System.Data.Common.dll",
+          "sizeMiB": 3.03
+        },
+        {
+          "name": "Microsoft.EntityFrameworkCore.dll",
+          "sizeMiB": 2.89
+        },
+        {
+          "name": "libHarfBuzzSharp.dylib",
+          "sizeMiB": 2.79
+        }
+      ]
+    }
+  }
+}

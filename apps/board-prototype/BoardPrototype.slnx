@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="BoardPrototype.Avalonia/BoardPrototype.Avalonia.csproj" />
+  <Project Path="BoardPrototype.Core/BoardPrototype.Core.csproj" />
+  <Project Path="BoardPrototype.Fixture/BoardPrototype.Fixture.csproj" />
+  <Project Path="BoardPrototype.Tests/BoardPrototype.Tests.csproj" />
+</Solution>
