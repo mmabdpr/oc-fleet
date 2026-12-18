@@ -240,15 +240,13 @@ function fixtureData(state: BoardFixtureState): BoardFixtureData {
     }
 }
 
-function rpcResult(data: BoardFixtureData, method: string, params?: Record<string, unknown>): unknown {
+function rpcResult(data: BoardFixtureData, method: string): unknown {
     switch (method) {
         case "list":
         case "board_tasks":
             return data.tasks
         case "status":
             return data.status
-        case "show":
-            return data.tasks.find((task) => task.id === params?.id) ?? data.tasks[0]
         case "loop_status":
             return loopState
         case "stats":
@@ -430,7 +428,7 @@ export function createBoardDataPort(options: BoardDataPortOptions = {}): BoardDa
             switch (method) {
                 case "show": {
                     const task = data.tasks.find((item) => item.id === params?.id) ?? data.tasks[0]
-                    return detail(task)
+                    return task ? detail(task) : undefined
                 }
                 case "attach_file":
                     return attachFile(params)
@@ -439,7 +437,7 @@ export function createBoardDataPort(options: BoardDataPortOptions = {}): BoardDa
                 case "open_attachment":
                     return { content_base64: "" }
                 default:
-                    return rpcResult(data, method, params)
+                    return rpcResult(data, method)
             }
         },
         ensure() {
@@ -464,7 +462,9 @@ export function createBoardDataPort(options: BoardDataPortOptions = {}): BoardDa
  * Mutable isolated board fixture for click-through workflows. Each instance
  * owns its task list, loop state, and call journal, and can notify an observer
  * (for example the TUI host fixture persisting a snapshot file) after every
- * port operation. The default deterministic port above remains read-only.
+ * port operation. The deterministic port above keeps its query data immutable
+ * per instance, while each instance owns mutable attachment state for
+ * attach_file/remove_attachment and serves attachment detail through show.
  */
 export function createWorkflowBoardPort(onChange?: (snapshot: WorkflowBoardSnapshot) => void): WorkflowBoardPort {
     const initialTasks = tasks.map((task) => structuredClone(task))
