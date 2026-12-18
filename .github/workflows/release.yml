@@ -109,6 +109,9 @@ jobs:
         working-directory: plugin
         run: npm run build:gui
 
+      - name: Verify board app packaging script fixtures
+        run: python3 -m unittest apps/board-prototype/scripts/test_package.py
+
       - name: Package standalone board app
         run: |
           set -euo pipefail

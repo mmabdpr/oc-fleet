@@ -145,7 +145,7 @@ Each archive is named `oc-fleet-board-<version>-<runtime-id>` with the platform 
 
 The script writes two metadata files beside the archives:
 
-- `oc-fleet-board-<version>-manifest.json`: schema version, app name, release version, commit when available, build configuration, and for each artifact its runtime identifier, platform, architecture, format, filename, size in bytes, and SHA-256 digest.
+- `oc-fleet-board-<version>-manifest.json`: schema version, app name, release version, commit when available (with a `-dirty` suffix when the source tree has uncommitted tracked changes), build configuration, and for each artifact its runtime identifier, platform, architecture, format, filename, size in bytes, and SHA-256 digest.
 - `oc-fleet-board-<version>-SHA256SUMS`: `sha256sum`-compatible lines for every artifact.
 
 Verify artifacts against the manifest and checksum file (or run the same check after a build):
@@ -154,7 +154,7 @@ Verify artifacts against the manifest and checksum file (or run the same check a
 python3 apps/board-prototype/scripts/package.py --verify --output-dir artifacts/board-app
 ```
 
-The release workflow packages all five targets when a `v<version>` tag is pushed (the tag must match `plugin/package.json`), verifies the manifest and checksums, and attaches the archives, manifest, and checksum file to the GitHub release alongside the plugin and engine artifacts. CI runs the packaging unit tests and builds and verifies the Linux host artifact on Ubuntu. Code signing is not configured.
+The release workflow runs the packaging unit tests, packages all five targets when a `v<version>` tag is pushed (the tag must match `plugin/package.json`), verifies the manifest and checksums, and attaches the archives, manifest, and checksum file to the GitHub release alongside the plugin and engine artifacts. CI runs the packaging unit tests and builds and verifies the Linux host artifact on Ubuntu. Code signing is not configured.
 
 To smoke-launch the packaged host artifact, pass `--smoke` with the host runtime identifier in `--rids`, or use `--verify --smoke` against an existing build:
 
@@ -163,7 +163,7 @@ python3 apps/board-prototype/scripts/package.py \
   --rids osx-arm64 --smoke --output-dir artifacts/board-app
 ```
 
-The smoke launch extracts the host archive into a temporary directory, builds and runs the fixture to seed a demo board, launches the packaged executable with `--ready-file`, `--screenshot`, and `--exit-after-ms 900`, and asserts the ready payload (6 columns, 10 cards, no error), a valid PNG screenshot, and a clean exit. The macOS arm64 packaged smoke launch has been verified with this command. Windows and Linux native launches require their respective hosts and are deferred to hosted runners and target-host verification; archive contents and checksums are verified for all targets on every build, but Windows and Linux runtime behavior is not claimed from the macOS host.
+The smoke launch restores and builds the fixture from locked dependencies, runs it to seed a demo board, extracts the host archive into a temporary directory, checks the extracted contents and permissions, launches the packaged executable with `--ready-file`, `--screenshot`, and `--exit-after-ms 900`, and asserts the ready payload (6 columns, 10 cards, no error), a valid PNG screenshot, and a clean exit. The macOS arm64 packaged smoke launch has been verified with this command. Every build and `--verify` run checks each target archive's presence, byte size, and SHA-256 digest against the manifest and checksum file. Archive contents and permissions are extracted and checked only for the current host artifact during `--smoke`; Windows and Linux archive contents and native launches require their respective hosts and are deferred to hosted runners and target-host verification, so Windows and Linux runtime behavior is not claimed from the macOS host.
 
 ### Installing and running a release
 

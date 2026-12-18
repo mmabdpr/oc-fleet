@@ -186,17 +186,27 @@ def resolve_source_date_epoch(explicit: int | None) -> int:
         return 0
 
 
-def git_commit() -> str | None:
+def git_commit(repo_root: pathlib.Path = REPO_ROOT) -> str | None:
     try:
-        output = subprocess.run(
-            ["git", "-C", str(REPO_ROOT), "rev-parse", "HEAD"],
+        commit = subprocess.run(
+            ["git", "-C", str(repo_root), "rev-parse", "HEAD"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        status = subprocess.run(
+            ["git", "-C", str(repo_root), "status", "--porcelain", "--untracked-files=no"],
             check=True,
             capture_output=True,
             text=True,
         ).stdout.strip()
     except (OSError, subprocess.CalledProcessError):
         return None
-    return output or None
+    if not commit:
+        return None
+    if status:
+        return f"{commit}-dirty"
+    return commit
 
 
 def normalized_mode(relative_path: pathlib.Path) -> int:
@@ -564,6 +574,8 @@ def smoke_launch(output_dir: pathlib.Path, version: str) -> None:
         if not executable.is_file():
             raise PackageError(f"packaged artifact does not contain {executable_name}")
 
+        print("Restoring locked fixture dependencies")
+        run_checked(["dotnet", "restore", str(FIXTURE_PROJECT_PATH), "--locked-mode", "--nologo"])
         print("Building demo fixture")
         run_checked(
             [

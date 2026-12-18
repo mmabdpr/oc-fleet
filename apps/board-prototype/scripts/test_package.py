@@ -65,11 +65,21 @@ class PackageNamingTests(unittest.TestCase):
         # Arrange
         invalid_versions = ["v0.8.23", "0.8", "1.2.3/../../escape", "", "1.2.3 beta"]
 
-        # Act and Assert
+        # Act
+        outcomes = []
         for value in invalid_versions:
+            try:
+                board_package.validate_version(value)
+            except board_package.PackageError as error:
+                outcomes.append((value, str(error)))
+            else:
+                outcomes.append((value, None))
+
+        # Assert
+        for value, message in outcomes:
             with self.subTest(version=value):
-                with self.assertRaises(board_package.PackageError):
-                    board_package.validate_version(value)
+                self.assertIsNotNone(message)
+                self.assertIn("invalid version", message)
 
     def test_parse_rids_defaults_to_all_supported_targets(self) -> None:
         # Arrange
@@ -95,9 +105,17 @@ class PackageNamingTests(unittest.TestCase):
         # Arrange
         value = "plan9-mips"
 
-        # Act and Assert
-        with self.assertRaises(board_package.PackageError):
+        # Act
+        try:
             board_package.parse_rids(value)
+        except board_package.PackageError as error:
+            raised = error
+        else:
+            raised = None
+
+        # Assert
+        self.assertIsNotNone(raised)
+        self.assertIn("unsupported runtime identifier", str(raised))
 
     def test_host_rid_maps_supported_hosts(self) -> None:
         # Arrange
@@ -109,20 +127,47 @@ class PackageNamingTests(unittest.TestCase):
             ("Windows", "AMD64", "win-x64"),
         ]
 
-        # Act and Assert
-        for system, machine, expected in cases:
+        # Act
+        actual = [board_package.host_rid_for(system, machine) for system, machine, _ in cases]
+
+        # Assert
+        for (system, machine, expected), rid in zip(cases, actual):
             with self.subTest(system=system, machine=machine):
-                self.assertEqual(board_package.host_rid_for(system, machine), expected)
+                self.assertEqual(rid, expected)
 
     def test_host_rid_rejects_unsupported_host_system(self) -> None:
-        # Arrange and Act and Assert
-        with self.assertRaises(board_package.PackageError):
-            board_package.host_rid_for("FreeBSD", "x86_64")
+        # Arrange
+        system = "FreeBSD"
+        machine = "x86_64"
+
+        # Act
+        try:
+            board_package.host_rid_for(system, machine)
+        except board_package.PackageError as error:
+            raised = error
+        else:
+            raised = None
+
+        # Assert
+        self.assertIsNotNone(raised)
+        self.assertIn("unsupported host platform", str(raised))
 
     def test_host_rid_rejects_unsupported_host_architecture(self) -> None:
-        # Arrange and Act and Assert
-        with self.assertRaises(board_package.PackageError):
-            board_package.host_rid_for("Linux", "riscv64")
+        # Arrange
+        system = "Linux"
+        machine = "riscv64"
+
+        # Act
+        try:
+            board_package.host_rid_for(system, machine)
+        except board_package.PackageError as error:
+            raised = error
+        else:
+            raised = None
+
+        # Assert
+        self.assertIsNotNone(raised)
+        self.assertIn("unsupported host architecture", str(raised))
 
 
 class ArchiveTests(unittest.TestCase):
@@ -219,33 +264,61 @@ class ArchiveTests(unittest.TestCase):
             self.assertEqual((by_name[prefix + "BoardPrototype"].external_attr >> 16) & 0o777, 0o755)
             self.assertEqual((by_name[prefix + "BoardPrototype.dll"].external_attr >> 16) & 0o777, 0o644)
 
-    def test_extract_archive_round_trips_contents_and_permissions(self) -> None:
+    def test_tar_gz_archive_extracts_contents_and_permissions(self) -> None:
         # Arrange
         with tempfile.TemporaryDirectory() as temp_name:
             temp = pathlib.Path(temp_name)
             source = temp / "source"
             source.mkdir()
             self._write_source_tree(source)
-            for rid in ("osx-arm64", "win-x64"):
-                archive = temp / board_package.artifact_filename("1.2.3", rid)
-                board_package.create_archive(
-                    source, archive, version="1.2.3", rid=rid, source_date_epoch=1700000000
-                )
-                destination = temp / f"extract-{rid}"
+            rid = "osx-arm64"
+            archive = temp / board_package.artifact_filename("1.2.3", rid)
+            board_package.create_archive(
+                source, archive, version="1.2.3", rid=rid, source_date_epoch=1700000000
+            )
+            destination = temp / "extract"
 
-                # Act
-                board_package._extract_archive(archive, destination)
+            # Act
+            board_package._extract_archive(archive, destination)
 
-                # Assert
-                extracted = destination / board_package.artifact_stem("1.2.3", rid)
-                self.assertEqual((extracted / "BoardPrototype.dll").read_bytes(), b"assembly bytes")
-                self.assertEqual(
-                    (extracted / "runtimes" / "deep" / "config.json").read_text(encoding="utf-8"),
-                    '{"ok":true}\n',
-                )
-                executable = extracted / "BoardPrototype"
-                self.assertTrue(executable.stat().st_mode & 0o100)
-                self.assertFalse((extracted / "BoardPrototype.dll").stat().st_mode & 0o100)
+            # Assert
+            extracted = destination / board_package.artifact_stem("1.2.3", rid)
+            self.assertEqual((extracted / "BoardPrototype.dll").read_bytes(), b"assembly bytes")
+            self.assertEqual(
+                (extracted / "runtimes" / "deep" / "config.json").read_text(encoding="utf-8"),
+                '{"ok":true}\n',
+            )
+            executable = extracted / "BoardPrototype"
+            self.assertTrue(executable.stat().st_mode & 0o100)
+            self.assertFalse((extracted / "BoardPrototype.dll").stat().st_mode & 0o100)
+
+    def test_zip_archive_extracts_contents_and_permissions(self) -> None:
+        # Arrange
+        with tempfile.TemporaryDirectory() as temp_name:
+            temp = pathlib.Path(temp_name)
+            source = temp / "source"
+            source.mkdir()
+            self._write_source_tree(source)
+            rid = "win-x64"
+            archive = temp / board_package.artifact_filename("1.2.3", rid)
+            board_package.create_archive(
+                source, archive, version="1.2.3", rid=rid, source_date_epoch=1700000000
+            )
+            destination = temp / "extract"
+
+            # Act
+            board_package._extract_archive(archive, destination)
+
+            # Assert
+            extracted = destination / board_package.artifact_stem("1.2.3", rid)
+            self.assertEqual((extracted / "BoardPrototype.dll").read_bytes(), b"assembly bytes")
+            self.assertEqual(
+                (extracted / "runtimes" / "deep" / "config.json").read_text(encoding="utf-8"),
+                '{"ok":true}\n',
+            )
+            executable = extracted / "BoardPrototype"
+            self.assertTrue(executable.stat().st_mode & 0o100)
+            self.assertFalse((extracted / "BoardPrototype.dll").stat().st_mode & 0o100)
 
     def test_safe_extract_target_keeps_members_inside_destination(self) -> None:
         # Arrange
@@ -264,12 +337,24 @@ class ArchiveTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_name:
             destination = pathlib.Path(temp_name) / "extract"
             destination.mkdir()
+            names = ("../escape.txt", "prefix/../../escape.txt", "/etc/passwd")
 
-            # Act and Assert
-            for name in ("../escape.txt", "prefix/../../escape.txt", "/etc/passwd"):
+            # Act
+            outcomes = []
+            for name in names:
+                try:
+                    board_package._safe_extract_target(destination, name)
+                except board_package.PackageError as error:
+                    outcomes.append((name, str(error)))
+                else:
+                    outcomes.append((name, None))
+
+            # Assert
+            self.assertEqual(len(outcomes), len(names))
+            for name, message in outcomes:
                 with self.subTest(member=name):
-                    with self.assertRaises(board_package.PackageError):
-                        board_package._safe_extract_target(destination, name)
+                    self.assertIsNotNone(message)
+                    self.assertIn("escapes the extraction directory", message)
 
 
 class ManifestTests(unittest.TestCase):
@@ -335,9 +420,17 @@ class ManifestTests(unittest.TestCase):
             tampered[0] ^= 0xFF
             archive.write_bytes(bytes(tampered))
 
-            # Act and Assert
-            with self.assertRaises(board_package.PackageError):
+            # Act
+            try:
                 board_package.verify_output_dir(root, "1.2.3")
+            except board_package.PackageError as error:
+                raised = error
+            else:
+                raised = None
+
+            # Assert
+            self.assertIsNotNone(raised)
+            self.assertIn("SHA-256", str(raised))
 
     def test_verify_rejects_missing_archive(self) -> None:
         # Arrange
@@ -346,9 +439,17 @@ class ManifestTests(unittest.TestCase):
             root, artifacts = self._write_fake_output(root)
             (root / artifacts[0].file).unlink()
 
-            # Act and Assert
-            with self.assertRaises(board_package.PackageError):
+            # Act
+            try:
                 board_package.verify_output_dir(root, "1.2.3")
+            except board_package.PackageError as error:
+                raised = error
+            else:
+                raised = None
+
+            # Assert
+            self.assertIsNotNone(raised)
+            self.assertIn("missing", str(raised))
 
     def test_verify_rejects_missing_checksum_entry(self) -> None:
         # Arrange
@@ -359,9 +460,17 @@ class ManifestTests(unittest.TestCase):
             lines = checksum_path.read_text(encoding="utf-8").splitlines()
             checksum_path.write_text("\n".join(lines[:-1]) + "\n", encoding="utf-8")
 
-            # Act and Assert
-            with self.assertRaises(board_package.PackageError):
+            # Act
+            try:
                 board_package.verify_output_dir(root, "1.2.3")
+            except board_package.PackageError as error:
+                raised = error
+            else:
+                raised = None
+
+            # Assert
+            self.assertIsNotNone(raised)
+            self.assertIn("does not match the manifest", str(raised))
 
     def test_verify_rejects_version_mismatch(self) -> None:
         # Arrange
@@ -369,9 +478,17 @@ class ManifestTests(unittest.TestCase):
             root = pathlib.Path(temp_name)
             root, _ = self._write_fake_output(root)
 
-            # Act and Assert
-            with self.assertRaises(board_package.PackageError):
+            # Act
+            try:
                 board_package.verify_output_dir(root, "9.9.9")
+            except board_package.PackageError as error:
+                raised = error
+            else:
+                raised = None
+
+            # Assert
+            self.assertIsNotNone(raised)
+            self.assertIn("manifest", str(raised))
 
     def test_verify_rejects_manifest_with_wrong_artifact_name(self) -> None:
         # Arrange
@@ -383,9 +500,66 @@ class ManifestTests(unittest.TestCase):
             manifest["artifacts"][0]["file"] = "oc-fleet-board-1.2.3-evil.tar.gz"
             manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
-            # Act and Assert
-            with self.assertRaises(board_package.PackageError):
+            # Act
+            try:
                 board_package.verify_output_dir(root, "1.2.3")
+            except board_package.PackageError as error:
+                raised = error
+            else:
+                raised = None
+
+            # Assert
+            self.assertIsNotNone(raised)
+            self.assertIn("expected", str(raised))
+
+
+class CommitMetadataTests(unittest.TestCase):
+    def _create_repo(self, root: pathlib.Path) -> tuple[pathlib.Path, str]:
+        board_package.run_checked(["git", "init", "-q", str(root)])
+        board_package.run_checked(["git", "-C", str(root), "config", "user.name", "Test Author"])
+        board_package.run_checked(["git", "-C", str(root), "config", "user.email", "test@example.invalid"])
+        (root / "file.txt").write_text("first\n", encoding="utf-8")
+        board_package.run_checked(["git", "-C", str(root), "add", "file.txt"])
+        board_package.run_checked(
+            ["git", "-C", str(root), "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial"]
+        )
+        head = board_package.run_checked(["git", "-C", str(root), "rev-parse", "HEAD"]).strip()
+        return root, head
+
+    def test_git_commit_returns_head_for_clean_worktree(self) -> None:
+        # Arrange
+        with tempfile.TemporaryDirectory() as temp_name:
+            repo, head = self._create_repo(pathlib.Path(temp_name))
+
+            # Act
+            commit = board_package.git_commit(repo)
+
+            # Assert
+            self.assertEqual(commit, head)
+
+    def test_git_commit_marks_uncommitted_tracked_changes(self) -> None:
+        # Arrange
+        with tempfile.TemporaryDirectory() as temp_name:
+            repo, head = self._create_repo(pathlib.Path(temp_name))
+            (repo / "file.txt").write_text("changed\n", encoding="utf-8")
+
+            # Act
+            commit = board_package.git_commit(repo)
+
+            # Assert
+            self.assertEqual(commit, f"{head}-dirty")
+
+    def test_git_commit_ignores_untracked_files(self) -> None:
+        # Arrange
+        with tempfile.TemporaryDirectory() as temp_name:
+            repo, head = self._create_repo(pathlib.Path(temp_name))
+            (repo / "scratch.txt").write_text("untracked\n", encoding="utf-8")
+
+            # Act
+            commit = board_package.git_commit(repo)
+
+            # Assert
+            self.assertEqual(commit, head)
 
 
 if __name__ == "__main__":
