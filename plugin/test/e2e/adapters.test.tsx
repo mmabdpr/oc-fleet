@@ -16,15 +16,15 @@ const ECHO_SCRIPT = [
 ].join("; ")
 
 const GRACEFUL_EXIT_SCRIPT = [
-    'process.stdout.write("ready\\n")',
     'process.on("SIGTERM", () => process.exit(42))',
     "setInterval(() => {}, 1000)",
+    'process.stdout.write("ready\\n")',
 ].join("; ")
 
 const IGNORE_SIGTERM_SCRIPT = [
-    'process.stdout.write("ready\\n")',
     'process.on("SIGTERM", () => {})',
     "setInterval(() => {}, 1000)",
+    'process.stdout.write("ready\\n")',
 ].join("; ")
 
 const WAIT_TIMEOUT_MS = 5000
@@ -155,6 +155,19 @@ describe("terminal screen adapter (contract tests)", () => {
         // Assert
         await screen.flush()
         expect(screen.find("Changed")).toEqual({ column: 3, row: 1 })
+    })
+
+    it("keeps blank cells in a cursor-created gap as spaces", async () => {
+        // Arrange
+        const screen = createScreen()
+
+        // Act
+        screen.feed("ab\x1b[1;5Hcd")
+
+        // Assert
+        await screen.flush()
+        expect(screen.find("ab  cd")).toEqual({ column: 1, row: 1 })
+        expect(screen.find("abcd")).toBeUndefined()
     })
 })
 

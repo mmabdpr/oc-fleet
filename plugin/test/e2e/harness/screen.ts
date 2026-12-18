@@ -100,7 +100,13 @@ export function createTerminalScreen(
                 const line = terminal.buffer.active.getLine(row)!
                 const cells: string[] = []
                 for (let column = 0; column < line.length; column += 1) {
-                    cells.push(line.getCell(column)!.getChars())
+                    const cell = line.getCell(column)!
+                    const chars = cell.getChars()
+                    // Wide glyphs occupy a width-0 continuation cell with no
+                    // text, which findTextInCellRows skips so the next cell
+                    // keeps its terminal column. Unwritten width-1 cells are
+                    // blanks and read as spaces, matching text().
+                    cells.push(chars.length === 0 && cell.getWidth() > 0 ? " " : chars)
                 }
                 rows.push(cells)
             }
