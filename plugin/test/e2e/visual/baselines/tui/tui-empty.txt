@@ -40,4 +40,4 @@
 
  ██████████████████████████████████████████████████████████████████████████████▌
 
- ↑↓ task · ←→ lane · enter open  a actions · r refresh · / filter  v view · esc close  click also works · wheel scrolls
+ ↑↓ task · ←→ lane · enter open · a actions  r refresh/check again · / filter · v view · esc close  /fleet maintenance · /fleet sync
