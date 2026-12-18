@@ -546,6 +546,59 @@ press-only and press-plus-release coverage for the same behavior lives in
 fast plugin suite localizes the behavior while the PTY test proves the real
 terminal path.
 
+## Real Desktop GUI interaction harness
+
+The Desktop GUI interaction harness drives the actual packaged Psychoscript GUI
+modules inside a real Chromium-family browser through the Chrome DevTools
+Protocol. It complements the jsdom component tests for interactions that depend
+on real browser event ordering: opening the board panel through the command
+palette, and mouse press/release sorting and dialog interactions.
+
+- `plugin/test/e2e/harness/chrome-host.ts` defines the owned `DesktopGuiHost`
+  port and its CDP browser adapter. It launches an isolated browser profile in
+  a temporary directory, allocates a loopback debugging port, probes page
+  targets, dispatches real CDP mouse press/release/click events, and tears down
+  deterministically by closing the socket, waiting for process exit with
+  SIGTERM-to-SIGKILL escalation, and removing the profile directory with
+  retries.
+- `plugin/test/e2e/harness/plugin-host-server.ts` serves the fixture page, the
+  actual packaged `plugin/gui` modules, and deterministic board RPC responses
+  from the owned board data port over loopback.
+- `plugin/test/e2e/fixtures/plugin-host.js` is the browser-side Psychoscript
+  host adapter. It emulates the host services the packaged GUI modules expect
+  and loads those modules directly; it is not a replacement for the real
+  Desktop host. Its declared plugin contract version is checked against
+  `plugin/gui/plugin.toml` so host drift fails the suite. The emulated host
+  service surface follows the pinned Psychoscript host contract fixtures under
+  `plugin/test/contracts/psychoscript.ts` and
+  `plugin/test/support/psychoscript.ts`; any new host service used by the GUI
+  modules needs matching contract coverage.
+- `plugin/test/e2e/fixtures/fake-browser.cjs` is a test-only browser process
+  double for adapter contract and failure-class coverage (startup failures,
+  socket errors, command timeouts, socket close, and mouse dispatch
+  validation), so the browser adapter stays covered even on hosts without a
+  browser. `plugin/test/e2e/harness.test.tsx` also covers the browser fixture
+  host adapter's observable host-service contract (opening the board panel and
+  the sort choices dialog) in jsdom without a browser.
+- `plugin/test/e2e/desktop-interaction.test.tsx` holds the true
+  external-boundary integration tests. They use the isolated temporary profile
+  and loopback fixture host and never change the user's OpenCode layout or
+  edit drafts.sqlite. They cover opening the Fleet board panel through the
+  command palette, the narrow popup path without a session shell tab,
+  press-only not changing sort, mouse release/click flipping sort, and the sort
+  choices dialog.
+
+Set `OPENCODE_GUI_BROWSER` to a Chrome or Chromium executable when the browser
+is not in a standard platform location. The real-browser integration suite
+requires a browser host and fails with that message instead of silently
+skipping when none is available; the adapter contract and failure-class tests
+in `harness.test.tsx` still run without a browser.
+
+The fixture emulation should be reviewed whenever the GUI modules start using
+new Desktop host services; the contract-version drift check catches plugin
+contract bumps, and the pinned Psychoscript contract suite remains the source
+of truth for host service semantics.
+
 ### Running the harness
 
 The harness uses dev dependencies installed by `npm ci` in `plugin/`: the
@@ -607,11 +660,13 @@ npm run test:coverage
 ```
 
 `npm run test:e2e` runs the harness unit, collaboration, adapter contract, and
-real-terminal integration tests. `npm run test:jsx` also runs every
-`test/**/*.test.tsx` file, including `test/e2e`, and `npm run test:coverage`
-runs the same Vitest suite as part of the coverage gate. The plugin CI job
-invokes both `npm run test:jsx` and `npm run test:coverage`, so the real-terminal
-interaction tests run automatically in CI without a separate workflow.
+real-terminal and real Desktop GUI integration tests. `npm run test:jsx` also
+runs every `test/**/*.test.tsx` file, including `test/e2e`, and
+`npm run test:coverage` runs the same Vitest suite as part of the coverage gate.
+The plugin CI job invokes both `npm run test:jsx` and `npm run test:coverage`,
+so the real-terminal and Desktop GUI interaction tests run automatically in CI
+without a separate workflow; the Desktop GUI suite needs a Chrome or Chromium
+executable (or `OPENCODE_GUI_BROWSER`).
 
 ## Primary sources
 

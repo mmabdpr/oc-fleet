@@ -1,0 +1,442 @@
+import { spawn, type ChildProcess } from "node:child_process"
+import { existsSync, mkdtempSync, rmSync } from "node:fs"
+import { createRequire } from "node:module"
+import { createServer, type AddressInfo } from "node:net"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import type WebSocket from "ws"
+
+const require = createRequire(import.meta.url)
+const NodeWebSocket = require("ws") as typeof WebSocket
+
+export class DesktopGuiHostUnavailableError extends Error {
+    constructor(message: string) {
+        super(message)
+        this.name = "DesktopGuiHostUnavailableError"
+    }
+}
+
+export type DesktopGuiPoint = { x: number; y: number }
+
+export type DesktopGuiHost = {
+    navigate(url: string): Promise<void>
+    waitForKey(key: string, timeoutMs?: number): Promise<void>
+    exists(key: string): Promise<boolean>
+    text(key: string): Promise<string>
+    cardOrder(columnId: string): Promise<string[]>
+    pressKey(key: string): Promise<void>
+    releaseKey(key: string): Promise<void>
+    clickKey(key: string): Promise<void>
+    close(): Promise<void>
+}
+
+export type ChromeHostOptions = {
+    executable?: string
+    timeoutMs?: number
+    commandTimeoutMs?: number
+    width?: number
+    height?: number
+    env?: Record<string, string | undefined>
+    platform?: NodeJS.Platform
+    exists?: (path: string) => boolean
+}
+
+const CHROME_CANDIDATES: Record<string, string[]> = {
+    darwin: [
+        "/Applications/Google Chrome Dev.app/Contents/MacOS/Google Chrome Dev",
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    ],
+    linux: [
+        "/usr/bin/google-chrome",
+        "/usr/bin/google-chrome-stable",
+        "/usr/bin/chromium",
+        "/usr/bin/chromium-browser",
+    ],
+}
+
+/** Resolves the real Chromium-family browser executable for the GUI host path. */
+export function findChromeExecutable(
+    platform: NodeJS.Platform = process.platform,
+    env: Record<string, string | undefined> = process.env,
+    exists: (path: string) => boolean = existsSync,
+): string | undefined {
+    const override = env.OPENCODE_GUI_BROWSER
+    if (override && exists(override)) return override
+    for (const candidate of CHROME_CANDIDATES[platform] ?? []) {
+        if (exists(candidate)) return candidate
+    }
+    return undefined
+}
+
+export function supportsRealDesktopGuiHost(
+    platform: NodeJS.Platform = process.platform,
+    env: Record<string, string | undefined> = process.env,
+    exists: (path: string) => boolean = existsSync,
+): boolean {
+    return findChromeExecutable(platform, env, exists) !== undefined
+}
+
+function freePort(): Promise<number> {
+    return new Promise((resolve) => {
+        const server = createServer()
+        server.listen(0, "127.0.0.1", () => {
+            const address = server.address() as AddressInfo
+            server.close(() => resolve(address.port))
+        })
+    })
+}
+
+export type CdpTarget = { type?: string; webSocketDebuggerUrl?: string }
+type CdpResponse = { id?: number; result: Record<string, unknown>; error?: { message?: string } }
+
+/** Selects the first page target WebSocket URL from a CDP target list. */
+export function findPageWebSocketUrl(targets: CdpTarget[]): string | undefined {
+    const page = targets.find((target) => target.type === "page" && target.webSocketDebuggerUrl)
+    return page?.webSocketDebuggerUrl
+}
+
+export type CdpHttpResponse = { ok: boolean; json(): Promise<unknown> }
+export type CdpHttp = (url: string) => Promise<CdpHttpResponse>
+
+/** Fetches the CDP debugging target list, returning undefined for error statuses. */
+export async function probeCdpTargets(port: number, http: CdpHttp = fetch): Promise<CdpTarget[] | undefined> {
+    const response = await http(`http://127.0.0.1:${port}/json/list`)
+    if (!response.ok) return undefined
+    return (await response.json()) as CdpTarget[]
+}
+
+export type PageTargetWaitOptions = {
+    probe?: (port: number) => Promise<CdpTarget[] | undefined>
+    pollIntervalMs?: number
+    sleep?: (ms: number) => Promise<void>
+    now?: () => number
+}
+
+/** Waits for the browser host to expose a page target, bounded by timeoutMs. */
+export async function waitForPageTarget(
+    port: number,
+    timeoutMs: number,
+    child: Pick<ChildProcess, "exitCode" | "signalCode">,
+    options: PageTargetWaitOptions = {},
+): Promise<string> {
+    const probe = options.probe ?? probeCdpTargets
+    const pollIntervalMs = options.pollIntervalMs ?? 100
+    const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
+    const now = options.now ?? Date.now
+    const deadline = now() + timeoutMs
+    while (now() < deadline) {
+        if (child.exitCode !== null || child.signalCode !== null) {
+            throw new DesktopGuiHostUnavailableError("browser host exited before debugging target")
+        }
+        let targets: CdpTarget[] | undefined
+        try {
+            targets = await probe(port)
+        } catch {
+            // The debugging endpoint is not listening yet.
+            targets = undefined
+        }
+        if (targets) {
+            const wsUrl = findPageWebSocketUrl(targets)
+            if (wsUrl) return wsUrl
+        }
+        await sleep(pollIntervalMs)
+    }
+    throw new DesktopGuiHostUnavailableError("browser host did not expose a page target")
+}
+
+export type TerminableProcess = {
+    exitCode: number | null
+    signalCode: NodeJS.Signals | null
+    once(event: "exit", listener: () => void): unknown
+    off(event: "exit", listener: () => void): unknown
+    kill(signal: NodeJS.Signals): boolean
+}
+
+export type ProcessTerminationOptions = {
+    gracefulTimeoutMs?: number
+    forceTimeoutMs?: number
+}
+
+function waitForExit(child: TerminableProcess, timeoutMs: number): Promise<boolean> {
+    if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true)
+    return new Promise<boolean>((resolve) => {
+        const onExit = () => {
+            clearTimeout(timer)
+            resolve(true)
+        }
+        const timer = setTimeout(() => {
+            child.off("exit", onExit)
+            resolve(false)
+        }, timeoutMs)
+        child.once("exit", onExit)
+    })
+}
+
+/** Terminates a browser host process with graceful shutdown and force-kill escalation. */
+export async function terminateProcess(
+    child: TerminableProcess,
+    options: ProcessTerminationOptions = {},
+): Promise<void> {
+    const gracefulTimeoutMs = options.gracefulTimeoutMs ?? 5000
+    const forceTimeoutMs = options.forceTimeoutMs ?? 2000
+    if (child.exitCode !== null || child.signalCode !== null) return
+    child.kill("SIGTERM")
+    if (await waitForExit(child, gracefulTimeoutMs)) return
+    child.kill("SIGKILL")
+    if (await waitForExit(child, forceTimeoutMs)) return
+    throw new Error("browser host process did not exit")
+}
+
+export type ProfileRemovalOptions = {
+    attempts?: number
+    retryDelayMs?: number
+    remove?: (profile: string) => void
+    sleep?: (ms: number) => Promise<void>
+}
+
+/** Removes an isolated browser profile directory, retrying transient filesystem errors. */
+export async function removeProfileDirectory(profile: string, options: ProfileRemovalOptions = {}): Promise<void> {
+    const attempts = options.attempts ?? 20
+    const retryDelayMs = options.retryDelayMs ?? 100
+    const remove =
+        options.remove ??
+        ((path: string) => {
+            rmSync(path, { recursive: true, force: true })
+        })
+    const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
+    let lastError: unknown
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
+        try {
+            remove(profile)
+            return
+        } catch (error) {
+            lastError = error
+            if (attempt + 1 < attempts) await sleep(retryDelayMs)
+        }
+    }
+    throw lastError
+}
+
+export type BrowserHostCleanup = {
+    closeSocket(): void
+    terminate(): Promise<void>
+    removeProfile(): Promise<void>
+}
+
+/** Runs browser host teardown in order, always removing the profile after termination. */
+export async function cleanupBrowserHost(steps: BrowserHostCleanup): Promise<void> {
+    try {
+        steps.closeSocket()
+    } catch {
+        // The browser socket is already closed.
+    }
+    try {
+        await steps.terminate()
+    } finally {
+        await steps.removeProfile()
+    }
+}
+
+function selectorFor(key: string): string {
+    return `[data-key="${key.replaceAll('"', '\\"')}"]`
+}
+
+/** Launches a real Chromium-family browser over the Chrome DevTools Protocol. */
+export async function launchChromeGuiHost(options: ChromeHostOptions = {}): Promise<DesktopGuiHost> {
+    const platform = options.platform ?? process.platform
+    const env = options.env ?? process.env
+    const executable = options.executable ?? findChromeExecutable(platform, env, options.exists)
+    if (!executable) {
+        throw new DesktopGuiHostUnavailableError(
+            "no Chrome or Chromium executable found; set OPENCODE_GUI_BROWSER to the browser executable",
+        )
+    }
+    const timeoutMs = options.timeoutMs ?? 15000
+    const commandTimeoutMs = options.commandTimeoutMs ?? 5000
+    const width = options.width ?? 1280
+    const height = options.height ?? 900
+    const profile = mkdtempSync(join(tmpdir(), "oc-fleet-gui-"))
+    const port = await freePort()
+    const child = spawn(
+        executable,
+        [
+            "--headless=new",
+            `--remote-debugging-port=${port}`,
+            `--user-data-dir=${profile}`,
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-gpu",
+            "--disable-extensions",
+            "--disable-background-networking",
+            "--disable-component-update",
+            "--disable-sync",
+            "--disable-default-apps",
+            "--mute-audio",
+            "--hide-scrollbars",
+            `--window-size=${width},${height}`,
+            "about:blank",
+        ],
+        { stdio: "ignore" },
+    )
+    let ws: WebSocket | undefined
+    let nextId = 1
+    let spawnFailed = false
+    const pending = new Map<
+        number,
+        { resolve: (value: Record<string, unknown>) => void; reject: (reason: unknown) => void }
+    >()
+    const spawnFailure = new Promise<never>((_, reject) => {
+        child.once("error", () => {
+            spawnFailed = true
+            reject(new DesktopGuiHostUnavailableError("browser host failed to start"))
+        })
+    })
+    const cleanup = () =>
+        cleanupBrowserHost({
+            closeSocket: () => ws?.close(),
+            terminate: () => (spawnFailed ? Promise.resolve() : terminateProcess(child)),
+            removeProfile: () => removeProfileDirectory(profile),
+        })
+    try {
+        const wsUrl = await Promise.race([waitForPageTarget(port, timeoutMs, child), spawnFailure])
+        const socket = new NodeWebSocket(wsUrl)
+        ws = socket
+        await new Promise<void>((resolve, reject) => {
+            socket.once("open", () => resolve())
+            socket.once("error", () => reject(new DesktopGuiHostUnavailableError("browser CDP socket failed")))
+        })
+        const failPending = () => {
+            for (const waiter of pending.values()) {
+                waiter.reject(new DesktopGuiHostUnavailableError("browser CDP socket closed"))
+            }
+            pending.clear()
+        }
+        socket.on("close", failPending)
+        socket.on("error", failPending)
+        socket.on("message", (data) => {
+            const text = (data as Buffer).toString("utf8")
+            const message = JSON.parse(text) as CdpResponse
+            if (typeof message.id !== "number") return
+            const waiter = pending.get(message.id) as {
+                resolve: (value: Record<string, unknown>) => void
+                reject: (reason: unknown) => void
+            }
+            pending.delete(message.id)
+            if (message.error) waiter.reject(new Error(message.error.message))
+            else waiter.resolve(message.result)
+        })
+        const send = (method: string, params: Record<string, unknown> = {}): Promise<Record<string, unknown>> => {
+            const id = nextId
+            nextId += 1
+            return new Promise((resolve, reject) => {
+                const timer = setTimeout(() => {
+                    reject(new DesktopGuiHostUnavailableError(`browser CDP command timed out: ${method}`))
+                }, commandTimeoutMs)
+                pending.set(id, {
+                    resolve: (value) => {
+                        clearTimeout(timer)
+                        resolve(value)
+                    },
+                    reject: (reason) => {
+                        clearTimeout(timer)
+                        reject(reason)
+                    },
+                })
+                ws?.send(JSON.stringify({ id, method, params }))
+            })
+        }
+        const evaluate = async <T>(expression: string): Promise<T> => {
+            const result = await send("Runtime.evaluate", {
+                expression,
+                returnByValue: true,
+                awaitPromise: true,
+            })
+            if (result.exceptionDetails) {
+                throw new Error("browser evaluation failed")
+            }
+            const remote = result.result as { value?: T }
+            return remote.value as T
+        }
+        const waitForExpression = async (expression: string, waitMs = timeoutMs): Promise<void> => {
+            const deadline = Date.now() + waitMs
+            while (Date.now() < deadline) {
+                if (await evaluate<boolean>(`Boolean(${expression})`)) return
+                await new Promise((resolve) => setTimeout(resolve, 50))
+            }
+            throw new Error(`browser condition timed out: ${expression}`)
+        }
+        const rect = async (key: string): Promise<DesktopGuiPoint & { width: number; height: number }> => {
+            const value = await evaluate<{ x: number; y: number; width: number; height: number } | null>(
+                `(() => { const el = document.querySelector(${JSON.stringify(selectorFor(key))}); if (!el) return null; const r = el.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height }; })()`,
+            )
+            if (!value) throw new Error(`browser element not found: ${key}`)
+            return value
+        }
+        const center = async (key: string): Promise<DesktopGuiPoint> => {
+            const box = await rect(key)
+            return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+        }
+        const mouse = (type: string, point: DesktopGuiPoint, extra: Record<string, unknown> = {}) =>
+            send("Input.dispatchMouseEvent", { type, x: point.x, y: point.y, ...extra })
+        await send("Runtime.enable")
+        await send("Page.enable")
+
+        return {
+            async navigate(url) {
+                const token = `nav-${nextId}`
+                nextId += 1
+                await send("Page.addScriptToEvaluateOnNewDocument", {
+                    source: `globalThis.__fleetNavigationToken = ${JSON.stringify(token)};`,
+                })
+                await send("Page.navigate", { url })
+                await waitForExpression(
+                    `globalThis.__fleetNavigationToken === ${JSON.stringify(token)} && globalThis.__fleetHost && globalThis.__fleetHost.ready === true`,
+                )
+                const error = await evaluate<string | undefined>(
+                    "globalThis.__fleetHost && globalThis.__fleetHost.error",
+                )
+                if (error) throw new Error(`browser GUI host failed: ${error}`)
+            },
+            async waitForKey(key, waitMs = timeoutMs) {
+                await waitForExpression(`document.querySelector(${JSON.stringify(selectorFor(key))}) !== null`, waitMs)
+            },
+            async exists(key) {
+                return evaluate<boolean>(`document.querySelector(${JSON.stringify(selectorFor(key))}) !== null`)
+            },
+            async text(key) {
+                const value = await evaluate<string | null>(
+                    `(() => { const el = document.querySelector(${JSON.stringify(selectorFor(key))}); return el ? (el.textContent || "") : null; })()`,
+                )
+                if (value === null) throw new Error(`browser element not found: ${key}`)
+                return value
+            },
+            async cardOrder(columnId) {
+                return evaluate<string[]>(
+                    `(() => { const col = document.querySelector(${JSON.stringify(selectorFor(`fleet-column-${columnId}`))}); if (!col) return []; return Array.from(col.querySelectorAll("[data-key]")).map((el) => el.getAttribute("data-key") || "").filter((key) => /^fleet-card-T-\\d+$/.test(key)).map((key) => key.slice("fleet-card-".length)); })()`,
+                )
+            },
+            async pressKey(key) {
+                const point = await center(key)
+                await mouse("mouseMoved", point, { button: "none", buttons: 0 })
+                await mouse("mousePressed", point, { button: "left", buttons: 1, clickCount: 1 })
+            },
+            async releaseKey(key) {
+                const point = await center(key)
+                await mouse("mouseReleased", point, { button: "left", buttons: 0, clickCount: 1 })
+            },
+            async clickKey(key) {
+                const point = await center(key)
+                await mouse("mouseMoved", point, { button: "none", buttons: 0 })
+                await mouse("mousePressed", point, { button: "left", buttons: 1, clickCount: 1 })
+                await mouse("mouseReleased", point, { button: "left", buttons: 0, clickCount: 1 })
+            },
+            async close() {
+                await cleanup()
+            },
+        }
+    } catch (error) {
+        await cleanup()
+        throw error
+    }
+}
