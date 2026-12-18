@@ -496,8 +496,11 @@ The harness lives under `plugin/test/e2e/`:
   platform selection, control-socket path bounding, endpoint cleanup, and
   platform fallback temp-root selection (including deleting an oversized
   directory under a unique test-owned root through the default remover),
-  terminal exit status mapping, supervisor configuration and exit status
-  parsing, control-command mapping, and the board data port.
+  terminal exit status mapping, supervisor configuration parsing, supervisor
+  exit-status wire encoding (asserting the newline-terminated wire line) and
+  decoding (from literal wire lines), control-command mapping, deterministic
+  board data port fixture queries, and the board fetch adapter against an
+  injected port stub.
   `supervisor.test.tsx` contains contract tests for the socket peer fixture;
   collaboration tests for the supervisor control channel (including bind
   failure through the injected server factory, connection loss, status parsing,

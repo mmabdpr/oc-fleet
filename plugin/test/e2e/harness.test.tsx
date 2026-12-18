@@ -248,9 +248,9 @@ describe("PTY spawn options (state-based unit tests)", () => {
 
         // Act
         const spawnOptions = nodePtySpawnOptions(options, "linux")
-        spawnOptions.env.ADDED = "yes"
 
         // Assert
+        spawnOptions.env.ADDED = "yes"
         expect(env).toEqual({ TERM: "xterm-256color" })
     })
 })
@@ -524,26 +524,32 @@ describe("PTY supervisor protocol (state-based unit tests)", () => {
         expect(parsed).toEqual(config)
     })
 
-    it("encodes and parses a normal supervisor exit status", () => {
+    it.each([
+        ["normal", { code: 42, signal: null }, '{"code":42,"signal":null}\n'],
+        ["signal", { code: null, signal: "SIGPIPE" }, '{"code":null,"signal":"SIGPIPE"}\n'],
+    ] as const)("encodes a %s supervisor exit status as a newline-terminated wire line", (_name, status, expected) => {
         // Arrange
-        const status = { code: 42, signal: null }
+        const exitStatus = status
 
         // Act
-        const parsed = parseSupervisorExit(encodeSupervisorExit(status))
+        const encoded = encodeSupervisorExit(exitStatus)
 
         // Assert
-        expect(parsed).toEqual(status)
+        expect(encoded).toBe(expected)
     })
 
-    it("encodes and parses a signal supervisor exit status", () => {
+    it.each([
+        ["normal", '{"code":42,"signal":null}', { code: 42, signal: null }],
+        ["signal", '{"code":null,"signal":"SIGPIPE"}', { code: null, signal: "SIGPIPE" }],
+    ] as const)("parses a %s supervisor exit status from a literal wire line", (_name, line, expected) => {
         // Arrange
-        const status = { code: null, signal: "SIGPIPE" as const }
+        const wireLine = line
 
         // Act
-        const parsed = parseSupervisorExit(encodeSupervisorExit(status))
+        const parsed = parseSupervisorExit(wireLine)
 
         // Assert
-        expect(parsed).toEqual(status)
+        expect(parsed).toEqual(expected)
     })
 
     it.each([
@@ -625,16 +631,16 @@ const queryCases: readonly QueryCase[] = [
     },
 ]
 
-type ControlCase = {
+type AdapterControlCase = {
     readonly method: string
     readonly expected: Record<string, unknown>
 }
 
-const controlCases: readonly ControlCase[] = [
-    { method: "ensure", expected: { initialized: true } },
-    { method: "loop", expected: { paused: false, ticks: 0 } },
-    { method: "tick", expected: { started: false } },
-    { method: "pause", expected: { paused: false } },
+const adapterControlCases: readonly AdapterControlCase[] = [
+    { method: "ensure", expected: { initialized: false } },
+    { method: "loop", expected: { paused: true, ticks: 7 } },
+    { method: "tick", expected: { started: true } },
+    { method: "pause", expected: { paused: true } },
     { method: "resume", expected: {} },
 ]
 
@@ -653,100 +659,58 @@ const portCases: readonly PortCase[] = [
     { name: "unknown call", invoke: (port) => port.call("missing"), expected: undefined },
 ]
 
+type StubPortCall = {
+    readonly method: string
+    readonly params?: Record<string, unknown>
+}
+
+function createStubBoardPort(): { port: BoardDataPort; calls: StubPortCall[] } {
+    const calls: StubPortCall[] = []
+    return {
+        calls,
+        port: {
+            call(method, params) {
+                calls.push(params === undefined ? { method } : { method, params })
+                return { stub: "call", method, params: params ?? null }
+            },
+            ensure() {
+                calls.push({ method: "ensure" })
+                return { initialized: false }
+            },
+            loop() {
+                calls.push({ method: "loop" })
+                return { paused: true, ticks: 7 }
+            },
+            tick() {
+                calls.push({ method: "tick" })
+                return { started: true }
+            },
+            pause() {
+                calls.push({ method: "pause" })
+                return { paused: true }
+            },
+            resume() {
+                calls.push({ method: "resume" })
+                return {}
+            },
+        },
+    }
+}
+
 describe("deterministic board data port (state-based unit tests)", () => {
     it.each(queryCases)(
-        "serves the $name RPC query through the fetch adapter",
-        async ({ method, params, select, expected }) => {
+        "serves the $name query from deterministic fixture data",
+        ({ method, params, select, expected }) => {
             // Arrange
             const port = createBoardDataPort()
-            const fetch = createBoardFetch(port)
 
             // Act
-            const response = await fetch("http://tui-host.test/api/rpc/oc-fleet/call", {
-                method: "POST",
-                body: JSON.stringify({ input: { method, params } }),
-            })
-            const body = (await response.json()) as { output: { result: unknown } }
+            const result = port.call(method, params)
 
             // Assert
-            expect({ status: response.status, result: select(body.output.result) }).toEqual({
-                status: 200,
-                result: expected,
-            })
+            expect(select(result)).toEqual(expected)
         },
     )
-
-    it.each(controlCases)("serves the $method RPC control method", async ({ method, expected }) => {
-        // Arrange
-        const port = createBoardDataPort()
-        const fetch = createBoardFetch(port)
-
-        // Act
-        const response = await fetch(`http://tui-host.test/api/rpc/oc-fleet/${method}`, {
-            method: "POST",
-            body: JSON.stringify({ input: {} }),
-        })
-
-        // Assert
-        expect({ status: response.status, body: await response.json() }).toEqual({
-            status: 200,
-            body: { output: expected },
-        })
-    })
-
-    it("accepts a URL fetch input", async () => {
-        // Arrange
-        const port = createBoardDataPort()
-        const fetch = createBoardFetch(port)
-
-        // Act
-        const response = await fetch(new URL("http://tui-host.test/api/rpc/oc-fleet/ensure"))
-
-        // Assert
-        expect({ status: response.status, body: await response.json() }).toEqual({
-            status: 200,
-            body: { output: { initialized: true } },
-        })
-    })
-
-    it("accepts a Request fetch input", async () => {
-        // Arrange
-        const port = createBoardDataPort()
-        const fetch = createBoardFetch(port)
-
-        // Act
-        const response = await fetch(new Request("http://tui-host.test/api/rpc/oc-fleet/ensure"))
-
-        // Assert
-        expect(response.status).toBe(200)
-    })
-
-    it("returns 404 for a path outside the RPC prefix", async () => {
-        // Arrange
-        const port = createBoardDataPort()
-        const fetch = createBoardFetch(port)
-
-        // Act
-        const response = await fetch("http://tui-host.test/not-rpc")
-
-        // Assert
-        expect(response.status).toBe(404)
-    })
-
-    it("returns 404 for an unknown RPC method", async () => {
-        // Arrange
-        const port = createBoardDataPort()
-        const fetch = createBoardFetch(port)
-
-        // Act
-        const response = await fetch("http://tui-host.test/api/rpc/oc-fleet/unknown", {
-            method: "POST",
-            body: JSON.stringify({ input: {} }),
-        })
-
-        // Assert
-        expect(response.status).toBe(404)
-    })
 
     it.each(portCases)("exposes the $name result directly on the port", ({ invoke, expected }) => {
         // Arrange
@@ -757,5 +721,109 @@ describe("deterministic board data port (state-based unit tests)", () => {
 
         // Assert
         expect(result).toEqual(expected)
+    })
+})
+
+describe("deterministic board fetch adapter (state-based unit tests)", () => {
+    it("routes a call RPC request to the injected board data port", async () => {
+        // Arrange
+        const { port, calls } = createStubBoardPort()
+        const fetch = createBoardFetch(port)
+
+        // Act
+        const response = await fetch("http://tui-host.test/api/rpc/oc-fleet/call", {
+            method: "POST",
+            body: JSON.stringify({ input: { method: "list", params: { limit: 5 } } }),
+        })
+
+        // Assert
+        expect({ status: response.status, body: await response.json() }).toEqual({
+            status: 200,
+            body: { output: { result: { stub: "call", method: "list", params: { limit: 5 } } } },
+        })
+        expect(calls).toEqual([{ method: "list", params: { limit: 5 } }])
+    })
+
+    it.each(adapterControlCases)(
+        "routes the $method RPC control method to the injected board data port",
+        async ({ method, expected }) => {
+            // Arrange
+            const { port, calls } = createStubBoardPort()
+            const fetch = createBoardFetch(port)
+
+            // Act
+            const response = await fetch(`http://tui-host.test/api/rpc/oc-fleet/${method}`, {
+                method: "POST",
+                body: JSON.stringify({ input: {} }),
+            })
+
+            // Assert
+            expect({ status: response.status, body: await response.json() }).toEqual({
+                status: 200,
+                body: { output: expected },
+            })
+            expect(calls).toEqual([{ method }])
+        },
+    )
+
+    it("accepts a URL fetch input", async () => {
+        // Arrange
+        const { port, calls } = createStubBoardPort()
+        const fetch = createBoardFetch(port)
+
+        // Act
+        const response = await fetch(new URL("http://tui-host.test/api/rpc/oc-fleet/ensure"))
+
+        // Assert
+        expect({ status: response.status, body: await response.json() }).toEqual({
+            status: 200,
+            body: { output: { initialized: false } },
+        })
+        expect(calls).toEqual([{ method: "ensure" }])
+    })
+
+    it("accepts a Request fetch input", async () => {
+        // Arrange
+        const { port, calls } = createStubBoardPort()
+        const fetch = createBoardFetch(port)
+
+        // Act
+        const response = await fetch(new Request("http://tui-host.test/api/rpc/oc-fleet/tick"))
+
+        // Assert
+        expect({ status: response.status, body: await response.json() }).toEqual({
+            status: 200,
+            body: { output: { started: true } },
+        })
+        expect(calls).toEqual([{ method: "tick" }])
+    })
+
+    it("returns 404 for a path outside the RPC prefix", async () => {
+        // Arrange
+        const { port, calls } = createStubBoardPort()
+        const fetch = createBoardFetch(port)
+
+        // Act
+        const response = await fetch("http://tui-host.test/not-rpc")
+
+        // Assert
+        expect(response.status).toBe(404)
+        expect(calls).toEqual([])
+    })
+
+    it("returns 404 for an unknown RPC method", async () => {
+        // Arrange
+        const { port, calls } = createStubBoardPort()
+        const fetch = createBoardFetch(port)
+
+        // Act
+        const response = await fetch("http://tui-host.test/api/rpc/oc-fleet/unknown", {
+            method: "POST",
+            body: JSON.stringify({ input: {} }),
+        })
+
+        // Assert
+        expect(response.status).toBe(404)
+        expect(calls).toEqual([])
     })
 })
