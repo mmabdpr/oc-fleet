@@ -11,17 +11,17 @@ renderer (`Slot`, `resolveSlots`), and the session-panel implementation
 (`PanelProvider`, `PanelHost`, `usePanel`, and `createPanelState`). It is
 compiled with the `@opentui/solid` Solid JSX transform and leaves shared
 packages (`solid-js`, `@opentui/*`, `@opencode/*`, `effect`, `fuzzysort`,
-`remeda`) external so the fixture shares one runtime with the plugin under
-test. The bundle omits the host's unrelated context hooks
-(client/data/route/storage/session tabs/panel/local) and the full plugin
-discovery/lifecycle provider rather than duplicating the whole TUI
-application; the fixture supplies those services as typed adapters and a small
-reactive slot registry with the same registration store shape and resolution
-path (`resolveSlots`) that the upstream plugin provider uses. The session
-panel itself is rendered by the upstream `PanelHost` component through the
-upstream `Slot` component. Board data is served through the owned
-`BoardDataPort` in `../../harness/board-data.ts` via the real OpenCode client's
-RPC transport.
+`remeda`, and the other runtime modules listed in `build.mjs`) external so the
+fixture shares one runtime with the plugin under test. The bundle omits the
+host's unrelated context hooks (client/data/route/runtime/location/attention/
+storage/session tabs/local) and the full plugin discovery/lifecycle provider
+rather than duplicating the whole TUI application; the fixture supplies those
+services as typed adapters and a small reactive slot registry with the same
+registration store shape and resolution path (`resolveSlots`) that the upstream
+plugin provider uses. The session panel itself is rendered by the upstream
+`PanelHost` component through the upstream `Slot` component. Board data is
+served through the owned `BoardDataPort` in `../../harness/board-data.ts` via
+the real OpenCode client's RPC transport.
 
 The bundle is only imported by the subprocess fixture; it is not part of the
 plugin runtime.
@@ -40,30 +40,41 @@ was published from upstream commit
 `c02dec9e3229ed24a4b954a1e7af5385a83dd0c` according to its npm provenance
 attestation. The vendored bundle tracks the v2.5.1 release tag commit above.
 
-Regenerate `host.js` from a checkout of that revision by creating an entry
-module that re-exports the host symbols declared in `host.d.ts` from
-`packages/tui/src` and bundling it with Bun:
+The checked-in regeneration inputs are:
+
+- `host-entry.jsx` — the entry module that re-exports the host symbols declared
+  in `host.d.ts` from the pinned `packages/tui/src` sources and the local
+  slot-provider shim.
+- `slot-provider.jsx` — the local Solid context shim for `PluginSlotProvider`
+  and `usePlugin`. The pinned upstream source does not export
+  `PluginSlotProvider`; `plugin/render.tsx` imports its private context hook
+  from `./context`. The shim provides the fixture-facing provider and the same
+  missing-provider error contract, and the build script aliases only that
+  `./context` import from `plugin/render.tsx` to the shim. `Slot`,
+  `resolveSlots`, `PanelHost`, and the other host providers still come from
+  the pinned upstream source.
+- `build.mjs` — the Bun build script. It resolves `@opencode-tui/*` to
+  `packages/tui/src`, substitutes the shim and small throwing stubs for the
+  unrelated context hooks (client/data/route/runtime/location/attention/
+  storage/session-tabs/local), applies the `@opentui/solid` JSX transform, and
+  builds the bundle with `target: "bun"`, `format: "esm"`, and
+  `minify: true`. It keeps the runtime packages listed in `build.mjs` external
+  and writes the minified output to `host.js` with the leading lint-disable
+  comment.
+
+Regenerate `host.js` from a checkout of the pinned revision using the
+repository's Bun devDependency (run from the `plugin` directory):
 
 ```sh
-bun build entry.ts \
-  --target=bun \
-  --format=esm \
-  --outfile host.js \
-  --external 'solid-js' \
-  --external 'solid-js/*' \
-  --external '@opentui/*' \
-  --external '@opencode/*' \
-  --external 'effect' \
-  --external 'effect/*' \
-  --external 'fuzzysort' \
-  --external 'remeda'
+./node_modules/bun/bin/bun.exe test/e2e/fixtures/opencode-host/build.mjs <path-to-opencode-v2.5.1-checkout>
 ```
 
-The entry module re-exports the host providers and helpers used by the fixture
-(`ConfigProvider`, `resolveConfig`, `DialogProvider`, `useDialog`,
-`PanelProvider`, `PanelHost`, `usePanel`, `ThemeProvider`, `useThemes`,
-`ToastProvider`, `useToast`, `ClipboardProvider`, `Keymap`, `PluginBoundary`,
-`PluginSlotProvider`, `Slot`, `resolveSlots`, `createPluginContext`, and
-`InteractivityProvider`) from their `packages/tui/src` modules. The fixture
-imports only the symbols declared in `host.d.ts`; additional exports from the
-same upstream modules remain in the bundle.
+If `bun` is on your `PATH`, the same script is runnable as:
+
+```sh
+bun test/e2e/fixtures/opencode-host/build.mjs <path-to-opencode-v2.5.1-checkout>
+```
+
+The fixture imports `@opencode/client` directly, so it is declared as a direct
+`devDependency` in `plugin/package.json` rather than relying on the transitive
+dependency from `@opencode/plugin`.

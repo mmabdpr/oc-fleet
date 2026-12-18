@@ -36,6 +36,7 @@
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@lydell/node-pty": "^1.2.0-beta.19",
+    "@opencode/client": "^2.5.1",
     "@opencode/theme": "^2.5.1",
     "@opentui/core": "^0.9.13",
     "@opentui/keymap": "^0.9.13",
