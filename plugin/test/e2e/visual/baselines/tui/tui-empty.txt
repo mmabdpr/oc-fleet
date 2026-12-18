@@ -1,0 +1,43 @@
+                                                                                                                                [ host panel: panel ]
+ Fleet board  [ view: panel ]  [ close ]  /repo
+
+
+ [ tick ]  [ pause ]
+
+ distribution ▄▄▄▄▄▄▄   ready 0 · review 0 · blocked 0
+   Ready     ░░░░░░░░░░░░ 0
+   Review    ░░░░░░░░░░░░ 0
+   Blocked   ░░░░░░░░░░░░ 0
+   Cancelled ░░░░░░░░░░░░ 0
+ quota healthy
+ capacity unknown
+ needs tick: no
+
+ [ refresh ] [ actions ] [ filter ] [ fleet actions ] [ sync: on ]
+
+ ┌────────────────────────────────┐ ┌────────────────────────────────┐ ┌────────────────────────────────┐ ┌────────────────────────────────┐ ┌───────
+ │ Backlog            ↓ Changed 0 │ │ Ready              ↓ Changed 0 │ │ Doing              ↓ Changed 0 │ │ Review             ↓ Changed 0 │ │ Blocke
+ │ —                              │ │ —                              │ │ —                              │ │ —                              │ │ —
+ └────────────────────────────────┘ └────────────────────────────────┘ └────────────────────────────────┘ └────────────────────────────────┘ └───────
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ██████████████████████████████████████████████████████████████████████████████▌
+
+ ↑↓ task · ←→ lane · enter open  a actions · r refresh · / filter  v view · esc close  click also works · wheel scrolls

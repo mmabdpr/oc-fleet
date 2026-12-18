@@ -49,6 +49,8 @@ export type DesktopGuiHost = {
     attribute(key: string, name: string): Promise<string | null>
     rect(key: string): Promise<DesktopGuiPoint & { width: number; height: number }>
     cardOrder(columnId: string): Promise<string[]>
+    evaluate<T>(expression: string): Promise<T>
+    screenshot(): Promise<string>
     pressKey(key: string): Promise<void>
     releaseKey(key: string): Promise<void>
     clickKey(key: string): Promise<void>
@@ -473,6 +475,22 @@ export async function launchChromeGuiHost(options: ChromeHostOptions = {}): Prom
                 return evaluate<string[]>(
                     `(() => { const col = document.querySelector(${JSON.stringify(selectorFor(`fleet-column-${columnId}`))}); if (!col) return []; return Array.from(col.querySelectorAll("[data-key]")).map((el) => el.getAttribute("data-key") || "").filter((key) => /^fleet-card-T-\\d+$/.test(key)).map((key) => key.slice("fleet-card-".length)); })()`,
                 )
+            },
+            async evaluate<T>(expression: string) {
+                return evaluate<T>(expression)
+            },
+            async screenshot() {
+                const size = await evaluate<{ width: number; height: number }>(
+                    "({ width: Math.max(document.documentElement.scrollWidth, document.documentElement.clientWidth), height: Math.max(document.documentElement.scrollHeight, document.documentElement.clientHeight) })",
+                )
+                const result = await send("Page.captureScreenshot", {
+                    format: "png",
+                    captureBeyondViewport: true,
+                    clip: { x: 0, y: 0, width: size.width, height: size.height, scale: 1 },
+                })
+                const data = result.data
+                if (typeof data !== "string") throw new Error("browser screenshot failed")
+                return data
             },
             async pressKey(key) {
                 const point = await center(key)

@@ -31,6 +31,7 @@ export type TuiTerminalHost = {
 export type TuiTerminalHostOptions = {
     cols?: number
     rows?: number
+    state?: "populated" | "empty" | "loading" | "error" | "blocked"
     timeoutMs?: number
     gracefulExitMs?: number
     forceKillMs?: number
@@ -70,13 +71,19 @@ function pluginRoot(): string {
     return resolve(dirname(fileURLToPath(import.meta.url)), "../../..")
 }
 
-function childEnvironment(cols: number, rows: number, statePath?: string): Record<string, string | undefined> {
+function childEnvironment(
+    cols: number,
+    rows: number,
+    state: string,
+    statePath?: string,
+): Record<string, string | undefined> {
     const env: Record<string, string | undefined> = {
         ...process.env,
         TERM: "xterm-256color",
         COLORTERM: "truecolor",
         TUI_HOST_COLS: String(cols),
         TUI_HOST_ROWS: String(rows),
+        TUI_HOST_STATE: state,
     }
     if (statePath) env.TUI_HOST_STATE_PATH = statePath
     return env
@@ -97,6 +104,7 @@ export async function launchTuiHost(
 ): Promise<TuiTerminalHost> {
     const cols = options.cols ?? DEFAULT_COLS
     const rows = options.rows ?? DEFAULT_ROWS
+    const state = options.state ?? "populated"
     const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
     const gracefulExitMs = options.gracefulExitMs ?? DEFAULT_GRACEFUL_EXIT_MS
     const forceKillMs = options.forceKillMs ?? DEFAULT_FORCE_KILL_MS
@@ -120,7 +128,7 @@ export async function launchTuiHost(
             command: bunBinary,
             args: ["--preload", "@opentui/solid/preload", fixture],
             cwd: root,
-            env: childEnvironment(cols, rows, options.statePath),
+            env: childEnvironment(cols, rows, state, options.statePath),
             cols,
             rows,
         })

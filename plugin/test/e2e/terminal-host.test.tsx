@@ -110,6 +110,7 @@ async function launchWithFakes(
     options: {
         cols?: number
         rows?: number
+        state?: "populated" | "empty" | "loading" | "error" | "blocked"
         gracefulExitMs?: number
         forceKillMs?: number
         statePath?: string
@@ -191,6 +192,7 @@ describe("terminal host orchestration (collaboration tests)", () => {
             expect(spawnOptions!.env.TERM).toBe("xterm-256color")
             expect(spawnOptions!.env.TUI_HOST_COLS).toBe("80")
             expect(spawnOptions!.env.TUI_HOST_ROWS).toBe("24")
+            expect(spawnOptions!.env.TUI_HOST_STATE).toBe("populated")
             expect(spawnOptions!.cols).toBe(80)
             expect(spawnOptions!.rows).toBe(24)
             expect(screenSize).toEqual({ cols: 80, rows: 24 })
@@ -211,6 +213,35 @@ describe("terminal host orchestration (collaboration tests)", () => {
             expect(setup.spawnOptions()?.env.TUI_HOST_STATE_PATH).toBe(statePath)
         } finally {
             await setup.host.dispose()
+        }
+    })
+
+    it("passes the requested board fixture state to the terminal host", async () => {
+        // Arrange
+        const fakeProcess = createFakeProcess()
+        const fakeScreen = createFakeScreen()
+        let spawnOptions: TerminalSpawnOptions | undefined
+
+        // Act
+        const host = await launchTuiHost(
+            { state: "blocked" },
+            {
+                spawnProcess: async (options) => {
+                    spawnOptions = options
+                    return fakeProcess.process
+                },
+                createScreen: (_size, writeResponse) => {
+                    fakeScreen.setResponseWriter(writeResponse)
+                    return fakeScreen.screen
+                },
+            },
+        )
+
+        // Assert
+        try {
+            expect(spawnOptions?.env.TUI_HOST_STATE).toBe("blocked")
+        } finally {
+            await host.dispose()
         }
     })
 

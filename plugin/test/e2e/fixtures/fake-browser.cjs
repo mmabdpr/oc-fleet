@@ -15,7 +15,7 @@ if (mode === "stderr-silent") {
 const args = process.argv.slice(2)
 const portArg = args.find((arg) => arg.startsWith("--remote-debugging-port="))
 const port = Number(portArg ? portArg.split("=")[1] : 0)
-const cdpModes = ["cdp-error", "cdp-host", "no-response", "close-on-command"]
+const cdpModes = ["cdp-error", "cdp-host", "cdp-bad-screenshot", "no-response", "close-on-command"]
 if (mode === "silent" || mode === "stderr-silent") {
     setInterval(() => {}, 1000)
 } else {
@@ -74,6 +74,9 @@ if (mode === "silent" || mode === "stderr-silent") {
             }
             if (expression.includes("globalThis.__fleetHost && globalThis.__fleetHost.error")) {
                 return { result: { value: currentUrl.includes("mode=error") ? "test host error" : "" } }
+            }
+            if (expression.includes("document.documentElement.scrollWidth")) {
+                return { result: { value: { width: 1280, height: 900 } } }
             }
             const key = selectorKey(expression)
             if (expression.includes("querySelectorAll")) {
@@ -168,7 +171,10 @@ if (mode === "silent" || mode === "stderr-silent") {
                     return
                 }
                 if (method === "Page.captureScreenshot") {
-                    respond(socket, { id, result: { data: "iVBORw0KGgo=" } })
+                    respond(socket, {
+                        id,
+                        result: mode === "cdp-bad-screenshot" ? {} : { data: "iVBORw0KGgo=" },
+                    })
                     return
                 }
                 respond(socket, { id, error: { message: `unsupported CDP method: ${method}` } })

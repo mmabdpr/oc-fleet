@@ -2408,6 +2408,55 @@ describe("Desktop GUI browser adapter contract (fake CDP host)", () => {
         // Assert
         await expect(press).rejects.toThrow("browser element not found: missing-key")
     })
+
+    it("evaluates expressions in the page", async () => {
+        // Arrange
+        const expression = "globalThis.__fleetHost && globalThis.__fleetHost.ready === true"
+
+        // Act
+        const value = await host.evaluate<boolean>(expression)
+
+        // Assert
+        expect(value).toBe(true)
+    })
+
+    it("captures a PNG screenshot through CDP", async () => {
+        // Arrange
+        const expected = "iVBORw0KGgo="
+
+        // Act
+        const data = await host.screenshot()
+
+        // Assert
+        expect(data).toBe(expected)
+    })
+})
+
+describe("Desktop GUI browser screenshot failure contract", () => {
+    let host: DesktopGuiHost
+
+    beforeAll(async () => {
+        host = await launchWithMode("cdp-bad-screenshot", {
+            executable: fakeBrowser,
+            timeoutMs: 5000,
+            commandTimeoutMs: 5000,
+        })
+    }, launchTestTimeout)
+
+    afterAll(async () => {
+        await host.close()
+    })
+
+    it("rejects a screenshot response without PNG data", async () => {
+        // Arrange
+        const capture = () => host.screenshot()
+
+        // Act
+        const screenshot = capture()
+
+        // Assert
+        await expect(screenshot).rejects.toThrow("browser screenshot failed")
+    })
 })
 
 describe("Desktop GUI browser adapter failure classes", () => {
