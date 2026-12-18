@@ -64,6 +64,11 @@ function fakeDetailPorts(calls: string[]): DetailCommandPorts {
         back: () => calls.push("back"),
         actions: () => calls.push("actions"),
         scroll: (delta) => calls.push(`scroll:${delta}`),
+        previousAttachment: () => calls.push("previousAttachment"),
+        nextAttachment: () => calls.push("nextAttachment"),
+        addAttachment: () => calls.push("addAttachment"),
+        openAttachment: () => calls.push("openAttachment"),
+        removeAttachment: () => calls.push("removeAttachment"),
     }
 }
 
@@ -74,6 +79,13 @@ function fakeBoardPorts(calls: string[]): BoardCommandPorts {
         open: () => calls.push("open"),
         actions: () => calls.push("actions"),
         refresh: () => calls.push("refresh"),
+        tick: () => calls.push("tick"),
+        togglePause: () => calls.push("togglePause"),
+        sort: () => calls.push("sort"),
+        direction: () => calls.push("direction"),
+        sync: () => calls.push("sync"),
+        loop: () => calls.push("loop"),
+        coordinator: () => calls.push("coordinator"),
         filter: () => calls.push("filter"),
         close: () => calls.push("close"),
         toggleView: () => calls.push("toggleView"),
@@ -301,11 +313,16 @@ test("detail commands keep their ids and movement bindings", () => {
             "oc-fleet.detail.down",
             "oc-fleet.detail.pageup",
             "oc-fleet.detail.pagedown",
+            "oc-fleet.detail.attachment-prev",
+            "oc-fleet.detail.attachment-next",
+            "oc-fleet.detail.attachment-add",
+            "oc-fleet.detail.attachment-open",
+            "oc-fleet.detail.attachment-remove",
         ],
     )
     assert.deepEqual(
         commands.map((command) => command.bind),
-        ["escape", "backspace", "b", "a", "up", "down", "pageup", "pagedown"],
+        ["escape", "backspace", "b", "a", "up", "down", "pageup", "pagedown", "[", "]", "u", "o", "x"],
     )
 })
 
@@ -381,6 +398,51 @@ test("pagedown scrolls the detail one page", () => {
     assert.deepEqual(calls, ["scroll:8"])
 })
 
+test("left bracket selects the previous attachment", () => {
+    const calls: string[] = []
+    const command = detailCommands(fakeDetailPorts(calls)).find((item) => item.bind === "[")!
+
+    command.run()
+
+    assert.deepEqual(calls, ["previousAttachment"])
+})
+
+test("right bracket selects the next attachment", () => {
+    const calls: string[] = []
+    const command = detailCommands(fakeDetailPorts(calls)).find((item) => item.bind === "]")!
+
+    command.run()
+
+    assert.deepEqual(calls, ["nextAttachment"])
+})
+
+test("u adds an attachment", () => {
+    const calls: string[] = []
+    const command = detailCommands(fakeDetailPorts(calls)).find((item) => item.bind === "u")!
+
+    command.run()
+
+    assert.deepEqual(calls, ["addAttachment"])
+})
+
+test("o opens the selected attachment", () => {
+    const calls: string[] = []
+    const command = detailCommands(fakeDetailPorts(calls)).find((item) => item.bind === "o")!
+
+    command.run()
+
+    assert.deepEqual(calls, ["openAttachment"])
+})
+
+test("x removes the selected attachment", () => {
+    const calls: string[] = []
+    const command = detailCommands(fakeDetailPorts(calls)).find((item) => item.bind === "x")!
+
+    command.run()
+
+    assert.deepEqual(calls, ["removeAttachment"])
+})
+
 test("board commands keep their ids and key bindings", () => {
     const calls: string[] = []
 
@@ -396,6 +458,13 @@ test("board commands keep their ids and key bindings", () => {
             "oc-fleet.board.open",
             "oc-fleet.board.actions",
             "oc-fleet.board.refresh",
+            "oc-fleet.board.tick",
+            "oc-fleet.board.pause",
+            "oc-fleet.board.sort",
+            "oc-fleet.board.direction",
+            "oc-fleet.board.sync",
+            "oc-fleet.board.loop",
+            "oc-fleet.board.coordinator",
             "oc-fleet.board.filter",
             "oc-fleet.board.close",
             "oc-fleet.board.view",
@@ -404,7 +473,7 @@ test("board commands keep their ids and key bindings", () => {
     )
     assert.deepEqual(
         commands.map((command) => command.bind),
-        ["up", "down", "left", "right", "enter", "a", "r", "/", "escape", "v", "?"],
+        ["up", "down", "left", "right", "enter", "a", "r", "t", "p", "s", "d", "y", "l", "c", "/", "escape", "v", "?"],
     )
 })
 
@@ -469,6 +538,69 @@ test("r refreshes the board", () => {
     command.run()
 
     assert.deepEqual(calls, ["refresh"])
+})
+
+test("t runs a tick", () => {
+    const calls: string[] = []
+    const command = boardCommands(fakeBoardPorts(calls)).find((item) => item.bind === "t")!
+
+    command.run()
+
+    assert.deepEqual(calls, ["tick"])
+})
+
+test("p pauses or resumes auto ticks", () => {
+    const calls: string[] = []
+    const command = boardCommands(fakeBoardPorts(calls)).find((item) => item.bind === "p")!
+
+    command.run()
+
+    assert.deepEqual(calls, ["togglePause"])
+})
+
+test("s opens the column sort picker", () => {
+    const calls: string[] = []
+    const command = boardCommands(fakeBoardPorts(calls)).find((item) => item.bind === "s")!
+
+    command.run()
+
+    assert.deepEqual(calls, ["sort"])
+})
+
+test("d flips the column sort direction", () => {
+    const calls: string[] = []
+    const command = boardCommands(fakeBoardPorts(calls)).find((item) => item.bind === "d")!
+
+    command.run()
+
+    assert.deepEqual(calls, ["direction"])
+})
+
+test("y toggles sort sync", () => {
+    const calls: string[] = []
+    const command = boardCommands(fakeBoardPorts(calls)).find((item) => item.bind === "y")!
+
+    command.run()
+
+    assert.deepEqual(calls, ["sync"])
+})
+
+test("l opens the loop session", () => {
+    const calls: string[] = []
+    const command = boardCommands(fakeBoardPorts(calls)).find((item) => item.bind === "l")!
+
+    command.run()
+
+    assert.deepEqual(calls, ["loop"])
+})
+
+test("c opens the coordinator session", () => {
+    const calls: string[] = []
+    const command = boardCommands(fakeBoardPorts(calls)).find((item) => item.bind === "c")!
+
+    command.run()
+
+    assert.deepEqual(calls, ["coordinator"])
 })
 
 test("slash opens the filter prompt", () => {

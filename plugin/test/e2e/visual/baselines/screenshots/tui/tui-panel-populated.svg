@@ -22,27 +22,27 @@
 <text x="12" y="350" xml:space="preserve"> │ Backlog            ↓ Changed 3 │ │ Ready              ↓ Changed 3 │ │ Doing              ↓ Changed 0 │ │ Review             ↓ Changed 0 │ │ Blocke</text>
 <text x="12" y="368" xml:space="preserve"> │┌──────────────────────────────┐│ │┌──────────────────────────────┐│ │ —                              │ │ —                              │ │ —</text>
 <text x="12" y="386" xml:space="preserve"> ││ T-0102  Backlog beta         ││ ││ T-0202  Ready beta           ││ │                                │ │                                │ │</text>
-<text x="12" y="404" xml:space="preserve"> ││ P30 · S/standard             ││ ││ P30 · S/standard             ││ │                                │ │                                │ │</text>
+<text x="12" y="404" xml:space="preserve"> ││ P30 · S · standard           ││ ││ P30 · S · standard           ││ │                                │ │                                │ │</text>
 <text x="12" y="422" xml:space="preserve"> ││ backlog                      ││ ││ ready                        ││ │                                │ │                                │ │</text>
 <text x="12" y="440" xml:space="preserve"> │└──────────────────────────────┘│ │└──────────────────────────────┘│ │                                │ │                                │ │</text>
 <text x="12" y="458" xml:space="preserve"> │┌──────────────────────────────┐│ │┌──────────────────────────────┐│ │                                │ │                                │ │</text>
-<text x="12" y="476" xml:space="preserve"> ││ T-0103  Backlog gamma        ││ ││ T-0203  Ready gamma          ││ │                                │ │                                │ │</text>
-<text x="12" y="494" xml:space="preserve"> ││ P20 · S/standard             ││ ││ P20 · S/standard             ││ │                                │ │                                │ │</text>
-<text x="12" y="512" xml:space="preserve"> ││ backlog                      ││ ││ ready                        ││ │                                │ │                                │ │</text>
-<text x="12" y="530" xml:space="preserve"> │└──────────────────────────────┘│ │└──────────────────────────────┘│ │                                │ │                                │ │</text>
-<text x="12" y="548" xml:space="preserve"> │┌──────────────────────────────┐│ │┌──────────────────────────────┐│ │                                │ │                                │ │</text>
-<text x="12" y="566" xml:space="preserve"> ││ T-0101  Backlog alpha        ││ ││ T-0201  Ready alpha          ││ │                                │ │                                │ │</text>
-<text x="12" y="584" xml:space="preserve"> ││ P10 · S/standard             ││ ││ P10 · S/standard             ││ │                                │ │                                │ │</text>
-<text x="12" y="602" xml:space="preserve"> ││ backlog                      ││ ││ ready                        ││ │                                │ │                                │ │</text>
-<text x="12" y="620" xml:space="preserve"> │└──────────────────────────────┘│ │└──────────────────────────────┘│ │                                │ │                                │ │</text>
-<text x="12" y="638" xml:space="preserve"> └────────────────────────────────┘ └────────────────────────────────┘ └────────────────────────────────┘ └────────────────────────────────┘ └───────</text>
-<text x="12" y="656" xml:space="preserve"></text>
+<text x="12" y="476" xml:space="preserve"> ││ T-0103  Backlog gamma with … ││ ││ T-0203  Ready gamma          ││ │                                │ │                                │ │</text>
+<text x="12" y="494" xml:space="preserve"> ││ P20 · S · standard · @coord… ││ ││ P20 · S · standard           ││ │                                │ │                                │ │</text>
+<text x="12" y="512" xml:space="preserve"> ││ #42-with-a-very-long-sync-r… ││ ││ ready                        ││ │                                │ │                                │ │</text>
+<text x="12" y="530" xml:space="preserve"> ││ owner coordinator-with-a-lo… ││ │└──────────────────────────────┘│ │                                │ │                                │ │</text>
+<text x="12" y="548" xml:space="preserve"> │└──────────────────────────────┘│ │┌──────────────────────────────┐│ │                                │ │                                │ │</text>
+<text x="12" y="566" xml:space="preserve"> │┌──────────────────────────────┐│ ││ T-0201  Ready alpha          ││ │                                │ │                                │ │</text>
+<text x="12" y="584" xml:space="preserve"> ││ T-0101  Backlog alpha        ││ ││ P10 · S · standard           ││ │                                │ │                                │ │</text>
+<text x="12" y="602" xml:space="preserve"> ││ P10 · S · standard           ││ ││ ready                        ││ │                                │ │                                │ │</text>
+<text x="12" y="620" xml:space="preserve"> ││ backlog                      ││ │└──────────────────────────────┘│ │                                │ │                                │ │</text>
+<text x="12" y="638" xml:space="preserve"> │└──────────────────────────────┘│ │                                │ │                                │ │                                │ │</text>
+<text x="12" y="656" xml:space="preserve"> └────────────────────────────────┘ └────────────────────────────────┘ └────────────────────────────────┘ └────────────────────────────────┘ └───────</text>
 <text x="12" y="674" xml:space="preserve"></text>
 <text x="12" y="692" xml:space="preserve"></text>
 <text x="12" y="710" xml:space="preserve"></text>
 <text x="12" y="728" xml:space="preserve"></text>
 <text x="12" y="746" xml:space="preserve"> ██████████████████████████████████████████████████████████████████████████████▌</text>
 <text x="12" y="764" xml:space="preserve"></text>
-<text x="12" y="782" xml:space="preserve"> ↑↓ task · ←→ lane · enter open  a actions · r refresh · / filter  v view · esc close  click also works · wheel scrolls</text>
+<text x="12" y="782" xml:space="preserve"> ↑↓ task · ←→ lane · enter open · a actions  r refresh/check again · / filter · v view · esc close  /fleet maintenance · /fleet sync</text>
 </g>
 </svg>

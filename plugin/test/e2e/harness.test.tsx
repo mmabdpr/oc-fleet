@@ -651,7 +651,11 @@ const queryCases: readonly QueryCase[] = [
         expected: [
             { id: "T-0101", title: "Backlog alpha", status: "backlog" },
             { id: "T-0102", title: "Backlog beta", status: "backlog" },
-            { id: "T-0103", title: "Backlog gamma", status: "backlog" },
+            {
+                id: "T-0103",
+                title: "Backlog gamma with an intentionally long descriptive title",
+                status: "backlog",
+            },
             { id: "T-0201", title: "Ready alpha", status: "ready" },
             { id: "T-0202", title: "Ready beta", status: "ready" },
             { id: "T-0203", title: "Ready gamma", status: "ready" },
@@ -794,6 +798,122 @@ describe("deterministic board data port (state-based unit tests)", () => {
 
         // Assert
         expect(result).toEqual(expected)
+    })
+
+    it("adds an attachment with supplied metadata", () => {
+        // Arrange
+        const port = createBoardDataPort()
+
+        // Act
+        const result = port.call("attach_file", {
+            id: "T-0102",
+            file_name: "report.txt",
+            media_type: "text/plain",
+            content: "aGVsbG8=",
+        })
+
+        // Assert
+        expect(result).toEqual({
+            id: "A-T-0102-added-1",
+            task_id: "T-0102",
+            original_file_name: "report.txt",
+            display_name: "report.txt",
+            media_type: "text/plain",
+            byte_size: 5,
+            sha256: `${"0".repeat(63)}1`,
+            created_at: "2026-01-05T00:00:00Z",
+            storage_path: "attachments/T-0102/A-T-0102-added-1-report.txt",
+        })
+    })
+
+    it("falls back to deterministic defaults when attach_file params are missing", () => {
+        // Arrange
+        const port = createBoardDataPort()
+
+        // Act
+        const result = port.call("attach_file", {})
+
+        // Assert
+        expect(result).toEqual({
+            id: "A--added-1",
+            task_id: "",
+            original_file_name: "attachment.bin",
+            display_name: "attachment.bin",
+            media_type: "application/octet-stream",
+            byte_size: 0,
+            sha256: `${"0".repeat(63)}1`,
+            created_at: "2026-01-05T00:00:00Z",
+            storage_path: "attachments//A--added-1-attachment.bin",
+        })
+    })
+
+    it("shows an added attachment in the task detail", () => {
+        // Arrange
+        const port = createBoardDataPort()
+        port.call("attach_file", {
+            id: "T-0102",
+            file_name: "report.txt",
+            media_type: "text/plain",
+            content: "aGVsbG8=",
+        })
+
+        // Act
+        const result = port.call("show", { id: "T-0102" })
+
+        // Assert
+        expect(result).toMatchObject({
+            id: "T-0102",
+            attachment_count: 3,
+            attachments: [
+                { id: "A-0102-1" },
+                { id: "A-0102-2" },
+                { id: "A-T-0102-added-1", display_name: "report.txt" },
+            ],
+        })
+    })
+
+    it("removes an attachment entry", () => {
+        // Arrange
+        const port = createBoardDataPort()
+
+        // Act
+        const result = port.call("remove_attachment", {
+            id: "T-0102",
+            attachment_id: "A-0102-2",
+        })
+
+        // Assert
+        expect(result).toEqual({})
+    })
+
+    it("shows remaining attachments after removing one", () => {
+        // Arrange
+        const port = createBoardDataPort()
+        port.call("remove_attachment", { id: "T-0102", attachment_id: "A-0102-2" })
+
+        // Act
+        const result = port.call("show", { id: "T-0102" })
+
+        // Assert
+        expect(result).toMatchObject({
+            id: "T-0102",
+            attachment_count: 1,
+            attachments: [{ id: "A-0102-1" }],
+        })
+    })
+
+    it("returns empty bytes when opening an attachment", () => {
+        // Arrange
+        const port = createBoardDataPort()
+
+        // Act
+        const result = port.call("open_attachment", {
+            id: "T-0102",
+            attachment_id: "A-0102-1",
+        })
+
+        // Assert
+        expect(result).toEqual({ content_base64: "" })
     })
 })
 
