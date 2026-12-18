@@ -120,7 +120,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         }
 
         var record = existing is not null
-            ? ReconcileExistingDelivery(provider, existing, publicText, plan.BaseBranch)
+            ? ReconcileExistingDelivery(provider, existing, publicText, plan.BaseBranch).Record
             : (provider == "github"
                 ? CreateGithubPullRequest(task, branch, plan.BaseBranch, publicText)
                 : CreateGitlabMergeRequest(task, branch, plan.BaseBranch, publicText));
@@ -333,7 +333,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         }
 
         var publicText = PublicDelivery.Compose(task, _config, DeliveryConfigText());
-        var retargeted = ReconcileExistingDelivery(previous.Provider, previous, publicText, plan.BaseBranch);
+        var retargeted = ReconcileExistingDelivery(previous.Provider, previous, publicText, plan.BaseBranch).Record;
         PersistRetargetedState(task.Id, plan, head, actor);
         return retargeted with
         {
@@ -454,13 +454,17 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         var number = DeliveryNumber(record);
         var publicText = PublicDelivery.Compose(task, _config, DeliveryConfigText());
 
-        // Reused requests are rewritten before the merge so the squash subject
-        // and the published body both come from the sanitized text. The
-        // reconcile also moves the request onto the override base when one was
-        // set directly on the record without a Deliver rerun; otherwise it
-        // keeps the recorded base, matching the remote.
+        // Reused requests are reconciled before the merge: a missing or dirty
+        // title or body is rewritten from the sanitized text while a clean
+        // maintainer-edited field is preserved, and the squash subject is the
+        // resolved public title. The reconcile also moves the request onto the
+        // override base when one was set directly on the record without a
+        // Deliver rerun; otherwise it keeps the recorded base, matching the
+        // remote.
         var targetBase = DeliveryMergePolicy.TargetBase(record);
-        record = ReconcileExistingDelivery(record.Provider, record, publicText, targetBase);
+        var reconciled = ReconcileExistingDelivery(record.Provider, record, publicText, targetBase);
+        record = reconciled.Record;
+        publicText = reconciled.Text;
         // The provider now serves the reconciled base, so persist it before the
         // merge and the post-merge refresh read the same target.
         record = DeliveryStateCommands.Save(
@@ -921,12 +925,15 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
     }
 
     /// <summary>
-    /// Reused requests are rewritten with freshly composed public text so a
-    /// title or body left by an earlier delivery can never keep publishing an
-    /// internal value. A retarget also moves the request base in the same
-    /// command. Missing numbers or failed updates fail closed.
+    /// Reused requests are reconciled with clean composition and sanitization
+    /// while preserving a clean public title or body already on the request,
+    /// such as edits made by a maintainer, so a delivery rerun, refresh
+    /// retarget, or merge cannot overwrite them. Dirty or missing text is
+    /// replaced by freshly composed public text; a retarget also moves the
+    /// request base in the same command. Missing numbers or failed updates
+    /// fail closed.
     /// </summary>
-    private DeliveryRecord ReconcileExistingDelivery(
+    private (DeliveryRecord Record, PublicDeliveryText Text) ReconcileExistingDelivery(
         string provider,
         DeliveryRecord existing,
         PublicDeliveryText publicText,
@@ -939,26 +946,45 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
                 "delivery_unsafe");
         }
 
+        var sensitive = PublicDelivery.SensitiveValues(_config, DeliveryConfigText());
+        var rewriteTitle = !PublicDelivery.IsCleanPublicText(existing.RequestTitle, sensitive);
+        var rewriteBody = !PublicDelivery.IsCleanPublicText(existing.RequestBody, sensitive);
+        var published = new PublicDeliveryText(
+            rewriteTitle ? publicText.Title : existing.RequestTitle!,
+            rewriteBody ? publicText.Body : existing.RequestBody!);
+        var changeBase = !string.IsNullOrWhiteSpace(targetBase)
+            && !string.Equals(existing.BaseBranch, targetBase, StringComparison.Ordinal);
+        if (!rewriteTitle && !rewriteBody && !changeBase)
+        {
+            return (existing with
+            {
+                BaseBranch = targetBase,
+                RequestTitle = published.Title,
+                RequestBody = published.Body,
+            }, published);
+        }
+
         var id = number.ToString(CultureInfo.InvariantCulture);
         var arguments = provider == "github"
-            ? new List<string>
-            {
-                "pr", "edit", id,
-                "--title", publicText.Title,
-                "--body", publicText.Body,
-            }
-            : new List<string>
-            {
-                "mr", "update", id,
-                "--title", publicText.Title,
-                "--description", publicText.Body,
-            };
-        if (!string.IsNullOrWhiteSpace(targetBase)
-            && !string.Equals(existing.BaseBranch, targetBase, StringComparison.Ordinal))
+            ? new List<string> { "pr", "edit", id }
+            : new List<string> { "mr", "update", id };
+        if (rewriteTitle)
+        {
+            arguments.AddRange(["--title", published.Title]);
+        }
+
+        if (rewriteBody)
         {
             arguments.AddRange(provider == "github"
-                ? ["--base", targetBase]
-                : ["--target-branch", targetBase]);
+                ? ["--body", published.Body]
+                : ["--description", published.Body]);
+        }
+
+        if (changeBase)
+        {
+            arguments.AddRange(provider == "github"
+                ? ["--base", targetBase!]
+                : ["--target-branch", targetBase!]);
         }
 
         var edit = provider == "github"
@@ -971,9 +997,14 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
                 "delivery_unsafe");
         }
 
-        // The provider now serves the edited base, so callers must not keep
-        // merging against the stale recorded base.
-        return existing with { BaseBranch = targetBase };
+        // The provider now serves the edited base and reconciled public text,
+        // so callers must not keep merging against stale recorded values.
+        return (existing with
+        {
+            BaseBranch = targetBase,
+            RequestTitle = published.Title,
+            RequestBody = published.Body,
+        }, published);
     }
 
     /// <summary>
@@ -1032,7 +1063,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             "pr", "list",
             "--head", branch,
             "--state", "all",
-            "--json", "number,url,headRefOid,state,baseRefName",
+            "--json", "number,url,headRefOid,state,baseRefName,title,body",
             "--limit", "100");
         if (result.ExitCode != 0)
         {
@@ -1068,7 +1099,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             var existing = FindGithubPullRequest(branch);
             if (existing is not null)
             {
-                return ReconcileExistingDelivery("github", existing, publicText, baseBranch);
+                return ReconcileExistingDelivery("github", existing, publicText, baseBranch).Record;
             }
 
             throw new FleetException($"gh pr create failed: {result.Combined}", "delivery_create_failed");
@@ -1081,7 +1112,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             var existing = FindGithubPullRequest(branch);
             if (existing is not null)
             {
-                return ReconcileExistingDelivery("github", existing, publicText, baseBranch);
+                return ReconcileExistingDelivery("github", existing, publicText, baseBranch).Record;
             }
 
             throw new FleetException("gh pr create did not return a pull request URL", "delivery_create_failed");
@@ -1108,7 +1139,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         {
             "pr", "view", number.ToString(CultureInfo.InvariantCulture),
             "--json", "number,url,state,isDraft,reviewDecision,mergeable,mergeStateStatus,"
-                      + "statusCheckRollup,reviews,headRefOid,mergedAt,mergeCommit",
+                      + "statusCheckRollup,reviews,headRefOid,mergedAt,mergeCommit,title,body",
         };
         var result = Provider("gh", Root, [.. args]);
         if (result.ExitCode != 0)
@@ -1195,7 +1226,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             var existing = FindGitlabMergeRequest(branch);
             if (existing is not null)
             {
-                return ReconcileExistingDelivery("gitlab", existing, publicText, baseBranch);
+                return ReconcileExistingDelivery("gitlab", existing, publicText, baseBranch).Record;
             }
 
             throw new FleetException($"glab mr create failed: {result.Combined}", "delivery_create_failed");
@@ -1208,7 +1239,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             var existing = FindGitlabMergeRequest(branch);
             if (existing is not null)
             {
-                return ReconcileExistingDelivery("gitlab", existing, publicText, baseBranch);
+                return ReconcileExistingDelivery("gitlab", existing, publicText, baseBranch).Record;
             }
 
             throw new FleetException("glab mr create did not return a merge request URL", "delivery_create_failed");
@@ -1809,6 +1840,8 @@ internal static class DeliveryRefreshMapper
             ChangesRequested = changes,
             Mergeable = Text(item, "mergeable"),
             MergeState = Text(item, "mergeStateStatus"),
+            RequestTitle = Text(item, "title") ?? record.RequestTitle,
+            RequestBody = Text(item, "body") ?? record.RequestBody,
             Merged = merged,
             MergedAt = merged ? mergedAt ?? now() : null,
             MergeSha = mergeSha,
@@ -1859,6 +1892,8 @@ internal static class DeliveryRefreshMapper
                 ? "MERGEABLE"
                 : "UNKNOWN",
             MergeState = detailed,
+            RequestTitle = Text(item, "title") ?? record.RequestTitle,
+            RequestBody = Text(item, "description") ?? record.RequestBody,
             Merged = merged,
             MergedAt = Text(item, "merged_at"),
             MergeSha = mergedSha,
@@ -2011,6 +2046,8 @@ internal static class DeliveryRefreshMapper
             BaseBranch = Text(item, "baseRefName"),
             PullRequestNumber = Int(item, "number"),
             Url = Text(item, "url"),
+            RequestTitle = Text(item, "title"),
+            RequestBody = Text(item, "body"),
             HeadSha = Text(item, "headRefOid"),
             ReviewState = "pending",
             ChecksState = "pending",
@@ -2044,6 +2081,8 @@ internal static class DeliveryRefreshMapper
             BaseBranch = Text(item, "target_branch"),
             PullRequestNumber = Int(item, "iid"),
             Url = Text(item, "web_url"),
+            RequestTitle = Text(item, "title"),
+            RequestBody = Text(item, "description"),
             HeadSha = Text(item, "sha"),
             ReviewState = "pending",
             ChecksState = "pending",
