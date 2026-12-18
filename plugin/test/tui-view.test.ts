@@ -643,6 +643,30 @@ test("an empty sync reference falls back to the pull request for the card refere
     assert.equal(height, 6)
 })
 
+test("a whitespace-only sync reference is treated as no reference", () => {
+    // Arrange
+    const blank = task({ sync_reference: " \t " })
+
+    // Act
+    const reference = referenceFor(blank)
+    const height = taskCardHeight(blank)
+
+    // Assert
+    assert.deepEqual([reference, height], ["", 5])
+})
+
+test("a whitespace-only sync reference falls back to the pull request", () => {
+    // Arrange
+    const linked = task({ sync_reference: " \n ", delivery: { pull_request_number: 12 } })
+
+    // Act
+    const reference = referenceFor(linked)
+    const height = taskCardHeight(linked)
+
+    // Assert
+    assert.deepEqual([reference, height], ["PR #12", 6])
+})
+
 test("an unknown selection leaves the card scroll alone", () => {
     const top = selectedCardScrollTop([task()], "T-9999", 10, 0)
 

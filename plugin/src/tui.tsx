@@ -698,9 +698,9 @@ function BoardPanel(props: {
                     <box flexDirection="row" gap={2} flexWrap="wrap">
                         <text fg={muted}>{line("↑↓ task · ←→ lane · enter open · a actions")}</text>
                         <text fg={muted}>{line("r refresh/check again · / filter · v view · esc close")}</text>
+                        <text fg={muted}>{line("/fleet maintenance · /fleet sync")}</text>
                         <text fg={muted}>{line("t tick · p pause/resume · s sort · d direction · y sort sync")}</text>
                         <text fg={muted}>{line("l loop · c coordinator · click/wheel work")}</text>
-                        <text fg={muted}>{line("/fleet maintenance · /fleet sync")}</text>
                         <text fg={muted} onMouseDown={props.onClose}>
                             [ close ]
                         </text>

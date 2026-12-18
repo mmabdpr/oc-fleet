@@ -147,7 +147,9 @@ export function taskCardMeta(task: Pick<BoardTask, "priority" | "size" | "risk" 
 
 /** External reference shown on a card: the sync reference, else a pull request. */
 export function referenceFor(task: Pick<BoardTask, "sync_reference" | "delivery">): string {
-    return task.sync_reference || (task.delivery?.pull_request_number ? `PR #${task.delivery.pull_request_number}` : "")
+    const syncReference = task.sync_reference?.trim()
+    if (syncReference) return syncReference
+    return task.delivery?.pull_request_number ? `PR #${task.delivery.pull_request_number}` : ""
 }
 
 export function taskFlagLine(task: BoardTask): string {
