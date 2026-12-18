@@ -90,6 +90,7 @@ function startPlugin(
 }
 
 const props: PsychoscriptPanelProps = { sessionId: "ses_main", directory: "/repo" }
+type PanelWithSize = PsychoscriptPanelProps & { width: number; height: number }
 const routed: { id: string; directory: string } = { id: "ses_main", directory: "/repo" }
 const hostModule = loadPsychoscript<HostModule>(psychoscriptPath("host.js"))
 
@@ -382,6 +383,43 @@ test("a mobile panel render uses compact spacing", () => {
     // Assert
     assert.equal(node?.props.key, "fleet-panel")
     assert.equal(node?.props.pad, 8)
+})
+
+test("a panel render passes its width into responsive column geometry", () => {
+    // Arrange
+    const { panel } = startPlugin()
+    const viewFixture = createFakeView()
+    const sizedProps: PanelWithSize = { ...props, width: 623, height: 800 }
+
+    // Act
+    const node = panel.render(viewFixture.view, sizedProps)
+
+    // Assert
+    assert.deepEqual(viewFixture.memos, [{ key: "fleet-panel", version: "0:0:623" }])
+    assert.equal(node?.props.key, "fleet-panel")
+    assert.equal(node?.props.minW, 0)
+    assert.equal(node?.props.shrink, true)
+    assert.equal(node?.props.clip, true)
+    const columns = findUiNode(node, "fleet-columns")
+    assert.equal(columns?.props.wrap, true)
+    assert.equal(columns?.props.scrollX, undefined)
+    assert.equal(findUiNode(node, "fleet-column-backlog")?.props.w, 287)
+    assert.equal(findUiNode(node, "fleet-column-ready")?.props.w, 287)
+})
+
+test("a narrow panel render uses one full-width numeric column", () => {
+    // Arrange
+    const { panel } = startPlugin()
+    const viewFixture = createFakeView()
+    const narrowProps: PanelWithSize = { ...props, width: 360, height: 800 }
+
+    // Act
+    const node = panel.render(viewFixture.view, narrowProps)
+
+    // Assert
+    assert.equal(findUiNode(node, "fleet-column-backlog")?.props.w, 322)
+    assert.equal(findUiNode(node, "fleet-columns")?.props.wrap, true)
+    assert.equal(findUiNode(node, "fleet-columns")?.props.scrollX, undefined)
 })
 
 test("a panel render falls back to the last focused session directory when props are empty", async () => {
@@ -1082,6 +1120,9 @@ test("the popup dialog renderer shows the board model for the Inbox fallback", a
     assert.equal(viewFixture.memos[0]?.key, "fleet-panel")
     assert.equal(findUiNode(node, "fleet-title")?.text, "Fleet board")
     assert.equal(findUiNode(node, "fleet-directory")?.text, "/repo")
+    assert.equal(findUiNode(node, "fleet-columns")?.props.wrap, true)
+    assert.equal(findUiNode(node, "fleet-columns")?.props.scrollX, undefined)
+    assert.equal(findUiNode(node, "fleet-column-backlog")?.props.w, "48%")
 })
 
 test("the popup dialog renderer falls back to an empty session when data is missing", () => {
@@ -1558,6 +1599,10 @@ test("the host adapter renderBoard delegates to the @opencode/ui view adapter", 
 
     // Assert
     assert.equal(rendered?.props.key, "fleet-panel")
+    assert.equal(rendered?.props.minW, 0)
+    assert.equal(rendered?.props.shrink, true)
+    assert.equal(findUiNode(rendered, "fleet-columns")?.props.wrap, true)
+    assert.equal(findUiNode(rendered, "fleet-columns")?.props.scrollX, undefined)
     assert.deepEqual(viewFixture.memos, [{ key: "fleet-panel", version: "1:1" }])
 })
 

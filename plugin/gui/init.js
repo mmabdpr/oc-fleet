@@ -80,7 +80,7 @@ module.exports = plugin.defineWindow((ctx) => {
         }
     }
 
-    function render(view, props, placement) {
+    function render(view, props, placement, width) {
         const session = sessionFrom(props)
         const state = controller.state()
         const model = boardModelModule.boardModel(
@@ -89,6 +89,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 directory: session.directory,
                 sessionId: session.id,
                 placement,
+                width,
             },
             host.signal.version(),
         )
@@ -199,7 +200,7 @@ module.exports = plugin.defineWindow((ctx) => {
         icon: "window-analytics",
         order: 40,
         mobile: { title: "Fleet", order: 40, kind: "drawer", icon: "window-analytics" },
-        render: (view, props) => render(view, props, props.placement || "side"),
+        render: (view, props) => render(view, props, props.placement || "side", props.width),
         onFocus: (props) => {
             const session = sessionFrom(props)
             host.spawn(() => controller.focus(session))
