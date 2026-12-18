@@ -127,6 +127,18 @@ function sortedIds(tasks: BoardTask[], sort?: BoardSort): string[] {
     return model.sortTasks(tasks, sort).map((entry) => entry.id)
 }
 
+type LayoutGeometry = { columnsPerRow: number; columnWidth: number | string; gap: number; width: number }
+type LayoutModel = ReturnType<BoardModelModule["boardModel"]> & { layout: LayoutGeometry }
+type WidthState = BoardState & { width?: number }
+
+function widthState(overrides: Partial<WidthState> = {}): WidthState {
+    return { ...readyState(), ...overrides }
+}
+
+function boardLayoutModel(state: WidthState, signalVersion = 3): LayoutModel {
+    return model.boardModel(state, signalVersion) as LayoutModel
+}
+
 function projectSortState(state: BoardSortState): {
     sync: boolean
     active?: BoardSort
@@ -1631,6 +1643,104 @@ test("boardModel projects error, notice, busy, and custom loading text", () => {
     assert.equal(projected.busy, true)
     assert.equal(projected.loadingText, "Loading tasks…")
     assert.equal(projected.canAct, false)
+})
+
+test("boardModel projects two-column geometry at the reported side-panel width", () => {
+    // Arrange
+    const state = widthState({ width: 623 })
+
+    // Act
+    const projected = boardLayoutModel(state, 3)
+
+    // Assert
+    assert.equal(projected.version, "2:3:623")
+    assert.deepEqual(projected.layout, { columnsPerRow: 2, columnWidth: 287, gap: 8, width: 623 })
+    assert.equal(projected.columns.length, 7)
+})
+
+test("boardModel narrows a side panel to one full-width column", () => {
+    // Arrange
+    const state = widthState({ width: 360 })
+
+    // Act
+    const projected = boardLayoutModel(state, 3)
+
+    // Assert
+    assert.equal(projected.version, "2:3:360")
+    assert.deepEqual(projected.layout, { columnsPerRow: 1, columnWidth: 322, gap: 8, width: 360 })
+})
+
+test("boardModel expands a wide side panel to three columns", () => {
+    // Arrange
+    const state = widthState({ width: 900 })
+
+    // Act
+    const projected = boardLayoutModel(state, 3)
+
+    // Assert
+    assert.equal(projected.version, "2:3:900")
+    assert.deepEqual(projected.layout, { columnsPerRow: 3, columnWidth: 280, gap: 8, width: 900 })
+})
+
+test("boardModel caps very wide side panels at four columns", () => {
+    // Arrange
+    const state = widthState({ width: 2000 })
+
+    // Act
+    const projected = boardLayoutModel(state, 3)
+
+    // Assert
+    assert.equal(projected.version, "2:3:2000")
+    assert.deepEqual(projected.layout, { columnsPerRow: 4, columnWidth: 483, gap: 8, width: 2000 })
+})
+
+test("boardModel clamps a tiny panel width to one one-point column", () => {
+    // Arrange
+    const state = widthState({ width: 20 })
+
+    // Act
+    const projected = boardLayoutModel(state, 3)
+
+    // Assert
+    assert.equal(projected.version, "2:3:20")
+    assert.deepEqual(projected.layout, { columnsPerRow: 1, columnWidth: 1, gap: 8, width: 20 })
+})
+
+test("boardModel ignores a non-positive panel width and uses percentage fallback columns", () => {
+    // Arrange
+    const state = widthState({ width: -10 })
+
+    // Act
+    const projected = boardLayoutModel(state, 3)
+
+    // Assert
+    assert.equal(projected.version, "2:3")
+    assert.deepEqual(projected.layout, { columnsPerRow: 2, columnWidth: "48%", gap: 8, width: 0 })
+})
+
+test("boardModel falls back to percentage columns when panel width is absent", () => {
+    // Arrange
+    const state = widthState()
+
+    // Act
+    const projected = boardLayoutModel(state, 3)
+
+    // Assert
+    assert.equal(projected.version, "2:3")
+    assert.deepEqual(projected.layout, { columnsPerRow: 2, columnWidth: "48%", gap: 8, width: 0 })
+})
+
+test("boardModel keeps mobile placement single-column full-width even with a panel width", () => {
+    // Arrange
+    const state = widthState({ placement: "mobile", width: 623 })
+
+    // Act
+    const projected = boardLayoutModel(state, 3)
+
+    // Assert
+    assert.equal(projected.version, "2:3")
+    assert.equal(projected.compact, true)
+    assert.deepEqual(projected.layout, { columnsPerRow: 1, columnWidth: "full", gap: 8, width: 0 })
 })
 
 const parityTasks = [
