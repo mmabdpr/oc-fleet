@@ -2364,6 +2364,51 @@ describe("Desktop GUI browser fixture host adapter contract", () => {
             fixture.close()
         }
     })
+
+    it("preserves keyed fixture elements across re-renders", async () => {
+        // Arrange
+        const fixture = await bootFixtureHost(server)
+        try {
+            const command = await waitForFixtureElement(fixture.browser, '[data-key="host-command-open"]')
+
+            // Act
+            fixture.browser.__fleetHost!.toast.Show({ title: "Saved" })
+
+            // Assert
+            expect(fixture.browser.document.querySelector('[data-key="host-command-open"]')).toBe(command)
+            expect(fixture.browser.document.querySelector('[data-key="host-toast"]')?.textContent).toBe("Saved")
+        } finally {
+            fixture.close()
+        }
+    })
+
+    it("keeps reused fixture controls interactive after a re-render", async () => {
+        // Arrange
+        const fixture = await bootFixtureHost(server)
+        try {
+            const open = (await waitForFixtureElement(
+                fixture.browser,
+                '[data-key="host-command-open"]',
+            )) as HTMLButtonElement
+            open.click()
+            await waitForFixtureElement(fixture.browser, '[data-key="fleet-card-T-0101"]')
+            const toggle = (await waitForFixtureElement(
+                fixture.browser,
+                '[data-key="fleet-sort-link"]',
+            )) as HTMLButtonElement
+            const before = toggle.textContent
+            fixture.browser.__fleetHost!.toast.Show({ title: "Saved" })
+
+            // Act
+            toggle.click()
+
+            // Assert
+            expect(fixture.browser.document.querySelector('[data-key="fleet-sort-link"]')).toBe(toggle)
+            expect(toggle.textContent).not.toBe(before)
+        } finally {
+            fixture.close()
+        }
+    })
 })
 
 const fakeBrowser = join(process.cwd(), "test/e2e/fixtures/fake-browser.cjs")
