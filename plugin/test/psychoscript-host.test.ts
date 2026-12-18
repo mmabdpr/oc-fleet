@@ -507,7 +507,7 @@ test("window disposal clears the background refresh timer", () => {
     assert.equal(task.delays[0]?.cancelled, true)
 })
 
-test("the background timer schedules a guarded refresh task", async () => {
+test("the background timer reloads board state through query ports without ensure", async () => {
     // Arrange
     const fixture = createPsychoscriptHostFixture({ routed, tabs: [{ sessionId: "ses_main" }] })
     const { task } = await startedPlugin(fixture)
@@ -518,9 +518,11 @@ test("the background timer schedules a guarded refresh task", async () => {
     await task.runAll()
 
     // Assert
-    assert.equal(rpcMethods(fixture).includes("ensure"), true)
-    assert.equal(rpcMethods(fixture).includes("board_tasks"), true)
-    assert.equal(rpcMethods(fixture).includes("status"), true)
+    const methods = rpcMethods(fixture)
+    assert.equal(methods.includes("ensure"), false)
+    assert.equal(methods.includes("board_tasks"), true)
+    assert.equal(methods.includes("status"), true)
+    assert.equal(methods.includes("loop"), true)
 })
 
 test("running the focus refresh ensures the workspace then loads board state through query ports", async () => {

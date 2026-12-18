@@ -119,6 +119,7 @@ function createBoardHarness(options: HarnessOptions = {}) {
         pause: [] as string[],
         resume: [] as string[],
         query: [] as QueryCall[],
+        loop: [] as string[],
         command: [] as CommandCall[],
         notify: [] as Array<{ text: string; variant: string }>,
         prompts: [] as BoardDialogPrompt[],
@@ -135,7 +136,8 @@ function createBoardHarness(options: HarnessOptions = {}) {
 
     const bridge: BoardControllerPorts["bridge"] = {
         query: {
-            async loop(_root) {
+            async loop(root) {
+                calls.loop.push(root)
                 if (config.queryErrors.loop) throw config.queryErrors.loop
                 if (!config.loop) return null
                 return {
@@ -580,27 +582,45 @@ test("backgroundRefresh skips an uninitialized missing board", async () => {
     assert.deepEqual(harness.calls.ensure, [])
 })
 
-test("backgroundRefresh reloads a focused ready workspace", async () => {
+test("backgroundRefresh reloads a focused ready workspace through query ports without ensure", async () => {
     // Arrange
     const harness = await readyHarness()
     harness.calls.ensure.length = 0
     harness.calls.query.length = 0
+    harness.calls.loop.length = 0
 
     // Act
     const state = await backgroundRefresh(harness.controller)
 
     // Assert
     assert.equal(state.loaded, true)
-    assert.deepEqual(harness.calls.ensure, ["/repo"])
+    assert.deepEqual(harness.calls.ensure, [])
+    assert.deepEqual(harness.calls.loop, ["/repo"])
     assert.deepEqual(
         harness.calls.query.map((call) => call.method),
         ["board_tasks", "status"],
     )
 })
 
+test("backgroundRefresh skips a shell error state", async () => {
+    // Arrange
+    const harness = createBoardHarness({ ensureError: new Error("workspace unavailable") })
+    await harness.controller.refresh("/repo")
+
+    // Act
+    const state = await backgroundRefresh(harness.controller)
+
+    // Assert
+    assert.equal(state.phase, "error")
+    assert.equal(state.error, "workspace unavailable")
+    assert.deepEqual(harness.calls.ensure, ["/repo"])
+    assert.equal(harness.calls.query.length, 0)
+})
+
 test("backgroundRefresh ignores a stale board response after a newer refresh", async () => {
     // Arrange
     const harness = await readyHarness()
+    harness.calls.ensure.length = 0
     const firstTasks = deferred<{ result: unknown }>()
     const secondTasks = deferred<{ result: unknown }>()
     const originalCall = harness.bridge.query.call.bind(harness.bridge.query)
@@ -626,6 +646,45 @@ test("backgroundRefresh ignores a stale board response after a newer refresh", a
     // Assert
     assert.equal(state.tasks[0]?.id, "T-0002")
     assert.equal(state.tasks[0]?.title, "New")
+    assert.deepEqual(harness.calls.ensure, ["/repo"])
+})
+
+test("backgroundRefresh ignores a stale board response while a newer refresh is pending", async () => {
+    // Arrange
+    const harness = await readyHarness()
+    harness.calls.ensure.length = 0
+    const staleTasks = deferred<{ result: unknown }>()
+    const pendingEnsure = deferred<{ initialized: boolean }>()
+    const originalCall = harness.bridge.query.call.bind(harness.bridge.query)
+    let taskCalls = 0
+    harness.bridge.query.call = (root, method, params) => {
+        if (method === "board_tasks") {
+            taskCalls += 1
+            if (taskCalls === 1) return staleTasks.promise
+            return originalCall(root, method, params)
+        }
+        return originalCall(root, method, params)
+    }
+    let manualEnsures = 0
+    harness.bridge.command.ensure = () => {
+        manualEnsures += 1
+        return pendingEnsure.promise
+    }
+    const stale = backgroundRefresh(harness.controller)
+    await flush()
+    const fresh = harness.controller.refresh("/repo")
+    await flush()
+
+    // Act
+    staleTasks.resolve({ result: [defaultTask({ id: "T-0009", title: "Stale" })] })
+    const state = await stale
+
+    // Assert
+    assert.equal(state.tasks[0]?.id, "T-0001")
+    assert.equal(state.tasks[0]?.title, "First task")
+    assert.equal(manualEnsures, 1)
+    pendingEnsure.resolve({ initialized: true })
+    await fresh
 })
 
 test("focus records the routed session and refreshes its directory", async () => {

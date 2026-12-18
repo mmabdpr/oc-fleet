@@ -152,15 +152,16 @@ function createBoardController(ports) {
         return response.result || {}
     }
 
-    async function loadBoard(root) {
+    async function loadBoard(root, ticket) {
         const seq = ++loadSeq
+        const stale = () => seq !== loadSeq || (ticket !== undefined && ticket !== refreshSeq)
         try {
             const [tasksResponse, statusResponse, loop] = await Promise.all([
                 ports.bridge.query.call(root, "board_tasks", {}),
                 ports.bridge.query.call(root, "status", {}),
                 ports.bridge.query.loop(root),
             ])
-            if (seq !== loadSeq) return snapshot()
+            if (stale()) return snapshot()
             const tasks = Array.isArray(tasksResponse.result) ? tasksResponse.result : []
             board = {
                 ...board,
@@ -173,7 +174,7 @@ function createBoardController(ports) {
                 error: "",
             }
         } catch (error) {
-            if (seq !== loadSeq) return snapshot()
+            if (stale()) return snapshot()
             if (MISSING_BOARD.test(message(error))) {
                 clearReadModel({ fleetMissing: true })
             } else {
@@ -204,7 +205,7 @@ function createBoardController(ports) {
                 publish()
                 return snapshot()
             }
-            return await loadBoard(shellState.directory)
+            return await loadBoard(shellState.directory, ticket)
         } finally {
             if (ticket === refreshSeq) refreshInFlight = false
         }
@@ -213,8 +214,19 @@ function createBoardController(ports) {
     async function backgroundRefresh() {
         if (refreshInFlight) return snapshot()
         const shellState = shell.state()
-        if (!shellState.directory || shellState.busy || board.fleetMissing) return snapshot()
-        return refresh(shellState.directory)
+        if (!shellState.directory || shellState.busy || shellState.phase !== "ready" || !board.loaded) {
+            return snapshot()
+        }
+        // Background polling is a read-only reload: it must never run the
+        // ensure command or touch the command/write port, so a refresh can
+        // never start the engine or append loading diagnostics.
+        const ticket = ++refreshSeq
+        refreshInFlight = true
+        try {
+            return await loadBoard(shellState.directory, ticket)
+        } finally {
+            if (ticket === refreshSeq) refreshInFlight = false
+        }
     }
 
     async function focus(session) {
