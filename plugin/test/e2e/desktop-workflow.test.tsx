@@ -167,8 +167,11 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
                 await captureStage(host, artifacts, "board-open", "Fleet board opened in the side panel")
                 failed = false
             } finally {
-                await server.close()
-                await finishDesktopScenario(host, artifacts, failed)
+                try {
+                    await server.close()
+                } finally {
+                    await finishDesktopScenario(host, artifacts, failed)
+                }
             }
         },
         TEST_TIMEOUT_MS,
@@ -206,8 +209,11 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
                 await captureStage(host, artifacts, "task-detail", "Task T-0102 detail opened from its card")
                 failed = false
             } finally {
-                await server.close()
-                await finishDesktopScenario(host, artifacts, failed)
+                try {
+                    await server.close()
+                } finally {
+                    await finishDesktopScenario(host, artifacts, failed)
+                }
             }
         },
         TEST_TIMEOUT_MS,
@@ -236,8 +242,11 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
                 await captureStage(host, artifacts, "filtered", "Tasks filtered by the beta search prompt")
                 failed = false
             } finally {
-                await server.close()
-                await finishDesktopScenario(host, artifacts, failed)
+                try {
+                    await server.close()
+                } finally {
+                    await finishDesktopScenario(host, artifacts, failed)
+                }
             }
         },
         TEST_TIMEOUT_MS,
@@ -278,8 +287,11 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
                 await captureStage(host, artifacts, "filter-cleared", "Filter cleared and full board restored")
                 failed = false
             } finally {
-                await server.close()
-                await finishDesktopScenario(host, artifacts, failed)
+                try {
+                    await server.close()
+                } finally {
+                    await finishDesktopScenario(host, artifacts, failed)
+                }
             }
         },
         TEST_TIMEOUT_MS,
@@ -340,8 +352,11 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
                 await captureStage(host, artifacts, "task-added", "New task T-0301 created and rendered")
                 failed = false
             } finally {
-                await server.close()
-                await finishDesktopScenario(host, artifacts, failed)
+                try {
+                    await server.close()
+                } finally {
+                    await finishDesktopScenario(host, artifacts, failed)
+                }
             }
         },
         TEST_TIMEOUT_MS,
@@ -376,8 +391,11 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
                 await captureStage(host, artifacts, "tick-started", "Forced tick started from the toolbar")
                 failed = false
             } finally {
-                await server.close()
-                await finishDesktopScenario(host, artifacts, failed)
+                try {
+                    await server.close()
+                } finally {
+                    await finishDesktopScenario(host, artifacts, failed)
+                }
             }
         },
         TEST_TIMEOUT_MS,
@@ -423,8 +441,11 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
                 await captureStage(host, artifacts, "fleet-paused", "Fleet paused from the toolbar")
                 failed = false
             } finally {
-                await server.close()
-                await finishDesktopScenario(host, artifacts, failed)
+                try {
+                    await server.close()
+                } finally {
+                    await finishDesktopScenario(host, artifacts, failed)
+                }
             }
         },
         TEST_TIMEOUT_MS,
@@ -442,7 +463,13 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
                 await openBoard(host, server)
 
                 // Act
-                await host.clickKey("fleet-task-actions")
+                await host.clickKey("fleet-fleet-actions")
+                await host.waitForKey("host-select-dialog")
+                await waitUntil(
+                    () => host.text("host-select-title"),
+                    (title) => title === "Fleet actions",
+                )
+                await host.clickKey("host-select-option-3")
                 await host.waitForKey("host-select-dialog")
                 await waitUntil(
                     () => host.text("host-select-title"),
@@ -483,8 +510,11 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
                 await captureStage(host, artifacts, "task-claimed", "Task T-0102 claimed into doing")
                 failed = false
             } finally {
-                await server.close()
-                await finishDesktopScenario(host, artifacts, failed)
+                try {
+                    await server.close()
+                } finally {
+                    await finishDesktopScenario(host, artifacts, failed)
+                }
             }
         },
         TEST_TIMEOUT_MS,
@@ -514,11 +544,74 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
                     "T-0103",
                     "T-0101",
                 ])
+                const snapshot = boardPort.snapshot()
+                expect(snapshot.tasks).toHaveLength(6)
+                expect(snapshot.status.counts).toMatchObject({ backlog: 3, ready: 3 })
                 await captureStage(host, artifacts, "popup-view", "Fleet board switched to the popup view")
                 failed = false
             } finally {
-                await server.close()
-                await finishDesktopScenario(host, artifacts, failed)
+                try {
+                    await server.close()
+                } finally {
+                    await finishDesktopScenario(host, artifacts, failed)
+                }
+            }
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "opens the Fleet board as a forced popup from the Inbox layout without a shell tab",
+        async () => {
+            // Arrange
+            const artifacts = createArtifacts("desktop-workflow", "inbox-popup")
+            const boardPort = createWorkflowBoardPort()
+            const server = await startPluginHostServer({ boardPort })
+            let failed = true
+            try {
+                await host.navigate(`${server.url}/?mode=inbox`)
+                await host.waitForKey("host-command-open")
+                const before = boardPort.snapshot()
+
+                // Act
+                await host.clickKey("host-command-open")
+
+                // Assert
+                await host.waitForKey("host-dialog-board")
+                await host.waitForKey("fleet-title")
+                await host.waitForKey("fleet-switch-view")
+                expect(await host.exists("host-panel")).toBe(false)
+                expect(await host.text("fleet-title")).toBe("Fleet board")
+                expect(await host.text("fleet-switch-view")).toBe("Popup only")
+                expect(await host.attribute("fleet-switch-view", "data-disabled")).toBe("true")
+                expect(await waitForCards(host, "backlog", ["T-0102", "T-0103", "T-0101"])).toEqual([
+                    "T-0102",
+                    "T-0103",
+                    "T-0101",
+                ])
+                expect(await waitForCards(host, "ready", ["T-0202", "T-0203", "T-0201"])).toEqual([
+                    "T-0202",
+                    "T-0203",
+                    "T-0201",
+                ])
+                const after = boardPort.snapshot()
+                expect(after.tasks).toEqual(before.tasks)
+                expect(after.status).toEqual(before.status)
+                expect(after.loop).toEqual(before.loop)
+                expect(after.controls).toEqual(before.controls)
+                await captureStage(
+                    host,
+                    artifacts,
+                    "inbox-popup",
+                    "Fleet board opened as a forced popup in the Inbox layout",
+                )
+                failed = false
+            } finally {
+                try {
+                    await server.close()
+                } finally {
+                    await finishDesktopScenario(host, artifacts, failed)
+                }
             }
         },
         TEST_TIMEOUT_MS,
@@ -536,24 +629,44 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
                 await openBoard(host, server)
 
                 // Act
-                await host.clickKey("fleet-rules")
+                await host.clickKey("fleet-fleet-actions")
+                await host.waitForKey("host-select-dialog")
+                await waitUntil(
+                    () => host.text("host-select-title"),
+                    (title) => title === "Fleet actions",
+                )
+                await host.clickKey("host-select-option-4")
 
                 // Assert
                 await host.waitForKey("fleet-rules-panel")
                 expect(await host.text("fleet-rules-title")).toBe("Project rules")
-                expect(
-                    await waitUntil(
-                        () => host.exists("fleet-rules-empty"),
-                        (value) => value === true,
-                    ),
-                ).toBe(true)
-                expect(await host.text("fleet-rules-empty")).toBe("No project rules.")
-                expect(boardPort.snapshot().calls.some((call) => call.method === "rules")).toBe(true)
-                await captureStage(host, artifacts, "rules-panel", "Project rules panel opened")
+                await host.waitForKey("fleet-rule-R-0001")
+                expect(await host.exists("fleet-rules-empty")).toBe(false)
+                expect(await host.text("fleet-rule-id-R-0001")).toBe("R-0001")
+                expect(await host.text("fleet-rule-title-R-0001")).toBe("Workflow fixture rule")
+                expect(await host.text("fleet-rule-meta-R-0001")).toBe("must · requirement")
+                expect(await host.text("fleet-rule-enforcement-R-0001")).toBe("review")
+                expect(await host.text("fleet-rule-scope-R-0001")).toBe("plugin/test/e2e")
+                expect(await host.text("fleet-rule-check-R-0001")).toBe("check: npm run test:e2e")
+                expect(await host.text("fleet-rule-source-R-0001")).toBe("source: user")
+                expect(await host.text("fleet-rule-text-R-0001")).toBe(
+                    "End-to-end workflows keep their fixture state isolated.",
+                )
+                const rulesCall = boardPort.snapshot().calls.find((call) => call.method === "rules")
+                expect(rulesCall?.params).toEqual({ include_inactive: false })
+                await captureStage(
+                    host,
+                    artifacts,
+                    "rules-panel",
+                    "Project rules panel opened with fixture rule R-0001",
+                )
                 failed = false
             } finally {
-                await server.close()
-                await finishDesktopScenario(host, artifacts, failed)
+                try {
+                    await server.close()
+                } finally {
+                    await finishDesktopScenario(host, artifacts, failed)
+                }
             }
         },
         TEST_TIMEOUT_MS,

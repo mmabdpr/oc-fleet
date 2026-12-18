@@ -89,8 +89,35 @@ async function locate(host: TuiTerminalHost, needle: string, occurrence = 0): Pr
 }
 
 async function clickText(host: TuiTerminalHost, needle: string, occurrence = 0): Promise<void> {
+    await host.sync()
     const point = await locate(host, needle, occurrence)
-    host.click(point)
+    // Deliver the press and release as separate real terminal events with a
+    // frame sync between them so a press-triggered state update is rendered
+    // before the matching release arrives, just like a physical click.
+    host.press(point)
+    await host.sync()
+    host.release(point)
+    await host.sync()
+}
+
+function expectReadOnlyFixtureStateUnchanged(after: WorkflowBoardSnapshot, initial: WorkflowBoardSnapshot): void {
+    // Opening detail, filtering, and switching views are read-only journeys:
+    // the persisted board, loop, and control state must stay identical. Only
+    // the call journal grows as the UI refreshes its queries.
+    expect(after.tasks).toEqual(initial.tasks)
+    expect(after.status).toEqual(initial.status)
+    expect(after.loop).toEqual(initial.loop)
+    expect(after.loopState).toEqual(initial.loopState)
+    expect(after.stats).toEqual(initial.stats)
+    expect(after.controls).toEqual(initial.controls)
+}
+
+async function waitForPromptReady(host: TuiTerminalHost, title: string): Promise<void> {
+    // Wait for the prompt title and Submit action to be rendered, then ack a
+    // frame so the dialog and its keybinding layer are active without relying
+    // on a fixed sleep.
+    await host.waitForText(title)
+    await host.waitForText("Submit")
     await host.sync()
 }
 
@@ -156,7 +183,8 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))(
                     await host.waitForText("backlog · review 0/0")
                     await host.waitForText("owner —")
                     expect(host.text()).toContain("Acceptance criteria")
-                    expect(initial.tasks.find((task) => task.id === "T-0102")?.status).toBe("backlog")
+                    const after = await waitForState(statePath, (snapshot) => snapshot.tasks.length === 6)
+                    expectReadOnlyFixtureStateUnchanged(after, initial)
                     artifacts.write("task-detail.txt", host.text())
                     artifacts.log("task-detail", "Task T-0102 detail opened from the board card")
                 })
@@ -186,7 +214,8 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))(
                     await host.waitForTextGone("T-0101")
                     await host.waitForTextGone("T-0201")
                     expect(host.text()).toContain("Ready beta")
-                    expect(initial.tasks).toHaveLength(6)
+                    const after = await waitForState(statePath, (snapshot) => snapshot.tasks.length === 6)
+                    expectReadOnlyFixtureStateUnchanged(after, initial)
                     artifacts.write("filtered.txt", host.text())
                     artifacts.log("filtered", "Board filtered to beta through the host prompt")
                 })
@@ -282,8 +311,7 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))(
                     await waitForFocused(host, "Claim task")
                     host.key("enter")
                     await host.sync()
-                    await host.waitForText("Claim owner")
-                    await host.wait(50)
+                    await waitForPromptReady(host, "Claim owner")
                     host.key("enter")
                     await host.sync()
 
@@ -323,7 +351,8 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))(
                     await host.waitForText("[ view: popup ]")
                     await host.waitForText("[ host panel: fullscreen ]")
                     expect(host.text()).toContain("[ view: popup ]")
-                    expect(initial.tasks).toHaveLength(6)
+                    const after = await waitForState(statePath, (snapshot) => snapshot.tasks.length === 6)
+                    expectReadOnlyFixtureStateUnchanged(after, initial)
                     artifacts.write("popup-view.txt", host.text())
                     artifacts.log("popup-view", "Fleet board switched to popup view")
                 })

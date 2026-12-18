@@ -4,6 +4,7 @@ import type {
     BoardTask,
     LoopInfo,
     LoopState,
+    ProjectRule,
     QuotaPlan,
     Stats,
     SyncStatus,
@@ -152,6 +153,26 @@ const sync: SyncStatus = {
     state: { schema: 1, conflicts: 0 },
     link_count: 0,
     by_status: {},
+}
+const rulesResponse: { count: number; rules: ProjectRule[]; markdown: string } = {
+    count: 1,
+    rules: [
+        {
+            id: "R-0001",
+            title: "Workflow fixture rule",
+            text: "End-to-end workflows keep their fixture state isolated.",
+            kind: "requirement",
+            severity: "must",
+            enforcement: "review",
+            check: "npm run test:e2e",
+            scope: ["plugin/test/e2e"],
+            source: "user",
+            created_at: "2026-01-01T00:00:00Z",
+            updated_at: "2026-01-01T00:00:00Z",
+            active: true,
+        },
+    ],
+    markdown: "## Project rules\n\n- **R-0001** Workflow fixture rule (must)",
 }
 
 function rpcResult(method: string, params?: Record<string, unknown>): unknown {
@@ -408,7 +429,7 @@ export function createWorkflowBoardPort(onChange?: (snapshot: WorkflowBoardSnaps
             case "sync_status":
                 return structuredClone(sync)
             case "rules":
-                return []
+                return structuredClone(rulesResponse)
             case "add":
                 return addTask(params ?? {})
             case "claim":

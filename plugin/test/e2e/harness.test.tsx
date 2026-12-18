@@ -902,8 +902,11 @@ describe("mutable workflow board fixture (state-based unit tests)", () => {
             name: "rules",
             method: "rules",
             params: undefined,
-            select: (result: unknown) => result as unknown[],
-            expected: [],
+            select: (result: unknown) =>
+                (result as { count: number; rules: Array<{ id: string; title: string }> }).rules.map(
+                    (rule) => `${rule.id}:${rule.title}`,
+                ),
+            expected: ["R-0001:Workflow fixture rule"],
         },
         {
             name: "unknown",
@@ -2066,101 +2069,127 @@ describe("Desktop GUI browser fixture host adapter contract", () => {
     it("resolves a prompt dialog with the current input value", async () => {
         // Arrange
         const fixture = await bootFixtureHost(server)
-        const dialog = fixture.browser.__fleetHost!.dialog
-        const pending = dialog.PromptAsync({ title: "Prompt title", initial: "initial value" })
-        const input = (await waitForFixtureElement(
-            fixture.browser,
-            '[data-key="host-prompt-input"]',
-        )) as HTMLInputElement
-        input.value = "typed value"
+        try {
+            const dialog = fixture.browser.__fleetHost!.dialog
+            const pending = dialog.PromptAsync({ title: "Prompt title", initial: "initial value" })
+            const input = (await waitForFixtureElement(
+                fixture.browser,
+                '[data-key="host-prompt-input"]',
+            )) as HTMLInputElement
+            input.value = "typed value"
 
-        // Act
-        const confirm = (await waitForFixtureElement(
-            fixture.browser,
-            '[data-key="host-prompt-confirm"]',
-        )) as HTMLButtonElement
-        confirm.click()
+            // Act
+            const confirm = (await waitForFixtureElement(
+                fixture.browser,
+                '[data-key="host-prompt-confirm"]',
+            )) as HTMLButtonElement
+            confirm.click()
 
-        // Assert
-        expect(await pending).toBe("typed value")
-        fixture.close()
+            // Assert
+            expect(await pending).toBe("typed value")
+        } finally {
+            fixture.close()
+        }
     })
 
     it("resolves a cancelled prompt dialog with null", async () => {
         // Arrange
         const fixture = await bootFixtureHost(server)
-        const dialog = fixture.browser.__fleetHost!.dialog
-        const pending = dialog.PromptAsync({ title: "Prompt title" })
-        await waitForFixtureElement(fixture.browser, '[data-key="host-prompt-cancel"]')
+        try {
+            const dialog = fixture.browser.__fleetHost!.dialog
+            const pending = dialog.PromptAsync({ title: "Prompt title" })
+            await waitForFixtureElement(fixture.browser, '[data-key="host-prompt-cancel"]')
 
-        // Act
-        const cancel = fixture.browser.document.querySelector('[data-key="host-prompt-cancel"]') as HTMLButtonElement
-        cancel.click()
+            // Act
+            const cancel = fixture.browser.document.querySelector(
+                '[data-key="host-prompt-cancel"]',
+            ) as HTMLButtonElement
+            cancel.click()
 
-        // Assert
-        expect(await pending).toBeNull()
-        fixture.close()
+            // Assert
+            expect(await pending).toBeNull()
+        } finally {
+            fixture.close()
+        }
     })
 
     it("resolves a confirm dialog with true when confirmed", async () => {
         // Arrange
         const fixture = await bootFixtureHost(server)
-        const dialog = fixture.browser.__fleetHost!.dialog
-        const confirmed = dialog.ConfirmAsync({ title: "Confirm title", body: "Confirm body" })
-        await waitForFixtureElement(fixture.browser, '[data-key="host-confirm-confirm"]')
+        try {
+            const dialog = fixture.browser.__fleetHost!.dialog
+            const confirmed = dialog.ConfirmAsync({ title: "Confirm title", body: "Confirm body" })
+            await waitForFixtureElement(fixture.browser, '[data-key="host-confirm-confirm"]')
 
-        // Act
-        const confirm = fixture.browser.document.querySelector('[data-key="host-confirm-confirm"]') as HTMLButtonElement
-        confirm.click()
+            // Act
+            const confirm = fixture.browser.document.querySelector(
+                '[data-key="host-confirm-confirm"]',
+            ) as HTMLButtonElement
+            confirm.click()
 
-        // Assert
-        expect(await confirmed).toBe(true)
-        fixture.close()
+            // Assert
+            expect(await confirmed).toBe(true)
+        } finally {
+            fixture.close()
+        }
     })
 
     it("resolves a cancelled confirm dialog with false", async () => {
         // Arrange
         const fixture = await bootFixtureHost(server)
-        const dialog = fixture.browser.__fleetHost!.dialog
-        const confirmed = dialog.ConfirmAsync({ title: "Confirm title" })
-        await waitForFixtureElement(fixture.browser, '[data-key="host-confirm-cancel"]')
+        try {
+            const dialog = fixture.browser.__fleetHost!.dialog
+            const confirmed = dialog.ConfirmAsync({ title: "Confirm title" })
+            await waitForFixtureElement(fixture.browser, '[data-key="host-confirm-cancel"]')
 
-        // Act
-        const cancel = fixture.browser.document.querySelector('[data-key="host-confirm-cancel"]') as HTMLButtonElement
-        cancel.click()
+            // Act
+            const cancel = fixture.browser.document.querySelector(
+                '[data-key="host-confirm-cancel"]',
+            ) as HTMLButtonElement
+            cancel.click()
 
-        // Assert
-        expect(await confirmed).toBe(false)
-        fixture.close()
+            // Assert
+            expect(await confirmed).toBe(false)
+        } finally {
+            fixture.close()
+        }
     })
 
     it("renders an alert dialog and resolves it when dismissed", async () => {
         // Arrange
         const fixture = await bootFixtureHost(server)
-        const dialog = fixture.browser.__fleetHost!.dialog
-        const pending = dialog.AlertAsync({ title: "Alert title", body: "Alert body" })
-        await waitForFixtureElement(fixture.browser, '[data-key="host-alert-confirm"]')
+        try {
+            const dialog = fixture.browser.__fleetHost!.dialog
+            const pending = dialog.AlertAsync({ title: "Alert title", body: "Alert body" })
+            await waitForFixtureElement(fixture.browser, '[data-key="host-alert-confirm"]')
 
-        // Act
-        const confirm = fixture.browser.document.querySelector('[data-key="host-alert-confirm"]') as HTMLButtonElement
-        confirm.click()
+            // Act
+            const confirm = fixture.browser.document.querySelector(
+                '[data-key="host-alert-confirm"]',
+            ) as HTMLButtonElement
+            confirm.click()
 
-        // Assert
-        await expect(pending).resolves.toBeUndefined()
-        fixture.close()
+            // Assert
+            await expect(pending).resolves.toBeUndefined()
+        } finally {
+            fixture.close()
+        }
     })
 
     it("renders a toast notification with its title and body", async () => {
         // Arrange
         const fixture = await bootFixtureHost(server)
-        const toast = fixture.browser.__fleetHost!.toast
+        try {
+            const toast = fixture.browser.__fleetHost!.toast
 
-        // Act
-        toast.Show({ title: "Saved", body: "Detail" })
+            // Act
+            toast.Show({ title: "Saved", body: "Detail" })
 
-        // Assert
-        expect(fixture.browser.document.querySelector('[data-key="host-toast"]')?.textContent).toBe("Saved Detail")
-        fixture.close()
+            // Assert
+            expect(fixture.browser.document.querySelector('[data-key="host-toast"]')?.textContent).toBe("Saved Detail")
+        } finally {
+            fixture.close()
+        }
     })
 })
 
