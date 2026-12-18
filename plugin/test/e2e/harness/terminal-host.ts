@@ -1,7 +1,13 @@
 import { dirname, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { mousePressSequence, mouseReleaseSequence, namedKeySequence, type NamedKey } from "./input.ts"
-import { spawnNodePtyProcess, type SpawnTerminalProcess, type TerminalExit, type TerminalProcess } from "./pty.ts"
+import {
+    spawnNodePtyProcess,
+    type SpawnTerminalProcess,
+    type TerminalExit,
+    type TerminalKillMode,
+    type TerminalProcess,
+} from "./pty.ts"
 import { createTerminalScreen, type ScreenPoint, type TerminalScreen } from "./screen.ts"
 import { SYNC_REQUEST, scanSyncOutput } from "./sync.ts"
 
@@ -145,6 +151,15 @@ export function launchTuiHost(
         return await Promise.race([exit.then(() => true), delay(waitMs).then(() => false)])
     }
 
+    const killIfRunning = (mode: TerminalKillMode): void => {
+        if (exited) return
+        try {
+            activeProcess.kill(mode)
+        } catch {
+            // The process may already have exited after a failed assertion.
+        }
+    }
+
     const waitForText = async (needle: string, occurrence = 0, waitTimeoutMs = timeoutMs): Promise<ScreenPoint> => {
         const deadline = Date.now() + waitTimeoutMs
         for (;;) {
@@ -229,17 +244,9 @@ export function launchTuiHost(
         },
         exit,
         async dispose() {
-            try {
-                activeProcess.kill("graceful")
-            } catch {
-                // The process may already have exited after a failed assertion.
-            }
+            killIfRunning("graceful")
             if (!(await waitForExit(gracefulExitMs))) {
-                try {
-                    activeProcess.kill("force")
-                } catch {
-                    // The process may have exited between the graceful deadline and the forced kill.
-                }
+                killIfRunning("force")
                 if (!(await waitForExit(forceKillMs))) {
                     dataSubscription()
                     exitSubscription()

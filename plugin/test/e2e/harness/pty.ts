@@ -30,6 +30,18 @@ export type TerminalProcess = {
 export type SpawnTerminalProcess = (options: TerminalSpawnOptions) => TerminalProcess
 
 /**
+ * Narrow owned view of the node-pty child object. Keeping the surface minimal
+ * lets the adapter track exit state and guard kill calls without exposing the
+ * third-party API to the rest of the harness.
+ */
+export type NodePtyChild = {
+    write(data: string): void
+    onData(listener: (data: string) => void): { dispose(): void }
+    onExit(listener: (event: TerminalExit) => void): { dispose(): void }
+    kill(signal?: string): void
+}
+
+/**
  * Map the owned kill mode to the signal argument accepted by node-pty.
  * node-pty rejects every signal on Windows and terminates the attached process
  * when no signal is passed, so Windows receives an explicit undefined signal.
@@ -42,13 +54,18 @@ export function nodePtyKillSignal(
     return mode === "force" ? "SIGKILL" : "SIGTERM"
 }
 
-export const spawnNodePtyProcess: SpawnTerminalProcess = (options) => {
-    const child = pty.spawn(options.command, [...options.args], {
-        name: "xterm-256color",
-        cols: options.cols,
-        rows: options.rows,
-        cwd: options.cwd,
-        env: { ...options.env },
+/**
+ * Wrap a node-pty child in the owned terminal process port. The wrapper records
+ * exit as soon as the PTY reports it and makes a later kill a no-op: node-pty
+ * signals its saved numeric PID, which may have been reused after the child
+ * exited, so teardown must never signal a process it already saw exit.
+ */
+export function createTerminalProcess(child: NodePtyChild, platform: NodeJS.Platform): TerminalProcess {
+    let exited = false
+    const exitListeners = new Set<(event: TerminalExit) => void>()
+    child.onExit((event) => {
+        exited = true
+        for (const listener of [...exitListeners]) listener(event)
     })
 
     return {
@@ -60,13 +77,24 @@ export const spawnNodePtyProcess: SpawnTerminalProcess = (options) => {
             return () => subscription.dispose()
         },
         onExit(listener) {
-            const subscription = child.onExit(({ exitCode, signal }) => {
-                listener({ exitCode, signal })
-            })
-            return () => subscription.dispose()
+            exitListeners.add(listener)
+            return () => exitListeners.delete(listener)
         },
         kill(mode) {
-            child.kill(nodePtyKillSignal(process.platform, mode))
+            if (exited) return
+            child.kill(nodePtyKillSignal(platform, mode))
         },
     }
+}
+
+export const spawnNodePtyProcess: SpawnTerminalProcess = (options) => {
+    const child = pty.spawn(options.command, [...options.args], {
+        name: "xterm-256color",
+        cols: options.cols,
+        rows: options.rows,
+        cwd: options.cwd,
+        env: { ...options.env },
+    })
+
+    return createTerminalProcess(child, process.platform)
 }

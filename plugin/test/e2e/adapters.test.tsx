@@ -1,11 +1,17 @@
 import { afterEach, describe, expect, it } from "vitest"
-import { spawnNodePtyProcess, type TerminalExit, type TerminalProcess } from "./harness/pty.ts"
+import {
+    createTerminalProcess,
+    spawnNodePtyProcess,
+    type NodePtyChild,
+    type TerminalExit,
+    type TerminalProcess,
+} from "./harness/pty.ts"
 import { createTerminalScreen, type TerminalScreen } from "./harness/screen.ts"
 
-// Thin contract and true external-boundary integration tests for the owned
-// terminal ports. The terminal-host orchestration tests replace these ports
-// with fakes; the tests below exercise the real @xterm/headless and
-// @lydell/node-pty adapters.
+// Thin contract, collaboration, and true external-boundary integration tests
+// for the owned terminal ports. The terminal-host orchestration tests replace
+// these ports with fakes; the tests below exercise the owned adapter wrappers
+// and the real @xterm/headless and @lydell/node-pty adapters.
 
 const ECHO_SCRIPT = [
     'process.stdout.write("ready\\n")',
@@ -58,6 +64,7 @@ function spawnChild(script: string): EchoChild {
         rows: 24,
     })
     let output = ""
+    let exited = false
     let resolveExit!: (event: TerminalExit) => void
     const exit = new Promise<TerminalExit>((resolve) => {
         resolveExit = resolve
@@ -66,11 +73,13 @@ function spawnChild(script: string): EchoChild {
         output += data
     })
     const stopExit = child.onExit((event) => {
+        exited = true
         resolveExit(event)
     })
     cleanups.push(async () => {
         stopData()
         stopExit()
+        if (exited) return
         try {
             child.kill("force")
         } catch {
@@ -168,6 +177,107 @@ describe("terminal screen adapter (contract tests)", () => {
         await screen.flush()
         expect(screen.find("ab  cd")).toEqual({ column: 1, row: 1 })
         expect(screen.find("abcd")).toBeUndefined()
+    })
+})
+
+function createFakePtyChild() {
+    const writes: string[] = []
+    const kills: (string | undefined)[] = []
+    const dataListeners = new Set<(data: string) => void>()
+    const exitListeners = new Set<(event: TerminalExit) => void>()
+    const child: NodePtyChild = {
+        write(data) {
+            writes.push(data)
+        },
+        onData(listener) {
+            dataListeners.add(listener)
+            return { dispose: () => dataListeners.delete(listener) }
+        },
+        onExit(listener) {
+            exitListeners.add(listener)
+            return { dispose: () => exitListeners.delete(listener) }
+        },
+        kill(signal) {
+            kills.push(signal)
+        },
+    }
+    return {
+        child,
+        writes,
+        kills,
+        emitData(data: string) {
+            for (const listener of [...dataListeners]) listener(data)
+        },
+        emitExit(event: TerminalExit) {
+            for (const listener of [...exitListeners]) listener(event)
+        },
+    }
+}
+
+describe("PTY process wrapper (collaboration tests)", () => {
+    it("forwards writes to the PTY child", () => {
+        // Arrange
+        const fake = createFakePtyChild()
+        const child = createTerminalProcess(fake.child, "linux")
+
+        // Act
+        child.write("ping\r")
+
+        // Assert
+        expect(fake.writes).toEqual(["ping\r"])
+    })
+
+    it("delivers PTY output to subscribed listeners", () => {
+        // Arrange
+        const fake = createFakePtyChild()
+        const child = createTerminalProcess(fake.child, "linux")
+        const received: string[] = []
+        child.onData((data) => received.push(data))
+
+        // Act
+        fake.emitData("echo:ping")
+
+        // Assert
+        expect(received).toEqual(["echo:ping"])
+    })
+
+    it("delivers PTY exit events to subscribed listeners", () => {
+        // Arrange
+        const fake = createFakePtyChild()
+        const child = createTerminalProcess(fake.child, "linux")
+        const received: TerminalExit[] = []
+        child.onExit((event) => received.push(event))
+
+        // Act
+        fake.emitExit({ exitCode: 7, signal: 15 })
+
+        // Assert
+        expect(received).toEqual([{ exitCode: 7, signal: 15 }])
+    })
+
+    it("forwards a kill request with the mapped POSIX signal while running", () => {
+        // Arrange
+        const fake = createFakePtyChild()
+        const child = createTerminalProcess(fake.child, "linux")
+
+        // Act
+        child.kill("force")
+
+        // Assert
+        expect(fake.kills).toEqual(["SIGKILL"])
+    })
+
+    it("does not forward a cleanup kill after the child has exited", () => {
+        // Arrange
+        const fake = createFakePtyChild()
+        const child = createTerminalProcess(fake.child, "linux")
+        fake.emitExit({ exitCode: 42 })
+
+        // Act
+        child.kill("force")
+
+        // Assert
+        expect(fake.kills).toEqual([])
     })
 })
 

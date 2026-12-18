@@ -473,6 +473,19 @@ describe("terminal host orchestration (collaboration tests)", () => {
         expect(setup.fakeScreen.isDisposed()).toBe(true)
     })
 
+    it("skips cleanup signals and disposes the screen when the process already exited", async () => {
+        // Arrange
+        const setup = launchWithFakes()
+        setup.fakeProcess.emitExit({ exitCode: 0 })
+
+        // Act
+        await setup.host.dispose()
+
+        // Assert
+        expect(setup.fakeProcess.killModes).toEqual([])
+        expect(setup.fakeScreen.isDisposed()).toBe(true)
+    })
+
     it("escalates to a forced kill when graceful shutdown does not exit", async () => {
         // Arrange
         const setup = launchWithFakes({ gracefulExitMs: 5, forceKillMs: 50 }, [], {

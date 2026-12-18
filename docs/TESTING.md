@@ -352,7 +352,9 @@ The harness lives under `plugin/test/e2e/`:
   `@lydell/node-pty` adapter that spawns a process on a real PTY. The port takes
   a `graceful` or `force` termination mode; the adapter maps those modes to
   `SIGTERM` and `SIGKILL` on POSIX and to a signal-free `kill()` on Windows,
-  where node-pty rejects every signal argument.
+  where node-pty rejects every signal argument. The adapter records exit as
+  soon as the PTY reports it and makes any later `kill()` a no-op, because
+  node-pty signals a saved numeric PID that may be reused after exit.
 - `harness/screen.ts` defines the owned `TerminalScreen` port and the
   `@xterm/headless` adapter that parses PTY output into a readable screen,
   answers terminal capability queries, and locates text with 1-based cell
@@ -365,9 +367,10 @@ The harness lives under `plugin/test/e2e/`:
   and exposes `press`, `release`, `click`, `key`, `sync`, `waitForText`, and
   `waitForTextGone` helpers. `sync` sends a synchronization marker and waits
   until the fixture acknowledges that the input was processed and a frame
-  painted after that input was presented. Teardown asks the process to exit
-  gracefully, escalates to a forced kill after the graceful deadline, and fails
-  if exit still cannot be confirmed. `supportsRealTerminalHost` reports whether
+  painted after that input was presented. Teardown skips termination signals
+  once exit is recorded, otherwise asks the process to exit gracefully,
+  escalates to a forced kill after the graceful deadline, and fails if exit
+  still cannot be confirmed. `supportsRealTerminalHost` reports whether
   the full real-terminal fixture suite is verified on a platform: macOS and
   Linux are supported, while Windows runs the harness unit, collaboration, and
   adapter contract tests and skips the full OpenTUI/ConPTY fixture suite.
@@ -418,13 +421,15 @@ The harness lives under `plugin/test/e2e/`:
   reports the captured terminal screen instead of a generic test timeout.
 - `adapters.test.tsx` contains contract tests for the `TerminalScreen` adapter
   against the real headless terminal emulator, including mapping text after a
-  wide glyph to its terminal cell column, and true external-boundary
-  integration tests for the `TerminalProcess` adapter against a real PTY
-  process, including input/output, graceful termination of a child that handles
-  `SIGTERM` with its distinct exit code, and forced termination of a child that
-  ignores `SIGTERM` (Windows asserts signal-free termination). These thin
-  adapter tests keep the owned adapters covered on every platform, including
-  where the full TUI fixture suite is skipped.
+  wide glyph to its terminal cell column and preserving cursor-created blank
+  cells as spaces; collaboration tests for the owned PTY wrapper, including
+  the regression that a cleanup kill after a confirmed exit is a no-op; and
+  true external-boundary integration tests for the `TerminalProcess` adapter
+  against a real PTY process, including input/output, graceful termination of
+  a child that handles `SIGTERM` with its distinct exit code, and forced
+  termination of a child that ignores `SIGTERM` (Windows asserts signal-free
+  termination). These thin adapter tests keep the owned adapters covered on
+  every platform, including where the full TUI fixture suite is skipped.
 - `harness.test.tsx` contains state-based unit tests for input encoding, screen
   text lookup, frame acknowledgment scanning, terminal platform support and
   kill-mode mapping, and the board data port. `terminal-host.test.tsx` contains
