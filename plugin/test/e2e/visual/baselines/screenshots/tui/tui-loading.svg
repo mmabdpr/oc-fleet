@@ -7,10 +7,10 @@
 <text x="12" y="80" xml:space="preserve"> [ tick ]  [ pause ]</text>
 <text x="12" y="98" xml:space="preserve"> loading…</text>
 <text x="12" y="116" xml:space="preserve"></text>
-<text x="12" y="134" xml:space="preserve"> [ refresh ] [ actions ] [ filter ] [ fleet actions ] [ sync: on ]</text>
+<text x="12" y="134" xml:space="preserve"> [ refresh ] [ actions ] [ filter ] [ fleet actions ] [ Link sorts: on ]</text>
 <text x="12" y="152" xml:space="preserve"></text>
 <text x="12" y="170" xml:space="preserve"> ┌────────────────────────────────┐ ┌────────────────────────────────┐ ┌────────────────────────────────┐ ┌────────────────────────────────┐ ┌───────</text>
-<text x="12" y="188" xml:space="preserve"> │ Backlog            ↓ Changed 0 │ │ Ready              ↓ Changed 0 │ │ Doing              ↓ Changed 0 │ │ Review             ↓ Changed 0 │ │ Blocke</text>
+<text x="12" y="188" xml:space="preserve"> │ Backlog  Desc ↓ Last changed 0 │ │ Ready    Desc ↓ Last changed 0 │ │ Doing    Desc ↓ Last changed 0 │ │ Review   Desc ↓ Last changed 0 │ │ Blocke</text>
 <text x="12" y="206" xml:space="preserve"> │ —                              │ │ —                              │ │ —                              │ │ —                              │ │ —</text>
 <text x="12" y="224" xml:space="preserve"> └────────────────────────────────┘ └────────────────────────────────┘ └────────────────────────────────┘ └────────────────────────────────┘ └───────</text>
 <text x="12" y="242" xml:space="preserve"></text>
@@ -45,6 +45,6 @@
 <text x="12" y="764" xml:space="preserve"> ↑↓ task · ←→ lane · enter open · a actions  r refresh/check again · / filter · v view · esc close  /fleet maintenance · /fleet sync</text>
 <text x="12" y="782" xml:space="preserve"></text>
 <text x="12" y="800" xml:space="preserve"></text>
-<text x="12" y="818" xml:space="preserve"> t tick · p pause/resume · s sort · d direction · y sort sync  l loop · c coordinator · click/wheel work  [ close ]</text>
+<text x="12" y="818" xml:space="preserve"> t tick · p pause/resume · s sort · d direction · y link sorts  l loop · c coordinator · click/wheel work  [ close ]</text>
 </g>
 </svg>

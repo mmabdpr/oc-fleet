@@ -53,10 +53,12 @@ async function waitForCardOrder(host: TuiTerminalHost, ids: readonly string[], t
 
 async function waitForBacklogSortHeader(host: TuiTerminalHost, sortLabel: string, timeoutMs = 15000): Promise<void> {
     const deadline = Date.now() + timeoutMs
-    const pattern = new RegExp(`↑\\s+${sortLabel}\\s+3`)
+    const pattern = new RegExp(`(?:Asc ↑|Desc ↓)\\s+${sortLabel}\\s+3`)
     for (;;) {
         await host.screen.flush()
-        const header = host.screen.lines().find((line) => line.includes("Backlog") && line.includes("↑"))
+        const header = host.screen
+            .lines()
+            .find((line) => line.includes("Backlog") && (line.includes("Asc ↑") || line.includes("Desc ↓")))
         if (header && pattern.test(header)) return
         if (Date.now() >= deadline) {
             throw new Error(`missing Backlog sort header "${sortLabel}" in the rendered TUI.\n${host.text()}`)
@@ -66,12 +68,12 @@ async function waitForBacklogSortHeader(host: TuiTerminalHost, sortLabel: string
 }
 
 async function openBacklogSortDialog(host: TuiTerminalHost): Promise<void> {
-    const sortLabel = await locate(host, "Changed", 0)
+    const sortLabel = await locate(host, "Last changed", 0)
     host.press(sortLabel)
     await host.sync()
     host.release(sortLabel)
     await host.sync()
-    await host.waitForText("Sort backlog")
+    await host.waitForText("Sort Backlog")
     await waitForFocused(host, "Last changed")
 }
 
@@ -109,7 +111,7 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("TUI interaction th
         async () => {
             // Arrange
             const host = await openBoard()
-            const sortLabel = await locate(host, "Changed", 0)
+            const sortLabel = await locate(host, "Last changed", 0)
 
             // Act
             host.press(sortLabel)
@@ -117,8 +119,8 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("TUI interaction th
 
             // Assert
             await host.screen.flush()
-            expect(host.text()).not.toContain("Sort backlog")
-            expect(host.findText("Changed", 0)).toBeDefined()
+            expect(host.text()).not.toContain("Sort Backlog")
+            expect(host.findText("Last changed", 0)).toBeDefined()
         },
         TEST_TIMEOUT_MS,
     )
@@ -128,7 +130,7 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("TUI interaction th
         async () => {
             // Arrange
             const host = await openBoard()
-            const sortLabel = await locate(host, "Changed", 0)
+            const sortLabel = await locate(host, "Last changed", 0)
             host.press(sortLabel)
             await host.sync()
 
@@ -138,7 +140,7 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("TUI interaction th
 
             // Assert
             await host.screen.flush()
-            expect(host.text()).toContain("Sort backlog")
+            expect(host.text()).toContain("Sort Backlog")
             expect(host.text()).toContain("Default order")
             expect(host.text()).toContain("Priority")
         },
@@ -157,8 +159,8 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("TUI interaction th
             host.click(option)
 
             // Assert
-            await host.waitForTextGone("Sort backlog")
-            await waitForBacklogSortHeader(host, "P")
+            await host.waitForTextGone("Sort Backlog")
+            await waitForBacklogSortHeader(host, "Priority")
             await waitForCardOrder(host, ["T-0101", "T-0103", "T-0102"])
         },
         TEST_TIMEOUT_MS,
@@ -179,7 +181,7 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("TUI interaction th
             host.key("enter")
 
             // Assert
-            await host.waitForTextGone("Sort backlog")
+            await host.waitForTextGone("Sort Backlog")
             await waitForBacklogSortHeader(host, "Title")
             await waitForCardOrder(host, ["T-0101", "T-0102", "T-0103"])
         },
@@ -243,7 +245,7 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("TUI interaction th
             host.write("s")
 
             // Assert
-            await host.waitForText("Sort backlog")
+            await host.waitForText("Sort Backlog")
             await waitForFocused(host, "Last changed")
         },
         TEST_TIMEOUT_MS,
@@ -254,32 +256,32 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("TUI interaction th
         async () => {
             // Arrange
             const host = await openBoard()
-            await host.waitForText("↓ Changed 3")
+            await host.waitForText("Desc ↓ Last changed 3")
 
             // Act
             host.write("d")
 
             // Assert
-            await waitForBacklogSortHeader(host, "Changed")
+            await waitForBacklogSortHeader(host, "Last changed")
             await waitForCardOrder(host, ["T-0101", "T-0103", "T-0102"])
         },
         TEST_TIMEOUT_MS,
     )
 
     it(
-        "toggles sort sync with the keyboard shortcut",
+        "toggles sort linking with the keyboard shortcut",
         async () => {
             // Arrange
             const host = await openBoard()
-            await host.waitForText("[ sync: on ]")
+            await host.waitForText("[ Link sorts: on ]")
 
             // Act
             host.write("y")
 
             // Assert
-            await host.waitForText("[ sync: off ]")
+            await host.waitForText("[ Link sorts: off ]")
             await host.screen.flush()
-            expect(host.text()).toContain("[ sync: off ]")
+            expect(host.text()).toContain("[ Link sorts: off ]")
         },
         TEST_TIMEOUT_MS,
     )

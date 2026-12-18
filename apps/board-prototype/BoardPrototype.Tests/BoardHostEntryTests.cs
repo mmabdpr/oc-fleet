@@ -93,7 +93,7 @@ public sealed class BoardHostEntryTests
         var startup = BoardHostStartup.Create(args, temp.Root);
 
         // Assert
-        Assert.Equal("Sort: Completed time ↓", startup.InitialView.SortSummary);
+        Assert.Equal("Sort: Completed ↓", startup.InitialView.SortSummary);
         Assert.True(startup.InitialView.SyncEnabled);
         Assert.All(
             startup.InitialView.Columns,

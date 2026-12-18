@@ -69,6 +69,35 @@ public sealed class BoardSortParityContractTests
             actual.OrderBy(pair => pair.Key, StringComparer.Ordinal));
     }
 
+    // Test kind: contract test (cross-surface parity).
+    [Fact]
+    public void SortSummariesUseSharedLabelsForRenamedKeys()
+    {
+        // Arrange
+        var shared = ParseSortChoices(ReadSharedUiModel())
+            .ToDictionary(choice => choice.Key, StringComparer.Ordinal);
+        var keys = new[] { "created", "completed", "started" };
+        var snapshot = new BoardSnapshot("/work/demo", "demo", "summary", []);
+
+        // Act
+        var actual = keys.ToDictionary(
+            key => key,
+            key =>
+            {
+                var sort = BoardSortModel.ApplyShared(BoardSortModel.Default(), key);
+                return BoardViewBuilder.Build(snapshot, sort, null, null, null).SortSummary;
+            },
+            StringComparer.Ordinal);
+
+        // Assert
+        Assert.Equal(
+            keys.ToDictionary(
+                key => key,
+                key => $"Sort: {shared[key].Label} ↓",
+                StringComparer.Ordinal),
+            actual);
+    }
+
     private static string ReadSharedUiModel()
     {
         for (var directory = new DirectoryInfo(AppContext.BaseDirectory);

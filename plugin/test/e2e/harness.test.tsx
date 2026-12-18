@@ -2235,7 +2235,7 @@ describe("Desktop GUI browser fixture host adapter contract", () => {
         }
 
         // Assert
-        expect(title).toBe("Sort backlog")
+        expect(title).toBe("Sort Backlog")
         expect(dialogOpen).toBe(true)
     })
 

@@ -13,10 +13,10 @@
  capacity unknown
  needs tick: no
 
- [ refresh ] [ actions ] [ filter ] [ fleet actions ] [ sync: on ]
+ [ refresh ] [ actions ] [ filter ] [ fleet actions ] [ Link sorts: on ]
 
  ┌────────────────────────────────┐ ┌────────────────────────────────┐ ┌────────────────────────────────┐ ┌────────────────────────────────┐ ┌───────
- │ Backlog            ↓ Changed 0 │ │ Ready              ↓ Changed 0 │ │ Doing              ↓ Changed 0 │ │ Review             ↓ Changed 0 │ │ Blocke
+ │ Backlog  Desc ↓ Last changed 0 │ │ Ready    Desc ↓ Last changed 0 │ │ Doing    Desc ↓ Last changed 0 │ │ Review   Desc ↓ Last changed 0 │ │ Blocke
  │ —                              │ │ —                              │ │ —                              │ │ —                              │ │ —
  └────────────────────────────────┘ └────────────────────────────────┘ └────────────────────────────────┘ └────────────────────────────────┘ └───────
 

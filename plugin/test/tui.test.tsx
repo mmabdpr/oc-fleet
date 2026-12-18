@@ -1031,7 +1031,7 @@ describe("TUI board shell (state-based render tests)", () => {
 
         try {
             // Assert
-            expect(laneHeader(mounted.container, "Doing")).toContain("Changed3")
+            expect(laneHeader(mounted.container, "Doing")).toContain("Last changed3")
             const doing = laneText(mounted.container, "Doing")
             expect(doing).toContain("T-7001  Doing one")
             expect(doing).toContain("T-7002  Doing two")
@@ -1072,7 +1072,7 @@ describe("TUI board shell (state-based render tests)", () => {
             await settle()
 
             // Assert
-            expect(laneHeader(mounted.container, "Doing")).toContain("Changed2")
+            expect(laneHeader(mounted.container, "Doing")).toContain("Last changed2")
             const doing = laneText(mounted.container, "Doing")
             expect(doing).toContain("T-6001  Task 1")
             expect(doing).toContain("T-7003  Doing three")
@@ -2393,10 +2393,10 @@ describe("TUI board column sorting (collaboration and state-based render tests)"
         const mounted = await mount(harness)
         try {
             // Assert
-            expect(textCount(mounted.container, "Changed")).toBe(8)
-            expect(textCount(mounted.container, "↓")).toBe(8)
+            expect(textCount(mounted.container, "Last changed")).toBe(8)
+            expect(textCount(mounted.container, "Desc ↓")).toBe(8)
             expect(textCount(mounted.container, "Sort")).toBe(0)
-            expect(text(mounted.container)).toContain("[ sync: on ]")
+            expect(text(mounted.container)).toContain("[ Link sorts: on ]")
             expectOrder(mounted.container, ["T-1002", "T-1001", "T-1003"])
             expect(mounted.harness.dialogs.calls).toHaveLength(0)
         } finally {
@@ -2412,7 +2412,7 @@ describe("TUI board column sorting (collaboration and state-based render tests)"
         const mounted = await mount(harness)
         try {
             // Act
-            pressNthExact(mounted.container, "Changed", 1)
+            pressNthExact(mounted.container, "Last changed", 1)
             await settle()
 
             // Assert
@@ -2432,14 +2432,14 @@ describe("TUI board column sorting (collaboration and state-based render tests)"
         const mounted = await mount(harness)
         try {
             // Act
-            clickNthExact(mounted.container, "Changed", 1)
+            clickNthExact(mounted.container, "Last changed", 1)
             await settle()
 
             // Assert
             expect(mounted.harness.dialogs.calls).toHaveLength(1)
             const call = mounted.harness.dialogs.calls[0]
             expect(call?.kind).toBe("select")
-            expect(call?.options.title).toBe("Sort ready")
+            expect(call?.options.title).toBe("Sort Ready")
             expect(layer(harness, 50).enabled?.()).toBe(false)
         } finally {
             harness.dialogs.release()
@@ -2458,17 +2458,17 @@ describe("TUI board column sorting (collaboration and state-based render tests)"
             const callsBefore = harness.engine.calls.length
 
             // Act
-            clickNthExact(mounted.container, "Changed", 1)
+            clickNthExact(mounted.container, "Last changed", 1)
             await settle()
 
             // Assert
             expect(harness.engine.calls).toHaveLength(callsBefore)
             expect(mounted.harness.dialogs.calls).toHaveLength(1)
             const call = mounted.harness.dialogs.calls[0]
-            expect(call?.options.title).toBe("Sort ready")
+            expect(call?.options.title).toBe("Sort Ready")
             expect(selectOptions(call)).toEqual(["default", "priority", "created", "updated", "title", "size"])
-            expect(textCount(mounted.container, "P")).toBe(8)
-            expect(textCount(mounted.container, "↑")).toBe(8)
+            expect(textCount(mounted.container, "Priority")).toBe(8)
+            expect(textCount(mounted.container, "Asc ↑")).toBe(8)
             expectOrder(mounted.container, ["T-3002", "T-3001", "T-3003"])
             expect(mounted.harness.sort.sync).toBe(true)
             expect(mounted.harness.sort.active).toEqual({ key: "priority", direction: "asc" })
@@ -2487,13 +2487,13 @@ describe("TUI board column sorting (collaboration and state-based render tests)"
         const mounted = await mount(harness)
         try {
             // Act
-            clickNthExact(mounted.container, "Changed", 0)
+            clickNthExact(mounted.container, "Last changed", 0)
             await settle()
 
             // Assert
             expect(mounted.harness.dialogs.calls).toHaveLength(1)
             const call = mounted.harness.dialogs.calls[0]
-            expect(call?.options.title).toBe("Sort backlog")
+            expect(call?.options.title).toBe("Sort Backlog")
             expect(selectOptions(call)).toEqual(["default", "priority", "created", "updated", "title", "size"])
             expectOrder(mounted.container, ["T-3102", "T-3103", "T-3101"])
             expect(mounted.harness.sort).toEqual({})
@@ -2511,7 +2511,7 @@ describe("TUI board column sorting (collaboration and state-based render tests)"
         const mounted = await mount(harness)
         try {
             // Act
-            clickNthExact(mounted.container, "Changed", 5)
+            clickNthExact(mounted.container, "Last changed", 5)
             await settle()
 
             // Assert
@@ -2526,8 +2526,8 @@ describe("TUI board column sorting (collaboration and state-based render tests)"
                 "title",
                 "size",
             ])
-            expect(textCount(mounted.container, "Done")).toBe(9)
-            expect(textCount(mounted.container, "↓")).toBe(8)
+            expect(textCount(mounted.container, "Completed")).toBe(8)
+            expect(textCount(mounted.container, "Desc ↓")).toBe(8)
             expectOrder(mounted.container, ["T-4002", "T-4003", "T-4001"])
         } finally {
             mounted.dispose()
@@ -2554,9 +2554,9 @@ describe("TUI board column sorting (collaboration and state-based render tests)"
         // Assert
         try {
             expectOrder(mounted.container, ["T-3002", "T-3001", "T-3003"])
-            expect(textCount(mounted.container, "P")).toBe(1)
-            expect(textCount(mounted.container, "↑")).toBe(1)
-            expect(text(mounted.container)).toContain("[ sync: off ]")
+            expect(textCount(mounted.container, "Priority")).toBe(1)
+            expect(textCount(mounted.container, "Asc ↑")).toBe(1)
+            expect(text(mounted.container)).toContain("[ Link sorts: off ]")
         } finally {
             mounted.dispose()
         }
@@ -2632,11 +2632,11 @@ describe("TUI board column sorting (collaboration and state-based render tests)"
         const mounted = await mount(harness)
         try {
             // Act
-            pressExact(mounted.container, "↓")
+            pressExact(mounted.container, "Desc ↓")
             await settle()
 
             // Assert
-            expect(textCount(mounted.container, "↑")).toBe(8)
+            expect(textCount(mounted.container, "Asc ↑")).toBe(8)
             expectOrder(mounted.container, ["T-3001", "T-3003", "T-3002"])
             expect(mounted.harness.sort.sync).toBe(true)
             expect(mounted.harness.sort.active).toEqual({ key: "updated", direction: "asc" })
@@ -2653,11 +2653,11 @@ describe("TUI board column sorting (collaboration and state-based render tests)"
         const mounted = await mount(harness)
         try {
             // Act
-            pressExact(mounted.container, "[ sync: on ]")
+            pressExact(mounted.container, "[ Link sorts: on ]")
             await settle()
 
             // Assert
-            expect(text(mounted.container)).toContain("[ sync: off ]")
+            expect(text(mounted.container)).toContain("[ Link sorts: off ]")
             expectOrder(mounted.container, ["T-3002", "T-3003", "T-3001"])
             expect(mounted.harness.sort.sync).toBe(false)
             expect(mounted.harness.sort.active).toEqual({ key: "updated", direction: "desc" })
@@ -2680,7 +2680,7 @@ describe("TUI board column sorting (collaboration and state-based render tests)"
         const mounted = await mount(harness)
         try {
             // Act
-            clickNthExact(mounted.container, "Changed", 1)
+            clickNthExact(mounted.container, "Last changed", 1)
             await settle()
 
             // Assert
@@ -2712,11 +2712,11 @@ describe("TUI board column sorting (collaboration and state-based render tests)"
         const mounted = await mount(harness)
         try {
             // Act
-            pressExact(mounted.container, "[ sync: off ]")
+            pressExact(mounted.container, "[ Link sorts: off ]")
             await settle()
 
             // Assert
-            expect(text(mounted.container)).toContain("[ sync: on ]")
+            expect(text(mounted.container)).toContain("[ Link sorts: on ]")
             expectOrder(mounted.container, ["T-3102", "T-3101", "T-3103"])
             expect(mounted.harness.sort.sync).toBe(true)
             expect(mounted.harness.sort.columns).toEqual(columnsWith({ key: "priority", direction: "asc" }))
@@ -2738,12 +2738,12 @@ describe("TUI board column sorting (collaboration and state-based render tests)"
 
             // Assert
             expect(mounted.harness.dialogs.calls[0]?.options).toMatchObject({
-                title: "Sort ready",
+                title: "Sort Ready",
                 current: "default",
             })
             expectOrder(mounted.container, ["T-3002", "T-3001", "T-3003"])
-            expect(textCount(mounted.container, "P")).toBe(8)
-            expect(textCount(mounted.container, "↑")).toBe(8)
+            expect(textCount(mounted.container, "Priority")).toBe(8)
+            expect(textCount(mounted.container, "Asc ↑")).toBe(8)
         } finally {
             mounted.dispose()
         }
@@ -2762,14 +2762,14 @@ describe("TUI board column sorting (collaboration and state-based render tests)"
         const mounted = await mount(harness)
         try {
             // Act
-            clickNthExact(mounted.container, "P", 1)
+            clickNthExact(mounted.container, "Priority", 1)
             await settle()
 
             // Assert
             expectOrder(mounted.container, ["T-3001", "T-3002", "T-3003"])
             expect(textCount(mounted.container, "Sort")).toBe(8)
-            expect(textCount(mounted.container, "↑")).toBe(0)
-            expect(textCount(mounted.container, "↓")).toBe(0)
+            expect(textCount(mounted.container, "Asc ↑")).toBe(0)
+            expect(textCount(mounted.container, "Desc ↓")).toBe(0)
             expect(mounted.harness.sort.active).toBeUndefined()
             expect(mounted.harness.sort.columns).toEqual({})
         } finally {
@@ -3197,7 +3197,7 @@ describe("TUI keyboard board controls (collaboration tests)", () => {
             await settle()
 
             // Assert
-            expect(harness.dialogs.calls[0]).toMatchObject({ kind: "select", options: { title: "Sort ready" } })
+            expect(harness.dialogs.calls[0]).toMatchObject({ kind: "select", options: { title: "Sort Ready" } })
             expect(harness.sort.active).toEqual({ key: "priority", direction: "asc" })
             expect(harness.sort.columns).toMatchObject({ ready: { key: "priority", direction: "asc" } })
         } finally {
@@ -3261,7 +3261,7 @@ describe("TUI keyboard board controls (collaboration tests)", () => {
                 ready: { key: "updated", direction: "asc" },
                 backlog: { key: "updated", direction: "desc" },
             })
-            expect(textLines(mounted.container)).toContain("↑")
+            expect(textLines(mounted.container)).toContain("Asc ↑")
         } finally {
             mounted.dispose()
         }
@@ -3309,7 +3309,7 @@ describe("TUI keyboard board controls (collaboration tests)", () => {
 
             // Assert
             expect(harness.sort.sync).toBe(false)
-            expect(text(mounted.container)).toContain("[ sync: off ]")
+            expect(text(mounted.container)).toContain("[ Link sorts: off ]")
         } finally {
             mounted.dispose()
         }
@@ -3729,10 +3729,15 @@ describe("TUI small-terminal layout and readability (state-based render tests)",
             // Assert
             expect(findExactNth(mounted.container, "▌ Metadata", 0).getAttribute("fg")).toBe("#00ffff")
             expect(findByText(mounted.container, "review · review 1/2").getAttribute("fg")).toBe("#c678dd")
+            expect(findExactNth(mounted.container, "▌ Task", 0).getAttribute("fg")).toBe("#888888")
+            expect(findExactNth(mounted.container, "▌ Timeline", 0).getAttribute("fg")).toBe("#888888")
+            expect(findExactNth(mounted.container, "▌ Code", 0).getAttribute("fg")).toBe("#888888")
+            expect(findExactNth(mounted.container, "▌ Tracking", 0).getAttribute("fg")).toBe("#888888")
             expect(findByText(mounted.container, "  priority   P10").getAttribute("fg")).toBe("#ffffff")
+            expect(findByText(mounted.container, "  risk       standard").getAttribute("fg")).toBe("#00ffff")
             expect(findByText(mounted.container, "  parent     T-0001 [ open ]").getAttribute("fg")).toBe("#00ffff")
-            expect(findByText(mounted.container, "  head       abcdef1234567890").getAttribute("fg")).toBe("#888888")
-            expect(findByText(mounted.container, "  touches    plugin/src/tui.tsx").getAttribute("fg")).toBe("#888888")
+            expect(findByText(mounted.container, "  head       abcdef1234567890").getAttribute("fg")).toBe("#ffffff")
+            expect(findByText(mounted.container, "  touches    plugin/src/tui.tsx").getAttribute("fg")).toBe("#ffffff")
             expect(text(mounted.container)).toContain("▌ Attachments (0)")
         } finally {
             mounted.dispose()
@@ -3752,7 +3757,7 @@ describe("TUI small-terminal layout and readability (state-based render tests)",
             const lines = textLines(mounted.container)
             expect(lines).toContain("↑↓ task · ←→ lane · enter open · a actions")
             expect(lines).toContain("r refresh/check again · / filter · v view · esc close")
-            expect(lines).toContain("t tick · p pause/resume · s sort · d direction · y sort sync")
+            expect(lines).toContain("t tick · p pause/resume · s sort · d direction · y link sorts")
             expect(lines).toContain("l loop · c coordinator · click/wheel work")
             expect(lines).toContain("/fleet maintenance · /fleet sync")
         } finally {

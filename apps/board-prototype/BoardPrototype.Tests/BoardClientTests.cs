@@ -166,7 +166,7 @@ public sealed class BoardClientTests
 
         // Assert
         Assert.True(view.SyncEnabled);
-        Assert.Equal("Sort: Completed time ↑", view.SortSummary);
+        Assert.Equal("Sort: Completed ↑", view.SortSummary);
         Assert.All(view.Columns, column =>
         {
             Assert.Equal("Done", column.SortShortLabel);

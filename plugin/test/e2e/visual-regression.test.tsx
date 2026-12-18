@@ -474,13 +474,13 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("Terminal Fleet TUI
             // Act
             const frame = await captureTui(options, ["T-0102"], async (host) => {
                 await host.sync()
-                const sortLabel = host.findText("Changed", 0)
-                if (!sortLabel) throw new Error(`missing Changed header.\n${host.text()}`)
+                const sortLabel = host.findText("Last changed", 0)
+                if (!sortLabel) throw new Error(`missing Last changed header.\n${host.text()}`)
                 host.press(sortLabel)
                 await host.sync()
                 host.release(sortLabel)
                 await host.sync()
-                await host.waitForText("Sort backlog")
+                await host.waitForText("Sort Backlog")
             })
 
             // Assert
