@@ -58,10 +58,13 @@ checkout you built from:
 compares the installed plugin metadata, boundary manifest, `src/`, `dist/`,
 and zero-build `gui/` files with the checkout, confirms the installed release
 archive exists, and compares the installed engine with `artifacts/engine` when
-that build output is present. It exits non-zero with a reinstall hint when the
-installed release is stale or incomplete, so an older GUI or engine cannot
-silently keep running after a fix lands. It only requires Node.js and never
-stages, removes, or writes files.
+that build output is present. When `artifacts/engine` is absent it prints a
+note that engine comparison was skipped. It exits non-zero with a reinstall
+hint when the installed plugin package, files, archive, or engine are stale or
+incomplete, so an older GUI or engine cannot silently keep running after a fix
+lands. It requires Node.js plus the standard `diff` and `cmp` utilities; it
+does not need the .NET SDK or npm, and it never stages, removes, or writes
+files.
 
 ## Standard locations
 
@@ -193,7 +196,8 @@ From the checkout used for the install, run the read-only verifier:
 ```
 
 It compares the installed plugin and engine against the checkout and reports a
-stale or incomplete installation before you reload OpenCode. If it fails, run
+stale or incomplete installation before you reload OpenCode. If `artifacts/engine`
+is absent, it reports that engine comparison was skipped. If it fails, run
 `./install.sh` again and re-check.
 
 Then activate the installed release:
