@@ -9,9 +9,12 @@ const boardModelModule = require("./board-model")
 const { createPsychoscriptHost, COMMAND_ID, DIALOG_ID, PANEL_ID } = require("./host")
 const { createShellController } = require("./shell")
 
+const BACKGROUND_REFRESH_MS = 5000
+
 module.exports = plugin.defineWindow((ctx) => {
     const host = createPsychoscriptHost(ctx, ui, task)
     const bridge = createRpcBridge({ transport: host.transport })
+    let backgroundTimer = null
     const controller = createBoardController({
         bridge,
         shellFactory: createShellController,
@@ -51,9 +54,7 @@ module.exports = plugin.defineWindow((ctx) => {
             switchView: () => host.spawn(() => controller.switchView(session)),
             openTask: (id) => host.spawn(() => controller.openTask(id)),
             openLinkedTask: (id) => host.spawn(() => controller.openLinkedTask(id)),
-            taskActions: () => host.spawn(() => controller.taskActions()),
             fleetActions: () => host.spawn(() => controller.fleetActions()),
-            openRules: () => host.spawn(() => controller.openRules()),
             closeRules: () => controller.closeRules(),
             refreshRules: () => host.spawn(() => controller.refreshRules()),
             addRule: () => host.spawn(() => controller.addRule()),
@@ -67,8 +68,6 @@ module.exports = plugin.defineWindow((ctx) => {
             refreshDetail: () => host.spawn(() => controller.refreshDetail()),
             backDetail: () => host.spawn(() => controller.backDetail()),
             jumpDetail: (id, index) => host.spawn(() => controller.jumpDetail(id, index)),
-            openLoop: () => controller.openLoop(),
-            openCoordinator: () => controller.openCoordinator(),
         }
     }
 
@@ -96,6 +95,13 @@ module.exports = plugin.defineWindow((ctx) => {
         return host.renderBoard(view, model, handlersFor(session))
     }
 
+    function startBackgroundRefresh() {
+        if (backgroundTimer !== null) return
+        backgroundTimer = host.timers.every(() => {
+            host.spawn(() => controller.backgroundRefresh())
+        }, BACKGROUND_REFRESH_MS)
+    }
+
     host.onRoutedChanged((session) => {
         if (session && session.directory) {
             host.spawn(() => controller.focus({ id: session.id, directory: session.directory }))
@@ -108,7 +114,8 @@ module.exports = plugin.defineWindow((ctx) => {
         size: "x-large",
         render: (view, props) => {
             const data = props.data || {}
-            return render(view, data, "side")
+            startBackgroundRefresh()
+            return render(view, data, "popup", undefined)
         },
     })
 
@@ -200,8 +207,9 @@ module.exports = plugin.defineWindow((ctx) => {
         icon: "window-analytics",
         order: 40,
         mobile: { title: "Fleet", order: 40, kind: "drawer", icon: "window-analytics" },
-        render: (view, props) => render(view, props, props.placement || "side", props.width),
+        render: (view, props) => render(view, props, props.placement, props.width),
         onFocus: (props) => {
+            startBackgroundRefresh()
             const session = sessionFrom(props)
             host.spawn(() => controller.focus(session))
         },

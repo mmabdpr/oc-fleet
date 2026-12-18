@@ -25,6 +25,10 @@ function createPsychoscriptHost(ctx, ui, task) {
     const Dialog = ctx.GetService("Dialog")
     const Toast = ctx.GetService("Toast")
     const changed = ctx.CreateSignal()
+    const activeTimers = new Set()
+    ctx.Disposing.Connect(() => {
+        for (const timer of [...activeTimers]) timer.clear()
+    })
 
     const dialogs = {
         prompt(options) {
@@ -73,6 +77,32 @@ function createPsychoscriptHost(ctx, ui, task) {
         },
         spawn(callback) {
             task.spawn(callback)
+        },
+        timers: {
+            every(callback, ms) {
+                let active = true
+                let handle = null
+                const clear = () => {
+                    active = false
+                    activeTimers.delete(timer)
+                    if (handle !== null) {
+                        const pending = handle
+                        handle = null
+                        task.cancel(pending)
+                    }
+                }
+                const schedule = () => {
+                    handle = task.delay(ms / 1000, () => {
+                        handle = null
+                        callback()
+                        if (active) schedule()
+                    })
+                }
+                const timer = { clear }
+                activeTimers.add(timer)
+                schedule()
+                return timer
+            },
         },
         notify(text, variant) {
             Toast.Show({ title: text, variant })

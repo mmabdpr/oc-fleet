@@ -3,6 +3,7 @@ import test from "node:test"
 import { defineBoardUiContracts } from "./contracts/board-ui.ts"
 import {
     BoardUiNodeUnavailableError,
+    createFakeTask,
     createFakeUi,
     createFakeView,
     createPsychoscriptHostFixture,
@@ -119,7 +120,7 @@ test("@opencode/ui node failures surface unchanged through the view adapter boun
 test("@opencode/ui node failures surface unchanged through the host adapter boundary", () => {
     // Arrange
     const fixture = createPsychoscriptHostFixture()
-    const host = hostModule.createPsychoscriptHost(fixture.ctx, failingUi(), { spawn() {} })
+    const host = hostModule.createPsychoscriptHost(fixture.ctx, failingUi(), createFakeTask().task)
     const view = createFakeView().view
     const model = modelWithTasks()
     const handlers = emptyHandlers()
