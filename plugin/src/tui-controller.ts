@@ -1,7 +1,7 @@
 import { isFleetMissingError, isFleetUninitialized } from "./fleet-state.ts"
 import { FORCE_TICK_PROMPT, TICK_PROMPT } from "./loop-session.ts"
 import { filterTasks, LANES, type LaneId } from "./tui-format.ts"
-import { columnSort, sortTasks, type ColumnSorts } from "./ui-model.ts"
+import { columnSort, sortTasks, type AttachmentTask, type ColumnSorts } from "./ui-model.ts"
 import type { BoardStatus, BoardTask, LoopInfo, LoopState, QuotaPlan, Stats, SyncStatus } from "./tui-types.ts"
 import type { ActionApi, SelectOption } from "./ui-actions.ts"
 import { chooseTaskAction, maintenanceMenu, rulesMenu, runTaskAction, syncMenu } from "./ui-actions.ts"
@@ -109,9 +109,7 @@ export function readable(value: unknown): string {
     return JSON.stringify(value, null, 2) ?? String(value)
 }
 
-export function referenceFor(task: BoardTask): string {
-    return task.sync_reference ?? (task.delivery?.pull_request_number ? `PR #${task.delivery.pull_request_number}` : "")
-}
+export { referenceFor } from "./tui-view.ts"
 
 export async function loadAllTasks(call: EngineCall, pageSize = PAGE_SIZE): Promise<BoardTask[]> {
     const tasks: BoardTask[] = []
@@ -145,14 +143,16 @@ export const HELP_TEXT = [
     "/fleet task          select a task and act",
     "/fleet rules         rules menu",
     "/fleet maintenance   reviews and postmortems",
-    "/fleet sync          board sync plan/status/now",
+    "/fleet sync          board sync plan/status/now (alias: boardsync)",
+    "/fleet refresh       refresh the board and status",
     "/fleet context       repository context",
     "/fleet init          initialize Fleet",
     "/fleet close         close this panel",
     "",
     "View: /fleet view toggles centered popup and side panel; /fleet popup or /fleet panel selects one.",
-    "Board: ↑↓ task · ←→ lane · enter open · a actions · r refresh · / filter · v view · esc close.",
-    "Detail: esc / backspace / b back · ↑↓ scroll · a actions · wheel scroll · esc at board closes.",
+    "Board: ↑↓ task · ←→ lane · enter open · a actions · r refresh/check again · / filter · v view · esc close.",
+    "Board controls: t tick · p pause/resume · s sort · d direction · y sort sync · l loop · c coordinator.",
+    "Detail: esc / backspace / b back · ↑↓ scroll · a actions · [ ] select attachment · u add · o open · x remove · wheel scroll.",
     "Escape: close a dialog/prompt first, then go back from detail, then close the board.",
     "Mouse works everywhere: click a lane, card, action, or [ back ].",
 ].join("\n")
@@ -222,9 +222,10 @@ export function routeFleetArgument(input?: string): FleetArgument {
         case "hide":
             return { kind: "close" }
         case "sync":
-            return { kind: "refresh" }
         case "boardsync":
             return { kind: "board-sync" }
+        case "refresh":
+            return { kind: "refresh" }
         case "help":
         case "?":
             return { kind: "help" }
@@ -485,6 +486,14 @@ export function createFleetActions(ports: FleetActionPorts): FleetActions {
     }
 
     const sync = async () => {
+        // Board sync is also reachable from the palette before the board has
+        // ever been opened, so make sure the engine is running first.
+        try {
+            await ports.ensure()
+        } catch (error) {
+            ports.toast(message(error), "error")
+            return
+        }
         await syncMenu(api())
     }
 
@@ -669,7 +678,7 @@ export function createFleetActions(ports: FleetActionPorts): FleetActions {
 export type BoardState = {
     status: BoardStatus | null
     tasks: BoardTask[]
-    detail: BoardTask | null
+    detail: (BoardTask & AttachmentTask) | null
     trail: BoardTask[]
     lane: LaneId
     query: string

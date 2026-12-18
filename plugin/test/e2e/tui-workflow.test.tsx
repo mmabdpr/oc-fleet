@@ -181,7 +181,7 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))(
                     // Assert
                     await host.waitForText("T-0102 · Backlog beta")
                     await host.waitForText("backlog · review 0/0")
-                    await host.waitForText("owner —")
+                    await host.waitForText("owner      —")
                     expect(host.text()).toContain("Acceptance criteria")
                     const after = await waitForState(statePath, (snapshot) => snapshot.tasks.length === 6)
                     expectReadOnlyFixtureStateUnchanged(after, initial)
@@ -326,7 +326,7 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))(
                     })
                     expect(snapshot.status.counts).toMatchObject({ backlog: 2, doing: 1 })
                     await host.waitForText("doing · review 0/0")
-                    await host.waitForText("owner tui")
+                    await host.waitForText("owner      tui")
                     expect(host.text()).toContain("doing · review 0/0")
                     artifacts.write("task-claimed.txt", host.text())
                     artifacts.log("task-claimed", "Task T-0102 claimed through the TUI actions dialog")

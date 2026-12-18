@@ -6,10 +6,9 @@
 
  distribution ██▁▁▁▁▁   ready 3 · review 0 · blocked 0
    Ready     ██████░░░░░░ 3
-   Doing     ░░░░░░░░░░░░ 0
-   Blocked   ░░░░░░░░░░░░ 0
-   Cancelled ░░░░░░░░░░░░ 0
- quota healthy
+   Review    ░░░░░░░░░░░░ 0
+   Done      ░░░░░░░░░░░░ 0
+ throughput 0/7d · cycle — · block 0% · assumptions 0
  sync not configured
  needs tick: no
 
@@ -19,23 +18,21 @@
  │ Backlog            ↓ Changed 3 │ │ Ready              ↓ Changed 3 │ │ Doing
  │┌──────────────────────────────┐│ │┌──────────────────────────────┐│ │ —
  ││ T-0102  Backlog beta         ││ ││ T-0202  Ready beta           ││ │
- ││ P30 · S/standard             ││ ││ P30 · S/standard             ││ │
+ ││ P30 · S · standard           ││ ││ P30 · S · standard           ││ │
  ││ backlog                      ││ ││ ready                        ││ │
  │└──────────────────────────────┘│ │└──────────────────────────────┘│ │
  │┌──────────────────────────────┐│ │┌──────────────────────────────┐│ │
- ││ T-0103  Backlog gamma        ││ ││ T-0203  Ready gamma          ││ │
- ││ P20 · S/standard             ││ ││ P20 · S/standard             ││ │
- ││ backlog                      ││ ││ ready                        ││ │
- │└──────────────────────────────┘│ │└──────────────────────────────┘│ │
- │┌──────────────────────────────┐│ │┌──────────────────────────────┐│ │
- ││ T-0101  Backlog alpha        ││ ││ T-0201  Ready alpha          ││ │
- ││ P10 · S/standard             ││ ││ P10 · S/standard             ││ │
- ││ backlog                      ││ ││ ready                        ││ │
- │└──────────────────────────────┘│ │└──────────────────────────────┘│ │
+ ││ T-0103  Backlog gamma with … ││ ││ T-0203  Ready gamma          ││ │
+ ││ P20 · S · standard · @coord… ││ ││ P20 · S · standard           ││ │
+ ││ #42-with-a-very-long-sync-r… ││ ││ ready                        ││ │
+ ││ owner coordinator-with-a-lo… ││ │└──────────────────────────────┘│ │
+ │└──────────────────────────────┘│ │┌──────────────────────────────┐│ │
+ │┌──────────────────────────────┐│ ││ T-0201  Ready alpha          ││ │
+ ││ T-0101  Backlog alpha        ││ ││ P10 · S · standard           ││ │
+ ││ P10 · S · standard           ││ ││ ready                        ││ │
+ ││ backlog                      ││ │└──────────────────────────────┘│ │
+ │└──────────────────────────────┘│ │                                │ │
  └────────────────────────────────┘ └────────────────────────────────┘ └───────
-
-
-
 
 
 
@@ -43,7 +40,10 @@
 
  █████████████████████▌
 
- ↑↓ task · ←→ lane · enter open  a actions · r refresh · / filter
+ ↑↓ task · ←→ lane · enter open · a actions
 
 
- v view · esc close  click also works · wheel scrolls
+ r refresh/check again · / filter · v view · esc close
+
+
+ /fleet maintenance · /fleet sync

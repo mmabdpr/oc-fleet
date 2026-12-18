@@ -62,14 +62,17 @@ import { createPanelActions, scrollDetail } from "./tui-panel"
 import {
     attachmentLine,
     blockedRow,
+    CARD_CONTENT_WIDTH,
     capacityLine,
     childLine,
     columnScrollLeft,
+    cycleIndex,
     detailHeader,
     detailStatusLine,
     displayWidth,
     distributionLine,
     eventLine,
+    fieldRow,
     fitLine,
     headRow,
     laneRow,
@@ -82,6 +85,10 @@ import {
     popupBoardLine,
     popupSize,
     reviewLine,
+    scrollViewportHeight,
+    sectionHeading,
+    selectedCardScrollTop,
+    sortLaneFor,
     taskCardMeta,
     taskFlagLine,
     throughputLine,
@@ -268,6 +275,7 @@ function BoardPanel(props: {
     const root = () => location().directory
     const rpc = () => ctx.client.rpc(FleetRpc)
     const [detailScroller, setDetailScroller] = createSignal<ScrollBoxRenderable | undefined>(undefined)
+    const [selectedAttachmentId, setSelectedAttachmentId] = createSignal<string | undefined>(undefined)
 
     const call = async (method: string, params: Record<string, unknown> = {}) => {
         const response = (await rpc().call({ root: root(), method, params }, { location: location() })) as {
@@ -320,7 +328,8 @@ function BoardPanel(props: {
             draft.columns = next.columns
         })
     }
-    const chooseSort = async (column: string) => {
+    const chooseSort = async (column: LaneId | undefined) => {
+        if (!column) return
         const current = columnSort(sortState().columns, column)
         const choice = await dialog.select<SortChoice>({
             title: `Sort ${column}`,
@@ -330,7 +339,8 @@ function BoardPanel(props: {
         if (!choice) return
         persistSortState(applyColumnSort(sortState(), column, choice))
     }
-    const toggleSortDirection = (column: string) => {
+    const toggleSortDirection = (column: LaneId | undefined) => {
+        if (!column) return
         persistSortState(flipColumnSort(sortState(), column))
     }
     const toggleSync = () => {
@@ -379,6 +389,34 @@ function BoardPanel(props: {
         runAction: runTaskAction,
     })
 
+    const detailAttachments = () => board().detail?.attachments ?? []
+    const selectedAttachmentIndex = () => {
+        const items = detailAttachments()
+        if (items.length === 0) return -1
+        const index = items.findIndex((item) => item.id === selectedAttachmentId())
+        return index >= 0 ? index : 0
+    }
+    const selectedAttachment = () => {
+        const index = selectedAttachmentIndex()
+        return index >= 0 ? detailAttachments()[index] : undefined
+    }
+    const cycleAttachment = (delta: number) => {
+        const items = detailAttachments()
+        if (items.length === 0) return
+        const next = items[cycleIndex(selectedAttachmentIndex(), delta, items.length)]
+        setSelectedAttachmentId(next.id)
+    }
+    const attachmentAction = (action: "open" | "remove") => {
+        const attachment = selectedAttachment()
+        if (attachment) void attachmentHandler(action, attachment)
+    }
+    const openLoop = () => controller.openLoop()
+    const currentSession = () => controller.currentSession()
+    // Track the board signal so the affordance appears once the async loop load lands.
+    const coordinator = () => (board().loop ? controller.coordinator() : undefined)
+    const openCoordinator = () => controller.openCoordinator()
+    const sortLane = () => sortLaneFor(controller.state().lane, controller.boardTask())
+
     ctx.keymap.layer(() => ({
         mode: "global",
         priority: 60,
@@ -389,6 +427,11 @@ function BoardPanel(props: {
                 void panel.actOn(board().detail!)
             },
             scroll: (delta) => scrollDetail(detailScroller()!, delta),
+            previousAttachment: () => cycleAttachment(-1),
+            nextAttachment: () => cycleAttachment(1),
+            addAttachment: () => void attachmentHandler("add"),
+            openAttachment: () => attachmentAction("open"),
+            removeAttachment: () => attachmentAction("remove"),
         }),
     }))
 
@@ -402,6 +445,13 @@ function BoardPanel(props: {
             open: () => void panel.openBoardTask(),
             actions: () => void panel.actionsBoardTask(),
             refresh: () => void controller.ensureAndRefresh(),
+            tick: () => void controller.tick(),
+            togglePause: () => void controller.togglePause(),
+            sort: () => void chooseSort(sortLane()),
+            direction: () => toggleSortDirection(sortLane()),
+            sync: toggleSync,
+            loop: () => void openLoop(),
+            coordinator: () => void openCoordinator(),
             filter: () => void panel.filter(),
             close: props.onClose,
             toggleView: props.onToggleView,
@@ -427,12 +477,6 @@ function BoardPanel(props: {
     const successColor = ctx.theme.text.feedback?.success?.base ?? muted
     const maxLane = () => Math.max(1, ...LANES.map((item) => laneCount()[item.id]))
     const maxBlocked = () => Math.max(1, ...Object.values(blockedReasons()))
-
-    const openLoop = () => controller.openLoop()
-    const currentSession = () => controller.currentSession()
-    // Track the board signal so the affordance appears once the async loop load lands.
-    const coordinator = () => (board().loop ? controller.coordinator() : undefined)
-    const openCoordinator = () => controller.openCoordinator()
 
     const popup = () => popupSize(Number(ctx.renderer.width), Number(ctx.renderer.height))
     // Panel content sits inside one cell of horizontal padding; the popup adds
@@ -545,14 +589,17 @@ function BoardPanel(props: {
                 <Show when={board().detail}>
                     <box flexDirection="column" gap={1} flexGrow={1} minHeight={0}>
                         <DetailView
-                            task={board().detail as BoardTask & AttachmentTask}
+                            task={board().detail!}
                             width={contentWidth()}
+                            selectedAttachmentId={selectedAttachment()?.id}
                             onOpen={(id) => void controller.openTask({ id })}
                             onScrollRef={setDetailScroller}
                             onAttachment={attachmentHandler}
                         />
                         <text fg={muted}>
-                            {line("esc / backspace / b back · ↑↓ scroll · a actions · wheel scroll")}
+                            {line(
+                                "esc / backspace / b back · ↑↓ scroll · a actions · [ ] select attachment · u add · o open · x remove · wheel scroll",
+                            )}
                         </text>
                     </box>
                 </Show>
@@ -649,11 +696,11 @@ function BoardPanel(props: {
                     />
 
                     <box flexDirection="row" gap={2} flexWrap="wrap">
-                        <text fg={muted}>{line("↑↓ task · ←→ lane · enter open")}</text>
-                        <text fg={muted}>{line("a actions · r refresh · / filter")}</text>
-                        <text fg={muted}>{line("v view · esc close")}</text>
-                        <text fg={muted}>{line("click also works · wheel scrolls")}</text>
-                        <text fg={muted}>{line("/fleet maintenance · /fleet boardsync")}</text>
+                        <text fg={muted}>{line("↑↓ task · ←→ lane · enter open · a actions")}</text>
+                        <text fg={muted}>{line("r refresh/check again · / filter · v view · esc close")}</text>
+                        <text fg={muted}>{line("/fleet maintenance · /fleet sync")}</text>
+                        <text fg={muted}>{line("t tick · p pause/resume · s sort · d direction · y sort sync")}</text>
+                        <text fg={muted}>{line("l loop · c coordinator · click/wheel work")}</text>
                         <text fg={muted} onMouseDown={props.onClose}>
                             [ close ]
                         </text>
@@ -685,8 +732,19 @@ function BoardColumns(props: {
     createEffect(() => {
         const element = scroller()!
         const index = BOARD_LANES.findIndex((item) => item.id === props.focusLane)
-        const left = columnScrollLeft(index, Number(element.width ?? 80), element.scrollLeft)
+        const left = columnScrollLeft(index, Number(element.width ?? 80), Number(element.scrollLeft ?? 0))
         if (left !== undefined) element.scrollLeft = left
+        const selected = props.tasks.find((item) => item.id === props.selectedId)
+        const lane = selected ? sortLaneFor("all", selected) : undefined
+        if (!lane) return
+        const items = laneTasksFor(props.tasks, lane, props.query, props.sorts)
+        const top = selectedCardScrollTop(
+            items,
+            props.selectedId,
+            scrollViewportHeight(element),
+            Number(element.scrollTop ?? 0),
+        )
+        if (top !== undefined) element.scrollTop = top
     })
 
     return (
@@ -744,6 +802,8 @@ function BoardColumns(props: {
                                 <For each={items()}>
                                     {(task) => {
                                         const selected = () => props.selectedId === task.id
+                                        const titleLine = () => fitLine(`${task.id}  ${task.title}`, CARD_CONTENT_WIDTH)
+                                        const reference = () => fitLine(referenceFor(task), CARD_CONTENT_WIDTH)
                                         return (
                                             <box
                                                 flexDirection="column"
@@ -753,12 +813,12 @@ function BoardColumns(props: {
                                                 paddingRight={1}
                                                 onMouseDown={() => props.onOpen(task)}
                                             >
-                                                <text fg={selected() ? accent : text}>
-                                                    {`${task.id}  ${truncate(task.title, 24)}`}
+                                                <text fg={selected() ? accent : text}>{titleLine()}</text>
+                                                <text fg={muted}>
+                                                    {fitLine(taskCardMeta(task), CARD_CONTENT_WIDTH)}
                                                 </text>
-                                                <text fg={muted}>{taskCardMeta(task)}</text>
-                                                <Show when={referenceFor(task)}>
-                                                    <text fg={accent}>{referenceFor(task)}</text>
+                                                <Show when={reference()}>
+                                                    <text fg={accent}>{reference()}</text>
                                                 </Show>
                                                 <text fg={task.blocked_reason ? errorColor : muted}>
                                                     {taskFlagLine(task)}
@@ -779,6 +839,7 @@ function BoardColumns(props: {
 export function DetailView(props: {
     task: BoardTask & AttachmentTask
     width?: number
+    selectedAttachmentId?: string
     onOpen: (id: string) => void
     onScrollRef?: (element: ScrollBoxRenderable) => void
     onAttachment?: (action: "add" | "open" | "remove", attachment?: AttachmentMetadata) => Promise<void> | void
@@ -802,7 +863,8 @@ export function DetailView(props: {
             .map((part) => fit(part))
             .join("\n")
     const section = (id: (typeof TASK_DETAIL_SECTIONS)[number]["id"]) =>
-        TASK_DETAIL_SECTIONS.find((item) => item.id === id)?.title
+        TASK_DETAIL_SECTIONS.find((item) => item.id === id)!.title
+    const sectionTitle = (title: string) => fit(sectionHeading(title))
     const has = (id: (typeof TASK_DETAIL_SECTIONS)[number]["id"]) => detailSectionIds(task()).includes(id)
     const delivery = () => deliveryView(task().delivery)
     const children = () => task().children ?? []
@@ -824,46 +886,51 @@ export function DetailView(props: {
             >
                 <box flexDirection="column" gap={1}>
                     <text fg={text}>{fit(detailHeader(task()))}</text>
-                    <text fg={muted}>{fit(detailStatusLine(task()))}</text>
+                    <text fg={statusTone(task().status)}>{fit(detailStatusLine(task()))}</text>
 
                     <Show when={has("metadata")}>
-                        <text fg={heading}>{section("metadata")}</text>
+                        <text fg={heading}>{sectionTitle(section("metadata"))}</text>
                         <For each={detailMeta(task())}>
-                            {([label, value]) => <text fg={muted}>{fit(metadataRow(label, value))}</text>}
+                            {([label, value]) => <text fg={text}>{fit(metadataRow(label, value))}</text>}
                         </For>
                         <text fg={muted}>{fit(headRow(task()))}</text>
                         <text fg={muted}>{fit(touchesRow(task()))}</text>
                         <Show when={task().parent_id}>
                             <text fg={accent} onMouseDown={() => props.onOpen(task().parent_id as string)}>
-                                {fit(`  parent ${task().parent_id} [ open ]`)}
+                                {fit(fieldRow("parent", `${task().parent_id} [ open ]`))}
                             </text>
                         </Show>
                     </Show>
 
-                    <text fg={heading}>{`Attachments (${attachmentCount(task())})`}</text>
+                    <text fg={heading}>{sectionTitle(`Attachments (${attachmentCount(task())})`)}</text>
                     <Show when={attachments().length > 0} fallback={<text fg={muted}>{"  no attachments"}</text>}>
                         <For each={attachments()}>
-                            {(attachment) => (
-                                <box flexDirection="column">
-                                    <text fg={muted}>{fit(attachmentLine(attachment))}</text>
-                                    <text fg={muted}>{fit(`  ${attachment.storage_path}`)}</text>
-                                    <box flexDirection="row" gap={1}>
-                                        <text
-                                            fg={accent}
-                                            onMouseDown={() => void props.onAttachment?.("open", attachment)}
-                                        >
-                                            {"  [ open ]"}
+                            {(attachment) => {
+                                const selected = () => props.selectedAttachmentId === attachment.id
+                                return (
+                                    <box flexDirection="column">
+                                        <text fg={selected() ? accent : text}>
+                                            {fit(attachmentLine(attachment, selected()))}
                                         </text>
-                                        {/* Open the host dialog on release so its matching mouseup cannot dismiss it. */}
-                                        <text
-                                            fg={errorColor}
-                                            onMouseUp={() => void props.onAttachment?.("remove", attachment)}
-                                        >
-                                            {"[ remove ]"}
-                                        </text>
+                                        <text fg={muted}>{fit(`  ${attachment.storage_path}`)}</text>
+                                        <box flexDirection="row" gap={1}>
+                                            <text
+                                                fg={accent}
+                                                onMouseDown={() => void props.onAttachment?.("open", attachment)}
+                                            >
+                                                {"  [ open ]"}
+                                            </text>
+                                            {/* Open the host dialog on release so its matching mouseup cannot dismiss it. */}
+                                            <text
+                                                fg={errorColor}
+                                                onMouseUp={() => void props.onAttachment?.("remove", attachment)}
+                                            >
+                                                {"[ remove ]"}
+                                            </text>
+                                        </box>
                                     </box>
-                                </box>
-                            )}
+                                )
+                            }}
                         </For>
                     </Show>
                     {/* Open the host dialog on release so its matching mouseup cannot dismiss it. */}
@@ -872,25 +939,25 @@ export function DetailView(props: {
                     </text>
 
                     <Show when={has("blocked")}>
-                        <text fg={heading}>{section("blocked")}</text>
+                        <text fg={heading}>{sectionTitle(section("blocked"))}</text>
                         <text fg={errorColor}>{fitMultiline(`  ${task().blocked_reason}`)}</text>
                     </Show>
 
                     <Show when={has("acceptance")}>
-                        <text fg={heading}>{section("acceptance")}</text>
+                        <text fg={heading}>{sectionTitle(section("acceptance"))}</text>
                         <MarkdownView text={task().acceptance!} />
                     </Show>
                     <Show when={has("checkpoint")}>
-                        <text fg={heading}>{section("checkpoint")}</text>
+                        <text fg={heading}>{sectionTitle(section("checkpoint"))}</text>
                         <MarkdownView text={task().checkpoint!} />
                     </Show>
                     <Show when={has("description")}>
-                        <text fg={heading}>{section("description")}</text>
+                        <text fg={heading}>{sectionTitle(section("description"))}</text>
                         <MarkdownView text={task().body!} />
                     </Show>
 
                     <Show when={has("dependencies")}>
-                        <text fg={heading}>{section("dependencies")}</text>
+                        <text fg={heading}>{sectionTitle(section("dependencies"))}</text>
                         <For each={task().deps}>
                             {(id) => (
                                 <text fg={accent} onMouseDown={() => props.onOpen(id)}>
@@ -901,7 +968,7 @@ export function DetailView(props: {
                     </Show>
 
                     <Show when={children().length > 0}>
-                        <text fg={heading}>{section("children")}</text>
+                        <text fg={heading}>{sectionTitle(section("children"))}</text>
                         <For each={children()}>
                             {(child) => (
                                 <text fg={accent} onMouseDown={() => props.onOpen(child.id)}>
@@ -912,19 +979,19 @@ export function DetailView(props: {
                     </Show>
 
                     <Show when={reviews().length > 0}>
-                        <text fg={heading}>{section("reviews")}</text>
+                        <text fg={heading}>{sectionTitle(section("reviews"))}</text>
                         <For each={reviews()}>{(item) => <text fg={muted}>{fit(reviewLine(item))}</text>}</For>
                     </Show>
 
                     <Show when={verifications().length > 0}>
-                        <text fg={heading}>{section("verification")}</text>
+                        <text fg={heading}>{sectionTitle(section("verification"))}</text>
                         <For each={verifications()}>
                             {(item) => <text fg={muted}>{fit(verificationLine(item))}</text>}
                         </For>
                     </Show>
 
                     <Show when={has("delivery")}>
-                        <text fg={heading}>{section("delivery")}</text>
+                        <text fg={heading}>{sectionTitle(section("delivery"))}</text>
                         <text fg={muted}>{fit(`  ${delivery()?.summary}`)}</text>
                         <text fg={muted}>{fit(`  ${delivery()?.bar}  ${delivery()?.url}`)}</text>
                         <text fg={muted}>
@@ -936,12 +1003,12 @@ export function DetailView(props: {
                     </Show>
 
                     <Show when={has("sync")}>
-                        <text fg={heading}>{section("sync")}</text>
+                        <text fg={heading}>{sectionTitle(section("sync"))}</text>
                         <text fg={muted}>{fit(`  ${task().sync_reference}`)}</text>
                     </Show>
 
                     <Show when={events().length > 0}>
-                        <text fg={heading}>{section("events")}</text>
+                        <text fg={heading}>{sectionTitle(section("events"))}</text>
                         <For each={events().slice(-12)}>{(item) => <text fg={muted}>{fit(eventLine(item))}</text>}</For>
                     </Show>
                 </box>

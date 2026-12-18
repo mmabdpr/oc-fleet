@@ -39,7 +39,7 @@
 
  ██████████████████████████████████████████████████████████████████████████████▌
 
- ↑↓ task · ←→ lane · enter open  a actions · r refresh · / filter  v view · esc close  click also works · wheel scrolls
+ ↑↓ task · ←→ lane · enter open · a actions  r refresh/check again · / filter · v view · esc close  /fleet maintenance · /fleet sync
 
 
- /fleet maintenance · /fleet boardsync  [ close ]
+ t tick · p pause/resume · s sort · d direction · y sort sync  l loop · c coordinator · click/wheel work  [ close ]

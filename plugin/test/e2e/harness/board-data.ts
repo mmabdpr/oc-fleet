@@ -1,4 +1,5 @@
 import type { EnsureResult, PauseResult, TickResult } from "../../../src/tui-controller.ts"
+import type { AttachmentMetadata, AttachmentTask } from "../../../src/ui-model.ts"
 import type {
     BoardStatus,
     BoardTask,
@@ -70,10 +71,13 @@ const tasks: BoardTask[] = [
     }),
     makeTask({
         id: "T-0103",
-        title: "Backlog gamma",
+        title: "Backlog gamma with an intentionally long descriptive title",
         status: "backlog",
         priority: 20,
         updated_at: "2026-01-02T00:00:00Z",
+        owner: "coordinator-with-a-long-name",
+        deps: ["T-0101", "T-0102"],
+        sync_reference: "#42-with-a-very-long-sync-reference",
     }),
     makeTask({
         id: "T-0201",
@@ -236,15 +240,13 @@ function fixtureData(state: BoardFixtureState): BoardFixtureData {
     }
 }
 
-function rpcResult(data: BoardFixtureData, method: string, params?: Record<string, unknown>): unknown {
+function rpcResult(data: BoardFixtureData, method: string): unknown {
     switch (method) {
         case "list":
         case "board_tasks":
             return data.tasks
         case "status":
             return data.status
-        case "show":
-            return data.tasks.find((task) => task.id === params?.id) ?? data.tasks[0]
         case "loop_status":
             return loopState
         case "stats":
@@ -341,12 +343,102 @@ function workflowStats(list: BoardTask[]): Stats {
     }
 }
 
+const initialAttachments = new Map<string, AttachmentMetadata[]>([
+    [
+        "T-0102",
+        [
+            {
+                id: "A-0102-1",
+                task_id: "T-0102",
+                original_file_name: "diagram.png",
+                display_name: "diagram.png",
+                media_type: "image/png",
+                byte_size: 2048,
+                sha256: "1".repeat(64),
+                created_at: "2026-01-04T00:00:00Z",
+                storage_path: "attachments/T-0102/A-0102-1-diagram.png",
+            },
+            {
+                id: "A-0102-2",
+                task_id: "T-0102",
+                original_file_name: "notes.txt",
+                display_name: "notes.txt",
+                media_type: "text/plain",
+                byte_size: 12,
+                sha256: "2".repeat(64),
+                created_at: "2026-01-04T00:00:00Z",
+                storage_path: "attachments/T-0102/A-0102-2-notes.txt",
+            },
+        ],
+    ],
+])
+
+function decodedByteLength(content: string): number {
+    const encoded = content.replace(/=+$/, "")
+    return Math.floor((encoded.length * 3) / 4)
+}
+
+function textParam(value: unknown, fallback: string): string {
+    return typeof value === "string" ? value : fallback
+}
+
 /** Owned deterministic board data port used by the real terminal host fixture. */
 export function createBoardDataPort(options: BoardDataPortOptions = {}): BoardDataPort {
     const data = fixtureData(options.state ?? "populated")
+    const attachments = new Map<string, AttachmentMetadata[]>(
+        [...initialAttachments].map(([taskId, items]) => [taskId, items.map((item) => ({ ...item }))]),
+    )
+    let addedAttachment = 0
+    const attachmentList = (taskId: string): AttachmentMetadata[] => attachments.get(taskId) ?? []
+    const detail = (task: BoardTask): BoardTask & AttachmentTask => {
+        const items = attachmentList(task.id).map((item) => ({ ...item }))
+        return { ...task, attachments: items, attachment_count: items.length }
+    }
+    const attachFile = (params?: Record<string, unknown>): AttachmentMetadata => {
+        const taskId = textParam(params?.id, "")
+        const fileName = textParam(params?.file_name, "attachment.bin")
+        const mediaType = textParam(params?.media_type, "") || "application/octet-stream"
+        const content = textParam(params?.content, "")
+        addedAttachment += 1
+        const attachment: AttachmentMetadata = {
+            id: `A-${taskId}-added-${addedAttachment}`,
+            task_id: taskId,
+            original_file_name: fileName,
+            display_name: fileName,
+            media_type: mediaType,
+            byte_size: decodedByteLength(content),
+            sha256: String(addedAttachment).padStart(64, "0"),
+            created_at: "2026-01-05T00:00:00Z",
+            storage_path: `attachments/${taskId}/A-${taskId}-added-${addedAttachment}-${fileName}`,
+        }
+        attachments.set(taskId, [...attachmentList(taskId), attachment])
+        return attachment
+    }
+    const removeAttachment = (params?: Record<string, unknown>): Record<string, never> => {
+        const taskId = textParam(params?.id, "")
+        const attachmentId = textParam(params?.attachment_id, "")
+        attachments.set(
+            taskId,
+            attachmentList(taskId).filter((item) => item.id !== attachmentId),
+        )
+        return {}
+    }
     return {
         call(method, params) {
-            return rpcResult(data, method, params)
+            switch (method) {
+                case "show": {
+                    const task = data.tasks.find((item) => item.id === params?.id) ?? data.tasks[0]
+                    return task ? detail(task) : undefined
+                }
+                case "attach_file":
+                    return attachFile(params)
+                case "remove_attachment":
+                    return removeAttachment(params)
+                case "open_attachment":
+                    return { content_base64: "" }
+                default:
+                    return rpcResult(data, method)
+            }
         },
         ensure() {
             return { initialized: true }
@@ -370,7 +462,9 @@ export function createBoardDataPort(options: BoardDataPortOptions = {}): BoardDa
  * Mutable isolated board fixture for click-through workflows. Each instance
  * owns its task list, loop state, and call journal, and can notify an observer
  * (for example the TUI host fixture persisting a snapshot file) after every
- * port operation. The default deterministic port above remains read-only.
+ * port operation. The deterministic port above keeps its query data immutable
+ * per instance, while each instance owns mutable attachment state for
+ * attach_file/remove_attachment and serves attachment detail through show.
  */
 export function createWorkflowBoardPort(onChange?: (snapshot: WorkflowBoardSnapshot) => void): WorkflowBoardPort {
     const initialTasks = tasks.map((task) => structuredClone(task))
