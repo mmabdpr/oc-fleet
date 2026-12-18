@@ -751,6 +751,24 @@ test("every documented /fleet command routes to an intent and sync means board s
     assert.match(HELP_TEXT, /\/fleet sync\s+board sync/)
 })
 
+test("fleet help uses the link sorts wording for the board shortcut", async () => {
+    // Arrange
+    const help = fakeDialog()
+
+    // Act
+    await createFleetActions(actionPorts({ dialog: help.port }).ports).help()
+
+    // Assert
+    assert.equal(help.calls[0].kind, "alert")
+    assert.equal(help.calls[0].options.message, HELP_TEXT)
+    assert.ok(
+        HELP_TEXT.includes(
+            "Board controls: t tick · p pause/resume · s sort · d direction · y link sorts · l loop · c coordinator.",
+        ),
+    )
+    assert.doesNotMatch(HELP_TEXT, /sort sync/i)
+})
+
 test("runFleetArgument dispatches every intent", async () => {
     const seen: string[] = []
     const handlers: FleetArgumentHandlers = {

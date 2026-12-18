@@ -151,7 +151,7 @@ export const HELP_TEXT = [
     "",
     "View: /fleet view toggles centered popup and side panel; /fleet popup or /fleet panel selects one.",
     "Board: ↑↓ task · ←→ lane · enter open · a actions · r refresh/check again · / filter · v view · esc close.",
-    "Board controls: t tick · p pause/resume · s sort · d direction · y sort sync · l loop · c coordinator.",
+    "Board controls: t tick · p pause/resume · s sort · d direction · y link sorts · l loop · c coordinator.",
     "Detail: esc / backspace / b back · ↑↓ scroll · a actions · [ ] select attachment · u add · o open · x remove · wheel scroll.",
     "Escape: close a dialog/prompt first, then go back from detail, then close the board.",
     "Mouse works everywhere: click a lane, card, action, or [ back ].",
