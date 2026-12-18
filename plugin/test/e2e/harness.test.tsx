@@ -71,10 +71,15 @@ describe("terminal input encoding (state-based unit tests)", () => {
         const invalid = 0
 
         // Act
-        const encode = () => mousePressSequence(invalid, 1)
+        let error: unknown = undefined
+        try {
+            mousePressSequence(invalid, 1)
+        } catch (caught) {
+            error = caught
+        }
 
         // Assert
-        expect(encode).toThrow(RangeError)
+        expect(error).toBeInstanceOf(RangeError)
     })
 })
 
@@ -106,10 +111,15 @@ describe("terminal screen text lookup (state-based unit tests)", () => {
         const lines = ["row"]
 
         // Act
-        const find = () => findTextInLines(lines, "")
+        let error: unknown = undefined
+        try {
+            findTextInLines(lines, "")
+        } catch (caught) {
+            error = caught
+        }
 
         // Assert
-        expect(find).toThrow(RangeError)
+        expect(error).toBeInstanceOf(RangeError)
     })
 
     it("rejects a negative occurrence", () => {
@@ -117,10 +127,15 @@ describe("terminal screen text lookup (state-based unit tests)", () => {
         const lines = ["row"]
 
         // Act
-        const find = () => findTextInLines(lines, "row", -1)
+        let error: unknown = undefined
+        try {
+            findTextInLines(lines, "row", -1)
+        } catch (caught) {
+            error = caught
+        }
 
         // Assert
-        expect(find).toThrow(RangeError)
+        expect(error).toBeInstanceOf(RangeError)
     })
 })
 
@@ -250,8 +265,8 @@ describe("PTY spawn options (state-based unit tests)", () => {
         const spawnOptions = nodePtySpawnOptions(options, "linux")
 
         // Assert
-        spawnOptions.env.ADDED = "yes"
-        expect(env).toEqual({ TERM: "xterm-256color" })
+        expect(spawnOptions.env).not.toBe(env)
+        expect(spawnOptions.env).toEqual(env)
     })
 })
 
@@ -359,10 +374,16 @@ describe("PTY control socket endpoint (state-based unit tests)", () => {
         }
 
         // Act
-        const create = () => createControlSocketDirectory(options)
+        let error: unknown = undefined
+        try {
+            createControlSocketDirectory(options)
+        } catch (caught) {
+            error = caught
+        }
 
         // Assert
-        expect(create).toThrow(/platform path limit/)
+        expect(error).toBeInstanceOf(Error)
+        expect((error as Error).message).toMatch(/platform path limit/)
     })
 
     it.each([
@@ -398,10 +419,15 @@ describe("PTY control socket endpoint (state-based unit tests)", () => {
         const endpoint = createControlEndpoint("win32")
 
         // Act
-        const cleanup = () => endpoint.cleanup()
+        let error: unknown = undefined
+        try {
+            endpoint.cleanup()
+        } catch (caught) {
+            error = caught
+        }
 
         // Assert
-        expect(cleanup).not.toThrow()
+        expect(error).toBeUndefined()
     })
 
     it("removes the POSIX control socket directory on cleanup", () => {
@@ -501,10 +527,16 @@ describe("PTY supervisor protocol (state-based unit tests)", () => {
         const raw = undefined
 
         // Act
-        const parse = () => parseSupervisorConfig(raw)
+        let error: unknown = undefined
+        try {
+            parseSupervisorConfig(raw)
+        } catch (caught) {
+            error = caught
+        }
 
         // Assert
-        expect(parse).toThrow(/missing PTY supervisor configuration/)
+        expect(error).toBeInstanceOf(Error)
+        expect((error as Error).message).toMatch(/missing PTY supervisor configuration/)
     })
 
     it("reads the supervisor configuration from the environment", () => {

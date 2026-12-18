@@ -134,6 +134,7 @@ function createFakeControl() {
     const dataListeners = new Set<(chunk: string) => void>()
     const closeListeners = new Set<() => void>()
     const sent: string[] = []
+    const pendingWrites: (() => void)[] = []
     let closeCount = 0
     const control: SupervisorControl = {
         onData(listener) {
@@ -144,7 +145,7 @@ function createFakeControl() {
         },
         send(data, onSent) {
             sent.push(data)
-            onSent()
+            pendingWrites.push(onSent)
         },
         close() {
             closeCount += 1
@@ -154,6 +155,11 @@ function createFakeControl() {
         control,
         sent,
         closeCount: () => closeCount,
+        completeWrite() {
+            const onSent = pendingWrites.shift()
+            if (onSent === undefined) throw new Error("no pending control write")
+            onSent()
+        },
         emitData(chunk: string) {
             for (const listener of [...dataListeners]) listener(chunk)
         },
@@ -392,10 +398,16 @@ describe("supervisor control channel (collaboration tests)", () => {
         server.accept(connection.connection)
 
         // Act
-        const emitError = () => connection.emitError(new Error("socket error"))
+        let error: unknown = undefined
+        try {
+            connection.emitError(new Error("socket error"))
+        } catch (caught) {
+            error = caught
+        }
 
         // Assert
-        expect(emitError).not.toThrow()
+        expect(error).toBeUndefined()
+        expect(channel.isConnected()).toBe(true)
     })
 
     it("queues a termination request after the supervisor connection closes", async () => {
@@ -912,7 +924,7 @@ describe("supervisor process loop (collaboration tests)", () => {
         expect(setup.child.kills).toEqual(["SIGKILL"])
     })
 
-    it("mirrors the child exit code, sends the status, and closes the control channel", () => {
+    it("sends the child exit status and leaves the control channel open until the write completes", () => {
         // Arrange
         const setup = createFakeSupervisor()
         runSupervisor(createConfig(), setup.runtime)
@@ -922,11 +934,25 @@ describe("supervisor process loop (collaboration tests)", () => {
 
         // Assert
         expect(setup.control.sent).toEqual(['{"code":7,"signal":null}\n'])
-        expect(setup.exits).toEqual([7])
-        expect(setup.control.closeCount()).toBe(1)
+        expect(setup.control.closeCount()).toBe(0)
+        expect(setup.exits).toEqual([])
     })
 
-    it("exits with status 1 when the child reports neither code nor signal", () => {
+    it("closes the control channel and exits the supervisor when the status write completes", () => {
+        // Arrange
+        const setup = createFakeSupervisor()
+        runSupervisor(createConfig(), setup.runtime)
+        setup.child.emitExit(7, null)
+
+        // Act
+        setup.control.completeWrite()
+
+        // Assert
+        expect(setup.control.closeCount()).toBe(1)
+        expect(setup.exits).toEqual([7])
+    })
+
+    it("sends a null exit status when the child reports neither code nor signal", () => {
         // Arrange
         const setup = createFakeSupervisor()
         runSupervisor(createConfig(), setup.runtime)
@@ -936,6 +962,21 @@ describe("supervisor process loop (collaboration tests)", () => {
 
         // Assert
         expect(setup.control.sent).toEqual(['{"code":null,"signal":null}\n'])
+        expect(setup.control.closeCount()).toBe(0)
+        expect(setup.exits).toEqual([])
+    })
+
+    it("exits with status 1 when the child reports neither code nor signal and the write completes", () => {
+        // Arrange
+        const setup = createFakeSupervisor()
+        runSupervisor(createConfig(), setup.runtime)
+        setup.child.emitExit(null, null)
+
+        // Act
+        setup.control.completeWrite()
+
+        // Assert
+        expect(setup.control.closeCount()).toBe(1)
         expect(setup.exits).toEqual([1])
     })
 
@@ -949,8 +990,8 @@ describe("supervisor process loop (collaboration tests)", () => {
 
         // Assert
         expect(setup.control.sent).toEqual(['{"code":null,"signal":"SIGPIPE"}\n'])
-        expect(setup.exits).toEqual([1])
-        expect(setup.control.closeCount()).toBe(1)
+        expect(setup.control.closeCount()).toBe(0)
+        expect(setup.exits).toEqual([])
     })
 
     it("does not signal again when the child exits during signal delivery", () => {
@@ -968,8 +1009,6 @@ describe("supervisor process loop (collaboration tests)", () => {
         // Assert
         expect(setup.child.kills).toEqual(["SIGKILL"])
         expect(setup.control.sent).toEqual(['{"code":0,"signal":null}\n'])
-        expect(setup.exits).toEqual([0])
-        expect(setup.control.closeCount()).toBe(1)
     })
 
     it("ignores control commands after the child exits", () => {

@@ -508,10 +508,12 @@ The harness lives under `plugin/test/e2e/`:
   from literal wire lines, and disposal), the supervised child adapter
   (including spawn-error mapping), runtime wiring, and the process loop
   (including status reporting asserted as literal newline-terminated wire
-  output and the deterministic regression where the child exits during signal
-  delivery); and true external-boundary integration tests for the real control
-  socket and supervisor control client. The wire format is pinned by the
-  literal encoder and decoder tests in `harness.test.tsx`, so the channel and
+  output, that child exit leaves the control channel open until write completion
+  closes it and exits the supervisor, and the deterministic regression where the
+  child exits during signal delivery); and true external-boundary integration
+  tests for the real control socket and supervisor control client. The wire
+  format is pinned by the literal encoder and decoder tests in
+  `harness.test.tsx`, so the channel and
   loop collaboration tests feed and assert literal wire lines instead of
   round-tripping the production encode and parse helpers. The real-socket
   channel cases (delivering a termination command over a real control socket
@@ -556,11 +558,16 @@ bundle. No terminal application or display server is needed. The vendored host
 bundle records its upstream revision and regeneration command in
 `plugin/test/e2e/fixtures/opencode-host/README.md`.
 
-Coverage boundary: `npm run test:coverage` reports and enforces 100% statements,
-branches, functions, and lines for the hand-written product code under
-`plugin/src` and `plugin/gui` and for the hand-written harness modules under
-`plugin/test/e2e/harness/` plus the owned `plugin/test/e2e/fixtures/socket-peer.ts`
-adapter that execute in the Vitest process. The subprocess fixture
+Coverage boundary: `npm run test:coverage` merges the Vitest V8 report and the
+`node:test` c8 report, then enforces 100% statements, branches, functions, and
+lines for every file in the merged report and for the total. Its expected-file
+completeness check (which fails when an expected file is absent from the merged
+report) covers the hand-written product code under `plugin/src` and `plugin/gui`,
+which are the source roots listed in `plugin/scripts/coverage-merge.mjs`. The
+Vitest suite also executes the hand-written harness modules under
+`plugin/test/e2e/harness/` and the owned `plugin/test/e2e/fixtures/socket-peer.ts`
+adapter, so those files appear in the merged report and must reach 100% on every
+metric under the same per-file check. The subprocess fixture
 `plugin/test/e2e/fixtures/tui-host.tsx` runs inside a spawned Bun process; Bun
 does not emit V8 coverage for a spawned script, and the fixture is test-only
 rather than product code, so it is outside the metric coverage report. Its
