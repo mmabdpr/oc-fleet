@@ -122,10 +122,14 @@ floor.
 - The real Psychoscript host exists only inside OpenCode Desktop. The host
   fixture pins the documented Desktop 2.6.1 host contract (`Server.RpcAsync`,
   `Layout.TogglePanel`, `Sessions.RoutedChanged`, `AddPanel`, `AddCommand`,
-  `CreateSignal`, and `task.spawn`) without importing unowned host types. The
-  package contract test also pins the `plugin.toml` manifest, package export,
-  and zero-build CommonJS packaging against that contract, and runs
-  `install.sh` in an isolated temporary repository and home to verify the
+  `AddDialog`, `CreateSignal`, and `task.spawn`) without importing unowned host
+  types. The `AddDialog` contract includes optional dialog `onDismiss`
+  callbacks: the registration suite asserts the task detail dialog registers
+  `onDismiss`, and the browser fixture host contract suite dismisses a task
+  dialog through the host path and reopens it to verify the callback cleared
+  stale detail. The package contract test also pins the `plugin.toml` manifest,
+  package export, and zero-build CommonJS packaging against that contract, and
+  runs `install.sh` in an isolated temporary repository and home to verify the
   installed package contains `gui/plugin.toml` and resolves its own
   `./gui-experimental` export.
 - `test/psychoscript-host.test.ts` is a host adapter contract suite, not a

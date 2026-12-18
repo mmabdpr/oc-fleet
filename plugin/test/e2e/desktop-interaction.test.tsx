@@ -317,6 +317,43 @@ describe(
             expect(await host.exists("fleet-card-T-0101")).toBe(true)
         })
 
+        it("closes task detail when the host dismisses the dialog overlay", async () => {
+            // Arrange
+            await openPanel(host, `${server.url}/`)
+            await host.clickKey("fleet-card-T-0101")
+            await host.waitForKey("host-dialog-task")
+            await waitForText(host, "fleet-detail-title", "Backlog alpha")
+
+            // Act
+            await host.evaluate<string | null>("globalThis.__fleetHost.dismissDialog()")
+
+            // Assert
+            expect(await waitForMissing(host, "host-dialog-task")).toBe(true)
+            expect(await waitForMissing(host, "fleet-detail")).toBe(true)
+            await host.waitForKey("fleet-columns")
+        })
+
+        it("restores the board popup when the host dismisses the task detail dialog", async () => {
+            // Arrange
+            await host.navigate(`${server.url}/?mode=popup`)
+            await host.waitForKey("host-command-open")
+            await host.clickKey("host-command-open")
+            await host.waitForKey("host-dialog-board")
+            await host.waitForKey("fleet-card-T-0101")
+            await host.clickKey("fleet-card-T-0101")
+            await host.waitForKey("host-dialog-task")
+            await waitForText(host, "fleet-detail-title", "Backlog alpha")
+
+            // Act
+            await host.evaluate<string | null>("globalThis.__fleetHost.dismissDialog()")
+
+            // Assert
+            await host.waitForKey("host-dialog-board")
+            expect(await waitForMissing(host, "host-dialog-task")).toBe(true)
+            await host.waitForKey("fleet-columns")
+            expect(await host.exists("fleet-card-T-0101")).toBe(true)
+        })
+
         it("opens rules from Fleet actions after closing task detail", async () => {
             // Arrange
             await openPanel(host, `${server.url}/`)

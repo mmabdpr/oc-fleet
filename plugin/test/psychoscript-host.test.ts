@@ -268,6 +268,7 @@ test("the plugin registers one panel, one dialog, and palette commands for every
         { id: detailDialog.id, title: detailDialog.title, size: detailDialog.size },
         { id: "task", title: "Task details", size: "x-large" },
     )
+    assert.equal(typeof detailDialog.onDismiss, "function")
     assert.equal(hostModule.TASK_DIALOG_ID, "task")
     assert.deepEqual(
         commands.map((entry) => entry.id),
@@ -541,7 +542,7 @@ test("dismissing the task detail dialog clears the open detail state", async () 
     const { task, panel, detailDialog } = await startedPlugin(fixture)
     await activateButton(panel, task, "fleet-card-T-0001")
     const viewFixture = createFakeView()
-    assert.ok(detailDialog.render(viewFixture.view, { data: { sessionId: "ses_main", directory: "/repo" } }))
+    detailDialog.render(viewFixture.view, { data: { sessionId: "ses_main", directory: "/repo" } })
 
     // Act
     detailDialog.onDismiss?.()
@@ -1834,19 +1835,30 @@ test("the host adapter renderBoard delegates to the @opencode/ui view adapter", 
     assert.deepEqual(viewFixture.memos, [{ key: "fleet-panel", version: "1:1" }])
 })
 
-test("the host adapter taskDialog port opens and closes the task detail dialog", () => {
+test("the host adapter taskDialog port opens the task detail dialog", () => {
     // Arrange
     const { fixture, host } = createHost()
 
     // Act
     host.taskDialog.open({ sessionId: "ses_main", directory: "/repo" })
-    host.taskDialog.close()
 
     // Assert
     assert.deepEqual(fixture.dialogCalls, [
         { kind: "open", id: "task", data: { sessionId: "ses_main", directory: "/repo" } },
-        { kind: "close" },
     ])
+})
+
+test("the host adapter taskDialog port closes the task detail dialog", () => {
+    // Arrange
+    const { fixture, host } = createHost()
+    host.taskDialog.open({ sessionId: "ses_main", directory: "/repo" })
+    fixture.dialogCalls.length = 0
+
+    // Act
+    host.taskDialog.close()
+
+    // Assert
+    assert.deepEqual(fixture.dialogCalls, [{ kind: "close" }])
 })
 
 test("the host adapter renderTaskDetail delegates the task detail overlay to the view adapter", () => {

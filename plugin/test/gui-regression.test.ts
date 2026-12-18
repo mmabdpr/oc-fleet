@@ -174,11 +174,10 @@ test("regression: board view falls back to fixed columns when layout geometry is
     assert.equal(findUiNode(node, "fleet-column-backlog")?.props.w, 230)
 })
 
-test("regression: an open task detail is rendered as a separate overlay, not inline on the board", () => {
+test("regression: board rendering keeps task detail out of the board region", () => {
     // Arrange
     const ui = createFakeUi()
     const boardFixture = createFakeView()
-    const detailFixture = createFakeView()
     const state = boardState({
         detail: {
             id: "T-0001",
@@ -193,16 +192,68 @@ test("regression: an open task detail is rendered as a separate overlay, not inl
 
     // Act
     const board = viewModule.renderBoard(ui, boardFixture.view, model, handlers)
-    const detail = viewModule.renderTaskDetail(ui, detailFixture.view, model, handlers)
 
     // Assert
     assert.ok(findUiNode(board, "fleet-columns"))
     assert.equal(findUiNode(board, "fleet-detail"), undefined)
+})
+
+test("regression: task detail rendering produces a separate overlay without board columns", () => {
+    // Arrange
+    const ui = createFakeUi()
+    const detailFixture = createFakeView()
+    const state = boardState({
+        detail: {
+            id: "T-0001",
+            task: richTask,
+            history: [],
+            loading: false,
+            error: "",
+        },
+    })
+    const model = regressionModel.boardModel(state, 3)
+    const handlers = {} as BoardViewHandlers
+
+    // Act
+    const detail = viewModule.renderTaskDetail(ui, detailFixture.view, model, handlers)
+
+    // Assert
     assert.ok(findUiNode(detail, "fleet-detail"))
     assert.equal(findUiNode(detail, "fleet-columns"), undefined)
 })
 
-test("regression: host adapter opens and closes an owned task detail dialog", () => {
+test("regression: host adapter opens an owned task detail dialog", () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture()
+    const ui = createFakeUi()
+    const host = hostModule.createPsychoscriptHost(fixture.ctx, ui, createFakeTask().task)
+
+    // Act
+    host.taskDialog.open({ sessionId: "ses_child", directory: "/repo" })
+
+    // Assert
+    assert.equal(hostModule.TASK_DIALOG_ID, "task")
+    assert.deepEqual(fixture.dialogCalls, [
+        { kind: "open", id: "task", data: { sessionId: "ses_child", directory: "/repo" } },
+    ])
+})
+
+test("regression: host adapter closes an owned task detail dialog", () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture()
+    const ui = createFakeUi()
+    const host = hostModule.createPsychoscriptHost(fixture.ctx, ui, createFakeTask().task)
+    host.taskDialog.open({ sessionId: "ses_child", directory: "/repo" })
+    fixture.dialogCalls.length = 0
+
+    // Act
+    host.taskDialog.close()
+
+    // Assert
+    assert.deepEqual(fixture.dialogCalls, [{ kind: "close" }])
+})
+
+test("regression: host adapter renders task detail through the view adapter", () => {
     // Arrange
     const fixture = createPsychoscriptHostFixture()
     const ui = createFakeUi()
@@ -217,18 +268,11 @@ test("regression: host adapter opens and closes an owned task detail dialog", ()
         },
     })
     const model = regressionModel.boardModel(state, 3)
+    const viewFixture = createFakeView()
 
     // Act
-    host.taskDialog.open({ sessionId: "ses_child", directory: "/repo" })
-    host.taskDialog.close()
-    const viewFixture = createFakeView()
     const detail = host.renderTaskDetail(viewFixture.view, model, {} as BoardViewHandlers)
 
     // Assert
-    assert.equal(hostModule.TASK_DIALOG_ID, "task")
-    assert.deepEqual(fixture.dialogCalls, [
-        { kind: "open", id: "task", data: { sessionId: "ses_child", directory: "/repo" } },
-        { kind: "close" },
-    ])
     assert.ok(findUiNode(detail, "fleet-detail"))
 })

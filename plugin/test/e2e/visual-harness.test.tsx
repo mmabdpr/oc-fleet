@@ -121,6 +121,19 @@ describe("GUI layout analyzer", () => {
         })
     })
 
+    it("accepts a column row that scrolls horizontally with overflow scroll", () => {
+        // Arrange
+        const elements = cleanBoardGeometry().map((entry) =>
+            entry.key === "fleet-columns" ? { ...entry, overflowX: "scroll" } : entry,
+        )
+
+        // Act
+        const violations = analyzeGuiLayout(geometry(elements))
+
+        // Assert
+        expect(violations).toEqual([])
+    })
+
     it("reports wrapped columns and columns shifted onto another row", () => {
         // Arrange
         const elements = cleanBoardGeometry().map((entry) => {

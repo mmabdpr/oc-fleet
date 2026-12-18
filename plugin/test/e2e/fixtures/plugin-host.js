@@ -777,6 +777,14 @@
             dialog: services.Dialog,
             toast: services.Toast,
             version: () => version,
+            dismissDialog() {
+                const id = state.dialog ? state.dialog.id : null
+                const spec = id ? dialogSpecs.get(id) : null
+                state.dialog = null
+                if (spec && typeof spec.onDismiss === "function") spec.onDismiss()
+                render()
+                return id
+            },
             dispose(reason) {
                 for (const listener of disposingListeners) listener(reason || "reload")
             },

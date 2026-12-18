@@ -1009,19 +1009,30 @@ const cases: ContractCase<BoardUiSubject>[] = [
         },
     },
     {
-        name: "keeps board columns in place while task detail renders in its own overlay",
+        name: "keeps board columns in place while task detail is absent from the board region",
         run(_t, subject) {
             // Arrange
             const { handlers } = createRecorder()
 
             // Act
             const boardRendered = subject.render(detailModel, handlers)
-            const detailRendered = subject.renderDetail(detailModel, handlers)
 
             // Assert
             assert.ok(findUiNode(boardRendered.node, "fleet-columns"))
             assert.ok(findUiNode(boardRendered.node, "fleet-card-T-0001"))
             assert.equal(findUiNode(boardRendered.node, "fleet-detail"), undefined)
+        },
+    },
+    {
+        name: "renders task detail in its own overlay without board columns or rules",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+
+            // Act
+            const detailRendered = subject.renderDetail(detailModel, handlers)
+
+            // Assert
             assert.ok(findUiNode(detailRendered.node, "fleet-detail"))
             assert.equal(findUiNode(detailRendered.node, "fleet-columns"), undefined)
             assert.equal(findUiNode(detailRendered.node, "fleet-rules-panel"), undefined)

@@ -1679,6 +1679,8 @@ test("closeDetail clears the open task and history", async () => {
 test("openTask opens the host task detail dialog with the workspace", async () => {
     // Arrange
     const harness = await readyHarness()
+
+    // Act
     await harness.controller.openTask("T-0001")
 
     // Assert
