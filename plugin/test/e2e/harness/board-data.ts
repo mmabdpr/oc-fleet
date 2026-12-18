@@ -11,7 +11,7 @@ import type {
     SyncStatus,
 } from "../../../src/tui-types.ts"
 
-export type BoardFixtureState = "populated" | "empty" | "blocked"
+export type BoardFixtureState = "populated" | "empty" | "blocked" | "tokens"
 
 export type BoardDataPortOptions = {
     state?: BoardFixtureState
@@ -196,6 +196,45 @@ const blockedTask: BoardTask = makeTask({
     updated_at: "2026-01-04T00:00:00Z",
 })
 
+const tokenTasks: BoardTask[] = [
+    makeTask({
+        id: "T-0401",
+        title: "Token trivial xs",
+        status: "backlog",
+        priority: 5,
+        size: "XS",
+        risk: "trivial",
+        updated_at: "2026-01-01T00:00:00Z",
+    }),
+    makeTask({
+        id: "T-0402",
+        title: "Token standard s",
+        status: "backlog",
+        priority: 10,
+        size: "S",
+        risk: "standard",
+        updated_at: "2026-01-02T00:00:00Z",
+    }),
+    makeTask({
+        id: "T-0403",
+        title: "Token risky m",
+        status: "backlog",
+        priority: 40,
+        size: "M",
+        risk: "risky",
+        updated_at: "2026-01-03T00:00:00Z",
+    }),
+    makeTask({
+        id: "T-0404",
+        title: "Token unclassified l",
+        status: "backlog",
+        priority: 100,
+        size: "L",
+        risk: "unclassified",
+        updated_at: "2026-01-04T00:00:00Z",
+    }),
+]
+
 type BoardFixtureData = {
     tasks: BoardTask[]
     status: BoardStatus
@@ -229,12 +268,30 @@ const blockedData: BoardFixtureData = {
     },
 }
 
+const tokenData: BoardFixtureData = {
+    tasks: tokenTasks,
+    status: {
+        ...status,
+        counts: { ...status.counts, backlog: tokenTasks.length, ready: 0 },
+        ready: [],
+        blocked: [],
+    },
+    stats: {
+        ...stats,
+        total: tokenTasks.length,
+        counts: { backlog: tokenTasks.length },
+        by_risk: { standard: 1, risky: 1, trivial: 1, unclassified: 1 },
+    },
+}
+
 function fixtureData(state: BoardFixtureState): BoardFixtureData {
     switch (state) {
         case "empty":
             return emptyData
         case "blocked":
             return blockedData
+        case "tokens":
+            return tokenData
         case "populated":
             return populatedData
     }
