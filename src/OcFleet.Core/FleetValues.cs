@@ -50,15 +50,11 @@ public static class FleetValues
     public const int CommitSubjectWidth = 100;
 
     private static readonly Regex TaskPrefix = new(
-        @"^\s*[A-Za-z]+-\d+\s*[:：\-–—]\s*",
-        RegexOptions.CultureInvariant);
+        @"^\s*(?:task|board|fleet|t)-\d+\s*[:：\-–—]\s*",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
     private static readonly Regex TaskId = new(
-        @"\b[A-Za-z]+-\d+\b",
-        RegexOptions.CultureInvariant);
-
-    private static readonly Regex InternalWord = new(
-        @"\b(?:fleet|kanban|worktree|board)\b\s*",
+        @"\b(?:task|board|fleet|t)-\d+\b",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
     private static readonly Regex Conventional = new(
@@ -269,14 +265,14 @@ public static class FleetValues
         TaskPrefix.Replace((title ?? string.Empty).Trim(), string.Empty);
 
     /// <summary>
-    /// Product commit subjects are Conventional Commits. Board identifiers and
-    /// internal orchestration wording never belong in repository history.
+    /// Product commit subjects are Conventional Commits. Task identifiers and
+    /// leading task prefixes are stripped; descriptive product words such as
+    /// board, fleet, worktree, and kanban are preserved.
     /// </summary>
     public static string CommitSubject(string title)
     {
         var text = StripTaskPrefix(title);
         text = TaskId.Replace(text, string.Empty);
-        text = InternalWord.Replace(text, " ");
         text = Regex.Replace(text, @"\s+", " ", RegexOptions.CultureInvariant).Trim(' ', '-', ':');
         text = Regex.Replace(
             text,

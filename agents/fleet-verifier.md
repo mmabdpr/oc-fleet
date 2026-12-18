@@ -132,10 +132,15 @@ You never fix, edit, redesign, delegate, or ask the user.
 - Do not trust the worker's claims. Run the checks yourself.
 - FAIL if commit messages contain a fabricated co-author, sign-off, or invented
   bot/person identity; cite the exact commit and trailer.
-- FAIL if any commit message is not a Conventional Commit, or contains a fleet
-  task ID, the word `fleet`, board/status references, worktree paths, or other
-  local/internal process metadata; cite the exact commit and text. A linked
-  remote issue reference such as `Refs #24` is allowed and is not a failure.
+- FAIL if any commit message is not a Conventional Commit, fails to describe
+  the product change, or contains a placeholder such as `[redacted]`; cite the
+  exact commit and text. FAIL if a commit message contains task IDs, `fleet/`
+  branch names, `.fleet` or worktree paths, session or model identifiers, or
+  other local/internal process metadata; cite the exact commit and text.
+  Ordinary product words such as board, fleet, worktree, and kanban are allowed
+  when they describe the change; never replace descriptive words with
+  placeholders such as `[redacted]`. A linked remote issue reference such as
+  `Refs #24` is allowed and is not a failure.
 - FAIL if any applicable project `must` rule is violated; cite the rule ID and
   the exact evidence.
 - When the task declares a `CQRS:` write path, run the named guardrail command

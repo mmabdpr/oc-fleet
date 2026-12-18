@@ -55,16 +55,6 @@ public static class PublicDelivery
         @"\.fleet(?:[/\\]\S*)?",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
-    /// <summary>
-    /// Process words are metadata in prose, but the same word can be a normal
-    /// component of a repository path such as <c>docs/fleet-guide.md</c>. The
-    /// matcher is applied through a token-aware evaluator so path components
-    /// are preserved.
-    /// </summary>
-    private static readonly Regex ProcessWord = new(
-        @"\b(?:fleet|board|worktree|kanban|checkpoint|lease)\b",
-        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
-
     private static readonly Regex ModelLabel = new(
         @"\b(?:provider|model)\s*[:=]\s*[^\s,;]+",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
@@ -153,7 +143,11 @@ public static class PublicDelivery
             RequireSafe("pull request body", body, sensitive));
     }
 
-    /// <summary>Replace every recognized internal value with a redaction marker.</summary>
+    /// <summary>
+    /// Replace every recognized internal value with a redaction marker.
+    /// Ordinary product words such as board, fleet, worktree, and kanban are
+    /// not internal metadata by themselves and are preserved.
+    /// </summary>
     public static string Redact(string? text, IEnumerable<string>? sensitive = null)
     {
         var value = ApplyPatterns(text ?? string.Empty, null);
@@ -231,7 +225,6 @@ public static class PublicDelivery
         value = BranchMetadata.Replace(value, match => KeepOrRedact(value, match, matches));
         value = TaskMetadata.Replace(value, match => Record(match, matches));
         value = ProcessDirectory.Replace(value, match => Record(match, matches));
-        value = ProcessWord.Replace(value, match => KeepOrRedact(value, match, matches));
         value = ModelLabel.Replace(value, match => Record(match, matches));
         return value;
     }
@@ -242,13 +235,20 @@ public static class PublicDelivery
         return Redaction;
     }
 
+    /// <summary>
+    /// Redact branch-like tokens such as <c>fleet/T-0042</c>, but preserve a
+    /// repository-relative path that merely contains a fleet component.
+    /// </summary>
     private static string KeepOrRedact(string text, Match match, List<string>? matches) =>
         IsPathToken(text, match) ? match.Value : Record(match, matches);
 
     /// <summary>
-    /// True when the match sits inside a repository-relative path token.
-    /// Process words such as <c>fleet</c> are metadata in prose but a normal
-    /// file-name component in <c>config/fleet.example.json</c>.
+    /// True when the match sits inside a repository-relative path token. A
+    /// <c>fleet/</c>-prefixed token is internal branch metadata even when it
+    /// carries a documentation-like extension (for example
+    /// <c>fleet/release-notes.md</c>). A repository-relative path that merely
+    /// contains a fleet component (for example <c>docs/fleet/guide.md</c>) is
+    /// still a normal path and is preserved.
     /// </summary>
     private static bool IsPathToken(string text, Match match)
     {
@@ -276,7 +276,7 @@ public static class PublicDelivery
             return false;
         }
 
-        return token.Contains('/', StringComparison.Ordinal) && LooksLikePath(token);
+        return LooksLikePath(token);
     }
 
     private static bool IsTokenBoundary(char value) =>
