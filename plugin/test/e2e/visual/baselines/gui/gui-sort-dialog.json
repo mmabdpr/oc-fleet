@@ -1,7 +1,7 @@
 {
   "scenario": "gui-sort-dialog",
   "viewportWidth": 1280,
-  "panelWidth": 641,
+  "panelWidth": 623,
   "columns": [
     {
       "id": "backlog",
@@ -134,7 +134,6 @@
     "fleet-panel",
     "fleet-pause",
     "fleet-refresh",
-    "fleet-rules",
     "fleet-run",
     "fleet-search",
     "fleet-sort-backlog",
@@ -153,7 +152,6 @@
     "fleet-sort-review",
     "fleet-switch-view",
     "fleet-sync",
-    "fleet-task-actions",
     "fleet-tick-line",
     "fleet-title",
     "fleet-version",

@@ -1,11 +1,11 @@
 {
   "scenario": "gui-popup",
   "viewportWidth": 1280,
-  "panelWidth": 641,
+  "panelWidth": 623,
   "columns": [
     {
       "id": "backlog",
-      "width": 288,
+      "width": 607,
       "cardIds": [
         "T-0102",
         "T-0103",
@@ -14,7 +14,7 @@
     },
     {
       "id": "ready",
-      "width": 288,
+      "width": 607,
       "cardIds": [
         "T-0202",
         "T-0203",
@@ -23,27 +23,27 @@
     },
     {
       "id": "doing",
-      "width": 288,
+      "width": 607,
       "cardIds": []
     },
     {
       "id": "review",
-      "width": 288,
+      "width": 607,
       "cardIds": []
     },
     {
       "id": "blocked",
-      "width": 288,
+      "width": 607,
       "cardIds": []
     },
     {
       "id": "done",
-      "width": 288,
+      "width": 607,
       "cardIds": []
     },
     {
       "id": "cancelled",
-      "width": 288,
+      "width": 607,
       "cardIds": []
     }
   ],
@@ -134,7 +134,6 @@
     "fleet-panel",
     "fleet-pause",
     "fleet-refresh",
-    "fleet-rules",
     "fleet-run",
     "fleet-search",
     "fleet-sort-backlog",
@@ -153,7 +152,6 @@
     "fleet-sort-review",
     "fleet-switch-view",
     "fleet-sync",
-    "fleet-task-actions",
     "fleet-tick-line",
     "fleet-title",
     "fleet-version",
