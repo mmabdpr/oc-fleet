@@ -654,15 +654,6 @@ function BoardPanel(props: {
                         <text fg={muted}>{line("v view · esc close")}</text>
                         <text fg={muted}>{line("click also works · wheel scrolls")}</text>
                         <text fg={muted}>{line("/fleet maintenance · /fleet boardsync")}</text>
-                        <Show when={board().hasMore}>
-                            <text fg={accent} onMouseDown={() => void controller.loadMore()}>
-                                {line(
-                                    board().loadingMore
-                                        ? "[ loading more… ]"
-                                        : `[ more · ${board().tasks.length} loaded ]`,
-                                )}
-                            </text>
-                        </Show>
                         <text fg={muted} onMouseDown={props.onClose}>
                             [ close ]
                         </text>

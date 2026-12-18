@@ -1,7 +1,17 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import type { BoardStatus, BoardTask, LoopInfo } from "../src/tui-types.ts"
-import type { ColumnSorts } from "../src/ui-model.ts"
+import { laneCounts } from "../src/tui-format.ts"
+import { BOARD_COLUMNS } from "../src/gui-board.ts"
+import {
+    createRefreshController as createGuiRefreshController,
+    visibleTasks as guiVisibleTasks,
+    type BoardTask as GuiBoardTask,
+    type RefreshPorts as GuiRefreshPorts,
+    type RefreshState as GuiRefreshState,
+    type Status as GuiStatus,
+} from "../src/gui-controller.ts"
+import { columnSort, defaultSortState, sortTasks, type ColumnSorts } from "../src/ui-model.ts"
 import type {
     DialogPort,
     EnsureResult,
@@ -28,7 +38,6 @@ import {
     initialBoardState,
     laneTasksFor,
     loadAllTasks,
-    mergeTaskPage,
     message,
     moveLaneTarget,
     moveTaskTarget,
@@ -308,6 +317,243 @@ function boardPorts(options: BoardOptions = {}) {
         sorts: options.sorts,
     }
     return { ports, rec }
+}
+
+function guiRefreshHarness(call: (method: string, params?: Record<string, unknown>) => Promise<unknown>) {
+    let loaded = false
+    let refreshing = false
+    let fleetMissing = false
+    let tasks: GuiBoardTask[] = []
+    let boardStatus: GuiStatus | null = null
+    const state: GuiRefreshState = {
+        refreshing: () => refreshing,
+        loaded: () => loaded,
+        fleetMissing: () => fleetMissing,
+        setRefreshing: (value) => {
+            refreshing = value
+        },
+        setError: () => {},
+        setFleetMissing: (value) => {
+            fleetMissing = value
+        },
+        setLoadingStage: () => {},
+        setTasks: (value) => {
+            tasks = value
+        },
+        setLoaded: (value) => {
+            loaded = value
+        },
+        setStatus: (value) => {
+            boardStatus = value
+        },
+        setLoop: () => {},
+    }
+    const ports: GuiRefreshPorts = {
+        defaultRoot: () => "/repo",
+        call: async (method, _root, params) => ({ result: await call(method, params) }),
+        loop: async () => ({ paused: false }),
+        t: (key) => key,
+        log: () => {},
+        now: () => 0,
+        error: () => {},
+    }
+    const controller = createGuiRefreshController(state, ports)
+    return {
+        refresh: async (silent = false) => controller.refresh(silent ? { silent: true } : {}),
+        state: () => ({ tasks, status: boardStatus, loaded }),
+    }
+}
+
+function guiBoardTask(task: BoardTask): GuiBoardTask {
+    return {
+        id: task.id,
+        title: task.title,
+        status: task.status,
+        size: task.size,
+        risk: task.risk,
+        priority: task.priority,
+        approvals: task.approvals,
+        review_count: task.review_count,
+        deps: task.deps,
+        blocked_reason: task.blocked_reason,
+        lease_expired: task.lease_expired,
+        integrated_at: task.integrated_at,
+        owner: task.owner,
+        created_at: task.created_at,
+        updated_at: task.updated_at,
+        completed_at: task.completed_at,
+        started_at: task.started_at,
+        delivery: task.delivery,
+    }
+}
+
+function boardStore(initial: readonly BoardTask[]) {
+    let current = [...initial]
+    const sorted = () =>
+        [...current].sort(
+            (left, right) =>
+                left.priority - right.priority ||
+                left.created_at.localeCompare(right.created_at) ||
+                left.id.localeCompare(right.id),
+        )
+    const counts = () => {
+        const result: Record<string, number> = {
+            backlog: 0,
+            ready: 0,
+            doing: 0,
+            review: 0,
+            blocked: 0,
+            done: 0,
+            cancelled: 0,
+            archived: 0,
+        }
+        for (const item of current) {
+            const lane = item.archived_at ? "archived" : item.status
+            result[lane] = (result[lane] ?? 0) + 1
+        }
+        return result
+    }
+    const call = async (method: string, params: Record<string, unknown> = {}) => {
+        if (method === "list") {
+            const offset = Number(params.offset ?? 0)
+            const limit = Number(params.limit ?? PAGE_SIZE)
+            const rows = params.include_archived === true ? sorted() : sorted().filter((item) => !item.archived_at)
+            return rows.slice(offset, offset + limit)
+        }
+        if (method === "board_tasks") {
+            return sorted()
+                .filter((item) => !item.archived_at)
+                .map(guiBoardTask)
+        }
+        if (method === "status") return status({ counts: counts() })
+        if (["loop_status", "stats", "quota", "sync_status"].includes(method)) return {}
+        throw new Error(`unexpected engine call: ${method}`)
+    }
+    return {
+        call,
+        update(change: (tasks: BoardTask[]) => BoardTask[]) {
+            current = [...change(current)]
+        },
+    }
+}
+
+function cardView(task: GuiBoardTask | BoardTask) {
+    return {
+        id: task.id,
+        title: task.title,
+        status: task.status,
+        size: task.size,
+        risk: task.risk,
+        priority: task.priority,
+        approvals: task.approvals,
+        review_count: task.review_count,
+        deps: task.deps,
+        blocked_reason: task.blocked_reason,
+        lease_expired: task.lease_expired,
+        integrated_at: task.integrated_at,
+        owner: task.owner,
+        updated_at: task.updated_at,
+        completed_at: task.completed_at,
+        started_at: task.started_at,
+        delivery: task.delivery,
+    }
+}
+
+function columnParity(tuiTasks: readonly BoardTask[], guiTasks: readonly GuiBoardTask[], sorts: ColumnSorts) {
+    return BOARD_COLUMNS.map((column) => {
+        const gui = sortTasks(guiVisibleTasks(guiTasks, column.id, ""), columnSort(sorts, column.id))
+        const tui = laneTasksFor(tuiTasks, column.id, "", sorts)
+        return { id: column.id, gui, tui }
+    })
+}
+
+function epoch(seconds: number): string {
+    return new Date(Date.UTC(2026, 0, 1, 0, 0, seconds)).toISOString()
+}
+
+function parityTasks(): BoardTask[] {
+    const statuses = ["backlog", "ready", "review", "blocked", "done", "cancelled"] as const
+    const fillers = Array.from({ length: PAGE_SIZE }, (_, index) =>
+        task({
+            id: `T-${1000 + index}`,
+            title: `Queued task ${index}`,
+            status: statuses[index % statuses.length],
+            priority: 1 + (index % 70),
+            created_at: epoch(index),
+            updated_at: epoch(1000 + index),
+            touches: [`src/file-${index}.ts`],
+            owner: index % 7 === 0 ? "worker" : undefined,
+        }),
+    )
+    const doing = [
+        task({
+            id: "T-3001",
+            title: "Doing alpha",
+            status: "doing",
+            priority: 85,
+            size: "M",
+            owner: "worker",
+            created_at: epoch(3000),
+            updated_at: epoch(3001),
+            started_at: epoch(3000),
+        }),
+        task({
+            id: "T-3002",
+            title: "Doing beta",
+            status: "doing",
+            priority: 88,
+            size: "M",
+            owner: "worker",
+            created_at: epoch(3002),
+            updated_at: epoch(3003),
+            started_at: epoch(3002),
+        }),
+        task({
+            id: "T-3003",
+            title: "Doing gamma",
+            status: "doing",
+            priority: 90,
+            size: "S",
+            created_at: epoch(3004),
+            updated_at: epoch(3005),
+            started_at: epoch(3004),
+        }),
+    ]
+    const archived = task({
+        id: "T-3999",
+        title: "Archived task",
+        status: "done",
+        priority: 95,
+        created_at: epoch(3990),
+        updated_at: epoch(3991),
+        completed_at: epoch(3991),
+        archived_at: epoch(3992),
+    })
+    return [...fillers, ...doing, archived]
+}
+
+function assertProjectionParity(
+    tuiState: ReturnType<ReturnType<typeof createBoardController>["state"]>,
+    guiState: ReturnType<ReturnType<typeof guiRefreshHarness>["state"]>,
+    sorts: ColumnSorts,
+) {
+    const tui = tuiState.tasks
+    const gui = guiState.tasks
+    const counts = laneCounts(tui)
+    for (const column of columnParity(tui, gui, sorts)) {
+        assert.deepEqual(column.tui.map(cardView), column.gui.map(cardView), `column ${column.id} cards diverged`)
+        assert.equal(counts[column.id], column.gui.length, `column ${column.id} TUI count diverged`)
+        assert.equal(
+            tuiState.status?.counts[column.id] ?? 0,
+            guiState.status?.counts[column.id] ?? 0,
+            `column ${column.id} status counts diverged`,
+        )
+        assert.equal(
+            guiState.status?.counts[column.id] ?? 0,
+            column.gui.length,
+            `column ${column.id} GUI count diverged`,
+        )
+    }
 }
 
 test("dialog tracker reports open while a dialog promise settles", async () => {
@@ -1063,11 +1309,6 @@ test("pure board helpers select, merge, and navigate without host state", () => 
     assert.deepEqual(moveTaskTarget(tasks, "blocked", "", "D", 1), { lane: "done", selectedId: null })
     assert.deepEqual(moveTaskTarget(tasks, "blocked", "", "D", -1), { lane: "review", selectedId: null })
 
-    assert.deepEqual(
-        mergeTaskPage([ready], [ready, doing]).map((item) => item.id),
-        ["R", "D"],
-    )
-
     assert.deepEqual(detailBackState([]), { detail: null, trail: [] })
     assert.deepEqual(detailBackState([ready, doing]), { detail: doing, trail: [ready] })
 
@@ -1267,8 +1508,6 @@ test("board controller refresh loads the board and optional panels", async () =>
     const state = controller.state()
     assert.equal(state.loaded, true)
     assert.equal(state.loading, false)
-    assert.equal(state.hasMore, false)
-    assert.equal(state.nextOffset, 1)
     assert.equal(state.selectedId, "T-1")
     assert.equal(state.tasks.length, 1)
     assert.equal(state.status?.counts.ready, 1)
@@ -1283,23 +1522,40 @@ test("board controller refresh loads the board and optional panels", async () =>
     )
 })
 
-test("board controller refresh keeps selection and pages at the page size", async () => {
-    const page = Array.from({ length: PAGE_SIZE }, (_, index) => task({ id: `T-${index}`, status: "ready" }))
+test("board controller refresh loads every page and keeps a later-page archived selection", async () => {
+    // Arrange
+    const all = Array.from({ length: PAGE_SIZE + 2 }, (_, index) =>
+        task({
+            id: `T-${index}`,
+            status: index === PAGE_SIZE + 1 ? "done" : "ready",
+            archived_at: index === PAGE_SIZE + 1 ? "2026-01-02T00:00:00Z" : undefined,
+        }),
+    )
+    const offsets: number[] = []
     const { ports } = boardPorts({
-        call: async (method) => (method === "list" ? page : method === "status" ? status() : {}),
+        call: async (method, params) => {
+            if (method === "list") {
+                const offset = Number(params?.offset ?? 0)
+                offsets.push(offset)
+                const limit = Number(params?.limit ?? PAGE_SIZE)
+                return all.slice(offset, offset + limit)
+            }
+            if (method === "status") return status()
+            return {}
+        },
     })
     const controller = createBoardController(ports)
-    controller.selectTask("T-50")
-    await controller.refresh()
-    assert.equal(controller.state().hasMore, true)
-    assert.equal(controller.state().selectedId, "T-50")
-
     controller.setLane("archived")
+    controller.selectTask(`T-${PAGE_SIZE + 1}`)
+
+    // Act
     await controller.refresh()
-    assert.equal(controller.state().selectedId, "T-50")
-    controller.selectTask("missing")
-    await controller.refresh()
-    assert.equal(controller.state().selectedId, null)
+
+    // Assert
+    assert.equal(controller.state().tasks.length, PAGE_SIZE + 2)
+    assert.equal(controller.state().selectedId, `T-${PAGE_SIZE + 1}`)
+    assert.deepEqual(offsets, [0, PAGE_SIZE])
+    assert.equal(controller.state().tasks.at(-1)?.id, `T-${PAGE_SIZE + 1}`)
 })
 
 test("board controller refresh suppresses the loading flag for silent polls", async () => {
@@ -1494,96 +1750,99 @@ test("board controller ensureAndRefresh only toasts a clean refresh", async () =
     assert.deepEqual(missing.rec.toasts, [])
 })
 
-test("board controller loads more pages, dedupes, and reports errors", async () => {
-    let listCall = 0
-    const { ports } = boardPorts({
-        call: async (method) => {
-            if (method !== "list") return method === "status" ? status() : {}
-            listCall += 1
-            if (listCall === 1) {
-                return Array.from({ length: PAGE_SIZE }, (_, index) => task({ id: `T-${index}` }))
-            }
-            return [task({ id: "T-0" }), task({ id: "T-late" })]
-        },
-    })
-    const controller = createBoardController(ports)
-    await controller.refresh()
-    controller.selectTask("T-0")
-    await controller.loadMore()
-    assert.equal(controller.state().hasMore, false)
-    assert.equal(controller.state().tasks.length, PAGE_SIZE + 1)
-    assert.equal(controller.state().tasks.filter((item) => item.id === "T-0").length, 1)
-    assert.equal(controller.state().tasks.at(-1)?.id, "T-late")
-    assert.equal(controller.state().nextOffset, PAGE_SIZE + 2)
-})
-
-test("board controller loadMore guards and cancellation", async () => {
-    const idle = createBoardController(boardPorts().ports)
-    await idle.loadMore()
-    assert.equal(idle.state().loadingMore, false)
-
-    const page = deferred<BoardTask[]>()
-    let listCall = 0
+test("board controller refresh rejects a partial board when a later page fails", async () => {
+    // Arrange
+    const page = Array.from({ length: PAGE_SIZE }, (_, index) => task({ id: `T-${index}` }))
     const { ports, rec } = boardPorts({
-        call: async (method) => {
+        call: async (method, params) => {
             if (method !== "list") return method === "status" ? status() : {}
-            listCall += 1
-            if (listCall === 1) return Array.from({ length: PAGE_SIZE }, (_, index) => task({ id: `T-${index}` }))
-            if (listCall === 2) return page.promise
-            return []
+            if (params?.offset === 0) return page
+            throw new Error("page down")
         },
     })
     const controller = createBoardController(ports)
-    await controller.refresh()
-    const loading = controller.loadMore()
-    await controller.loadMore()
-    assert.equal(rec.calls.filter((item) => item.method === "list" && item.params?.offset === PAGE_SIZE).length, 1)
 
+    // Act
     await controller.refresh()
-    page.resolve([task({ id: "late" })])
-    await loading
-    assert.equal(
-        controller.state().tasks.some((item) => item.id === "late"),
-        false,
+
+    // Assert
+    assert.deepEqual(controller.state().tasks, [])
+    assert.equal(controller.state().error, "page down")
+    assert.equal(controller.state().loaded, false)
+    assert.equal(controller.state().loading, false)
+    assert.deepEqual(
+        rec.calls.filter((item) => item.method === "list").map((item) => item.params?.offset),
+        [0, PAGE_SIZE],
     )
-    assert.equal(controller.state().loadingMore, false)
+    assert.deepEqual(rec.toasts, [])
 })
 
-test("board controller loadMore reports errors only for the active sequence", async () => {
-    let listCall = 0
-    const { ports, rec } = boardPorts({
-        call: async (method) => {
-            if (method !== "list") return method === "status" ? status() : {}
-            listCall += 1
-            if (listCall === 1) return Array.from({ length: PAGE_SIZE }, (_, index) => task({ id: `T-${index}` }))
-            if (listCall === 2) return Promise.reject(new Error("page down"))
-            return []
-        },
-    })
-    const controller = createBoardController(ports)
-    await controller.refresh()
-    await controller.loadMore()
-    assert.deepEqual(controller.state().tasks.length, PAGE_SIZE)
-    assert.equal(rec.toasts[0].message, "page down")
+test("contract: GUI and TUI project identical columns from the same authoritative board", async () => {
+    // Arrange
+    const store = boardStore(parityTasks())
+    const sorts = defaultSortState().columns
+    const tui = createBoardController(boardPorts({ call: store.call, sorts: () => sorts }).ports)
+    const gui = guiRefreshHarness(store.call)
 
-    const page = deferred<BoardTask[]>()
-    let cancelledCall = 0
-    const cancelled = boardPorts({
-        call: async (method) => {
-            if (method !== "list") return method === "status" ? status() : {}
-            cancelledCall += 1
-            if (cancelledCall === 1) return Array.from({ length: PAGE_SIZE }, (_, index) => task({ id: `T-${index}` }))
-            if (cancelledCall === 2) return page.promise
-            return []
-        },
-    })
-    const cancelledController = createBoardController(cancelled.ports)
-    await cancelledController.refresh()
-    const loading = cancelledController.loadMore()
-    await cancelledController.refresh()
-    page.reject(new Error("late failure"))
-    await loading
-    assert.deepEqual(cancelled.rec.toasts, [])
+    // Act
+    await Promise.all([tui.refresh(), gui.refresh()])
+
+    // Assert
+    const tuiState = tui.state()
+    const guiState = gui.state()
+    assert.equal(guiState.status?.counts.doing, 3)
+    assert.equal(tuiState.status?.counts.doing, 3)
+    assertProjectionParity(tuiState, guiState, sorts)
+    assert.deepEqual(
+        laneTasksFor(tuiState.tasks, "doing", "", sorts)
+            .map((item) => item.id)
+            .sort(),
+        ["T-3001", "T-3002", "T-3003"],
+    )
+    assert.deepEqual(
+        laneTasksFor(tuiState.tasks, "archived", "", sorts).map((item) => item.id),
+        ["T-3999"],
+    )
+    assert.equal(laneCounts(tuiState.tasks).archived, 1)
+})
+
+test("contract: GUI and TUI project identical columns after status changes and silent refresh", async () => {
+    // Arrange
+    const store = boardStore(parityTasks())
+    const sorts = defaultSortState().columns
+    const tui = createBoardController(boardPorts({ call: store.call, sorts: () => sorts }).ports)
+    const gui = guiRefreshHarness(store.call)
+    await Promise.all([tui.refresh(), gui.refresh()])
+    store.update((tasks) =>
+        tasks.map((item) => {
+            if (item.id === "T-3001") {
+                return { ...item, status: "done", completed_at: epoch(4101), updated_at: epoch(4101) }
+            }
+            if (item.id === "T-3002") {
+                return { ...item, status: "done", completed_at: epoch(4102), updated_at: epoch(4102) }
+            }
+            if (item.id === "T-1001") {
+                return { ...item, status: "doing", started_at: epoch(4000), updated_at: epoch(4000) }
+            }
+            return item
+        }),
+    )
+
+    // Act
+    await Promise.all([tui.refresh(false, true), gui.refresh(true)])
+
+    // Assert
+    const tuiState = tui.state()
+    const guiState = gui.state()
+    assert.equal(guiState.status?.counts.doing, 2)
+    assert.equal(tuiState.status?.counts.doing, 2)
+    assertProjectionParity(tuiState, guiState, sorts)
+    const doing = laneTasksFor(tuiState.tasks, "doing", "", sorts).map((item) => item.id)
+    assert.deepEqual(doing, ["T-1001", "T-3003"])
+    const done = laneTasksFor(tuiState.tasks, "done", "", sorts).map((item) => item.id)
+    assert.equal(done.includes("T-3001"), true)
+    assert.equal(done.includes("T-3002"), true)
+    assert.equal(doing.includes("T-3001"), false)
 })
 
 test("board controller ticks and pauses through narrow ports", async () => {

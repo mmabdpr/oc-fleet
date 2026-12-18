@@ -9,6 +9,29 @@ import type WebSocket from "ws"
 const require = createRequire(import.meta.url)
 const NodeWebSocket = require("ws") as typeof WebSocket
 
+const DEFAULT_LAUNCH_TIMEOUT_MS = 15000
+const DEFAULT_CONNECT_TIMEOUT_MS = 5000
+const MAX_STDERR_CHARS = 4000
+
+export type DesktopGuiTimeouts = {
+    launchTimeoutMs: number
+    testTimeoutMs: number
+    hookTimeoutMs: number
+}
+
+/**
+ * Computes explicit interaction-test budgets so a slow browser launch always
+ * fails inside the host adapter with a named error before the test hook or
+ * test timeout fires.
+ */
+export function desktopGuiTimeouts(launchTimeoutMs: number): DesktopGuiTimeouts {
+    return {
+        launchTimeoutMs,
+        testTimeoutMs: launchTimeoutMs + 30000,
+        hookTimeoutMs: launchTimeoutMs + 30000,
+    }
+}
+
 export class DesktopGuiHostUnavailableError extends Error {
     constructor(message: string) {
         super(message)
@@ -37,6 +60,7 @@ export type DesktopGuiHost = {
 export type ChromeHostOptions = {
     executable?: string
     timeoutMs?: number
+    connectTimeoutMs?: number
     commandTimeoutMs?: number
     width?: number
     height?: number
@@ -246,6 +270,11 @@ function selectorFor(key: string): string {
     return `[data-key="${key.replaceAll('"', '\\"')}"]`
 }
 
+function failureMessage(message: string, stderrOutput: string): string {
+    const detail = stderrOutput.trim()
+    return detail === "" ? message : `${message}: ${detail}`
+}
+
 /** Launches a real Chromium-family browser over the Chrome DevTools Protocol. */
 export async function launchChromeGuiHost(options: ChromeHostOptions = {}): Promise<DesktopGuiHost> {
     const platform = options.platform ?? process.platform
@@ -256,12 +285,14 @@ export async function launchChromeGuiHost(options: ChromeHostOptions = {}): Prom
             "no Chrome or Chromium executable found; set OPENCODE_GUI_BROWSER to the browser executable",
         )
     }
-    const timeoutMs = options.timeoutMs ?? 15000
+    const timeoutMs = options.timeoutMs ?? DEFAULT_LAUNCH_TIMEOUT_MS
+    const connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS
     const commandTimeoutMs = options.commandTimeoutMs ?? 5000
     const width = options.width ?? 1280
     const height = options.height ?? 900
     const profile = mkdtempSync(join(tmpdir(), "oc-fleet-gui-"))
     const port = await freePort()
+    let stderrOutput = ""
     const child = spawn(
         executable,
         [
@@ -271,6 +302,7 @@ export async function launchChromeGuiHost(options: ChromeHostOptions = {}): Prom
             "--no-first-run",
             "--no-default-browser-check",
             "--disable-gpu",
+            "--disable-dev-shm-usage",
             "--disable-extensions",
             "--disable-background-networking",
             "--disable-component-update",
@@ -281,8 +313,13 @@ export async function launchChromeGuiHost(options: ChromeHostOptions = {}): Prom
             `--window-size=${width},${height}`,
             "about:blank",
         ],
-        { stdio: "ignore" },
+        { stdio: ["ignore", "ignore", "pipe"] },
     )
+    const stderr = child.stderr
+    stderr.on("data", (chunk: Buffer) => {
+        stderrOutput = (stderrOutput + chunk.toString("utf8")).slice(-MAX_STDERR_CHARS)
+    })
+
     let ws: WebSocket | undefined
     let nextId = 1
     let spawnFailed = false
@@ -307,8 +344,17 @@ export async function launchChromeGuiHost(options: ChromeHostOptions = {}): Prom
         const socket = new NodeWebSocket(wsUrl)
         ws = socket
         await new Promise<void>((resolve, reject) => {
-            socket.once("open", () => resolve())
-            socket.once("error", () => reject(new DesktopGuiHostUnavailableError("browser CDP socket failed")))
+            const timer = setTimeout(() => {
+                reject(new DesktopGuiHostUnavailableError("browser CDP socket timed out"))
+            }, connectTimeoutMs)
+            socket.once("open", () => {
+                clearTimeout(timer)
+                resolve()
+            })
+            socket.once("error", () => {
+                clearTimeout(timer)
+                reject(new DesktopGuiHostUnavailableError("browser CDP socket failed"))
+            })
         })
         const failPending = () => {
             for (const waiter of pending.values()) {
@@ -456,6 +502,9 @@ export async function launchChromeGuiHost(options: ChromeHostOptions = {}): Prom
         }
     } catch (error) {
         await cleanup()
+        if (error instanceof DesktopGuiHostUnavailableError) {
+            throw new DesktopGuiHostUnavailableError(failureMessage(error.message, stderrOutput))
+        }
         throw error
     }
 }
