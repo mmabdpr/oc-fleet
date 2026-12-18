@@ -674,9 +674,6 @@ export type BoardState = {
     lane: LaneId
     query: string
     selectedId: string | null
-    nextOffset: number
-    hasMore: boolean
-    loadingMore: boolean
     loaded: boolean
     loading: boolean
     fleetMissing: boolean
@@ -697,9 +694,6 @@ export function initialBoardState(): BoardState {
         lane: "all",
         query: "",
         selectedId: null,
-        nextOffset: 0,
-        hasMore: false,
-        loadingMore: false,
         loaded: false,
         loading: false,
         fleetMissing: false,
@@ -731,7 +725,6 @@ export type BoardController = {
     subscribe(listener: (state: BoardState) => void): () => void
     refresh(checkEngine?: boolean, silent?: boolean): Promise<void>
     ensureAndRefresh(): Promise<void>
-    loadMore(): Promise<void>
     tick(): Promise<void>
     togglePause(): Promise<void>
     openTask(task: Pick<BoardTask, "id">): Promise<void>
@@ -864,11 +857,6 @@ export function moveTaskTarget(
     return { lane, selectedId: items[next].id }
 }
 
-export function mergeTaskPage(current: readonly BoardTask[], page: readonly BoardTask[]): BoardTask[] {
-    const seen = new Set(current.map((task) => task.id))
-    return [...current, ...page.filter((task) => !seen.has(task.id))]
-}
-
 export function openedTaskState(
     current: { lane: LaneId; selectedId: string | null; detail: BoardTask | null; trail: BoardTask[] },
     full: BoardTask,
@@ -961,23 +949,19 @@ export function createBoardController(ports: BoardPorts): BoardController {
             }
         }
 
-        const boardPromise = ports.call("list", {
-            limit: PAGE_SIZE,
-            offset: 0,
-            include_archived: true,
-        }) as Promise<BoardTask[]>
+        // Every lane projects from the complete board, not the first page of
+        // the engine listing: high-priority work can sit beyond the first page.
+        const boardPromise = loadAllTasks(ports.call)
         const statusPromise = ports.call("status") as Promise<BoardStatus>
         const loopPromise = ports.loop()
         const boardDone = boardPromise
-            .then((page) => {
+            .then((tasks) => {
                 commit({
-                    tasks: page,
-                    nextOffset: page.length,
-                    hasMore: page.length === PAGE_SIZE,
+                    tasks,
                     loaded: true,
                     loading: false,
                     selectedId: nextSelectedAfterRefresh(
-                        page,
+                        tasks,
                         state.lane,
                         state.query,
                         state.selectedId,
@@ -1034,30 +1018,6 @@ export function createBoardController(ports: BoardPorts): BoardController {
     const ensureAndRefresh = async () => {
         await refresh(true)
         if (!state.fleetMissing && !state.error) ports.toast("Board refreshed.")
-    }
-
-    const loadMore = async () => {
-        if (state.loadingMore || !state.hasMore) return
-        const seq = refreshSeq
-        const offset = state.nextOffset
-        commit({ loadingMore: true })
-        try {
-            const page = (await ports.call("list", {
-                limit: PAGE_SIZE,
-                offset,
-                include_archived: true,
-            })) as BoardTask[]
-            if (seq !== refreshSeq) return
-            commit({
-                tasks: mergeTaskPage(state.tasks, page),
-                nextOffset: offset + page.length,
-                hasMore: page.length === PAGE_SIZE,
-            })
-        } catch (cause) {
-            if (seq === refreshSeq) ports.toast(message(cause), "error")
-        } finally {
-            commit({ loadingMore: false })
-        }
     }
 
     const tick = async () => {
@@ -1174,7 +1134,6 @@ export function createBoardController(ports: BoardPorts): BoardController {
         },
         refresh,
         ensureAndRefresh,
-        loadMore,
         tick,
         togglePause,
         openTask,

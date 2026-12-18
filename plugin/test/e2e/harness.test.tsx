@@ -32,6 +32,7 @@ import {
 import { supportsRealTerminalHost } from "./harness/terminal-host.ts"
 import {
     cleanupBrowserHost,
+    desktopGuiTimeouts,
     DesktopGuiHostUnavailableError,
     findChromeExecutable,
     findPageWebSocketUrl,
@@ -1518,6 +1519,21 @@ describe("Desktop GUI browser executable resolution", () => {
     })
 })
 
+describe("Desktop GUI interaction test timeouts", () => {
+    it("keeps hook and test timeouts above a slow browser launch timeout", () => {
+        // Arrange
+        const launchTimeoutMs = 30000
+
+        // Act
+        const budgets = desktopGuiTimeouts(launchTimeoutMs)
+
+        // Assert
+        expect(budgets.launchTimeoutMs).toBe(launchTimeoutMs)
+        expect(budgets.testTimeoutMs).toBeGreaterThan(launchTimeoutMs)
+        expect(budgets.hookTimeoutMs).toBeGreaterThan(launchTimeoutMs)
+    })
+})
+
 describe("Desktop GUI CDP target probing", () => {
     it("selects the first page target with a WebSocket URL", () => {
         // Arrange
@@ -2396,6 +2412,22 @@ describe("Desktop GUI browser adapter contract (fake CDP host)", () => {
 
 describe("Desktop GUI browser adapter failure classes", () => {
     it(
+        "launches with the default timeout when no override is supplied",
+        async () => {
+            // Arrange
+            const launch = launchWithMode("cdp-host", { executable: fakeBrowser })
+
+            // Act
+            const host = await launch
+
+            // Assert
+            expect(host).toBeDefined()
+            await host.close()
+        },
+        launchTestTimeout,
+    )
+
+    it(
         "reports unavailability before spawning when no browser executable exists",
         async () => {
             // Arrange
@@ -2447,6 +2479,40 @@ describe("Desktop GUI browser adapter failure classes", () => {
 
             // Assert
             await expect(launch).rejects.toThrow("browser host exited before debugging target")
+        },
+        launchTestTimeout,
+    )
+
+    it(
+        "includes browser stderr diagnostics when the browser host stalls",
+        async () => {
+            // Arrange
+            const options: ChromeHostOptions = { executable: fakeBrowser, timeoutMs: 200 }
+
+            // Act
+            const launch = launchWithMode("stderr-silent", options)
+
+            // Assert
+            await expect(launch).rejects.toThrow("browser host did not expose a page target: browser host stalled")
+        },
+        launchTestTimeout,
+    )
+
+    it(
+        "times out when the browser CDP socket never completes its handshake",
+        async () => {
+            // Arrange
+            const options: ChromeHostOptions = {
+                executable: fakeBrowser,
+                timeoutMs: 5000,
+                connectTimeoutMs: 100,
+            }
+
+            // Act
+            const launch = launchWithMode("ws-hang", options)
+
+            // Assert
+            await expect(launch).rejects.toThrow("browser CDP socket timed out")
         },
         launchTestTimeout,
     )
