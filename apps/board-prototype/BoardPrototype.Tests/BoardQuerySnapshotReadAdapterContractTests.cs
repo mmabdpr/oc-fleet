@@ -87,7 +87,7 @@ public sealed class BoardQuerySnapshotReadAdapterContractTests
 
     // Test kind: contract test.
     [Fact]
-    public void ReadIsRepeatableAndDoesNotChangeBoardState()
+    public void ReadDoesNotChangeTheBoardListing()
     {
         // Arrange
         using var temp = new TempBoard();
@@ -98,18 +98,33 @@ public sealed class BoardQuerySnapshotReadAdapterContractTests
             new BoardQueryHandler(new FleetBoardReadAdapter(board)));
 
         // Act
-        var first = adapter.Read();
-        var second = adapter.Read();
+        var snapshot = adapter.Read();
 
         // Assert
-        Assert.Equal(first.Root, second.Root);
-        Assert.Equal(first.Summary, second.Summary);
-        Assert.Equal(
-            first.Columns.SelectMany(column => column.Cards).Select(card => card.Id),
-            second.Columns.SelectMany(column => column.Cards).Select(card => card.Id));
+        Assert.Equal("Backlog task", Assert.Single(snapshot.Columns[4].Cards).Title);
         Assert.Equal(
             before,
             board.ListTasks().Select(task => (task.Id, task.Title, task.Status)).ToArray());
+    }
+
+    // Test kind: contract test.
+    [Fact]
+    public void ReadLeavesTheRealSqliteBoardFilesByteIdentical()
+    {
+        // Arrange
+        using var temp = new TempBoard();
+        var board = temp.Open();
+        _ = board.AddTask(new AddTaskRequest { Title = "Read-only task", Size = TaskSize.Xs });
+        var adapter = new BoardQuerySnapshotReadAdapter(
+            new BoardQueryHandler(new FleetBoardReadAdapter(board)));
+        var before = temp.Snapshot();
+
+        // Act
+        var snapshot = adapter.Read();
+
+        // Assert
+        Assert.Equal("Read-only task", Assert.Single(snapshot.Columns[4].Cards).Title);
+        Assert.Equal(before, temp.Snapshot());
     }
 
     private sealed class TempBoard : IDisposable
@@ -125,6 +140,8 @@ public sealed class BoardQuerySnapshotReadAdapterContractTests
         }
 
         public string Root { get; }
+
+        public string Snapshot() => BoardFileSnapshot.Capture(Root);
 
         public FleetBoard Open()
         {

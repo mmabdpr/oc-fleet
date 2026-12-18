@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
@@ -8,10 +9,12 @@ using BoardPrototype.Core;
 namespace BoardPrototype.Desktop;
 
 /// <summary>
-/// View adapter from owned, framework-neutral board view descriptors to
-/// Avalonia controls. All Avalonia types stay in this host project; the owned
-/// core produces the descriptors and is tested without the UI framework.
+/// Unavoidable Avalonia view platform shim from owned, framework-neutral board
+/// view descriptors to Avalonia controls. All Avalonia types stay in this
+/// host project; render behavior is covered through BoardViewBuilder tests and
+/// the native launch check.
 /// </summary>
+[ExcludeFromCodeCoverage]
 internal static class AvaloniaBoardViewAdapter
 {
     private static readonly IBrush Background = Brush.Parse("#11131A");

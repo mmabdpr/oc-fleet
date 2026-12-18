@@ -90,6 +90,7 @@ if [ "$EXIT_CODE" -ne 0 ]; then
 fi
 
 python3 - "$READY_FILE" "$SCREENSHOT" <<'PY'
+import datetime
 import json
 import pathlib
 import sys
@@ -101,8 +102,14 @@ if payload.get("board") != "oc-fleet-demo":
     raise SystemExit(f"unexpected board name: {payload.get('board')!r}")
 if payload.get("columns") != 6 or payload.get("cards") != 10:
     raise SystemExit(f"unexpected board shape: {payload}")
-if payload.get("pid") != int(payload["pid"]):
-    raise SystemExit("ready signal does not include a process id")
+pid = payload.get("pid")
+if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+    raise SystemExit(f"ready signal does not include a positive process id: {pid!r}")
+ready_at = payload.get("readyAt")
+try:
+    datetime.datetime.fromisoformat(ready_at.replace("Z", "+00:00"))
+except (AttributeError, TypeError, ValueError) as error:
+    raise SystemExit(f"ready signal does not include a valid timestamp: {ready_at!r}") from error
 data = screenshot.read_bytes()
 if len(data) < 1024 or not data.startswith(b"\x89PNG\r\n\x1a\n"):
     raise SystemExit("screenshot is not a valid PNG artifact")
@@ -115,6 +122,20 @@ PY
 if [ -n "$EVIDENCE_DIR" ]; then
     mkdir -p "$EVIDENCE_DIR"
     cp "$SCREENSHOT" "$EVIDENCE_DIR/board-prototype.png"
-    cp "$READY_FILE" "$EVIDENCE_DIR/ready.json"
+    python3 - "$EVIDENCE_DIR/ready.json" <<'PY'
+import json
+import pathlib
+import sys
+
+evidence = {
+    "board": "oc-fleet-demo",
+    "cards": 10,
+    "columns": 6,
+    "screenshot": "board-prototype.png",
+}
+pathlib.Path(sys.argv[1]).write_text(
+    json.dumps(evidence, sort_keys=True, separators=(",", ":")) + "\n"
+)
+PY
     echo "evidence copied to $EVIDENCE_DIR"
 fi

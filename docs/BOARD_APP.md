@@ -8,17 +8,25 @@ The prototype is under `apps/board-prototype/`. It opens a real native desktop w
 
 The prototype separates framework-independent board presentation from the UI host:
 
-- `BoardPrototype.Core` contains the owned read projection and view model:
+- `BoardPrototype.Core` contains the owned read projection, view model, and framework-independent host policy:
   - `IBoardSnapshotReadPort` is a read-only port that returns a `BoardSnapshot`.
   - `BoardQuerySnapshotReadAdapter` implements that port over the existing `BoardQueryHandler` and `FleetBoardReadAdapter`. It reads status and board cards from the real board database and projects them into columns and cards without writing.
+  - `BoardReadComposition` is the single read-only composition root for the board query handler, SQLite source, snapshot adapter, and screen loader.
   - `BoardProjection` maps the core read models into the same six column order, status summary, card metadata, blocked reasons, and unmerged/expired warnings used by the current board view.
   - `BoardViewBuilder` maps a snapshot into framework-neutral `BoardView` descriptors.
   - `BoardScreenLoader` composes the read port with the view builder.
-- `BoardPrototype.Avalonia` is a thin host adapter. It maps `BoardView` descriptors to Avalonia controls, wires the object graph at the entry point, and runs the desktop window lifetime. The core project has no Avalonia reference.
-- `BoardPrototype.Fixture` seeds a deterministic 10-card demo board into a temporary SQLite database so launch and measurement checks use the real board schema and query path.
-- `BoardPrototype.Tests` covers projection and view mapping as state-based unit tests, loader behavior as collaboration tests through the owned read port, and the query-backed adapter as contract tests over a real temporary SQLite board. `BoardPrototypeArchitectureTests` guards the read-only port, adapter dependencies, and absence of UI framework references from `BoardPrototype.Core`.
-- `scripts/launch-check.sh` is the true external-boundary integration check. It builds the projects, seeds a temporary board, launches the real native window, waits for its ready signal, verifies the rendered board shape and PNG screenshot, and verifies a clean process exit.
+  - `BoardHostOptions`, `BoardHostStartup`, `BoardHostEntry`, and `BoardReadyPayload` own command-line option parsing, startup composition, entry-point error handling, and the ready-signal payload. Keeping this policy in Core lets it run without a UI framework.
+- `BoardPrototype.Avalonia` is a thin native host adapter. It maps `BoardView` descriptors to Avalonia controls in a Skia-rendered native desktop window, wires the launch shim at the entry point, and runs the desktop window lifetime. The core project has no Avalonia reference.
+- `BoardPrototype.Fixture` seeds a deterministic 10-card demo board with obviously synthetic `example-task-*` IDs into a temporary SQLite database so launch and measurement checks use the real board schema and query path.
+- `BoardPrototype.Tests` covers option parsing, host entry, ready payload, projection, and view mapping as state-based unit tests, loader behavior as collaboration tests through the owned read port, and the query-backed adapter, read composition root, fixture seeder, and read-only SQLite file invariance as contract tests over real temporary SQLite boards. `BoardPrototypeArchitectureTests` guards the read-only port, adapter dependencies, and absence of UI framework references from `BoardPrototype.Core`.
+- `scripts/launch-check.sh` is the true external-boundary integration check. It builds the projects, seeds a temporary board, launches the real native window, waits for its ready signal, verifies the rendered board shape, process ID, timestamp, and PNG screenshot, and verifies a clean process exit. It then writes normalized, deterministic evidence when `--evidence-dir` is supplied.
 - `scripts/measure.sh` publishes Release artifacts, launches the native host, samples startup, idle and active resource use, and writes the footprint and runtime measurements.
+
+### Coverage scope and exclusions
+
+The prototype uses `coverlet.collector` with the `XPlat Code Coverage` collector and `apps/board-prototype/coverlet.runsettings` to measure `BoardPrototype`, `BoardPrototype.Core`, and `BoardFixture`. All option parsing, startup, composition, ready payload, projection, view descriptor, fixture, and entry-point code is measured at 100% line, branch, and method coverage. `BoardPrototype.Avalonia`'s `Program` entry point is also measured.
+
+Coverage exclusions are limited to the unavoidable Avalonia native platform shims: `AvaloniaBoardHost` (and its `BoardApplication` window class), `AvaloniaBoardViewAdapter`, and `AvaloniaHostLauncher` carry `[ExcludeFromCodeCoverage]` because they directly create and run the native desktop window and render host, which cannot be exercised by an in-process state-based test. They contain no board projection, query, or host-policy logic. Their external behavior is covered by the documented launch check, while all framework-independent host policy and view mapping stay measured in Core. Tests are excluded from the app report by the runsettings filter. No hand-written Core or Fixture code is excluded, and the repository coverage checker continues to ignore only generated EF compiled models and `obj/` output.
 
 ### Build, test, launch, and measure
 
@@ -27,18 +35,38 @@ Run these commands from the repository root:
 ```sh
 dotnet restore apps/board-prototype/BoardPrototype.slnx
 dotnet build apps/board-prototype/BoardPrototype.slnx -c Release
-dotnet test apps/board-prototype/BoardPrototype.Tests/BoardPrototype.Tests.csproj -c Release
+dotnet test apps/board-prototype/BoardPrototype.Tests/BoardPrototype.Tests.csproj -c Release --no-build
 dotnet format apps/board-prototype/BoardPrototype.slnx --verify-no-changes --no-restore
 ./apps/board-prototype/scripts/launch-check.sh --evidence-dir apps/board-prototype/evidence
 ./apps/board-prototype/scripts/measure.sh apps/board-prototype/evidence/measurements.json
 ```
+
+To run the board prototype tests through the repository's 100% coverage checker, collect the app report and the existing core test report into the same `artifacts/coverage` directory, then run the checker:
+
+```sh
+dotnet restore OcFleet.slnx --locked-mode
+dotnet restore apps/board-prototype/BoardPrototype.slnx --locked-mode
+dotnet build OcFleet.slnx -c Release --no-restore
+dotnet build apps/board-prototype/BoardPrototype.slnx -c Release --no-restore
+rm -rf artifacts/coverage
+dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-build \
+  --collect:"XPlat Code Coverage" \
+  --results-directory artifacts/coverage
+dotnet test apps/board-prototype/BoardPrototype.Tests/BoardPrototype.Tests.csproj -c Release --no-build \
+  --collect:"XPlat Code Coverage" \
+  --settings apps/board-prototype/coverlet.runsettings \
+  --results-directory artifacts/coverage
+python3 scripts/check_dotnet_coverage.py artifacts/coverage
+```
+
+The checker validates every included package and enforces the expected core assembly set, so both reports must be present in `artifacts/coverage`. CI runs both test commands into that directory before invoking the checker.
 
 To run the window interactively, seed a temporary board with the fixture executable and then launch the desktop executable with `--root` pointing at that directory. The host accepts `--root`, `--refresh-ms`, `--ready-file`, `--screenshot`, and `--exit-after-ms`. `--refresh-ms` reloads and rebuilds the view on a timer for active-load measurement; evidence flags write the ready JSON and screenshot used by the checks.
 
 Committed evidence lives in `apps/board-prototype/evidence/`:
 
 - `board-prototype.png` is a screenshot rendered by the running native prototype.
-- `ready.json` is the ready signal from the launch check, containing the board name, column/card counts, process ID, timestamp, and screenshot reference.
+- `ready.json` is normalized, deterministic launch-check evidence containing the board name, column/card counts, and screenshot reference. The host's runtime ready signal still carries the process ID and timestamp in the temporary run directory; the launch check validates those runtime fields before writing this stable evidence file.
 - `measurements.json` contains the raw startup, idle, active, and footprint measurements.
 
 ## Measured performance
@@ -66,6 +94,8 @@ A NativeAOT publish attempt (`-c Release -r osx-arm64 -p:PublishAot=true`) fails
 ## Framework comparison
 
 The three candidates all use .NET and can share the framework-neutral read projection, but they differ significantly in maturity and desktop host architecture. Package versions below are those observed during the evaluation in December 2026.
+
+Avalonia was prototyped directly. Timeboxed AwAUI and Uno probes were attempted, but no AwAUI or Uno templates were available through `dotnet new list` and the corresponding packages were not present in the local NuGet cache, so neither produced a runnable desktop window inside the timebox. The AwAUI and Uno rows below therefore rely on observed NuGet package metadata (versions, licenses, and stated capabilities) and project documentation rather than a locally built probe; their runtime memory and CPU figures are unmeasured.
 
 | Criterion | AwAUI | Avalonia | Uno Platform |
 | --- | --- | --- | --- |

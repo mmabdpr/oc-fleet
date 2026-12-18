@@ -26,7 +26,7 @@ public sealed class BoardScreenLoaderTests
         Assert.Equal("Fleet board — demo", view.Heading);
         Assert.Equal("Doing 1/2 · Ready 0", view.StatusLine);
         Assert.Equal(["doing", "ready"], view.Columns.Select(column => column.AccentKey));
-        Assert.Equal("T-0001", Assert.Single(view.Columns[0].Cards).Id);
+        Assert.Equal("sample-task-01", Assert.Single(view.Columns[0].Cards).Id);
     }
 
     // Test kind: collaboration test.
@@ -54,7 +54,7 @@ public sealed class BoardScreenLoaderTests
                 "doing",
                 "DOING",
                 [
-                    new BoardCardSnapshot("T-0001", "Ship", "S", "standard", 10, 0, 1, [], null, false, false),
+                    new BoardCardSnapshot("sample-task-01", "Ship", "S", "standard", 10, 0, 1, [], null, false, false),
                 ]),
             new BoardColumnSnapshot("ready", "READY", []),
         ]);

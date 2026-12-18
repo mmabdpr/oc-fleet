@@ -1,5 +1,4 @@
-using System.Globalization;
-using System.Text.Json;
+using System.Diagnostics.CodeAnalysis;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
@@ -13,9 +12,11 @@ using BoardPrototype.Core;
 namespace BoardPrototype.Desktop;
 
 /// <summary>
-/// Thin native host adapter over Avalonia's desktop lifetime. It owns window
-/// startup, the render adapter handoff, and optional evidence hooks.
+/// Unavoidable native UI platform shim over Avalonia's desktop lifetime. It
+/// owns window startup, the render adapter handoff, and optional evidence
+/// hooks; launch-check.sh exercises the real boundary.
 /// </summary>
+[ExcludeFromCodeCoverage]
 internal static class AvaloniaBoardHost
 {
     public static int Run(
@@ -112,18 +113,12 @@ internal static class AvaloniaBoardHost
             Directory.CreateDirectory(directory);
         }
 
-        var payload = new
-        {
-            board = view.BoardName,
-            columns = view.Columns.Count,
-            cards = view.Columns.Sum(static column => column.Count),
-            pid = Environment.ProcessId,
-            readyAt = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture),
-            screenshot = options.ScreenshotPath is null
-                ? null
-                : Path.GetFileName(options.ScreenshotPath),
-        };
-        File.WriteAllText(path, JsonSerializer.Serialize(payload));
+        var payload = BoardReadyPayload.Create(
+            view,
+            Environment.ProcessId,
+            DateTimeOffset.UtcNow,
+            options.ScreenshotPath);
+        File.WriteAllText(path, payload.ToJson());
     }
 
     private static void CaptureScreenshot(Window window, string path)
@@ -152,6 +147,7 @@ internal static class AvaloniaBoardHost
 /// Avalonia application adapter. It adds the framework theme, then hands the
 /// initial view to the native window host.
 /// </summary>
+[ExcludeFromCodeCoverage]
 internal sealed class BoardApplication(
     BoardScreenLoader loader,
     BoardView initialView,

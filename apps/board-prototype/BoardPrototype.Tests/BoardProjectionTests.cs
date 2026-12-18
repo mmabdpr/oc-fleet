@@ -19,15 +19,15 @@ public sealed class BoardProjectionTests
         var status = Status();
         BoardTask[] tasks =
         [
-            Card("T-0001", TaskStatus.Doing, priority: 10),
-            Card("T-0002", TaskStatus.Ready, priority: 20),
-            Card("T-0004", TaskStatus.Ready, priority: 40),
-            Card("T-0003", TaskStatus.Review, priority: 15),
-            Card("T-0005", TaskStatus.Blocked, priority: 25, blockedReason: "waiting on review", deps: ["T-0002"], leaseExpired: true),
-            Card("T-0006", TaskStatus.Backlog, priority: 60),
-            Card("T-0007", TaskStatus.Done, priority: 30),
-            Card("T-0008", TaskStatus.Done, priority: 50, integratedAt: "2026-01-01T11:00:00Z"),
-            Card("T-0009", TaskStatus.Cancelled, priority: 70),
+            Card("sample-task-01", TaskStatus.Doing, priority: 10),
+            Card("sample-task-02", TaskStatus.Ready, priority: 20),
+            Card("sample-task-04", TaskStatus.Ready, priority: 40),
+            Card("sample-task-03", TaskStatus.Review, priority: 15),
+            Card("sample-task-05", TaskStatus.Blocked, priority: 25, blockedReason: "waiting on review", deps: ["sample-task-02"], leaseExpired: true),
+            Card("sample-task-06", TaskStatus.Backlog, priority: 60),
+            Card("sample-task-07", TaskStatus.Done, priority: 30),
+            Card("sample-task-08", TaskStatus.Done, priority: 50, integratedAt: "2026-01-01T11:00:00Z"),
+            Card("sample-task-09", TaskStatus.Cancelled, priority: 70),
         ];
 
         // Act
@@ -50,7 +50,7 @@ public sealed class BoardProjectionTests
             snapshot.Columns.Select(column => column.Cards.Count));
 
         var ready = snapshot.Columns[1].Cards;
-        Assert.Equal(["T-0002", "T-0004"], ready.Select(card => card.Id));
+        Assert.Equal(["sample-task-02", "sample-task-04"], ready.Select(card => card.Id));
         Assert.Equal("Ready task", ready[0].Title);
         Assert.Equal("S", ready[0].Size);
         Assert.Equal("standard", ready[0].Risk);
@@ -64,14 +64,14 @@ public sealed class BoardProjectionTests
 
         var blocked = Assert.Single(snapshot.Columns[3].Cards);
         Assert.Equal("waiting on review", blocked.BlockedReason);
-        Assert.Equal(["T-0002"], blocked.Dependencies);
+        Assert.Equal(["sample-task-02"], blocked.Dependencies);
         Assert.True(blocked.LeaseExpired);
         Assert.False(blocked.Unmerged);
 
         var done = snapshot.Columns[5].Cards;
         Assert.True(done[0].Unmerged);
         Assert.False(done[1].Unmerged);
-        Assert.DoesNotContain(snapshot.Columns.SelectMany(column => column.Cards), card => card.Id == "T-0009");
+        Assert.DoesNotContain(snapshot.Columns.SelectMany(column => column.Cards), card => card.Id == "sample-task-09");
     }
 
     // Test kind: state-based unit/microtest.
@@ -80,7 +80,7 @@ public sealed class BoardProjectionTests
     {
         // Arrange
         var status = Status();
-        BoardTask[] tasks = [Card("T-0001", TaskStatus.Ready, priority: 10, blockedReason: "stale reason")];
+        BoardTask[] tasks = [Card("sample-task-01", TaskStatus.Ready, priority: 10, blockedReason: "stale reason")];
 
         // Act
         var snapshot = BoardProjection.Create(status, tasks);
@@ -115,18 +115,29 @@ public sealed class BoardProjectionTests
 
     // Test kind: state-based unit/microtest.
     [Fact]
-    public void SubjectUsesTheFinalPathSegmentAndFallsBackToTheRoot()
+    public void SubjectUsesTheFinalPathSegment()
     {
         // Arrange
-        var trailingSeparator = "/work/demo-board/";
-        var rootSeparator = "/";
+        const string root = "/work/demo-board/";
 
         // Act
-        var subject = BoardProjection.Subject(trailingSeparator);
-        var fallback = BoardProjection.Subject(rootSeparator);
+        var subject = BoardProjection.Subject(root);
 
         // Assert
         Assert.Equal("demo-board", subject);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void SubjectFallsBackToTheRootWhenNoSegmentRemains()
+    {
+        // Arrange
+        const string root = "/";
+
+        // Act
+        var fallback = BoardProjection.Subject(root);
+
+        // Assert
         Assert.Equal("/", fallback);
     }
 
@@ -144,7 +155,7 @@ public sealed class BoardProjectionTests
             Cancelled = 1,
         },
         Wip = new WipStatus { Doing = 1, Max = 2, Review = 1, Load = 3, MaxLoad = 8, Mode = "auto" },
-        DoneUnintegrated = [new DoneTask { Id = "T-0007", Title = "Done task" }],
+        DoneUnintegrated = [new DoneTask { Id = "sample-task-07", Title = "Done task" }],
         GeneratedAt = "2026-01-01T12:00:00Z",
     };
 

@@ -23,14 +23,14 @@ public sealed class BoardViewBuilderTests
                     "DOING",
                     [
                         new BoardCardSnapshot(
-                            "T-0001",
+                            "sample-task-01",
                             "Ship the prototype",
                             "M",
                             "risky",
                             Priority: 12,
                             Approvals: 1,
                             ReviewCount: 2,
-                            Dependencies: ["T-0009", "T-0010"],
+                            Dependencies: ["sample-task-09", "sample-task-10"],
                             BlockedReason: "waiting on review",
                             LeaseExpired: true,
                             Unmerged: true),
@@ -53,10 +53,10 @@ public sealed class BoardViewBuilderTests
         Assert.Equal("DOING", doing.Heading);
         Assert.Equal(1, doing.Count);
         var card = Assert.Single(doing.Cards);
-        Assert.Equal("T-0001", card.Id);
+        Assert.Equal("sample-task-01", card.Id);
         Assert.Equal("Ship the prototype", card.Title);
         Assert.Equal("M · risky · P12 · reviews 1/2", card.Meta);
-        Assert.Equal(["deps: T-0009, T-0010", "blocked: waiting on review"], card.Details);
+        Assert.Equal(["deps: sample-task-09, sample-task-10", "blocked: waiting on review"], card.Details);
         Assert.Equal(["lease expired", "unmerged"], card.Warnings);
 
         var ready = view.Columns[1];
@@ -80,8 +80,8 @@ public sealed class BoardViewBuilderTests
                     "backlog",
                     "BACKLOG",
                     [
-                        new BoardCardSnapshot("T-0001", "First", "S", "standard", 50, 0, 1, [], null, false, false),
-                        new BoardCardSnapshot("T-0002", "Second", "XS", "trivial", 60, 0, 1, [], null, false, false),
+                        new BoardCardSnapshot("sample-task-01", "First", "S", "standard", 50, 0, 1, [], null, false, false),
+                        new BoardCardSnapshot("sample-task-02", "Second", "XS", "trivial", 60, 0, 1, [], null, false, false),
                     ]),
             ]);
 

@@ -1,11 +1,10 @@
-namespace BoardPrototype.Desktop;
+namespace BoardPrototype.Core;
 
 /// <summary>
-/// Host options for local launch checks and measurements. None of these flags
-/// change board data; they only control the native window lifecycle and
-/// evidence output.
+/// Read-only launch options for the prototype host. They control only the
+/// native window lifecycle and evidence output, never board data.
 /// </summary>
-internal sealed record BoardHostOptions(
+public sealed record BoardHostOptions(
     string? Root,
     string? ReadyFile,
     string? ScreenshotPath,
@@ -18,6 +17,8 @@ internal sealed record BoardHostOptions(
 
     public static BoardHostOptions Parse(IReadOnlyList<string> args)
     {
+        ArgumentNullException.ThrowIfNull(args);
+
         string? root = null;
         string? readyFile = null;
         string? screenshot = null;
