@@ -38,13 +38,32 @@
         padding: 4px;
         margin: 4px 0;
       }
-      [data-key="host-select-dialog"] {
+      [data-key="host-select-dialog"],
+      [data-key="host-prompt-dialog"],
+      [data-key="host-confirm-dialog"],
+      [data-key="host-alert-dialog"] {
         position: fixed;
         top: 80px;
         left: 80px;
         padding: 12px;
         background: #222;
         border: 1px solid #888;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        z-index: 10;
+      }
+      [data-key="host-toast"] {
+        position: fixed;
+        right: 16px;
+        bottom: 16px;
+        padding: 8px 12px;
+        background: #263238;
+        border: 1px solid #607d8b;
+        z-index: 20;
+      }
+      [data-key="host-prompt-input"] {
+        min-width: 240px;
       }
     </style>
   </head>
