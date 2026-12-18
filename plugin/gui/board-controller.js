@@ -55,6 +55,7 @@ function createBoardController(ports) {
     let refreshSeq = 0
     let loadSeq = 0
     let detailSeq = 0
+    let refreshInFlight = false
     const syncDrafts = new Map()
 
     const shell = ports.shellFactory({
@@ -97,19 +98,20 @@ function createBoardController(ports) {
     }
 
     function clearReadModel(patch = {}) {
+        const error = patch.error || ""
         board = {
             ...board,
             tasks: [],
             status: null,
             loop: null,
             loaded: false,
-            refreshing: false,
             fleetMissing: false,
             detail: { ...EMPTY_DETAIL, history: [] },
             rules: { ...EMPTY_RULES, rules: [] },
             error: "",
             notice: "",
             ...patch,
+            refreshing: error ? false : Boolean(patch.refreshing),
         }
     }
 
@@ -150,15 +152,16 @@ function createBoardController(ports) {
         return response.result || {}
     }
 
-    async function loadBoard(root) {
+    async function loadBoard(root, ticket) {
         const seq = ++loadSeq
+        const stale = () => seq !== loadSeq || (ticket !== undefined && ticket !== refreshSeq)
         try {
             const [tasksResponse, statusResponse, loop] = await Promise.all([
                 ports.bridge.query.call(root, "board_tasks", {}),
                 ports.bridge.query.call(root, "status", {}),
                 ports.bridge.query.loop(root),
             ])
-            if (seq !== loadSeq) return snapshot()
+            if (stale()) return snapshot()
             const tasks = Array.isArray(tasksResponse.result) ? tasksResponse.result : []
             board = {
                 ...board,
@@ -171,7 +174,7 @@ function createBoardController(ports) {
                 error: "",
             }
         } catch (error) {
-            if (seq !== loadSeq) return snapshot()
+            if (stale()) return snapshot()
             if (MISSING_BOARD.test(message(error))) {
                 clearReadModel({ fleetMissing: true })
             } else {
@@ -184,29 +187,61 @@ function createBoardController(ports) {
 
     async function refresh(directory) {
         const ticket = ++refreshSeq
-        const normalized = typeof directory === "string" ? directory.trim() : ""
-        if (normalized !== shell.state().directory) clearReadModel({ refreshing: true })
-        else board = { ...board, refreshing: true, error: "", notice: "", fleetMissing: false }
-        publish()
-        const shellState = await shell.refresh(directory)
-        if (ticket !== refreshSeq) return snapshot()
-        if (shellState.phase !== "ready") {
-            clearReadModel()
+        refreshInFlight = true
+        try {
+            const normalized = typeof directory === "string" ? directory.trim() : ""
+            if (normalized !== shell.state().directory) clearReadModel({ refreshing: true })
+            else board = { ...board, refreshing: true, error: "", notice: "", fleetMissing: false }
             publish()
+            const shellState = await shell.refresh(directory)
+            if (ticket !== refreshSeq) return snapshot()
+            if (shellState.phase !== "ready") {
+                clearReadModel()
+                publish()
+                return snapshot()
+            }
+            if (!shellState.initialized) {
+                clearReadModel({ fleetMissing: true })
+                publish()
+                return snapshot()
+            }
+            return await loadBoard(shellState.directory, ticket)
+        } finally {
+            if (ticket === refreshSeq) refreshInFlight = false
+        }
+    }
+
+    async function backgroundRefresh() {
+        if (refreshInFlight) return snapshot()
+        const shellState = shell.state()
+        if (!shellState.directory || shellState.busy || shellState.phase !== "ready" || !board.loaded) {
             return snapshot()
         }
-        if (!shellState.initialized) {
-            clearReadModel({ fleetMissing: true })
-            publish()
-            return snapshot()
+        // Background polling is a read-only reload: it must never run the
+        // ensure command or touch the command/write port, so a refresh can
+        // never start the engine or append loading diagnostics.
+        const ticket = ++refreshSeq
+        refreshInFlight = true
+        try {
+            return await loadBoard(shellState.directory, ticket)
+        } finally {
+            if (ticket === refreshSeq) refreshInFlight = false
         }
-        return loadBoard(shellState.directory)
     }
 
     async function focus(session) {
         const nextDirectory = session ? session.directory : ""
         const sessionChanged = !session || session.id !== board.sessionId || nextDirectory !== shell.state().directory
-        if (session) board = { ...board, sessionId: session.id }
+        if (session) {
+            const availability = ports.surface.availability(session.id)
+            const preferred = preferredView(board.viewMode, availability)
+            board = {
+                ...board,
+                sessionId: session.id,
+                viewMode: preferred.mode,
+                viewForced: preferred.forced,
+            }
+        }
         if (sessionChanged) clearReadModel()
         return refresh(nextDirectory)
     }
@@ -356,7 +391,12 @@ function createBoardController(ports) {
     }
 
     function openRules() {
-        board = { ...board, rules: { ...board.rules, open: true } }
+        detailSeq += 1
+        board = {
+            ...board,
+            detail: { ...EMPTY_DETAIL, history: [] },
+            rules: { ...board.rules, open: true },
+        }
         publish()
         return refreshRules()
     }
@@ -499,13 +539,18 @@ function createBoardController(ports) {
         if (!root) {
             board = {
                 ...board,
+                rules: { ...board.rules, open: false },
                 detail: { ...EMPTY_DETAIL, history, id, error: "no workspace folder is available" },
             }
             publish()
             return snapshot()
         }
         const seq = ++detailSeq
-        board = { ...board, detail: { id, history, task: null, loading: true, error: "" } }
+        board = {
+            ...board,
+            rules: { ...board.rules, open: false },
+            detail: { id, history, task: null, loading: true, error: "" },
+        }
         publish()
         try {
             const response = await ports.bridge.query.call(root, "show", { id, reviews: true })
@@ -1392,7 +1437,9 @@ function createBoardController(ports) {
             options: [
                 { value: "context", label: "Repository context" },
                 { value: "loop", label: "Open loop" },
+                { value: "coordinator", label: "Coordinator" },
                 { value: "task", label: "Task actions" },
+                { value: "open_rules", label: "Open rules panel" },
                 { value: "rules", label: "Project rules" },
                 { value: "maintenance", label: "Maintenance" },
                 { value: "sync", label: "Board sync" },
@@ -1401,6 +1448,8 @@ function createBoardController(ports) {
         if (typeof choice !== "string") return snapshot()
         if (choice === "context") return context()
         if (choice === "loop") return openLoop()
+        if (choice === "coordinator") return openCoordinator()
+        if (choice === "open_rules") return openRules()
         if (choice === "task") {
             const task = board.detail.task
             return taskActions(task ? task.id : undefined)
@@ -1435,7 +1484,7 @@ function createBoardController(ports) {
         const availability = ports.surface.availability(session.id)
         const next = preferredView(board.viewMode, availability)
         const data = { sessionId: session.id, directory: session.directory }
-        board = { ...board, sessionId: session.id, viewMode: next.mode }
+        board = { ...board, sessionId: session.id, viewMode: next.mode, viewForced: next.forced }
         publish()
         if (next.mode === "popup") ports.view.openPopup(data)
         else ports.view.openSide(data)
@@ -1450,11 +1499,10 @@ function createBoardController(ports) {
         const availability = ports.surface.availability(session.id)
         const next = toggledView(board.viewMode, availability)
         const data = { sessionId: session.id, directory: session.directory }
-        board = { ...board, sessionId: session.id, viewMode: next.mode }
+        board = { ...board, sessionId: session.id, viewMode: next.mode, viewForced: next.forced }
         publish()
         if (next.forced) {
             ports.view.openPopup(data)
-            ports.notify("This layout opens the Fleet board as a popup.", "default")
         } else if (next.mode === "popup") {
             ports.view.openPopup(data)
             ports.notify("Fleet board opens as a popup.", "default")
@@ -1470,6 +1518,7 @@ function createBoardController(ports) {
     return {
         state: snapshot,
         refresh,
+        backgroundRefresh,
         focus,
         runTick,
         togglePause,

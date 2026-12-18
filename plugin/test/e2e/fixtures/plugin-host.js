@@ -14,6 +14,9 @@
     globalThis.addEventListener("unhandledrejection", (event) => recordError(event.reason))
     const params = new URLSearchParams(globalThis.location.search)
     const mode = params.get("mode") || "side"
+    const panelWidth = Number(params.get("width")) > 0 ? Number(params.get("width")) : 623
+    const panelHeight = Number(params.get("height")) > 0 ? Number(params.get("height")) : 800
+    const promptAnswer = params.get("prompt") || ""
     const root = document.getElementById("host")
     const state = {
         panelOpen: false,
@@ -32,11 +35,43 @@
     let panelSpec = null
     let dialogSpec = null
     const commands = []
+    const disposingListeners = []
+    const scheduledDelays = []
+
+    function applyLayoutProps(el, props) {
+        if (!props) return
+        if (props.w !== undefined) {
+            el.dataset.w = String(props.w)
+            el.style.boxSizing = "border-box"
+            if (props.w === "full") {
+                el.style.width = "100%"
+            } else if (typeof props.w === "number") {
+                el.style.width = `${props.w}px`
+                el.style.flex = `0 0 ${props.w}px`
+            } else {
+                el.style.width = String(props.w)
+            }
+        }
+        if (props.pad !== undefined) {
+            el.dataset.pad = String(props.pad)
+            el.style.padding = `${props.pad}px`
+        }
+        if (props.gap !== undefined) {
+            el.dataset.gap = String(props.gap)
+            el.style.gap = `${props.gap}px`
+        }
+        if (props.wrap !== undefined) {
+            el.dataset.wrap = String(props.wrap)
+            if (props.wrap) el.style.flexWrap = "wrap"
+        }
+        if (props.disabled !== undefined) el.dataset.disabled = String(Boolean(props.disabled))
+    }
 
     function makeNode(tag, props, children) {
         const el = document.createElement(tag)
         if (props && props.key) el.dataset.key = props.key
         if (props && props.role) el.dataset.role = props.role
+        applyLayoutProps(el, props)
         for (const child of children || []) {
             if (child === null || child === undefined || child === false) continue
             if (Array.isArray(child)) {
@@ -63,21 +98,18 @@
 
     const ui = {
         text(content, props) {
-            const el = makeNode("span", { key: props && props.key, role: "text" }, [String(content ?? "")])
-            return el
+            return makeNode("span", { ...(props || {}), role: "text" }, [String(content ?? "")])
         },
         row(props, children) {
-            return makeNode("div", { key: props && props.key, role: "row", onPress: props && props.onPress }, children)
+            return makeNode("div", { ...(props || {}), role: "row" }, children)
         },
         col(props, children) {
-            return makeNode("div", { key: props && props.key, role: "col", onPress: props && props.onPress }, children)
+            return makeNode("div", { ...(props || {}), role: "col" }, children)
         },
         button(props) {
-            const el = makeNode(
-                "button",
-                { key: props && props.key, role: "button", onPress: props && props.onPress },
-                [String(props && props.text ? props.text : "")],
-            )
+            const el = makeNode("button", { ...(props || {}), role: "button" }, [
+                String(props && props.text ? props.text : ""),
+            ])
             el.type = "button"
             if (props && props.disabled) el.disabled = true
             if (props && props.pressed !== undefined) el.setAttribute("aria-pressed", String(props.pressed))
@@ -106,6 +138,23 @@
             Promise.resolve()
                 .then(callback)
                 .catch(recordError)
+            return { cancel() {} }
+        },
+        delay(seconds, callback) {
+            scheduledDelays.push(seconds)
+            let cancelled = false
+            const id = globalThis.setTimeout(() => {
+                if (!cancelled) callback()
+            }, seconds * 1000)
+            return {
+                cancel() {
+                    cancelled = true
+                    globalThis.clearTimeout(id)
+                },
+            }
+        },
+        cancel(handle) {
+            if (handle && typeof handle.cancel === "function") handle.cancel()
         },
     }
 
@@ -138,19 +187,24 @@
         return module.exports
     }
 
+    function panelProps() {
+        return {
+            sessionId: state.panelSessionId,
+            directory: state.panelDirectory,
+            active: true,
+            placement: state.panelPlacement,
+            width: panelWidth,
+            height: panelHeight,
+        }
+    }
+
     function openPanel(placement, sessionId) {
         state.panelOpen = true
         state.panelPlacement = placement || "side"
         const routed = state.routedSession
         state.panelSessionId = sessionId || (routed && routed.id) || "ses_main"
         state.panelDirectory = (routed && routed.directory) || "/workspace"
-        if (panelSpec && typeof panelSpec.onFocus === "function") {
-            panelSpec.onFocus({
-                sessionId: state.panelSessionId,
-                directory: state.panelDirectory,
-                placement: state.panelPlacement,
-            })
-        }
+        if (panelSpec && typeof panelSpec.onFocus === "function") panelSpec.onFocus(panelProps())
         render()
     }
 
@@ -186,24 +240,35 @@
             const hostPanel = document.createElement("div")
             hostPanel.dataset.key = "host-panel"
             hostPanel.dataset.placement = state.panelPlacement
-            const node = panelSpec.render(
-                view,
-                {
-                    sessionId: state.panelSessionId,
-                    directory: state.panelDirectory,
-                    placement: state.panelPlacement,
-                },
-                state.panelPlacement,
-            )
+            hostPanel.dataset.width = String(panelWidth)
+            hostPanel.style.width = `${panelWidth}px`
+            hostPanel.style.boxSizing = "border-box"
+            hostPanel.style.padding = "0"
+            hostPanel.style.border = "0"
+            const node = panelSpec.render(view, panelProps())
             if (node) hostPanel.appendChild(node)
+            hostPanel.dataset.delays = scheduledDelays.join(",")
             shell.appendChild(hostPanel)
         }
         if (state.dialog && dialogSpec && state.dialog.id === dialogSpec.id) {
             const hostDialog = document.createElement("div")
             hostDialog.dataset.key = `host-dialog-${state.dialog.id}`
+            hostDialog.style.width = "623px"
+            hostDialog.style.boxSizing = "border-box"
+            hostDialog.style.padding = "0"
+            hostDialog.style.border = "0"
             const node = dialogSpec.render(view, { data: state.dialog.data || {} })
             if (node) hostDialog.appendChild(node)
+            hostDialog.dataset.delays = scheduledDelays.join(",")
             shell.appendChild(hostDialog)
+        }
+        if (state.toast) {
+            const toast = document.createElement("div")
+            toast.dataset.key = "host-toast"
+            toast.dataset.role = "status"
+            toast.dataset.variant = state.toast.variant || ""
+            toast.textContent = state.toast.title || ""
+            shell.appendChild(toast)
         }
         if (state.select) {
             const modal = document.createElement("div")
@@ -289,6 +354,7 @@
         },
         Dialog: {
             Open(id, data) {
+                state.panelOpen = false
                 state.dialog = { id, data: data || {} }
                 render()
             },
@@ -297,7 +363,7 @@
                 render()
             },
             PromptAsync() {
-                return Promise.resolve("")
+                return Promise.resolve(promptAnswer)
             },
             ConfirmAsync() {
                 return Promise.resolve(true)
@@ -320,6 +386,7 @@
         Toast: {
             Show(options) {
                 state.toast = options
+                render()
             },
         },
     }
@@ -338,6 +405,12 @@
                     return { Disconnect() {} }
                 },
             }
+        },
+        Disposing: {
+            Connect(listener) {
+                disposingListeners.push(listener)
+                return { Disconnect() {} }
+            },
         },
         GetService(name) {
             return services[name]
@@ -372,6 +445,9 @@
             panelId: panelSpec && panelSpec.id,
             dialogId: dialogSpec && dialogSpec.id,
             version: () => version,
+            dispose(reason) {
+                for (const listener of disposingListeners) listener(reason || "reload")
+            },
         }
     } catch (err) {
         recordError(err)

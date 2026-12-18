@@ -366,7 +366,7 @@ The plugin registers these entry points in Desktop 2.6.1:
   available, and otherwise opens the **Fleet board** popup. With no routed
   session it toggles the Fleet panel directly.
 - **Fleet: Switch board view**, which toggles between the side panel and the
-  popup.
+  popup when both views are available.
 - **Fleet: Run tick**, **Fleet: Add task**, **Fleet: Pause auto ticks**,
   **Fleet: Resume auto ticks**, and **Fleet: Show context** session commands.
 - **Fleet board**, the x-large dialog used for the popup path.
@@ -382,9 +382,9 @@ layout or editing `drafts.sqlite`.
 - In a narrow window, or when a routed session has no open tab—for example a
   session routed in **Inbox** layout without a session tab—the plugin detects
   the unavailable side surface and opens the **Fleet board** popup via
-  `Dialog.Open("board", ...)` instead. **Fleet: Switch board view** also forces
-  the popup in that state and reports that the layout opens the Fleet board as a
-  popup.
+  `Dialog.Open("board", ...)` instead. In that state,
+  **Fleet: Switch board view** keeps the popup open, and the board's view switch
+  is disabled and labeled **Popup only**.
 - The popup fallback is independent of the host side-panel toggle and does not
   require changing the layout, editing `drafts.sqlite`, or reopening the session.
   The host limitation where a side region is keyed by a session tab is described
