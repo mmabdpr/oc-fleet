@@ -9,11 +9,14 @@ const mode = process.env.FAKE_BROWSER_MODE || "silent"
 if (mode === "exit") {
     process.exit(1)
 }
+if (mode === "stderr-silent") {
+    process.stderr.write("browser host stalled\n")
+}
 const args = process.argv.slice(2)
 const portArg = args.find((arg) => arg.startsWith("--remote-debugging-port="))
 const port = Number(portArg ? portArg.split("=")[1] : 0)
 const cdpModes = ["cdp-error", "cdp-host", "no-response", "close-on-command"]
-if (mode === "silent") {
+if (mode === "silent" || mode === "stderr-silent") {
     setInterval(() => {}, 1000)
 } else {
     const server = http.createServer((req, res) => {
@@ -32,11 +35,21 @@ if (mode === "silent") {
             JSON.stringify([
                 {
                     type: "page",
-                    webSocketDebuggerUrl: mode === "bad-ws" ? "ws://127.0.0.1:1" : `ws://127.0.0.1:${port}/cdp`,
+                    webSocketDebuggerUrl:
+                        mode === "bad-ws"
+                            ? "ws://127.0.0.1:1"
+                            : mode === "ws-hang"
+                              ? `ws://127.0.0.1:${port}/hang`
+                              : `ws://127.0.0.1:${port}/cdp`,
                 },
             ]),
         )
     })
+    if (mode === "ws-hang") {
+        server.on("upgrade", (_req, socket) => {
+            socket.on("error", () => {})
+        })
+    }
     if (cdpModes.includes(mode)) {
         const { WebSocketServer } = require("ws")
         const wss = new WebSocketServer({ server, path: "/cdp" })
