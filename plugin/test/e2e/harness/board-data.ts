@@ -176,6 +176,89 @@ function rpcResult(method: string, params?: Record<string, unknown>): unknown {
     }
 }
 
+export type WorkflowBoardControls = {
+    ticks: number
+    paused: boolean
+    tickCalls: number
+    pauseCalls: number
+    resumeCalls: number
+}
+
+export type WorkflowBoardSnapshot = {
+    tasks: BoardTask[]
+    status: BoardStatus
+    loop: LoopInfo
+    loopState: LoopState
+    stats: Stats
+    quota: QuotaPlan
+    sync: SyncStatus
+    controls: WorkflowBoardControls
+    calls: Array<{ method: string; params?: Record<string, unknown> }>
+}
+
+export type WorkflowBoardPort = BoardDataPort & {
+    snapshot(): WorkflowBoardSnapshot
+}
+
+const STATUS_KEYS = ["backlog", "ready", "doing", "review", "blocked", "done", "cancelled", "archived"] as const
+
+function countsFor(list: BoardTask[]): Record<string, number> {
+    const counts: Record<string, number> = {}
+    for (const key of STATUS_KEYS) counts[key] = list.filter((task) => task.status === key).length
+    return counts
+}
+
+function workflowStatus(list: BoardTask[], controls: WorkflowBoardControls): BoardStatus {
+    const counts = countsFor(list)
+    const doing = counts.doing
+    return {
+        root: "/repo",
+        counts,
+        wip: { doing, max: 3, review: counts.review, load: doing, max_load: 4, mode: "auto" },
+        paused: controls.paused,
+        paused_reason: controls.paused ? "paused by workflow fixture" : undefined,
+        needs_tick: false,
+        reasons: [],
+        in_flight: [],
+        reviews_pending: [],
+        delivery_pending: [],
+        ready: [],
+        blocked: [],
+        done_unintegrated: [],
+        expired_leases: [],
+        generated_at: "2026-01-04T00:00:00Z",
+        plugin_version: "0.8.23",
+        engine_version: "1.0.0",
+        engine_protocol: 4,
+    }
+}
+
+function workflowLoopInfo(controls: WorkflowBoardControls): LoopInfo {
+    return { paused: controls.paused, ticks: controls.ticks }
+}
+
+function workflowLoopState(controls: WorkflowBoardControls): LoopState {
+    return {
+        ticks: controls.ticks,
+        consecutive_failures: 0,
+        context_limit: 100000,
+        no_progress_backoff_seconds: 30,
+        paused: controls.paused,
+    }
+}
+
+function workflowStats(list: BoardTask[]): Stats {
+    return {
+        total: list.length,
+        counts: countsFor(list),
+        throughput_7d: 0,
+        review_block_rate: 0,
+        blocked_reasons: {},
+        active_assumptions: 0,
+        by_risk: {},
+    }
+}
+
 /** Owned deterministic board data port used by the real terminal host fixture. */
 export function createBoardDataPort(): BoardDataPort {
     return {
@@ -197,6 +280,180 @@ export function createBoardDataPort(): BoardDataPort {
         resume() {
             return {}
         },
+    }
+}
+
+/**
+ * Mutable isolated board fixture for click-through workflows. Each instance
+ * owns its task list, loop state, and call journal, and can notify an observer
+ * (for example the TUI host fixture persisting a snapshot file) after every
+ * port operation. The default deterministic port above remains read-only.
+ */
+export function createWorkflowBoardPort(onChange?: (snapshot: WorkflowBoardSnapshot) => void): WorkflowBoardPort {
+    const initialTasks = tasks.map((task) => structuredClone(task))
+    initialTasks[1].acceptance = "Acceptance: verify isolated fixture workflow"
+    initialTasks[1].body = "Workflow fixture task body"
+    const state: {
+        tasks: BoardTask[]
+        controls: WorkflowBoardControls
+        calls: Array<{ method: string; params?: Record<string, unknown> }>
+        nextTask: number
+    } = {
+        tasks: initialTasks,
+        controls: { ticks: 0, paused: false, tickCalls: 0, pauseCalls: 0, resumeCalls: 0 },
+        calls: [],
+        nextTask: 300,
+    }
+
+    const snapshot = (): WorkflowBoardSnapshot => ({
+        tasks: structuredClone(state.tasks),
+        status: workflowStatus(state.tasks, state.controls),
+        loop: workflowLoopInfo(state.controls),
+        loopState: workflowLoopState(state.controls),
+        stats: workflowStats(state.tasks),
+        quota: structuredClone(quota),
+        sync: structuredClone(sync),
+        controls: { ...state.controls },
+        calls: structuredClone(state.calls),
+    })
+    const notify = () => {
+        if (onChange) onChange(snapshot())
+    }
+    // Cache query read models until a mutation invalidates them. The real TUI
+    // refreshes silently every few seconds; stable references for unchanged
+    // state prevent a refresh from recreating rendered cards while a test
+    // clicks one, matching the read-only port's stable data references.
+    let tasksView: BoardTask[] | undefined
+    let controlViews:
+        | {
+              status: BoardStatus
+              loop: LoopInfo
+              loopState: LoopState
+              stats: Stats
+          }
+        | undefined
+    const taskView = (): BoardTask[] => {
+        if (!tasksView) tasksView = state.tasks.map((task) => structuredClone(task))
+        return tasksView
+    }
+    const controlView = () => {
+        if (!controlViews) {
+            controlViews = {
+                status: workflowStatus(state.tasks, state.controls),
+                loop: workflowLoopInfo(state.controls),
+                loopState: workflowLoopState(state.controls),
+                stats: workflowStats(state.tasks),
+            }
+        }
+        return controlViews
+    }
+    const invalidateTasks = () => {
+        tasksView = undefined
+        controlViews = undefined
+    }
+    const invalidateControls = () => {
+        controlViews = undefined
+    }
+    const addTask = (params: Record<string, unknown>): { id: string; status: string } => {
+        state.nextTask += 1
+        const id = `T-${String(state.nextTask).padStart(4, "0")}`
+        const title = typeof params.title === "string" ? params.title : ""
+        const status = params.ready ? "ready" : "backlog"
+        state.tasks.push(
+            makeTask({
+                id,
+                title,
+                status,
+                acceptance: typeof params.acceptance === "string" ? params.acceptance : undefined,
+                touches: [],
+                created_at: "2026-01-05T00:00:00Z",
+                updated_at: "2026-01-05T00:00:00Z",
+            }),
+        )
+        invalidateTasks()
+        return { id, status }
+    }
+    const claimTask = (params: Record<string, unknown>): BoardTask | undefined => {
+        const id = typeof params.id === "string" ? params.id : ""
+        const owner = typeof params.owner === "string" ? params.owner : ""
+        const task = state.tasks.find((item) => item.id === id)
+        if (!task) return undefined
+        task.status = "doing"
+        task.owner = owner
+        task.owner_session = owner
+        task.started_at = "2026-01-05T00:00:00Z"
+        task.updated_at = "2026-01-05T00:00:00Z"
+        invalidateTasks()
+        return structuredClone(task)
+    }
+    const workflowCall = (method: string, params?: Record<string, unknown>): unknown => {
+        state.calls.push(params === undefined ? { method } : { method, params: structuredClone(params) })
+        switch (method) {
+            case "list":
+            case "board_tasks":
+                return taskView()
+            case "status":
+                return controlView().status
+            case "show": {
+                const tasks = taskView()
+                const found = tasks.find((task) => task.id === params?.id) ?? tasks[0]
+                return found
+            }
+            case "loop_status":
+                return controlView().loopState
+            case "stats":
+                return controlView().stats
+            case "quota":
+                return structuredClone(quota)
+            case "sync_status":
+                return structuredClone(sync)
+            case "rules":
+                return []
+            case "add":
+                return addTask(params ?? {})
+            case "claim":
+                return claimTask(params ?? {})
+            default:
+                return undefined
+        }
+    }
+
+    return {
+        call(method, params) {
+            const result = workflowCall(method, params)
+            notify()
+            return result
+        },
+        ensure() {
+            notify()
+            return { initialized: true }
+        },
+        loop() {
+            notify()
+            return workflowLoopInfo(state.controls)
+        },
+        tick() {
+            state.controls.ticks += 1
+            state.controls.tickCalls += 1
+            invalidateControls()
+            notify()
+            return { started: true }
+        },
+        pause() {
+            state.controls.paused = true
+            state.controls.pauseCalls += 1
+            invalidateControls()
+            notify()
+            return { paused: true }
+        },
+        resume() {
+            state.controls.paused = false
+            state.controls.resumeCalls += 1
+            invalidateControls()
+            notify()
+            return {}
+        },
+        snapshot,
     }
 }
 

@@ -107,7 +107,13 @@ function createFakeScreen(initialLines: string[] = []) {
 }
 
 async function launchWithFakes(
-    options: { cols?: number; rows?: number; gracefulExitMs?: number; forceKillMs?: number } = {},
+    options: {
+        cols?: number
+        rows?: number
+        gracefulExitMs?: number
+        forceKillMs?: number
+        statePath?: string
+    } = {},
     initialLines: string[] = [],
     processOptions: FakeProcessOptions = {},
 ) {
@@ -190,6 +196,21 @@ describe("terminal host orchestration (collaboration tests)", () => {
             expect(screenSize).toEqual({ cols: 80, rows: 24 })
         } finally {
             await host.dispose()
+        }
+    })
+
+    it("passes the workflow fixture state path to the child environment", async () => {
+        // Arrange
+        const statePath = "/tmp/oc-fleet-tui-state.json"
+
+        // Act
+        const setup = await launchWithFakes({ statePath })
+
+        // Assert
+        try {
+            expect(setup.spawnOptions()?.env.TUI_HOST_STATE_PATH).toBe(statePath)
+        } finally {
+            await setup.host.dispose()
         }
     })
 
