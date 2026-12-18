@@ -1,6 +1,6 @@
 # Fleet Board Desktop App
 
-The standalone Fleet board app is a native desktop client for macOS, Windows, and Linux. This document describes the current read-only board client in `apps/board-prototype/`, its architecture, build/run/test workflow, read-only storage behavior, measured performance budgets, and the selected Avalonia UI stack.
+The standalone Fleet board app is a native desktop client for macOS, Windows, and Linux. This document describes the current read-only board client in `apps/board-prototype/`: its architecture, build/run/test/package workflow, installation and usage, read-only storage behavior, measured performance budgets, and the selected Avalonia UI stack.
 
 The app opens an existing Fleet root and renders the authoritative board through the existing Fleet core query path. It reuses the SQLite board data and query models instead of maintaining a second copy of board state. This slice is intentionally read-only: it has no write actions, mutations, or persistence of its own.
 
@@ -26,6 +26,7 @@ The solution is split into a framework-neutral owned core and thin host adapters
 - `BoardPrototype.Tests` contains state-based unit tests for projections, sort/filter/model state, view mapping, options, ready payload, and fingerprints; collaboration tests for `BoardClient`, `BoardHostController`, host entry, and the Avalonia host surface/scheduler adapters through owned ports; contract tests over real temporary SQLite boards for both read adapters, the composition root, missing-board guards, fixture seeding, and read-only file invariance; architecture tests for the read-only ports, controller/guard/adapter dependencies, and absence of UI framework references from Core; and deterministic headless render/interaction tests for the Avalonia view adapter and host loop using `Avalonia.Headless`, including sequential typing in the filter box that proves focus and caret survive each render.
 - `scripts/launch-check.sh` is the true external-boundary integration check. It builds the solution, seeds temporary boards, launches the real native window in default and filtered/detail states, validates ready-signal payloads and clean exits, decodes both PNG screenshots, and asserts dimensions, antialiased color count, background/panel/card/text palettes, column accent pixels, warning palette pixels, and that the two rendered states differ. It also launches a short-refresh native window, verifies that an unchanged board leaves the ready payload untouched (fingerprint skip), mutates the real board and observes the refreshed 9-card ready state, then removes the board file and observes the missing-board error state with the last good board preserved and no recreated database file. When an evidence directory is passed, it updates each file only when its bytes differ from the generated artifact, so repeated runs on the same host leave committed evidence unchanged.
 - `scripts/measure.sh` and `scripts/measure.py` publish Release artifacts, launch the native host, sample startup, settled idle and 1 Hz refresh resource use, and write footprint and runtime measurements. The host-RID publish restores store their generated NuGet lock file in each project's ignored `obj/` directory, so the tracked portable lock files stay unchanged and the publish step leaves the worktree clean.
+- `scripts/package.py`, also invoked through the thin `scripts/package.sh` wrapper, builds versioned self-contained release archives for macOS, Linux, and Windows runtime identifiers from the locked solution, normalizes archive metadata, writes a manifest and SHA-256 checksum file, verifies archives against them, and can smoke-launch the packaged host artifact. `scripts/test_package.py` contains state-based unit tests for version validation, runtime identifier mapping, deterministic tar/zip normalization, safe extraction, manifest generation, and checksum verification.
 
 ## Read-only storage behavior and schema dependency
 
@@ -112,6 +113,85 @@ python3 -m unittest scripts/test_check_dotnet_coverage.py
 
 Python bytecode caches (`__pycache__/` and `*.pyc`) are ignored so running the checker and its tests leaves the worktree clean.
 
+## Packaging, installation, and usage
+
+### Packaging prerequisites and commands
+
+Packaging runs on a checkout with the locked solution and requires:
+
+- .NET SDK 11 (the version pinned in `global.json`)
+- Python 3
+- git, for the default archive timestamp and manifest commit metadata
+
+The packaged app is self-contained: the published bundle includes the .NET runtime and native Avalonia, Skia, HarfBuzz, and SQLite libraries, so a machine that only installs a release archive does not need the .NET SDK or a shared .NET runtime.
+
+Build versioned artifacts for every supported target from the repository root:
+
+```sh
+python3 apps/board-prototype/scripts/package.py --output-dir artifacts/board-app
+```
+
+`./apps/board-prototype/scripts/package.sh` is an equivalent thin wrapper. By default the version is read from `plugin/package.json`; pass `--version <version>` to override it and `--rids <comma-separated-ids>` to build a subset. The default targets are:
+
+| Runtime ID | Platform | Architecture | Archive |
+| --- | --- | --- | --- |
+| `osx-arm64` | macOS | arm64 | `.tar.gz` |
+| `osx-x64` | macOS | x64 | `.tar.gz` |
+| `linux-arm64` | Linux | arm64 | `.tar.gz` |
+| `linux-x64` | Linux | x64 | `.tar.gz` |
+| `win-x64` | Windows | x64 | `.zip` |
+
+Each archive is named `oc-fleet-board-<version>-<runtime-id>` with the platform extension and contains a single top-level directory of the same name. Archives are produced from a `Release`, self-contained publish of `BoardPrototype.Avalonia`. The script first restores `apps/board-prototype/BoardPrototype.slnx` with `--locked-mode`; runtime-specific publish restores write their generated lock file under each project's ignored `obj/` directory (`-p:NuGetLockFilePath=obj/packages.lock.json`) so tracked portable lock files stay unchanged, matching the measurement script. Builds set `ContinuousIntegrationBuild=true` and `Deterministic=true`; archive entries are sorted and use normalized permissions, `uid`/`gid` 0, and a fixed timestamp (the HEAD commit time unless `--source-date-epoch` or `SOURCE_DATE_EPOCH` is set); and zip entries use a fixed 1980 timestamp. Repeated builds of the same commit on the same toolchain produce byte-identical archives, manifest, and checksum file.
+
+The script writes two metadata files beside the archives:
+
+- `oc-fleet-board-<version>-manifest.json`: schema version, app name, release version, commit when available (with a `-dirty` suffix when the source tree has uncommitted tracked changes), build configuration, and for each artifact its runtime identifier, platform, architecture, format, filename, size in bytes, and SHA-256 digest.
+- `oc-fleet-board-<version>-SHA256SUMS`: `sha256sum`-compatible lines for every artifact.
+
+Verify artifacts against the manifest and checksum file (or run the same check after a build):
+
+```sh
+python3 apps/board-prototype/scripts/package.py --verify --output-dir artifacts/board-app
+```
+
+The release workflow runs the packaging unit tests, packages all five targets when a `v<version>` tag is pushed (the tag must match `plugin/package.json`), verifies the manifest and checksums, and attaches the archives, manifest, and checksum file to the GitHub release alongside the plugin and engine artifacts. CI runs the packaging unit tests and builds and verifies the Linux host artifact on Ubuntu. Code signing is not configured.
+
+To smoke-launch the packaged host artifact, pass `--smoke` with the host runtime identifier in `--rids`, or use `--verify --smoke` against an existing build:
+
+```sh
+python3 apps/board-prototype/scripts/package.py \
+  --rids osx-arm64 --smoke --output-dir artifacts/board-app
+```
+
+The smoke launch restores and builds the fixture from locked dependencies, runs it to seed a demo board, extracts the host archive into a temporary directory, checks the extracted contents and permissions, launches the packaged executable with `--ready-file`, `--screenshot`, and `--exit-after-ms 900`, and asserts the ready payload (6 columns, 10 cards, no error), a valid PNG screenshot, and a clean exit. The macOS arm64 packaged smoke launch has been verified with this command. Every build and `--verify` run checks each target archive's presence, byte size, and SHA-256 digest against the manifest and checksum file. Archive contents and permissions are extracted and checked only for the current host artifact during `--smoke`; Windows and Linux archive contents and native launches require their respective hosts and are deferred to hosted runners and target-host verification, so Windows and Linux runtime behavior is not claimed from the macOS host.
+
+### Installing and running a release
+
+Prerequisites for a packaged release:
+
+- macOS, Linux, or Windows on an architecture from the runtime identifier table above.
+- An existing Fleet root directory containing a board (typically `<project>/.fleet/board.sqlite3`). The app is read-only and does not initialize a board; to try a temporary demo root, build and seed one from source with the fixture as shown under Build, test, format, launch, and measure.
+- A desktop session: macOS uses its native window server, Linux needs an X11 or Wayland session with desktop fonts, and Windows runs as a desktop application. No .NET runtime is required because the artifacts are self-contained.
+- Release artifacts are unsigned: macOS Gatekeeper may require right-clicking the binary and choosing Open (or clearing the quarantine attribute), and Windows SmartScreen may show a warning. No installer, code signing, or auto-update mechanism is included.
+
+Extract and run on macOS or Linux:
+
+```sh
+tar -xzf oc-fleet-board-<version>-osx-arm64.tar.gz
+./oc-fleet-board-<version>-osx-arm64/BoardPrototype --root /path/to/fleet-root
+```
+
+Use the matching runtime identifier filename (`osx-x64`, `linux-x64`, or `linux-arm64`) and the executable inside that directory. On Windows PowerShell:
+
+```powershell
+Expand-Archive .\oc-fleet-board-<version>-win-x64.zip .
+.\oc-fleet-board-<version>-win-x64\BoardPrototype.exe --root C:\path\to\fleet-root
+```
+
+When `--root` is omitted the app opens the current directory. Launch options in the build section above (`--refresh-ms`, `--filter`, `--detail`, `--sort`, `--sort-direction`, `--ready-file`, `--screenshot`, `--exit-after-ms`) work the same way for a packaged executable.
+
+The packaged app has the same read-only scope as the source build: columns, cards, counts, filtering, sorting/synced sorting, task detail, safe refresh, and bounded resource use. It opens the authoritative SQLite board through the core read path, keeps no copy of board state, has no write actions or mutations, and omits the Cancelled and Archived lanes in its six-column projection as described under Architecture. Measured performance budgets remain the ones recorded under Measured performance and budgets below.
+
 ## Measured performance and budgets
 
 Measurements in `apps/board-prototype/evidence/measurements.json` were taken on an Apple Silicon macOS arm64 host (macOS 27.2.0, .NET SDK 11.0.100) using the Release, framework-dependent native host and the 10-card, 6-column demo fixture. Startup is measured from process launch until the first rendered frame signals ready over five runs. Idle uses the default 3000 ms refresh interval over 15 samples after a 0.7-second settle period. Active refresh uses a 1000 ms interval over the same sampling window; each tick re-reads the board, and unchanged content skips rebuilding the control tree and rewriting the ready payload through the view fingerprint.
@@ -126,7 +206,7 @@ Measurements in `apps/board-prototype/evidence/measurements.json` were taken on 
 | Framework-dependent artifact | 38.0 MiB across 52 files, requires shared .NET runtime | ≤ 45 MiB |
 | Self-contained artifact | 123.5 MiB across 247 files | ≤ 140 MiB |
 
-The framework-dependent footprint is dominated by `libSkiaSharp.dylib` (14.5 MiB), EF Core assemblies, `libHarfBuzzSharp.dylib`, Avalonia assemblies, Inter font data, and SQLite. The self-contained footprint adds the .NET runtime and framework assemblies. The `ps` peaks reflect short CPU bursts during a periodic board read and control update; average CPU remains under the budgets at the documented intervals. Measurements are specific to the recorded host and fixture, so Windows and Linux should be re-measured on their target hosts before relying on these ceilings there.
+The framework-dependent footprint is dominated by `libSkiaSharp.dylib` (14.5 MiB), EF Core assemblies, `libHarfBuzzSharp.dylib`, Avalonia assemblies, Inter font data, and SQLite. The self-contained footprint adds the .NET runtime and framework assemblies. The packaged release archives compress the self-contained publish output; the self-contained footprint budget above applies to the extracted contents. The `ps` peaks reflect short CPU bursts during a periodic board read and control update; average CPU remains under the budgets at the documented intervals. Measurements are specific to the recorded host and fixture, so Windows and Linux should be re-measured on their target hosts before relying on these ceilings there.
 
 ## NativeAOT and trimming
 
@@ -134,6 +214,6 @@ A NativeAOT publish of the solution is still blocked during analysis of `OcFleet
 
 ## Stack selection
 
-The implemented app uses **Avalonia**, a mature MIT-licensed native .NET UI stack with native desktop backends for macOS, Windows, and Linux, Skia-rendered controls, Fluent theming, and a clean adapter seam that keeps UI APIs out of the framework-neutral Core project. Avalonia was preferred over alternatives such as AwAUI and Uno Platform because its desktop packages and project templates are aligned, its widget and accessibility foundation is established, and its MIT-licensed Skia backend runs natively on all three desktop targets; AwAUI's widget and accessibility maturity was unverified, and Uno Platform's stable WinUI and desktop host package versions were not aligned when evaluated. The current client uses Avalonia 12.1.2 and has verified native macOS launch, rendering, interaction, and performance on the recorded fixture. Windows and Linux native launches, distribution packaging, code signing, and accessibility verification are outside this read-only slice and remain follow-up work.
+The implemented app uses **Avalonia**, a mature MIT-licensed native .NET UI stack with native desktop backends for macOS, Windows, and Linux, Skia-rendered controls, Fluent theming, and a clean adapter seam that keeps UI APIs out of the framework-neutral Core project. Avalonia was preferred over alternatives such as AwAUI and Uno Platform because its desktop packages and project templates are aligned, its widget and accessibility foundation is established, and its MIT-licensed Skia backend runs natively on all three desktop targets; AwAUI's widget and accessibility maturity was unverified, and Uno Platform's stable WinUI and desktop host package versions were not aligned when evaluated. The current client uses Avalonia 12.1.2 and has verified native macOS launch, rendering, interaction, and performance on the recorded fixture. Distribution packaging for macOS, Windows, and Linux is provided by the packaging script and release workflow described above, with the macOS packaged smoke launch verified locally; Windows and Linux native launches require hosted runners or target hosts, and code signing and accessibility verification remain follow-up work.
 
-The app deliberately stops at read-only board viewing: columns, cards, counts, filtering, sorting/synced sorting, task detail, safe refresh, and bounded resource use. Board actions, sync editing, full TUI parity, packaging/signing, and accessibility verification are outside this slice.
+The app deliberately stops at read-only board viewing: columns, cards, counts, filtering, sorting/synced sorting, task detail, safe refresh, and bounded resource use. Board actions, sync editing, full TUI parity, code signing, and accessibility verification remain outside this slice.
