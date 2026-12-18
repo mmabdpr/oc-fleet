@@ -46,6 +46,7 @@ function createBoardController(ports) {
         message,
         preferredView,
         sortChoiceOptions,
+        sortDialogTitle,
         toggledView,
         toggleSortSync,
     } = ports.model
@@ -344,7 +345,7 @@ function createBoardController(ports) {
     async function chooseSort(column) {
         const current = columnSort(board.sort.columns, column)
         const choice = await ports.dialogs.select({
-            title: `Sort ${column}`,
+            title: sortDialogTitle(column),
             options: sortChoiceOptions(column).map((item) => ({ value: item.id, label: item.label })),
             value: current ? current.key : "default",
         })

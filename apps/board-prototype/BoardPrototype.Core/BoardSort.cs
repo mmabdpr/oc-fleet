@@ -42,10 +42,10 @@ public static class BoardSortModel
     [
         new("default", "Default order", "Sort"),
         new("priority", "Priority", "P"),
-        new("created", "Created time", "Created"),
+        new("created", "Created", "Created"),
         new("updated", "Last changed", "Changed"),
-        new("completed", "Completed time", "Done"),
-        new("started", "Started working", "Started"),
+        new("completed", "Completed", "Done"),
+        new("started", "Started", "Started"),
         new("title", "Title", "Title"),
         new("size", "Size", "Size"),
     ];
