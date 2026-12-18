@@ -134,6 +134,50 @@ class CheckDotnetCoverageTests(unittest.TestCase):
         )
         self.assertNotIn("expected package OcFleet.Core missing", stderr)
 
+    def test_missing_app_assembly_package_fails(self) -> None:
+        # Arrange
+        covered_line = line(10)
+        fixture = report(
+            [
+                class_element(
+                    "BoardPrototype.Core.BoardClient",
+                    "apps/board-prototype/BoardPrototype.Core/BoardClient.cs",
+                    [covered_line],
+                    [method("LoadInitial", [covered_line])],
+                )
+            ],
+            package="BoardPrototype.Core",
+            omitted=("BoardPrototype.Core",),
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "coverage.cobertura.xml").write_text(fixture, encoding="utf-8")
+
+            # Act
+            code, _, stderr = run_checker(root)
+
+        # Assert
+        self.assertEqual(1, code)
+        self.assertIn(
+            "expected package BoardPrototype.Core missing from coverage reports",
+            stderr,
+        )
+
+    def test_expected_packages_include_all_app_assemblies(self) -> None:
+        # Arrange
+        expected = {
+            "BoardPrototype.Core",
+            "BoardPrototype",
+            "BoardFixture",
+        }
+
+        # Act
+        actual = set(checker.EXPECTED_PACKAGES)
+
+        # Assert
+        self.assertTrue(expected.issubset(actual))
+
     def test_below_100_line_coverage_fails(self) -> None:
         # Arrange
         covered_line = line(10)
