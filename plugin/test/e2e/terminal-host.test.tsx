@@ -1,20 +1,31 @@
 import { describe, expect, it } from "vitest"
 import { launchTuiHost } from "./harness/terminal-host.ts"
-import type { TerminalExit, TerminalProcess, TerminalSpawnOptions } from "./harness/pty.ts"
+import type { TerminalExit, TerminalProcess, TerminalSignal, TerminalSpawnOptions } from "./harness/pty.ts"
 import { findTextInLines, type ScreenPoint, type TerminalScreen } from "./harness/screen.ts"
+import { SYNC_ACK, SYNC_REQUEST } from "./harness/sync.ts"
 
 // Collaboration tests for the harness composition root. The owned process and
 // screen ports are exercised against the real PTY and terminal emulator in
 // tui-interaction.test.tsx.
 
-function createFakeProcess() {
+type FakeProcessOptions = {
+    exitOnKill?: boolean | TerminalSignal[]
+    throwOnKill?: TerminalSignal[]
+    ackSync?: boolean
+}
+
+function createFakeProcess(options: FakeProcessOptions = {}) {
     const writes: string[] = []
+    const killSignals: (TerminalSignal | undefined)[] = []
     const dataListeners = new Set<(data: string) => void>()
     const exitListeners = new Set<(event: TerminalExit) => void>()
-    let killed = false
+    const exitOnKill = options.exitOnKill ?? true
     const process: TerminalProcess = {
         write(data) {
             writes.push(data)
+            if (options.ackSync && data.includes(SYNC_REQUEST)) {
+                for (const listener of [...dataListeners]) listener(SYNC_ACK)
+            }
         },
         onData(listener) {
             dataListeners.add(listener)
@@ -24,21 +35,30 @@ function createFakeProcess() {
             exitListeners.add(listener)
             return () => exitListeners.delete(listener)
         },
-        kill() {
-            killed = true
-            for (const listener of [...exitListeners]) listener({ exitCode: 0 })
+        kill(signal) {
+            killSignals.push(signal)
+            if (signal !== undefined && options.throwOnKill?.includes(signal)) {
+                throw new Error(`kill ${signal} failed`)
+            }
+            const shouldExit =
+                exitOnKill === true ||
+                (Array.isArray(exitOnKill) && signal !== undefined && exitOnKill.includes(signal))
+            if (shouldExit) {
+                for (const listener of [...exitListeners]) listener({ exitCode: 0 })
+            }
         },
     }
     return {
         process,
         writes,
+        killSignals,
         emitData(data: string) {
             for (const listener of [...dataListeners]) listener(data)
         },
         emitExit(event: TerminalExit) {
             for (const listener of [...exitListeners]) listener(event)
         },
-        isKilled: () => killed,
+        isKilled: () => killSignals.length > 0,
     }
 }
 
@@ -77,8 +97,12 @@ function createFakeScreen(initialLines: string[] = []) {
     }
 }
 
-function launchWithFakes(options: { cols?: number; rows?: number } = {}, initialLines: string[] = []) {
-    const fakeProcess = createFakeProcess()
+function launchWithFakes(
+    options: { cols?: number; rows?: number; gracefulExitMs?: number; forceKillMs?: number } = {},
+    initialLines: string[] = [],
+    processOptions: FakeProcessOptions = {},
+) {
+    const fakeProcess = createFakeProcess(processOptions)
     const fakeScreen = createFakeScreen(initialLines)
     let capturedSpawn: TerminalSpawnOptions | undefined
     let capturedSize: { cols: number; rows: number } | undefined
@@ -157,6 +181,41 @@ describe("terminal host orchestration (collaboration tests)", () => {
         expect(setup.fakeScreen.feeds).toEqual(["board output"])
     })
 
+    it("strips a frame acknowledgment from screen output", () => {
+        // Arrange
+        const setup = launchWithFakes()
+
+        // Act
+        setup.fakeProcess.emitData(`before${SYNC_ACK}after`)
+
+        // Assert
+        expect(setup.fakeScreen.feeds).toEqual(["beforeafter"])
+    })
+
+    it("holds a partial frame acknowledgment until the next chunk", () => {
+        // Arrange
+        const setup = launchWithFakes()
+        const split = SYNC_ACK.length - 5
+
+        // Act
+        setup.fakeProcess.emitData(`before${SYNC_ACK.slice(0, split)}`)
+        setup.fakeProcess.emitData(`${SYNC_ACK.slice(split)}after`)
+
+        // Assert
+        expect(setup.fakeScreen.feeds).toEqual(["before", "after"])
+    })
+
+    it("does not feed an empty chunk after a frame acknowledgment", () => {
+        // Arrange
+        const setup = launchWithFakes()
+
+        // Act
+        setup.fakeProcess.emitData(SYNC_ACK)
+
+        // Assert
+        expect(setup.fakeScreen.feeds).toEqual([])
+    })
+
     it("writes terminal query replies back to the process", () => {
         // Arrange
         const setup = launchWithFakes()
@@ -166,6 +225,31 @@ describe("terminal host orchestration (collaboration tests)", () => {
 
         // Assert
         expect(setup.fakeProcess.writes).toEqual(["terminal reply"])
+    })
+
+    it("buffers a terminal query reply produced while the process is spawning", async () => {
+        // Arrange
+        const fakeProcess = createFakeProcess()
+        const fakeScreen = createFakeScreen()
+
+        // Act
+        const host = launchTuiHost(
+            {},
+            {
+                spawnProcess: () => fakeProcess.process,
+                createScreen: (_size, writeResponse) => {
+                    writeResponse("early reply")
+                    return fakeScreen.screen
+                },
+            },
+        )
+
+        // Assert
+        try {
+            expect(fakeProcess.writes).toEqual(["early reply"])
+        } finally {
+            await host.dispose()
+        }
     })
 
     it("writes a click as a press and release at the screen cell", () => {
@@ -235,6 +319,63 @@ describe("terminal host orchestration (collaboration tests)", () => {
         await expect(waiting).rejects.toThrow(/exited with code 2/)
     })
 
+    it("reports an exited process while waiting for text to disappear", async () => {
+        // Arrange
+        const setup = launchWithFakes({}, ["Fleet board"])
+        setup.fakeProcess.emitExit({ exitCode: 3 })
+
+        // Act
+        const waiting = setup.host.waitForTextGone("Fleet board", 100)
+
+        // Assert
+        await expect(waiting).rejects.toThrow(/exited with code 3/)
+    })
+
+    it("waits for a rendered frame acknowledgment after a sync request", async () => {
+        // Arrange
+        const setup = launchWithFakes({}, [], { ackSync: true })
+
+        // Act
+        await setup.host.sync(100)
+
+        // Assert
+        expect(setup.fakeProcess.writes).toEqual([SYNC_REQUEST])
+    })
+
+    it("times out while waiting for a frame acknowledgment", async () => {
+        // Arrange
+        const setup = launchWithFakes()
+
+        // Act
+        const syncing = setup.host.sync(10)
+
+        // Assert
+        await expect(syncing).rejects.toThrow(/Timed out waiting for a TUI frame sync/)
+    })
+
+    it("reports an exited process while waiting for a frame acknowledgment", async () => {
+        // Arrange
+        const setup = launchWithFakes()
+        setup.fakeProcess.emitExit({ exitCode: 4 })
+
+        // Act
+        const syncing = setup.host.sync(100)
+
+        // Assert
+        await expect(syncing).rejects.toThrow(/exited with code 4/)
+    })
+
+    it("waits for a requested duration", async () => {
+        // Arrange
+        const setup = launchWithFakes()
+
+        // Act
+        const waiting = setup.host.wait(1)
+
+        // Assert
+        await expect(waiting).resolves.toBeUndefined()
+    })
+
     it("kills the process and disposes the screen on shutdown", async () => {
         // Arrange
         const setup = launchWithFakes()
@@ -243,7 +384,37 @@ describe("terminal host orchestration (collaboration tests)", () => {
         await setup.host.dispose()
 
         // Assert
-        expect(setup.fakeProcess.isKilled()).toBe(true)
+        expect(setup.fakeProcess.killSignals).toEqual(["SIGTERM"])
+        expect(setup.fakeScreen.isDisposed()).toBe(true)
+    })
+
+    it("escalates to a forced kill when graceful shutdown does not exit", async () => {
+        // Arrange
+        const setup = launchWithFakes({ gracefulExitMs: 5, forceKillMs: 50 }, [], {
+            exitOnKill: ["SIGKILL"],
+        })
+
+        // Act
+        await setup.host.dispose()
+
+        // Assert
+        expect(setup.fakeProcess.killSignals).toEqual(["SIGTERM", "SIGKILL"])
+        expect(setup.fakeScreen.isDisposed()).toBe(true)
+    })
+
+    it("fails shutdown when the process cannot be confirmed exited", async () => {
+        // Arrange
+        const setup = launchWithFakes({ gracefulExitMs: 5, forceKillMs: 5 }, ["captured screen"], {
+            exitOnKill: [],
+            throwOnKill: ["SIGTERM", "SIGKILL"],
+        })
+
+        // Act
+        const disposing = setup.host.dispose()
+
+        // Assert
+        await expect(disposing).rejects.toThrow(/did not exit after forced kill[\s\S]*captured screen/)
+        expect(setup.fakeProcess.killSignals).toEqual(["SIGTERM", "SIGKILL"])
         expect(setup.fakeScreen.isDisposed()).toBe(true)
     })
 

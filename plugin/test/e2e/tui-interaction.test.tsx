@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest"
 import { launchTuiHost, type TuiTerminalHost } from "./harness/terminal-host.ts"
 import type { ScreenPoint } from "./harness/screen.ts"
 
+const TEST_TIMEOUT_MS = 45000
 const hosts: TuiTerminalHost[] = []
 
 async function openBoard(): Promise<TuiTerminalHost> {
@@ -19,12 +20,56 @@ async function locate(host: TuiTerminalHost, needle: string, occurrence = 0): Pr
     return point
 }
 
+async function waitForFocused(host: TuiTerminalHost, label: string, timeoutMs = 15000): Promise<void> {
+    const deadline = Date.now() + timeoutMs
+    for (;;) {
+        await host.screen.flush()
+        if (host.screen.lines().some((line) => line.includes("┃") && line.includes(label))) return
+        if (Date.now() >= deadline) {
+            throw new Error(`timed out waiting for "${label}" to be focused in the sort dialog.\n${host.text()}`)
+        }
+        await host.wait(20)
+    }
+}
+
+async function waitForCardOrder(host: TuiTerminalHost, ids: readonly string[], timeoutMs = 15000): Promise<void> {
+    const deadline = Date.now() + timeoutMs
+    for (;;) {
+        await host.screen.flush()
+        const rows = ids.map((id) => host.findText(id)?.row)
+        if (rows.every((row): row is number => row !== undefined)) {
+            const ordered = rows.every((row, index) => index === 0 || rows[index - 1] < row)
+            if (ordered && new Set(rows).size === ids.length) return
+        }
+        if (Date.now() >= deadline) {
+            throw new Error(`timed out waiting for card order ${ids.join(", ")}.\n${host.text()}`)
+        }
+        await host.wait(20)
+    }
+}
+
+async function waitForBacklogSortHeader(host: TuiTerminalHost, sortLabel: string, timeoutMs = 15000): Promise<void> {
+    const deadline = Date.now() + timeoutMs
+    const pattern = new RegExp(`↑\\s+${sortLabel}\\s+3`)
+    for (;;) {
+        await host.screen.flush()
+        const header = host.screen.lines().find((line) => line.includes("Backlog") && line.includes("↑"))
+        if (header && pattern.test(header)) return
+        if (Date.now() >= deadline) {
+            throw new Error(`missing Backlog sort header "${sortLabel}" in the rendered TUI.\n${host.text()}`)
+        }
+        await host.wait(20)
+    }
+}
+
 async function openBacklogSortDialog(host: TuiTerminalHost): Promise<void> {
     const sortLabel = await locate(host, "Changed", 0)
     host.press(sortLabel)
-    await host.wait(150)
+    await host.sync()
     host.release(sortLabel)
+    await host.sync()
     await host.waitForText("Sort backlog")
+    await waitForFocused(host, "Last changed")
 }
 
 afterEach(async () => {
@@ -32,91 +77,104 @@ afterEach(async () => {
 })
 
 describe("TUI interaction through a real terminal", () => {
-    it("does not open the sort dialog on mouse press alone", async () => {
-        // Arrange
-        const host = await openBoard()
-        const sortLabel = await locate(host, "Changed", 0)
+    it(
+        "does not open the sort dialog on mouse press alone",
+        async () => {
+            // Arrange
+            const host = await openBoard()
+            const sortLabel = await locate(host, "Changed", 0)
 
-        // Act
-        host.press(sortLabel)
+            // Act
+            host.press(sortLabel)
+            await host.sync()
 
-        // Assert
-        await host.wait(200)
-        await host.screen.flush()
-        expect(host.text()).not.toContain("Sort backlog")
-        expect(host.findText("Changed", 0)).toBeDefined()
-    })
+            // Assert
+            await host.screen.flush()
+            expect(host.text()).not.toContain("Sort backlog")
+            expect(host.findText("Changed", 0)).toBeDefined()
+        },
+        TEST_TIMEOUT_MS,
+    )
 
-    it("keeps the sort dialog open after a full mouse press and release", async () => {
-        // Arrange
-        const host = await openBoard()
-        const sortLabel = await locate(host, "Changed", 0)
+    it(
+        "keeps the sort dialog open after a full mouse press and release",
+        async () => {
+            // Arrange
+            const host = await openBoard()
+            const sortLabel = await locate(host, "Changed", 0)
+            host.press(sortLabel)
+            await host.sync()
 
-        // Act
-        host.press(sortLabel)
-        await host.wait(150)
-        host.release(sortLabel)
+            // Act
+            host.release(sortLabel)
 
-        // Assert
-        await host.waitForText("Sort backlog")
-        await host.wait(200)
-        await host.screen.flush()
-        expect(host.text()).toContain("Sort backlog")
-        expect(host.text()).toContain("Default order")
-        expect(host.text()).toContain("Priority")
-    })
+            // Assert
+            await host.waitForText("Sort backlog")
+            await host.waitForText("Default order")
+            await host.waitForText("Priority")
+            await host.screen.flush()
+            expect(host.text()).toContain("Sort backlog")
+            expect(host.text()).toContain("Default order")
+            expect(host.text()).toContain("Priority")
+        },
+        TEST_TIMEOUT_MS,
+    )
 
-    it("applies a sort choice selected with the mouse", async () => {
-        // Arrange
-        const host = await openBoard()
-        await openBacklogSortDialog(host)
-        const option = await locate(host, "Priority", 0)
+    it(
+        "applies a sort choice selected with the mouse",
+        async () => {
+            // Arrange
+            const host = await openBoard()
+            await openBacklogSortDialog(host)
+            const option = await locate(host, "Priority", 0)
 
-        // Act
-        host.click(option)
+            // Act
+            host.click(option)
 
-        // Assert
-        await host.waitForTextGone("Sort backlog")
-        await host.waitForText("↑")
-        await host.screen.flush()
-        const alpha = host.findText("T-0101")
-        const beta = host.findText("T-0102")
-        expect(alpha).toBeDefined()
-        expect(beta).toBeDefined()
-        expect(alpha!.row).toBeLessThan(beta!.row)
-    })
+            // Assert
+            await host.waitForTextGone("Sort backlog")
+            await waitForBacklogSortHeader(host, "P")
+            await waitForCardOrder(host, ["T-0101", "T-0103", "T-0102"])
+        },
+        TEST_TIMEOUT_MS,
+    )
 
-    it("applies a sort choice selected with the keyboard", async () => {
-        // Arrange
-        const host = await openBoard()
-        await openBacklogSortDialog(host)
+    it(
+        "applies a sort choice selected with the keyboard",
+        async () => {
+            // Arrange
+            const host = await openBoard()
+            await openBacklogSortDialog(host)
+            await waitForFocused(host, "Last changed")
+            host.key("down")
+            await host.sync()
+            await waitForFocused(host, "Title")
 
-        // Act
-        host.key("down")
-        await host.wait(50)
-        host.key("enter")
+            // Act
+            host.key("enter")
 
-        // Assert
-        await host.waitForTextGone("Sort backlog")
-        await host.waitForText("↑")
-        await host.screen.flush()
-        const alpha = host.findText("T-0101")
-        const beta = host.findText("T-0102")
-        expect(alpha).toBeDefined()
-        expect(beta).toBeDefined()
-        expect(alpha!.row).toBeLessThan(beta!.row)
-    })
+            // Assert
+            await host.waitForTextGone("Sort backlog")
+            await waitForBacklogSortHeader(host, "Title")
+            await waitForCardOrder(host, ["T-0101", "T-0102", "T-0103"])
+        },
+        TEST_TIMEOUT_MS,
+    )
 
-    it("toggles the board view with a keyboard shortcut", async () => {
-        // Arrange
-        const host = await openBoard()
+    it(
+        "toggles the board view with a keyboard shortcut",
+        async () => {
+            // Arrange
+            const host = await openBoard()
 
-        // Act
-        host.write("v")
+            // Act
+            host.write("v")
 
-        // Assert
-        await host.waitForText("[ view: popup ]")
-        await host.screen.flush()
-        expect(host.text()).toContain("[ view: popup ]")
-    })
+            // Assert
+            await host.waitForText("[ view: popup ]")
+            await host.screen.flush()
+            expect(host.text()).toContain("[ view: popup ]")
+        },
+        TEST_TIMEOUT_MS,
+    )
 })

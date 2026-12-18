@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url"
 import { mousePressSequence, mouseReleaseSequence, namedKeySequence, type NamedKey } from "./input.ts"
 import { spawnNodePtyProcess, type SpawnTerminalProcess, type TerminalExit, type TerminalProcess } from "./pty.ts"
 import { createTerminalScreen, type ScreenPoint, type TerminalScreen } from "./screen.ts"
+import { SYNC_REQUEST, scanSyncOutput } from "./sync.ts"
 
 export type TuiTerminalHost = {
     screen: TerminalScreen
@@ -11,6 +12,7 @@ export type TuiTerminalHost = {
     release(point: ScreenPoint): void
     click(point: ScreenPoint): void
     key(key: NamedKey): void
+    sync(timeoutMs?: number): Promise<void>
     findText(needle: string, occurrence?: number): ScreenPoint | undefined
     waitForText(needle: string, occurrence?: number, timeoutMs?: number): Promise<ScreenPoint>
     waitForTextGone(needle: string, timeoutMs?: number): Promise<void>
@@ -25,6 +27,8 @@ export type TuiTerminalHostOptions = {
     rows?: number
     timeoutMs?: number
     platform?: NodeJS.Platform
+    gracefulExitMs?: number
+    forceKillMs?: number
 }
 
 export type TuiTerminalHostAdapters = {
@@ -35,6 +39,8 @@ export type TuiTerminalHostAdapters = {
 const DEFAULT_COLS = 150
 const DEFAULT_ROWS = 45
 const DEFAULT_TIMEOUT_MS = 5000
+const DEFAULT_GRACEFUL_EXIT_MS = 1000
+const DEFAULT_FORCE_KILL_MS = 1000
 const POLL_INTERVAL_MS = 20
 
 function pluginRoot(): string {
@@ -67,6 +73,8 @@ export function launchTuiHost(
     const cols = options.cols ?? DEFAULT_COLS
     const rows = options.rows ?? DEFAULT_ROWS
     const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
+    const gracefulExitMs = options.gracefulExitMs ?? DEFAULT_GRACEFUL_EXIT_MS
+    const forceKillMs = options.forceKillMs ?? DEFAULT_FORCE_KILL_MS
     const spawnProcess = adapters.spawnProcess ?? spawnNodePtyProcess
     const createScreen = adapters.createScreen ?? createTerminalScreen
     const root = pluginRoot()
@@ -75,7 +83,11 @@ export function launchTuiHost(
     const fixture = resolve(root, "test", "e2e", "fixtures", "tui-host.tsx")
 
     const processRef: { current?: TerminalProcess } = {}
-    const screen = createScreen({ cols, rows }, (data) => processRef.current?.write(data))
+    const pendingResponses: string[] = []
+    const screen = createScreen({ cols, rows }, (data) => {
+        if (processRef.current) processRef.current.write(data)
+        else pendingResponses.push(data)
+    })
     const activeProcess = spawnProcess({
         command: bunBinary,
         args: ["--preload", "@opentui/solid/preload", fixture],
@@ -85,13 +97,22 @@ export function launchTuiHost(
         rows,
     })
     processRef.current = activeProcess
+    for (const response of pendingResponses) activeProcess.write(response)
+    pendingResponses.length = 0
 
     let exited: TerminalExit | undefined
     let resolveExit!: (event: TerminalExit) => void
     const exit = new Promise<TerminalExit>((resolveExitPromise) => {
         resolveExit = resolveExitPromise
     })
-    const dataSubscription = activeProcess.onData((data) => screen.feed(data))
+    let ackBuffer = ""
+    let ackCount = 0
+    const dataSubscription = activeProcess.onData((data) => {
+        const scan = scanSyncOutput(ackBuffer + data)
+        ackBuffer = scan.pending
+        ackCount += scan.acks
+        if (scan.output) screen.feed(scan.output)
+    })
     const exitSubscription = activeProcess.onExit((event) => {
         exited = event
         resolveExit(event)
@@ -100,6 +121,11 @@ export function launchTuiHost(
     const flushAndFind = async (needle: string, occurrence: number): Promise<ScreenPoint | undefined> => {
         await screen.flush()
         return screen.find(needle, occurrence)
+    }
+
+    const waitForExit = async (waitMs: number): Promise<boolean> => {
+        if (exited) return true
+        return await Promise.race([exit.then(() => true), delay(waitMs).then(() => false)])
     }
 
     const waitForText = async (needle: string, occurrence = 0, waitTimeoutMs = timeoutMs): Promise<ScreenPoint> => {
@@ -123,8 +149,31 @@ export function launchTuiHost(
         const deadline = Date.now() + waitTimeoutMs
         for (;;) {
             if (!(await flushAndFind(needle, 0))) return
+            if (exited) {
+                throw new Error(
+                    `TUI host exited with code ${exited.exitCode} while waiting for "${needle}" to disappear.\n${screen.text()}`,
+                )
+            }
             if (Date.now() >= deadline) {
                 throw new Error(`Timed out waiting for "${needle}" to disappear.\n${screen.text()}`)
+            }
+            await delay(POLL_INTERVAL_MS)
+        }
+    }
+
+    const sync = async (waitTimeoutMs = timeoutMs): Promise<void> => {
+        const target = ackCount + 1
+        activeProcess.write(SYNC_REQUEST)
+        const deadline = Date.now() + waitTimeoutMs
+        for (;;) {
+            if (ackCount >= target) return
+            if (exited) {
+                throw new Error(
+                    `TUI host exited with code ${exited.exitCode} while waiting for a frame sync.\n${screen.text()}`,
+                )
+            }
+            if (Date.now() >= deadline) {
+                throw new Error(`Timed out waiting for a TUI frame sync.\n${screen.text()}`)
             }
             await delay(POLL_INTERVAL_MS)
         }
@@ -149,6 +198,7 @@ export function launchTuiHost(
         key(key) {
             activeProcess.write(namedKeySequence(key))
         },
+        sync,
         findText(needle, occurrence = 0) {
             return screen.find(needle, occurrence)
         },
@@ -162,15 +212,28 @@ export function launchTuiHost(
         },
         exit,
         async dispose() {
-            dataSubscription()
-            screen.dispose()
             try {
-                activeProcess.kill()
+                activeProcess.kill("SIGTERM")
             } catch {
                 // The process may already have exited after a failed assertion.
             }
-            await Promise.race([exit, delay(1000)])
+            if (!(await waitForExit(gracefulExitMs))) {
+                try {
+                    activeProcess.kill("SIGKILL")
+                } catch {
+                    // The process may have exited between the graceful deadline and the forced kill.
+                }
+                if (!(await waitForExit(forceKillMs))) {
+                    dataSubscription()
+                    exitSubscription()
+                    const output = screen.text()
+                    screen.dispose()
+                    throw new Error(`TUI host process did not exit after forced kill.\n${output}`)
+                }
+            }
+            dataSubscription()
             exitSubscription()
+            screen.dispose()
         },
     }
 }

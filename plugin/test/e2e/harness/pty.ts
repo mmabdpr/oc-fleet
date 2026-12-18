@@ -18,11 +18,13 @@ export type TerminalSpawnOptions = {
  * Narrow owned port over a process attached to a real pseudoterminal.
  * The adapter below is the only place that knows about the PTY library.
  */
+export type TerminalSignal = "SIGTERM" | "SIGKILL"
+
 export type TerminalProcess = {
     write(data: string): void
     onData(listener: (data: string) => void): () => void
     onExit(listener: (event: TerminalExit) => void): () => void
-    kill(): void
+    kill(signal?: TerminalSignal): void
 }
 
 export type SpawnTerminalProcess = (options: TerminalSpawnOptions) => TerminalProcess
@@ -50,8 +52,8 @@ export const spawnNodePtyProcess: SpawnTerminalProcess = (options) => {
             })
             return () => subscription.dispose()
         },
-        kill() {
-            process.kill()
+        kill(signal) {
+            process.kill(signal)
         },
     }
 }

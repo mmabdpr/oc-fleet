@@ -356,23 +356,44 @@ The harness lives under `plugin/test/e2e/`:
   coordinates.
 - `harness/terminal-host.ts` is the composition root: it launches the host
   fixture with the local Bun runtime, connects the PTY and terminal emulator,
-  and exposes `press`, `release`, `click`, `key`, `waitForText`, and
-  `waitForTextGone` helpers.
+  buffers terminal query replies produced while the process spawns, and exposes
+  `press`, `release`, `click`, `key`, `sync`, `waitForText`, and
+  `waitForTextGone` helpers. `sync` sends a synchronization marker and waits
+  until the fixture acknowledges that the input was processed and a frame was
+  painted. Teardown asks the process to exit, escalates to a forced kill after
+  the graceful deadline, and fails if exit still cannot be confirmed.
+- `harness/sync.ts` owns the OSC request/acknowledgment markers and strips
+  acknowledgments from PTY output, holding a split marker until the next chunk.
+- `harness/board-data.ts` owns the deterministic board data port used by the
+  fixture (tasks, status, loop, stats, quota, and sync data) and the fetch
+  adapter that serves the real OpenCode client's RPC requests from that port
+  without network access.
 - `fixtures/tui-host.tsx` is the terminal host fixture. It creates a real
-  OpenTUI/Solid renderer, supplies the narrow OpenCode host surface the plugin
-  uses, runs the real plugin `setup`, and renders the plugin's
-  `session.panel` slot claim. Its host dialog overlay mimics the real host's
-  behavior: a dialog opened by a mouse press receives the matching release and
-  dismisses. The fixture does not reimplement board rendering or sorting.
+  OpenTUI/Solid renderer, mounts the real OpenCode host providers and context
+  factory from the vendored host bundle in `fixtures/opencode-host/`, runs the
+  real plugin `setup`, and renders the plugin's `session.panel` slot claim. The
+  vendored bundle is a build of OpenCode v2.5.1 `packages/tui/src` (MIT; see
+  `fixtures/opencode-host/README.md` and `LICENSE`), so dialog dismissal, dialog
+  selection, keymap layers, and slot rendering run the host implementation
+  rather than a fixture copy. The fixture supplies deterministic board data
+  through the owned port and typed adapters for the remaining host services; it
+  does not reimplement board rendering or sorting. It also answers `sync`
+  requests only after OpenTUI has processed input and rendered the next frame.
 - `tui-interaction.test.tsx` contains the true external-boundary integration
-  tests. They assert observable terminal output: the sort dialog stays open
-  after a full press and release, a press alone does not open it, selecting an
-  option with the mouse or keyboard applies the sort and changes card order,
-  and a keyboard shortcut toggles the board view.
-- `harness.test.tsx` contains state-based unit tests for input encoding and
-  screen text lookup. `terminal-host.test.tsx` contains collaboration tests for
-  the harness composition root using the owned process and screen ports; the
-  real adapters are exercised by the integration tests above.
+  tests. They synchronize on the frame acknowledgment between a mouse press and
+  its release, and assert observable terminal output: the sort dialog stays
+  open after a full press and release, a press alone does not open it, selecting
+  an option with the mouse or keyboard applies the named sort label and exact
+  card order, and a keyboard shortcut toggles the board view. The keyboard test
+  arranges focus on the intended option, sends Enter as its single Act, and
+  checks the resulting sort label and card order. Each test uses a 45-second
+  budget above the 15-second PTY wait so a slow failure reports the captured
+  terminal screen instead of a generic test timeout.
+- `harness.test.tsx` contains state-based unit tests for input encoding, screen
+  text lookup, frame acknowledgment scanning, and the board data port.
+  `terminal-host.test.tsx` contains collaboration tests for the harness
+  composition root using the owned process and screen ports; the real adapters
+  are exercised by the integration tests above.
 
 The sort-menu mouse-release regression is reproduced by the host dialog
 contract: dialog-opening controls must act on mouse release. If a control opens
@@ -389,8 +410,11 @@ the behavior while the PTY test proves the real terminal path.
 The harness uses dev dependencies installed by `npm ci` in `plugin/`: the
 `bun` package supplies a local Bun binary (OpenTUI requires a runtime with its
 native FFI support; the harness does not require a global Bun install),
-`@lydell/node-pty` supplies the PTY adapter, and `@xterm/headless` supplies the
-terminal emulator. No terminal application or display server is needed.
+`@lydell/node-pty` supplies the PTY adapter, `@xterm/headless` supplies the
+terminal emulator, and the OpenTUI/OpenCode host packages support the real host
+bundle. No terminal application or display server is needed. Harness modules are
+hand-written code and remain subject to the 100% coverage gate without
+exclusions.
 
 Run the interaction harness from the plugin directory:
 
