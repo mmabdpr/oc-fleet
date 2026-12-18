@@ -5,18 +5,50 @@ repo="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 config_dir="${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}"
 release_root="$repo/artifacts/releases"
 
-if ! command -v dotnet >/dev/null 2>&1; then
-  echo "install: dotnet is required" >&2
-  exit 1
+mode="install"
+if [ "$#" -gt 1 ]; then
+  echo "install: unexpected argument: $2" >&2
+  echo "usage: ./install.sh [--verify]" >&2
+  exit 2
 fi
+case "${1:-}" in
+  "") ;;
+  --verify)
+    mode="verify"
+    ;;
+  -h | --help)
+    cat <<'EOF'
+usage: ./install.sh [--verify]
 
-if ! command -v npm >/dev/null 2>&1; then
-  echo "install: npm is required to build the OpenCode plugin GUI" >&2
-  exit 1
+With no options, build the engine and plugin, package a local release, and
+install it into the standard local OpenCode locations.
+
+--verify  Check that the installed plugin and engine match this checkout and
+          that the Psychoscript GUI package is complete, without changing files.
+EOF
+    exit 0
+    ;;
+  *)
+    echo "install: unknown option: $1" >&2
+    echo "usage: ./install.sh [--verify]" >&2
+    exit 2
+    ;;
+esac
+
+if [ "$mode" != "verify" ]; then
+  if ! command -v dotnet >/dev/null 2>&1; then
+    echo "install: dotnet is required" >&2
+    exit 1
+  fi
+
+  if ! command -v npm >/dev/null 2>&1; then
+    echo "install: npm is required to build the OpenCode plugin GUI" >&2
+    exit 1
+  fi
 fi
 
 if ! command -v node >/dev/null 2>&1; then
-  echo "install: node is required to read the plugin version" >&2
+  echo "install: node is required to read the plugin version and verify the GUI package" >&2
   exit 1
 fi
 
@@ -201,6 +233,68 @@ verify_gui_package() {
     }
   ' "$plugin_dir"
 }
+
+# Read-only comparison of the installed plugin against this checkout. Local
+# releases can be installed before a fix lands, so verifying the installed
+# files against the revision being built makes a stale release visible instead
+# of letting an old GUI or engine keep running.
+verify_installed_plugin() {
+  local relative
+  for relative in package.json package-lock.json boundary-manifest.json src dist gui; do
+    local source="$repo/plugin/$relative"
+    local installed="$plugin_install_dir/$relative"
+    if [ ! -e "$source" ]; then
+      echo "install: checkout is missing plugin/$relative" >&2
+      return 1
+    fi
+    if [ ! -e "$installed" ]; then
+      echo "install: installed plugin is missing $relative; run ./install.sh to reinstall" >&2
+      return 1
+    fi
+    if [ -d "$source" ]; then
+      if [ ! -d "$installed" ] || ! diff -qr "$source" "$installed" >/dev/null; then
+        echo "install: installed plugin $relative does not match this checkout; run ./install.sh to reinstall" >&2
+        return 1
+      fi
+    elif [ ! -f "$installed" ] || ! cmp -s "$source" "$installed"; then
+      echo "install: installed plugin $relative does not match this checkout; run ./install.sh to reinstall" >&2
+      return 1
+    fi
+  done
+  if [ ! -f "$installed_release_archive" ]; then
+    echo "install: installed release archive is missing at $installed_release_archive; run ./install.sh to reinstall" >&2
+    return 1
+  fi
+}
+
+verify_installed_engine() {
+  if [ ! -d "$repo/artifacts/engine" ]; then
+    return 0
+  fi
+  if [ ! -d "$engine_install_dir" ]; then
+    echo "install: installed engine is missing at $engine_install_dir; run ./install.sh to reinstall" >&2
+    return 1
+  fi
+  if ! diff -qr "$repo/artifacts/engine" "$engine_install_dir" >/dev/null; then
+    echo "install: installed engine does not match artifacts/engine; run ./install.sh to reinstall" >&2
+    return 1
+  fi
+}
+
+if [ "$mode" = "verify" ]; then
+  if [ ! -d "$plugin_install_dir" ]; then
+    echo "install: no installed plugin at $plugin_install_dir; run ./install.sh to install a local release" >&2
+    exit 1
+  fi
+  verify_gui_package "$plugin_install_dir"
+  verify_installed_plugin
+  verify_installed_engine
+  echo "installed oc-fleet $version matches this checkout"
+  echo "  plugin: $plugin_install_dir"
+  echo
+  echo "Reload OpenCode and restart the OpenCode service or Desktop app if it was running before the install."
+  exit 0
+fi
 
 remove_stale_install_dirs
 
