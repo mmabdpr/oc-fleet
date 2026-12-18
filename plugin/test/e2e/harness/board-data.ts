@@ -157,6 +157,7 @@ const sync: SyncStatus = {
 function rpcResult(method: string, params?: Record<string, unknown>): unknown {
     switch (method) {
         case "list":
+        case "board_tasks":
             return tasks
         case "status":
             return status
@@ -205,11 +206,13 @@ function requestUrl(input: RequestInfo | URL): string {
     return input.url
 }
 
-function rpcOutput(
-    port: BoardDataPort,
-    method: string,
-    input: { method?: string; params?: Record<string, unknown> },
-): unknown {
+export type BoardRpcInput = {
+    method?: string
+    params?: Record<string, unknown>
+}
+
+/** Maps one plugin RPC method and input to its deterministic response output. */
+export function boardRpcOutput(port: BoardDataPort, method: string, input: BoardRpcInput): unknown {
     switch (method) {
         case "call":
             return { result: port.call(String(input.method), input.params) }
@@ -240,10 +243,10 @@ export function createBoardFetch(port: BoardDataPort): BoardFetch {
         const method = decodeURIComponent(pathname.slice(prefix.length))
         const rawBody = typeof init?.body === "string" ? init.body : "{}"
         const body = JSON.parse(rawBody) as {
-            input?: { method?: string; params?: Record<string, unknown> }
+            input?: BoardRpcInput
         }
         const payload = body.input ?? {}
-        const output = rpcOutput(port, method, payload)
+        const output = boardRpcOutput(port, method, payload)
         if (output === undefined) return new Response(null, { status: 404 })
         return new Response(JSON.stringify({ output }), {
             status: 200,

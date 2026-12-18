@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest"
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { afterAll, beforeAll, describe, expect, it } from "vitest"
+import { JSDOM } from "jsdom"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { readFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { mousePressSequence, mouseReleaseSequence, namedKeySequence } from "./harness/input.ts"
@@ -22,6 +24,24 @@ import {
     supervisorConfigFromEnv,
 } from "./harness/pty-supervisor.ts"
 import { supportsRealTerminalHost } from "./harness/terminal-host.ts"
+import {
+    cleanupBrowserHost,
+    DesktopGuiHostUnavailableError,
+    findChromeExecutable,
+    findPageWebSocketUrl,
+    launchChromeGuiHost,
+    probeCdpTargets,
+    removeProfileDirectory,
+    supportsRealDesktopGuiHost,
+    terminateProcess,
+    waitForPageTarget,
+    type BrowserHostCleanup,
+    type CdpTarget,
+    type ChromeHostOptions,
+    type DesktopGuiHost,
+    type TerminableProcess,
+} from "./harness/chrome-host.ts"
+import { startPluginHostServer, type PluginHostServer } from "./harness/plugin-host-server.ts"
 
 describe("terminal input encoding (state-based unit tests)", () => {
     it("encodes a mouse press with the SGR M terminator", () => {
@@ -876,4 +896,1130 @@ describe("deterministic board fetch adapter (collaboration tests)", () => {
         expect(response.status).toBe(404)
         expect(calls).toEqual([])
     })
+})
+
+describe("Desktop GUI plugin host server", () => {
+    let server: PluginHostServer
+
+    beforeAll(async () => {
+        server = await startPluginHostServer()
+    })
+
+    afterAll(async () => {
+        await server.close()
+    })
+
+    it("serves the fixture page", async () => {
+        // Arrange
+        const pageUrl = `${server.url}/`
+
+        // Act
+        const page = await fetch(pageUrl)
+
+        // Assert
+        expect(page.status).toBe(200)
+        expect(await page.text()).toContain("/fixture/plugin-host.js")
+    })
+
+    it("serves the actual packaged plugin module", async () => {
+        // Arrange
+        const moduleUrl = `${server.url}/plugin/init.js`
+
+        // Act
+        const init = await fetch(moduleUrl)
+
+        // Assert
+        expect(init.status).toBe(200)
+        expect(await init.text()).toContain("createPsychoscriptHost")
+    })
+
+    it("serves deterministic board RPC responses", async () => {
+        // Arrange
+        const rpcUrl = `${server.url}/api/rpc/oc-fleet/call`
+
+        // Act
+        const rpc = await fetch(rpcUrl, {
+            method: "POST",
+            body: JSON.stringify({ input: { method: "board_tasks" } }),
+        })
+
+        // Assert
+        const body = (await rpc.json()) as { output: { result: Array<{ id: string }> } }
+        expect(rpc.status).toBe(200)
+        expect(body.output.result[0]).toMatchObject({ id: "T-0101", title: "Backlog alpha" })
+    })
+
+    it("rejects an invalid plugin path", async () => {
+        // Arrange
+        const traversalUrl = `${server.url}/plugin/..%2Fsecret.js`
+
+        // Act
+        const traversal = await fetch(traversalUrl)
+
+        // Assert
+        expect(traversal.status).toBe(404)
+    })
+
+    it("serves a missing plugin module as not found", async () => {
+        // Arrange
+        const missingUrl = `${server.url}/plugin/missing.js`
+
+        // Act
+        const missing = await fetch(missingUrl)
+
+        // Assert
+        expect(missing.status).toBe(404)
+    })
+
+    it("rejects a malformed RPC body", async () => {
+        // Arrange
+        const rpcUrl = `${server.url}/api/rpc/oc-fleet/call`
+
+        // Act
+        const invalidJson = await fetch(rpcUrl, { method: "POST", body: "{" })
+
+        // Assert
+        expect(invalidJson.status).toBe(400)
+    })
+
+    it("rejects an unknown RPC method", async () => {
+        // Arrange
+        const unknownUrl = `${server.url}/api/rpc/oc-fleet/unknown`
+
+        // Act
+        const unknown = await fetch(unknownUrl, { method: "POST", body: "{}" })
+
+        // Assert
+        expect(unknown.status).toBe(404)
+    })
+
+    it("rejects a malformed plugin path encoding", async () => {
+        // Arrange
+        const malformedUrl = `${server.url}/plugin/%E0%A4%A.js`
+
+        // Act
+        const response = await fetch(malformedUrl)
+
+        // Assert
+        expect(response.status).toBe(404)
+    })
+
+    it("rejects a malformed RPC method encoding", async () => {
+        // Arrange
+        const malformedUrl = `${server.url}/api/rpc/oc-fleet/%E0%A4%A`
+
+        // Act
+        const response = await fetch(malformedUrl, { method: "POST", body: "{}" })
+
+        // Assert
+        expect(response.status).toBe(400)
+    })
+
+    it("returns an internal error when the board port throws", async () => {
+        // Arrange
+        const base = createBoardDataPort()
+        const failing: BoardDataPort = {
+            ...base,
+            call() {
+                throw new Error("boom")
+            },
+        }
+        const custom = await startPluginHostServer({ boardPort: failing })
+        let status: number | undefined
+        try {
+            // Act
+            const response = await fetch(`${custom.url}/api/rpc/oc-fleet/call`, {
+                method: "POST",
+                body: JSON.stringify({ input: { method: "list" } }),
+            })
+            status = response.status
+        } finally {
+            await custom.close()
+        }
+
+        // Assert
+        expect(status).toBe(500)
+    })
+
+    it("starts a custom server and serves missing plugin files as not found", async () => {
+        // Arrange
+        const custom = await startPluginHostServer({ boardPort: createBoardDataPort() })
+        let status: number | undefined
+        try {
+            // Act
+            const response = await fetch(`${custom.url}/plugin/missing.js`)
+            status = response.status
+        } finally {
+            await custom.close()
+        }
+
+        // Assert
+        expect(status).toBe(404)
+    })
+})
+
+describe("Desktop GUI browser executable resolution", () => {
+    it("uses OPENCODE_GUI_BROWSER when it exists", () => {
+        // Arrange
+        const env = { OPENCODE_GUI_BROWSER: "/custom/chrome" }
+
+        // Act
+        const executable = findChromeExecutable("darwin", env, (path) => path === "/custom/chrome")
+
+        // Assert
+        expect(executable).toBe("/custom/chrome")
+    })
+
+    it("falls back to platform candidates", () => {
+        // Arrange
+        const candidate = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+        const exists = (path: string) => path === candidate
+
+        // Act
+        const executable = findChromeExecutable("darwin", {}, exists)
+
+        // Assert
+        expect(executable).toBe(candidate)
+    })
+
+    it("reports availability when a platform browser exists", () => {
+        // Arrange
+        const candidate = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+
+        // Act
+        const supported = supportsRealDesktopGuiHost("darwin", {}, (path) => path === candidate)
+
+        // Assert
+        expect(supported).toBe(true)
+    })
+
+    it("reports unavailability when no browser exists", () => {
+        // Arrange
+        const platform = "linux" as const
+
+        // Act
+        const available = supportsRealDesktopGuiHost(platform, {}, () => false)
+
+        // Assert
+        expect(available).toBe(false)
+    })
+
+    it("uses a named failure class for unavailability", () => {
+        // Arrange
+        const error = new DesktopGuiHostUnavailableError("missing browser")
+
+        // Act
+        const name = error.name
+
+        // Assert
+        expect(name).toBe("DesktopGuiHostUnavailableError")
+    })
+
+    it("finds no browser on an unsupported platform", () => {
+        // Arrange
+        const platform = "win32" as const
+
+        // Act
+        const executable = findChromeExecutable(platform, {}, () => false)
+
+        // Assert
+        expect(executable).toBeUndefined()
+    })
+
+    it("ignores a missing browser override", () => {
+        // Arrange
+        const env = { OPENCODE_GUI_BROWSER: "/missing/browser" }
+
+        // Act
+        const executable = findChromeExecutable("darwin", env, () => false)
+
+        // Assert
+        expect(executable).toBeUndefined()
+    })
+})
+
+describe("Desktop GUI CDP target probing", () => {
+    it("selects the first page target with a WebSocket URL", () => {
+        // Arrange
+        const targets: CdpTarget[] = [
+            { type: "worker", webSocketDebuggerUrl: "ws://127.0.0.1:9222/devtools/worker/1" },
+            { type: "page" },
+            { type: "page", webSocketDebuggerUrl: "ws://127.0.0.1:9222/devtools/page/1" },
+            { type: "page", webSocketDebuggerUrl: "ws://127.0.0.1:9222/devtools/page/2" },
+        ]
+
+        // Act
+        const url = findPageWebSocketUrl(targets)
+
+        // Assert
+        expect(url).toBe("ws://127.0.0.1:9222/devtools/page/1")
+    })
+
+    it("returns undefined when no page target exists", () => {
+        // Arrange
+        const targets: CdpTarget[] = [{ type: "worker", webSocketDebuggerUrl: "ws://127.0.0.1:9222/devtools/worker/1" }]
+
+        // Act
+        const url = findPageWebSocketUrl(targets)
+
+        // Assert
+        expect(url).toBeUndefined()
+    })
+
+    it("reads CDP targets from a successful HTTP response", async () => {
+        // Arrange
+        const targets: CdpTarget[] = [{ type: "page", webSocketDebuggerUrl: "ws://127.0.0.1:9222/devtools/page/1" }]
+        const http = async () => ({ ok: true, json: async () => targets })
+
+        // Act
+        const result = await probeCdpTargets(9222, http)
+
+        // Assert
+        expect(result).toEqual(targets)
+    })
+
+    it("returns undefined for a non-ok CDP HTTP response", async () => {
+        // Arrange
+        const http = async () => ({ ok: false, json: async () => [] })
+
+        // Act
+        const result = await probeCdpTargets(9222, http)
+
+        // Assert
+        expect(result).toBeUndefined()
+    })
+
+    it("fails immediately when the browser host has already exited", async () => {
+        // Arrange
+        const child = { exitCode: 1, signalCode: null }
+
+        // Act
+        const wait = waitForPageTarget(9222, 100, child)
+
+        // Assert
+        await expect(wait).rejects.toBeInstanceOf(DesktopGuiHostUnavailableError)
+    })
+
+    it("fails immediately when the browser host exited by signal", async () => {
+        // Arrange
+        const child = { exitCode: null, signalCode: "SIGKILL" as const }
+
+        // Act
+        const wait = waitForPageTarget(9222, 100, child)
+
+        // Assert
+        await expect(wait).rejects.toThrow("browser host exited before debugging target")
+    })
+
+    it("retries a failed probe and returns the page target", async () => {
+        // Arrange
+        let now = 0
+        let calls = 0
+        const sleeps: number[] = []
+        const options = {
+            probe: async () => {
+                calls += 1
+                if (calls === 1) throw new Error("not listening")
+                return [{ type: "page", webSocketDebuggerUrl: "ws://127.0.0.1:9222/devtools/page/1" }]
+            },
+            pollIntervalMs: 25,
+            sleep: async (ms: number) => {
+                sleeps.push(ms)
+                now += ms
+            },
+            now: () => now,
+        }
+        const child = { exitCode: null, signalCode: null }
+
+        // Act
+        const url = await waitForPageTarget(9222, 100, child, options)
+
+        // Assert
+        expect(url).toBe("ws://127.0.0.1:9222/devtools/page/1")
+        expect(calls).toBe(2)
+        expect(sleeps).toEqual([25])
+    })
+
+    it("polls past responses without a usable page target", async () => {
+        // Arrange
+        let now = 0
+        let calls = 0
+        const responses: Array<CdpTarget[] | undefined> = [
+            undefined,
+            [{ type: "worker", webSocketDebuggerUrl: "ws://127.0.0.1:9222/devtools/worker/1" }],
+            [{ type: "page", webSocketDebuggerUrl: "ws://127.0.0.1:9222/devtools/page/1" }],
+        ]
+        const options = {
+            probe: async (): Promise<CdpTarget[] | undefined> => responses[calls++],
+            pollIntervalMs: 25,
+            sleep: async (ms: number) => {
+                now += ms
+            },
+            now: () => now,
+        }
+        const child = { exitCode: null, signalCode: null }
+
+        // Act
+        const url = await waitForPageTarget(9222, 100, child, options)
+
+        // Assert
+        expect(url).toBe("ws://127.0.0.1:9222/devtools/page/1")
+        expect(calls).toBe(3)
+    })
+
+    it("fails after the target wait deadline passes", async () => {
+        // Arrange
+        let now = 0
+        const options = {
+            probe: async (): Promise<CdpTarget[] | undefined> => [],
+            pollIntervalMs: 25,
+            sleep: async (ms: number) => {
+                now += ms
+            },
+            now: () => now,
+        }
+        const child = { exitCode: null, signalCode: null }
+
+        // Act
+        const wait = waitForPageTarget(9222, 50, child, options)
+
+        // Assert
+        await expect(wait).rejects.toThrow("browser host did not expose a page target")
+        expect(now).toBe(50)
+    })
+})
+
+class FakeProcess implements TerminableProcess {
+    exitCode: number | null = null
+    signalCode: NodeJS.Signals | null = null
+    readonly signals: NodeJS.Signals[] = []
+    private listeners: Array<() => void> = []
+    private readonly onSignal: (signal: NodeJS.Signals, exit: (signal: NodeJS.Signals | null) => void) => void
+
+    constructor(onSignal: (signal: NodeJS.Signals, exit: (signal: NodeJS.Signals | null) => void) => void) {
+        this.onSignal = onSignal
+    }
+
+    once(_event: "exit", listener: () => void): this {
+        this.listeners.push(listener)
+        return this
+    }
+
+    off(_event: "exit", listener: () => void): this {
+        this.listeners = this.listeners.filter((entry) => entry !== listener)
+        return this
+    }
+
+    kill(signal: NodeJS.Signals): boolean {
+        this.signals.push(signal)
+        this.onSignal(signal, (exitSignal) => this.exit(exitSignal))
+        return true
+    }
+
+    exit(signal: NodeJS.Signals | null): void {
+        if (signal === null) this.exitCode = 0
+        else this.signalCode = signal
+        const listeners = this.listeners
+        this.listeners = []
+        for (const listener of listeners) listener()
+    }
+}
+
+describe("Desktop GUI browser host process termination", () => {
+    it("returns without signaling a process that already exited by code", async () => {
+        // Arrange
+        const child = new FakeProcess(() => undefined)
+        child.exitCode = 0
+
+        // Act
+        await terminateProcess(child)
+
+        // Assert
+        expect(child.signals).toEqual([])
+    })
+
+    it("returns without signaling a process that already exited by signal", async () => {
+        // Arrange
+        const child = new FakeProcess(() => undefined)
+        child.signalCode = "SIGTERM"
+
+        // Act
+        await terminateProcess(child, { gracefulTimeoutMs: 5, forceTimeoutMs: 5 })
+
+        // Assert
+        expect(child.signals).toEqual([])
+    })
+
+    it("stops when the process exits synchronously on SIGTERM", async () => {
+        // Arrange
+        const child = new FakeProcess((signal, exit) => {
+            if (signal === "SIGTERM") exit("SIGTERM")
+        })
+
+        // Act
+        await terminateProcess(child, { gracefulTimeoutMs: 200, forceTimeoutMs: 200 })
+
+        // Assert
+        expect(child.signals).toEqual(["SIGTERM"])
+    })
+
+    it("waits for an asynchronous graceful exit on SIGTERM", async () => {
+        // Arrange
+        const child = new FakeProcess((signal, exit) => {
+            if (signal === "SIGTERM") setTimeout(() => exit("SIGTERM"), 0)
+        })
+
+        // Act
+        await terminateProcess(child, { gracefulTimeoutMs: 200, forceTimeoutMs: 200 })
+
+        // Assert
+        expect(child.signals).toEqual(["SIGTERM"])
+    })
+
+    it("escalates to SIGKILL when SIGTERM does not stop the process", async () => {
+        // Arrange
+        const child = new FakeProcess((signal, exit) => {
+            if (signal === "SIGKILL") setTimeout(() => exit("SIGKILL"), 0)
+        })
+
+        // Act
+        await terminateProcess(child, { gracefulTimeoutMs: 5, forceTimeoutMs: 200 })
+
+        // Assert
+        expect(child.signals).toEqual(["SIGTERM", "SIGKILL"])
+    })
+
+    it("fails when the process ignores both termination signals", async () => {
+        // Arrange
+        const child = new FakeProcess(() => undefined)
+
+        // Act
+        const termination = terminateProcess(child, { gracefulTimeoutMs: 5, forceTimeoutMs: 5 })
+
+        // Assert
+        await expect(termination).rejects.toThrow("browser host process did not exit")
+        expect(child.signals).toEqual(["SIGTERM", "SIGKILL"])
+    })
+})
+
+describe("Desktop GUI browser host profile removal", () => {
+    it("removes a temporary profile directory with the default remover", async () => {
+        // Arrange
+        const dir = mkdtempSync(join(tmpdir(), "oc-fleet-gui-test-"))
+        writeFileSync(join(dir, "Preferences"), "{}")
+
+        // Act
+        await removeProfileDirectory(dir)
+
+        // Assert
+        expect(existsSync(dir)).toBe(false)
+    })
+
+    it("retries a transient removal failure with the default sleep", async () => {
+        // Arrange
+        let calls = 0
+        const remove = () => {
+            calls += 1
+            if (calls === 1) throw new Error("ENOTEMPTY")
+        }
+
+        // Act
+        await removeProfileDirectory("/profile", { attempts: 2, retryDelayMs: 1, remove })
+
+        // Assert
+        expect(calls).toBe(2)
+    })
+
+    it("fails after exhausting profile removal attempts", async () => {
+        // Arrange
+        const sleeps: number[] = []
+        const remove = () => {
+            throw new Error("ENOTEMPTY")
+        }
+        const sleep = async (ms: number) => {
+            sleeps.push(ms)
+        }
+
+        // Act
+        const removal = removeProfileDirectory("/profile", { attempts: 2, retryDelayMs: 5, remove, sleep })
+
+        // Assert
+        await expect(removal).rejects.toThrow("ENOTEMPTY")
+        expect(sleeps).toEqual([5])
+    })
+})
+
+describe("Desktop GUI browser host cleanup ordering", () => {
+    it("closes the socket, terminates the process, and removes the profile in order", async () => {
+        // Arrange
+        const events: string[] = []
+        const steps: BrowserHostCleanup = {
+            closeSocket: () => {
+                events.push("close-socket")
+            },
+            terminate: async () => {
+                events.push("terminate")
+            },
+            removeProfile: async () => {
+                events.push("remove-profile")
+            },
+        }
+
+        // Act
+        await cleanupBrowserHost(steps)
+
+        // Assert
+        expect(events).toEqual(["close-socket", "terminate", "remove-profile"])
+    })
+
+    it("continues teardown when closing the socket fails", async () => {
+        // Arrange
+        const events: string[] = []
+        const steps: BrowserHostCleanup = {
+            closeSocket: () => {
+                throw new Error("already closed")
+            },
+            terminate: async () => {
+                events.push("terminate")
+            },
+            removeProfile: async () => {
+                events.push("remove-profile")
+            },
+        }
+
+        // Act
+        await cleanupBrowserHost(steps)
+
+        // Assert
+        expect(events).toEqual(["terminate", "remove-profile"])
+    })
+
+    it("still removes the profile when termination fails", async () => {
+        // Arrange
+        const events: string[] = []
+        const steps: BrowserHostCleanup = {
+            closeSocket: () => undefined,
+            terminate: async () => {
+                throw new Error("termination failed")
+            },
+            removeProfile: async () => {
+                events.push("remove-profile")
+            },
+        }
+
+        // Act
+        const cleanup = cleanupBrowserHost(steps)
+
+        // Assert
+        await expect(cleanup).rejects.toThrow("termination failed")
+        expect(events).toEqual(["remove-profile"])
+    })
+
+    it("propagates profile removal failures", async () => {
+        // Arrange
+        const steps: BrowserHostCleanup = {
+            closeSocket: () => undefined,
+            terminate: async () => undefined,
+            removeProfile: async () => {
+                throw new Error("removal failed")
+            },
+        }
+
+        // Act
+        const cleanup = cleanupBrowserHost(steps)
+
+        // Assert
+        await expect(cleanup).rejects.toThrow("removal failed")
+    })
+})
+
+describe("Desktop GUI fixture host contract", () => {
+    it("matches the packaged plugin contract version", async () => {
+        // Arrange
+        const manifest = await readFile(join(process.cwd(), "gui/plugin.toml"), "utf8")
+        const fixture = await readFile(join(process.cwd(), "test/e2e/fixtures/plugin-host.js"), "utf8")
+
+        // Act
+        const manifestContract = /contract = "([^"]+)"/.exec(manifest)?.[1]
+        const fixtureContract = /contract: "([^"]+)"/.exec(fixture)?.[1]
+
+        // Assert
+        expect(manifestContract).toBeDefined()
+        expect(fixtureContract).toBe(manifestContract)
+    })
+})
+
+type FixtureHostWindow = {
+    fetch: (input: string, init?: RequestInit) => Promise<Response>
+    eval: (source: string) => void
+    document: Document
+    __fleetHost?: {
+        ready: boolean
+        error: string
+        commands: string[]
+        panelId: string
+        dialogId: string
+    }
+}
+
+type FixtureHost = {
+    browser: FixtureHostWindow
+    close: () => void
+}
+
+async function bootFixtureHost(server: PluginHostServer): Promise<FixtureHost> {
+    const dom = new JSDOM('<!doctype html><html><body><div id="host"></div></body></html>', {
+        url: `${server.url}/`,
+        runScripts: "outside-only",
+    })
+    const browser = dom.window as unknown as FixtureHostWindow
+    const nodeFetch = globalThis.fetch
+    browser.fetch = (input, init) => nodeFetch(new URL(input, server.url), init)
+    const source = await (await nodeFetch(`${server.url}/fixture/plugin-host.js`)).text()
+    browser.eval(source)
+    const deadline = Date.now() + 5000
+    while (browser.__fleetHost?.ready !== true) {
+        if (browser.__fleetHost?.error) throw new Error(browser.__fleetHost.error)
+        if (Date.now() > deadline) throw new Error("fixture host did not become ready")
+        await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    return { browser, close: () => dom.window.close() }
+}
+
+async function waitForFixtureElement(browser: FixtureHostWindow, selector: string): Promise<Element> {
+    const deadline = Date.now() + 5000
+    while (Date.now() < deadline) {
+        const element = browser.document.querySelector(selector)
+        if (element) return element
+        await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    throw new Error(`missing fixture element: ${selector}`)
+}
+
+describe("Desktop GUI browser fixture host adapter contract", () => {
+    let server: PluginHostServer
+
+    beforeAll(async () => {
+        server = await startPluginHostServer()
+    })
+
+    afterAll(async () => {
+        await server.close()
+    })
+
+    it("opens the board panel through the emulated command service", async () => {
+        // Arrange
+        const fixture = await bootFixtureHost(server)
+        const open = (await waitForFixtureElement(
+            fixture.browser,
+            '[data-key="host-command-open"]',
+        )) as HTMLButtonElement
+        let title: string | null
+        let cards: string[]
+        let panelOpen: boolean
+        try {
+            // Act
+            open.click()
+            await waitForFixtureElement(fixture.browser, '[data-key="fleet-card-T-0101"]')
+
+            // Observe
+            title = fixture.browser.document.querySelector('[data-key="fleet-title"]')?.textContent ?? null
+            cards = Array.from(
+                fixture.browser.document.querySelectorAll(
+                    '[data-key="fleet-column-backlog"] [data-key^="fleet-card-"]',
+                ),
+            )
+                .map((element) => (element as HTMLElement).dataset.key ?? "")
+                .filter((key) => /^fleet-card-T-\d+$/.test(key))
+            panelOpen = fixture.browser.document.querySelector('[data-key="host-panel"]') !== null
+        } finally {
+            fixture.close()
+        }
+
+        // Assert
+        expect(title).toBe("Fleet board")
+        expect(cards).toEqual(["fleet-card-T-0102", "fleet-card-T-0103", "fleet-card-T-0101"])
+        expect(panelOpen).toBe(true)
+    })
+
+    it("opens the sort choices dialog through the emulated select service", async () => {
+        // Arrange
+        const fixture = await bootFixtureHost(server)
+        const open = (await waitForFixtureElement(
+            fixture.browser,
+            '[data-key="host-command-open"]',
+        )) as HTMLButtonElement
+        open.click()
+        await waitForFixtureElement(fixture.browser, '[data-key="fleet-card-T-0101"]')
+        const sort = (await waitForFixtureElement(
+            fixture.browser,
+            '[data-key="fleet-sort-backlog"]',
+        )) as HTMLButtonElement
+        let title: string | null
+        let dialogOpen: boolean
+        try {
+            // Act
+            sort.click()
+            await waitForFixtureElement(fixture.browser, '[data-key="host-select-dialog"]')
+
+            // Observe
+            title = fixture.browser.document.querySelector('[data-key="host-select-title"]')?.textContent ?? null
+            dialogOpen = fixture.browser.document.querySelector('[data-key="host-select-dialog"]') !== null
+        } finally {
+            fixture.close()
+        }
+
+        // Assert
+        expect(title).toBe("Sort backlog")
+        expect(dialogOpen).toBe(true)
+    })
+})
+
+const fakeBrowser = join(process.cwd(), "test/e2e/fixtures/fake-browser.cjs")
+const launchTestTimeout = 15000
+
+function launchWithMode(mode: string, options: ChromeHostOptions = {}): Promise<DesktopGuiHost> {
+    const previous = process.env.FAKE_BROWSER_MODE
+    process.env.FAKE_BROWSER_MODE = mode
+    return launchChromeGuiHost(options).finally(() => {
+        if (previous === undefined) delete process.env.FAKE_BROWSER_MODE
+        else process.env.FAKE_BROWSER_MODE = previous
+    })
+}
+
+describe("Desktop GUI browser adapter contract (fake CDP host)", () => {
+    let host: DesktopGuiHost
+
+    beforeAll(async () => {
+        host = await launchWithMode("cdp-host", {
+            executable: fakeBrowser,
+            timeoutMs: 5000,
+            commandTimeoutMs: 5000,
+        })
+    }, launchTestTimeout)
+
+    afterAll(async () => {
+        await host.close()
+    })
+
+    it("navigates to a page and waits for the fixture host to be ready", async () => {
+        // Arrange
+        const url = "http://127.0.0.1/fixture"
+
+        // Act
+        const navigation = host.navigate(url)
+
+        // Assert
+        await expect(navigation).resolves.toBeUndefined()
+    })
+
+    it("reports a fixture host error after navigation", async () => {
+        // Arrange
+        const url = "http://127.0.0.1/?mode=error"
+
+        // Act
+        const navigation = host.navigate(url)
+
+        // Assert
+        await expect(navigation).rejects.toThrow("browser GUI host failed: test host error")
+    })
+
+    it("waits for a rendered key to exist", async () => {
+        // Arrange
+        const key = "fleet-title"
+
+        // Act
+        const wait = host.waitForKey(key)
+
+        // Assert
+        await expect(wait).resolves.toBeUndefined()
+    })
+
+    it("times out when a rendered key never appears", async () => {
+        // Arrange
+        const key = "missing-key"
+
+        // Act
+        const wait = host.waitForKey(key, 50)
+
+        // Assert
+        await expect(wait).rejects.toThrow("browser condition timed out")
+    })
+
+    it("reports an evaluation failure for an invalid selector", async () => {
+        // Arrange
+        const key = "\n"
+
+        // Act
+        const wait = host.waitForKey(key, 50)
+
+        // Assert
+        await expect(wait).rejects.toThrow("browser evaluation failed")
+    })
+
+    it("reports an existing rendered key", async () => {
+        // Arrange
+        const key = "fleet-title"
+
+        // Act
+        const exists = await host.exists(key)
+
+        // Assert
+        expect(exists).toBe(true)
+    })
+
+    it("reports a missing rendered key", async () => {
+        // Arrange
+        const key = "missing-key"
+
+        // Act
+        const exists = await host.exists(key)
+
+        // Assert
+        expect(exists).toBe(false)
+    })
+
+    it("reads text from a rendered key", async () => {
+        // Arrange
+        const key = "fleet-title"
+
+        // Act
+        const text = await host.text(key)
+
+        // Assert
+        expect(text).toBe("Fleet board")
+    })
+
+    it("rejects reading text from a missing key", async () => {
+        // Arrange
+        const key = "missing-key"
+
+        // Act
+        const text = host.text(key)
+
+        // Assert
+        await expect(text).rejects.toThrow("browser element not found: missing-key")
+    })
+
+    it("reads the rendered card order for a column", async () => {
+        // Arrange
+        const columnId = "backlog"
+
+        // Act
+        const order = await host.cardOrder(columnId)
+
+        // Assert
+        expect(order).toEqual(["T-0102", "T-0103", "T-0101"])
+    })
+
+    it("dispatches mouseMoved and mousePressed for pressKey", async () => {
+        // Arrange
+        const key = "fleet-sort-flip-backlog"
+
+        // Act
+        const press = host.pressKey(key)
+
+        // Assert
+        await expect(press).resolves.toBeUndefined()
+    })
+
+    it("dispatches mouseReleased for releaseKey", async () => {
+        // Arrange
+        const key = "fleet-sort-flip-backlog"
+
+        // Act
+        const release = host.releaseKey(key)
+
+        // Assert
+        await expect(release).resolves.toBeUndefined()
+    })
+
+    it("dispatches mouseMoved, mousePressed, and mouseReleased for clickKey", async () => {
+        // Arrange
+        const key = "fleet-sort-flip-backlog"
+
+        // Act
+        const click = host.clickKey(key)
+
+        // Assert
+        await expect(click).resolves.toBeUndefined()
+    })
+
+    it("rejects a mouse interaction on a missing key", async () => {
+        // Arrange
+        const key = "missing-key"
+
+        // Act
+        const press = host.pressKey(key)
+
+        // Assert
+        await expect(press).rejects.toThrow("browser element not found: missing-key")
+    })
+})
+
+describe("Desktop GUI browser adapter failure classes", () => {
+    it(
+        "reports unavailability before spawning when no browser executable exists",
+        async () => {
+            // Arrange
+            const options = { platform: "win32" as const, env: {}, exists: () => false }
+
+            // Act
+            const launch = launchChromeGuiHost(options)
+
+            // Assert
+            await expect(launch).rejects.toBeInstanceOf(DesktopGuiHostUnavailableError)
+        },
+        launchTestTimeout,
+    )
+
+    it(
+        "fails when the browser executable cannot be spawned",
+        async () => {
+            // Arrange
+            const dir = mkdtempSync(join(tmpdir(), "oc-fleet-gui-noexec-"))
+            const executable = join(dir, "browser")
+            writeFileSync(executable, "#!/bin/sh\nexit 0\n")
+            chmodSync(executable, 0o644)
+            let launchError: unknown
+
+            try {
+                // Act
+                await launchChromeGuiHost({ executable, timeoutMs: 1000 })
+            } catch (error) {
+                launchError = error
+            } finally {
+                rmSync(dir, { recursive: true, force: true })
+            }
+
+            // Assert
+            expect(launchError).toBeInstanceOf(DesktopGuiHostUnavailableError)
+            expect((launchError as Error).message).toBe("browser host failed to start")
+        },
+        launchTestTimeout,
+    )
+
+    it(
+        "fails when the browser process exits before exposing a target",
+        async () => {
+            // Arrange
+            const options: ChromeHostOptions = { executable: fakeBrowser, timeoutMs: 1000 }
+
+            // Act
+            const launch = launchWithMode("exit", options)
+
+            // Assert
+            await expect(launch).rejects.toThrow("browser host exited before debugging target")
+        },
+        launchTestTimeout,
+    )
+
+    it(
+        "fails when the debugging endpoint never responds",
+        async () => {
+            // Arrange
+            const options: ChromeHostOptions = { executable: fakeBrowser, timeoutMs: 200 }
+
+            // Act
+            const launch = launchWithMode("silent", options)
+
+            // Assert
+            await expect(launch).rejects.toThrow("browser host did not expose a page target")
+        },
+        launchTestTimeout,
+    )
+
+    it(
+        "fails when the debugging endpoint returns an error status",
+        async () => {
+            // Arrange
+            const options: ChromeHostOptions = { executable: fakeBrowser, timeoutMs: 1000 }
+
+            // Act
+            const launch = launchWithMode("http-500", options)
+
+            // Assert
+            await expect(launch).rejects.toThrow("browser host did not expose a page target")
+        },
+        launchTestTimeout,
+    )
+
+    it(
+        "fails when the debugging endpoint has no page target",
+        async () => {
+            // Arrange
+            const options: ChromeHostOptions = { executable: fakeBrowser, timeoutMs: 1000 }
+
+            // Act
+            const launch = launchWithMode("empty", options)
+
+            // Assert
+            await expect(launch).rejects.toThrow("browser host did not expose a page target")
+        },
+        launchTestTimeout,
+    )
+
+    it(
+        "fails when the browser CDP socket cannot connect",
+        async () => {
+            // Arrange
+            const options: ChromeHostOptions = { executable: fakeBrowser, timeoutMs: 5000 }
+
+            // Act
+            const launch = launchWithMode("bad-ws", options)
+
+            // Assert
+            await expect(launch).rejects.toThrow("browser CDP socket failed")
+        },
+        launchTestTimeout,
+    )
+
+    it(
+        "fails when a CDP command returns an error response",
+        async () => {
+            // Arrange
+            const options: ChromeHostOptions = { executable: fakeBrowser, timeoutMs: 5000 }
+
+            // Act
+            const launch = launchWithMode("cdp-error", options)
+
+            // Assert
+            await expect(launch).rejects.toBeInstanceOf(Error)
+        },
+        launchTestTimeout,
+    )
+
+    it(
+        "fails when a CDP command times out",
+        async () => {
+            // Arrange
+            const options: ChromeHostOptions = {
+                executable: fakeBrowser,
+                timeoutMs: 2000,
+                commandTimeoutMs: 100,
+            }
+
+            // Act
+            const launch = launchWithMode("no-response", options)
+
+            // Assert
+            await expect(launch).rejects.toThrow("browser CDP command timed out: Runtime.enable")
+        },
+        launchTestTimeout,
+    )
+
+    it(
+        "rejects a pending CDP command when the socket closes",
+        async () => {
+            // Arrange
+            const options: ChromeHostOptions = { executable: fakeBrowser, timeoutMs: 5000 }
+
+            // Act
+            const launch = launchWithMode("close-on-command", options)
+
+            // Assert
+            await expect(launch).rejects.toThrow("browser CDP socket closed")
+        },
+        launchTestTimeout,
+    )
 })
