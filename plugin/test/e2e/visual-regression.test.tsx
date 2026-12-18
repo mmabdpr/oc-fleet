@@ -1,0 +1,529 @@
+// True external-boundary visual integration tests: the Desktop GUI scenarios
+// drive the actual packaged GUI modules in a real Chromium browser through the
+// owned DesktopGuiHost adapter and real CDP screenshots, and the TUI scenarios
+// launch the real OpenTUI host fixture through the real PTY. Deterministic
+// board data comes from the owned board data port; the fixture uses an isolated
+// temporary browser profile and never touches the user's OpenCode layout or
+// drafts.sqlite. The seeded broken-frame assertions at the end are state-based
+// unit tests over the TUI frame analyzer.
+
+import { mkdir, readFile, writeFile } from "node:fs/promises"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
+import { afterAll, beforeAll, describe, expect, it } from "vitest"
+import { createBoardDataPort } from "./harness/board-data.ts"
+import { launchChromeGuiHost, type DesktopGuiHost } from "./harness/chrome-host.ts"
+import { startPluginHostServer, type PluginHostServer } from "./harness/plugin-host-server.ts"
+import { launchTuiHost, supportsRealTerminalHost } from "./harness/terminal-host.ts"
+import {
+    diffGuiBaseline,
+    diffTuiBaseline,
+    guiLayoutBaseline,
+    type GuiLayoutBaseline,
+} from "./harness/visual-baseline.ts"
+import {
+    analyzeGuiLayout,
+    analyzeTuiLayout,
+    GUI_GEOMETRY_EXPRESSION,
+    LAYOUT_TOLERANCE_PX,
+    normalizeTuiFrame,
+    renderTerminalFrameSvg,
+    type TuiLayoutOptions,
+    type VisualGeometry,
+} from "./harness/visual-layout.ts"
+
+const harnessDir = dirname(fileURLToPath(import.meta.url))
+const visualDir = join(harnessDir, "visual")
+const baselinesDir = join(visualDir, "baselines")
+const artifactsDir = join(visualDir, "artifacts")
+const fixturesDir = join(visualDir, "fixtures")
+const updateBaselines = process.env.VISUAL_UPDATE === "1"
+// Explicit budgets keep real-browser setup deterministic under CI load: each
+// browser launch has a fixed budget inside the hook budget, and every test has
+// its own fixed budget instead of relying on Vitest's implicit timeout.
+const BROWSER_LAUNCH_TIMEOUT_MS = 30000
+const HOOK_TIMEOUT_MS = 90000
+const TEST_TIMEOUT_MS = 45000
+
+type GuiCapture = {
+    geometry: VisualGeometry
+    screenshotBase64: string
+}
+
+async function writeFileEnsured(path: string, data: string | Uint8Array): Promise<void> {
+    await mkdir(dirname(path), { recursive: true })
+    await writeFile(path, data)
+}
+
+async function expectGuiBaseline(scenario: string, capture: GuiCapture): Promise<void> {
+    const baseline = guiLayoutBaseline(scenario, capture.geometry)
+    const screenshot = Buffer.from(capture.screenshotBase64, "base64")
+    // Write reviewable artifacts before asserting so a failing capture can be inspected.
+    await writeFileEnsured(
+        join(artifactsDir, "gui", `${scenario}.json`),
+        `${JSON.stringify(capture.geometry, null, 2)}\n`,
+    )
+    await writeFileEnsured(join(artifactsDir, "screenshots", "gui", `${scenario}.png`), screenshot)
+    expect(analyzeGuiLayout(capture.geometry)).toEqual([])
+    if (updateBaselines) {
+        await writeFileEnsured(join(baselinesDir, "gui", `${scenario}.json`), `${JSON.stringify(baseline, null, 2)}\n`)
+        await writeFileEnsured(join(baselinesDir, "screenshots", "gui", `${scenario}.png`), screenshot)
+        return
+    }
+    const expectedText = await readFile(join(baselinesDir, "gui", `${scenario}.json`), "utf8")
+    const expected = JSON.parse(expectedText) as GuiLayoutBaseline
+    expect(diffGuiBaseline(expected, baseline, LAYOUT_TOLERANCE_PX)).toEqual([])
+}
+
+async function expectTuiBaseline(scenario: string, frame: string, options: TuiCaptureOptions): Promise<void> {
+    const normalized = normalizeTuiFrame(frame)
+    const svg = renderTerminalFrameSvg(frame, options)
+    // Write reviewable artifacts before asserting so a failing capture can be inspected.
+    await writeFileEnsured(join(artifactsDir, "tui", `${scenario}.txt`), `${normalized}\n`)
+    await writeFileEnsured(join(artifactsDir, "screenshots", "tui", `${scenario}.svg`), svg)
+    expect(analyzeTuiLayout(frame, tuiAnalysisOptions(options))).toEqual([])
+    if (updateBaselines) {
+        await writeFileEnsured(join(baselinesDir, "tui", `${scenario}.txt`), `${normalized}\n`)
+        await writeFileEnsured(join(baselinesDir, "screenshots", "tui", `${scenario}.svg`), svg)
+        return
+    }
+    const expected = await readFile(join(baselinesDir, "tui", `${scenario}.txt`), "utf8")
+    expect(diffTuiBaseline(expected, normalized)).toEqual([])
+}
+
+async function captureGui(
+    host: DesktopGuiHost,
+    url: string,
+    waitKeys: readonly string[],
+    afterOpen?: (host: DesktopGuiHost) => Promise<void>,
+): Promise<GuiCapture> {
+    await host.navigate(url)
+    await host.clickKey("host-command-open")
+    for (const key of waitKeys) await host.waitForKey(key)
+    if (afterOpen) await afterOpen(host)
+    const geometry = await host.evaluate<VisualGeometry>(GUI_GEOMETRY_EXPRESSION)
+    const screenshotBase64 = await host.screenshot()
+    return { geometry, screenshotBase64 }
+}
+
+type TuiCaptureOptions = {
+    cols: number
+    rows: number
+    state?: "populated" | "empty" | "loading" | "error" | "blocked"
+    viewMode: "panel" | "popup"
+    overlay?: boolean
+}
+
+function tuiAnalysisOptions(options: TuiCaptureOptions): TuiLayoutOptions {
+    const state = options.state ?? "populated"
+    return {
+        cols: options.cols,
+        rows: options.rows,
+        viewMode: options.viewMode,
+        overlay: options.overlay,
+        expectCards: state === "populated" || state === "blocked",
+    }
+}
+
+async function captureTui(
+    options: TuiCaptureOptions,
+    waitFor: readonly string[],
+    afterOpen?: (host: Awaited<ReturnType<typeof launchTuiHost>>) => Promise<void>,
+): Promise<string> {
+    const host = await launchTuiHost({
+        cols: options.cols,
+        rows: options.rows,
+        state: options.state ?? "populated",
+        timeoutMs: 15000,
+    })
+    try {
+        await host.waitForText("Fleet board")
+        for (const needle of waitFor) await host.waitForText(needle)
+        if (afterOpen) await afterOpen(host)
+        await host.sync()
+        return host.text()
+    } finally {
+        await host.dispose()
+    }
+}
+
+describe("Desktop Fleet GUI visual layout regression", () => {
+    let populatedServer: PluginHostServer
+    let emptyServer: PluginHostServer
+    let blockedServer: PluginHostServer
+    let wideHost: DesktopGuiHost
+    let narrowHost: DesktopGuiHost
+
+    beforeAll(async () => {
+        populatedServer = await startPluginHostServer()
+        emptyServer = await startPluginHostServer({ boardPort: createBoardDataPort({ state: "empty" }) })
+        blockedServer = await startPluginHostServer({ boardPort: createBoardDataPort({ state: "blocked" }) })
+        wideHost = await launchChromeGuiHost({ timeoutMs: BROWSER_LAUNCH_TIMEOUT_MS })
+        narrowHost = await launchChromeGuiHost({ width: 600, height: 1600, timeoutMs: BROWSER_LAUNCH_TIMEOUT_MS })
+    }, HOOK_TIMEOUT_MS)
+
+    afterAll(async () => {
+        if (wideHost) await wideHost.close()
+        if (narrowHost) await narrowHost.close()
+        if (populatedServer) await populatedServer.close()
+        if (emptyServer) await emptyServer.close()
+        if (blockedServer) await blockedServer.close()
+    }, HOOK_TIMEOUT_MS)
+
+    it(
+        "captures the populated side panel at 623px without layout violations",
+        async () => {
+            // Arrange
+            const url = `${populatedServer.url}/?mode=side`
+
+            // Act
+            const capture = await captureGui(wideHost, url, ["fleet-title", "fleet-card-T-0101"])
+
+            // Assert
+            await expectGuiBaseline("gui-side-populated", capture)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures the empty board state without layout violations",
+        async () => {
+            // Arrange
+            const url = `${emptyServer.url}/?mode=side`
+
+            // Act
+            const capture = await captureGui(wideHost, url, ["fleet-title", "fleet-empty-backlog"])
+
+            // Assert
+            await expectGuiBaseline("gui-side-empty", capture)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures the loading board state without layout violations",
+        async () => {
+            // Arrange
+            const url = `${populatedServer.url}/?mode=side&state=loading`
+
+            // Act
+            const capture = await captureGui(wideHost, url, ["fleet-title", "fleet-loading-text"])
+
+            // Assert
+            await expectGuiBaseline("gui-side-loading", capture)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures the error board state without layout violations",
+        async () => {
+            // Arrange
+            const url = `${populatedServer.url}/?mode=side&state=error`
+
+            // Act
+            const capture = await captureGui(wideHost, url, ["fleet-title", "fleet-error-text"])
+
+            // Assert
+            await expectGuiBaseline("gui-side-error", capture)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures the blocked board state without layout violations",
+        async () => {
+            // Arrange
+            const url = `${blockedServer.url}/?mode=side`
+
+            // Act
+            const capture = await captureGui(wideHost, url, [
+                "fleet-title",
+                "fleet-card-T-0301",
+                "fleet-card-blocked-T-0301",
+            ])
+
+            // Assert
+            await expectGuiBaseline("gui-side-blocked", capture)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures the open sort dialog without layout violations",
+        async () => {
+            // Arrange
+            const url = `${populatedServer.url}/?mode=side`
+
+            // Act
+            const capture = await captureGui(wideHost, url, ["fleet-title", "fleet-card-T-0101"], async (host) => {
+                await host.clickKey("fleet-sort-backlog")
+                await host.waitForKey("host-select-dialog")
+            })
+
+            // Assert
+            await expectGuiBaseline("gui-sort-dialog", capture)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures the narrow 360px side panel without layout violations",
+        async () => {
+            // Arrange
+            const url = `${populatedServer.url}/?mode=side&width=360`
+
+            // Act
+            const capture = await captureGui(narrowHost, url, ["fleet-title", "fleet-card-T-0101"])
+
+            // Assert
+            await expectGuiBaseline("gui-narrow-side", capture)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures the 500px mobile placement as a full-width single column without layout violations",
+        async () => {
+            // Arrange
+            const url = `${populatedServer.url}/?mode=side&width=500&placement=mobile`
+
+            // Act
+            const capture = await captureGui(narrowHost, url, ["fleet-title", "fleet-card-T-0101"])
+
+            // Assert
+            expect(await narrowHost.attribute("host-panel", "data-placement")).toBe("mobile")
+            expect(await narrowHost.attribute("host-panel", "data-width")).toBe("500")
+            const backlogBox = await narrowHost.rect("fleet-column-backlog")
+            const readyBox = await narrowHost.rect("fleet-column-ready")
+            expect(backlogBox.width).toBeGreaterThan(400)
+            expect(readyBox.y).toBeGreaterThan(backlogBox.y)
+            await expectGuiBaseline("gui-mobile", capture)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures the wide popup dialog without layout violations",
+        async () => {
+            // Arrange
+            const url = `${populatedServer.url}/?mode=popup&width=623`
+
+            // Act
+            const capture = await captureGui(wideHost, url, ["host-dialog-board", "fleet-title", "fleet-card-T-0101"])
+
+            // Assert
+            await expectGuiBaseline("gui-popup", capture)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures the narrow Inbox popup without layout violations",
+        async () => {
+            // Arrange
+            const url = `${populatedServer.url}/?mode=inbox&width=360`
+
+            // Act
+            const capture = await captureGui(narrowHost, url, ["host-dialog-board", "fleet-title", "fleet-card-T-0101"])
+
+            // Assert
+            await expectGuiBaseline("gui-inbox-popup", capture)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "detects the seeded broken GUI layout regression fixture",
+        async () => {
+            // Arrange
+            const url = `${populatedServer.url}/?mode=side&layout=broken`
+
+            // Act
+            const capture = await captureGui(wideHost, url, ["fleet-title", "fleet-card-T-0101"])
+            const violations = analyzeGuiLayout(capture.geometry)
+
+            // Assert
+            expect(violations).toEqual(
+                expect.arrayContaining([
+                    expect.objectContaining({ rule: "horizontal-overflow" }),
+                    expect.objectContaining({ rule: "card-spill" }),
+                ]),
+            )
+        },
+        TEST_TIMEOUT_MS,
+    )
+})
+
+describe.skipIf(!supportsRealTerminalHost(process.platform))("Terminal Fleet TUI visual layout regression", () => {
+    it(
+        "captures the populated 150x45 panel without layout violations",
+        async () => {
+            // Arrange
+            const options: TuiCaptureOptions = { cols: 150, rows: 45, viewMode: "panel" }
+
+            // Act
+            const frame = await captureTui(options, ["T-0102"])
+
+            // Assert
+            await expectTuiBaseline("tui-panel-populated", frame, options)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures the narrow 80x50 panel without layout violations",
+        async () => {
+            // Arrange
+            const options: TuiCaptureOptions = { cols: 80, rows: 50, viewMode: "panel" }
+
+            // Act
+            const frame = await captureTui(options, ["T-0102"])
+
+            // Assert
+            await expectTuiBaseline("tui-panel-narrow", frame, options)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures the popup view without layout violations",
+        async () => {
+            // Arrange
+            const options: TuiCaptureOptions = { cols: 150, rows: 45, viewMode: "popup" }
+
+            // Act
+            const frame = await captureTui(options, ["T-0102"], async (host) => {
+                host.write("v")
+                await host.waitForText("[ view: popup ]")
+                await host.waitForText("WIP")
+            })
+
+            // Assert
+            await expectTuiBaseline("tui-popup", frame, options)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures the empty board state without layout violations",
+        async () => {
+            // Arrange
+            const options: TuiCaptureOptions = { cols: 150, rows: 45, state: "empty", viewMode: "panel" }
+
+            // Act
+            const frame = await captureTui(options, ["Backlog"])
+
+            // Assert
+            await expectTuiBaseline("tui-empty", frame, options)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures the loading board state without layout violations",
+        async () => {
+            // Arrange
+            const options: TuiCaptureOptions = { cols: 150, rows: 45, state: "loading", viewMode: "panel" }
+
+            // Act
+            const frame = await captureTui(options, ["loading…"])
+
+            // Assert
+            await expectTuiBaseline("tui-loading", frame, options)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures the error board state without layout violations",
+        async () => {
+            // Arrange
+            const options: TuiCaptureOptions = { cols: 150, rows: 45, state: "error", viewMode: "panel" }
+
+            // Act
+            const frame = await captureTui(options, ["[ retry ]"])
+
+            // Assert
+            await expectTuiBaseline("tui-error", frame, options)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures the blocked board state without layout violations",
+        async () => {
+            // Arrange
+            const options: TuiCaptureOptions = { cols: 150, rows: 45, state: "blocked", viewMode: "panel" }
+
+            // Act
+            const frame = await captureTui(options, ["Waiting on review approval"])
+
+            // Assert
+            await expectTuiBaseline("tui-blocked", frame, options)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures the open sort dialog without row overflow",
+        async () => {
+            // Arrange
+            const options: TuiCaptureOptions = { cols: 150, rows: 45, viewMode: "panel", overlay: true }
+
+            // Act
+            const frame = await captureTui(options, ["T-0102"], async (host) => {
+                await host.sync()
+                const sortLabel = host.findText("Changed", 0)
+                if (!sortLabel) throw new Error(`missing Changed header.\n${host.text()}`)
+                host.press(sortLabel)
+                await host.sync()
+                host.release(sortLabel)
+                await host.sync()
+                await host.waitForText("Sort backlog")
+            })
+
+            // Assert
+            await expectTuiBaseline("tui-sort-dialog", frame, options)
+        },
+        TEST_TIMEOUT_MS,
+    )
+})
+
+const brokenTuiFixtures: Array<{
+    name: string
+    fixture: string
+    options: TuiLayoutOptions
+    expectedRules: string[]
+}> = [
+    {
+        name: "panel",
+        fixture: "broken-tui-panel.txt",
+        options: { cols: 60, rows: 16, viewMode: "panel", expectCards: true },
+        expectedRules: ["clipped-column", "card-spill"],
+    },
+    {
+        name: "popup",
+        fixture: "broken-tui-popup.txt",
+        options: { cols: 70, rows: 10, viewMode: "popup" },
+        expectedRules: ["border-overlap", "popup-overflow"],
+    },
+]
+
+describe("seeded broken TUI layout regression fixtures", () => {
+    it.each(brokenTuiFixtures)(
+        "detects the seeded broken $name layout",
+        async ({ fixture, options, expectedRules }) => {
+            // Arrange
+            const frame = await readFile(join(fixturesDir, fixture), "utf8")
+
+            // Act
+            const violations = analyzeTuiLayout(frame, options)
+
+            // Assert
+            expect(violations).toEqual(
+                expect.arrayContaining(expectedRules.map((rule) => expect.objectContaining({ rule }))),
+            )
+        },
+    )
+})

@@ -28,6 +28,8 @@
     "test:coverage": "vitest run --coverage.enabled --coverage.provider=v8 --coverage.reportsDirectory=coverage/vitest --coverage.reporter=json --coverage.all && c8 --all --src src --src gui --include \"src/**/*.ts\" --include \"src/**/*.tsx\" --include \"gui/**/*.js\" --reporter=json --reports-dir=coverage/node node --experimental-strip-types --test test/*.test.ts && node scripts/coverage-merge.mjs",
     "test:jsx": "vitest run",
     "test:e2e": "vitest run test/e2e",
+    "test:visual": "node test/e2e/run-visual-regression.mjs",
+    "test:visual:update": "node test/e2e/run-visual-regression.mjs --update",
     "build:gui": "vite build"
   },
   "dependencies": {

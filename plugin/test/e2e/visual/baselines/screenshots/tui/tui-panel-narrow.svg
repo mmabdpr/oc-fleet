@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="696" height="924" viewBox="0 0 696 924">
+<rect width="100%" height="100%" fill="#0b0f14"/>
+<g fill="#d7dde5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14">
+<text x="12" y="26" xml:space="preserve">                                                     [ host panel: fullscreen ]</text>
+<text x="12" y="44" xml:space="preserve"> Fleet board  [ view: panel ]  [ close ]  /repo</text>
+<text x="12" y="62" xml:space="preserve"></text>
+<text x="12" y="80" xml:space="preserve"></text>
+<text x="12" y="98" xml:space="preserve"> [ tick ]  [ pause ]</text>
+<text x="12" y="116" xml:space="preserve"></text>
+<text x="12" y="134" xml:space="preserve"> distribution ██▁▁▁▁▁   ready 3 · review 0 · blocked 0</text>
+<text x="12" y="152" xml:space="preserve">   Ready     ██████░░░░░░ 3</text>
+<text x="12" y="170" xml:space="preserve">   Doing     ░░░░░░░░░░░░ 0</text>
+<text x="12" y="188" xml:space="preserve">   Blocked   ░░░░░░░░░░░░ 0</text>
+<text x="12" y="206" xml:space="preserve">   Cancelled ░░░░░░░░░░░░ 0</text>
+<text x="12" y="224" xml:space="preserve"> quota healthy</text>
+<text x="12" y="242" xml:space="preserve"> sync not configured</text>
+<text x="12" y="260" xml:space="preserve"> needs tick: no</text>
+<text x="12" y="278" xml:space="preserve"></text>
+<text x="12" y="296" xml:space="preserve"> [ refresh ] [ actions ] [ filter ] [ fleet actions ] [ sync: on ]</text>
+<text x="12" y="314" xml:space="preserve"></text>
+<text x="12" y="332" xml:space="preserve"> ┌────────────────────────────────┐ ┌────────────────────────────────┐ ┌───────</text>
+<text x="12" y="350" xml:space="preserve"> │ Backlog            ↓ Changed 3 │ │ Ready              ↓ Changed 3 │ │ Doing</text>
+<text x="12" y="368" xml:space="preserve"> │┌──────────────────────────────┐│ │┌──────────────────────────────┐│ │ —</text>
+<text x="12" y="386" xml:space="preserve"> ││ T-0102  Backlog beta         ││ ││ T-0202  Ready beta           ││ │</text>
+<text x="12" y="404" xml:space="preserve"> ││ P30 · S/standard             ││ ││ P30 · S/standard             ││ │</text>
+<text x="12" y="422" xml:space="preserve"> ││ backlog                      ││ ││ ready                        ││ │</text>
+<text x="12" y="440" xml:space="preserve"> │└──────────────────────────────┘│ │└──────────────────────────────┘│ │</text>
+<text x="12" y="458" xml:space="preserve"> │┌──────────────────────────────┐│ │┌──────────────────────────────┐│ │</text>
+<text x="12" y="476" xml:space="preserve"> ││ T-0103  Backlog gamma        ││ ││ T-0203  Ready gamma          ││ │</text>
+<text x="12" y="494" xml:space="preserve"> ││ P20 · S/standard             ││ ││ P20 · S/standard             ││ │</text>
+<text x="12" y="512" xml:space="preserve"> ││ backlog                      ││ ││ ready                        ││ │</text>
+<text x="12" y="530" xml:space="preserve"> │└──────────────────────────────┘│ │└──────────────────────────────┘│ │</text>
+<text x="12" y="548" xml:space="preserve"> │┌──────────────────────────────┐│ │┌──────────────────────────────┐│ │</text>
+<text x="12" y="566" xml:space="preserve"> ││ T-0101  Backlog alpha        ││ ││ T-0201  Ready alpha          ││ │</text>
+<text x="12" y="584" xml:space="preserve"> ││ P10 · S/standard             ││ ││ P10 · S/standard             ││ │</text>
+<text x="12" y="602" xml:space="preserve"> ││ backlog                      ││ ││ ready                        ││ │</text>
+<text x="12" y="620" xml:space="preserve"> │└──────────────────────────────┘│ │└──────────────────────────────┘│ │</text>
+<text x="12" y="638" xml:space="preserve"> └────────────────────────────────┘ └────────────────────────────────┘ └───────</text>
+<text x="12" y="656" xml:space="preserve"></text>
+<text x="12" y="674" xml:space="preserve"></text>
+<text x="12" y="692" xml:space="preserve"></text>
+<text x="12" y="710" xml:space="preserve"></text>
+<text x="12" y="728" xml:space="preserve"></text>
+<text x="12" y="746" xml:space="preserve"></text>
+<text x="12" y="764" xml:space="preserve"></text>
+<text x="12" y="782" xml:space="preserve"></text>
+<text x="12" y="800" xml:space="preserve"> █████████████████████▌</text>
+<text x="12" y="818" xml:space="preserve"></text>
+<text x="12" y="836" xml:space="preserve"> ↑↓ task · ←→ lane · enter open  a actions · r refresh · / filter</text>
+<text x="12" y="854" xml:space="preserve"></text>
+<text x="12" y="872" xml:space="preserve"></text>
+<text x="12" y="890" xml:space="preserve"> v view · esc close  click also works · wheel scrolls</text>
+</g>
+</svg>

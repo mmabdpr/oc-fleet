@@ -1,0 +1,49 @@
+                                                     [ host panel: fullscreen ]
+ Fleet board  [ view: panel ]  [ close ]  /repo
+
+
+ [ tick ]  [ pause ]
+
+ distribution ██▁▁▁▁▁   ready 3 · review 0 · blocked 0
+   Ready     ██████░░░░░░ 3
+   Doing     ░░░░░░░░░░░░ 0
+   Blocked   ░░░░░░░░░░░░ 0
+   Cancelled ░░░░░░░░░░░░ 0
+ quota healthy
+ sync not configured
+ needs tick: no
+
+ [ refresh ] [ actions ] [ filter ] [ fleet actions ] [ sync: on ]
+
+ ┌────────────────────────────────┐ ┌────────────────────────────────┐ ┌───────
+ │ Backlog            ↓ Changed 3 │ │ Ready              ↓ Changed 3 │ │ Doing
+ │┌──────────────────────────────┐│ │┌──────────────────────────────┐│ │ —
+ ││ T-0102  Backlog beta         ││ ││ T-0202  Ready beta           ││ │
+ ││ P30 · S/standard             ││ ││ P30 · S/standard             ││ │
+ ││ backlog                      ││ ││ ready                        ││ │
+ │└──────────────────────────────┘│ │└──────────────────────────────┘│ │
+ │┌──────────────────────────────┐│ │┌──────────────────────────────┐│ │
+ ││ T-0103  Backlog gamma        ││ ││ T-0203  Ready gamma          ││ │
+ ││ P20 · S/standard             ││ ││ P20 · S/standard             ││ │
+ ││ backlog                      ││ ││ ready                        ││ │
+ │└──────────────────────────────┘│ │└──────────────────────────────┘│ │
+ │┌──────────────────────────────┐│ │┌──────────────────────────────┐│ │
+ ││ T-0101  Backlog alpha        ││ ││ T-0201  Ready alpha          ││ │
+ ││ P10 · S/standard             ││ ││ P10 · S/standard             ││ │
+ ││ backlog                      ││ ││ ready                        ││ │
+ │└──────────────────────────────┘│ │└──────────────────────────────┘│ │
+ └────────────────────────────────┘ └────────────────────────────────┘ └───────
+
+
+
+
+
+
+
+
+ █████████████████████▌
+
+ ↑↓ task · ←→ lane · enter open  a actions · r refresh · / filter
+
+
+ v view · esc close  click also works · wheel scrolls
