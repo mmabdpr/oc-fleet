@@ -109,6 +109,23 @@ jobs:
         working-directory: plugin
         run: npm run build:gui
 
+      - name: Package standalone board app
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./plugin/package.json').version")"
+          python3 apps/board-prototype/scripts/package.py \
+            --version "$version" \
+            --output-dir dist
+
+      - name: Verify standalone board app manifest
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./plugin/package.json').version")"
+          python3 apps/board-prototype/scripts/package.py \
+            --version "$version" \
+            --output-dir dist \
+            --verify
+
       - name: Verify validation did not modify tracked files
         run: |
           if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
