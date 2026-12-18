@@ -60,28 +60,33 @@ function cleanBoardGeometry(): VisualElement[] {
         element("host-panel", "div", box(0, 0, 623, 600)),
         element("fleet-panel", "col", box(9, 9, 605, 582), "host-panel"),
         element("fleet-title", "text", box(21, 21, 80, 20), "fleet-panel", { text: "Fleet board" }),
-        element("fleet-columns", "row", box(21, 60, 581, 500), "fleet-panel"),
-        element("fleet-column-backlog", "col", box(21, 60, 280, 300), "fleet-columns"),
-        element("fleet-column-header-backlog", "row", box(30, 69, 262, 24), "fleet-column-backlog"),
-        element("fleet-column-title-backlog", "text", box(30, 69, 60, 20), "fleet-column-header-backlog", {
+        element("fleet-columns", "row", box(21, 60, 581, 500), "fleet-panel", {
+            scrollWidth: 1800,
+            clientWidth: 581,
+            overflowX: "auto",
+            flexWrap: "nowrap",
+        }),
+        element("fleet-column-backlog", "col", box(21, 60, 230, 300), "fleet-columns"),
+        element("fleet-column-header-backlog", "row", box(29, 69, 214, 24), "fleet-column-backlog"),
+        element("fleet-column-title-backlog", "text", box(29, 69, 60, 20), "fleet-column-header-backlog", {
             text: "Backlog",
         }),
-        element("fleet-sort-backlog", "button", box(150, 69, 60, 24), "fleet-column-header-backlog", {
+        element("fleet-sort-backlog", "button", box(135, 69, 60, 24), "fleet-column-header-backlog", {
             text: "Last changed",
         }),
-        element("fleet-column-count-backlog", "text", box(220, 69, 12, 20), "fleet-column-header-backlog", {
+        element("fleet-column-count-backlog", "text", box(211, 69, 12, 20), "fleet-column-header-backlog", {
             text: "3",
         }),
-        element("fleet-card-T-0101", "col", box(30, 100, 262, 90), "fleet-column-backlog"),
-        element("fleet-card-title-T-0101", "text", box(37, 107, 120, 20), "fleet-card-T-0101", {
+        element("fleet-card-T-0101", "col", box(29, 100, 214, 90), "fleet-column-backlog"),
+        element("fleet-card-title-T-0101", "text", box(36, 107, 120, 20), "fleet-card-T-0101", {
             text: "Backlog alpha",
         }),
-        element("fleet-column-ready", "col", box(309, 60, 280, 300), "fleet-columns"),
-        element("fleet-column-header-ready", "row", box(318, 69, 262, 24), "fleet-column-ready"),
-        element("fleet-column-title-ready", "text", box(318, 69, 40, 20), "fleet-column-header-ready", {
+        element("fleet-column-ready", "col", box(259, 60, 230, 300), "fleet-columns"),
+        element("fleet-column-header-ready", "row", box(267, 69, 214, 24), "fleet-column-ready"),
+        element("fleet-column-title-ready", "text", box(267, 69, 40, 20), "fleet-column-header-ready", {
             text: "Ready",
         }),
-        element("fleet-column-count-ready", "text", box(560, 69, 12, 20), "fleet-column-header-ready", {
+        element("fleet-column-count-ready", "text", box(469, 69, 12, 20), "fleet-column-header-ready", {
             text: "0",
         }),
     ]
@@ -94,6 +99,94 @@ describe("GUI layout analyzer", () => {
 
         // Act
         const violations = analyzeGuiLayout(geometryUnderTest)
+
+        // Assert
+        expect(violations).toEqual([])
+    })
+
+    it("reports a column row that does not scroll horizontally", () => {
+        // Arrange
+        const elements = cleanBoardGeometry().map((entry) =>
+            entry.key === "fleet-columns" ? { ...entry, overflowX: "visible" } : entry,
+        )
+
+        // Act
+        const violations = analyzeGuiLayout(geometry(elements))
+
+        // Assert
+        expect(violations).toContainEqual({
+            rule: "column-layout",
+            key: "fleet-columns",
+            message: "column row must scroll horizontally",
+        })
+    })
+
+    it("accepts a column row that scrolls horizontally with overflow scroll", () => {
+        // Arrange
+        const elements = cleanBoardGeometry().map((entry) =>
+            entry.key === "fleet-columns" ? { ...entry, overflowX: "scroll" } : entry,
+        )
+
+        // Act
+        const violations = analyzeGuiLayout(geometry(elements))
+
+        // Assert
+        expect(violations).toEqual([])
+    })
+
+    it("reports wrapped columns and columns shifted onto another row", () => {
+        // Arrange
+        const elements = cleanBoardGeometry().map((entry) => {
+            if (entry.key === "fleet-columns") return { ...entry, flexWrap: "wrap" }
+            if (entry.key === "fleet-column-ready") return { ...entry, rect: { ...entry.rect, y: 380 } }
+            return entry
+        })
+
+        // Act
+        const violations = analyzeGuiLayout(geometry(elements))
+
+        // Assert
+        expect(violations).toContainEqual({
+            rule: "column-wrap",
+            key: "fleet-columns",
+            message: "column row must not wrap columns",
+        })
+        expect(violations).toContainEqual({
+            rule: "column-wrap",
+            key: "fleet-column-ready",
+            message: "column must stay on the same row as its siblings",
+        })
+    })
+
+    it("reports columns that are not ordered left to right", () => {
+        // Arrange
+        const elements = cleanBoardGeometry().map((entry) =>
+            entry.key === "fleet-column-ready" ? { ...entry, rect: { ...entry.rect, x: 10 } } : entry,
+        )
+
+        // Act
+        const violations = analyzeGuiLayout(geometry(elements))
+
+        // Assert
+        expect(violations).toContainEqual(
+            expect.objectContaining({
+                rule: "column-layout",
+                key: "fleet-column-ready",
+                message: "columns must be ordered left to right",
+            }),
+        )
+    })
+
+    it("accepts offscreen columns inside a horizontal scroller", () => {
+        // Arrange
+        const elements = [
+            ...cleanBoardGeometry(),
+            element("fleet-column-done", "col", box(720, 60, 230, 300), "fleet-columns"),
+            element("fleet-column-header-done", "row", box(728, 69, 214, 24), "fleet-column-done"),
+        ]
+
+        // Act
+        const violations = analyzeGuiLayout(geometry(elements))
 
         // Assert
         expect(violations).toEqual([])
@@ -859,8 +952,8 @@ describe("visual artifacts and baselines", () => {
                 viewportWidth: 1000,
                 panelWidth: 623,
                 columns: [
-                    { id: "backlog", width: 280, cardIds: ["T-0101"] },
-                    { id: "ready", width: 280, cardIds: [] },
+                    { id: "backlog", width: 230, cardIds: ["T-0101"] },
+                    { id: "ready", width: 230, cardIds: [] },
                 ],
                 keys: [
                     "fleet-card-T-0101",
@@ -895,6 +988,22 @@ describe("visual artifacts and baselines", () => {
                 panelWidth: 623,
                 columns: [{ id: "backlog", width: 280, cardIds: ["T-0101"] }],
                 keys: ["fleet-card-T-0101", "fleet-column-backlog", "host-dialog-board"],
+            },
+        },
+        {
+            name: "task dialog geometry",
+            scenario: "task-detail",
+            geometryUnderTest: geometry([
+                element("host-dialog-task", "div", box(0, 0, 1000, 800)),
+                element("host-dialog-task-frame", "div", box(90, 100, 820, 500)),
+                element("fleet-detail", "col", box(106, 116, 788, 300), "host-dialog-task-frame"),
+            ]),
+            expected: {
+                scenario: "task-detail",
+                viewportWidth: 1000,
+                panelWidth: 820,
+                columns: [],
+                keys: ["fleet-detail", "host-dialog-task", "host-dialog-task-frame"],
             },
         },
         {

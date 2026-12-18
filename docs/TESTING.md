@@ -573,14 +573,22 @@ palette, and mouse press/release sorting and dialog interactions.
   from the owned board data port over loopback.
 - `plugin/test/e2e/fixtures/plugin-host.js` is the browser-side Psychoscript
   host adapter. It emulates the host services the packaged GUI modules expect
-  (including prompt, confirm, alert, select, toast, layout, sessions, and tabs)
-  and loads those modules directly; it is not a replacement for the real
-  Desktop host. Its declared plugin contract version is checked against
+  (including prompt, confirm, alert, select, toast, layout, sessions, dialogs,
+  and tabs) and loads those modules directly; it is not a replacement for the
+  real Desktop host. It renders the task detail dialog as a host-owned overlay
+  (`host-dialog-task` with a centered scrollable `host-dialog-task-frame`)
+  independent of the board panel, keeps the board mounted for the side layout,
+  and exposes a host-dismissal path that clears the dialog and invokes the
+  registered dialog `onDismiss` callback, mirroring the Desktop host closing a
+  dialog. Its declared plugin contract version is checked against
   `plugin/gui/plugin.toml` so host drift fails the suite. The emulated host
   service surface follows the pinned Psychoscript host contract fixtures under
   `plugin/test/contracts/psychoscript.ts` and
-  `plugin/test/support/psychoscript.ts`; any new host service used by the GUI
-  modules needs matching contract coverage.
+  `plugin/test/support/psychoscript.ts`, including `AddDialog` dialog specs and
+  the optional `onDismiss` callback; the registration suite asserts the task
+  dialog registers `onDismiss` and the browser fixture host contract suite
+  covers host dismissal and reopening without stale detail. Any new host
+  service used by the GUI modules needs matching contract coverage.
 - `plugin/test/e2e/fixtures/fake-browser.cjs` is a test-only browser process
   double for adapter contract and failure-class coverage (startup failures,
   socket errors, command timeouts, socket close, mouse dispatch validation,
@@ -596,9 +604,12 @@ palette, and mouse press/release sorting and dialog interactions.
   edit drafts.sqlite. They cover opening the Fleet board panel through the
   command palette, the narrow popup path without a session shell tab,
   press-only not changing sort, mouse release/click flipping sort, and the sort
-  choices dialog. `plugin/test/e2e/desktop-workflow.test.tsx` extends the same
-  real-browser path into full click-through user journeys with fixture-state
-  assertions and artifacts, described under
+  choices dialog. They also cover task detail as a host dialog overlay while
+  the board stays mounted, closing it through the UI close control and through
+  host-managed dismissal, and restoring the board popup in the narrow layout
+  when the host dismisses the task dialog. `plugin/test/e2e/desktop-workflow.test.tsx`
+  extends the same real-browser path into full click-through user journeys with
+  fixture-state assertions and artifacts, described under
   [End-to-end click-through UI workflow suite](#end-to-end-click-through-ui-workflow-suite).
 
 Set `OPENCODE_GUI_BROWSER` (or `CHROME_PATH`, with `OPENCODE_GUI_BROWSER` taking
@@ -856,10 +867,16 @@ never asks the user to change OpenCode's Interface layout or edits
 
 - `plugin/test/e2e/harness/visual-layout.ts` owns the deterministic layout
   analyzers and review-artifact rendering. `GUI_GEOMETRY_EXPRESSION` runs in
-  the real browser page and records element rectangles, scroll/client sizes, and
-  ancestor keys. `analyzeGuiLayout` checks document and container horizontal
-  overflow, viewport overflow, clipped columns and headers, card bounds and
+  the real browser page and records element rectangles, scroll/client sizes,
+  computed `overflowX` and `flexWrap`, text color, and ancestor keys.
+  `analyzeGuiLayout` checks document and container horizontal overflow,
+  viewport overflow, the structural column contract (`column-layout` when the
+  column row is not a horizontal `auto`/`scroll` scroller or columns are not
+  ordered left to right, and `column-wrap` when the row wraps or a column moves
+  off the first column's row), clipped columns and headers, card bounds and
   text spill, column/card overlap, and overlapping leaf controls/text.
+  Container overflow checks cover the board panel, board dialog, select dialog,
+  task dialog overlay, and task dialog frame.
   `analyzeTuiLayout` parses the captured terminal frame and checks row bounds,
   lane and card box borders and padding, lane header integrity, popup border and
   footer overlap, and content rendered outside the popup. `normalizeTuiFrame`
@@ -867,11 +884,13 @@ never asks the user to change OpenCode's Interface layout or edits
   a captured terminal frame as a standalone reviewable monochrome SVG image.
   Captured terminal frames are plain text without ANSI color attributes, so the
   SVG paints every glyph in one high-contrast fill on a dark background; color
-  and contrast quality review uses the real GUI PNG screenshots instead.
+  and contrast quality review uses the captured GUI PNG screenshots instead.
 - `plugin/test/e2e/harness/visual-baseline.ts` extracts the platform-tolerant
   GUI layout fingerprint (scenario, viewport width, container width, column
   widths and card order, and sorted rendered element keys) and compares GUI and
-  TUI baselines.
+  TUI baselines. The container width is taken from the host panel, board dialog,
+  or task dialog frame/overlay so task-detail baselines record the overlay
+  geometry without treating the overlay as a board layout.
 - `plugin/test/e2e/visual-regression.test.tsx` contains the true
   external-boundary visual checks. The Desktop GUI scenarios drive the actual
   packaged `plugin/gui` modules in a real Chromium-family browser through the
@@ -882,18 +901,21 @@ never asks the user to change OpenCode's Interface layout or edits
   rendering, and fixture board states.
 - `plugin/test/e2e/fixtures/plugin-host.js` maps the `@opencode/ui` layout
   props used by the packaged GUI to browser layout styles: `"full"` and numeric
-  pixel widths and heights, percentage widths such as the fallback two-column
-  `"48%"` column width, `minW`, `shrink`, `grow`, `gap`, `pad`, `border`,
-  `radius`, `clip`, `scrollY`, `wrap`, `align`, text properties including
-  `textAlign`, and button variant, pressed, and loading styles. It passes the
-  requested panel width and placement into the panel, and supports
-  deterministic fixture states through query parameters:
-  `mode=side|popup|inbox|no-session|error`, `width=<px>` (default 623),
-  `placement=mobile`, `state=loading|error`, and `layout=broken` for the seeded
-  broken-layout regression fixture. The fixture emulates browser CSS box layout
-  for the packaged view's layout props; it does not measure host fonts, so font
-  metrics and text height are intentionally excluded from baseline geometry.
-  Presentational props not used by the packaged GUI are ignored.
+  pixel widths and heights, percentage widths, `minW`, `shrink`, `grow`, `gap`,
+  `pad`, `border`, `radius`, `clip`, `scrollX` (horizontal `auto` overflow),
+  `scrollY`, `wrap`, `align`, text properties including `textAlign`, and button
+  variant, pressed, and loading styles. It passes the requested panel width and
+  placement into the panel, and supports deterministic fixture states through
+  query parameters: `mode=side|popup|inbox|no-session|error`, `width=<px>`
+  (default 623), `placement=mobile`, `state=loading|error`, and `layout=broken`
+  for the seeded broken-layout regression fixture. The fixture emulates browser
+  CSS box layout for the packaged view's layout props; it does not measure host
+  fonts, so font metrics and text height are intentionally excluded from
+  baseline geometry. Presentational props not used by the packaged GUI are
+  ignored. The task detail dialog is rendered by the fixture as the host-owned
+  overlay and scrollable frame described above; the fixture exposes
+  `dismissDialog()` for host-managed dismissal tests and never calls the task
+  dialog callback from `Dialog.Close()`.
   `plugin/test/e2e/fixtures/tui-host.tsx` reads `TUI_HOST_STATE`
   (`populated`, `empty`, `loading`, `error`, or `blocked`) and serves
   deterministic board data through the owned board data port.
@@ -908,26 +930,91 @@ The Desktop GUI scenarios capture screenshots and geometry at the side panel
 width (~623px) in populated, empty, loading, error, and blocked states plus an
 open sort choices dialog. The narrow 360px side panel, 500px mobile placement,
 wide popup dialog (~623px), and narrow Inbox popup (~360px, without a session
-tab) are each covered in the populated state only. The mobile placement scenario
-explicitly asserts the rendered panel is placed as `mobile` at 500px and lays
-out one full-width column even though a side panel at that width uses two
-columns. The seeded broken GUI fixture
-uses the side layout with `layout=broken` and is asserted directly rather than
-compared to a baseline. The TUI scenarios capture the 150x45 populated panel,
-empty, loading, error, and blocked states, and the open sort dialog; the narrow
-80x50 panel and the 150x45 popup view are covered in the populated state only.
+tab) are each covered in the populated state. The mobile placement scenario
+explicitly asserts the rendered panel is placed as `mobile` at 500px and keeps
+the board columns in one fixed-width horizontal row: each column is 230px wide,
+columns share the same vertical position and are ordered left to right, the
+column row uses `overflowX: auto` with `scrollWidth > clientWidth`, and the
+column row does not wrap. Two task-detail overlay scenarios run through the
+same rendered GUI: the side panel scenario opens a card into the host-owned
+`host-dialog-task` overlay while the board stays mounted (`fleet-columns` and
+`host-dialog-task-frame` remain present), and the narrow Inbox popup scenario
+opens the task detail while the board dialog and columns are unmounted
+(`host-dialog-board` and `fleet-columns` are absent, `host-dialog-task` is
+present). These are the `gui-side-task-detail` and `gui-inbox-task-detail`
+baselines; both capture the full-size task detail overlay screenshot and
+baseline. The seeded broken GUI fixture uses the side layout with
+`layout=broken` and is asserted directly rather than compared to a baseline.
+The TUI scenarios capture the 150x45 populated panel, empty, loading, error,
+and blocked states, and the open sort dialog; the narrow 80x50 panel and the
+150x45 popup view are covered in the populated state only.
+
+### Structural design contracts and gap record
+
+The automated checks assert the structural design contracts directly rather
+than relying only on generic overflow bounds. `plugin/test/e2e/gui-presentation-regression.test.tsx`
+holds the true-browser design-contract checks, `plugin/test/e2e/visual-harness.test.tsx`
+holds the state-based analyzer and baseline tests, and the visual regression
+scenarios exercise the full rendered layouts:
+
+- Board columns stay in one horizontally scrollable row. The analyzer rejects a
+  column row that is not a horizontal `auto`/`scroll` scroller
+  (`column-layout`), a wrapped row or columns at different vertical positions
+  (`column-wrap`), and columns out of left-to-right order (`column-layout`).
+  The real-browser mobile and side scenarios assert 230px fixed-width columns,
+  the same row, increasing horizontal positions, `overflowX: auto`, no wrap,
+  and `scrollWidth > clientWidth`; the browser presentation suite additionally
+  probes all seven columns in the row and asserts `flexWrap: nowrap` and the
+  overflow geometry.
+- Task detail is a host-owned modal overlay, not inline content at the page
+  bottom. The real-browser interaction and presentation suites assert
+  `host-dialog-task` and `host-dialog-task-frame` exist while the board remains
+  mounted (`fleet-columns` present) in the side layout, and the Inbox visual
+  scenario asserts the board dialog and columns are absent while the task
+  overlay is present. Host-managed dismissal tests verify the registered dialog
+  `onDismiss` callback clears the open detail state, removes the overlay, and
+  restores the board popup in the narrow layout.
+- Risk indicators use semantic color tokens and badge affordances. The browser
+  presentation suite asserts standard risk text resolves to the semantic link
+  color (`rgb(77, 163, 255)`), risky risk text resolves to the semantic danger
+  color (`rgb(224, 108, 117)`), and risk badges render a visible border; the
+  state-based view tests assert the CSS token fallbacks and color mapping.
+
+Gap record for the design-contract checks: earlier visual and interaction
+checks asserted generic overflow, clipping, card text bounds, and the presence
+of board or detail content, but did not assert that the column container itself
+scrolled horizontally without wrapping, did not distinguish a task-detail
+overlay from inline detail at the bottom of the page, did not cover task detail
+in the narrow Inbox layout, and did not assert semantic risk colors or badge
+affordances. A narrow layout that stacked or wrapped columns could therefore
+pass a generic overflow pass, and inline detail content could satisfy a
+presence-only check. The checks above now fail on those regressions before the
+layout fix and pass afterward; the analyzer unit/contract suite covers
+horizontal `auto` and `scroll` overflow, wrapping, vertical offsets, ordering,
+and detached geometry, while the seeded broken-layout fixture proves the gate
+detects horizontal overflow and card spill. The remaining coverage gap is that
+the plugin test suite cannot launch the real OpenCode Desktop host: it loads
+the actual packaged GUI modules in a real Chromium browser through the isolated
+fixture host adapter, and screenshots are explicitly identified as
+browser-fixture renders rather than Desktop application captures. Direct
+Desktop host verification remains manual until a launchable host harness
+exists.
 
 Geometry thresholds are deterministic and platform tolerant:
 
 - GUI layout assertions use `LAYOUT_TOLERANCE_PX = 1` CSS pixel for subpixel
   rounding and platform font metrics. Viewport, panel, and column widths are
   compared within the 1px tolerance; the scenario name, column ids and order,
-  card order within each column, and the sorted rendered element keys must match
-  exactly. Font-dependent heights and exact text widths are not compared across
-  platforms. The browser fixture emulates the packaged view's layout props
-  (including percentage and computed numeric column widths), so reviewed column
-  widths and baselines are driven by CSS layout rules rather than system font
-  measurements.
+  card order within each column, and the sorted rendered element keys must
+  match exactly. Font-dependent heights and exact text widths are not compared
+  across platforms. The browser fixture emulates the packaged view's layout
+  props (fixed-width columns with `minW`, disabled shrink, `scrollX`, and
+  wrapping controls are mapped to CSS flex/overflow rules), so reviewed column
+  widths and baselines are driven by those CSS layout rules rather than system
+  font measurements. The layout analyzer itself also rejects a wrapped column
+  row, a non-scrolling column row, columns that do not share one row, and
+  columns ordered right to left, in addition to generic overflow and clipping
+  checks.
 - TUI assertions operate on terminal cells and require complete lane/card boxes
   to preserve their borders and inner padding. Lane and card widths are derived
   from the captured boxes rather than hardcoded: complete lanes must agree with
@@ -950,8 +1037,14 @@ Reviewed baselines live under `plugin/test/e2e/visual/baselines/`:
   element keys must match exactly.
 - `tui/<scenario>.txt` holds the normalized terminal frame snapshot compared
   line by line.
-- `screenshots/gui/<scenario>.png` holds the reviewed PNG screenshot captured
-  from the real browser.
+- `screenshots/gui/<scenario>.png` holds the reviewed full-resolution PNG
+  screenshot captured from the actual packaged GUI modules rendered in a real
+  Chromium-family browser through the isolated fixture host adapter. These are
+  browser-fixture renders, not screenshots of an OpenCode Desktop application
+  session; the Desktop host cannot be launched by the plugin test suite, so
+  direct Desktop verification remains a manual, out-of-band check. The browser
+  fixture uses an isolated temporary profile and loopback server, so it never
+  edits the user's layout or `drafts.sqlite`.
 - `screenshots/tui/<scenario>.svg` holds the reviewed monochrome SVG rendering
   of the captured terminal frame.
 
@@ -976,12 +1069,13 @@ directly rather than persisted as a baseline artifact.
 The gate is proven against seeded broken layouts:
 
 - The Desktop GUI fixture supports `?layout=broken`, which applies the seeded
-  pre-fix failure mode to the real rendered plugin: non-wrapping columns,
-  fixed-width columns that exceed the panel, and card titles that overflow their
-  card box. The visual test asserts that `analyzeGuiLayout` reports
-  `horizontal-overflow` and `card-spill` for this fixture. If a future change
-  removes the real layout constraints, the normal populated scenarios fail the
-  same assertions.
+  pre-fix failure mode to the real rendered plugin: a non-scrollable column row
+  (`overflow: visible`), 400px fixed-width columns that exceed the panel, and
+  card titles that overflow their card box. The visual test asserts that
+  `analyzeGuiLayout` reports `horizontal-overflow` and `card-spill` for this
+  fixture. If a future change removes the real layout constraints, the normal
+  populated scenarios fail the column-layout, column-wrap, or card-spill
+  assertions.
 - `plugin/test/e2e/visual/fixtures/broken-tui-panel.txt` and
   `broken-tui-popup.txt` contain seeded broken terminal frames with card text
   spilling past card borders, a clipped lane header/border, footer text

@@ -14,6 +14,9 @@ export type VisualElement = {
     clientWidth: number
     scrollHeight: number
     clientHeight: number
+    overflowX?: string
+    flexWrap?: string
+    color?: string
     text?: string
 }
 
@@ -40,6 +43,7 @@ export const LAYOUT_TOLERANCE_PX = 1
 export const GUI_GEOMETRY_EXPRESSION = `(() => {
   const elements = Array.from(document.querySelectorAll("[data-key]")).map((el) => {
     const r = el.getBoundingClientRect();
+    const style = getComputedStyle(el);
     let parent = el.parentElement;
     let parentKey;
     while (parent) {
@@ -55,6 +59,9 @@ export const GUI_GEOMETRY_EXPRESSION = `(() => {
       clientWidth: el.clientWidth,
       scrollHeight: el.scrollHeight,
       clientHeight: el.clientHeight,
+      overflowX: style.overflowX,
+      flexWrap: style.flexWrap,
+      color: style.color,
       text: (el.textContent || "").trim().slice(0, 200)
     };
   });
@@ -70,7 +77,18 @@ export const GUI_GEOMETRY_EXPRESSION = `(() => {
 
 const COLUMN_KEY = /^fleet-column-(backlog|ready|doing|review|blocked|done|cancelled)$/
 const CARD_KEY = /^fleet-card-T-\d+$/
-const CONTAINER_KEYS = new Set(["host-panel", "host-dialog-board", "host-select-dialog"])
+const COLUMN_ROW_KEY = "fleet-columns"
+const CONTAINER_KEYS = new Set([
+    "host-panel",
+    "host-dialog-board",
+    "host-select-dialog",
+    "host-dialog-task",
+    "host-dialog-task-frame",
+])
+
+function isHorizontalScroller(element: VisualElement | undefined): boolean {
+    return element?.overflowX === "auto" || element?.overflowX === "scroll"
+}
 
 function right(rect: VisualRect): number {
     return rect.x + rect.width
@@ -109,6 +127,12 @@ function nearestContainer(elements: Map<string, VisualElement>, element: VisualE
     return ancestorKeys(elements, element).find((key) => CONTAINER_KEYS.has(key))
 }
 
+function insideHorizontalScroller(elements: Map<string, VisualElement>, element: VisualElement): boolean {
+    return ancestorKeys(elements, element).some(
+        (key) => key === COLUMN_ROW_KEY && isHorizontalScroller(elements.get(key)),
+    )
+}
+
 /**
  * Deterministic GUI layout assertions. Thresholds are expressed in CSS pixels
  * with a one-pixel tolerance for subpixel rounding and platform font metrics;
@@ -130,9 +154,31 @@ export function analyzeGuiLayout(geometry: VisualGeometry, tolerance = LAYOUT_TO
         )
     }
 
+    const columnRow = elements.get(COLUMN_ROW_KEY)
+    const rowColumns = geometry.elements.filter((element) => COLUMN_KEY.test(element.key))
+    if (columnRow && rowColumns.length > 0) {
+        if (!isHorizontalScroller(columnRow)) {
+            push("column-layout", COLUMN_ROW_KEY, "column row must scroll horizontally")
+        }
+        if (columnRow.flexWrap === "wrap") {
+            push("column-wrap", COLUMN_ROW_KEY, "column row must not wrap columns")
+        }
+        const firstY = rowColumns[0].rect.y
+        for (let index = 0; index < rowColumns.length; index += 1) {
+            const column = rowColumns[index]
+            if (Math.abs(column.rect.y - firstY) > tolerance) {
+                push("column-wrap", column.key, "column must stay on the same row as its siblings")
+            }
+            if (index > 0 && column.rect.x <= rowColumns[index - 1].rect.x + tolerance) {
+                push("column-layout", column.key, "columns must be ordered left to right")
+            }
+        }
+    }
+
     for (const element of geometry.elements) {
         if (element.rect.width <= 0 || element.rect.height <= 0) continue
-        if (element.rect.x < -tolerance || right(element.rect) > geometry.viewport.width + tolerance) {
+        const scrolled = insideHorizontalScroller(elements, element)
+        if (!scrolled && (element.rect.x < -tolerance || right(element.rect) > geometry.viewport.width + tolerance)) {
             push("viewport-overflow", element.key, "element extends outside the viewport horizontally")
         }
         if (CONTAINER_KEYS.has(element.key)) {
@@ -145,6 +191,7 @@ export function analyzeGuiLayout(geometry: VisualGeometry, tolerance = LAYOUT_TO
             }
             continue
         }
+        if (scrolled) continue
         const containerKey = nearestContainer(elements, element)
         if (!containerKey) continue
         const container = elements.get(containerKey)

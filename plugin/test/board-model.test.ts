@@ -698,12 +698,12 @@ unitCases("riskRole", (risk: string | undefined) => model.riskRole(risk), [
 ])
 
 unitCases("riskColor", (risk: string | undefined) => model.riskColor(risk), [
-    { name: "risky", input: "risky", expected: "status-danger" },
-    { name: "standard", input: "standard", expected: "text-base" },
-    { name: "trivial", input: "trivial", expected: "text-base" },
-    { name: "high", input: "high", expected: "text-weak" },
-    { name: "low", input: "low", expected: "text-weak" },
-    { name: "undefined", input: undefined, expected: "text-weak" },
+    { name: "risky", input: "risky", expected: "var(--text-danger, #e06c75)" },
+    { name: "standard", input: "standard", expected: "var(--text-link, #4da3ff)" },
+    { name: "trivial", input: "trivial", expected: "var(--text-success, #98c379)" },
+    { name: "high", input: "high", expected: "var(--text-weak, #888)" },
+    { name: "low", input: "low", expected: "var(--text-weak, #888)" },
+    { name: "undefined", input: undefined, expected: "var(--text-weak, #888)" },
 ])
 
 unitCases("countsLine", (status: BoardStatus) => model.countsLine(status), [
@@ -1089,7 +1089,7 @@ unitCases(
                 size: "M",
                 risk: "standard",
                 priority: "P2",
-                riskColor: "text-base",
+                riskColor: "var(--text-link, #4da3ff)",
                 flags: "worker · deps 1 · review 1/2 · lease expired · integrated · PR #42 · CI passing · review approved · base dev · stack T-0000 #2",
                 blocked: "Blocked: waiting",
             },
@@ -1103,7 +1103,7 @@ unitCases(
                 size: "M",
                 risk: "standard",
                 priority: "P2",
-                riskColor: "text-base",
+                riskColor: "var(--text-link, #4da3ff)",
                 flags: "",
                 blocked: "Cancelled: duplicate",
             },
@@ -1117,7 +1117,7 @@ unitCases(
                 size: "M",
                 risk: "standard",
                 priority: "P2",
-                riskColor: "text-base",
+                riskColor: "var(--text-link, #4da3ff)",
                 flags: "",
                 blocked: "",
             },
@@ -1134,7 +1134,7 @@ unitCases(
                 size: "M",
                 risk: "standard",
                 priority: "P2",
-                riskColor: "text-base",
+                riskColor: "var(--text-link, #4da3ff)",
                 flags: "review 0/1 · PR #7 · CI ? · review ?",
                 blocked: "",
             },
@@ -1480,6 +1480,8 @@ unitCases(
         return {
             title: projected?.title,
             statusLine: projected?.statusLine,
+            riskColor: projected?.riskColor,
+            statusColor: projected?.statusColor,
             canBack: projected?.canBack,
             trailLength: projected?.trail.length,
         }
@@ -1497,7 +1499,14 @@ unitCases(
                 },
                 tasks: [task("T-0001", { title: "Known", status: "doing" })],
             },
-            expected: { title: "Known", statusLine: "doing · P2 · M/standard", canBack: true, trailLength: 2 },
+            expected: {
+                title: "Known",
+                statusLine: "doing · P2 · M/standard",
+                riskColor: "var(--text-link, #4da3ff)",
+                statusColor: "#61afef",
+                canBack: true,
+                trailLength: 2,
+            },
         },
         {
             name: "projects a loading task without a task body",
@@ -1505,7 +1514,14 @@ unitCases(
                 detail: { id: "T-0002", task: null, history: [], loading: true, error: "" },
                 tasks: [],
             },
-            expected: { title: "T-0002", statusLine: "", canBack: false, trailLength: 1 },
+            expected: {
+                title: "T-0002",
+                statusLine: "",
+                riskColor: "text-base",
+                statusColor: "text-base",
+                canBack: false,
+                trailLength: 1,
+            },
         },
         {
             name: "renders placeholder size and risk for a sparse task",
@@ -1519,7 +1535,14 @@ unitCases(
                 },
                 tasks: [task("T-0001", { size: undefined, risk: undefined })],
             },
-            expected: { title: "Task T-0001", statusLine: "ready · P2 · ?/?", canBack: false, trailLength: 1 },
+            expected: {
+                title: "Task T-0001",
+                statusLine: "ready · P2 · ?/?",
+                riskColor: "var(--text-weak, #888)",
+                statusColor: "#d19a66",
+                canBack: false,
+                trailLength: 1,
+            },
         },
     ],
 )
@@ -1779,7 +1802,7 @@ test("boardModel projects a loaded mobile board with filters, detail, rules, and
     assert.equal(projected.filterQuery, "worker")
     assert.equal(projected.matchCount, 1)
     assert.equal(projected.filterCountText, "1 match")
-    assert.equal(projected.region, "detail")
+    assert.equal(projected.region, "rules")
     assert.equal(projected.coordinator, "ses_parent")
     assert.equal(projected.coordinatorLabel, "Return to coordinator")
     assert.equal(projected.hasLoop, true)
@@ -1971,7 +1994,7 @@ test("boardModel uses the popup-only label for a forced view", () => {
     assert.equal(projected.viewLabel, "Popup only")
 })
 
-test("boardModel prioritizes detail over rules in the rendered region", () => {
+test("boardModel keeps detail as an overlay while the rules region is active", () => {
     // Arrange
     const state = readyState({
         detail: { id: "T-0001", task: task("T-0001"), history: [], loading: false, error: "" },
@@ -1982,9 +2005,24 @@ test("boardModel prioritizes detail over rules in the rendered region", () => {
     const projected = project(state, 0)
 
     // Assert
-    assert.equal(projected.region, "detail")
+    assert.equal(projected.region, "rules")
     assert.equal(projected.detail?.id, "T-0001")
     assert.equal(projected.rules?.rules[0]?.id, "R-0001")
+})
+
+test("boardModel keeps the board region active while only a detail overlay is open", () => {
+    // Arrange
+    const state = readyState({
+        detail: { id: "T-0001", task: task("T-0001"), history: [], loading: false, error: "" },
+        rules: { open: false, rules: [], loading: false, error: "" },
+    })
+
+    // Act
+    const projected = project(state, 0)
+
+    // Assert
+    assert.equal(projected.region, "board")
+    assert.equal(projected.detail?.id, "T-0001")
 })
 
 test("boardModel selects the rules region when only rules are open", () => {
@@ -2000,7 +2038,7 @@ test("boardModel selects the rules region when only rules are open", () => {
     assert.equal(projected.region, "rules")
 })
 
-test("boardModel projects two-column geometry at the reported side-panel width", () => {
+test("boardModel projects fixed side-by-side column geometry at the reported side-panel width", () => {
     // Arrange
     const state = widthState({ width: 623 })
 
@@ -2009,11 +2047,11 @@ test("boardModel projects two-column geometry at the reported side-panel width",
 
     // Assert
     assert.equal(projected.version, "2:3:623")
-    assert.deepEqual(projected.layout, { columnsPerRow: 2, columnWidth: 287, gap: 8, width: 623 })
+    assert.deepEqual(projected.layout, { columnWidth: 230, gap: 8, width: 623 })
     assert.equal(projected.columns.length, 7)
 })
 
-test("boardModel narrows a side panel to one full-width column", () => {
+test("boardModel keeps fixed-width column geometry in a narrow side panel", () => {
     // Arrange
     const state = widthState({ width: 360 })
 
@@ -2023,10 +2061,10 @@ test("boardModel narrows a side panel to one full-width column", () => {
     // Assert
     assert.equal(projected.version, "2:3:360")
     assert.equal(projected.compact, true)
-    assert.deepEqual(projected.layout, { columnsPerRow: 1, columnWidth: "full", gap: 8, width: 360 })
+    assert.deepEqual(projected.layout, { columnWidth: 230, gap: 8, width: 360 })
 })
 
-test("boardModel switches to the compact single-column path just below the two-column threshold", () => {
+test("boardModel keeps fixed-width column geometry just below the compact threshold", () => {
     // Arrange
     const state = widthState({ width: 487 })
 
@@ -2036,10 +2074,10 @@ test("boardModel switches to the compact single-column path just below the two-c
     // Assert
     assert.equal(projected.compact, true)
     assert.equal(projected.version, "2:3:487")
-    assert.deepEqual(projected.layout, { columnsPerRow: 1, columnWidth: "full", gap: 8, width: 487 })
+    assert.deepEqual(projected.layout, { columnWidth: 230, gap: 8, width: 487 })
 })
 
-test("boardModel keeps two columns at the compact threshold", () => {
+test("boardModel keeps fixed-width column geometry at the compact threshold", () => {
     // Arrange
     const state = widthState({ width: 488 })
 
@@ -2048,10 +2086,10 @@ test("boardModel keeps two columns at the compact threshold", () => {
 
     // Assert
     assert.equal(projected.compact, false)
-    assert.deepEqual(projected.layout, { columnsPerRow: 2, columnWidth: 220, gap: 8, width: 488 })
+    assert.deepEqual(projected.layout, { columnWidth: 230, gap: 8, width: 488 })
 })
 
-test("boardModel expands a wide side panel to three columns", () => {
+test("boardModel keeps fixed-width column geometry in a wide side panel", () => {
     // Arrange
     const state = widthState({ width: 900 })
 
@@ -2060,10 +2098,10 @@ test("boardModel expands a wide side panel to three columns", () => {
 
     // Assert
     assert.equal(projected.version, "2:3:900")
-    assert.deepEqual(projected.layout, { columnsPerRow: 3, columnWidth: 280, gap: 8, width: 900 })
+    assert.deepEqual(projected.layout, { columnWidth: 230, gap: 8, width: 900 })
 })
 
-test("boardModel caps very wide side panels at four columns", () => {
+test("boardModel keeps fixed-width column geometry in a very wide side panel", () => {
     // Arrange
     const state = widthState({ width: 2000 })
 
@@ -2072,10 +2110,10 @@ test("boardModel caps very wide side panels at four columns", () => {
 
     // Assert
     assert.equal(projected.version, "2:3:2000")
-    assert.deepEqual(projected.layout, { columnsPerRow: 4, columnWidth: 483, gap: 8, width: 2000 })
+    assert.deepEqual(projected.layout, { columnWidth: 230, gap: 8, width: 2000 })
 })
 
-test("boardModel clamps a tiny panel width to one full-width compact column", () => {
+test("boardModel keeps fixed-width column geometry for a tiny panel width", () => {
     // Arrange
     const state = widthState({ width: 20 })
 
@@ -2085,10 +2123,10 @@ test("boardModel clamps a tiny panel width to one full-width compact column", ()
     // Assert
     assert.equal(projected.version, "2:3:20")
     assert.equal(projected.compact, true)
-    assert.deepEqual(projected.layout, { columnsPerRow: 1, columnWidth: "full", gap: 8, width: 20 })
+    assert.deepEqual(projected.layout, { columnWidth: 230, gap: 8, width: 20 })
 })
 
-test("boardModel ignores a non-positive panel width and uses percentage fallback columns", () => {
+test("boardModel ignores a non-positive panel width while keeping fixed column widths", () => {
     // Arrange
     const state = widthState({ width: -10 })
 
@@ -2097,10 +2135,10 @@ test("boardModel ignores a non-positive panel width and uses percentage fallback
 
     // Assert
     assert.equal(projected.version, "2:3")
-    assert.deepEqual(projected.layout, { columnsPerRow: 2, columnWidth: "48%", gap: 8, width: 0 })
+    assert.deepEqual(projected.layout, { columnWidth: 230, gap: 8, width: 0 })
 })
 
-test("boardModel falls back to percentage columns when panel width is absent", () => {
+test("boardModel keeps fixed column geometry when panel width is absent", () => {
     // Arrange
     const state = widthState()
 
@@ -2109,10 +2147,10 @@ test("boardModel falls back to percentage columns when panel width is absent", (
 
     // Assert
     assert.equal(projected.version, "2:3")
-    assert.deepEqual(projected.layout, { columnsPerRow: 2, columnWidth: "48%", gap: 8, width: 0 })
+    assert.deepEqual(projected.layout, { columnWidth: 230, gap: 8, width: 0 })
 })
 
-test("boardModel keeps mobile placement single-column full-width even with a panel width", () => {
+test("boardModel keeps fixed-width column geometry for mobile placement with a panel width", () => {
     // Arrange
     const state = widthState({ placement: "mobile", width: 623 })
 
@@ -2120,12 +2158,12 @@ test("boardModel keeps mobile placement single-column full-width even with a pan
     const projected = boardLayoutModel(state, 3)
 
     // Assert
-    assert.equal(projected.version, "2:3")
+    assert.equal(projected.version, "2:3:623")
     assert.equal(projected.compact, true)
-    assert.deepEqual(projected.layout, { columnsPerRow: 1, columnWidth: "full", gap: 8, width: 0 })
+    assert.deepEqual(projected.layout, { columnWidth: 230, gap: 8, width: 623 })
 })
 
-test("boardModel keeps popup placement single-column full-width without a dialog width", () => {
+test("boardModel keeps fixed-width column geometry for popup placement without a dialog width", () => {
     // Arrange
     const state = widthState({ placement: "popup" })
 
@@ -2136,7 +2174,7 @@ test("boardModel keeps popup placement single-column full-width without a dialog
     assert.equal(projected.version, "2:3")
     assert.equal(projected.placement, "popup")
     assert.equal(projected.compact, true)
-    assert.deepEqual(projected.layout, { columnsPerRow: 1, columnWidth: "full", gap: 8, width: 0 })
+    assert.deepEqual(projected.layout, { columnWidth: 230, gap: 8, width: 0 })
 })
 
 const parityTasks = [

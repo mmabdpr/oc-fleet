@@ -55,15 +55,8 @@ const EMPTY_DETAIL = Object.freeze({ id: "", task: null, history: Object.freeze(
 const EMPTY_RULES = Object.freeze({ open: false, rules: Object.freeze([]), loading: false, error: "" })
 
 const COLUMN_GAP = 8
-const COLUMN_MIN_WIDTH = 220
-const COLUMN_MAX_PER_ROW = 4
-const COLUMN_BORDER_ALLOWANCE = 2
-const LAYOUT_SLACK = 12
-const PANEL_PADDING = 12
-const FALLBACK_COLUMN_WIDTH = "48%"
-const FALLBACK_COLUMNS_PER_ROW = 2
-const COMPACT_MAX_WIDTH =
-    COLUMN_MIN_WIDTH * 2 + COLUMN_GAP + COLUMN_BORDER_ALLOWANCE * 2 + PANEL_PADDING * 2 + LAYOUT_SLACK
+const COLUMN_WIDTH = 230
+const COMPACT_MAX_WIDTH = 488
 
 const TASK_ACTION_LABELS = Object.freeze({
     show: "Show detail",
@@ -291,21 +284,19 @@ function riskRole(risk) {
     return "neutral"
 }
 
-/**
- * Map semantic risk roles onto the host Psychoscript text palette. The host
- * palette exposes only `status-danger`, `text-base`, and `text-weak`, so the
- * positive info/success roles share `text-base` while unknown/neutral risks
- * use `text-weak`. Cards and detail rows always render the exact risk label,
- * keeping collapsed tones distinguishable without hard-coded hex colors.
- */
+// Semantic risk tokens match the pre-rewrite GUI palette: danger, info,
+// success, and neutral each keep a distinct color, with CSS variable fallbacks
+// and fixed fallback values for hosts that resolve raw colors directly.
 function riskColor(risk) {
     switch (riskRole(risk)) {
         case "danger":
-            return "status-danger"
-        case "neutral":
-            return "text-weak"
+            return "var(--text-danger, #e06c75)"
+        case "info":
+            return "var(--text-link, #4da3ff)"
+        case "success":
+            return "var(--text-success, #98c379)"
         default:
-            return "text-base"
+            return "var(--text-weak, #888)"
     }
 }
 
@@ -651,6 +642,7 @@ function detailModel(detail, tasks) {
         statusLine: task ? `${task.status} · P${task.priority} · ${task.size || "?"}/${task.risk || "?"}` : "",
         reviewSummary: task ? detailReviewSummary(task) : "",
         riskColor: task ? riskColor(task.risk) : "text-base",
+        statusColor: task ? statusTone(task.status) : "text-base",
         metaGroups,
         meta: metaGroups.flatMap((group) => group.rows),
         sections,
@@ -701,30 +693,9 @@ function initialBoardState() {
     }
 }
 
-function boardLayout(state, compact) {
+function boardLayout(state) {
     const width = Number.isFinite(state.width) && state.width > 0 ? state.width : 0
-    if (compact) {
-        return {
-            columnsPerRow: 1,
-            columnWidth: "full",
-            gap: COLUMN_GAP,
-            width: state.placement === "mobile" ? 0 : width,
-        }
-    }
-    if (!width) {
-        return {
-            columnsPerRow: FALLBACK_COLUMNS_PER_ROW,
-            columnWidth: FALLBACK_COLUMN_WIDTH,
-            gap: COLUMN_GAP,
-            width: 0,
-        }
-    }
-    const available = Math.max(width - PANEL_PADDING * 2 - LAYOUT_SLACK, 1)
-    const fit = Math.floor((available + COLUMN_GAP) / (COLUMN_MIN_WIDTH + COLUMN_GAP))
-    const columnsPerRow = Math.max(1, Math.min(COLUMN_MAX_PER_ROW, fit))
-    const usable = Math.max(available - COLUMN_GAP * (columnsPerRow - 1) - COLUMN_BORDER_ALLOWANCE * columnsPerRow, 1)
-    const columnWidth = Math.max(1, Math.floor(usable / columnsPerRow))
-    return { columnsPerRow, columnWidth, gap: COLUMN_GAP, width }
+    return { columnWidth: COLUMN_WIDTH, gap: COLUMN_GAP, width }
 }
 
 function boardModel(state, signalVersion) {
@@ -762,7 +733,7 @@ function boardModel(state, signalVersion) {
     const placement = state.placement || "side"
     const width = Number.isFinite(state.width) && state.width > 0 ? state.width : 0
     const compact = placement === "mobile" || placement === "popup" || (width > 0 && width < COMPACT_MAX_WIDTH)
-    const layout = boardLayout(state, compact)
+    const layout = boardLayout(state)
     const layoutSuffix = layout.width > 0 ? `:${layout.width}` : ""
     const detail = state.detail && state.detail.id ? detailModel(state.detail, state.tasks || []) : null
     const rules = state.rules && state.rules.open ? rulesModel(state.rules) : null
@@ -813,7 +784,7 @@ function boardModel(state, signalVersion) {
         columns,
         detail,
         rules,
-        region: detail ? "detail" : rules ? "rules" : "board",
+        region: rules ? "rules" : "board",
     }
 }
 
