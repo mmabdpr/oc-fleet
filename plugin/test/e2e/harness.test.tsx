@@ -321,14 +321,15 @@ describe("PTY control socket endpoint (state-based unit tests)", () => {
 
     it("continues after the default remover deletes an oversized temp directory", () => {
         // Arrange
-        const root = mkdtempSync(join(tmpdir(), "o-"))
-        const fallbackRoot = mkdtempSync(join(tmpdir(), "f-"))
-        const oversized = join(root, `ocf-pty-${"x".repeat(90)}`)
+        const fixtureRoot = mkdtempSync(join(tmpdir(), "ocf-pty-test-"))
+        const oversized = join(fixtureRoot, `ocf-pty-${"x".repeat(90)}`)
         mkdirSync(oversized)
         writeFileSync(join(oversized, "marker"), "content")
+        const firstRoot = join("/", "first")
+        const secondRoot = join("/", "second")
         let calls = 0
         const options: ControlDirectoryOptions = {
-            roots: [root, fallbackRoot],
+            roots: [firstRoot, secondRoot],
             createTempDirectory: (prefix) => {
                 calls += 1
                 return calls === 1 ? oversized : `${prefix}abc123`
@@ -341,13 +342,12 @@ describe("PTY control socket endpoint (state-based unit tests)", () => {
 
             // Assert
             expect(result).toEqual({
-                directory: join(fallbackRoot, "ocf-pty-abc123"),
-                socketPath: join(fallbackRoot, "ocf-pty-abc123", "control.sock"),
+                directory: join(secondRoot, "ocf-pty-abc123"),
+                socketPath: join(secondRoot, "ocf-pty-abc123", "control.sock"),
             })
             expect(existsSync(oversized)).toBe(false)
         } finally {
-            rmSync(root, { recursive: true, force: true })
-            rmSync(fallbackRoot, { recursive: true, force: true })
+            rmSync(fixtureRoot, { recursive: true, force: true })
         }
     })
 

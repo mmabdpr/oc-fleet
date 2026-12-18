@@ -540,7 +540,9 @@ describe("supervisor control channel (collaboration tests)", () => {
         // Assert
         expect(statuses).toEqual([])
     })
+})
 
+describe("supervisor control channel (true external-boundary integration tests)", () => {
     it("delivers termination commands over a real control socket", async () => {
         // Arrange
         const endpoint = createControlEndpoint(process.platform)

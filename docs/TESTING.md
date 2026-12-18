@@ -482,9 +482,12 @@ The harness lives under `plugin/test/e2e/`:
   graceful termination of a child that handles `SIGTERM` with its distinct exit
   code, forced termination of a child that ignores `SIGTERM`, termination of a
   process that stalls before writing any output after the target writes a
-  readiness marker outside the PTY, and signal termination of a process killed
-  by `SIGPIPE` on POSIX. The mapping unit tests use portable `SIGTERM` signal
-  names on every platform, while the real PTY test covers `SIGPIPE` on POSIX.
+  readiness marker outside the PTY (asserting the mapped `SIGKILL` signal exit
+  on every platform, since Node reports a successful kill as a signal exit on
+  Windows and the supervisor forwards that status), and signal termination of a
+  process killed by `SIGPIPE` on POSIX. The mapping unit tests use portable
+  `SIGTERM` signal names on every platform, while the real PTY test covers
+  `SIGPIPE` on POSIX.
   These thin adapter tests keep the owned adapters covered on every platform,
   including where the full TUI fixture suite is skipped.
 - `harness.test.tsx` contains state-based unit tests for input encoding
@@ -495,14 +498,20 @@ The harness lives under `plugin/test/e2e/`:
   directory under a unique test-owned root through the default remover),
   terminal exit status mapping, supervisor configuration and exit status
   parsing, control-command mapping, and the board data port.
-  `supervisor.test.tsx` contains collaboration tests for the supervisor control
-  channel (including bind failure, connection loss, status parsing, and
-  disposal), the supervised child adapter (including spawn-error mapping),
+  `supervisor.test.tsx` contains contract tests for the socket peer fixture;
+  collaboration tests for the supervisor control channel (including bind
+  failure through the injected server factory, connection loss, status parsing,
+  and disposal), the supervised child adapter (including spawn-error mapping),
   runtime wiring, and the process loop (including status reporting and the
-  deterministic regression where the child exits during signal delivery), plus
-  true external-boundary integration tests for the real control socket,
-  control-data flush, socket bind failure, environment removal, spawn failure,
-  child termination, and a kill after child exit. The real socket tests use the
+  deterministic regression where the child exits during signal delivery); and
+  true external-boundary integration tests for the real control socket and
+  supervisor control client. The real-socket channel cases (delivering a
+  termination command over a real control socket and rejecting channel creation
+  when the endpoint is already bound) live in their own real-socket boundary
+  describe, separate from the collaboration tests. The real-socket integration
+  tests cover control-command delivery, control-data flush, socket bind
+  failure, environment removal, spawn failure, child termination, and a kill
+  after child exit. The real socket tests use the
   owned `fixtures/socket-peer.ts` peer adapter instead of handling `net.Socket`
   directly, and the adapter allocates its endpoint through the same bounded
   control-socket allocator as the harness, so long temp directories cannot break
