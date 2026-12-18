@@ -5,10 +5,10 @@ using OcFleet.Core;
 namespace BoardPrototype.Tests;
 
 /// <summary>
-/// CQRS and dependency-direction guardrails for the prototype's read-only
-/// client boundary. They fail if the snapshot port gains a mutation, the read
-/// adapter depends on anything except the query handler, or the owned core
-/// starts referencing a UI framework.
+/// CQRS and dependency-direction guardrails for the read-only board client
+/// boundary. They fail if an owned port gains a write operation, a read
+/// adapter depends on anything except the query handler, the client depends on
+/// concrete stores, or the owned core starts referencing a UI framework.
 /// </summary>
 public sealed class BoardPrototypeArchitectureTests
 {
@@ -33,6 +33,25 @@ public sealed class BoardPrototypeArchitectureTests
 
     // Test kind: state-based unit/microtest.
     [Fact]
+    public void DetailReadPortExposesOnlyTheReadOperation()
+    {
+        // Arrange
+        var port = typeof(IBoardTaskDetailReadPort);
+
+        // Act
+        var methods = port.GetMethods();
+        var properties = port.GetProperties();
+
+        // Assert
+        var method = Assert.Single(methods);
+        Assert.Equal("Read", method.Name);
+        Assert.Equal([typeof(string)], method.GetParameters().Select(parameter => parameter.ParameterType));
+        Assert.Equal(typeof(BoardTaskDetailSnapshot), method.ReturnType);
+        Assert.Empty(properties);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
     public void SnapshotReadAdapterDependsOnlyOnTheBoardQueryHandler()
     {
         // Arrange
@@ -47,6 +66,43 @@ public sealed class BoardPrototypeArchitectureTests
         // Assert
         Assert.Equal([typeof(BoardQueryHandler)], parameterTypes);
         Assert.Equal([typeof(IBoardSnapshotReadPort)], adapter.GetInterfaces());
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void DetailReadAdapterDependsOnlyOnTheBoardQueryHandler()
+    {
+        // Arrange
+        var adapter = typeof(BoardQueryDetailReadAdapter);
+
+        // Act
+        var constructor = Assert.Single(adapter.GetConstructors());
+        var parameterTypes = constructor.GetParameters()
+            .Select(parameter => parameter.ParameterType)
+            .ToArray();
+
+        // Assert
+        Assert.Equal([typeof(BoardQueryHandler)], parameterTypes);
+        Assert.Equal([typeof(IBoardTaskDetailReadPort)], adapter.GetInterfaces());
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void BoardClientDependsOnlyOnOwnedReadPorts()
+    {
+        // Arrange
+        var client = typeof(BoardClient);
+
+        // Act
+        var constructor = Assert.Single(client.GetConstructors());
+        var parameterTypes = constructor.GetParameters()
+            .Select(parameter => parameter.ParameterType)
+            .ToArray();
+
+        // Assert
+        Assert.Equal(
+            [typeof(IBoardSnapshotReadPort), typeof(IBoardTaskDetailReadPort)],
+            parameterTypes);
     }
 
     // Test kind: state-based unit/microtest.

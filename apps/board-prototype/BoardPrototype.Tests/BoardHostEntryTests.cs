@@ -27,6 +27,7 @@ public sealed class BoardHostEntryTests
         Assert.Equal(Path.GetFileName(temp.Root), startup.InitialView.BoardName);
         Assert.Equal(6, startup.InitialView.Columns.Count);
         Assert.Equal(10, startup.InitialView.Columns.Sum(column => column.Count));
+        Assert.NotNull(startup.Client);
     }
 
     // Test kind: contract test.
@@ -43,9 +44,36 @@ public sealed class BoardHostEntryTests
 
         // Assert
         Assert.Null(startup.Options.Root);
-        Assert.NotNull(startup.Loader);
+        Assert.NotNull(startup.Client);
         Assert.Equal(Path.GetFileName(temp.Root), startup.InitialView.BoardName);
         Assert.Equal(10, startup.InitialView.Columns.Sum(column => column.Count));
+    }
+
+    // Test kind: contract test.
+    [Fact]
+    public void CreateAppliesInitialFilterSortAndDetailFromOptions()
+    {
+        // Arrange
+        using var temp = new TestBoardRoot();
+        temp.SeedWithFixture();
+        string[] args =
+        [
+            "--root", temp.Root,
+            "--filter", "example-task-05",
+            "--detail", "example-task-05",
+            "--sort", "title",
+            "--sort-direction", "asc",
+        ];
+
+        // Act
+        var startup = BoardHostStartup.Create(args, temp.Root);
+
+        // Assert
+        Assert.Equal("example-task-05", startup.InitialView.FilterQuery);
+        Assert.True(startup.InitialView.HasFilter);
+        Assert.Equal(1, startup.InitialView.Columns.Sum(column => column.Count));
+        Assert.Equal("example-task-05", startup.InitialView.Detail!.Id);
+        Assert.Equal("Sort: Title ↑", startup.InitialView.SortSummary);
     }
 
     // Test kind: collaboration test.
@@ -68,8 +96,8 @@ public sealed class BoardHostEntryTests
         Assert.Same(args, launcher.Args);
         Assert.NotNull(launcher.Startup);
         Assert.Equal(temp.Root, launcher.Startup!.Options.Root);
-        Assert.NotNull(launcher.Startup.Loader);
-        Assert.Equal("", error.ToString());
+        Assert.NotNull(launcher.Startup.Client);
+        Assert.Equal(string.Empty, error.ToString());
     }
 
     // Test kind: collaboration test.

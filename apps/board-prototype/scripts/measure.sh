@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Publish Release artifacts, seed a real demo SQLite board, and measure native
-# startup, idle/active memory and CPU, and artifact/runtime footprint.
+# startup, idle and 1 Hz refresh memory/CPU, and artifact/runtime footprint.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

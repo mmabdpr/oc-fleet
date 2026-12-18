@@ -3,14 +3,14 @@ using BoardPrototype.Core;
 namespace BoardPrototype.Tests;
 
 /// <summary>
-/// State-based unit tests for the pure view mapping. They assert the
-/// framework-neutral descriptors that every UI host renders.
+/// State-based unit tests for the pure view and detail mapping. They assert
+/// the framework-neutral descriptors that every UI host renders.
 /// </summary>
 public sealed class BoardViewBuilderTests
 {
     // Test kind: state-based unit/microtest.
     [Fact]
-    public void BuildMapsHeadingSummaryFooterColumnsAndCardText()
+    public void BuildMapsHeadingSummaryFooterSortStateColumnsAndCardText()
     {
         // Arrange
         var snapshot = new BoardSnapshot(
@@ -22,18 +22,13 @@ public sealed class BoardViewBuilderTests
                     "doing",
                     "DOING",
                     [
-                        new BoardCardSnapshot(
+                        Card(
                             "sample-task-01",
                             "Ship the prototype",
-                            "M",
-                            "risky",
-                            Priority: 12,
-                            Approvals: 1,
-                            ReviewCount: 2,
-                            Dependencies: ["sample-task-09", "sample-task-10"],
-                            BlockedReason: "waiting on review",
-                            LeaseExpired: true,
-                            Unmerged: true),
+                            dependencies: ["sample-task-09", "sample-task-10"],
+                            blockedReason: "waiting on review",
+                            leaseExpired: true,
+                            unmerged: true),
                     ]),
                 new BoardColumnSnapshot("ready", "READY", []),
             ]);
@@ -46,12 +41,23 @@ public sealed class BoardViewBuilderTests
         Assert.Equal("demo", view.BoardName);
         Assert.Equal("Doing 1/2 · Ready 0", view.StatusLine);
         Assert.Equal("Read-only board snapshot · 1 card in 2 columns", view.Footer);
+        Assert.Equal("Sort: Last changed ↓", view.SortSummary);
+        Assert.Equal("Sync: on", view.SyncLabel);
+        Assert.True(view.SyncEnabled);
+        Assert.Equal(string.Empty, view.FilterQuery);
+        Assert.False(view.HasFilter);
+        Assert.Null(view.Error);
+        Assert.Null(view.Detail);
         Assert.Equal(2, view.Columns.Count);
 
         var doing = view.Columns[0];
         Assert.Equal("doing", doing.AccentKey);
         Assert.Equal("DOING", doing.Heading);
         Assert.Equal(1, doing.Count);
+        Assert.Equal("Changed", doing.SortShortLabel);
+        Assert.Equal("↓", doing.SortGlyph);
+        Assert.Equal(7, doing.SortOptions.Count);
+        Assert.Equal("updated", Assert.Single(doing.SortOptions, option => option.Selected).Key);
         var card = Assert.Single(doing.Cards);
         Assert.Equal("sample-task-01", card.Id);
         Assert.Equal("Ship the prototype", card.Title);
@@ -80,8 +86,8 @@ public sealed class BoardViewBuilderTests
                     "backlog",
                     "BACKLOG",
                     [
-                        new BoardCardSnapshot("sample-task-01", "First", "S", "standard", 50, 0, 1, [], null, false, false),
-                        new BoardCardSnapshot("sample-task-02", "Second", "XS", "trivial", 60, 0, 1, [], null, false, false),
+                        Card("sample-task-01", "First", priority: 50),
+                        Card("sample-task-02", "Second", priority: 60),
                     ]),
             ]);
 
@@ -96,4 +102,385 @@ public sealed class BoardViewBuilderTests
             Assert.Empty(card.Warnings);
         });
     }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void BuildFiltersCardsAndUpdatesColumnAndFooterCounts()
+    {
+        // Arrange
+        var snapshot = new BoardSnapshot(
+            "/work/demo",
+            "demo",
+            "summary",
+            [
+                new BoardColumnSnapshot(
+                    "doing",
+                    "DOING",
+                    [
+                        Card("sample-task-01", "Alpha work", owner: "worker-a"),
+                        Card("sample-task-02", "Beta work", owner: "worker-b"),
+                    ]),
+                new BoardColumnSnapshot("ready", "READY", [Card("sample-task-03", "Gamma work")]),
+            ]);
+
+        // Act
+        var view = BoardViewBuilder.Build(snapshot, BoardSortModel.Default(), " ALPHA ", null, null);
+
+        // Assert
+        Assert.Equal(" ALPHA ", view.FilterQuery);
+        Assert.True(view.HasFilter);
+        Assert.Equal("Read-only board snapshot · 1 card match 'ALPHA' of 3 in 2 columns", view.Footer);
+        Assert.Equal(1, view.Columns[0].Count);
+        Assert.Equal("sample-task-01", Assert.Single(view.Columns[0].Cards).Id);
+        Assert.Equal(0, view.Columns[1].Count);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void BuildShowsDefaultOrderWhenNoSortIsActive()
+    {
+        // Arrange
+        var snapshot = new BoardSnapshot(
+            "/work/demo",
+            "demo",
+            "summary",
+            [
+                new BoardColumnSnapshot(
+                    "doing",
+                    "DOING",
+                    [Card("b", "Second", priority: 20), Card("a", "First", priority: 10)]),
+            ]);
+        var sort = BoardSortModel.Apply(BoardSortModel.Default(), "doing", "default");
+
+        // Act
+        var view = BoardViewBuilder.Build(snapshot, sort, null, null, null);
+
+        // Assert
+        Assert.Equal("Sort: default order", view.SortSummary);
+        Assert.Equal("Sort", view.Columns[0].SortShortLabel);
+        Assert.Equal("↕", view.Columns[0].SortGlyph);
+        Assert.Equal("default", Assert.Single(view.Columns[0].SortOptions, option => option.Selected).Key);
+        Assert.Equal(["b", "a"], view.Columns[0].Cards.Select(card => card.Id));
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void BuildShowsUnsynchronizedAscendingSortAndSelectedOptions()
+    {
+        // Arrange
+        var snapshot = new BoardSnapshot(
+            "/work/demo",
+            "demo",
+            "summary",
+            [
+                new BoardColumnSnapshot(
+                    "doing",
+                    "DOING",
+                    [Card("a", "Second", priority: 20, updatedAt: "2026-01-01T09:00:00Z"), Card("b", "First", priority: 10, updatedAt: "2026-01-01T08:00:00Z")]),
+            ]);
+        var sort = BoardSortModel.Flip(BoardSortModel.ToggleSync(BoardSortModel.Default()), "doing");
+
+        // Act
+        var view = BoardViewBuilder.Build(snapshot, sort, null, null, null);
+
+        // Assert
+        Assert.Equal("Sort: Last changed ↑", view.SortSummary);
+        Assert.Equal("Sync: off", view.SyncLabel);
+        Assert.False(view.SyncEnabled);
+        Assert.Equal("Changed", view.Columns[0].SortShortLabel);
+        Assert.Equal("↑", view.Columns[0].SortGlyph);
+        Assert.Equal("updated", Assert.Single(view.Columns[0].SortOptions, option => option.Selected).Key);
+        Assert.Equal(["b", "a"], view.Columns[0].Cards.Select(card => card.Id));
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void BuildLeavesNoSelectedOptionWhenSharedSortIsNotAllowedForColumn()
+    {
+        // Arrange
+        var snapshot = new BoardSnapshot(
+            "/work/demo",
+            "demo",
+            "summary",
+            [
+                new BoardColumnSnapshot("backlog", "BACKLOG", [Card("a", "One")]),
+            ]);
+        var sort = BoardSortModel.Apply(BoardSortModel.Default(), "doing", "completed");
+
+        // Act
+        var view = BoardViewBuilder.Build(snapshot, sort, null, null, null);
+
+        // Assert
+        Assert.Equal("Done", view.Columns[0].SortShortLabel);
+        Assert.DoesNotContain(view.Columns[0].SortOptions, option => option.Selected);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void BuildPreservesTheErrorTextWhenPresent()
+    {
+        // Arrange
+        var snapshot = new BoardSnapshot("/work/demo", "demo", "summary", []);
+
+        // Act
+        var view = BoardViewBuilder.Build(snapshot, BoardSortModel.Default(), null, null, "board unavailable");
+
+        // Assert
+        Assert.Equal("board unavailable", view.Error);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void BuildNormalizesBlankErrorsToNull(string? error)
+    {
+        // Arrange
+        var snapshot = new BoardSnapshot("/work/demo", "demo", "summary", []);
+
+        // Act
+        var view = BoardViewBuilder.Build(snapshot, BoardSortModel.Default(), null, null, error);
+
+        // Assert
+        Assert.Null(view.Error);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void BuildRejectsNullSnapshot()
+    {
+        // Arrange
+        BoardSnapshot snapshot = null!;
+
+        // Act
+        var exception = Record.Exception(() => BoardViewBuilder.Build(snapshot));
+
+        // Assert
+        Assert.IsType<ArgumentNullException>(exception);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void BuildRejectsNullSortState()
+    {
+        // Arrange
+        var snapshot = new BoardSnapshot("/work/demo", "demo", "summary", []);
+        BoardSortState sort = null!;
+
+        // Act
+        var exception = Record.Exception(
+            () => BoardViewBuilder.Build(snapshot, sort, null, null, null));
+
+        // Assert
+        Assert.IsType<ArgumentNullException>(exception);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void BuildDetailMapsFieldsAndAllOptionalSections()
+    {
+        // Arrange
+        var snapshot = new BoardSnapshot("/work/demo", "demo", "summary", []);
+        var detail = new BoardTaskDetailSnapshot(
+            "sample-task-01",
+            "Sample detail task",
+            "review",
+            "M",
+            "risky",
+            7,
+            "sample-task-00",
+            "worker-a",
+            "2026-01-01T12:00:00Z",
+            "2026-01-01T08:00:00Z",
+            "2026-01-01T12:00:00Z",
+            "2026-01-01T11:00:00Z",
+            "2026-01-01T11:05:00Z",
+            "org/repo#7",
+            "fleet/sample-task-01",
+            2,
+            "waiting on review",
+            "Acceptance text",
+            "Checkpoint text",
+            "Body text",
+            ["sample-task-02"],
+            [new BoardTaskLinkSnapshot("sample-task-11", "Child task", "ready")],
+            [
+                new BoardReviewSnapshot("APPROVE", "primary", "2026-01-01T10:00:00Z", "looks good", "none"),
+                new BoardReviewSnapshot("BLOCK", "secondary", "2026-01-01T10:30:00Z", "needs work", ""),
+            ],
+            [new BoardVerificationSnapshot("PASS", "2026-01-01T10:45:00Z", "checks passed")],
+            [new BoardAttachmentSnapshot("shot.png", "image/png", 42, ".fleet/attachments/T-0001/A-0001/shot.png")],
+            [
+                new BoardActivitySnapshot("review", "actor", "2026-01-01T10:00:00Z", "{\"verdict\":\"APPROVE\"}"),
+                new BoardActivitySnapshot("status", null, "2026-01-01T09:00:00Z", null),
+            ],
+            new BoardDeliverySnapshot(
+                PullRequestNumber: 12,
+                Url: "https://example.test/pr/12",
+                Branch: "fleet/sample-task-01",
+                ChecksState: "success",
+                ChecksPassing: 3,
+                ChecksTotal: 3,
+                ReviewState: "approved",
+                Mergeable: "MERGEABLE",
+                Merged: true));
+
+        // Act
+        var view = BoardViewBuilder.Build(snapshot, BoardSortModel.Default(), null, detail, null);
+
+        // Assert
+        var rendered = Assert.IsType<BoardTaskDetailView>(view.Detail);
+        Assert.Equal("sample-task-01", rendered.Id);
+        Assert.Equal("review", rendered.Status);
+        Assert.Equal("Sample detail task", rendered.Title);
+        Assert.Equal(
+            [
+                ("Priority", "P7"),
+                ("Size", "M"),
+                ("Risk", "risky"),
+                ("Parent", "sample-task-00"),
+                ("Owner", "worker-a"),
+                ("Lease", "2026-01-01 12:00:00"),
+                ("Created", "2026-01-01 08:00:00"),
+                ("Updated", "2026-01-01 12:00:00"),
+                ("Completed", "2026-01-01 11:00:00"),
+                ("Integrated", "2026-01-01 11:05:00"),
+                ("Sync", "org/repo#7"),
+                ("Branch", "fleet/sample-task-01"),
+                ("Attempts", "2"),
+            ],
+            rendered.Fields.Select(field => (field.Label, field.Value)));
+        Assert.Equal(
+            [
+                "blocked",
+                "acceptance",
+                "checkpoint",
+                "description",
+                "attachments",
+                "dependencies",
+                "children",
+                "reviews",
+                "verification",
+                "sync",
+                "delivery",
+                "activity",
+            ],
+            rendered.Sections.Select(section => section.Key));
+        var sections = rendered.Sections.ToDictionary(section => section.Key, StringComparer.Ordinal);
+        Assert.Equal(["waiting on review"], sections["blocked"].Lines);
+        Assert.Equal(["Acceptance text"], sections["acceptance"].Lines);
+        Assert.Equal(["Checkpoint text"], sections["checkpoint"].Lines);
+        Assert.Equal(["Body text"], sections["description"].Lines);
+        Assert.Equal(
+            ["shot.png · image/png · 42 bytes · .fleet/attachments/T-0001/A-0001/shot.png"],
+            sections["attachments"].Lines);
+        Assert.Equal(["depends on sample-task-02"], sections["dependencies"].Lines);
+        Assert.Equal(["sample-task-11 · ready · Child task"], sections["children"].Lines);
+        Assert.Equal(
+            [
+                "APPROVE · primary · 2026-01-01T10:00:00Z · looks good",
+                "findings: none",
+                "BLOCK · secondary · 2026-01-01T10:30:00Z · needs work",
+            ],
+            sections["reviews"].Lines);
+        Assert.Equal(
+            ["PASS · 2026-01-01T10:45:00Z · checks passed"],
+            sections["verification"].Lines);
+        Assert.Equal(["org/repo#7"], sections["sync"].Lines);
+        Assert.Equal(
+            ["PR/MR #12 · https://example.test/pr/12 · branch fleet/sample-task-01 · checks 3/3 success · review approved · mergeable MERGEABLE · merged"],
+            sections["delivery"].Lines);
+        Assert.Equal(
+            [
+                "review · actor · 2026-01-01T10:00:00Z · {\"verdict\":\"APPROVE\"}",
+                "status · system · 2026-01-01T09:00:00Z",
+            ],
+            sections["activity"].Lines);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void BuildDetailUsesDashesAndSkipsOptionalSectionsAndMinimalDelivery()
+    {
+        // Arrange
+        var snapshot = new BoardSnapshot("/work/demo", "demo", "summary", []);
+        var detail = new BoardTaskDetailSnapshot(
+            "sample-task-01",
+            "Minimal task",
+            "ready",
+            "S",
+            "standard",
+            10,
+            null,
+            null,
+            null,
+            "2026-01-01T08:00:00",
+            "2026-01-01T12:00:00",
+            null,
+            null,
+            null,
+            null,
+            0,
+            "   ",
+            " ",
+            "",
+            "\t",
+            [],
+            [],
+            [],
+            [],
+            [],
+            [],
+            new BoardDeliverySnapshot(null, null, "main", "pending", 0, 0, "pending", null, false));
+
+        // Act
+        var view = BoardViewBuilder.Build(snapshot, BoardSortModel.Default(), null, detail, null);
+
+        // Assert
+        var rendered = Assert.IsType<BoardTaskDetailView>(view.Detail);
+        var fields = rendered.Fields.ToDictionary(field => field.Label, field => field.Value, StringComparer.Ordinal);
+        Assert.Equal("—", fields["Parent"]);
+        Assert.Equal("—", fields["Owner"]);
+        Assert.Equal("—", fields["Lease"]);
+        Assert.Equal("2026-01-01 08:00:00", fields["Created"]);
+        Assert.Equal("2026-01-01 12:00:00", fields["Updated"]);
+        Assert.Equal("—", fields["Completed"]);
+        Assert.Equal("—", fields["Integrated"]);
+        Assert.Equal("—", fields["Sync"]);
+        Assert.Equal("—", fields["Branch"]);
+        Assert.Equal("0", fields["Attempts"]);
+        var delivery = Assert.Single(rendered.Sections);
+        Assert.Equal("delivery", delivery.Key);
+        Assert.Equal(["branch main · checks 0/0 pending · review pending · unmerged"], delivery.Lines);
+    }
+
+    private static BoardCardSnapshot Card(
+        string id,
+        string title,
+        int priority = 12,
+        string? owner = null,
+        string? blockedReason = null,
+        IReadOnlyList<string>? dependencies = null,
+        bool leaseExpired = false,
+        bool unmerged = false,
+        string updatedAt = "2026-01-01T12:00:00Z") =>
+        new(
+            id,
+            title,
+            "M",
+            "risky",
+            priority,
+            1,
+            2,
+            dependencies ?? [],
+            blockedReason,
+            leaseExpired,
+            unmerged,
+            owner,
+            [],
+            "2026-01-01T08:00:00Z",
+            updatedAt,
+            null,
+            null);
 }

@@ -1,12 +1,14 @@
 using BoardPrototype.Core;
+using Microsoft.Data.Sqlite;
+using OcFleet.Core;
 
 namespace BoardPrototype.Tests;
 
 /// <summary>
 /// Contract tests for the read-only composition root. They assemble the real
-/// SQLite board source, query handler, snapshot adapter, loader, and view
-/// builder, then assert the view semantics and that opening/loading the board
-/// leaves every file in the board directory byte-identical.
+/// SQLite board source, query handler, adapters, and client, then assert the
+/// view semantics, detail semantics, explicit schema dependency, and that
+/// loading a current-schema board leaves every file byte-identical.
 /// </summary>
 public sealed class BoardReadCompositionContractTests
 {
@@ -19,7 +21,7 @@ public sealed class BoardReadCompositionContractTests
         temp.SeedWithFixture();
 
         // Act
-        var view = BoardReadComposition.Create(temp.Root).Loader.Load();
+        var view = BoardReadComposition.Create(temp.Root).Client.LoadInitial();
 
         // Assert
         Assert.Equal(Path.GetFileName(temp.Root), view.BoardName);
@@ -46,11 +48,78 @@ public sealed class BoardReadCompositionContractTests
         var before = temp.DirectorySnapshot();
 
         // Act
-        var view = BoardReadComposition.Create(temp.Root).Loader.Load();
+        var view = BoardReadComposition.Create(temp.Root).Client.LoadInitial();
 
         // Assert
         Assert.Equal(10, view.Columns.Sum(column => column.Count));
         Assert.Equal(before, temp.DirectorySnapshot());
+    }
+
+    // Test kind: contract test.
+    [Fact]
+    public void OpenDetailProjectsTheFixtureTaskAndLeavesFilesByteIdentical()
+    {
+        // Arrange
+        using var temp = new TestBoardRoot();
+        temp.SeedWithFixture();
+        var client = BoardReadComposition.Create(temp.Root).Client;
+        _ = client.LoadInitial();
+        var before = temp.DirectorySnapshot();
+
+        // Act
+        var view = client.OpenDetail("example-task-05");
+
+        // Assert
+        Assert.Equal("example-task-05", view.Detail!.Id);
+        Assert.Equal("review", view.Detail.Status);
+        Assert.Contains(view.Detail.Sections, section => section.Key == "reviews");
+        Assert.Equal(before, temp.DirectorySnapshot());
+    }
+
+    // Test kind: contract test.
+    [Fact]
+    public void CreateOnEmptyRootThrowsWithoutCreatingBoardFiles()
+    {
+        // Arrange
+        using var temp = new TestBoardRoot();
+        var before = temp.DirectorySnapshot();
+
+        // Act
+        var exception = Record.Exception(() => BoardReadComposition.Create(temp.Root));
+
+        // Assert
+        var failure = Assert.IsType<FleetException>(exception);
+        Assert.Contains("no fleet board", failure.Message, StringComparison.Ordinal);
+        Assert.Equal(before, temp.DirectorySnapshot());
+    }
+
+    // Test kind: contract test.
+    [Fact]
+    public void CreateOnAnOlderSchemaReconcilesTheExplicitCoreSchemaDependency()
+    {
+        // Arrange
+        using var temp = new TestBoardRoot();
+        temp.SeedWithFixture();
+        using (var connection = new SqliteConnection($"Data Source={FleetRoot.BoardPath(temp.Root)}"))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "DROP TABLE \"attachments\"; DROP INDEX IF EXISTS \"idx_attachments_task\";";
+            command.ExecuteNonQuery();
+        }
+
+        // Act
+        var view = BoardReadComposition.Create(temp.Root).Client.LoadInitial();
+
+        // Assert
+        Assert.Equal(10, view.Columns.Sum(column => column.Count));
+        using (var connection = new SqliteConnection($"Data Source={FleetRoot.BoardPath(temp.Root)}"))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'attachments';";
+            Assert.Equal(1L, Convert.ToInt64(command.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture));
+        }
     }
 
     // Test kind: state-based unit/microtest.

@@ -21,7 +21,7 @@ public static class BoardProjection
         (TaskStatus.Done, "DONE"),
     ];
 
-    public static BoardSnapshot Create(BoardStatus status, IReadOnlyList<BoardTask> tasks)
+    public static BoardSnapshot Create(BoardStatus status, IReadOnlyList<FleetTask> tasks)
     {
         ArgumentNullException.ThrowIfNull(status);
         ArgumentNullException.ThrowIfNull(tasks);
@@ -61,7 +61,7 @@ public static class BoardProjection
         return string.IsNullOrWhiteSpace(name) ? root : name;
     }
 
-    private static BoardCardSnapshot Card(BoardTask task, TaskStatus columnStatus) =>
+    private static BoardCardSnapshot Card(FleetTask task, TaskStatus columnStatus) =>
         new(
             task.Id,
             task.Title,
@@ -73,5 +73,89 @@ public static class BoardProjection
             task.Deps.ToArray(),
             columnStatus == TaskStatus.Blocked ? task.BlockedReason : null,
             task.LeaseExpired,
-            columnStatus == TaskStatus.Done && task.IntegratedAt is null);
+            columnStatus == TaskStatus.Done && task.IntegratedAt is null,
+            task.Owner,
+            task.Touches.ToArray(),
+            task.CreatedAt,
+            task.UpdatedAt,
+            task.CompletedAt,
+            task.StartedAt);
+}
+
+/// <summary>
+/// Pure projection from a core task detail query result to the framework-neutral
+/// detail snapshot. It keeps UI-facing fields only and never exposes provider or
+/// model identifiers.
+/// </summary>
+public static class BoardDetailProjection
+{
+    public static BoardTaskDetailSnapshot Create(FleetTask task)
+    {
+        ArgumentNullException.ThrowIfNull(task);
+
+        return new BoardTaskDetailSnapshot(
+            task.Id,
+            task.Title,
+            task.Status.ToDb(),
+            task.Size.ToDb(),
+            task.Risk.ToDb(),
+            task.Priority,
+            task.ParentId,
+            task.Owner,
+            task.LeaseUntil,
+            task.CreatedAt,
+            task.UpdatedAt,
+            task.CompletedAt,
+            task.IntegratedAt,
+            task.SyncReference,
+            task.Branch,
+            task.Attempts,
+            task.BlockedReason,
+            task.Acceptance,
+            task.Checkpoint,
+            task.Body,
+            task.Deps.ToArray(),
+            (task.Children ?? []).Select(child => new BoardTaskLinkSnapshot(
+                child.Id,
+                child.Title,
+                child.Status.ToDb())).ToArray(),
+            (task.Reviews ?? []).Select(review => new BoardReviewSnapshot(
+                review.Verdict.ToDb(),
+                review.ModelFamily,
+                review.At,
+                review.Summary,
+                review.Findings)).ToArray(),
+            (task.Verifications ?? []).Select(verification => new BoardVerificationSnapshot(
+                verification.Status.ToDb(),
+                verification.At,
+                verification.Evidence)).ToArray(),
+            (task.Attachments ?? []).Select(attachment => new BoardAttachmentSnapshot(
+                attachment.DisplayName,
+                attachment.MediaType,
+                attachment.ByteSize,
+                attachment.StoragePath)).ToArray(),
+            (task.Events ?? [])
+                .TakeLast(20)
+                .Reverse()
+                .Select(activity => new BoardActivitySnapshot(
+                    activity.Kind,
+                    activity.Actor,
+                    activity.At,
+                    activity.Data.ValueKind == System.Text.Json.JsonValueKind.Undefined
+                        ? null
+                        : activity.Data.GetRawText()))
+                .ToArray(),
+            task.Delivery is { } delivery
+                ? new BoardDeliverySnapshot(
+                    delivery.PullRequestNumber,
+                    delivery.Url,
+                    delivery.Branch,
+                    delivery.ChecksState,
+                    delivery.ChecksPassing,
+                    delivery.ChecksTotal,
+                    delivery.ReviewState,
+                    delivery.Mergeable,
+                    delivery.Merged)
+                : null);
+    }
 }

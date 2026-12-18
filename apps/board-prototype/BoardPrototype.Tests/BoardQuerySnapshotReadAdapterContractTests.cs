@@ -1,13 +1,14 @@
 using BoardPrototype.Core;
 using OcFleet.Core;
+using TaskStatus = OcFleet.Core.TaskStatus;
 
 namespace BoardPrototype.Tests;
 
 /// <summary>
-/// Contract tests for the production snapshot read adapter. They compose the
-/// real core SQLite board, the real board read adapter, the query handler, and
-/// the prototype adapter, then assert the semantic snapshot the native UI
-/// relies on.
+/// Contract tests for the production snapshot and detail read adapters. They
+/// compose the real core SQLite board, the real board read adapter, the query
+/// handler, and the owned adapters, then assert the semantic projections the
+/// native UI relies on.
 /// </summary>
 public sealed class BoardQuerySnapshotReadAdapterContractTests
 {
@@ -26,6 +27,7 @@ public sealed class BoardQuerySnapshotReadAdapterContractTests
             Size = TaskSize.S,
             Risk = TaskRisk.Standard,
             Priority = 10,
+            Touches = ["apps/board"],
         });
         var blocked = board.AddTask(new AddTaskRequest
         {
@@ -71,6 +73,9 @@ public sealed class BoardQuerySnapshotReadAdapterContractTests
         Assert.Equal(0, readyCard.Approvals);
         Assert.Equal(1, readyCard.ReviewCount);
         Assert.Empty(readyCard.Dependencies);
+        Assert.Equal(["apps/board"], readyCard.Touches);
+        Assert.False(string.IsNullOrWhiteSpace(readyCard.CreatedAt));
+        Assert.False(string.IsNullOrWhiteSpace(readyCard.UpdatedAt));
 
         var blockedCard = Assert.Single(snapshot.Columns[3].Cards);
         Assert.Equal(blocked.Id, blockedCard.Id);
@@ -124,6 +129,106 @@ public sealed class BoardQuerySnapshotReadAdapterContractTests
 
         // Assert
         Assert.Equal("Read-only task", Assert.Single(snapshot.Columns[4].Cards).Title);
+        Assert.Equal(before, temp.Snapshot());
+    }
+
+    // Test kind: contract test.
+    [Fact]
+    public void DetailAdapterProjectsTheRealTaskDetailThroughTheQueryHandler()
+    {
+        // Arrange
+        using var temp = new TempBoard();
+        var board = temp.Open();
+        var task = board.AddTask(new AddTaskRequest
+        {
+            Title = "Detail contract task",
+            Acceptance = "Detail shows acceptance.",
+            Ready = true,
+            Size = TaskSize.M,
+            Risk = TaskRisk.Risky,
+            Priority = 7,
+            Touches = ["apps/board"],
+        });
+        var store = new SqliteBoardStore(temp.Root);
+        using (var database = store.Create())
+        {
+            var entity = database.Tasks.Single(item => item.Id == task.Id);
+            entity.Status = TaskStatus.Doing;
+            entity.Owner = "worker-a";
+            entity.Attempts = 1;
+            database.SaveChanges();
+        }
+
+        _ = board.Checkpoint(task.Id, "checkpoint note", "next step");
+        using (var database = store.Create())
+        {
+            var entity = database.Tasks.Single(item => item.Id == task.Id);
+            entity.Status = TaskStatus.Review;
+            database.SaveChanges();
+        }
+
+        _ = board.RecordReview(
+            task.Id,
+            "primary",
+            ReviewVerdict.Approve,
+            modelId: null,
+            summary: "looks good",
+            findings: "none");
+        var attachment = board.AddAttachment(new AddAttachmentRequest
+        {
+            TaskId = task.Id,
+            FileName = "note.txt",
+            MediaType = "text/plain",
+            Content = "hello"u8.ToArray(),
+        });
+        var adapter = new BoardQueryDetailReadAdapter(
+            new BoardQueryHandler(new FleetBoardReadAdapter(board)));
+
+        // Act
+        var detail = adapter.Read(task.Id);
+
+        // Assert
+        Assert.Equal(task.Id, detail.Id);
+        Assert.Equal("Detail contract task", detail.Title);
+        Assert.Equal("review", detail.Status);
+        Assert.Equal("M", detail.Size);
+        Assert.Equal("risky", detail.Risk);
+        Assert.Equal(7, detail.Priority);
+        Assert.Equal("worker-a", detail.Owner);
+        Assert.Equal("Detail shows acceptance.", detail.Acceptance);
+        Assert.Contains("checkpoint note", detail.Checkpoint, StringComparison.Ordinal);
+        Assert.Null(detail.Branch);
+        Assert.Equal(1, detail.Attempts);
+        var review = Assert.Single(detail.Reviews);
+        Assert.Equal("APPROVE", review.Verdict);
+        Assert.Equal("primary", review.ModelFamily);
+        Assert.Equal("looks good", review.Summary);
+        Assert.Equal("none", review.Findings);
+        var stored = Assert.Single(detail.Attachments);
+        Assert.Equal(attachment.DisplayName, stored.DisplayName);
+        Assert.Equal("text/plain", stored.MediaType);
+        Assert.Equal(5, stored.ByteSize);
+        Assert.NotEmpty(detail.Activity);
+        Assert.Null(detail.Delivery);
+    }
+
+    // Test kind: contract test.
+    [Fact]
+    public void DetailAdapterMissingTaskFailsWithoutChangingBoardFiles()
+    {
+        // Arrange
+        using var temp = new TempBoard();
+        var board = temp.Open();
+        _ = board.AddTask(new AddTaskRequest { Title = "Existing task", Size = TaskSize.Xs });
+        var adapter = new BoardQueryDetailReadAdapter(
+            new BoardQueryHandler(new FleetBoardReadAdapter(board)));
+        var before = temp.Snapshot();
+
+        // Act
+        var exception = Record.Exception(() => adapter.Read("missing-task"));
+
+        // Assert
+        Assert.IsType<FleetException>(exception);
         Assert.Equal(before, temp.Snapshot());
     }
 

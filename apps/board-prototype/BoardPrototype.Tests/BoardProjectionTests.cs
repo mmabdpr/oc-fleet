@@ -6,8 +6,8 @@ namespace BoardPrototype.Tests;
 
 /// <summary>
 /// State-based unit tests for the pure board projection. They pin the column
-/// order, summary line, subject derivation, and card mapping that every host
-/// relies on.
+/// order, summary line, subject derivation, card mapping, and detail mapping
+/// that every host relies on.
 /// </summary>
 public sealed class BoardProjectionTests
 {
@@ -17,9 +17,9 @@ public sealed class BoardProjectionTests
     {
         // Arrange
         var status = Status();
-        BoardTask[] tasks =
+        FleetTask[] tasks =
         [
-            Card("sample-task-01", TaskStatus.Doing, priority: 10),
+            Card("sample-task-01", TaskStatus.Doing, priority: 10, owner: "worker-a", touches: ["apps/board"]),
             Card("sample-task-02", TaskStatus.Ready, priority: 20),
             Card("sample-task-04", TaskStatus.Ready, priority: 40),
             Card("sample-task-03", TaskStatus.Review, priority: 15),
@@ -49,6 +49,14 @@ public sealed class BoardProjectionTests
             [1, 2, 1, 1, 1, 2],
             snapshot.Columns.Select(column => column.Cards.Count));
 
+        var doing = Assert.Single(snapshot.Columns[0].Cards);
+        Assert.Equal("worker-a", doing.Owner);
+        Assert.Equal(["apps/board"], doing.Touches);
+        Assert.Equal("2026-01-01T08:00:00Z", doing.CreatedAt);
+        Assert.Equal("2026-01-01T12:00:00Z", doing.UpdatedAt);
+        Assert.Null(doing.CompletedAt);
+        Assert.Equal("2026-01-01T08:05:00Z", doing.StartedAt);
+
         var ready = snapshot.Columns[1].Cards;
         Assert.Equal(["sample-task-02", "sample-task-04"], ready.Select(card => card.Id));
         Assert.Equal("Ready task", ready[0].Title);
@@ -61,6 +69,7 @@ public sealed class BoardProjectionTests
         Assert.Null(ready[0].BlockedReason);
         Assert.False(ready[0].LeaseExpired);
         Assert.False(ready[0].Unmerged);
+        Assert.Null(ready[0].StartedAt);
 
         var blocked = Assert.Single(snapshot.Columns[3].Cards);
         Assert.Equal("waiting on review", blocked.BlockedReason);
@@ -80,7 +89,7 @@ public sealed class BoardProjectionTests
     {
         // Arrange
         var status = Status();
-        BoardTask[] tasks = [Card("sample-task-01", TaskStatus.Ready, priority: 10, blockedReason: "stale reason")];
+        FleetTask[] tasks = [Card("sample-task-01", TaskStatus.Ready, priority: 10, blockedReason: "stale reason")];
 
         // Act
         var snapshot = BoardProjection.Create(status, tasks);
@@ -141,6 +150,191 @@ public sealed class BoardProjectionTests
         Assert.Equal("/", fallback);
     }
 
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void DetailProjectionMapsCompleteTaskReadModels()
+    {
+        // Arrange
+        var events = Enumerable.Range(1, 22)
+            .Select(index => new TaskEventRecord
+            {
+                Id = index,
+                At = $"2026-01-01T12:{index:00}:00Z",
+                Kind = "event-" + index.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                Actor = index == 22 ? null : "actor",
+                Data = System.Text.Json.JsonElement.Parse("{\"n\":1}"),
+            })
+            .ToArray();
+        var task = FullTask() with
+        {
+            ParentId = "sample-task-00",
+            Children = [new FleetTaskLink { Id = "sample-task-11", Title = "Child task", Status = TaskStatus.Ready }],
+            Reviews =
+            [
+                new ReviewRecord
+                {
+                    Id = 1,
+                    TaskId = "sample-task-01",
+                    At = "2026-01-01T10:00:00Z",
+                    ModelFamily = "primary",
+                    Verdict = ReviewVerdict.Approve,
+                    Summary = "looks good",
+                    Findings = "none",
+                },
+            ],
+            Verifications =
+            [
+                new VerificationRecord
+                {
+                    Id = 1,
+                    TaskId = "sample-task-01",
+                    At = "2026-01-01T10:30:00Z",
+                    Status = VerificationStatus.Pass,
+                    Evidence = "checks passed",
+                },
+            ],
+            Attachments =
+            [
+                new FleetAttachment
+                {
+                    Id = "A-0001",
+                    TaskId = "sample-task-01",
+                    OriginalFileName = "shot.png",
+                    DisplayName = "shot.png",
+                    MediaType = "image/png",
+                    ByteSize = 42,
+                    Sha256 = "abc",
+                    CreatedAt = "2026-01-01T11:00:00Z",
+                    StoragePath = ".fleet/attachments/T-0001/A-0001/shot.png",
+                },
+            ],
+            Events = events,
+            Delivery = new DeliveryRecord
+            {
+                TaskId = "sample-task-01",
+                Branch = "fleet/sample-task-01",
+                PullRequestNumber = 12,
+                Url = "https://example.test/pr/12",
+                ChecksState = "success",
+                ChecksTotal = 3,
+                ChecksPassing = 3,
+                ReviewState = "approved",
+                Mergeable = "MERGEABLE",
+                Merged = true,
+            },
+        };
+
+        // Act
+        var detail = BoardDetailProjection.Create(task);
+
+        // Assert
+        Assert.Equal("sample-task-01", detail.Id);
+        Assert.Equal("Sample task", detail.Title);
+        Assert.Equal("review", detail.Status);
+        Assert.Equal("S", detail.Size);
+        Assert.Equal("standard", detail.Risk);
+        Assert.Equal(10, detail.Priority);
+        Assert.Equal("sample-task-00", detail.ParentId);
+        Assert.Equal("worker-a", detail.Owner);
+        Assert.Equal("2026-01-01T12:00:00Z", detail.LeaseUntil);
+        Assert.Equal("2026-01-01T08:00:00Z", detail.CreatedAt);
+        Assert.Equal("2026-01-01T12:00:00Z", detail.UpdatedAt);
+        Assert.Equal("2026-01-01T11:00:00Z", detail.CompletedAt);
+        Assert.Equal("2026-01-01T11:05:00Z", detail.IntegratedAt);
+        Assert.Equal("org/repo#7", detail.SyncReference);
+        Assert.Equal("fleet/sample-task-01", detail.Branch);
+        Assert.Equal(2, detail.Attempts);
+        Assert.Equal("waiting", detail.BlockedReason);
+        Assert.Equal("Acceptance text", detail.Acceptance);
+        Assert.Equal("Checkpoint text", detail.Checkpoint);
+        Assert.Equal("Body text", detail.Body);
+        Assert.Equal(["sample-task-02"], detail.Dependencies);
+        var child = Assert.Single(detail.Children);
+        Assert.Equal(("sample-task-11", "Child task", "ready"), (child.Id, child.Title, child.Status));
+        var review = Assert.Single(detail.Reviews);
+        Assert.Equal(("APPROVE", "primary", "looks good", "none"), (review.Verdict, review.ModelFamily, review.Summary, review.Findings));
+        var verification = Assert.Single(detail.Verifications);
+        Assert.Equal(("PASS", "checks passed"), (verification.Status, verification.Evidence));
+        var attachment = Assert.Single(detail.Attachments);
+        Assert.Equal(("shot.png", "image/png", 42L), (attachment.DisplayName, attachment.MediaType, attachment.ByteSize));
+        Assert.Equal(20, detail.Activity.Count);
+        Assert.Equal("event-22", detail.Activity[0].Kind);
+        Assert.Equal("event-3", detail.Activity[^1].Kind);
+        Assert.NotNull(detail.Activity[0].Data);
+        Assert.Null(detail.Activity[0].Actor);
+        Assert.Equal("actor", detail.Activity[^1].Actor);
+        Assert.NotNull(detail.Delivery);
+        Assert.Equal(12, detail.Delivery!.PullRequestNumber);
+        Assert.True(detail.Delivery.Merged);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void DetailProjectionHandlesOptionalCollectionsAndUndefinedEventData()
+    {
+        // Arrange
+        var task = MinimalTask() with
+        {
+            Events =
+            [
+                new TaskEventRecord
+                {
+                    Id = 1,
+                    At = "2026-01-01T12:00:00Z",
+                    Kind = "added",
+                    Actor = "actor",
+                    Data = default,
+                },
+            ],
+        };
+
+        // Act
+        var detail = BoardDetailProjection.Create(task);
+
+        // Assert
+        Assert.Null(detail.ParentId);
+        Assert.Empty(detail.Children);
+        Assert.Empty(detail.Reviews);
+        Assert.Empty(detail.Verifications);
+        Assert.Empty(detail.Attachments);
+        Assert.Null(detail.Delivery);
+        var activity = Assert.Single(detail.Activity);
+        Assert.Null(activity.Data);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void DetailProjectionDefaultsNullOptionalCollectionsAndEvents()
+    {
+        // Arrange
+        var task = MinimalTask();
+
+        // Act
+        var detail = BoardDetailProjection.Create(task);
+
+        // Assert
+        Assert.Empty(detail.Children);
+        Assert.Empty(detail.Reviews);
+        Assert.Empty(detail.Verifications);
+        Assert.Empty(detail.Attachments);
+        Assert.Empty(detail.Activity);
+        Assert.Null(detail.Delivery);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void DetailProjectionRejectsNullTask()
+    {
+        // Arrange
+        FleetTask task = null!;
+
+        // Act
+        var exception = Record.Exception(() => BoardDetailProjection.Create(task));
+
+        // Assert
+        Assert.IsType<ArgumentNullException>(exception);
+    }
+
     private static BoardStatus Status() => new()
     {
         Root = "/work/demo-board/",
@@ -159,7 +353,7 @@ public sealed class BoardProjectionTests
         GeneratedAt = "2026-01-01T12:00:00Z",
     };
 
-    private static BoardTask Card(
+    private static FleetTask Card(
         string id,
         TaskStatus status,
         int priority,
@@ -168,20 +362,72 @@ public sealed class BoardProjectionTests
         bool leaseExpired = false,
         string? integratedAt = null,
         int approvals = 0,
-        int reviewCount = 1) =>
-        new(
-            id,
-            status == TaskStatus.Blocked ? "Blocked task" : "Ready task",
-            status,
-            TaskSize.S,
-            TaskRisk.Standard,
-            priority,
-            approvals,
-            reviewCount,
-            deps ?? [],
-            blockedReason,
-            leaseExpired,
-            integratedAt is null ? null : DateTimeOffset.Parse(integratedAt, System.Globalization.CultureInfo.InvariantCulture),
-            null,
-            "2026-01-01T12:00:00Z");
+        int reviewCount = 1,
+        string? owner = null,
+        IReadOnlyList<string>? touches = null) =>
+        MinimalTask() with
+        {
+            Id = id,
+            Title = status == TaskStatus.Blocked ? "Blocked task" : "Ready task",
+            Status = status,
+            Size = TaskSize.S,
+            Risk = TaskRisk.Standard,
+            Priority = priority,
+            Approvals = approvals,
+            ReviewCount = reviewCount,
+            Deps = deps ?? [],
+            BlockedReason = blockedReason,
+            LeaseExpired = leaseExpired,
+            IntegratedAt = integratedAt,
+            Owner = owner,
+            Touches = touches ?? [],
+            CreatedAt = "2026-01-01T08:00:00Z",
+            UpdatedAt = "2026-01-01T12:00:00Z",
+            CompletedAt = status == TaskStatus.Done ? "2026-01-01T11:00:00Z" : null,
+            StartedAt = status == TaskStatus.Doing ? "2026-01-01T08:05:00Z" : null,
+        };
+
+    private static FleetTask FullTask() => MinimalTask() with
+    {
+        Id = "sample-task-01",
+        Title = "Sample task",
+        Status = TaskStatus.Review,
+        Size = TaskSize.S,
+        Risk = TaskRisk.Standard,
+        Priority = 10,
+        ReviewCount = 2,
+        Acceptance = "Acceptance text",
+        Touches = ["apps/board"],
+        ParentId = "sample-task-00",
+        Owner = "worker-a",
+        LeaseUntil = "2026-01-01T12:00:00Z",
+        Branch = "fleet/sample-task-01",
+        Checkpoint = "Checkpoint text",
+        Body = "Body text",
+        Attempts = 2,
+        BlockedReason = "waiting",
+        IntegratedAt = "2026-01-01T11:05:00Z",
+        SyncReference = "org/repo#7",
+        CreatedAt = "2026-01-01T08:00:00Z",
+        UpdatedAt = "2026-01-01T12:00:00Z",
+        CompletedAt = "2026-01-01T11:00:00Z",
+        Deps = ["sample-task-02"],
+    };
+
+    private static FleetTask MinimalTask() => new()
+    {
+        Id = "sample-task-01",
+        Title = "Sample task",
+        Status = TaskStatus.Backlog,
+        Priority = 10,
+        Size = TaskSize.S,
+        Risk = TaskRisk.Standard,
+        ReviewCount = 1,
+        VerifyRequired = false,
+        Iteration = 1,
+        Acceptance = "Acceptance text",
+        Touches = [],
+        CreatedAt = "2026-01-01T08:00:00Z",
+        UpdatedAt = "2026-01-01T12:00:00Z",
+    };
 }

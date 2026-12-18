@@ -1,0 +1,692 @@
+using BoardPrototype.Core;
+
+namespace BoardPrototype.Tests;
+
+/// <summary>
+/// State-based unit tests for the pure sorting and synced-sorting model.
+/// </summary>
+public sealed class BoardSortModelTests
+{
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void DefaultStartsWithSynchronizedUpdatedDescendingForEveryColumn()
+    {
+        // Arrange
+        var expected = new BoardSort("updated", "desc");
+
+        // Act
+        var state = BoardSortModel.Default();
+
+        // Assert
+        Assert.True(state.Sync);
+        Assert.Equal(expected, state.Active);
+        Assert.Equal(8, state.Columns.Count);
+        Assert.All(state.Columns.Values, sort => Assert.Equal(expected, sort));
+        Assert.Equal(8, BoardSortModel.All.Count);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Theory]
+    [InlineData("backlog", new[] { "default", "priority", "created", "updated", "title", "size" })]
+    [InlineData("ready", new[] { "default", "priority", "created", "updated", "title", "size" })]
+    [InlineData("doing", new[] { "default", "priority", "created", "updated", "started", "title", "size" })]
+    [InlineData("review", new[] { "default", "priority", "created", "updated", "started", "title", "size" })]
+    [InlineData("blocked", new[] { "default", "priority", "created", "updated", "started", "title", "size" })]
+    [InlineData("cancelled", new[] { "default", "priority", "created", "updated", "started", "title", "size" })]
+    [InlineData("done", new[] { "default", "priority", "created", "updated", "completed", "started", "title", "size" })]
+    [InlineData("archived", new[] { "default", "priority", "created", "updated", "completed", "started", "title", "size" })]
+    [InlineData("unknown-column", new[] { "default", "priority", "created", "updated", "completed", "started", "title", "size" })]
+    public void ChoicesForFiltersOptionsByColumn(string column, string[] expectedKeys)
+    {
+        // Act
+        var options = BoardSortModel.ChoicesFor(column);
+
+        // Assert
+        Assert.Equal(expectedKeys, options.Select(option => option.Key));
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Theory]
+    [InlineData("priority", "asc")]
+    [InlineData("title", "asc")]
+    [InlineData("size", "asc")]
+    [InlineData("created", "desc")]
+    [InlineData("updated", "desc")]
+    [InlineData("completed", "desc")]
+    [InlineData("started", "desc")]
+    public void DefaultDirectionMatchesTheSharedSortTable(string key, string expected)
+    {
+        // Act
+        var direction = BoardSortModel.DefaultDirection(key);
+
+        // Assert
+        Assert.Equal(expected, direction);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void DefaultDirectionRejectsUnknownKey()
+    {
+        // Arrange
+        const string key = "unknown";
+
+        // Act
+        var exception = Record.Exception(() => BoardSortModel.DefaultDirection(key));
+
+        // Assert
+        Assert.IsType<ArgumentException>(exception);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void LabelReturnsTheLongChoiceLabel()
+    {
+        // Act
+        var label = BoardSortModel.Label("updated");
+
+        // Assert
+        Assert.Equal("Last changed", label);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void ShortLabelReturnsTheSharedShortLabel()
+    {
+        // Act
+        var label = BoardSortModel.ShortLabel("updated");
+
+        // Assert
+        Assert.Equal("Changed", label);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void ApplyRejectsNullState()
+    {
+        // Arrange
+        BoardSortState state = null!;
+
+        // Act
+        var exception = Record.Exception(() => BoardSortModel.Apply(state, "doing", "priority"));
+
+        // Assert
+        Assert.IsType<ArgumentNullException>(exception);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void ApplyRejectsUnknownChoice()
+    {
+        // Arrange
+        var state = BoardSortModel.Default();
+
+        // Act
+        var exception = Record.Exception(() => BoardSortModel.Apply(state, "doing", "unknown"));
+
+        // Assert
+        Assert.IsType<ArgumentException>(exception);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void ApplyExplicitDirectionRejectsUnknownDirection()
+    {
+        // Arrange
+        var state = BoardSortModel.Default();
+
+        // Act
+        var exception = Record.Exception(
+            () => BoardSortModel.Apply(state, "doing", "priority", "sideways"));
+
+        // Assert
+        Assert.IsType<ArgumentException>(exception);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void ApplyDefaultClearsActiveAndColumnsWhenSynchronized()
+    {
+        // Arrange
+        var state = BoardSortModel.Default();
+
+        // Act
+        var updated = BoardSortModel.Apply(state, "doing", "default");
+
+        // Assert
+        Assert.True(updated.Sync);
+        Assert.Null(updated.Active);
+        Assert.Empty(updated.Columns);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void ApplyDefaultRemovesOnlyTheSelectedColumnWhenUnsynchronized()
+    {
+        // Arrange
+        var state = new BoardSortState(
+            false,
+            null,
+            new Dictionary<string, BoardSort>(StringComparer.Ordinal)
+            {
+                ["doing"] = new("title", "asc"),
+                ["ready"] = new("priority", "asc"),
+            });
+
+        // Act
+        var updated = BoardSortModel.Apply(state, "doing", "default");
+
+        // Assert
+        Assert.False(updated.Sync);
+        Assert.Null(updated.Active);
+        Assert.False(updated.Columns.ContainsKey("doing"));
+        Assert.Equal("priority", updated.Columns["ready"].Key);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void ApplySelectedChoiceKeepsSynchronizedColumnsInStep()
+    {
+        // Arrange
+        var state = new BoardSortState(
+            true,
+            new BoardSort("updated", "desc"),
+            new Dictionary<string, BoardSort>(StringComparer.Ordinal)
+            {
+                ["custom"] = new("title", "asc"),
+            });
+
+        // Act
+        var updated = BoardSortModel.Apply(state, "doing", "priority", "desc");
+
+        // Assert
+        Assert.True(updated.Sync);
+        Assert.Equal(new BoardSort("priority", "desc"), updated.Active);
+        Assert.Equal(new BoardSort("priority", "desc"), updated.Columns["doing"]);
+        Assert.Equal(new BoardSort("priority", "desc"), updated.Columns["custom"]);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void ApplySelectedChoiceUsesDefaultDirectionAndUnsynchronizedColumnMap()
+    {
+        // Arrange
+        var state = new BoardSortState(
+            false,
+            new BoardSort("updated", "desc"),
+            new Dictionary<string, BoardSort>(StringComparer.Ordinal)
+            {
+                ["doing"] = new("updated", "desc"),
+            });
+
+        // Act
+        var updated = BoardSortModel.Apply(state, "ready", "title");
+
+        // Assert
+        Assert.False(updated.Sync);
+        Assert.Equal(new BoardSort("title", "asc"), updated.Active);
+        Assert.Equal(new BoardSort("title", "asc"), updated.Columns["ready"]);
+        Assert.Equal(new BoardSort("updated", "desc"), updated.Columns["doing"]);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void FlipSynchronizedSortReversesDirectionForEveryColumn()
+    {
+        // Arrange
+        var state = BoardSortModel.Default();
+
+        // Act
+        var updated = BoardSortModel.Flip(state, "doing");
+
+        // Assert
+        Assert.Equal(new BoardSort("updated", "asc"), updated.Active);
+        Assert.All(updated.Columns.Values, sort => Assert.Equal("asc", sort.Direction));
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void FlipAscendingSortReversesItToDescending()
+    {
+        // Arrange
+        var state = new BoardSortState(
+            true,
+            new BoardSort("priority", "asc"),
+            new Dictionary<string, BoardSort>(StringComparer.Ordinal));
+
+        // Act
+        var updated = BoardSortModel.Flip(state, "doing");
+
+        // Assert
+        Assert.Equal(new BoardSort("priority", "desc"), updated.Active);
+        Assert.All(updated.Columns.Values, sort => Assert.Equal("desc", sort.Direction));
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void FlipUnsynchronizedSortUpdatesOnlyThatColumn()
+    {
+        // Arrange
+        var state = new BoardSortState(
+            false,
+            new BoardSort("updated", "desc"),
+            new Dictionary<string, BoardSort>(StringComparer.Ordinal)
+            {
+                ["doing"] = new("updated", "desc"),
+                ["ready"] = new("updated", "desc"),
+            });
+
+        // Act
+        var updated = BoardSortModel.Flip(state, "doing");
+
+        // Assert
+        Assert.Equal(new BoardSort("updated", "asc"), updated.Active);
+        Assert.Equal("asc", updated.Columns["doing"].Direction);
+        Assert.Equal("desc", updated.Columns["ready"].Direction);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void FlipLeavesStateUnchangedWhenNoSortIsActive()
+    {
+        // Arrange
+        var state = new BoardSortState(
+            true,
+            null,
+            new Dictionary<string, BoardSort>(StringComparer.Ordinal));
+
+        // Act
+        var updated = BoardSortModel.Flip(state, "doing");
+
+        // Assert
+        Assert.Same(state, updated);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void FlipLeavesUnsynchronizedColumnUnchangedWhenItHasNoSort()
+    {
+        // Arrange
+        var state = new BoardSortState(
+            false,
+            null,
+            new Dictionary<string, BoardSort>(StringComparer.Ordinal));
+
+        // Act
+        var updated = BoardSortModel.Flip(state, "doing");
+
+        // Assert
+        Assert.Same(state, updated);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void FlipRejectsNullState()
+    {
+        // Arrange
+        BoardSortState state = null!;
+
+        // Act
+        var exception = Record.Exception(() => BoardSortModel.Flip(state, "doing"));
+
+        // Assert
+        Assert.IsType<ArgumentNullException>(exception);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void ToggleSyncTurnsSynchronizationOffWhileKeepingColumns()
+    {
+        // Arrange
+        var state = BoardSortModel.Default();
+
+        // Act
+        var updated = BoardSortModel.ToggleSync(state);
+
+        // Assert
+        Assert.False(updated.Sync);
+        Assert.Equal(state.Active, updated.Active);
+        Assert.Equal(state.Columns, updated.Columns);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void ToggleSyncTurnsSynchronizationOnWithActiveSortForEveryColumn()
+    {
+        // Arrange
+        var active = new BoardSort("priority", "asc");
+        var state = new BoardSortState(
+            false,
+            active,
+            new Dictionary<string, BoardSort>(StringComparer.Ordinal)
+            {
+                ["doing"] = new("title", "asc"),
+            });
+
+        // Act
+        var updated = BoardSortModel.ToggleSync(state);
+
+        // Assert
+        Assert.True(updated.Sync);
+        Assert.Equal(active, updated.Active);
+        Assert.Equal(8, updated.Columns.Count);
+        Assert.All(updated.Columns.Values, sort => Assert.Equal(active, sort));
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void ToggleSyncClearsColumnsWhenTurningOnWithoutAnActiveSort()
+    {
+        // Arrange
+        var state = new BoardSortState(
+            false,
+            null,
+            new Dictionary<string, BoardSort>(StringComparer.Ordinal)
+            {
+                ["doing"] = new("title", "asc"),
+            });
+
+        // Act
+        var updated = BoardSortModel.ToggleSync(state);
+
+        // Assert
+        Assert.True(updated.Sync);
+        Assert.Empty(updated.Columns);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void ToggleSyncRejectsNullState()
+    {
+        // Arrange
+        BoardSortState state = null!;
+
+        // Act
+        var exception = Record.Exception(() => BoardSortModel.ToggleSync(state));
+
+        // Assert
+        Assert.IsType<ArgumentNullException>(exception);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void EffectiveReturnsActiveSortWhenSynchronized()
+    {
+        // Arrange
+        var state = BoardSortModel.Default();
+
+        // Act
+        var sort = BoardSortModel.Effective(state, "doing");
+
+        // Assert
+        Assert.Equal(state.Active, sort);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void EffectiveReturnsPerColumnSortWhenUnsynchronized()
+    {
+        // Arrange
+        var state = new BoardSortState(
+            false,
+            new BoardSort("priority", "asc"),
+            new Dictionary<string, BoardSort>(StringComparer.Ordinal)
+            {
+                ["doing"] = new("title", "asc"),
+            });
+
+        // Act
+        var sort = BoardSortModel.Effective(state, "doing");
+
+        // Assert
+        Assert.Equal(new BoardSort("title", "asc"), sort);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void EffectiveReturnsNullWhenUnsynchronizedColumnHasNoSort()
+    {
+        // Arrange
+        var state = new BoardSortState(
+            false,
+            new BoardSort("priority", "asc"),
+            new Dictionary<string, BoardSort>(StringComparer.Ordinal));
+
+        // Act
+        var sort = BoardSortModel.Effective(state, "doing");
+
+        // Assert
+        Assert.Null(sort);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void EffectiveRejectsNullState()
+    {
+        // Arrange
+        BoardSortState state = null!;
+
+        // Act
+        var exception = Record.Exception(() => BoardSortModel.Effective(state, "doing"));
+
+        // Assert
+        Assert.IsType<ArgumentNullException>(exception);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void SortCardsWithoutSortReturnsACopyInOriginalOrder()
+    {
+        // Arrange
+        var cards = new[]
+        {
+            Card("b", priority: 20),
+            Card("a", priority: 10),
+        };
+
+        // Act
+        var sorted = BoardSortModel.SortCards(cards, null);
+
+        // Assert
+        Assert.NotSame(cards, sorted);
+        Assert.Equal(["b", "a"], sorted.Select(card => card.Id));
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void SortCardsRejectsNullCards()
+    {
+        // Arrange
+        IReadOnlyList<BoardCardSnapshot> cards = null!;
+
+        // Act
+        var exception = Record.Exception(() => BoardSortModel.SortCards(cards, null));
+
+        // Assert
+        Assert.IsType<ArgumentNullException>(exception);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void SortCardsOrdersPriorityAscendingAndBreaksTiesById()
+    {
+        // Arrange
+        var cards = new[]
+        {
+            Card("b", priority: 10),
+            Card("a", priority: 10),
+            Card("c", priority: 20),
+        };
+
+        // Act
+        var sorted = BoardSortModel.SortCards(cards, new BoardSort("priority", "asc"));
+
+        // Assert
+        Assert.Equal(["a", "b", "c"], sorted.Select(card => card.Id));
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Theory]
+    [InlineData("asc", new[] { "a", "c", "b" })]
+    [InlineData("desc", new[] { "b", "c", "a" })]
+    public void SortCardsOrdersPriorityByDirection(string direction, string[] expectedIds)
+    {
+        // Arrange
+        var cards = new[]
+        {
+            Card("a", priority: 10),
+            Card("b", priority: 30),
+            Card("c", priority: 20),
+        };
+
+        // Act
+        var sorted = BoardSortModel.SortCards(cards, new BoardSort("priority", direction));
+
+        // Assert
+        Assert.Equal(expectedIds, sorted.Select(card => card.Id));
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Theory]
+    [InlineData("asc", new[] { "oldest", "newest", "missing-a", "missing-b" })]
+    [InlineData("desc", new[] { "newest", "oldest", "missing-a", "missing-b" })]
+    public void SortCardsKeepsMissingValuesLastInBothDirections(string direction, string[] expectedIds)
+    {
+        // Arrange
+        var cards = new[]
+        {
+            Card("missing-a", completedAt: null),
+            Card("newest", completedAt: "2026-01-01T12:00:00Z"),
+            Card("missing-b", completedAt: " "),
+            Card("oldest", completedAt: "2026-01-01T08:00:00Z"),
+        };
+
+        // Act
+        var sorted = BoardSortModel.SortCards(cards, new BoardSort("completed", direction));
+
+        // Assert
+        Assert.Equal(expectedIds, sorted.Select(card => card.Id));
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void SortCardsKeepsAMissingLeftValueLast()
+    {
+        // Arrange
+        var cards = new[]
+        {
+            Card("missing", createdAt: " "),
+            Card("present", createdAt: "2026-01-01T08:00:00Z"),
+        };
+
+        // Act
+        var sorted = BoardSortModel.SortCards(cards, new BoardSort("created", "asc"));
+
+        // Assert
+        Assert.Equal(["present", "missing"], sorted.Select(card => card.Id));
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void SortCardsOrdersTitleCaseInsensitivelyAndTieBreaksById()
+    {
+        // Arrange
+        var cards = new[]
+        {
+            Card("c", title: "beta"),
+            Card("b", title: "Alpha"),
+            Card("a", title: "alpha"),
+        };
+
+        // Act
+        var sorted = BoardSortModel.SortCards(cards, new BoardSort("title", "asc"));
+
+        // Assert
+        Assert.Equal(["a", "b", "c"], sorted.Select(card => card.Id));
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void SortCardsOrdersSizeByRankAndKeepsUnknownSizeLast()
+    {
+        // Arrange
+        var cards = new[]
+        {
+            Card("unknown", size: "XL"),
+            Card("large", size: "L"),
+            Card("xs", size: "XS"),
+            Card("medium", size: "M"),
+            Card("small", size: "S"),
+        };
+
+        // Act
+        var sorted = BoardSortModel.SortCards(cards, new BoardSort("size", "asc"));
+
+        // Assert
+        Assert.Equal(["xs", "small", "medium", "large", "unknown"], sorted.Select(card => card.Id));
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Theory]
+    [InlineData("created")]
+    [InlineData("updated")]
+    [InlineData("started")]
+    public void SortCardsOrdersTimeFieldsAscending(string key)
+    {
+        // Arrange
+        var cards = new[]
+        {
+            Card("b", createdAt: "2026-01-01T09:00:00Z", updatedAt: "2026-01-01T09:00:00Z", startedAt: "2026-01-01T09:00:00Z"),
+            Card("a", createdAt: "2026-01-01T08:00:00Z", updatedAt: "2026-01-01T08:00:00Z", startedAt: "2026-01-01T08:00:00Z"),
+        };
+
+        // Act
+        var sorted = BoardSortModel.SortCards(cards, new BoardSort(key, "asc"));
+
+        // Assert
+        Assert.Equal(["a", "b"], sorted.Select(card => card.Id));
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void SortCardsRejectsUnknownSortKey()
+    {
+        // Arrange
+        var cards = new[] { Card("a"), Card("b") };
+        var sort = new BoardSort("unknown", "asc");
+
+        // Act
+        var exception = Record.Exception(() => BoardSortModel.SortCards(cards, sort));
+
+        // Assert
+        var failure = Assert.IsType<InvalidOperationException>(exception);
+        Assert.IsType<ArgumentException>(failure.InnerException);
+    }
+
+    private static BoardCardSnapshot Card(
+        string id,
+        int priority = 10,
+        string size = "M",
+        string title = "Task",
+        string createdAt = "2026-01-01T08:00:00Z",
+        string updatedAt = "2026-01-01T12:00:00Z",
+        string? completedAt = null,
+        string? startedAt = null) =>
+        new(
+            id,
+            title,
+            size,
+            "standard",
+            priority,
+            0,
+            1,
+            [],
+            null,
+            false,
+            false,
+            null,
+            [],
+            createdAt,
+            updatedAt,
+            completedAt,
+            startedAt);
+}
