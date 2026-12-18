@@ -20,7 +20,8 @@ public sealed record BoardColumnSnapshot(
     IReadOnlyList<BoardCardSnapshot> Cards);
 
 /// <summary>
-/// One task card as the board renders it.
+/// One task card as the board renders it, including the read-only fields used
+/// by sorting, filtering, and detail selection.
 /// </summary>
 public sealed record BoardCardSnapshot(
     string Id,
@@ -33,7 +34,13 @@ public sealed record BoardCardSnapshot(
     IReadOnlyList<string> Dependencies,
     string? BlockedReason,
     bool LeaseExpired,
-    bool Unmerged);
+    bool Unmerged,
+    string? Owner,
+    IReadOnlyList<string> Touches,
+    string CreatedAt,
+    string UpdatedAt,
+    string? CompletedAt,
+    string? StartedAt);
 
 /// <summary>
 /// Narrow read-only port for the board screen. Implementations project the
@@ -42,4 +49,75 @@ public sealed record BoardCardSnapshot(
 public interface IBoardSnapshotReadPort
 {
     BoardSnapshot Read();
+}
+
+/// <summary>
+/// Framework-neutral task detail projection read from the authoritative task
+/// detail query.
+/// </summary>
+public sealed record BoardTaskDetailSnapshot(
+    string Id,
+    string Title,
+    string Status,
+    string Size,
+    string Risk,
+    int Priority,
+    string? ParentId,
+    string? Owner,
+    string? LeaseUntil,
+    string? CreatedAt,
+    string? UpdatedAt,
+    string? CompletedAt,
+    string? IntegratedAt,
+    string? SyncReference,
+    string? Branch,
+    int Attempts,
+    string? BlockedReason,
+    string Acceptance,
+    string Checkpoint,
+    string Body,
+    IReadOnlyList<string> Dependencies,
+    IReadOnlyList<BoardTaskLinkSnapshot> Children,
+    IReadOnlyList<BoardReviewSnapshot> Reviews,
+    IReadOnlyList<BoardVerificationSnapshot> Verifications,
+    IReadOnlyList<BoardAttachmentSnapshot> Attachments,
+    IReadOnlyList<BoardActivitySnapshot> Activity,
+    BoardDeliverySnapshot? Delivery);
+
+public sealed record BoardTaskLinkSnapshot(string Id, string Title, string Status);
+
+public sealed record BoardReviewSnapshot(
+    string Verdict,
+    string ModelFamily,
+    string At,
+    string Summary,
+    string Findings);
+
+public sealed record BoardVerificationSnapshot(string Status, string At, string Evidence);
+
+public sealed record BoardAttachmentSnapshot(
+    string DisplayName,
+    string MediaType,
+    long ByteSize,
+    string StoragePath);
+
+public sealed record BoardActivitySnapshot(string Kind, string? Actor, string At, string? Data);
+
+public sealed record BoardDeliverySnapshot(
+    int? PullRequestNumber,
+    string? Url,
+    string Branch,
+    string ChecksState,
+    int ChecksPassing,
+    int ChecksTotal,
+    string ReviewState,
+    string? Mergeable,
+    bool Merged);
+
+/// <summary>
+/// Narrow read-only port for one task detail.
+/// </summary>
+public interface IBoardTaskDetailReadPort
+{
+    BoardTaskDetailSnapshot Read(string taskId);
 }

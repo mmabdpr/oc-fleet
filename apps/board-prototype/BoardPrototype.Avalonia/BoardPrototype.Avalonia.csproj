@@ -17,4 +17,8 @@
     <ProjectReference Include="../BoardPrototype.Core/BoardPrototype.Core.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="BoardPrototype.Tests" />
+  </ItemGroup>
+
 </Project>

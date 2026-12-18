@@ -1,4 +1,3 @@
-using System.Diagnostics.CodeAnalysis;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
@@ -9,12 +8,11 @@ using BoardPrototype.Core;
 namespace BoardPrototype.Desktop;
 
 /// <summary>
-/// Unavoidable Avalonia view platform shim from owned, framework-neutral board
-/// view descriptors to Avalonia controls. All Avalonia types stay in this
-/// host project; render behavior is covered through BoardViewBuilder tests and
-/// the native launch check.
+/// Avalonia adapter from owned, framework-neutral board view descriptors to
+/// Avalonia controls. All Avalonia control construction and event wiring stays
+/// in this host project; deterministic headless tests and the native launch
+/// check cover the rendering and interaction behavior.
 /// </summary>
-[ExcludeFromCodeCoverage]
 internal static class AvaloniaBoardViewAdapter
 {
     private static readonly IBrush Background = Brush.Parse("#11131A");
@@ -27,9 +25,10 @@ internal static class AvaloniaBoardViewAdapter
     private static readonly IBrush Warning = Brush.Parse("#E0AF68");
     private static readonly IBrush Danger = Brush.Parse("#F7768E");
 
-    public static Control BuildContent(BoardView view)
+    public static Control BuildContent(BoardView view, BoardViewActions actions)
     {
         ArgumentNullException.ThrowIfNull(view);
+        ArgumentNullException.ThrowIfNull(actions);
 
         var heading = new TextBlock
         {
@@ -48,24 +47,120 @@ internal static class AvaloniaBoardViewAdapter
         };
         var header = new StackPanel { Children = { heading, statusLine } };
 
+        var filterBox = new TextBox
+        {
+            Text = view.FilterQuery,
+            Width = 260,
+            Tag = "filter",
+            PlaceholderText = "Filter tasks",
+        };
+        var lastFilter = view.FilterQuery;
+        filterBox.TextChanged += (_, _) =>
+        {
+            var query = filterBox.Text;
+            if (string.Equals(query, lastFilter, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            lastFilter = query;
+            actions.SetFilter(query);
+        };
+        var toolbar = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            Children = { filterBox },
+        };
+
+        if (view.HasFilter)
+        {
+            var clear = new Button
+            {
+                Content = "Clear filter",
+                Tag = "clear-filter",
+            };
+            clear.Click += (_, _) => actions.ClearFilter();
+            toolbar.Children.Add(clear);
+        }
+
+        var sync = new Button
+        {
+            Content = view.SyncLabel,
+            Tag = "sync",
+        };
+        sync.Click += (_, _) => actions.ToggleSync();
+        toolbar.Children.Add(sync);
+
+        var sortSummary = new TextBlock
+        {
+            Text = view.SortSummary,
+            Tag = "sort-summary",
+            Foreground = Muted,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        toolbar.Children.Add(sortSummary);
+
+        var refresh = new Button
+        {
+            Content = "Refresh",
+            Tag = "refresh",
+        };
+        refresh.Click += (_, _) => actions.Refresh();
+        toolbar.Children.Add(refresh);
+
+        var top = new StackPanel { Spacing = 8, Children = { toolbar } };
+        if (view.Error is not null)
+        {
+            var errorText = new TextBlock
+            {
+                Text = "Board read failed: " + view.Error,
+                Tag = "error-banner",
+                FontSize = 12,
+                Foreground = Danger,
+                TextWrapping = TextWrapping.Wrap,
+            };
+            top.Children.Add(new Border
+            {
+                Background = Panel,
+                BorderBrush = Danger,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(10),
+                Child = errorText,
+            });
+        }
+
         var columns = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             Spacing = 12,
-            Children = { },
         };
         foreach (var column in view.Columns)
         {
-            columns.Children.Add(BuildColumn(column));
+            columns.Children.Add(BuildColumn(column, actions));
         }
 
         var boardScroll = new ScrollViewer
         {
             Content = columns,
+            Tag = "board-scroll",
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            Margin = new Thickness(0, 14, 0, 12),
         };
+        var body = new Grid
+        {
+            ColumnDefinitions = view.Detail is null
+                ? new ColumnDefinitions("*")
+                : new ColumnDefinitions("*,Auto"),
+        };
+        body.Children.Add(boardScroll);
+        if (view.Detail is { } detail)
+        {
+            var panel = BuildDetail(detail, actions);
+            Grid.SetColumn(panel, 1);
+            body.Children.Add(panel);
+        }
 
         var footer = new TextBlock
         {
@@ -76,12 +171,17 @@ internal static class AvaloniaBoardViewAdapter
 
         var layout = new Grid
         {
-            RowDefinitions = new RowDefinitions("Auto,*,Auto"),
-            Children = { header, boardScroll, footer },
+            RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto"),
+            RowSpacing = 12,
         };
+        layout.Children.Add(header);
+        layout.Children.Add(top);
+        layout.Children.Add(body);
+        layout.Children.Add(footer);
         Grid.SetRow(header, 0);
-        Grid.SetRow(boardScroll, 1);
-        Grid.SetRow(footer, 2);
+        Grid.SetRow(top, 1);
+        Grid.SetRow(body, 2);
+        Grid.SetRow(footer, 3);
 
         return new Border
         {
@@ -91,7 +191,7 @@ internal static class AvaloniaBoardViewAdapter
         };
     }
 
-    private static Border BuildColumn(BoardColumnView column)
+    private static Border BuildColumn(BoardColumnView column, BoardViewActions actions)
     {
         var accent = AccentBrush(column.AccentKey);
         var label = new TextBlock
@@ -116,6 +216,52 @@ internal static class AvaloniaBoardViewAdapter
         };
         Grid.SetColumn(count, 1);
 
+        var options = column.SortOptions;
+        var combo = new ComboBox
+        {
+            ItemsSource = options.Select(option => option.Label).ToArray(),
+            Width = 114,
+            FontSize = 11,
+            Padding = new Thickness(6, 2),
+            Tag = "sort-choice:" + column.AccentKey,
+        };
+        var selectedIndex = -1;
+        for (var index = 0; index < options.Count; index++)
+        {
+            if (options[index].Selected)
+            {
+                selectedIndex = index;
+                break;
+            }
+        }
+
+        combo.SelectedIndex = selectedIndex;
+        combo.SelectionChanged += (_, _) =>
+        {
+            var index = combo.SelectedIndex;
+            if (index == -1)
+            {
+                return;
+            }
+
+            actions.ChooseSort(column.AccentKey, options[index].Key);
+        };
+        var direction = new Button
+        {
+            Content = column.SortShortLabel + " " + column.SortGlyph,
+            Width = 72,
+            FontSize = 11,
+            Padding = new Thickness(2, 2),
+            Tag = "sort-direction:" + column.AccentKey,
+        };
+        direction.Click += (_, _) => actions.FlipSort(column.AccentKey);
+        var sortRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 4,
+            Children = { combo, direction },
+        };
+
         var stack = new StackPanel { Spacing = 8 };
         stack.Children.Add(new Border
         {
@@ -125,6 +271,7 @@ internal static class AvaloniaBoardViewAdapter
             Margin = new Thickness(0, 0, 0, 4),
         });
         stack.Children.Add(header);
+        stack.Children.Add(sortRow);
         if (column.Cards.Count == 0)
         {
             stack.Children.Add(new TextBlock
@@ -138,7 +285,7 @@ internal static class AvaloniaBoardViewAdapter
         {
             foreach (var card in column.Cards)
             {
-                stack.Children.Add(BuildCard(card, accent));
+                stack.Children.Add(BuildCard(card, accent, actions));
             }
         }
 
@@ -155,7 +302,7 @@ internal static class AvaloniaBoardViewAdapter
         };
     }
 
-    private static Border BuildCard(BoardCardView card, IBrush accent)
+    private static Border BuildCard(BoardCardView card, IBrush accent, BoardViewActions actions)
     {
         var stack = new StackPanel { Spacing = 5 };
         stack.Children.Add(new TextBlock
@@ -204,6 +351,17 @@ internal static class AvaloniaBoardViewAdapter
             });
         }
 
+        var button = new Button
+        {
+            Content = stack,
+            Tag = "card:" + card.Id,
+            Padding = new Thickness(0),
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+        };
+        button.Click += (_, _) => actions.OpenDetail(card.Id);
         return new Border
         {
             Background = Card,
@@ -211,7 +369,95 @@ internal static class AvaloniaBoardViewAdapter
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(8),
             Padding = new Thickness(10),
-            Child = stack,
+            Child = button,
+        };
+    }
+
+    private static Border BuildDetail(BoardTaskDetailView detail, BoardViewActions actions)
+    {
+        var stack = new StackPanel { Spacing = 8 };
+        var close = new Button
+        {
+            Content = "Close",
+            Tag = "detail-close",
+            HorizontalAlignment = HorizontalAlignment.Right,
+        };
+        close.Click += (_, _) => actions.CloseDetail();
+        stack.Children.Add(close);
+        stack.Children.Add(new TextBlock
+        {
+            Text = detail.Id + " · " + detail.Status,
+            FontSize = 12,
+            FontWeight = FontWeight.SemiBold,
+            Foreground = Accent,
+        });
+        stack.Children.Add(new TextBlock
+        {
+            Text = detail.Title,
+            FontSize = 18,
+            FontWeight = FontWeight.Bold,
+            Foreground = Text,
+            TextWrapping = TextWrapping.Wrap,
+        });
+
+        foreach (var field in detail.Fields)
+        {
+            var row = new Grid
+            {
+                ColumnDefinitions = new ColumnDefinitions("88,*"),
+            };
+            var label = new TextBlock
+            {
+                Text = field.Label,
+                FontSize = 11,
+                Foreground = Muted,
+            };
+            var value = new TextBlock
+            {
+                Text = field.Value,
+                FontSize = 11,
+                Foreground = Text,
+                TextWrapping = TextWrapping.Wrap,
+            };
+            row.Children.Add(label);
+            row.Children.Add(value);
+            Grid.SetColumn(value, 1);
+            stack.Children.Add(row);
+        }
+
+        foreach (var section in detail.Sections)
+        {
+            var sectionStack = new StackPanel { Spacing = 4 };
+            sectionStack.Children.Add(new TextBlock
+            {
+                Text = section.Heading,
+                FontSize = 12,
+                FontWeight = FontWeight.SemiBold,
+                Foreground = section.Key == "blocked" ? Danger : Accent,
+            });
+            foreach (var line in section.Lines)
+            {
+                sectionStack.Children.Add(new TextBlock
+                {
+                    Text = line,
+                    FontSize = 11,
+                    Foreground = Text,
+                    TextWrapping = TextWrapping.Wrap,
+                });
+            }
+
+            stack.Children.Add(sectionStack);
+        }
+
+        return new Border
+        {
+            Width = 400,
+            Background = Panel,
+            BorderBrush = Line,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(12),
+            Child = new ScrollViewer { Tag = "detail-scroll", Content = stack },
         };
     }
 

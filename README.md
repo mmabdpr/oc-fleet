@@ -832,10 +832,17 @@ Run the same checks locally that CI runs.
 
 ```sh
 dotnet restore OcFleet.slnx --locked-mode
-dotnet format OcFleet.slnx --verify-no-changes
+dotnet restore apps/board-prototype/BoardPrototype.slnx --locked-mode
+dotnet format OcFleet.slnx --verify-no-changes --no-restore
+dotnet format apps/board-prototype/BoardPrototype.slnx --verify-no-changes --no-restore
 dotnet build OcFleet.slnx -c Release --no-restore
+dotnet build apps/board-prototype/BoardPrototype.slnx -c Release --no-restore
 dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-build \
   --collect:"XPlat Code Coverage" --results-directory artifacts/coverage
+dotnet test apps/board-prototype/BoardPrototype.Tests/BoardPrototype.Tests.csproj -c Release --no-build \
+  --collect:"XPlat Code Coverage" \
+  --settings apps/board-prototype/coverlet.runsettings \
+  --results-directory artifacts/coverage
 python3 scripts/check_dotnet_coverage.py artifacts/coverage
 ```
 

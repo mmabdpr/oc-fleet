@@ -26,7 +26,15 @@ _CONDITION_PATTERN = re.compile(r"^\s*(\d+)%\s*\((\d+)\s*/\s*(\d+)\)\s*$")
 # Every assembly the gate must measure, using the Cobertura package name the
 # collector emits (the assembly name). A collector that silently omits an
 # assembly must fail the gate instead of producing a partial 100% report.
-EXPECTED_PACKAGES = ("OcFleet.Core", "fleetctl", "fleetd", "oc-fleet-engine")
+EXPECTED_PACKAGES = (
+    "OcFleet.Core",
+    "fleetctl",
+    "fleetd",
+    "oc-fleet-engine",
+    "BoardPrototype.Core",
+    "BoardPrototype",
+    "BoardFixture",
+)
 
 
 @dataclass
