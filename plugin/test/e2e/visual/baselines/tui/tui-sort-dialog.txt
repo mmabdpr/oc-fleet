@@ -10,13 +10,13 @@
    Blocked   ░░░░░░░░░░░░ 0
    Cancelled ░░░░░░░░░░░░ 0
  quota healthy
- capacity unknown                                Sort backlog                                     esc
+ capacity unknown                                Sort Backlog                                     esc
  needs tick: no
                                                  Search
  [ refresh ] [ actions ] [ filter ] [ fleet a
                                                  Default order
  ┌────────────────────────────────┐ ┌────────    Priority                                                 ┌────────────────────────────────┐ ┌───────
- │ Backlog            ↓ Changed 3 │ │ Ready      Created time                                             │ Review             ↓ Changed 0 │ │ Blocke
+ │ Backlog  Desc ↓ Last changed 3 │ │ Ready      Created                                                  │ Review   Desc ↓ Last changed 0 │ │ Blocke
  │┌──────────────────────────────┐│ │┌───────┃ ▪ Last changed                                             │ —                              │ │ —
  ││ T-0102  Backlog beta         ││ ││ T-0202    Title                                                    │                                │ │
  ││ P30 · S · standard           ││ ││ P30 ·     Size                                                     │                                │ │

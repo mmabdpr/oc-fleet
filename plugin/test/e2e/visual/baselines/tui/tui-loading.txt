@@ -4,10 +4,10 @@
  [ tick ]  [ pause ]
  loading…
 
- [ refresh ] [ actions ] [ filter ] [ fleet actions ] [ sync: on ]
+ [ refresh ] [ actions ] [ filter ] [ fleet actions ] [ Link sorts: on ]
 
  ┌────────────────────────────────┐ ┌────────────────────────────────┐ ┌────────────────────────────────┐ ┌────────────────────────────────┐ ┌───────
- │ Backlog            ↓ Changed 0 │ │ Ready              ↓ Changed 0 │ │ Doing              ↓ Changed 0 │ │ Review             ↓ Changed 0 │ │ Blocke
+ │ Backlog  Desc ↓ Last changed 0 │ │ Ready    Desc ↓ Last changed 0 │ │ Doing    Desc ↓ Last changed 0 │ │ Review   Desc ↓ Last changed 0 │ │ Blocke
  │ —                              │ │ —                              │ │ —                              │ │ —                              │ │ —
  └────────────────────────────────┘ └────────────────────────────────┘ └────────────────────────────────┘ └────────────────────────────────┘ └───────
 
@@ -42,4 +42,4 @@
  ↑↓ task · ←→ lane · enter open · a actions  r refresh/check again · / filter · v view · esc close  /fleet maintenance · /fleet sync
 
 
- t tick · p pause/resume · s sort · d direction · y sort sync  l loop · c coordinator · click/wheel work  [ close ]
+ t tick · p pause/resume · s sort · d direction · y link sorts  l loop · c coordinator · click/wheel work  [ close ]

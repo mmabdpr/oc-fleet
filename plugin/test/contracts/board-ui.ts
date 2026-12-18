@@ -133,7 +133,7 @@ const richTask: BoardTask = {
     status: "ready",
     priority: 2,
     size: "M",
-    risk: "high",
+    risk: "risky",
     owner: "worker",
     blocked_reason: "waiting on review",
     acceptance: "Line one\nLine two",
@@ -192,7 +192,7 @@ const quietTask: BoardTask = {
     status: "doing",
     priority: 1,
     size: "S",
-    risk: "low",
+    risk: "standard",
 }
 
 const baseState: BoardState = {
@@ -314,7 +314,7 @@ const controls: readonly ControlCase[] = [
     { key: "fleet-add", handler: "add" },
     { key: "fleet-fleet-actions", handler: "fleetActions" },
     { key: "fleet-search", handler: "search" },
-    { key: "fleet-sync", handler: "toggleSync" },
+    { key: "fleet-sort-link", handler: "toggleSync" },
     { key: "fleet-clear-filter", handler: "clearFilter", model: boardModelFor({ filter: "worker" }) },
     { key: "fleet-sort-ready", handler: "chooseSort", derivedArgs: ["ready"] },
     { key: "fleet-sort-flip-ready", handler: "flipSort", derivedArgs: ["ready"] },
@@ -520,8 +520,13 @@ const cases: ContractCase<BoardUiSubject>[] = [
             assert.equal(findUiNode(rendered.node, "fleet-card-blocked-T-0001")?.text, "Blocked: waiting on review")
             assert.equal(findUiNode(rendered.node, "fleet-card-flags-T-0002"), undefined)
             assert.equal(findUiNode(rendered.node, "fleet-card-blocked-T-0002"), undefined)
-            assert.equal(findUiNode(rendered.node, "fleet-sort-ready")?.props.text, "Changed")
-            assert.equal(findUiNode(rendered.node, "fleet-sort-flip-ready")?.props.text, "↓")
+            assert.equal(findUiNode(rendered.node, "fleet-sort-ready")?.props.text, "Last changed")
+            assert.equal(findUiNode(rendered.node, "fleet-card-risk-T-0001")?.props.color, "status-danger")
+            assert.equal(findUiNode(rendered.node, "fleet-card-risk-T-0002")?.props.color, "text-base")
+            assert.equal(findUiNode(rendered.node, "fleet-sort-flip-ready")?.props.text, "Desc ↓")
+            assert.equal(findUiNode(rendered.node, "fleet-sort-controls-label")?.text, "Sort columns")
+            assert.equal(findUiNode(rendered.node, "fleet-sort-link")?.props.text, "Link sorts: on")
+            assert.equal(findUiNode(rendered.node, "fleet-sort-link")?.props.pressed, true)
         },
     },
     {
@@ -705,15 +710,22 @@ const cases: ContractCase<BoardUiSubject>[] = [
             const rendered = subject.render(fullModel, handlers)
 
             // Assert
-            assert.equal(findUiNode(rendered.node, "fleet-detail-status")?.text, "ready · P2 · M/high")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-status")?.text, "ready · P2 · M/risky")
             assert.equal(
                 findUiNode(rendered.node, "fleet-detail-review-summary")?.text,
                 "1/2 approvals · verification required",
             )
             assert.equal(findUiNode(rendered.node, "fleet-detail-meta-0")?.text, "Priority: P2")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-meta-4")?.text, "Owner: worker")
             assert.equal(findUiNode(rendered.node, "fleet-detail-meta-5")?.text, "Lease: 2026-01-02 03:04:05")
-            assert.equal(findUiNode(rendered.node, "fleet-detail-meta-10")?.text, "Sync: #24")
-            assert.equal(findUiNode(rendered.node, "fleet-detail-meta-12")?.text, "Attempts: 3")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-meta-10")?.text, "Head: —")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-meta-12")?.text, "Touches: plugin/gui")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-meta-14")?.text, "Remote reference: #24")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-meta-group-task")?.text, "Task")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-meta-group-timeline")?.text, "Timeline")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-meta-group-code")?.text, "Code")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-meta-group-tracking")?.text, "Tracking")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-meta-99"), undefined)
             assert.equal(findUiNode(rendered.node, "fleet-detail-meta-label-3")?.text, "Parent:")
             assert.equal(findUiNode(rendered.node, "fleet-detail-meta-link-3")?.props.text, "T-0000")
             assert.equal(
@@ -739,6 +751,9 @@ const cases: ContractCase<BoardUiSubject>[] = [
             assert.equal(findUiNode(rendered.node, "fleet-detail-status")?.props.size, 12)
             assert.equal(findUiNode(rendered.node, "fleet-detail-meta-0")?.props.size, 12)
             assert.equal(findUiNode(rendered.node, "fleet-detail-meta-0")?.props.color, "text-base")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-meta-2")?.props.color, "status-danger")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-meta-group-task")?.props.color, "text-weak")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-meta-group-task")?.props.weight, 600)
             assert.equal(findUiNode(rendered.node, "fleet-detail-section-sync")?.props.size, 13)
             assert.equal(findUiNode(rendered.node, "fleet-detail-section-sync")?.props.weight, 600)
         },
@@ -1141,7 +1156,6 @@ const cases: ContractCase<BoardUiSubject>[] = [
                     "fleet-add",
                     "fleet-fleet-actions",
                     "fleet-search",
-                    "fleet-sync",
                 ],
             )
             assert.equal(buttons.filter((button) => button.props.variant === "contrast").length, 1)

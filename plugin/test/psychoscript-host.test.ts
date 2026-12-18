@@ -739,14 +739,14 @@ test("the flip sort button updates the in-process projection without host reques
     assert.equal(fixture.rpcCalls.length, 0)
 })
 
-test("the sync button updates the in-process projection without host requests", async () => {
+test("the sort-link button updates the in-process projection without host requests", async () => {
     // Arrange
     const { fixture, task, panel } = await startedPlugin()
     fixture.rpcCalls.length = 0
     const signalFires = fixture.signalFires()
 
     // Act
-    await activateButton(panel, task, "fleet-sync")
+    await activateButton(panel, task, "fleet-sort-link")
 
     // Assert
     assert.equal(fixture.signalFires() > signalFires, true)
@@ -1658,7 +1658,7 @@ test("the host adapter renderBoard delegates to the @opencode/ui view adapter", 
         filter: "",
         filterActive: false,
         sync: true,
-        syncLabel: "Sync: on",
+        syncLabel: "Link sorts: on",
         viewMode: "side",
         viewLabel: "Popup",
         counts: "",

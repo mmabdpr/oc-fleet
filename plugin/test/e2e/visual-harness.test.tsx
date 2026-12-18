@@ -67,7 +67,7 @@ function cleanBoardGeometry(): VisualElement[] {
             text: "Backlog",
         }),
         element("fleet-sort-backlog", "button", box(150, 69, 60, 24), "fleet-column-header-backlog", {
-            text: "Changed",
+            text: "Last changed",
         }),
         element("fleet-column-count-backlog", "text", box(220, 69, 12, 20), "fleet-column-header-backlog", {
             text: "3",

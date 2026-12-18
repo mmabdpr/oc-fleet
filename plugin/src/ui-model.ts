@@ -36,13 +36,36 @@ export type ColumnSorts = Record<string, ColumnSort | undefined>
 export const SORT_CHOICES: ReadonlyArray<{ id: SortChoice; label: string; short: string }> = [
     { id: "default", label: "Default order", short: "Sort" },
     { id: "priority", label: "Priority", short: "P" },
-    { id: "created", label: "Created time", short: "Created" },
+    { id: "created", label: "Created", short: "Created" },
     { id: "updated", label: "Last changed", short: "Changed" },
-    { id: "completed", label: "Completed time", short: "Done" },
-    { id: "started", label: "Started working", short: "Started" },
+    { id: "completed", label: "Completed", short: "Done" },
+    { id: "started", label: "Started", short: "Started" },
     { id: "title", label: "Title", short: "Title" },
     { id: "size", label: "Size", short: "Size" },
 ]
+
+const SORT_COLUMN_TITLES: Readonly<Record<string, string>> = {
+    backlog: "Backlog",
+    ready: "Ready",
+    doing: "Doing",
+    review: "Review",
+    blocked: "Blocked",
+    done: "Done",
+    cancelled: "Cancelled",
+    archived: "Archived",
+    all: "All",
+}
+
+/** Consistent Title Case dialog title for a column's sort picker. */
+export function sortDialogTitle(column: string): string {
+    const title = SORT_COLUMN_TITLES[column] ?? column.charAt(0).toUpperCase() + column.slice(1)
+    return `Sort ${title}`
+}
+
+/** Unambiguous label for the control that links per-column sorts together. */
+export function sortLinkLabel(sync: boolean): string {
+    return sync ? "Link sorts: on" : "Link sorts: off"
+}
 
 /**
  * The sort choices that make sense for tasks in each board column, in menu
@@ -92,6 +115,11 @@ export function otherDirection(direction: SortDirection): SortDirection {
 
 export function directionGlyph(direction: SortDirection): string {
     return direction === "asc" ? "↑" : "↓"
+}
+
+/** Compact labeled direction glyph shown on sort controls. */
+export function directionHint(direction: SortDirection): string {
+    return direction === "asc" ? "Asc ↑" : "Desc ↓"
 }
 
 export function columnSort(sorts: ColumnSorts | undefined, column: string): ColumnSort | undefined {
@@ -311,10 +339,99 @@ export type DetailMetaTask = {
     updated_at: string
     completed_at?: string
     integrated_at?: string
+    head_sha?: string
     branch?: string
+    touches?: string[]
     attempts: number
     delivery?: Delivery
     sync_reference?: string
+}
+
+export type DetailMetaRowId =
+    | "priority"
+    | "size"
+    | "risk"
+    | "parent"
+    | "owner"
+    | "lease"
+    | "created"
+    | "updated"
+    | "completed"
+    | "integrated"
+    | "head"
+    | "branch"
+    | "touches"
+    | "attempts"
+    | "remote_reference"
+
+export type DetailMetaGroupId = "task" | "timeline" | "code" | "tracking"
+
+export type DetailMetaRow = {
+    id: DetailMetaRowId
+    label: string
+    value: string
+    /** Task id to open when the row is a link, otherwise empty. */
+    linkId: string
+}
+
+export type DetailMetaGroup = {
+    id: DetailMetaGroupId
+    title: string
+    rows: DetailMetaRow[]
+}
+
+/**
+ * One grouped metadata row set shared by both board surfaces. Delivery facts
+ * belong to the Delivery section, so they never appear among these rows.
+ */
+export function detailMetaGroups(task: DetailMetaTask, currentId?: string): DetailMetaGroup[] {
+    const row = (id: DetailMetaRowId, label: string, value: string): DetailMetaRow => ({
+        id,
+        label,
+        value,
+        linkId: id === "parent" && value !== "—" && value !== currentId ? value : "",
+    })
+    return [
+        {
+            id: "task",
+            title: "Task",
+            rows: [
+                row("priority", "Priority", `P${task.priority}`),
+                row("size", "Size", task.size || "—"),
+                row("risk", "Risk", task.risk || "—"),
+                row("parent", "Parent", task.parent_id ?? "—"),
+                row("owner", "Owner", task.owner ?? "—"),
+                row("lease", "Lease", task.lease_until ? formatWhen(task.lease_until) : "—"),
+            ],
+        },
+        {
+            id: "timeline",
+            title: "Timeline",
+            rows: [
+                row("created", "Created", formatWhen(task.created_at)),
+                row("updated", "Updated", formatWhen(task.updated_at)),
+                row("completed", "Completed", task.completed_at ? formatWhen(task.completed_at) : "—"),
+                row("integrated", "Integrated", task.integrated_at ? formatWhen(task.integrated_at) : "—"),
+            ],
+        },
+        {
+            id: "code",
+            title: "Code",
+            rows: [
+                row("head", "Head", truncate(task.head_sha ?? "—", 16)),
+                row("branch", "Branch", task.branch || "—"),
+                row("touches", "Touches", (task.touches ?? []).join(", ") || "—"),
+            ],
+        },
+        {
+            id: "tracking",
+            title: "Tracking",
+            rows: [
+                row("attempts", "Attempts", task.attempts === undefined ? "—" : String(task.attempts)),
+                row("remote_reference", "Remote reference", task.sync_reference ?? "—"),
+            ],
+        },
+    ]
 }
 
 export type TaskDetailModel = DetailMetaTask & {
@@ -335,21 +452,7 @@ export type TaskDetailModel = DetailMetaTask & {
 }
 
 export function detailMeta(task: DetailMetaTask): Array<[string, string]> {
-    return [
-        ["Priority", `P${task.priority}`],
-        ["Size", task.size],
-        ["Risk", task.risk],
-        ["Parent", task.parent_id ?? "—"],
-        ["Owner", task.owner ?? "—"],
-        ["Lease", task.lease_until ? formatWhen(task.lease_until) : "—"],
-        ["Created", formatWhen(task.created_at)],
-        ["Updated", formatWhen(task.updated_at)],
-        ["Completed", task.completed_at ? formatWhen(task.completed_at) : "—"],
-        ["Integrated", task.integrated_at ? formatWhen(task.integrated_at) : "—"],
-        ["Sync", task.sync_reference ?? "—"],
-        ["Branch", task.branch ?? "—"],
-        ["Attempts", String(task.attempts)],
-    ]
+    return detailMetaGroups(task).flatMap((group) => group.rows.map((row): [string, string] => [row.label, row.value]))
 }
 
 export function detailSectionIds(task: TaskDetailModel): TaskDetailSectionId[] {

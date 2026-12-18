@@ -18,13 +18,25 @@ const BOARD_COLUMNS = Object.freeze([
 const SORT_CHOICES = Object.freeze([
     { id: "default", label: "Default order", short: "Sort" },
     { id: "priority", label: "Priority", short: "P" },
-    { id: "created", label: "Created time", short: "Created" },
+    { id: "created", label: "Created", short: "Created" },
     { id: "updated", label: "Last changed", short: "Changed" },
-    { id: "completed", label: "Completed time", short: "Done" },
-    { id: "started", label: "Started working", short: "Started" },
+    { id: "completed", label: "Completed", short: "Done" },
+    { id: "started", label: "Started", short: "Started" },
     { id: "title", label: "Title", short: "Title" },
     { id: "size", label: "Size", short: "Size" },
 ])
+
+const SORT_COLUMN_TITLES = Object.freeze({
+    backlog: "Backlog",
+    ready: "Ready",
+    doing: "Doing",
+    review: "Review",
+    blocked: "Blocked",
+    done: "Done",
+    cancelled: "Cancelled",
+    archived: "Archived",
+    all: "All",
+})
 
 const COLUMN_SORT_CHOICES = Object.freeze({
     backlog: Object.freeze(["default", "priority", "created", "updated", "title", "size"]),
@@ -88,6 +100,15 @@ function sortKeyShort(choice) {
     return item ? item.short : "Sort"
 }
 
+function sortDialogTitle(column) {
+    const title = SORT_COLUMN_TITLES[column] || `${column.charAt(0).toUpperCase()}${column.slice(1)}`
+    return `Sort ${title}`
+}
+
+function sortLinkLabel(sync) {
+    return sync ? "Link sorts: on" : "Link sorts: off"
+}
+
 function defaultDirection(key) {
     switch (key) {
         case "created":
@@ -106,6 +127,10 @@ function otherDirection(direction) {
 
 function directionGlyph(direction) {
     return direction === "asc" ? "↑" : "↓"
+}
+
+function directionHint(direction) {
+    return direction === "asc" ? "Asc ↑" : "Desc ↓"
 }
 
 function columnSort(sorts, column) {
@@ -259,14 +284,21 @@ function statusTone(status) {
     }
 }
 
+function riskRole(risk) {
+    if (risk === "risky") return "danger"
+    if (risk === "standard") return "info"
+    if (risk === "trivial") return "success"
+    return "neutral"
+}
+
 function riskColor(risk) {
-    switch (risk) {
-        case "high":
-            return "#e06c75"
-        case "low":
-            return "#98c379"
+    switch (riskRole(risk)) {
+        case "danger":
+            return "status-danger"
+        case "info":
+            return "text-base"
         default:
-            return "#d19a66"
+            return "text-weak"
     }
 }
 
@@ -354,31 +386,100 @@ function availableTaskActions(task) {
     return [...new Set(actions)]
 }
 
-function detailMetaRows(task) {
-    const delivery = task.delivery
-    const checks = delivery
-        ? `${delivery.checks_passing || 0}/${delivery.checks_total || 0} passing · ${delivery.checks_pending || 0} pending · ${delivery.checks_failing || 0} failing`
-        : "—"
-    const merged = delivery && delivery.merged ? "merged" : "—"
+function truncateText(value) {
+    return value.length <= 16 ? value : `${value.slice(0, 15)}…`
+}
+
+function deliverySummary(delivery) {
+    if (!delivery) return "no delivery"
+    const pr = delivery.pull_request_number ? `#${delivery.pull_request_number}` : "PR"
+    const checks = `${delivery.checks_passing || 0}/${delivery.checks_total || 0} ${delivery.checks_state || "?"}`
+    const review = delivery.review_state || "?"
+    const merge = delivery.merged_at
+        ? `merged ${formatWhen(delivery.merged_at)}`
+        : delivery.mergeable || delivery.merge_state || "merge ?"
+    return `${pr} · CI ${checks} · review ${review} · ${merge}`
+}
+
+function deliveryBar(delivery, width = 8) {
+    const total = (delivery && delivery.checks_total) || 0
+    const size = Math.max(1, Math.floor(width))
+    if (!delivery || total === 0) return `CI ${"░".repeat(size)} —`
+    const passing = delivery.checks_passing || 0
+    const ratio = Math.min(1, Math.max(0, passing / total))
+    const filled = Math.round(ratio * size)
+    return `CI ${"█".repeat(filled)}${"░".repeat(size - filled)} ${passing}/${total}`
+}
+
+function deliveryView(delivery) {
+    if (!delivery) return undefined
+    return {
+        summary: deliverySummary(delivery),
+        bar: deliveryBar(delivery, 10),
+        url: delivery.url || "",
+        checks: `${delivery.checks_passing || 0}/${delivery.checks_total || 0} passing · ${delivery.checks_pending || 0} pending · ${delivery.checks_failing || 0} failing`,
+        review: delivery.review_state || "?",
+        merge: delivery.merged ? "MERGED" : delivery.mergeable || delivery.merge_state || "?",
+        merged: Boolean(delivery.merged),
+        baseBranch: delivery.base_branch,
+        stackParentId: delivery.stack_parent_id,
+        stackOrder: delivery.stack_order,
+        stack: deliveryStack(delivery) || undefined,
+    }
+}
+
+function detailMetaGroups(task, currentId) {
+    const row = (id, label, value) => ({
+        id,
+        label,
+        value,
+        linkId: id === "parent" && value !== "—" && value !== currentId ? value : "",
+    })
     return [
-        ["Priority", `P${task.priority}`],
-        ["Size", task.size || "—"],
-        ["Risk", task.risk || "—"],
-        ["Parent", task.parent_id || "—"],
-        ["Owner", task.owner || "—"],
-        ["Lease", formatWhen(task.lease_until)],
-        ["Created", formatWhen(task.created_at)],
-        ["Updated", formatWhen(task.updated_at)],
-        ["Completed", formatWhen(task.completed_at)],
-        ["Integrated", formatWhen(task.integrated_at)],
-        ["Sync", task.sync_reference || "—"],
-        ["Branch", task.branch || "—"],
-        ["Attempts", String(task.attempts ?? "—")],
-        ["PR/MR", (delivery && delivery.url) || "—"],
-        ["CI", checks],
-        ["PR review", (delivery && delivery.review_state) || "—"],
-        ["Merged", merged],
+        {
+            id: "task",
+            title: "Task",
+            rows: [
+                row("priority", "Priority", `P${task.priority}`),
+                row("size", "Size", task.size || "—"),
+                row("risk", "Risk", task.risk || "—"),
+                row("parent", "Parent", task.parent_id || "—"),
+                row("owner", "Owner", task.owner || "—"),
+                row("lease", "Lease", formatWhen(task.lease_until)),
+            ],
+        },
+        {
+            id: "timeline",
+            title: "Timeline",
+            rows: [
+                row("created", "Created", formatWhen(task.created_at)),
+                row("updated", "Updated", formatWhen(task.updated_at)),
+                row("completed", "Completed", formatWhen(task.completed_at)),
+                row("integrated", "Integrated", formatWhen(task.integrated_at)),
+            ],
+        },
+        {
+            id: "code",
+            title: "Code",
+            rows: [
+                row("head", "Head", truncateText(task.head_sha || "—")),
+                row("branch", "Branch", task.branch || "—"),
+                row("touches", "Touches", (task.touches || []).join(", ") || "—"),
+            ],
+        },
+        {
+            id: "tracking",
+            title: "Tracking",
+            rows: [
+                row("attempts", "Attempts", String(task.attempts ?? "—")),
+                row("remote_reference", "Remote reference", task.sync_reference || "—"),
+            ],
+        },
     ]
+}
+
+function detailMetaRows(task) {
+    return detailMetaGroups(task).flatMap((group) => group.rows.map((row) => [row.label, row.value]))
 }
 
 function taskLinkOf(tasks, id) {
@@ -430,11 +531,13 @@ function detailSections(task, tasks) {
         })
     }
     if (task.delivery) {
-        const delivery = task.delivery
+        const delivery = deliveryView(task.delivery)
         const lines = [
-            deliveryStack(delivery) ||
-                `${delivery.url || "delivery"} · CI ${delivery.checks_state || "?"} · review ${delivery.review_state || "?"}`,
+            delivery.summary,
+            `${delivery.bar}  ${delivery.url}`.trimEnd(),
+            `${delivery.checks} · review ${delivery.review} · merge ${delivery.merge}`,
         ]
+        if (delivery.stack) lines.push(delivery.stack)
         sections.push({ key: "delivery", title: "Delivery", lines })
     }
     if (task.sync_reference) {
@@ -515,10 +618,11 @@ function rulesModel(rules) {
 }
 
 function detailMetaModel(task, currentId) {
-    return detailMetaRows(task).map(([label, value]) => ({
-        label,
-        value,
-        linkId: label === "Parent" && value !== "—" && value !== currentId ? value : "",
+    let index = -1
+    return detailMetaGroups(task, currentId).map((group) => ({
+        id: group.id,
+        title: group.title,
+        rows: group.rows.map((row) => ({ ...row, index: ++index })),
     }))
 }
 
@@ -531,6 +635,7 @@ function detailReviewSummary(task) {
 function detailModel(detail, tasks) {
     const task = detail.task
     const sections = task ? detailSections(task, tasks) : []
+    const metaGroups = task ? detailMetaModel(task, detail.id) : []
     return {
         id: detail.id,
         loading: detail.loading,
@@ -538,7 +643,9 @@ function detailModel(detail, tasks) {
         title: task ? task.title : detail.id,
         statusLine: task ? `${task.status} · P${task.priority} · ${task.size || "?"}/${task.risk || "?"}` : "",
         reviewSummary: task ? detailReviewSummary(task) : "",
-        meta: task ? detailMetaModel(task, detail.id) : [],
+        riskColor: task ? riskColor(task.risk) : "text-base",
+        metaGroups,
+        meta: metaGroups.flatMap((group) => group.rows),
         sections,
         attachments:
             task && task.attachments
@@ -634,8 +741,8 @@ function boardModel(state, signalVersion) {
         return {
             id: column.id,
             title: column.title,
-            sortLabel: activeSort ? sortKeyShort(activeSort.key) : "Sort",
-            direction: activeSort ? directionGlyph(activeSort.direction) : "",
+            sortLabel: activeSort ? sortKeyLabel(activeSort.key) : "Sort",
+            direction: activeSort ? directionHint(activeSort.direction) : "",
             hasSort: Boolean(activeSort),
             items,
             countText: loading ? "…" : columnError ? "—" : String(items.length),
@@ -682,7 +789,7 @@ function boardModel(state, signalVersion) {
         filterSummary: filterActive ? `${filterQuery} · ${filterCountText}` : "",
         matchCount: state.loaded ? matchCount : null,
         sync: Boolean(sort.sync),
-        syncLabel: sort.sync ? "Sync: on" : "Sync: off",
+        syncLabel: sortLinkLabel(sort.sync),
         viewMode,
         viewForced,
         viewLabel: viewForced ? "Popup only" : viewMode === "popup" ? "Side panel" : "Popup",
@@ -724,12 +831,18 @@ module.exports = {
     countsLine,
     defaultDirection,
     defaultSortState,
+    deliveryBar,
     deliveryStack,
+    deliverySummary,
+    deliveryView,
+    detailMetaGroups,
+    detailMetaModel,
     detailMetaRows,
     detailModel,
     detailSections,
     detailTrail,
     directionGlyph,
+    directionHint,
     flipColumnSort,
     formatWhen,
     initialBoardState,
@@ -738,11 +851,14 @@ module.exports = {
     otherDirection,
     preferredView,
     riskColor,
+    riskRole,
     rulesModel,
     sortChoiceOptions,
+    sortDialogTitle,
     sortDirectionOptions,
     sortKeyLabel,
     sortKeyShort,
+    sortLinkLabel,
     sortTasks,
     statusTone,
     taskLinkOf,

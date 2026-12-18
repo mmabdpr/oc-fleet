@@ -16,10 +16,10 @@
 <text x="12" y="242" xml:space="preserve"> capacity unknown</text>
 <text x="12" y="260" xml:space="preserve"> needs tick: no</text>
 <text x="12" y="278" xml:space="preserve"></text>
-<text x="12" y="296" xml:space="preserve"> [ refresh ] [ actions ] [ filter ] [ fleet actions ] [ sync: on ]</text>
+<text x="12" y="296" xml:space="preserve"> [ refresh ] [ actions ] [ filter ] [ fleet actions ] [ Link sorts: on ]</text>
 <text x="12" y="314" xml:space="preserve"></text>
 <text x="12" y="332" xml:space="preserve"> ┌────────────────────────────────┐ ┌────────────────────────────────┐ ┌────────────────────────────────┐ ┌────────────────────────────────┐ ┌───────</text>
-<text x="12" y="350" xml:space="preserve"> │ Backlog            ↓ Changed 0 │ │ Ready              ↓ Changed 0 │ │ Doing              ↓ Changed 0 │ │ Review             ↓ Changed 0 │ │ Blocke</text>
+<text x="12" y="350" xml:space="preserve"> │ Backlog  Desc ↓ Last changed 0 │ │ Ready    Desc ↓ Last changed 0 │ │ Doing    Desc ↓ Last changed 0 │ │ Review   Desc ↓ Last changed 0 │ │ Blocke</text>
 <text x="12" y="368" xml:space="preserve"> │ —                              │ │ —                              │ │ —                              │ │ —                              │ │ —</text>
 <text x="12" y="386" xml:space="preserve"> └────────────────────────────────┘ └────────────────────────────────┘ └────────────────────────────────┘ └────────────────────────────────┘ └───────</text>
 <text x="12" y="404" xml:space="preserve"></text>
