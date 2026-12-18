@@ -75,6 +75,30 @@ async function openBacklogSortDialog(host: TuiTerminalHost): Promise<void> {
     await waitForFocused(host, "Last changed")
 }
 
+async function openAttachments(host: TuiTerminalHost): Promise<void> {
+    host.key("enter")
+    await host.waitForText("▌ Metadata")
+    for (let step = 0; step < 36; step += 1) host.key("down")
+    await host.sync()
+    await host.waitForText("Attachments (2)")
+    await host.waitForText("diagram.png")
+    await host.waitForText("notes.txt")
+}
+
+async function selectNotesAttachment(host: TuiTerminalHost): Promise<void> {
+    host.write("]")
+    await host.waitForText("▸ notes.txt")
+}
+
+async function prepareAttachPrompt(host: TuiTerminalHost): Promise<void> {
+    await openAttachments(host)
+    host.write("u")
+    await host.waitForText("Attachment path")
+    await host.waitForText("/path/to/file")
+    host.write("package.json")
+    await host.waitForText("package.json")
+}
+
 afterEach(async () => {
     while (hosts.length > 0) await hosts.pop()?.dispose()
 })
@@ -205,6 +229,222 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("TUI interaction th
             expect(body).toContain("T-0102")
             expect(body).toContain("T-0201")
             expect(body).toContain("T-0203")
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "opens the backlog sort dialog with the keyboard shortcut",
+        async () => {
+            // Arrange
+            const host = await openBoard()
+
+            // Act
+            host.write("s")
+
+            // Assert
+            await host.waitForText("Sort backlog")
+            await waitForFocused(host, "Last changed")
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "flips the column sort direction with the keyboard shortcut",
+        async () => {
+            // Arrange
+            const host = await openBoard()
+            await host.waitForText("↓ Changed 3")
+
+            // Act
+            host.write("d")
+
+            // Assert
+            await waitForBacklogSortHeader(host, "Changed")
+            await waitForCardOrder(host, ["T-0101", "T-0103", "T-0102"])
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "toggles sort sync with the keyboard shortcut",
+        async () => {
+            // Arrange
+            const host = await openBoard()
+            await host.waitForText("[ sync: on ]")
+
+            // Act
+            host.write("y")
+
+            // Assert
+            await host.waitForText("[ sync: off ]")
+            await host.screen.flush()
+            expect(host.text()).toContain("[ sync: off ]")
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "scrolls the selected card fully into view above the horizontal scrollbar",
+        async () => {
+            // Arrange
+            const host = await launchTuiHost({ cols: 150, rows: 24, timeoutMs: 15000 })
+            hosts.push(host)
+            await host.waitForText("Fleet board")
+            await host.waitForText("T-0102")
+
+            // Act
+            host.key("down")
+            await host.sync()
+
+            // Assert
+            await host.waitForText("T-0103")
+            await host.screen.flush()
+            const titleRow = host.findText("T-0103")?.row
+            if (titleRow === undefined) throw new Error(`missing selected card.\n${host.text()}`)
+            const lines = host.screen.lines()
+            const titleIndex = titleRow - 1
+            expect(lines[titleIndex]).toContain("T-0103  Backlog gamma")
+            expect(lines[titleIndex - 1]).toContain("┌──────────────────────────────┐")
+            expect(lines[titleIndex + 1]).toContain("P20 · S · standard")
+            expect(lines[titleIndex + 2]).toContain("backlog")
+            expect(lines[titleIndex + 3]).toContain("└──────────────────────────────┘")
+            expect(lines[titleIndex + 4]).toContain("████████")
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "clamps the popup view to a small terminal viewport without clipping borders",
+        async () => {
+            // Arrange
+            const host = await launchTuiHost({ cols: 20, rows: 12, timeoutMs: 15000 })
+            hosts.push(host)
+            await host.waitForText("[ tick ]")
+
+            // Act
+            host.write("v")
+
+            // Assert
+            await host.waitForText("[ view: popup ]")
+            await host.screen.flush()
+            const lines = host.screen.lines()
+            expect(lines).toHaveLength(12)
+            expect(lines[0]).toMatch(/^┌.*┐$/)
+            expect(lines[11]).toMatch(/^└.*┘$/)
+            expect(lines[1]).toMatch(/^│.*│$/)
+            expect(lines[10]).toMatch(/^│.*│$/)
+            for (const line of lines) expect(Array.from(line).length).toBeLessThanOrEqual(20)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "selects the next attachment with the keyboard",
+        async () => {
+            // Arrange
+            const host = await openBoard()
+            await openAttachments(host)
+
+            // Act
+            host.write("]")
+
+            // Assert
+            await host.waitForText("▸ notes.txt")
+            await host.waitForTextGone("▸ diagram.png")
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "selects the previous attachment with the keyboard",
+        async () => {
+            // Arrange
+            const host = await openBoard()
+            await openAttachments(host)
+            await selectNotesAttachment(host)
+
+            // Act
+            host.write("[")
+
+            // Assert
+            await host.waitForText("▸ diagram.png")
+            await host.waitForTextGone("▸ notes.txt")
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "opens the remove confirmation for the selected attachment",
+        async () => {
+            // Arrange
+            const host = await openBoard()
+            await openAttachments(host)
+            await selectNotesAttachment(host)
+
+            // Act
+            host.write("x")
+
+            // Assert
+            await host.waitForText("Remove attachment")
+            await host.waitForText("Remove notes.txt?")
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "removes the selected attachment after confirmation",
+        async () => {
+            // Arrange
+            const host = await openBoard()
+            await openAttachments(host)
+            await selectNotesAttachment(host)
+            host.write("x")
+            await host.waitForText("Remove notes.txt?")
+
+            // Act
+            host.key("enter")
+
+            // Assert
+            await host.waitForTextGone("Remove attachment")
+            await host.waitForText("Attachments (1)")
+            await host.waitForTextGone("notes.txt")
+            await host.waitForText("diagram.png")
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "opens the attachment path prompt with the add shortcut",
+        async () => {
+            // Arrange
+            const host = await openBoard()
+            await openAttachments(host)
+
+            // Act
+            host.write("u")
+
+            // Assert
+            await host.waitForText("Attachment path")
+            await host.waitForText("/path/to/file")
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "adds a local file attachment through the path prompt",
+        async () => {
+            // Arrange
+            const host = await openBoard()
+            await prepareAttachPrompt(host)
+
+            // Act
+            host.key("enter")
+
+            // Assert
+            await host.waitForTextGone("Attachment path")
+            await host.waitForText("Attachments (3)")
+            await host.waitForText("package.json · application/json")
         },
         TEST_TIMEOUT_MS,
     )

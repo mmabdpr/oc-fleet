@@ -135,6 +135,9 @@ export function columnScrollLeft(index: number, viewport: number, current: numbe
     return undefined
 }
 
+/** Usable cells inside a bordered 34-wide lane card: border (2) + padding (2). */
+export const CARD_CONTENT_WIDTH = 30
+
 export function taskCardMeta(task: Pick<BoardTask, "priority" | "size" | "risk" | "owner">): string {
     return `P${task.priority} · ${task.size} · ${task.risk}${task.owner ? ` · @${task.owner}` : ""}`
 }
@@ -146,6 +149,19 @@ export function taskFlagLine(task: BoardTask): string {
 /** Rows a board card occupies: border, title, meta, flags, and optional reference. */
 export function taskCardHeight(task: Pick<BoardTask, "sync_reference" | "delivery">): number {
     return task.sync_reference || task.delivery?.pull_request_number ? 6 : 5
+}
+
+/**
+ * Renderable viewport height available to board cards. Prefers the actual
+ * scroll viewport, which excludes the horizontal scrollbar gutter, and falls
+ * back to the outer box height for minimal renderer fixtures.
+ */
+export function scrollViewportHeight(box: { height?: number; viewport?: { height?: number } }, fallback = 24): number {
+    const viewport = box.viewport?.height
+    if (typeof viewport === "number" && viewport > 0) return viewport
+    const outer = box.height
+    if (typeof outer === "number" && outer > 0) return outer
+    return fallback
 }
 
 /**
@@ -171,9 +187,9 @@ export function selectedCardScrollTop(
 }
 
 /** Lane whose sort a board control acts on, resolving the virtual all lane to the selected task. */
-export function sortLaneFor(lane: LaneId, task?: Pick<BoardTask, "status" | "archived_at"> | null): LaneId {
+export function sortLaneFor(lane: LaneId, task?: Pick<BoardTask, "status" | "archived_at"> | null): LaneId | undefined {
     if (lane !== "all") return lane
-    if (!task) return lane
+    if (!task) return undefined
     return task.archived_at ? "archived" : (task.status as LaneId)
 }
 

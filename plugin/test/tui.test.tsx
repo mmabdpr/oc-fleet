@@ -7,7 +7,7 @@ import { PluginContextProvider } from "@opencode/plugin/tui"
 import plugin from "../src/tui.tsx"
 import type { BoardStatus, BoardTask, LoopInfo, LoopState, QuotaPlan, Stats, SyncStatus } from "../src/tui-types.ts"
 import { PAGE_SIZE, createFleetActions, type DialogPort, type FleetActionPorts } from "../src/tui-controller.ts"
-import { displayWidth } from "../src/tui-view.ts"
+import { CARD_CONTENT_WIDTH, displayWidth } from "../src/tui-view.ts"
 import {
     defaultSortState,
     type AttachmentMetadata,
@@ -3205,6 +3205,36 @@ describe("TUI keyboard board controls (collaboration tests)", () => {
         }
     })
 
+    it("ignores the sort shortcut on an empty all lane without opening a dialog or persisting a sort key", async () => {
+        // Arrange
+        const initial: SortState = {
+            sync: false,
+            active: { key: "updated", direction: "desc" },
+            columns: Object.fromEntries(
+                ["backlog", "ready", "doing", "review", "blocked", "done", "cancelled", "archived"].map((column) => [
+                    column,
+                    { key: "updated" as const, direction: "desc" as const },
+                ]),
+            ),
+        }
+        const harness = createHarness({ sort: initial })
+        wireFullBoard(harness, { tasks: [] })
+        const mounted = await mount(harness)
+
+        try {
+            // Act
+            await command(harness, "oc-fleet.board.sort").run()
+            await settle()
+
+            // Assert
+            expect(harness.dialogs.calls).toHaveLength(0)
+            expect(harness.sort.active).toEqual(initial.active)
+            expect(harness.sort.columns).toEqual(initial.columns)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
     it("flips the selected lane sort direction from the board keymap", async () => {
         // Arrange
         const sort: SortState = {
@@ -3232,6 +3262,35 @@ describe("TUI keyboard board controls (collaboration tests)", () => {
                 backlog: { key: "updated", direction: "desc" },
             })
             expect(textLines(mounted.container)).toContain("↑")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("ignores the direction shortcut on an empty all lane without persisting a sort change", async () => {
+        // Arrange
+        const initial: SortState = {
+            sync: false,
+            active: { key: "updated", direction: "desc" },
+            columns: Object.fromEntries(
+                ["backlog", "ready", "doing", "review", "blocked", "done", "cancelled", "archived"].map((column) => [
+                    column,
+                    { key: "updated" as const, direction: "desc" as const },
+                ]),
+            ),
+        }
+        const harness = createHarness({ sort: initial })
+        wireFullBoard(harness, { tasks: [] })
+        const mounted = await mount(harness)
+
+        try {
+            // Act
+            await command(harness, "oc-fleet.board.direction").run()
+            await settle()
+
+            // Assert
+            expect(harness.sort.active).toEqual(initial.active)
+            expect(harness.sort.columns).toEqual(initial.columns)
         } finally {
             mounted.dispose()
         }
@@ -3531,11 +3590,18 @@ describe("TUI small-terminal layout and readability (state-based render tests)",
         wireFullBoard(harness, { tasks })
         const mounted = await mount(harness)
         const scroller = mounted.container.querySelector<
-            Element & { width?: number; height?: number; scrollLeft?: number; scrollTop?: number }
+            Element & {
+                width?: number
+                height?: number
+                scrollLeft?: number
+                scrollTop?: number
+                viewport?: { height?: number }
+            }
         >("scrollbox")
         if (!scroller) throw new Error("missing board scrollbox")
         scroller.width = undefined
         scroller.height = 8
+        scroller.viewport = { height: undefined }
         Object.defineProperty(scroller, "scrollLeft", { value: undefined, writable: true, configurable: true })
         Object.defineProperty(scroller, "scrollTop", { value: undefined, writable: true, configurable: true })
 
@@ -3546,6 +3612,69 @@ describe("TUI small-terminal layout and readability (state-based render tests)",
 
             // Assert
             expect(scroller.scrollTop).toBe(4)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("derives selected-card visibility from the render viewport height instead of outer box geometry", async () => {
+        // Arrange
+        const tasks = [
+            makeTask({ id: "T-5101", title: "First card", status: "ready", updated_at: "2026-01-03T00:00:00Z" }),
+            makeTask({ id: "T-5102", title: "Second card", status: "ready", updated_at: "2026-01-02T00:00:00Z" }),
+            makeTask({ id: "T-5103", title: "Third card", status: "ready", updated_at: "2026-01-01T00:00:00Z" }),
+        ]
+        const harness = createHarness()
+        wireFullBoard(harness, { tasks })
+        const mounted = await mount(harness)
+        const scroller = mounted.container.querySelector<
+            Element & {
+                width?: number
+                height?: number
+                scrollLeft?: number
+                scrollTop?: number
+                viewport?: { height?: number }
+            }
+        >("scrollbox")
+        if (!scroller) throw new Error("missing board scrollbox")
+        scroller.width = undefined
+        scroller.height = 9
+        scroller.viewport = { height: 7 }
+        Object.defineProperty(scroller, "scrollLeft", { value: undefined, writable: true, configurable: true })
+        Object.defineProperty(scroller, "scrollTop", { value: undefined, writable: true, configurable: true })
+
+        try {
+            // Act
+            await command(harness, "oc-fleet.board.down").run()
+            await settle()
+
+            // Assert
+            expect(scroller.scrollTop).toBe(5)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("truncates wide card metadata to the fixed card interior width", async () => {
+        // Arrange
+        const wide = makeTask({
+            id: "T-5200",
+            title: "Wide metadata card",
+            status: "ready",
+            owner: "very-long-owner-name",
+        })
+        const harness = createHarness()
+        wireFullBoard(harness, { tasks: [wide] })
+
+        // Act
+        const mounted = await mount(harness)
+
+        try {
+            // Assert
+            const metaLine = textLines(mounted.container).find((line) => line.startsWith("P10 · S · standard · @"))
+            expect(metaLine).toBeDefined()
+            expect(displayWidth(metaLine ?? "")).toBeLessThanOrEqual(CARD_CONTENT_WIDTH)
+            expect(metaLine).toMatch(/…$/)
         } finally {
             mounted.dispose()
         }

@@ -62,6 +62,7 @@ import { createPanelActions, scrollDetail } from "./tui-panel"
 import {
     attachmentLine,
     blockedRow,
+    CARD_CONTENT_WIDTH,
     capacityLine,
     childLine,
     columnScrollLeft,
@@ -84,6 +85,7 @@ import {
     popupBoardLine,
     popupSize,
     reviewLine,
+    scrollViewportHeight,
     sectionHeading,
     selectedCardScrollTop,
     sortLaneFor,
@@ -326,7 +328,8 @@ function BoardPanel(props: {
             draft.columns = next.columns
         })
     }
-    const chooseSort = async (column: string) => {
+    const chooseSort = async (column: LaneId | undefined) => {
+        if (!column) return
         const current = columnSort(sortState().columns, column)
         const choice = await dialog.select<SortChoice>({
             title: `Sort ${column}`,
@@ -336,7 +339,8 @@ function BoardPanel(props: {
         if (!choice) return
         persistSortState(applyColumnSort(sortState(), column, choice))
     }
-    const toggleSortDirection = (column: string) => {
+    const toggleSortDirection = (column: LaneId | undefined) => {
+        if (!column) return
         persistSortState(flipColumnSort(sortState(), column))
     }
     const toggleSync = () => {
@@ -737,7 +741,7 @@ function BoardColumns(props: {
         const top = selectedCardScrollTop(
             items,
             props.selectedId,
-            Number(element.height ?? 24),
+            scrollViewportHeight(element),
             Number(element.scrollTop ?? 0),
         )
         if (top !== undefined) element.scrollTop = top
@@ -810,7 +814,9 @@ function BoardColumns(props: {
                                                 <text fg={selected() ? accent : text}>
                                                     {`${task.id}  ${truncate(task.title, 24)}`}
                                                 </text>
-                                                <text fg={muted}>{taskCardMeta(task)}</text>
+                                                <text fg={muted}>
+                                                    {fitLine(taskCardMeta(task), CARD_CONTENT_WIDTH)}
+                                                </text>
                                                 <Show when={referenceFor(task)}>
                                                     <text fg={accent}>{referenceFor(task)}</text>
                                                 </Show>

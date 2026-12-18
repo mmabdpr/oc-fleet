@@ -5,6 +5,7 @@ import { truncate } from "../src/tui-format.ts"
 import {
     attachmentLine,
     blockedRow,
+    CARD_CONTENT_WIDTH,
     capacityLine,
     childLine,
     columnScrollLeft,
@@ -27,6 +28,7 @@ import {
     popupBoardLine,
     popupSize,
     reviewLine,
+    scrollViewportHeight,
     sectionHeading,
     selectedCardScrollTop,
     sortLaneFor,
@@ -665,12 +667,65 @@ test("a card taller than the viewport scrolls to its top edge", () => {
 })
 
 test("the sort target resolves the all lane through the selected task", () => {
-    const concrete = sortLaneFor("ready", task({ status: "doing" }))
+    // Arrange
+    const concreteLane = task({ status: "doing" })
+    // Act
+    const concrete = sortLaneFor("ready", concreteLane)
     const empty = sortLaneFor("all")
-    const active = sortLaneFor("all", task({ status: "doing" }))
+    const active = sortLaneFor("all", concreteLane)
     const archived = sortLaneFor("all", task({ status: "done", archived_at: "2026-01-03T00:00:00Z" }))
 
-    assert.deepEqual([concrete, empty, active, archived], ["ready", "all", "doing", "archived"])
+    // Assert
+    assert.deepEqual([concrete, empty, active, archived], ["ready", undefined, "doing", "archived"])
+})
+
+test("the board card scroll uses the usable render viewport height", () => {
+    // Arrange
+    const renderable = { height: 9, viewport: { height: 7 } }
+
+    // Act
+    const height = scrollViewportHeight(renderable)
+
+    // Assert
+    assert.equal(height, 7)
+})
+
+test("the board card scroll falls back to the outer box height without a usable viewport", () => {
+    // Arrange
+    const renderables = [
+        { height: 9 },
+        { height: 9, viewport: { height: undefined } },
+        { height: 9, viewport: { height: 0 } },
+    ]
+
+    // Act
+    const heights = renderables.map((renderable) => scrollViewportHeight(renderable))
+
+    // Assert
+    assert.deepEqual(heights, [9, 9, 9])
+})
+
+test("the board card scroll uses its default height when no renderer geometry exists", () => {
+    // Arrange
+    const renderables: Array<{ height?: number; viewport?: { height?: number } }> = [{}, { height: 0 }]
+
+    // Act
+    const heights = renderables.map((renderable) => scrollViewportHeight(renderable))
+
+    // Assert
+    assert.deepEqual(heights, [24, 24])
+})
+
+test("wide card metadata fits within the fixed card interior", () => {
+    // Arrange
+    const meta = taskCardMeta(task({ owner: "coordinator-with-a-long-name" }))
+
+    // Act
+    const line = fitLine(meta, CARD_CONTENT_WIDTH)
+
+    // Assert
+    assert.ok(displayWidth(line) <= CARD_CONTENT_WIDTH)
+    assert.match(line, /…$/)
 })
 
 test("cycling an attachment index wraps in both directions", () => {
