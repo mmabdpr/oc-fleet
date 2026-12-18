@@ -5,8 +5,15 @@ import { CliRenderEvents, createCliRenderer, type CliRenderer, type CliRendererF
 import { render } from "@opentui/solid"
 import { OpenCode } from "@opencode/client"
 import type { Context, Route, Storage } from "@opencode/plugin/tui/context"
+import { renameSync, writeFileSync } from "node:fs"
 import plugin from "../../../src/tui.tsx"
-import { createBoardDataPort, createBoardFetch, type BoardDataPort } from "../harness/board-data.ts"
+import {
+    createBoardDataPort,
+    createBoardFetch,
+    createWorkflowBoardPort,
+    type BoardDataPort,
+    type WorkflowBoardSnapshot,
+} from "../harness/board-data.ts"
 import { SYNC_ACK } from "../harness/sync.ts"
 import {
     ClipboardProvider,
@@ -320,7 +327,18 @@ async function main() {
         discover: async () => ({}),
         subscribeRefresh: () => () => {},
     }
-    const port = createBoardDataPort()
+    const statePath = process.env.TUI_HOST_STATE_PATH
+    const persistSnapshot = (snapshot: WorkflowBoardSnapshot) => {
+        if (!statePath) return
+        const temporary = `${statePath}.tmp`
+        writeFileSync(temporary, JSON.stringify(snapshot))
+        renameSync(temporary, statePath)
+    }
+    // Interaction suites keep the read-only deterministic port; workflow
+    // scenarios opt into the mutable isolated port through a snapshot path.
+    const workflowPort = statePath ? createWorkflowBoardPort(persistSnapshot) : undefined
+    if (workflowPort) persistSnapshot(workflowPort.snapshot())
+    const port: BoardDataPort = workflowPort ?? createBoardDataPort()
     await render(
         () => (
             <ConfigProvider config={config}>

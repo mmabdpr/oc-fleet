@@ -10,6 +10,9 @@ async function openBoard(): Promise<TuiTerminalHost> {
     hosts.push(host)
     await host.waitForText("Fleet board")
     await host.waitForText("T-0102")
+    // Wait for the status-driven header block before locating cards so a
+    // click never uses coordinates from the pre-status loading frame.
+    await host.waitForText("needs tick: no")
     return host
 }
 

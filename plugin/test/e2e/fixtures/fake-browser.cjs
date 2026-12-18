@@ -146,6 +146,18 @@ if (mode === "silent") {
                     respond(socket, { id, ...dispatchMouse(message.params) })
                     return
                 }
+                if (method === "Input.insertText") {
+                    if (typeof message.params.text !== "string") {
+                        respond(socket, { id, error: { message: "invalid insertText" } })
+                        return
+                    }
+                    respond(socket, { id, result: {} })
+                    return
+                }
+                if (method === "Page.captureScreenshot") {
+                    respond(socket, { id, result: { data: "iVBORw0KGgo=" } })
+                    return
+                }
                 respond(socket, { id, error: { message: `unsupported CDP method: ${method}` } })
             })
         })

@@ -7,7 +7,13 @@ import { dirname, join } from "node:path"
 import { mousePressSequence, mouseReleaseSequence, namedKeySequence } from "./harness/input.ts"
 import { findTextInLines } from "./harness/screen.ts"
 import { SYNC_ACK, scanSyncOutput } from "./harness/sync.ts"
-import { createBoardDataPort, createBoardFetch, type BoardDataPort } from "./harness/board-data.ts"
+import {
+    createBoardDataPort,
+    createBoardFetch,
+    createWorkflowBoardPort,
+    type BoardDataPort,
+    type WorkflowBoardSnapshot,
+} from "./harness/board-data.ts"
 import {
     createControlEndpoint,
     createControlSocketDirectory,
@@ -790,6 +796,380 @@ describe("deterministic board data port (state-based unit tests)", () => {
     })
 })
 
+describe("mutable workflow board fixture (state-based unit tests)", () => {
+    it("serves the deterministic initial board and isolates task data between ports", () => {
+        // Arrange
+        const port = createWorkflowBoardPort()
+
+        // Act
+        const snapshot = port.snapshot()
+
+        // Assert
+        expect(snapshot.tasks.map((task) => task.id)).toEqual([
+            "T-0101",
+            "T-0102",
+            "T-0103",
+            "T-0201",
+            "T-0202",
+            "T-0203",
+        ])
+        expect(snapshot.tasks[1]).toMatchObject({
+            id: "T-0102",
+            title: "Backlog beta",
+            acceptance: "Acceptance: verify isolated fixture workflow",
+            body: "Workflow fixture task body",
+        })
+        expect(snapshot.status.counts).toMatchObject({ backlog: 3, ready: 3, doing: 0 })
+        expect(snapshot.status.paused).toBe(false)
+        expect(snapshot.loop).toEqual({ paused: false, ticks: 0 })
+        expect(snapshot.loopState).toMatchObject({ ticks: 0, paused: false })
+        expect(snapshot.stats.total).toBe(6)
+        expect(snapshot.controls).toEqual({
+            ticks: 0,
+            paused: false,
+            tickCalls: 0,
+            pauseCalls: 0,
+            resumeCalls: 0,
+        })
+        expect(snapshot.calls).toEqual([])
+    })
+
+    it.each([
+        {
+            name: "list",
+            method: "list",
+            params: { limit: 2 },
+            select: (result: unknown) => (result as Array<{ id: string }>).length,
+            expected: 6,
+        },
+        {
+            name: "board_tasks",
+            method: "board_tasks",
+            params: undefined,
+            select: (result: unknown) => (result as Array<{ id: string }>)[0].id,
+            expected: "T-0101",
+        },
+        {
+            name: "status",
+            method: "status",
+            params: undefined,
+            select: (result: unknown) => (result as { counts: { backlog: number } }).counts.backlog,
+            expected: 3,
+        },
+        {
+            name: "show by id",
+            method: "show",
+            params: { id: "T-0102" },
+            select: (result: unknown) => (result as { id: string }).id,
+            expected: "T-0102",
+        },
+        {
+            name: "show fallback",
+            method: "show",
+            params: undefined,
+            select: (result: unknown) => (result as { id: string }).id,
+            expected: "T-0101",
+        },
+        {
+            name: "loop_status",
+            method: "loop_status",
+            params: undefined,
+            select: (result: unknown) => (result as { ticks: number }).ticks,
+            expected: 0,
+        },
+        {
+            name: "stats",
+            method: "stats",
+            params: undefined,
+            select: (result: unknown) => (result as { total: number }).total,
+            expected: 6,
+        },
+        {
+            name: "quota",
+            method: "quota",
+            params: undefined,
+            select: (result: unknown) => (result as { degraded: boolean }).degraded,
+            expected: false,
+        },
+        {
+            name: "sync_status",
+            method: "sync_status",
+            params: undefined,
+            select: (result: unknown) => (result as { link_count: number }).link_count,
+            expected: 0,
+        },
+        {
+            name: "rules",
+            method: "rules",
+            params: undefined,
+            select: (result: unknown) =>
+                (result as { count: number; rules: Array<{ id: string; title: string }> }).rules.map(
+                    (rule) => `${rule.id}:${rule.title}`,
+                ),
+            expected: ["R-0001:Workflow fixture rule"],
+        },
+        {
+            name: "unknown",
+            method: "missing",
+            params: { value: 1 },
+            select: (result: unknown) => result,
+            expected: undefined,
+        },
+    ])("serves the $name query from workflow fixture state", ({ method, params, select, expected }) => {
+        // Arrange
+        const port = createWorkflowBoardPort()
+
+        // Act
+        const result = port.call(method, params)
+
+        // Assert
+        expect(select(result)).toEqual(expected)
+        expect(port.snapshot().calls).toEqual([params === undefined ? { method } : { method, params }])
+    })
+
+    it("keeps unchanged read models referentially stable across queries", () => {
+        // Arrange
+        const port = createWorkflowBoardPort()
+
+        // Act
+        const firstTasks = port.call("list")
+        const secondTasks = port.call("board_tasks")
+        const firstStatus = port.call("status")
+        const secondStatus = port.call("status")
+
+        // Assert
+        expect(secondTasks).toBe(firstTasks)
+        expect(secondStatus).toBe(firstStatus)
+    })
+
+    it("isolates snapshots from caller mutation", () => {
+        // Arrange
+        const port = createWorkflowBoardPort()
+        const snapshot = port.snapshot()
+
+        // Act
+        snapshot.tasks[0].title = "mutated by caller"
+
+        // Assert
+        expect(port.snapshot().tasks[0].title).toBe("Backlog alpha")
+    })
+
+    it("replaces cached read models after a task mutation", () => {
+        // Arrange
+        const port = createWorkflowBoardPort()
+        const beforeTasks = port.call("list")
+        const beforeStatus = port.call("status") as { counts: { backlog: number; doing: number } }
+
+        // Act
+        port.call("claim", { id: "T-0102", owner: "worker-one" })
+        const afterTasks = port.call("list")
+        const afterStatus = port.call("status") as { counts: { backlog: number; doing: number } }
+
+        // Assert
+        expect(afterTasks).not.toBe(beforeTasks)
+        expect(afterStatus).not.toBe(beforeStatus)
+        expect(afterStatus.counts).toMatchObject({ backlog: 2, doing: 1 })
+        expect(beforeStatus.counts).toMatchObject({ backlog: 3, doing: 0 })
+    })
+
+    it("replaces cached control read models after a control mutation", () => {
+        // Arrange
+        const port = createWorkflowBoardPort()
+        const beforeStatus = port.call("status")
+        const beforeLoop = port.call("loop_status") as { ticks: number }
+
+        // Act
+        port.tick()
+        const afterStatus = port.call("status")
+        const afterLoop = port.call("loop_status") as { ticks: number }
+
+        // Assert
+        expect(afterStatus).not.toBe(beforeStatus)
+        expect(afterLoop).not.toBe(beforeLoop)
+        expect(afterLoop.ticks).toBe(1)
+    })
+
+    it("adds a backlog task when acceptance criteria are absent", () => {
+        // Arrange
+        const port = createWorkflowBoardPort()
+
+        // Act
+        const created = port.call("add", { title: "New backlog task", ready: false })
+
+        // Assert
+        expect(created).toEqual({ id: "T-0301", status: "backlog" })
+        expect(port.snapshot().tasks.find((task) => task.id === "T-0301")).toMatchObject({
+            title: "New backlog task",
+            status: "backlog",
+            acceptance: undefined,
+        })
+        expect(port.snapshot().status.counts).toMatchObject({ backlog: 4, ready: 3 })
+    })
+
+    it("adds a ready task with acceptance criteria", () => {
+        // Arrange
+        const port = createWorkflowBoardPort()
+
+        // Act
+        const created = port.call("add", {
+            title: "New ready task",
+            acceptance: "Criteria text",
+            ready: true,
+        })
+
+        // Assert
+        expect(created).toEqual({ id: "T-0301", status: "ready" })
+        expect(port.snapshot().tasks.find((task) => task.id === "T-0301")).toMatchObject({
+            title: "New ready task",
+            status: "ready",
+            acceptance: "Criteria text",
+        })
+        expect(port.snapshot().status.counts).toMatchObject({ backlog: 3, ready: 4 })
+    })
+
+    it("creates a task with empty defaults when add parameters are omitted", () => {
+        // Arrange
+        const port = createWorkflowBoardPort()
+
+        // Act
+        const created = port.call("add")
+
+        // Assert
+        expect(created).toEqual({ id: "T-0301", status: "backlog" })
+        expect(port.snapshot().tasks.find((task) => task.id === "T-0301")?.title).toBe("")
+    })
+
+    it("claims a backlog task into doing with the requested owner", () => {
+        // Arrange
+        const port = createWorkflowBoardPort()
+
+        // Act
+        const claimed = port.call("claim", { id: "T-0102", owner: "worker-one" })
+
+        // Assert
+        expect(claimed).toMatchObject({
+            id: "T-0102",
+            status: "doing",
+            owner: "worker-one",
+            owner_session: "worker-one",
+        })
+        const snapshot = port.snapshot()
+        expect(snapshot.tasks.find((task) => task.id === "T-0102")).toMatchObject({
+            status: "doing",
+            owner: "worker-one",
+        })
+        expect(snapshot.status.counts).toMatchObject({ backlog: 2, doing: 1 })
+        expect(snapshot.status.wip).toMatchObject({ doing: 1, load: 1 })
+    })
+
+    it.each([
+        {
+            name: "an ownerless task",
+            params: { id: "T-0101" },
+            select: (result: unknown): unknown => (result as { owner: string }).owner,
+            expected: "",
+        },
+        {
+            name: "an unknown task id",
+            params: { id: "missing", owner: "worker" },
+            select: (_result: unknown): unknown => "returned",
+            expected: undefined,
+        },
+        {
+            name: "a missing task id",
+            params: { owner: "worker" },
+            select: (_result: unknown): unknown => "returned",
+            expected: undefined,
+        },
+        {
+            name: "omitted parameters",
+            params: undefined,
+            select: (_result: unknown): unknown => "returned",
+            expected: undefined,
+        },
+    ])("returns the expected claim result for $name", ({ params, select, expected }) => {
+        // Arrange
+        const port = createWorkflowBoardPort()
+
+        // Act
+        const claimed = port.call("claim", params)
+
+        // Assert
+        expect(expected === undefined ? claimed : select(claimed)).toEqual(expected)
+    })
+
+    it("advances tick state through the control port", () => {
+        // Arrange
+        const port = createWorkflowBoardPort()
+
+        // Act
+        const tick = port.tick()
+
+        // Assert
+        expect(tick).toEqual({ started: true })
+        expect(port.snapshot().controls).toMatchObject({ ticks: 1, tickCalls: 1 })
+        expect(port.snapshot().loop).toEqual({ paused: false, ticks: 1 })
+    })
+
+    it("reports the initial loop state through the control port", () => {
+        // Arrange
+        const port = createWorkflowBoardPort()
+
+        // Act
+        const loop = port.loop()
+
+        // Assert
+        expect(loop).toEqual({ paused: false, ticks: 0 })
+    })
+
+    it("pauses the workflow board state", () => {
+        // Arrange
+        const port = createWorkflowBoardPort()
+
+        // Act
+        const paused = port.pause()
+
+        // Assert
+        expect(paused).toEqual({ paused: true })
+        expect(port.snapshot().status).toMatchObject({
+            paused: true,
+            paused_reason: "paused by workflow fixture",
+        })
+        expect(port.snapshot().loop.paused).toBe(true)
+        expect(port.snapshot().controls).toMatchObject({ paused: true, pauseCalls: 1 })
+    })
+
+    it("resumes the workflow board state", () => {
+        // Arrange
+        const port = createWorkflowBoardPort()
+        port.pause()
+
+        // Act
+        const resumed = port.resume()
+
+        // Assert
+        expect(resumed).toEqual({})
+        expect(port.snapshot().status.paused).toBe(false)
+        expect(port.snapshot().loop.paused).toBe(false)
+        expect(port.snapshot().controls).toMatchObject({ paused: false, resumeCalls: 1 })
+    })
+
+    it("reports an initialized board and notifies an observer after each port operation", () => {
+        // Arrange
+        const snapshots: WorkflowBoardSnapshot[] = []
+        const port = createWorkflowBoardPort((snapshot) => snapshots.push(snapshot))
+
+        // Act
+        const initialized = port.ensure()
+
+        // Assert
+        expect(initialized).toEqual({ initialized: true })
+        expect(snapshots).toHaveLength(1)
+        expect(snapshots[0].tasks).toHaveLength(6)
+        expect(snapshots[0].controls.ticks).toBe(0)
+    })
+})
+
 describe("deterministic board fetch adapter (collaboration tests)", () => {
     it("routes a call RPC request to the injected board data port", async () => {
         // Arrange
@@ -1549,6 +1929,16 @@ describe("Desktop GUI fixture host contract", () => {
     })
 })
 
+type FixtureDialogService = {
+    PromptAsync(options?: { title?: string; initial?: string; placeholder?: string }): Promise<string | null>
+    ConfirmAsync(options?: { title?: string; body?: string; confirmLabel?: string }): Promise<boolean>
+    AlertAsync(options?: { title?: string; body?: string }): Promise<void>
+}
+
+type FixtureToastService = {
+    Show(options?: { title?: string; body?: string }): void
+}
+
 type FixtureHostWindow = {
     fetch: (input: string, init?: RequestInit) => Promise<Response>
     eval: (source: string) => void
@@ -1559,6 +1949,8 @@ type FixtureHostWindow = {
         commands: string[]
         panelId: string
         dialogId: string
+        dialog: FixtureDialogService
+        toast: FixtureToastService
     }
 }
 
@@ -1672,6 +2064,132 @@ describe("Desktop GUI browser fixture host adapter contract", () => {
         // Assert
         expect(title).toBe("Sort backlog")
         expect(dialogOpen).toBe(true)
+    })
+
+    it("resolves a prompt dialog with the current input value", async () => {
+        // Arrange
+        const fixture = await bootFixtureHost(server)
+        try {
+            const dialog = fixture.browser.__fleetHost!.dialog
+            const pending = dialog.PromptAsync({ title: "Prompt title", initial: "initial value" })
+            const input = (await waitForFixtureElement(
+                fixture.browser,
+                '[data-key="host-prompt-input"]',
+            )) as HTMLInputElement
+            input.value = "typed value"
+
+            // Act
+            const confirm = (await waitForFixtureElement(
+                fixture.browser,
+                '[data-key="host-prompt-confirm"]',
+            )) as HTMLButtonElement
+            confirm.click()
+
+            // Assert
+            expect(await pending).toBe("typed value")
+        } finally {
+            fixture.close()
+        }
+    })
+
+    it("resolves a cancelled prompt dialog with null", async () => {
+        // Arrange
+        const fixture = await bootFixtureHost(server)
+        try {
+            const dialog = fixture.browser.__fleetHost!.dialog
+            const pending = dialog.PromptAsync({ title: "Prompt title" })
+            await waitForFixtureElement(fixture.browser, '[data-key="host-prompt-cancel"]')
+
+            // Act
+            const cancel = fixture.browser.document.querySelector(
+                '[data-key="host-prompt-cancel"]',
+            ) as HTMLButtonElement
+            cancel.click()
+
+            // Assert
+            expect(await pending).toBeNull()
+        } finally {
+            fixture.close()
+        }
+    })
+
+    it("resolves a confirm dialog with true when confirmed", async () => {
+        // Arrange
+        const fixture = await bootFixtureHost(server)
+        try {
+            const dialog = fixture.browser.__fleetHost!.dialog
+            const confirmed = dialog.ConfirmAsync({ title: "Confirm title", body: "Confirm body" })
+            await waitForFixtureElement(fixture.browser, '[data-key="host-confirm-confirm"]')
+
+            // Act
+            const confirm = fixture.browser.document.querySelector(
+                '[data-key="host-confirm-confirm"]',
+            ) as HTMLButtonElement
+            confirm.click()
+
+            // Assert
+            expect(await confirmed).toBe(true)
+        } finally {
+            fixture.close()
+        }
+    })
+
+    it("resolves a cancelled confirm dialog with false", async () => {
+        // Arrange
+        const fixture = await bootFixtureHost(server)
+        try {
+            const dialog = fixture.browser.__fleetHost!.dialog
+            const confirmed = dialog.ConfirmAsync({ title: "Confirm title" })
+            await waitForFixtureElement(fixture.browser, '[data-key="host-confirm-cancel"]')
+
+            // Act
+            const cancel = fixture.browser.document.querySelector(
+                '[data-key="host-confirm-cancel"]',
+            ) as HTMLButtonElement
+            cancel.click()
+
+            // Assert
+            expect(await confirmed).toBe(false)
+        } finally {
+            fixture.close()
+        }
+    })
+
+    it("renders an alert dialog and resolves it when dismissed", async () => {
+        // Arrange
+        const fixture = await bootFixtureHost(server)
+        try {
+            const dialog = fixture.browser.__fleetHost!.dialog
+            const pending = dialog.AlertAsync({ title: "Alert title", body: "Alert body" })
+            await waitForFixtureElement(fixture.browser, '[data-key="host-alert-confirm"]')
+
+            // Act
+            const confirm = fixture.browser.document.querySelector(
+                '[data-key="host-alert-confirm"]',
+            ) as HTMLButtonElement
+            confirm.click()
+
+            // Assert
+            await expect(pending).resolves.toBeUndefined()
+        } finally {
+            fixture.close()
+        }
+    })
+
+    it("renders a toast notification with its title and body", async () => {
+        // Arrange
+        const fixture = await bootFixtureHost(server)
+        try {
+            const toast = fixture.browser.__fleetHost!.toast
+
+            // Act
+            toast.Show({ title: "Saved", body: "Detail" })
+
+            // Assert
+            expect(fixture.browser.document.querySelector('[data-key="host-toast"]')?.textContent).toBe("Saved Detail")
+        } finally {
+            fixture.close()
+        }
     })
 })
 
@@ -1843,6 +2361,25 @@ describe("Desktop GUI browser adapter contract (fake CDP host)", () => {
 
         // Assert
         await expect(click).resolves.toBeUndefined()
+    })
+
+    it("inserts text through the browser input path", async () => {
+        // Arrange
+        const text = "beta"
+
+        // Act
+        const typing = host.typeText(text)
+
+        // Assert
+        await expect(typing).resolves.toBeUndefined()
+    })
+
+    it("captures a screenshot through the browser page path", async () => {
+        // Act
+        const image = await host.screenshot()
+
+        // Assert
+        expect(image).toBe("iVBORw0KGgo=")
     })
 
     it("rejects a mouse interaction on a missing key", async () => {
