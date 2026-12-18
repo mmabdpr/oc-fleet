@@ -3,6 +3,8 @@ import { mousePressSequence, mouseReleaseSequence, namedKeySequence } from "./ha
 import { findTextInLines } from "./harness/screen.ts"
 import { SYNC_ACK, scanSyncOutput } from "./harness/sync.ts"
 import { createBoardDataPort, createBoardFetch, type BoardDataPort } from "./harness/board-data.ts"
+import { nodePtyKillSignal } from "./harness/pty.ts"
+import { supportsRealTerminalHost } from "./harness/terminal-host.ts"
 
 describe("terminal input encoding (state-based unit tests)", () => {
     it("encodes a mouse press with the SGR M terminator", () => {
@@ -172,6 +174,42 @@ describe("terminal frame synchronization scanning (state-based unit tests)", () 
 
         // Assert
         expect(scan).toEqual({ output: "", acks: 0, pending: input })
+    })
+})
+
+describe("terminal platform support (state-based unit tests)", () => {
+    it.each([
+        ["darwin", "graceful", "SIGTERM"],
+        ["darwin", "force", "SIGKILL"],
+        ["linux", "graceful", "SIGTERM"],
+        ["linux", "force", "SIGKILL"],
+        ["win32", "graceful", undefined],
+        ["win32", "force", undefined],
+    ] as const)("maps %s %s kill to %s", (platform, mode, expected) => {
+        // Arrange
+        const platformName = platform
+        const killMode = mode
+
+        // Act
+        const signal = nodePtyKillSignal(platformName, killMode)
+
+        // Assert
+        expect(signal).toBe(expected)
+    })
+
+    it.each([
+        ["darwin", true],
+        ["linux", true],
+        ["win32", false],
+    ] as const)("reports real-terminal host support on %s as %s", (platform, expected) => {
+        // Arrange
+        const platformName = platform
+
+        // Act
+        const supported = supportsRealTerminalHost(platformName)
+
+        // Assert
+        expect(supported).toBe(expected)
     })
 })
 

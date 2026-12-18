@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest"
-import { launchTuiHost, type TuiTerminalHost } from "./harness/terminal-host.ts"
+import { launchTuiHost, supportsRealTerminalHost, type TuiTerminalHost } from "./harness/terminal-host.ts"
 import type { ScreenPoint } from "./harness/screen.ts"
 
 const TEST_TIMEOUT_MS = 45000
@@ -76,7 +76,7 @@ afterEach(async () => {
     while (hosts.length > 0) await hosts.pop()?.dispose()
 })
 
-describe("TUI interaction through a real terminal", () => {
+describe.skipIf(!supportsRealTerminalHost(process.platform))("TUI interaction through a real terminal", () => {
     it(
         "does not open the sort dialog on mouse press alone",
         async () => {

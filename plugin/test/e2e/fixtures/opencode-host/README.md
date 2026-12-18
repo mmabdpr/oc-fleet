@@ -25,3 +25,45 @@ RPC transport.
 
 The bundle is only imported by the subprocess fixture; it is not part of the
 plugin runtime.
+
+## Provenance
+
+- Upstream repository: <https://github.com/anomalyco/opencode>
+- Release: tag `v2.5.1`, commit `d98c6c183c72d0f9aa66108721b2a27c04936df2`
+- Source directory: `packages/tui/src`
+- License: MIT (see `LICENSE`)
+
+The matching `@opencode/plugin@2.5.1` npm package (tarball
+`https://registry.npmjs.org/@opencode/plugin/-/plugin-2.5.1.tgz`, integrity
+`sha512-51K7/SGyMPfeEaWfzP6qRGGIkOvP7CxVq6JbonDukEwDNB+23Z0hfGtqmG3XDhzP7MGAhXF9vJp4x7MSrPd6Xw==`)
+was published from upstream commit
+`c02dec9e3229ed24a4b954a1e7af5385a83dd0c` according to its npm provenance
+attestation. The vendored bundle tracks the v2.5.1 release tag commit above.
+
+Regenerate `host.js` from a checkout of that revision by creating an entry
+module that re-exports the host symbols declared in `host.d.ts` from
+`packages/tui/src` and bundling it with Bun:
+
+```sh
+bun build entry.ts \
+  --target=bun \
+  --format=esm \
+  --outfile host.js \
+  --external 'solid-js' \
+  --external 'solid-js/*' \
+  --external '@opentui/*' \
+  --external '@opencode/*' \
+  --external 'effect' \
+  --external 'effect/*' \
+  --external 'fuzzysort' \
+  --external 'remeda'
+```
+
+The entry module re-exports the host providers and helpers used by the fixture
+(`ConfigProvider`, `resolveConfig`, `DialogProvider`, `useDialog`,
+`PanelProvider`, `PanelHost`, `usePanel`, `ThemeProvider`, `useThemes`,
+`ToastProvider`, `useToast`, `ClipboardProvider`, `Keymap`, `PluginBoundary`,
+`PluginSlotProvider`, `Slot`, `resolveSlots`, `createPluginContext`, and
+`InteractivityProvider`) from their `packages/tui/src` modules. The fixture
+imports only the symbols declared in `host.d.ts`; additional exports from the
+same upstream modules remain in the bundle.

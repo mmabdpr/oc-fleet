@@ -349,20 +349,28 @@ The harness lives under `plugin/test/e2e/`:
 - `harness/input.ts` encodes terminal keyboard bytes and SGR mouse press/release
   sequences (`M` for press, `m` for release) at 1-based terminal cells.
 - `harness/pty.ts` defines the owned `TerminalProcess` port and the
-  `@lydell/node-pty` adapter that spawns a process on a real PTY.
+  `@lydell/node-pty` adapter that spawns a process on a real PTY. The port takes
+  a `graceful` or `force` termination mode; the adapter maps those modes to
+  `SIGTERM` and `SIGKILL` on POSIX and to a signal-free `kill()` on Windows,
+  where node-pty rejects every signal argument.
 - `harness/screen.ts` defines the owned `TerminalScreen` port and the
   `@xterm/headless` adapter that parses PTY output into a readable screen,
   answers terminal capability queries, and locates text with 1-based cell
   coordinates.
 - `harness/terminal-host.ts` is the composition root: it launches the host
-  fixture with the local Bun runtime, connects the PTY and terminal emulator,
-  buffers terminal query replies produced while the process spawns, and exposes
-  `press`, `release`, `click`, `key`, `sync`, `waitForText`, and
+  fixture with the native Bun executable from the local `bun` package
+  (`node_modules/bun/bin/bun.exe`, which is a native executable on every
+  platform rather than a shell or batch shim), connects the PTY and terminal
+  emulator, buffers terminal query replies produced while the process spawns,
+  and exposes `press`, `release`, `click`, `key`, `sync`, `waitForText`, and
   `waitForTextGone` helpers. `sync` sends a synchronization marker and waits
   until the fixture acknowledges that the input was processed and a frame
-  painted after that input was presented. Teardown asks the process to exit,
-  escalates to a forced kill after the graceful deadline, and fails if exit
-  still cannot be confirmed.
+  painted after that input was presented. Teardown asks the process to exit
+  gracefully, escalates to a forced kill after the graceful deadline, and fails
+  if exit still cannot be confirmed. `supportsRealTerminalHost` reports whether
+  the full real-terminal fixture suite is verified on a platform: macOS and
+  Linux are supported, while Windows runs the harness unit, collaboration, and
+  adapter contract tests and skips the full OpenTUI/ConPTY fixture suite.
 - `harness/sync.ts` owns the OSC request/acknowledgment markers and strips
   acknowledgments from PTY output, holding a split marker until the next chunk.
 - `harness/board-data.ts` owns the deterministic board data port used by the
@@ -392,24 +400,34 @@ The harness lives under `plugin/test/e2e/`:
   request arrives and acknowledging only after a strictly newer frame has been
   presented, so the acknowledged paint started after the input was processed.
 - `tui-interaction.test.tsx` contains the true external-boundary integration
-  tests. They synchronize on the frame acknowledgment between a mouse press and
-  its release, and assert observable terminal output: the sort dialog stays
-  open after a full press and release, a press alone does not open it, selecting
-  an option with the mouse or keyboard applies the named sort label and exact
-  card order, and a keyboard shortcut toggles both the board view label and the
-  host panel presentation. The full-click regression test waits for a frame
-  painted after the release before asserting that the dialog remains visible,
-  so a dialog that opens on press and is dismissed by the matching release
-  cannot pass on the pre-release frame. The keyboard test arranges focus on the
-  intended option, sends Enter as its single Act, and checks the resulting sort
-  label and card order. Each test uses a 45-second budget above the 15-second
-  PTY wait so a slow failure reports the captured terminal screen instead of a
-  generic test timeout.
+  tests. The suite is scoped to the platforms reported by
+  `supportsRealTerminalHost` (macOS and Linux), so the documented gates stay
+  runnable on Windows while the adapter contract tests still exercise the real
+  PTY and terminal emulator there. The integration tests synchronize on the
+  frame acknowledgment between a mouse press and its release, and assert
+  observable terminal output: the sort dialog stays open after a full press and
+  release, a press alone does not open it, selecting an option with the mouse
+  or keyboard applies the named sort label and exact card order, and a keyboard
+  shortcut toggles both the board view label and the host panel presentation.
+  The full-click regression test waits for a frame painted after the release
+  before asserting that the dialog remains visible, so a dialog that opens on
+  press and is dismissed by the matching release cannot pass on the pre-release
+  frame. The keyboard test arranges focus on the intended option, sends Enter
+  as its single Act, and checks the resulting sort label and card order. Each
+  test uses a 45-second budget above the 15-second PTY wait so a slow failure
+  reports the captured terminal screen instead of a generic test timeout.
+- `adapters.test.tsx` contains contract tests for the `TerminalScreen` adapter
+  against the real headless terminal emulator and true external-boundary
+  integration tests for the `TerminalProcess` adapter against a real PTY
+  process, including input/output, graceful termination, and forced
+  termination. These thin adapter tests keep the owned adapters covered on
+  every platform, including where the full TUI fixture suite is skipped.
 - `harness.test.tsx` contains state-based unit tests for input encoding, screen
-  text lookup, frame acknowledgment scanning, and the board data port.
-  `terminal-host.test.tsx` contains collaboration tests for the harness
-  composition root using the owned process and screen ports; the real adapters
-  are exercised by the integration tests above.
+  text lookup, frame acknowledgment scanning, terminal platform support and
+  kill-mode mapping, and the board data port. `terminal-host.test.tsx` contains
+  collaboration tests for the harness composition root using the owned process
+  and screen ports; the real adapters are exercised by the adapter tests and
+  the integration tests above.
 
 The sort-menu mouse-release regression is reproduced by the host dialog
 contract: dialog-opening controls must act on mouse release. If a control opens
@@ -425,13 +443,33 @@ terminal path.
 ### Running the harness
 
 The harness uses dev dependencies installed by `npm ci` in `plugin/`: the
-`bun` package supplies a local Bun binary (OpenTUI requires a runtime with its
-native FFI support; the harness does not require a global Bun install),
+`bun` package supplies a native Bun executable
+(`node_modules/bun/bin/bun.exe`) on every platform (OpenTUI requires a runtime
+with its native FFI support; the harness does not require a global Bun install),
 `@lydell/node-pty` supplies the PTY adapter, `@xterm/headless` supplies the
 terminal emulator, and the OpenTUI/OpenCode host packages support the real host
-bundle. No terminal application or display server is needed. Harness modules are
-hand-written code and remain subject to the 100% coverage gate without
-exclusions.
+bundle. No terminal application or display server is needed. The vendored host
+bundle records its upstream revision and regeneration command in
+`plugin/test/e2e/fixtures/opencode-host/README.md`.
+
+Coverage boundary: `npm run test:coverage` reports and enforces 100% statements,
+branches, functions, and lines for the hand-written product code under
+`plugin/src` and `plugin/gui` and for the six hand-written harness modules
+under `plugin/test/e2e/harness/` that execute in the Vitest process. The
+subprocess fixture `plugin/test/e2e/fixtures/tui-host.tsx` runs inside a
+spawned Bun process; Bun does not emit V8 coverage for a spawned script, and
+the fixture is test-only rather than product code, so it is outside the metric
+coverage report. Its behavior is exercised by the real-terminal integration
+tests, and it is checked by the typecheck, lint, and formatting gates. The
+product-code coverage floor is unaffected by this boundary.
+
+Platform scope: the full real-terminal OpenTUI fixture suite in
+`tui-interaction.test.tsx` is scoped to macOS and Linux via
+`supportsRealTerminalHost`. Windows skips that suite while the harness unit
+tests, collaboration tests, and real PTY/screen adapter contract tests still
+run, so the documented gates stay runnable on every supported platform. The
+harness itself launches the native Bun executable and uses node-pty's
+signal-free termination on Windows.
 
 Run the interaction harness and plugin gates from the plugin directory:
 
@@ -446,12 +484,12 @@ npm run test:jsx
 npm run test:coverage
 ```
 
-`npm run test:e2e` runs the harness unit, collaboration, and real-terminal
-integration tests. `npm run test:jsx` also runs every `test/**/*.test.tsx` file,
-including `test/e2e`, and `npm run test:coverage` runs the same Vitest suite as
-part of the coverage gate. The plugin CI job invokes both `npm run test:jsx`
-and `npm run test:coverage`, so the real-terminal interaction tests run
-automatically in CI without a separate workflow.
+`npm run test:e2e` runs the harness unit, collaboration, adapter contract, and
+real-terminal integration tests. `npm run test:jsx` also runs every
+`test/**/*.test.tsx` file, including `test/e2e`, and `npm run test:coverage`
+runs the same Vitest suite as part of the coverage gate. The plugin CI job
+invokes both `npm run test:jsx` and `npm run test:coverage`, so the real-terminal
+interaction tests run automatically in CI without a separate workflow.
 
 ## Primary sources
 

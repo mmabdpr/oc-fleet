@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest"
-import { launchTuiHost } from "./harness/terminal-host.ts"
-import type { TerminalExit, TerminalProcess, TerminalSignal, TerminalSpawnOptions } from "./harness/pty.ts"
-import { findTextInLines, type ScreenPoint, type TerminalScreen } from "./harness/screen.ts"
+import { launchTuiHost, resolveTerminalAdapters } from "./harness/terminal-host.ts"
+import {
+    spawnNodePtyProcess,
+    type TerminalExit,
+    type TerminalKillMode,
+    type TerminalProcess,
+    type TerminalSpawnOptions,
+} from "./harness/pty.ts"
+import { createTerminalScreen, findTextInLines, type ScreenPoint, type TerminalScreen } from "./harness/screen.ts"
 import { SYNC_ACK, SYNC_REQUEST } from "./harness/sync.ts"
 
 // Collaboration tests for the harness composition root. The owned process and
@@ -9,14 +15,14 @@ import { SYNC_ACK, SYNC_REQUEST } from "./harness/sync.ts"
 // tui-interaction.test.tsx.
 
 type FakeProcessOptions = {
-    exitOnKill?: boolean | TerminalSignal[]
-    throwOnKill?: TerminalSignal[]
+    exitOnKill?: boolean | TerminalKillMode[]
+    throwOnKill?: TerminalKillMode[]
     ackSync?: boolean
 }
 
 function createFakeProcess(options: FakeProcessOptions = {}) {
     const writes: string[] = []
-    const killSignals: (TerminalSignal | undefined)[] = []
+    const killModes: TerminalKillMode[] = []
     const dataListeners = new Set<(data: string) => void>()
     const exitListeners = new Set<(event: TerminalExit) => void>()
     const exitOnKill = options.exitOnKill ?? true
@@ -35,14 +41,12 @@ function createFakeProcess(options: FakeProcessOptions = {}) {
             exitListeners.add(listener)
             return () => exitListeners.delete(listener)
         },
-        kill(signal) {
-            killSignals.push(signal)
-            if (signal !== undefined && options.throwOnKill?.includes(signal)) {
-                throw new Error(`kill ${signal} failed`)
+        kill(mode) {
+            killModes.push(mode)
+            if (options.throwOnKill?.includes(mode)) {
+                throw new Error(`kill ${mode} failed`)
             }
-            const shouldExit =
-                exitOnKill === true ||
-                (Array.isArray(exitOnKill) && signal !== undefined && exitOnKill.includes(signal))
+            const shouldExit = exitOnKill === true || (Array.isArray(exitOnKill) && exitOnKill.includes(mode))
             if (shouldExit) {
                 for (const listener of [...exitListeners]) listener({ exitCode: 0 })
             }
@@ -51,14 +55,14 @@ function createFakeProcess(options: FakeProcessOptions = {}) {
     return {
         process,
         writes,
-        killSignals,
+        killModes,
         emitData(data: string) {
             for (const listener of [...dataListeners]) listener(data)
         },
         emitExit(event: TerminalExit) {
             for (const listener of [...exitListeners]) listener(event)
         },
-        isKilled: () => killSignals.length > 0,
+        isKilled: () => killModes.length > 0,
     }
 }
 
@@ -127,6 +131,20 @@ function launchWithFakes(
 }
 
 describe("terminal host orchestration (collaboration tests)", () => {
+    it("uses the real PTY and screen adapters when none are injected", () => {
+        // Arrange
+        const adapters = {}
+
+        // Act
+        const resolved = resolveTerminalAdapters(adapters)
+
+        // Assert
+        expect(resolved).toEqual({
+            spawnProcess: spawnNodePtyProcess,
+            createScreen: createTerminalScreen,
+        })
+    })
+
     it("launches the Bun fixture with terminal environment and viewport size", async () => {
         // Arrange
         const fakeProcess = createFakeProcess()
@@ -153,7 +171,7 @@ describe("terminal host orchestration (collaboration tests)", () => {
         // Assert
         try {
             expect(spawnOptions).toBeDefined()
-            expect(spawnOptions!.command).toMatch(/node_modules[\\/]\.bin[\\/]bun$/)
+            expect(spawnOptions!.command).toMatch(/node_modules[\\/]bun[\\/]bin[\\/]bun\.exe$/)
             expect(spawnOptions!.args).toEqual([
                 "--preload",
                 "@opentui/solid/preload",
@@ -252,6 +270,39 @@ describe("terminal host orchestration (collaboration tests)", () => {
         }
     })
 
+    it("writes raw terminal input to the process", () => {
+        // Arrange
+        const setup = launchWithFakes()
+
+        // Act
+        setup.host.write("v")
+
+        // Assert
+        expect(setup.fakeProcess.writes).toEqual(["v"])
+    })
+
+    it("writes a mouse press at the screen cell", () => {
+        // Arrange
+        const setup = launchWithFakes()
+
+        // Act
+        setup.host.press({ column: 7, row: 3 })
+
+        // Assert
+        expect(setup.fakeProcess.writes).toEqual(["\x1b[<0;7;3M"])
+    })
+
+    it("writes a mouse release at the screen cell", () => {
+        // Arrange
+        const setup = launchWithFakes()
+
+        // Act
+        setup.host.release({ column: 7, row: 3 })
+
+        // Assert
+        expect(setup.fakeProcess.writes).toEqual(["\x1b[<0;7;3m"])
+    })
+
     it("writes a click as a press and release at the screen cell", () => {
         // Arrange
         const setup = launchWithFakes()
@@ -272,6 +323,28 @@ describe("terminal host orchestration (collaboration tests)", () => {
 
         // Assert
         expect(setup.fakeProcess.writes).toEqual(["\x1b[B"])
+    })
+
+    it("finds text on the current screen", () => {
+        // Arrange
+        const setup = launchWithFakes({}, ["Fleet board", "Ready"])
+
+        // Act
+        const point = setup.host.findText("Ready")
+
+        // Assert
+        expect(point).toEqual({ column: 1, row: 2 })
+    })
+
+    it("returns the rendered screen text", () => {
+        // Arrange
+        const setup = launchWithFakes({}, ["Fleet board", "Ready"])
+
+        // Act
+        const text = setup.host.text()
+
+        // Assert
+        expect(text).toBe("Fleet board\nReady")
     })
 
     it("waits for text and returns its screen cell", async () => {
@@ -305,6 +378,18 @@ describe("terminal host orchestration (collaboration tests)", () => {
 
         // Assert
         await expect(waiting).rejects.toThrow(/Timed out waiting for "Fleet board" to disappear/)
+    })
+
+    it("returns when the awaited text disappears", async () => {
+        // Arrange
+        const setup = launchWithFakes({}, ["Fleet board"])
+        setup.fakeScreen.setLines([])
+
+        // Act
+        const waiting = setup.host.waitForTextGone("Fleet board", 100)
+
+        // Assert
+        await expect(waiting).resolves.toBeUndefined()
     })
 
     it("reports an exited process while waiting for text", async () => {
@@ -384,21 +469,21 @@ describe("terminal host orchestration (collaboration tests)", () => {
         await setup.host.dispose()
 
         // Assert
-        expect(setup.fakeProcess.killSignals).toEqual(["SIGTERM"])
+        expect(setup.fakeProcess.killModes).toEqual(["graceful"])
         expect(setup.fakeScreen.isDisposed()).toBe(true)
     })
 
     it("escalates to a forced kill when graceful shutdown does not exit", async () => {
         // Arrange
         const setup = launchWithFakes({ gracefulExitMs: 5, forceKillMs: 50 }, [], {
-            exitOnKill: ["SIGKILL"],
+            exitOnKill: ["force"],
         })
 
         // Act
         await setup.host.dispose()
 
         // Assert
-        expect(setup.fakeProcess.killSignals).toEqual(["SIGTERM", "SIGKILL"])
+        expect(setup.fakeProcess.killModes).toEqual(["graceful", "force"])
         expect(setup.fakeScreen.isDisposed()).toBe(true)
     })
 
@@ -406,7 +491,7 @@ describe("terminal host orchestration (collaboration tests)", () => {
         // Arrange
         const setup = launchWithFakes({ gracefulExitMs: 5, forceKillMs: 5 }, ["captured screen"], {
             exitOnKill: [],
-            throwOnKill: ["SIGTERM", "SIGKILL"],
+            throwOnKill: ["graceful", "force"],
         })
 
         // Act
@@ -414,37 +499,20 @@ describe("terminal host orchestration (collaboration tests)", () => {
 
         // Assert
         await expect(disposing).rejects.toThrow(/did not exit after forced kill[\s\S]*captured screen/)
-        expect(setup.fakeProcess.killSignals).toEqual(["SIGTERM", "SIGKILL"])
+        expect(setup.fakeProcess.killModes).toEqual(["graceful", "force"])
         expect(setup.fakeScreen.isDisposed()).toBe(true)
     })
 
-    it("selects the Windows Bun shim on win32", async () => {
+    it("launches the native Bun executable and confirms exit on shutdown", async () => {
         // Arrange
-        const fakeProcess = createFakeProcess()
-        const fakeScreen = createFakeScreen()
-        let spawnOptions: TerminalSpawnOptions | undefined
+        const setup = launchWithFakes({ gracefulExitMs: 50, forceKillMs: 50 })
 
         // Act
-        const host = launchTuiHost(
-            { platform: "win32" },
-            {
-                spawnProcess: (options) => {
-                    spawnOptions = options
-                    return fakeProcess.process
-                },
-                createScreen: (_size, writeResponse) => {
-                    fakeScreen.setResponseWriter(writeResponse)
-                    return fakeScreen.screen
-                },
-            },
-        )
+        await setup.host.dispose()
 
         // Assert
-        try {
-            expect(spawnOptions).toBeDefined()
-            expect(spawnOptions!.command).toMatch(/node_modules[\\/]\.bin[\\/]bun\.cmd$/)
-        } finally {
-            await host.dispose()
-        }
+        expect(setup.spawnOptions()!.command).toMatch(/node_modules[\\/]bun[\\/]bin[\\/]bun\.exe$/)
+        expect(setup.fakeProcess.killModes).toEqual(["graceful"])
+        expect(setup.fakeScreen.isDisposed()).toBe(true)
     })
 })

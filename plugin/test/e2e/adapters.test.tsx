@@ -1,0 +1,176 @@
+import { afterEach, describe, expect, it } from "vitest"
+import { spawnNodePtyProcess, type TerminalExit, type TerminalProcess } from "./harness/pty.ts"
+import { createTerminalScreen, type TerminalScreen } from "./harness/screen.ts"
+
+// Thin contract and true external-boundary integration tests for the owned
+// terminal ports. The terminal-host orchestration tests replace these ports
+// with fakes; the tests below exercise the real @xterm/headless and
+// @lydell/node-pty adapters.
+
+const ECHO_SCRIPT = [
+    'process.stdout.write("ready\\n")',
+    'process.stdin.on("data", (chunk) => {',
+    "const line = chunk.toString().trim()",
+    'process.stdout.write("echo:" + line + "\\n")',
+    "})",
+].join("; ")
+
+const WAIT_TIMEOUT_MS = 5000
+const POLL_INTERVAL_MS = 10
+
+function delay(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+type EchoChild = {
+    process: TerminalProcess
+    output(): string
+    exit: Promise<TerminalExit>
+    stopData(): void
+    stopExit(): void
+}
+
+const cleanups: (() => Promise<void> | void)[] = []
+
+afterEach(async () => {
+    while (cleanups.length > 0) await cleanups.pop()!()
+})
+
+function spawnEchoChild(): EchoChild {
+    const child = spawnNodePtyProcess({
+        command: process.execPath,
+        args: ["-e", ECHO_SCRIPT],
+        cwd: process.cwd(),
+        env: { ...process.env, TERM: "xterm-256color" },
+        cols: 80,
+        rows: 24,
+    })
+    let output = ""
+    let resolveExit!: (event: TerminalExit) => void
+    const exit = new Promise<TerminalExit>((resolve) => {
+        resolveExit = resolve
+    })
+    const stopData = child.onData((data) => {
+        output += data
+    })
+    const stopExit = child.onExit((event) => {
+        resolveExit(event)
+    })
+    cleanups.push(async () => {
+        stopData()
+        stopExit()
+        try {
+            child.kill("force")
+        } catch {
+            // The child already exited.
+        }
+    })
+    return {
+        process: child,
+        output: () => output,
+        exit,
+        stopData,
+        stopExit,
+    }
+}
+
+async function waitForOutput(child: EchoChild, needle: string): Promise<void> {
+    const deadline = Date.now() + WAIT_TIMEOUT_MS
+    while (!child.output().includes(needle)) {
+        if (Date.now() >= deadline) {
+            throw new Error(`timed out waiting for "${needle}" in PTY output: ${JSON.stringify(child.output())}`)
+        }
+        await delay(POLL_INTERVAL_MS)
+    }
+}
+
+async function confirmExit(exit: Promise<TerminalExit>): Promise<TerminalExit> {
+    const deadline = Date.now() + WAIT_TIMEOUT_MS
+    for (;;) {
+        const result = await Promise.race([exit, delay(POLL_INTERVAL_MS).then(() => undefined)])
+        if (result) return result
+        if (Date.now() >= deadline) throw new Error("timed out waiting for the PTY process to exit")
+    }
+}
+
+describe("terminal screen adapter (contract tests)", () => {
+    const screens: TerminalScreen[] = []
+
+    function createScreen(onResponse: (data: string) => void = () => {}): TerminalScreen {
+        const screen = createTerminalScreen({ cols: 20, rows: 5 }, onResponse)
+        screens.push(screen)
+        return screen
+    }
+
+    afterEach(() => {
+        while (screens.length > 0) screens.pop()?.dispose()
+    })
+
+    it("renders fed output and locates text with one-based coordinates", async () => {
+        // Arrange
+        const screen = createScreen()
+
+        // Act
+        screen.feed("alpha\r\nbeta")
+
+        // Assert
+        await screen.flush()
+        expect(screen.lines().slice(0, 2)).toEqual(["alpha", "beta"])
+        expect(screen.text()).toContain("beta")
+        expect(screen.find("beta")).toEqual({ column: 1, row: 2 })
+    })
+
+    it("replies to a terminal capability query through the response writer", async () => {
+        // Arrange
+        const responses: string[] = []
+        const screen = createScreen((data) => responses.push(data))
+
+        // Act
+        screen.feed("\x1b[c")
+
+        // Assert
+        await screen.flush()
+        expect(responses).toEqual(["\x1b[?1;2c"])
+    })
+})
+
+describe("PTY process adapter (true external-boundary integration tests)", () => {
+    it("writes input and delivers process output through a real PTY", async () => {
+        // Arrange
+        const child = spawnEchoChild()
+        await waitForOutput(child, "ready")
+
+        // Act
+        child.process.write("ping\r")
+
+        // Assert
+        await waitForOutput(child, "echo:ping")
+        expect(child.output()).toContain("echo:ping")
+    })
+
+    it("terminates the process with a graceful kill request", async () => {
+        // Arrange
+        const child = spawnEchoChild()
+        await waitForOutput(child, "ready")
+
+        // Act
+        child.process.kill("graceful")
+
+        // Assert
+        const event = await confirmExit(child.exit)
+        expect(typeof event.exitCode).toBe("number")
+    })
+
+    it("terminates the process with a forced kill request", async () => {
+        // Arrange
+        const child = spawnEchoChild()
+        await waitForOutput(child, "ready")
+
+        // Act
+        child.process.kill("force")
+
+        // Assert
+        const event = await confirmExit(child.exit)
+        expect(typeof event.exitCode).toBe("number")
+    })
+})

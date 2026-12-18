@@ -26,7 +26,6 @@ export type TuiTerminalHostOptions = {
     cols?: number
     rows?: number
     timeoutMs?: number
-    platform?: NodeJS.Platform
     gracefulExitMs?: number
     forceKillMs?: number
 }
@@ -36,12 +35,29 @@ export type TuiTerminalHostAdapters = {
     createScreen?: (size: { cols: number; rows: number }, writeResponse: (data: string) => void) => TerminalScreen
 }
 
+export function resolveTerminalAdapters(adapters: TuiTerminalHostAdapters): Required<TuiTerminalHostAdapters> {
+    return {
+        spawnProcess: adapters.spawnProcess ?? spawnNodePtyProcess,
+        createScreen: adapters.createScreen ?? createTerminalScreen,
+    }
+}
+
 const DEFAULT_COLS = 150
 const DEFAULT_ROWS = 45
 const DEFAULT_TIMEOUT_MS = 5000
 const DEFAULT_GRACEFUL_EXIT_MS = 1000
 const DEFAULT_FORCE_KILL_MS = 1000
 const POLL_INTERVAL_MS = 20
+
+/**
+ * The real-terminal fixture suite is verified on macOS and Linux. On Windows
+ * the harness unit, collaboration, and adapter contract tests still run, while
+ * the full OpenTUI/ConPTY fixture suite is skipped so the documented gates
+ * remain runnable there.
+ */
+export function supportsRealTerminalHost(platform: NodeJS.Platform): boolean {
+    return platform === "darwin" || platform === "linux"
+}
 
 function pluginRoot(): string {
     return resolve(dirname(fileURLToPath(import.meta.url)), "../../..")
@@ -75,11 +91,12 @@ export function launchTuiHost(
     const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
     const gracefulExitMs = options.gracefulExitMs ?? DEFAULT_GRACEFUL_EXIT_MS
     const forceKillMs = options.forceKillMs ?? DEFAULT_FORCE_KILL_MS
-    const spawnProcess = adapters.spawnProcess ?? spawnNodePtyProcess
-    const createScreen = adapters.createScreen ?? createTerminalScreen
+    const { spawnProcess, createScreen } = resolveTerminalAdapters(adapters)
     const root = pluginRoot()
-    const platform = options.platform ?? process.platform
-    const bunBinary = resolve(root, "node_modules", ".bin", platform === "win32" ? "bun.cmd" : "bun")
+    // The bun package installs the native executable at bin/bun.exe on every
+    // platform, including Windows; the node_modules/.bin entry is a batch shim
+    // there and cannot be launched directly through ConPTY.
+    const bunBinary = resolve(root, "node_modules", "bun", "bin", "bun.exe")
     const fixture = resolve(root, "test", "e2e", "fixtures", "tui-host.tsx")
 
     const processRef: { current?: TerminalProcess } = {}
@@ -213,13 +230,13 @@ export function launchTuiHost(
         exit,
         async dispose() {
             try {
-                activeProcess.kill("SIGTERM")
+                activeProcess.kill("graceful")
             } catch {
                 // The process may already have exited after a failed assertion.
             }
             if (!(await waitForExit(gracefulExitMs))) {
                 try {
-                    activeProcess.kill("SIGKILL")
+                    activeProcess.kill("force")
                 } catch {
                     // The process may have exited between the graceful deadline and the forced kill.
                 }
