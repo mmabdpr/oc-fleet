@@ -50,6 +50,8 @@ const LAYOUT_SLACK = 12
 const PANEL_PADDING = 12
 const FALLBACK_COLUMN_WIDTH = "48%"
 const FALLBACK_COLUMNS_PER_ROW = 2
+const COMPACT_MAX_WIDTH =
+    COLUMN_MIN_WIDTH * 2 + COLUMN_GAP + COLUMN_BORDER_ALLOWANCE * 2 + PANEL_PADDING * 2 + LAYOUT_SLACK
 
 const TASK_ACTION_LABELS = Object.freeze({
     show: "Show detail",
@@ -588,7 +590,12 @@ function initialBoardState() {
 function boardLayout(state, compact) {
     const width = Number.isFinite(state.width) && state.width > 0 ? state.width : 0
     if (compact) {
-        return { columnsPerRow: 1, columnWidth: "full", gap: COLUMN_GAP, width: 0 }
+        return {
+            columnsPerRow: 1,
+            columnWidth: "full",
+            gap: COLUMN_GAP,
+            width: state.placement === "mobile" ? 0 : width,
+        }
     }
     if (!width) {
         return {
@@ -610,12 +617,20 @@ function boardModel(state, signalVersion) {
     const status = state.status
     const loop = state.loop
     const filter = state.filter || ""
+    const filterQuery = filter.trim()
+    const filterActive = filterQuery.length > 0
     const sort = state.sort || defaultSortState()
+    const error = state.error || ""
+    const missing = Boolean(state.fleetMissing) && state.phase !== "loading"
+    const loading = !state.loaded && !error && !missing
+    const columnError = !state.loaded && Boolean(error)
+    let matchCount = 0
     const columns = BOARD_COLUMNS.map((column) => {
         const activeSort = columnSort(sort.columns, column.id)
         const items = state.loaded
             ? sortTasks(visibleTasks(state.tasks || [], column.id, filter), activeSort).map(cardModel)
             : []
+        matchCount += items.length
         return {
             id: column.id,
             title: column.title,
@@ -623,16 +638,23 @@ function boardModel(state, signalVersion) {
             direction: activeSort ? directionGlyph(activeSort.direction) : "",
             hasSort: Boolean(activeSort),
             items,
-            countText: state.loaded ? String(items.length) : "…",
-            empty: state.loaded && items.length === 0,
-            loading: !state.loaded,
+            countText: loading ? "…" : columnError ? "—" : String(items.length),
+            empty: !loading && items.length === 0,
+            emptyText: columnError ? "Unavailable" : filterActive ? "No matches" : "No tasks",
+            error: columnError,
+            loading,
         }
     })
     const placement = state.placement || "side"
-    const compact = placement === "mobile"
+    const width = Number.isFinite(state.width) && state.width > 0 ? state.width : 0
+    const compact = placement === "mobile" || (width > 0 && width < COMPACT_MAX_WIDTH)
     const layout = boardLayout(state, compact)
     const layoutSuffix = layout.width > 0 ? `:${layout.width}` : ""
     const detail = state.detail && state.detail.id ? detailModel(state.detail, state.tasks || []) : null
+    const rules = state.rules && state.rules.open ? rulesModel(state.rules) : null
+    const viewMode = state.viewMode || "side"
+    const viewForced = Boolean(state.viewForced)
+    const filterCountText = state.loaded ? `${matchCount} ${matchCount === 1 ? "match" : "matches"}` : error ? "—" : "…"
     return {
         version: `${state.version}:${signalVersion}${layoutSuffix}`,
         placement,
@@ -641,8 +663,9 @@ function boardModel(state, signalVersion) {
         directory: state.directory || "",
         sessionId: state.sessionId || "",
         phase: state.phase || "idle",
-        missing: Boolean(state.fleetMissing) && state.phase !== "loading",
+        missing,
         loaded: Boolean(state.loaded),
+        loading,
         refreshing: Boolean(state.refreshing),
         busy: Boolean(state.busy),
         canAct:
@@ -653,24 +676,30 @@ function boardModel(state, signalVersion) {
             !state.fleetMissing,
         paused: Boolean(status && status.paused),
         filter,
-        filterActive: filter.trim().length > 0,
+        filterQuery,
+        filterActive,
+        filterCountText,
+        filterSummary: filterActive ? `${filterQuery} · ${filterCountText}` : "",
+        matchCount: state.loaded ? matchCount : null,
         sync: Boolean(sort.sync),
         syncLabel: sort.sync ? "Sync: on" : "Sync: off",
-        viewMode: state.viewMode || "side",
-        viewLabel: state.viewMode === "popup" ? "Side panel" : "Popup",
+        viewMode,
+        viewForced,
+        viewLabel: viewForced ? "Popup only" : viewMode === "popup" ? "Side panel" : "Popup",
         counts: status ? countsLine(status) : "",
         versionLabel: status ? versionLabel(status) : "",
         load: status ? loadLine(status) : "",
         tick: status ? tickLine(status, loop) : "",
         loadingText: state.loadingStage || "loading…",
-        error: state.error || "",
+        error,
         notice: state.notice || "",
         hasLoop: Boolean(loop && loop.session),
         coordinator: coordinatorId(loop, state.sessionId || ""),
         coordinatorLabel: coordinatorLabel(loop, state.sessionId || "", "Open coordinator", "Return to coordinator"),
         columns,
         detail,
-        rules: state.rules && state.rules.open ? rulesModel(state.rules) : null,
+        rules,
+        region: detail ? "detail" : rules ? "rules" : "board",
     }
 }
 

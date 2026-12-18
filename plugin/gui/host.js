@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-require-imports -- Psychoscript modules are zero-build CommonJS */
-/* global module, require */
+/* global module, require, setInterval */
 
 const { renderBoard } = require("./view")
 
@@ -73,6 +73,11 @@ function createPsychoscriptHost(ctx, ui, task) {
         },
         spawn(callback) {
             task.spawn(callback)
+        },
+        timers: {
+            setInterval(callback, ms) {
+                return setInterval(callback, ms)
+            },
         },
         notify(text, variant) {
             Toast.Show({ title: text, variant })

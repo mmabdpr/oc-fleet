@@ -128,7 +128,19 @@ function sortedIds(tasks: BoardTask[], sort?: BoardSort): string[] {
 }
 
 type LayoutGeometry = { columnsPerRow: number; columnWidth: number | string; gap: number; width: number }
-type LayoutModel = ReturnType<BoardModelModule["boardModel"]> & { layout: LayoutGeometry }
+type ColumnModel = ReturnType<BoardModelModule["boardModel"]>["columns"][number]
+type ExtendedColumn = ColumnModel & { error?: boolean; emptyText?: string }
+type ExtendedBoardModel = Omit<ReturnType<BoardModelModule["boardModel"]>, "columns"> & {
+    columns: ExtendedColumn[]
+    loading?: boolean
+    filterQuery?: string
+    filterCountText?: string
+    filterSummary?: string
+    matchCount?: number | null
+    viewForced?: boolean
+    region?: string
+}
+type LayoutModel = ExtendedBoardModel & { layout: LayoutGeometry }
 type WidthState = BoardState & { width?: number }
 
 function widthState(overrides: Partial<WidthState> = {}): WidthState {
@@ -137,6 +149,10 @@ function widthState(overrides: Partial<WidthState> = {}): WidthState {
 
 function boardLayoutModel(state: WidthState, signalVersion = 3): LayoutModel {
     return model.boardModel(state, signalVersion) as LayoutModel
+}
+
+function project(state: BoardState | WidthState, signalVersion: number): ExtendedBoardModel {
+    return model.boardModel(state, signalVersion)
 }
 
 function projectSortState(state: BoardSortState): {
@@ -1457,7 +1473,7 @@ test("boardModel projects an idle unloaded board", () => {
     const state = baseState({ version: 0 })
 
     // Act
-    const projected = model.boardModel(state, 0)
+    const projected = project(state, 0)
 
     // Assert
     assert.equal(projected.version, "0:0")
@@ -1467,6 +1483,12 @@ test("boardModel projects an idle unloaded board", () => {
     assert.equal(projected.columns.length, 7)
     assert.equal(projected.columns[0]?.loading, true)
     assert.equal(projected.columns[0]?.countText, "…")
+    assert.equal(projected.columns[0]?.empty, false)
+    assert.equal(projected.columns[0]?.error, false)
+    assert.equal(projected.loading, true)
+    assert.equal(projected.matchCount, null)
+    assert.equal(projected.filterCountText, "…")
+    assert.equal(projected.region, "board")
     assert.equal(projected.detail, null)
     assert.equal(projected.rules, null)
     assert.equal(projected.missing, false)
@@ -1507,7 +1529,7 @@ test("boardModel projects a loaded mobile board with filters, detail, rules, and
     })
 
     // Act
-    const projected = model.boardModel(state, 5)
+    const projected = project(state, 5)
 
     // Assert
     assert.equal(projected.version, "2:5")
@@ -1517,6 +1539,10 @@ test("boardModel projects a loaded mobile board with filters, detail, rules, and
     assert.equal(projected.paused, true)
     assert.equal(projected.versionLabel, "plugin 0.8.23 · engine 0.8.1 · protocol 12")
     assert.equal(projected.filterActive, true)
+    assert.equal(projected.filterQuery, "worker")
+    assert.equal(projected.matchCount, 1)
+    assert.equal(projected.filterCountText, "1 match")
+    assert.equal(projected.region, "detail")
     assert.equal(projected.coordinator, "ses_parent")
     assert.equal(projected.coordinatorLabel, "Return to coordinator")
     assert.equal(projected.hasLoop, true)
@@ -1623,7 +1649,7 @@ test("boardModel labels unsorted columns when the sort table has no entries", ()
     assert.equal(projected.columns[0]?.direction, "")
 })
 
-test("boardModel projects error, notice, busy, and custom loading text", () => {
+test("boardModel projects error, notice, busy, and custom loading text without loading columns", () => {
     // Arrange
     const state = readyState({
         phase: "error",
@@ -1635,7 +1661,7 @@ test("boardModel projects error, notice, busy, and custom loading text", () => {
     })
 
     // Act
-    const projected = model.boardModel(state, 0)
+    const projected = project(state, 0)
 
     // Assert
     assert.equal(projected.error, "boom")
@@ -1643,6 +1669,98 @@ test("boardModel projects error, notice, busy, and custom loading text", () => {
     assert.equal(projected.busy, true)
     assert.equal(projected.loadingText, "Loading tasks…")
     assert.equal(projected.canAct, false)
+    assert.equal(projected.loading, false)
+    assert.equal(projected.matchCount, null)
+    assert.equal(projected.filterCountText, "—")
+    assert.equal(projected.columns[0]?.loading, false)
+    assert.equal(projected.columns[0]?.error, true)
+    assert.equal(projected.columns[0]?.empty, true)
+    assert.equal(projected.columns[0]?.emptyText, "Unavailable")
+    assert.equal(projected.columns[0]?.countText, "—")
+})
+
+test("boardModel projects the active filter query and match count", () => {
+    // Arrange
+    const state = readyState({
+        tasks: [
+            task("T-0001", { status: "ready", title: "Worker task", owner: "worker" }),
+            task("T-0002", { status: "ready", title: "Other task" }),
+        ],
+        filter: " worker ",
+    })
+
+    // Act
+    const projected = project(state, 0)
+
+    // Assert
+    assert.equal(projected.filterQuery, "worker")
+    assert.equal(projected.filterActive, true)
+    assert.equal(projected.matchCount, 1)
+    assert.equal(projected.filterCountText, "1 match")
+    assert.equal(projected.filterSummary, "worker · 1 match")
+    assert.equal(projected.columns[1]?.items.length, 1)
+})
+
+test("boardModel marks filtered-empty columns with a no-match label", () => {
+    // Arrange
+    const state = readyState({
+        tasks: [task("T-0001", { status: "ready", title: "First" })],
+        filter: "missing",
+    })
+
+    // Act
+    const projected = project(state, 0)
+
+    // Assert
+    assert.equal(projected.matchCount, 0)
+    assert.equal(projected.filterCountText, "0 matches")
+    assert.equal(projected.columns[1]?.empty, true)
+    assert.equal(projected.columns[1]?.emptyText, "No matches")
+    assert.equal(projected.columns[1]?.countText, "0")
+})
+
+test("boardModel uses the popup-only label for a forced view", () => {
+    // Arrange
+    const state = {
+        ...readyState({ viewMode: "side" }),
+        viewForced: true,
+    } as unknown as BoardState
+
+    // Act
+    const projected = project(state, 0)
+
+    // Assert
+    assert.equal(projected.viewForced, true)
+    assert.equal(projected.viewLabel, "Popup only")
+})
+
+test("boardModel prioritizes detail over rules in the rendered region", () => {
+    // Arrange
+    const state = readyState({
+        detail: { id: "T-0001", task: task("T-0001"), history: [], loading: false, error: "" },
+        rules: { open: true, rules: [{ id: "R-0001", title: "Rule" }], loading: false, error: "" },
+    })
+
+    // Act
+    const projected = project(state, 0)
+
+    // Assert
+    assert.equal(projected.region, "detail")
+    assert.equal(projected.detail?.id, "T-0001")
+    assert.equal(projected.rules?.rules[0]?.id, "R-0001")
+})
+
+test("boardModel selects the rules region when only rules are open", () => {
+    // Arrange
+    const state = readyState({
+        rules: { open: true, rules: [{ id: "R-0001", title: "Rule" }], loading: false, error: "" },
+    })
+
+    // Act
+    const projected = project(state, 0)
+
+    // Assert
+    assert.equal(projected.region, "rules")
 })
 
 test("boardModel projects two-column geometry at the reported side-panel width", () => {
@@ -1667,7 +1785,33 @@ test("boardModel narrows a side panel to one full-width column", () => {
 
     // Assert
     assert.equal(projected.version, "2:3:360")
-    assert.deepEqual(projected.layout, { columnsPerRow: 1, columnWidth: 322, gap: 8, width: 360 })
+    assert.equal(projected.compact, true)
+    assert.deepEqual(projected.layout, { columnsPerRow: 1, columnWidth: "full", gap: 8, width: 360 })
+})
+
+test("boardModel switches to the compact single-column path just below the two-column threshold", () => {
+    // Arrange
+    const state = widthState({ width: 487 })
+
+    // Act
+    const projected = boardLayoutModel(state, 3)
+
+    // Assert
+    assert.equal(projected.compact, true)
+    assert.equal(projected.version, "2:3:487")
+    assert.deepEqual(projected.layout, { columnsPerRow: 1, columnWidth: "full", gap: 8, width: 487 })
+})
+
+test("boardModel keeps two columns at the compact threshold", () => {
+    // Arrange
+    const state = widthState({ width: 488 })
+
+    // Act
+    const projected = boardLayoutModel(state, 3)
+
+    // Assert
+    assert.equal(projected.compact, false)
+    assert.deepEqual(projected.layout, { columnsPerRow: 2, columnWidth: 220, gap: 8, width: 488 })
 })
 
 test("boardModel expands a wide side panel to three columns", () => {
@@ -1694,7 +1838,7 @@ test("boardModel caps very wide side panels at four columns", () => {
     assert.deepEqual(projected.layout, { columnsPerRow: 4, columnWidth: 483, gap: 8, width: 2000 })
 })
 
-test("boardModel clamps a tiny panel width to one one-point column", () => {
+test("boardModel clamps a tiny panel width to one full-width compact column", () => {
     // Arrange
     const state = widthState({ width: 20 })
 
@@ -1703,7 +1847,8 @@ test("boardModel clamps a tiny panel width to one one-point column", () => {
 
     // Assert
     assert.equal(projected.version, "2:3:20")
-    assert.deepEqual(projected.layout, { columnsPerRow: 1, columnWidth: 1, gap: 8, width: 20 })
+    assert.equal(projected.compact, true)
+    assert.deepEqual(projected.layout, { columnsPerRow: 1, columnWidth: "full", gap: 8, width: 20 })
 })
 
 test("boardModel ignores a non-positive panel width and uses percentage fallback columns", () => {

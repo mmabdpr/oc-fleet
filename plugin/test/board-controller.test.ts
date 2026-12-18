@@ -283,6 +283,17 @@ function deferred<T>() {
     return { promise, resolve, reject }
 }
 
+type BackgroundRefreshController = { backgroundRefresh(): Promise<BoardState> }
+type ViewForcedState = BoardState & { viewForced?: boolean }
+
+function viewForced(state: BoardState): boolean | undefined {
+    return (state as ViewForcedState).viewForced
+}
+
+function backgroundRefresh(controller: unknown): Promise<BoardState> {
+    return (controller as BackgroundRefreshController).backgroundRefresh()
+}
+
 async function flush() {
     await new Promise<void>((resolve) => setImmediate(resolve))
 }
@@ -502,6 +513,121 @@ test("overlapping board loads ignore a stale rejected response", async () => {
     assert.equal(harness.controller.state().error, "")
 })
 
+test("backgroundRefresh skips when no workspace is focused", async () => {
+    // Arrange
+    const harness = createBoardHarness()
+
+    // Act
+    const state = await backgroundRefresh(harness.controller)
+
+    // Assert
+    assert.equal(state.directory, "")
+    assert.deepEqual(harness.calls.ensure, [])
+    assert.equal(harness.calls.query.length, 0)
+})
+
+test("backgroundRefresh skips while a refresh is already in flight", async () => {
+    // Arrange
+    const harness = createBoardHarness()
+    const firstEnsure = deferred<{ initialized: boolean }>()
+    let ensureCalls = 0
+    harness.bridge.command.ensure = () => {
+        ensureCalls += 1
+        return firstEnsure.promise
+    }
+    const pending = harness.controller.refresh("/repo")
+    await flush()
+
+    // Act
+    const state = await backgroundRefresh(harness.controller)
+
+    // Assert
+    assert.equal(state.directory, "/repo")
+    assert.equal(ensureCalls, 1)
+    assert.equal(harness.calls.query.length, 0)
+    firstEnsure.resolve({ initialized: true })
+    await pending
+})
+
+test("backgroundRefresh skips while a shell action is busy", async () => {
+    // Arrange
+    const gate = deferred<void>()
+    const harness = await readyHarness({ tickGate: gate.promise })
+    harness.calls.ensure.length = 0
+    const ticking = harness.controller.runTick()
+    await flush()
+
+    // Act
+    const state = await backgroundRefresh(harness.controller)
+
+    // Assert
+    assert.equal(state.busy, true)
+    assert.deepEqual(harness.calls.ensure, [])
+    gate.resolve()
+    await ticking
+})
+
+test("backgroundRefresh skips an uninitialized missing board", async () => {
+    // Arrange
+    const harness = await readyHarness({ initialized: false })
+    harness.calls.ensure.length = 0
+
+    // Act
+    const state = await backgroundRefresh(harness.controller)
+
+    // Assert
+    assert.equal(state.fleetMissing, true)
+    assert.deepEqual(harness.calls.ensure, [])
+})
+
+test("backgroundRefresh reloads a focused ready workspace", async () => {
+    // Arrange
+    const harness = await readyHarness()
+    harness.calls.ensure.length = 0
+    harness.calls.query.length = 0
+
+    // Act
+    const state = await backgroundRefresh(harness.controller)
+
+    // Assert
+    assert.equal(state.loaded, true)
+    assert.deepEqual(harness.calls.ensure, ["/repo"])
+    assert.deepEqual(
+        harness.calls.query.map((call) => call.method),
+        ["board_tasks", "status"],
+    )
+})
+
+test("backgroundRefresh ignores a stale board response after a newer refresh", async () => {
+    // Arrange
+    const harness = await readyHarness()
+    const firstTasks = deferred<{ result: unknown }>()
+    const secondTasks = deferred<{ result: unknown }>()
+    const originalCall = harness.bridge.query.call.bind(harness.bridge.query)
+    let taskCalls = 0
+    harness.bridge.query.call = (root, method, params) => {
+        if (method === "board_tasks") {
+            taskCalls += 1
+            return taskCalls === 1 ? firstTasks.promise : secondTasks.promise
+        }
+        return originalCall(root, method, params)
+    }
+    const stale = backgroundRefresh(harness.controller)
+    await flush()
+    const fresh = harness.controller.refresh("/repo")
+    await flush()
+
+    // Act
+    secondTasks.resolve({ result: [defaultTask({ id: "T-0002", title: "New" })] })
+    await fresh
+    firstTasks.resolve({ result: [defaultTask({ id: "T-0001", title: "Old" })] })
+    const state = await stale
+
+    // Assert
+    assert.equal(state.tasks[0]?.id, "T-0002")
+    assert.equal(state.tasks[0]?.title, "New")
+})
+
 test("focus records the routed session and refreshes its directory", async () => {
     // Arrange
     const harness = createBoardHarness()
@@ -513,6 +639,19 @@ test("focus records the routed session and refreshes its directory", async () =>
     assert.equal(state.sessionId, "ses_1")
     assert.equal(state.directory, "/repo")
     assert.equal(state.loaded, true)
+    assert.equal(viewForced(state), false)
+})
+
+test("focus records the forced popup mode in a narrow layout", async () => {
+    // Arrange
+    const harness = createBoardHarness({ availability: { narrow: true, hasShellTab: true } })
+
+    // Act
+    const state = await harness.controller.focus({ id: "ses_1", directory: "/repo" })
+
+    // Assert
+    assert.equal(state.viewMode, "popup")
+    assert.equal(viewForced(state), true)
 })
 
 test("focus with no routed session refreshes empty and reports no workspace", async () => {
@@ -909,6 +1048,42 @@ test("openRules loads project rules through the query port", async () => {
     })
 })
 
+test("openRules closes an open task detail so only one region is active", async () => {
+    // Arrange
+    const harness = await readyHarness({ rules: [{ id: "R-0001", title: "Rule one" }] })
+    await harness.controller.openTask("T-0001")
+
+    // Act
+    const state = await harness.controller.openRules()
+
+    // Assert
+    assert.equal(state.rules.open, true)
+    assert.equal(state.detail.id, "")
+    assert.deepEqual(state.detail.history, [])
+})
+
+test("openRules ignores a stale task detail response", async () => {
+    // Arrange
+    const harness = await readyHarness({ rules: [{ id: "R-0001", title: "Rule one" }] })
+    const show = deferred<{ result: unknown }>()
+    const originalCall = harness.bridge.query.call.bind(harness.bridge.query)
+    harness.bridge.query.call = (root, method, params) => {
+        if (method === "show") return show.promise
+        return originalCall(root, method, params)
+    }
+    const opening = harness.controller.openTask("T-0001")
+    await flush()
+
+    // Act
+    await harness.controller.openRules()
+    show.resolve({ result: defaultTask() })
+    const state = await opening
+
+    // Assert
+    assert.equal(state.rules.open, true)
+    assert.equal(state.detail.id, "")
+})
+
 test("refreshRules normalizes a non-array rules payload", async () => {
     // Arrange
     const harness = await readyHarness({ rulesResult: { rules: "broken" } })
@@ -1208,6 +1383,19 @@ test("openTask reads the task detail through the show query port", async () => {
     assert.equal(state.detail.task?.id, "T-0001")
     assert.equal(state.detail.loading, false)
     assert.equal(state.detail.error, "")
+})
+
+test("openTask closes the rules panel so only one region is active", async () => {
+    // Arrange
+    const harness = await readyHarness({ rules: [{ id: "R-0001", title: "Rule one" }] })
+    await harness.controller.openRules()
+
+    // Act
+    const state = await harness.controller.openTask("T-0001")
+
+    // Assert
+    assert.equal(state.detail.id, "T-0001")
+    assert.equal(state.rules.open, false)
 })
 
 test("openTask treats a missing show result as no task detail", async () => {
@@ -1747,6 +1935,32 @@ test("fleetActions opens the project rules menu", async () => {
     })
 })
 
+test("fleetActions opens the rules panel", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        selects: ["open_rules"],
+        rules: [{ id: "R-0001", title: "Rule one" }],
+    })
+
+    // Act
+    const state = await harness.controller.fleetActions()
+
+    // Assert
+    assert.equal(state.rules.open, true)
+    assert.equal(state.rules.rules[0]?.id, "R-0001")
+})
+
+test("fleetActions opens the coordinator session", async () => {
+    // Arrange
+    const harness = await readyHarness({ selects: ["coordinator"] })
+
+    // Act
+    await harness.controller.fleetActions()
+
+    // Assert
+    assert.deepEqual(harness.calls.tabs, ["ses_parent"])
+})
+
 test("openLoop reports when no loop session exists", async () => {
     // Arrange
     const harness = await readyHarness({ loop: null })
@@ -1826,6 +2040,7 @@ test("openView opens the side panel when the layout supports a shell tab", async
 
     // Assert
     assert.equal(state.viewMode, "side")
+    assert.equal(viewForced(state), false)
     assert.equal(state.sessionId, "ses_1")
     assert.deepEqual(harness.calls.openSide, [{ sessionId: "ses_1", directory: "/repo" }])
     assert.deepEqual(harness.calls.openPopup, [])
@@ -1841,6 +2056,7 @@ test("openView falls back to the popup in a narrow layout", async () => {
 
     // Assert
     assert.equal(state.viewMode, "popup")
+    assert.equal(viewForced(state), true)
     assert.deepEqual(harness.calls.openPopup, [{ sessionId: "ses_1", directory: "/repo" }])
     assert.deepEqual(harness.calls.openSide, [])
 })
@@ -1895,7 +2111,7 @@ test("switchView with a session lacking a directory asks the user to open one fi
     assert.deepEqual(harness.calls.notify, [{ text: "Open a session first.", variant: "default" }])
 })
 
-test("switchView forces the popup in a narrow layout", async () => {
+test("switchView forces the popup in a narrow layout without a dead-end toast", async () => {
     // Arrange
     const harness = await readyHarness({ availability: { narrow: true, hasShellTab: true } })
     harness.calls.ensure.length = 0
@@ -1906,11 +2122,9 @@ test("switchView forces the popup in a narrow layout", async () => {
 
     // Assert
     assert.equal(state.viewMode, "popup")
+    assert.equal(viewForced(state), true)
     assert.deepEqual(harness.calls.openPopup, [{ sessionId: "ses_1", directory: "/repo" }])
-    assert.deepEqual(harness.calls.notify.at(-1), {
-        text: "This layout opens the Fleet board as a popup.",
-        variant: "default",
-    })
+    assert.deepEqual(harness.calls.notify, [])
     assert.deepEqual(harness.calls.ensure, ["/repo"])
     assert.deepEqual(
         harness.calls.query.map((call) => call.method),
@@ -1923,9 +2137,10 @@ test("switchView forces the popup when the session has no shell tab", async () =
     const harness = await readyHarness({ availability: { narrow: false, hasShellTab: false } })
 
     // Act
-    await harness.controller.switchView({ id: "ses_1", directory: "/repo" })
+    const state = await harness.controller.switchView({ id: "ses_1", directory: "/repo" })
 
     // Assert
+    assert.equal(viewForced(state), true)
     assert.equal(harness.calls.openPopup.length, 1)
     assert.equal(harness.calls.openSide.length, 0)
 })
@@ -1940,6 +2155,7 @@ test("switchView toggles from the side panel to the popup", async () => {
 
     // Assert
     assert.equal(state.viewMode, "popup")
+    assert.equal(viewForced(state), false)
     assert.deepEqual(harness.calls.openPopup, [{ sessionId: "ses_1", directory: "/repo" }])
     assert.deepEqual(harness.calls.notify.at(-1), { text: "Fleet board opens as a popup.", variant: "default" })
     assert.deepEqual(harness.calls.ensure, ["/repo"])
