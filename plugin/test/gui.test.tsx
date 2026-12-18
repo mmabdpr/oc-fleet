@@ -1638,6 +1638,41 @@ describe("gui board rendering (state-based render tests)", () => {
         }
     })
 
+    it("renders card risk badges and borders with shared semantic risk tones", async () => {
+        // Arrange
+        const harness = boardHarness({
+            tasks: [
+                boardTask({ id: "T-0001", status: "ready", risk: "risky" }),
+                boardTask({ id: "T-0002", status: "ready", risk: "standard" }),
+                boardTask({ id: "T-0003", status: "ready", risk: "trivial" }),
+                boardTask({ id: "T-0004", status: "ready", risk: "high" }),
+            ],
+        })
+
+        // Act
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+        try {
+            await flush()
+
+            // Assert
+            const tones: Array<[string, string]> = [
+                ["risky", "var(--text-danger, #e06c75)"],
+                ["standard", "var(--text-link, #4da3ff)"],
+                ["trivial", "var(--text-success, #98c379)"],
+                ["high", "var(--text-weak, #888)"],
+            ]
+            for (const [risk, color] of tones) {
+                const badge = [...mounted.container.querySelectorAll<HTMLSpanElement>("span")].find(
+                    (element) => element.textContent === risk,
+                )
+                expect(badge?.style.color).toBe(color)
+                expect(badge?.parentElement?.parentElement?.style.borderLeft).toBe(`3px solid ${color}`)
+            }
+        } finally {
+            mounted.dispose()
+        }
+    })
+
     it("renders card lease, integration, and delivery stack fields", async () => {
         // Arrange
         const harness = boardHarness({ tasks: boardLaneTasks() })
@@ -2176,13 +2211,13 @@ describe("gui board column sorting (collaboration and state-based render tests)"
 
             // Assert
             expect(SORTABLE_COLUMNS.map((title) => columnSortLabel(mounted.container, title))).toEqual(
-                Array(SORTABLE_COLUMNS.length).fill("Changed"),
+                Array(SORTABLE_COLUMNS.length).fill("Last changed"),
             )
             expect(SORTABLE_COLUMNS.map((title) => columnDirection(mounted.container, title))).toEqual(
                 Array(SORTABLE_COLUMNS.length).fill("↓"),
             )
             expect(hasButton(mounted.container, "Sort")).toBe(false)
-            expect(hasButton(mounted.container, "Sync: on")).toBe(true)
+            expect(hasButton(mounted.container, "Link sorts: on")).toBe(true)
             expectCardOrder(mounted.container, ["T-1002", "T-1001", "T-1003"])
             expect(harness.dialogs.select).not.toHaveBeenCalled()
         } finally {
@@ -2207,7 +2242,7 @@ describe("gui board column sorting (collaboration and state-based render tests)"
             expect(harness.calls).toHaveLength(callsBefore)
             expect(harness.dialogs.select).toHaveBeenCalledTimes(1)
             const call = harness.dialogs.select.mock.calls[0]?.[0]
-            expect(call).toMatchObject({ title: "Sort ready", current: "updated" })
+            expect(call).toMatchObject({ title: "Sort Ready", current: "updated" })
             expect((call?.options as unknown as Array<{ value: string }>).map((option) => option.value)).toEqual([
                 "default",
                 "priority",
@@ -2217,7 +2252,7 @@ describe("gui board column sorting (collaboration and state-based render tests)"
                 "size",
             ])
             expect(SORTABLE_COLUMNS.map((title) => columnSortLabel(mounted.container, title))).toEqual(
-                Array(SORTABLE_COLUMNS.length).fill("P"),
+                Array(SORTABLE_COLUMNS.length).fill("Priority"),
             )
             expect(SORTABLE_COLUMNS.map((title) => columnDirection(mounted.container, title))).toEqual(
                 Array(SORTABLE_COLUMNS.length).fill("↑"),
@@ -2245,7 +2280,7 @@ describe("gui board column sorting (collaboration and state-based render tests)"
             // Assert
             expect(harness.dialogs.select).toHaveBeenCalledTimes(1)
             const call = harness.dialogs.select.mock.calls[0]?.[0]
-            expect(call).toMatchObject({ title: "Sort backlog", current: "updated" })
+            expect(call).toMatchObject({ title: "Sort Backlog", current: "updated" })
             expect((call?.options as unknown as Array<{ value: string }>).map((option) => option.value)).toEqual([
                 "default",
                 "priority",
@@ -2285,7 +2320,7 @@ describe("gui board column sorting (collaboration and state-based render tests)"
                 "title",
                 "size",
             ])
-            expect(columnSortLabel(mounted.container, "Done")).toBe("Done")
+            expect(columnSortLabel(mounted.container, "Done")).toBe("Completed")
             expect(columnDirection(mounted.container, "Done")).toBe("↓")
             expectColumnOrder(mounted.container, "Done", ["T-4002", "T-4003", "T-4001"])
         } finally {
@@ -2339,9 +2374,9 @@ describe("gui board column sorting (collaboration and state-based render tests)"
             // Assert
             expectColumnOrder(mounted.container, "Ready", ["T-3002", "T-3001", "T-3003"])
             expectColumnOrder(mounted.container, "Backlog", ["T-3102", "T-3103", "T-3101"])
-            expect(columnSortLabel(mounted.container, "Ready")).toBe("P")
+            expect(columnSortLabel(mounted.container, "Ready")).toBe("Priority")
             expect(columnDirection(mounted.container, "Ready")).toBe("↑")
-            expect(hasButton(mounted.container, "Sync: off")).toBe(true)
+            expect(hasButton(mounted.container, "Link sorts: off")).toBe(true)
         } finally {
             mounted.dispose()
         }
@@ -2437,11 +2472,11 @@ describe("gui board column sorting (collaboration and state-based render tests)"
             await flush()
 
             // Act
-            button(mounted.container, "Sync: on").click()
+            button(mounted.container, "Link sorts: on").click()
             await flush()
 
             // Assert
-            expect(hasButton(mounted.container, "Sync: off")).toBe(true)
+            expect(hasButton(mounted.container, "Link sorts: off")).toBe(true)
             expectColumnOrder(mounted.container, "Ready", ["T-3002", "T-3003", "T-3001"])
             expect(store.set).toHaveBeenLastCalledWith({
                 sync: false,
@@ -2502,11 +2537,11 @@ describe("gui board column sorting (collaboration and state-based render tests)"
             await flush()
 
             // Act
-            button(mounted.container, "Sync: off").click()
+            button(mounted.container, "Link sorts: off").click()
             await flush()
 
             // Assert
-            expect(hasButton(mounted.container, "Sync: on")).toBe(true)
+            expect(hasButton(mounted.container, "Link sorts: on")).toBe(true)
             expectColumnOrder(mounted.container, "Backlog", ["T-3102", "T-3101", "T-3103"])
             expectColumnOrder(mounted.container, "Ready", ["T-3002", "T-3001", "T-3003"])
             expect(store.set).toHaveBeenLastCalledWith({
@@ -2534,12 +2569,12 @@ describe("gui board column sorting (collaboration and state-based render tests)"
 
             // Assert
             expect(harness.dialogs.select.mock.calls[0]?.[0]).toMatchObject({
-                title: "Sort ready",
+                title: "Sort Ready",
                 current: "default",
             })
             expectColumnOrder(mounted.container, "Ready", ["T-3002", "T-3001", "T-3003"])
             expectColumnOrder(mounted.container, "Backlog", ["T-3102", "T-3101", "T-3103"])
-            expect(columnSortLabel(mounted.container, "Ready")).toBe("P")
+            expect(columnSortLabel(mounted.container, "Ready")).toBe("Priority")
             expect(columnDirection(mounted.container, "Ready")).toBe("↑")
         } finally {
             mounted.dispose()

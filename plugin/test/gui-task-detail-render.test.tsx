@@ -642,6 +642,42 @@ describe("gui task detail render (state-based render microtests)", () => {
         }
     })
 
+    it("renders grouped metadata from the shared model without delivery duplicates", () => {
+        // Arrange
+        const { view } = detailView({ task: fullTaskDetail() })
+
+        // Act
+        const mounted = mount(view)
+        try {
+            // Assert
+            const { container } = mounted
+            const headings = [...container.querySelectorAll("span")]
+                .map((element) => element.textContent)
+                .filter((text) => text === "Task" || text === "Timeline" || text === "Code" || text === "Tracking")
+            expect(headings).toEqual(["Task", "Timeline", "Code", "Tracking"])
+            expect(container.textContent).toContain("Priority")
+            expect(container.textContent).toContain("Remote reference")
+            expect(container.textContent).not.toContain("PR/MR")
+            expect(container.textContent).not.toContain("PR review")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("renders the risk metadata value with the shared semantic risk tone", () => {
+        // Arrange
+        const { view } = detailView({ task: taskDetail({ risk: "risky" }) })
+
+        // Act
+        const mounted = mount(view)
+        try {
+            // Assert
+            expect(divByText(mounted.container, "risky").style.color).toBe("var(--text-danger, #e06c75)")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
     it("hides optional sections when the task omits them", () => {
         // Arrange
         const { view } = detailView({ task: minimalTask() })
