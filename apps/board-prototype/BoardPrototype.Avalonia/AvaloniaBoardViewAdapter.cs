@@ -133,6 +133,7 @@ internal static class AvaloniaBoardViewAdapter
         var boardScroll = new ScrollViewer
         {
             Content = columns,
+            Tag = "board-scroll",
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
         };
@@ -445,7 +446,7 @@ internal static class AvaloniaBoardViewAdapter
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(10),
             Padding = new Thickness(12),
-            Child = new ScrollViewer { Content = stack },
+            Child = new ScrollViewer { Tag = "detail-scroll", Content = stack },
         };
     }
 

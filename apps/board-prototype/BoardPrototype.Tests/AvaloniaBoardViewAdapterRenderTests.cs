@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
@@ -5,6 +6,7 @@ using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Styling;
 using Avalonia.Themes.Fluent;
+using Avalonia.Threading;
 using BoardPrototype.Core;
 using BoardPrototype.Desktop;
 
@@ -127,14 +129,14 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
 
     // Test kind: state-based unit/microtest.
     [Theory]
-    [InlineData("doing")]
-    [InlineData("ready")]
-    [InlineData("review")]
-    [InlineData("blocked")]
-    [InlineData("backlog")]
-    [InlineData("done")]
-    [InlineData("other")]
-    public void BuildContentUsesTheColumnAccentPalette(string accentKey)
+    [InlineData("doing", "#7AA2F7")]
+    [InlineData("ready", "#9ECE6A")]
+    [InlineData("review", "#BB9AF7")]
+    [InlineData("blocked", "#F7768E")]
+    [InlineData("backlog", "#7DCFFF")]
+    [InlineData("done", "#9AA5CE")]
+    [InlineData("other", "#98A0B3")]
+    public void BuildContentUsesTheColumnAccentPalette(string accentKey, string expectedColor)
     {
         RunUi(() =>
         {
@@ -160,7 +162,8 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
             // Assert
             var count = Descendants(content).OfType<TextBlock>()
                 .Single(text => text.Text == "0");
-            Assert.NotNull(count.Foreground);
+            var brush = Assert.IsAssignableFrom<ISolidColorBrush>(count.Foreground);
+            Assert.Equal(Color.Parse(expectedColor), brush.Color);
         });
     }
 
@@ -395,6 +398,353 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
         });
     }
 
+    // Test kind: collaboration test.
+    [Fact]
+    public async Task HostSchedulerRunsPostedTimerAndOneShotCallbacks()
+    {
+        await Session.Dispatch(
+            async () =>
+            {
+                // Arrange
+                var scheduler = new AvaloniaBoardHostScheduler();
+                var timerTicks = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var posted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var once = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var timer = scheduler.Schedule(
+                    TimeSpan.FromMilliseconds(10),
+                    () => timerTicks.TrySetResult(true));
+
+                // Act
+                timer.Start();
+                scheduler.Post(() => posted.TrySetResult(true));
+                scheduler.RunOnce(TimeSpan.FromMilliseconds(10), () => once.TrySetResult(true));
+                await Task.WhenAll(timerTicks.Task, posted.Task, once.Task)
+                    .WaitAsync(TimeSpan.FromSeconds(2));
+                timer.Halt();
+
+                // Assert
+                Assert.True(timerTicks.Task.IsCompleted);
+                Assert.True(posted.Task.IsCompleted);
+                Assert.True(once.Task.IsCompleted);
+                return true;
+            },
+            CancellationToken.None);
+    }
+
+    // Test kind: state-based unit/microtest (render adapter).
+    [Fact]
+    public void HostSurfaceSetsWindowTitle()
+    {
+        RunUi(() =>
+        {
+            // Arrange
+            var window = new Window();
+            var surface = new AvaloniaBoardHostSurface(window);
+
+            // Act
+            surface.SetTitle("Board title");
+
+            // Assert
+            Assert.Equal("Board title", window.Title);
+            window.Close();
+        });
+    }
+
+    // Test kind: state-based unit/microtest (render adapter).
+    [Fact]
+    public void HostSurfaceCapturesAScreenshotIntoANewDirectory()
+    {
+        RunUi(() =>
+        {
+            // Arrange
+            var directory = Path.Combine(
+                Path.GetTempPath(),
+                "board-surface-test-" + Guid.NewGuid().ToString("N"));
+            var path = Path.Combine(directory, "shots", "board.png");
+            var window = new Window
+            {
+                Width = 1440,
+                Height = 900,
+                Content = AvaloniaBoardViewAdapter.BuildContent(RichView(), new ActionRecorder().Actions),
+            };
+            window.Show();
+            var surface = new AvaloniaBoardHostSurface(window);
+
+            try
+            {
+                // Act
+                surface.CaptureScreenshot(path);
+
+                // Assert
+                Assert.True(File.Exists(path));
+                var bytes = File.ReadAllBytes(path);
+                Assert.True(bytes.Length > 1024);
+                Assert.Equal([0x89, 0x50, 0x4E, 0x47], bytes[..4]);
+            }
+            finally
+            {
+                window.Close();
+                if (Directory.Exists(directory))
+                {
+                    Directory.Delete(directory, recursive: true);
+                }
+            }
+        });
+    }
+
+    // Test kind: state-based unit/microtest (render adapter).
+    [Fact]
+    public void HostSurfaceRejectsScreenshotWithoutContent()
+    {
+        RunUi(() =>
+        {
+            // Arrange
+            var window = new Window();
+            var surface = new AvaloniaBoardHostSurface(window);
+
+            // Act
+            var exception = Record.Exception(() => surface.CaptureScreenshot("unused.png"));
+
+            // Assert
+            Assert.IsType<InvalidOperationException>(exception);
+            window.Close();
+        });
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void HostSurfaceClosesTheWindow()
+    {
+        RunUi(() =>
+        {
+            // Arrange
+            var window = new Window { Width = 400, Height = 300 };
+            window.Show();
+            var closed = false;
+            window.Closed += (_, _) => closed = true;
+            var surface = new AvaloniaBoardHostSurface(window);
+
+            // Act
+            surface.Close();
+
+            // Assert
+            Assert.True(closed);
+        });
+    }
+
+    // Test kind: state-based unit/microtest (render adapter).
+    [Fact]
+    public void HostSurfaceRestoresScrollOffsetsFocusCaretAndSelectionAcrossRebuilds()
+    {
+        RunUi(() =>
+        {
+            // Arrange
+            var recorder = new ActionRecorder();
+            var tall = TallView();
+            var window = new Window { Width = 1200, Height = 800 };
+            var surface = new AvaloniaBoardHostSurface(window);
+            surface.ShowView(tall, recorder.Actions);
+            window.Show();
+            window.UpdateLayout();
+            var oldBoardScroll = ByTag<ScrollViewer>(window, "board-scroll");
+            oldBoardScroll.Offset = new Vector(0, 100);
+            ByTag<ScrollViewer>(window, "detail-scroll").Offset = new Vector(0, 40);
+            var oldFilter = ByTag<TextBox>(window, "filter");
+            oldFilter.Focus();
+            oldFilter.CaretIndex = 2;
+            oldFilter.SelectionStart = 1;
+            oldFilter.SelectionEnd = 2;
+            Dispatcher.UIThread.RunJobs();
+            var next = MinimalView() with
+            {
+                Columns = tall.Columns,
+                FilterQuery = "alpha",
+                HasFilter = true,
+            };
+
+            // Act
+            surface.ShowView(next, recorder.Actions);
+
+            // Assert
+            var restoredScroll = ByTag<ScrollViewer>(window, "board-scroll");
+            Assert.Equal(100, restoredScroll.Offset.Y);
+            Assert.DoesNotContain(
+                Descendants(window).OfType<ScrollViewer>(),
+                scroll => Equals(scroll.Tag, "detail-scroll"));
+            var restoredFilter = ByTag<TextBox>(window, "filter");
+            Assert.True(restoredFilter.IsFocused);
+            Assert.Equal(2, restoredFilter.CaretIndex);
+            Assert.Equal(1, restoredFilter.SelectionStart);
+            Assert.Equal(2, restoredFilter.SelectionEnd);
+            window.Close();
+        });
+    }
+
+    // Test kind: state-based unit/microtest (render adapter).
+    [Fact]
+    public void HostSurfaceRestoresFocusForNonTextControls()
+    {
+        RunUi(() =>
+        {
+            // Arrange
+            var recorder = new ActionRecorder();
+            var window = new Window { Width = 1000, Height = 700 };
+            var surface = new AvaloniaBoardHostSurface(window);
+            surface.ShowView(MinimalView(), recorder.Actions);
+            window.Show();
+            var oldSync = ByTag<Button>(window, "sync");
+            oldSync.Focus();
+            Dispatcher.UIThread.RunJobs();
+            var next = MinimalView() with { SyncLabel = "Sync: off", SyncEnabled = false };
+
+            // Act
+            surface.ShowView(next, recorder.Actions);
+
+            // Assert
+            var restoredSync = ByTag<Button>(window, "sync");
+            Assert.True(restoredSync.IsFocused);
+            window.Close();
+        });
+    }
+
+    // Test kind: state-based unit/microtest (render adapter).
+    [Fact]
+    public void HostSurfaceSkipsFocusRestorationWhenTheFocusedControlIsGone()
+    {
+        RunUi(() =>
+        {
+            // Arrange
+            var recorder = new ActionRecorder();
+            var filtered = MinimalView() with { FilterQuery = "alpha", HasFilter = true };
+            var window = new Window { Width = 1000, Height = 700 };
+            var surface = new AvaloniaBoardHostSurface(window);
+            surface.ShowView(filtered, recorder.Actions);
+            window.Show();
+            ByTag<Button>(window, "clear-filter").Focus();
+            Dispatcher.UIThread.RunJobs();
+
+            // Act
+            surface.ShowView(MinimalView(), recorder.Actions);
+
+            // Assert
+            Assert.DoesNotContain(
+                Descendants(window).OfType<Control>(),
+                control => Equals(control.Tag, "clear-filter"));
+            window.Close();
+        });
+    }
+
+    // Test kind: state-based unit/microtest (render adapter).
+    [Fact]
+    public void HostSurfaceIgnoresFocusedControlsWithoutATag()
+    {
+        RunUi(() =>
+        {
+            // Arrange
+            var recorder = new ActionRecorder();
+            var untagged = new Button { Content = "Untitled" };
+            var window = new Window { Width = 1000, Height = 700, Content = untagged };
+            window.Show();
+            untagged.Focus();
+            Dispatcher.UIThread.RunJobs();
+            var surface = new AvaloniaBoardHostSurface(window);
+
+            // Act
+            surface.ShowView(MinimalView(), recorder.Actions);
+
+            // Assert
+            Assert.NotNull(ByTag<TextBox>(window, "filter"));
+            window.Close();
+        });
+    }
+
+    // Test kind: collaboration test (headless host loop).
+    [Fact]
+    public void HostLoopKeepsFilterFocusAndCaretWhileTypingTwoCharacters()
+    {
+        RunUi(() =>
+        {
+            // Arrange
+            var directory = Path.Combine(
+                Path.GetTempPath(),
+                "board-typing-test-" + Guid.NewGuid().ToString("N"));
+            var readyPath = Path.Combine(directory, "ready.json");
+            var snapshots = new HostSnapshotPort(HostSnapshot());
+            var client = new BoardClient(snapshots, new HostDetailPort());
+            var view = client.LoadInitial();
+            var options = BoardHostOptions.Parse(["--ready-file", readyPath]);
+            var window = new Window { Width = 1200, Height = 800 };
+            var surface = new AvaloniaBoardHostSurface(window);
+            var scheduler = new ManualHostScheduler();
+            var controller = new BoardHostController(
+                client,
+                view,
+                options,
+                surface,
+                scheduler,
+                new FixedHostEnvironment());
+            controller.Attach();
+            window.Show();
+            controller.Start();
+            scheduler.RunPosted();
+            var filter = ByTag<TextBox>(window, "filter");
+            filter.Focus();
+            Dispatcher.UIThread.RunJobs();
+
+            try
+            {
+                // Act
+                window.KeyTextInput("a");
+                window.KeyTextInput("l");
+
+                // Assert
+                var current = ByTag<TextBox>(window, "filter");
+                Assert.Equal("al", current.Text);
+                Assert.True(current.IsFocused);
+                Assert.Equal(2, current.CaretIndex);
+                using var ready = JsonDocument.Parse(File.ReadAllText(readyPath));
+                Assert.Equal("al", ready.RootElement.GetProperty("filter").GetString());
+                Assert.Equal(1, ready.RootElement.GetProperty("cards").GetInt32());
+            }
+            finally
+            {
+                controller.Stop();
+                window.Close();
+                if (Directory.Exists(directory))
+                {
+                    Directory.Delete(directory, recursive: true);
+                }
+            }
+        });
+    }
+
+    // Test kind: collaboration test (headless host composition).
+    [Fact]
+    public void CreateWindowWiresTheHostControllerToTheWindowEvents()
+    {
+        RunUi(() =>
+        {
+            // Arrange
+            var client = new BoardClient(new HostSnapshotPort(HostSnapshot()), new HostDetailPort());
+            var view = client.LoadInitial();
+            var options = BoardHostOptions.Parse(["--refresh-ms", "50"]);
+
+            // Act
+            var window = AvaloniaBoardHost.CreateWindow(client, view, options);
+            window.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            // Assert
+            Assert.Equal(1440, window.Width);
+            Assert.Equal(900, window.Height);
+            Assert.Equal(960, window.MinWidth);
+            Assert.Equal(600, window.MinHeight);
+            Assert.Equal("Fleet board — demo", window.Title);
+            Assert.NotNull(ByTag<TextBox>(window, "filter"));
+            window.Close();
+        });
+    }
+
     private static void RunUi(Action action) => Session.Dispatch(action, CancellationToken.None);
 
     private static BoardView RichView() => new(
@@ -503,6 +853,131 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
 
     private static void Click(Button button) =>
         button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
+    private static BoardView TallView()
+    {
+        var cards = Enumerable.Range(1, 30)
+            .Select(index => new BoardCardView(
+                $"sample-task-{index:00}",
+                $"Task {index}",
+                "S · standard · P10 · reviews 0/1",
+                ["deps: sample-task-01"],
+                []))
+            .ToArray();
+        var detail = RichView().Detail! with
+        {
+            Sections =
+            [
+                new BoardDetailSectionView(
+                    "acceptance",
+                    "Acceptance",
+                    Enumerable.Repeat("Acceptance criterion line", 40).ToArray()),
+            ],
+        };
+        return RichView() with
+        {
+            Columns =
+            [
+                new BoardColumnView(
+                    "doing",
+                    "DOING",
+                    30,
+                    "Changed",
+                    "↓",
+                    [
+                        new BoardSortOptionView("default", "Default order", false),
+                        new BoardSortOptionView("updated", "Last changed", true),
+                    ],
+                    cards),
+            ],
+            Detail = detail,
+        };
+    }
+
+    private static BoardSnapshot HostSnapshot() =>
+        new(
+            "/work/demo",
+            "demo",
+            "Doing 2/2 · Ready 0",
+            [
+                new BoardColumnSnapshot(
+                    "doing",
+                    "DOING",
+                    [
+                        HostCard("sample-task-01", "Alpha task"),
+                        HostCard("sample-task-02", "Zeta task"),
+                    ]),
+            ]);
+
+    private static BoardCardSnapshot HostCard(string id, string title) =>
+        new(
+            id,
+            title,
+            "S",
+            "standard",
+            10,
+            0,
+            1,
+            [],
+            null,
+            false,
+            false,
+            "worker",
+            [],
+            "2026-01-01T08:00:00Z",
+            "2026-01-01T12:00:00Z",
+            null,
+            null);
+
+    private sealed class HostSnapshotPort(BoardSnapshot snapshot) : IBoardSnapshotReadPort
+    {
+        public BoardSnapshot Read() => snapshot;
+    }
+
+    private sealed class HostDetailPort : IBoardTaskDetailReadPort
+    {
+        public BoardTaskDetailSnapshot Read(string taskId) =>
+            throw new InvalidOperationException("detail not configured in this host test");
+    }
+
+    private sealed class ManualHostScheduler : IBoardHostScheduler
+    {
+        public List<Action> Posted { get; } = [];
+
+        public IBoardHostTimer Schedule(TimeSpan interval, Action tick) => new NoOpTimer();
+
+        public void Post(Action action) => Posted.Add(action);
+
+        public void RunOnce(TimeSpan delay, Action action)
+        {
+        }
+
+        public void RunPosted()
+        {
+            foreach (var action in Posted.ToArray())
+            {
+                action();
+            }
+        }
+    }
+
+    private sealed class NoOpTimer : IBoardHostTimer
+    {
+        public void Start()
+        {
+        }
+
+        public void Halt()
+        {
+        }
+    }
+
+    private sealed class FixedHostEnvironment : IBoardHostEnvironment
+    {
+        public int ProcessId => 5151;
+
+        public DateTimeOffset UtcNow => new(2026, 1, 2, 0, 0, 0, TimeSpan.Zero);
+    }
 
     private sealed class ActionRecorder
     {

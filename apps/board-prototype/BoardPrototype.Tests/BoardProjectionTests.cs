@@ -85,6 +85,24 @@ public sealed class BoardProjectionTests
 
     // Test kind: state-based unit/microtest.
     [Fact]
+    public void WhitespaceIntegratedAtCountsAsUnmergedDoneWork()
+    {
+        // Arrange
+        var status = Status();
+        FleetTask[] tasks =
+        [
+            Card("sample-task-01", TaskStatus.Done, priority: 10, integratedAt: "   "),
+        ];
+
+        // Act
+        var snapshot = BoardProjection.Create(status, tasks);
+
+        // Assert
+        Assert.True(Assert.Single(snapshot.Columns[5].Cards).Unmerged);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
     public void BlockedReasonIsProjectedOnlyForTheBlockedColumn()
     {
         // Arrange

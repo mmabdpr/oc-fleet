@@ -124,6 +124,57 @@ public sealed class BoardPrototypeArchitectureTests
 
     // Test kind: state-based unit/microtest.
     [Fact]
+    public void BoardHostControllerDependsOnlyOnOwnedPortsAndClient()
+    {
+        // Arrange
+        var controller = typeof(BoardHostController);
+
+        // Act
+        var constructor = Assert.Single(controller.GetConstructors());
+        var parameterTypes = constructor.GetParameters()
+            .Select(parameter => parameter.ParameterType)
+            .ToArray();
+
+        // Assert
+        Assert.Equal(
+            [
+                typeof(BoardClient),
+                typeof(BoardView),
+                typeof(BoardHostOptions),
+                typeof(IBoardHostSurface),
+                typeof(IBoardHostScheduler),
+                typeof(IBoardHostEnvironment),
+            ],
+            parameterTypes);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void BoardFileReadGuardsWrapOnlyTheOwnedReadPorts()
+    {
+        // Arrange
+        var snapshotGuard = typeof(BoardFileSnapshotReadGuard);
+        var detailGuard = typeof(BoardFileDetailReadGuard);
+
+        // Act
+        var snapshotParameters = Assert.Single(snapshotGuard.GetConstructors())
+            .GetParameters()
+            .Select(parameter => parameter.ParameterType)
+            .ToArray();
+        var detailParameters = Assert.Single(detailGuard.GetConstructors())
+            .GetParameters()
+            .Select(parameter => parameter.ParameterType)
+            .ToArray();
+
+        // Assert
+        Assert.Equal([typeof(IBoardSnapshotReadPort), typeof(string)], snapshotParameters);
+        Assert.Equal([typeof(IBoardTaskDetailReadPort), typeof(string)], detailParameters);
+        Assert.Equal([typeof(IBoardSnapshotReadPort)], snapshotGuard.GetInterfaces());
+        Assert.Equal([typeof(IBoardTaskDetailReadPort)], detailGuard.GetInterfaces());
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
     public void OwnedCoreAssemblyDoesNotReferenceUiFrameworks()
     {
         // Arrange

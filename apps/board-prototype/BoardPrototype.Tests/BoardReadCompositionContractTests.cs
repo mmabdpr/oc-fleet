@@ -95,6 +95,48 @@ public sealed class BoardReadCompositionContractTests
 
     // Test kind: contract test.
     [Fact]
+    public void RefreshAfterTheBoardFileDisappearsKeepsTheLastGoodViewAndDoesNotRecreateIt()
+    {
+        // Arrange
+        using var temp = new TestBoardRoot();
+        temp.SeedWithFixture();
+        var client = BoardReadComposition.Create(temp.Root).Client;
+        _ = client.LoadInitial();
+        var boardPath = FleetRoot.BoardPath(temp.Root);
+        File.Delete(boardPath);
+
+        // Act
+        var view = client.Refresh();
+
+        // Assert
+        Assert.Contains("no fleet board", view.Error, StringComparison.Ordinal);
+        Assert.Equal(10, view.Columns.Sum(column => column.Count));
+        Assert.False(File.Exists(boardPath));
+    }
+
+    // Test kind: contract test.
+    [Fact]
+    public void DetailReadAfterTheBoardFileDisappearsFailsWithoutRecreatingIt()
+    {
+        // Arrange
+        using var temp = new TestBoardRoot();
+        temp.SeedWithFixture();
+        var client = BoardReadComposition.Create(temp.Root).Client;
+        _ = client.LoadInitial();
+        var boardPath = FleetRoot.BoardPath(temp.Root);
+        File.Delete(boardPath);
+
+        // Act
+        var view = client.OpenDetail("example-task-05");
+
+        // Assert
+        Assert.Null(view.Detail);
+        Assert.Contains("no fleet board", view.Error, StringComparison.Ordinal);
+        Assert.False(File.Exists(boardPath));
+    }
+
+    // Test kind: contract test.
+    [Fact]
     public void CreateOnAnOlderSchemaReconcilesTheExplicitCoreSchemaDependency()
     {
         // Arrange

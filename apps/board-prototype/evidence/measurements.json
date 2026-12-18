@@ -12,36 +12,36 @@
   "startup": {
     "runs": 5,
     "samplesMs": [
-      1703.9,
-      994.3,
-      1000.0,
-      1016.9,
-      1030.9
+      2060.4,
+      1292.3,
+      1116.9,
+      1335.7,
+      1087.3
     ],
-    "medianMs": 1016.9,
-    "minMs": 994.3,
-    "maxMs": 1703.9
+    "medianMs": 1292.3,
+    "minMs": 1087.3,
+    "maxMs": 2060.4
   },
   "idle": {
-    "readyAtMs": 1068.2,
-    "samples": 14,
-    "rssMedianMiB": 224.7,
-    "rssPeakMiB": 226.4,
-    "rssMinMiB": 224.6,
-    "cpuAveragePercent": 4.98,
-    "cpuPsMedianPercent": 1.1,
-    "cpuPsPeakPercent": 31.3,
+    "readyAtMs": 1329.6,
+    "samples": 15,
+    "rssMedianMiB": 225.2,
+    "rssPeakMiB": 226.9,
+    "rssMinMiB": 225.1,
+    "cpuAveragePercent": 4.79,
+    "cpuPsMedianPercent": 0.7,
+    "cpuPsPeakPercent": 22.6,
     "refreshMs": 3000
   },
   "activeRefresh": {
-    "readyAtMs": 1002.1,
-    "samples": 14,
-    "rssMedianMiB": 226.3,
-    "rssPeakMiB": 227.9,
-    "rssMinMiB": 224.1,
-    "cpuAveragePercent": 15.99,
-    "cpuPsMedianPercent": 9.35,
-    "cpuPsPeakPercent": 54.0,
+    "readyAtMs": 1355.8,
+    "samples": 15,
+    "rssMedianMiB": 227.5,
+    "rssPeakMiB": 228.8,
+    "rssMinMiB": 225.1,
+    "cpuAveragePercent": 16.32,
+    "cpuPsMedianPercent": 12.0,
+    "cpuPsPeakPercent": 64.9,
     "refreshMs": 1000
   },
   "footprint": {

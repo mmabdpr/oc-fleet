@@ -21,9 +21,16 @@ public sealed class BoardClient(
 
     public BoardView LoadInitial()
     {
-        snapshot = snapshots.Read();
-        error = null;
-        return Build();
+        try
+        {
+            snapshot = snapshots.Read();
+            error = null;
+            return Build();
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            throw AsReadFailure(exception);
+        }
     }
 
     public BoardView Refresh()
@@ -46,18 +53,18 @@ public sealed class BoardClient(
                     {
                         detail = details.Read(selectedTaskId);
                     }
-                    catch (FleetException exception)
+                    catch (Exception exception) when (exception is not OutOfMemoryException)
                     {
                         selectedTaskId = null;
                         detail = null;
-                        error = exception.Message;
+                        error = AsReadFailure(exception).Message;
                     }
                 }
             }
         }
-        catch (FleetException exception)
+        catch (Exception exception) when (exception is not OutOfMemoryException)
         {
-            error = exception.Message;
+            error = AsReadFailure(exception).Message;
         }
 
         return Build();
@@ -71,11 +78,11 @@ public sealed class BoardClient(
             selectedTaskId = taskId;
             error = null;
         }
-        catch (FleetException exception)
+        catch (Exception exception) when (exception is not OutOfMemoryException)
         {
             selectedTaskId = null;
             detail = null;
-            error = exception.Message;
+            error = AsReadFailure(exception).Message;
         }
 
         return Build();
@@ -97,6 +104,12 @@ public sealed class BoardClient(
     public BoardView ClearFilter()
     {
         filter = string.Empty;
+        return Build();
+    }
+
+    public BoardView ChooseSharedSort(string choiceKey, string? direction = null)
+    {
+        sort = BoardSortModel.ApplyShared(sort, choiceKey, direction);
         return Build();
     }
 
@@ -131,4 +144,10 @@ public sealed class BoardClient(
         board.Columns
             .SelectMany(column => column.Cards)
             .Any(card => string.Equals(card.Id, taskId, StringComparison.Ordinal));
+
+    private static FleetException AsReadFailure(Exception exception) =>
+        exception as FleetException
+        ?? new FleetException(
+            $"board read failed: {exception.Message}",
+            "board_read_failed");
 }

@@ -24,7 +24,12 @@ while [ "$#" -gt 0 ]; do
 done
 
 TEMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/board-prototype-launch.XXXXXX")"
+REFRESH_PID=""
 cleanup() {
+    if [ -n "$REFRESH_PID" ] && kill -0 "$REFRESH_PID" 2>/dev/null; then
+        kill "$REFRESH_PID" 2>/dev/null || true
+        wait "$REFRESH_PID" 2>/dev/null || true
+    fi
     rm -rf "$TEMP_ROOT"
 }
 trap cleanup EXIT
@@ -54,7 +59,6 @@ launch_and_wait() {
         --root "$ROOT" \
         --ready-file "$ready_file" \
         --screenshot "$screenshot" \
-        --exit-after-ms 900 \
         "$@" \
         >"$RUN_DIR/$name.stdout.txt" 2>"$RUN_DIR/$name.stderr.txt" &
     local pid=$!
@@ -95,11 +99,12 @@ launch_and_wait() {
 
 READY_FILE="$RUN_DIR/ready.json"
 SCREENSHOT="$RUN_DIR/board.png"
-launch_and_wait default "$READY_FILE" "$SCREENSHOT"
+launch_and_wait default "$READY_FILE" "$SCREENSHOT" --exit-after-ms 900
 
 DETAIL_READY="$RUN_DIR/ready-detail.json"
 DETAIL_SCREENSHOT="$RUN_DIR/board-detail.png"
 launch_and_wait detail "$DETAIL_READY" "$DETAIL_SCREENSHOT" \
+    --exit-after-ms 900 \
     --filter example-task-05 \
     --detail example-task-05 \
     --sort title \
@@ -283,6 +288,102 @@ print(
     f"{detail_size[0]}x{detail_size[1]} screenshot"
 )
 PY
+
+REFRESH_ROOT="$TEMP_ROOT/oc-fleet-refresh"
+mkdir -p "$REFRESH_ROOT"
+dotnet "$APP_DIR/BoardPrototype.Fixture/bin/Release/net11.0/BoardFixture.dll" --root "$REFRESH_ROOT" >/dev/null
+REFRESH_READY="$RUN_DIR/ready-refresh.json"
+"$APP" \
+    --root "$REFRESH_ROOT" \
+    --ready-file "$REFRESH_READY" \
+    --refresh-ms 150 \
+    --exit-after-ms 6000 \
+    >"$RUN_DIR/refresh.stdout.txt" 2>"$RUN_DIR/refresh.stderr.txt" &
+REFRESH_PID=$!
+
+if ! python3 - "$REFRESH_READY" "$REFRESH_PID" "$REFRESH_ROOT/.fleet/board.sqlite3" <<'PY'
+import json
+import os
+import pathlib
+import sqlite3
+import sys
+import time
+
+ready_path = pathlib.Path(sys.argv[1])
+pid = int(sys.argv[2])
+database = pathlib.Path(sys.argv[3])
+
+
+def alive() -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def read_ready() -> dict | None:
+    try:
+        return json.loads(ready_path.read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        return None
+
+
+def wait_for(predicate, description: str, timeout: float = 8.0) -> dict:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        payload = read_ready()
+        if payload is not None and predicate(payload):
+            return payload
+        if not alive():
+            raise SystemExit(f"refresh host exited before {description}: {payload!r}")
+        time.sleep(0.02)
+    raise SystemExit(f"timed out waiting for {description}")
+
+
+initial = wait_for(
+    lambda payload: payload.get("cards") == 10 and payload.get("error") is None,
+    "initial ready state",
+)
+initial_text = ready_path.read_text()
+time.sleep(0.8)
+unchanged_text = ready_path.read_text()
+if unchanged_text != initial_text:
+    raise SystemExit("ready payload was rewritten while the board view was unchanged")
+if database.exists():
+    with sqlite3.connect(database) as connection:
+        connection.execute("DELETE FROM tasks WHERE id = 'example-task-08'")
+        connection.commit()
+changed = wait_for(
+    lambda payload: payload.get("cards") == 9 and payload.get("error") is None,
+    "timed refresh after deleting a task",
+)
+if changed.get("readyAt") == initial.get("readyAt"):
+    raise SystemExit("ready payload timestamp did not advance after a changed refresh")
+database.unlink()
+failed = wait_for(
+    lambda payload: payload.get("cards") == 9 and payload.get("error") is not None,
+    "error state with the last good board after removing the board file",
+)
+if "no fleet board" not in failed["error"]:
+    raise SystemExit(f"unexpected refresh error: {failed['error']!r}")
+if database.exists():
+    raise SystemExit("refresh recreated a board file that was removed")
+print("refresh smoke passed: fingerprint skip, timed 10 -> 9 card refresh, missing-board error with last good view")
+PY
+then
+    cat "$RUN_DIR/refresh.stderr.txt" >&2 || true
+    exit 1
+fi
+
+REFRESH_STATUS=0
+wait "$REFRESH_PID" || REFRESH_STATUS=$?
+REFRESH_PID=""
+if [ "$REFRESH_STATUS" -ne 0 ]; then
+    echo "refresh smoke: native host exited with status $REFRESH_STATUS" >&2
+    cat "$RUN_DIR/refresh.stderr.txt" >&2 || true
+    exit "$REFRESH_STATUS"
+fi
 
 if [ -n "$EVIDENCE_DIR" ]; then
     mkdir -p "$EVIDENCE_DIR"

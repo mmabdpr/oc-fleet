@@ -51,6 +51,41 @@ public sealed class BoardClientTests
 
     // Test kind: collaboration test.
     [Fact]
+    public void LoadInitialMapsInfrastructureFailureToABoardReadFailure()
+    {
+        // Arrange
+        var snapshots = new ScriptedSnapshotReadPort(new IOException("disk unavailable"));
+        var details = new ScriptedDetailReadPort();
+        var client = new BoardClient(snapshots, details);
+
+        // Act
+        var exception = Record.Exception(() => client.LoadInitial());
+
+        // Assert
+        var failure = Assert.IsType<FleetException>(exception);
+        Assert.Equal("board read failed: disk unavailable", failure.Message);
+        Assert.Equal("board_read_failed", failure.Code);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void LoadInitialPropagatesOutOfMemoryFailure()
+    {
+        // Arrange
+        var failure = NewOutOfMemoryException();
+        var snapshots = new ScriptedSnapshotReadPort(failure);
+        var details = new ScriptedDetailReadPort();
+        var client = new BoardClient(snapshots, details);
+
+        // Act
+        var exception = Record.Exception(() => client.LoadInitial());
+
+        // Assert
+        Assert.Same(failure, exception);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
     public void InteractionBeforeLoadFailsExplicitly()
     {
         // Arrange
@@ -117,6 +152,46 @@ public sealed class BoardClientTests
         Assert.False(view.HasFilter);
         Assert.Equal(string.Empty, view.FilterQuery);
         Assert.Equal(3, view.Columns.Sum(column => column.Count));
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void ChooseSharedSortAppliesAChoiceAcrossAllColumns()
+    {
+        // Arrange
+        var client = LoadedClient();
+
+        // Act
+        var view = client.ChooseSharedSort("completed", "asc");
+
+        // Assert
+        Assert.True(view.SyncEnabled);
+        Assert.Equal("Sort: Completed time ↑", view.SortSummary);
+        Assert.All(view.Columns, column =>
+        {
+            Assert.Equal("Done", column.SortShortLabel);
+            Assert.Equal("↑", column.SortGlyph);
+        });
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void ChooseSharedSortDefaultClearsSorting()
+    {
+        // Arrange
+        var client = LoadedClient();
+        _ = client.ChooseSharedSort("priority", "asc");
+
+        // Act
+        var view = client.ChooseSharedSort("default");
+
+        // Assert
+        Assert.Equal("Sort: default order", view.SortSummary);
+        Assert.All(view.Columns, column =>
+        {
+            Assert.Equal("Sort", column.SortShortLabel);
+            Assert.Equal("↕", column.SortGlyph);
+        });
     }
 
     // Test kind: collaboration test.
@@ -234,10 +309,29 @@ public sealed class BoardClientTests
 
     // Test kind: collaboration test.
     [Fact]
-    public void OpenDetailPropagatesUnexpectedFailure()
+    public void OpenDetailMapsUnexpectedFailureToErrorAndClearsAnyStaleDetail()
     {
         // Arrange
-        var failure = new UnexpectedDetailFailureException("detail renderer crashed");
+        var details = new ScriptedDetailReadPort(
+            Detail("sample-task-01", "First detail"),
+            new UnexpectedDetailFailureException("detail renderer crashed"));
+        var client = LoadedClient(details: details);
+        _ = client.OpenDetail("sample-task-01");
+
+        // Act
+        var view = client.OpenDetail("sample-task-02");
+
+        // Assert
+        Assert.Null(view.Detail);
+        Assert.Equal("board read failed: detail renderer crashed", view.Error);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void OpenDetailPropagatesOutOfMemoryFailure()
+    {
+        // Arrange
+        var failure = NewOutOfMemoryException();
         var details = new ScriptedDetailReadPort(failure);
         var client = LoadedClient(details: details);
 
@@ -358,10 +452,51 @@ public sealed class BoardClientTests
 
     // Test kind: collaboration test.
     [Fact]
-    public void RefreshPropagatesUnexpectedSnapshotFailure()
+    public void RefreshClearsStaleDetailWhenDetailReloadFailsWithInfrastructureError()
+    {
+        // Arrange
+        var snapshots = new ScriptedSnapshotReadPort(
+            Snapshot(),
+            Snapshot(title: "Updated alpha"));
+        var details = new ScriptedDetailReadPort(
+            Detail("sample-task-01", "Alpha detail"),
+            new IOException("detail file unavailable"));
+        var client = new BoardClient(snapshots, details);
+        _ = client.LoadInitial();
+        _ = client.OpenDetail("sample-task-01");
+
+        // Act
+        var view = client.Refresh();
+
+        // Assert
+        Assert.Null(view.Detail);
+        Assert.Equal("board read failed: detail file unavailable", view.Error);
+        Assert.Equal("Updated alpha", view.Columns[0].Cards[0].Title);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void RefreshMapsUnexpectedSnapshotFailureWhileKeepingTheLastGoodBoard()
     {
         // Arrange
         var failure = new UnexpectedSnapshotFailureException("snapshot parser crashed");
+        var snapshots = new ScriptedSnapshotReadPort(Snapshot(), failure);
+        var client = LoadedClient(snapshots: snapshots);
+
+        // Act
+        var view = client.Refresh();
+
+        // Assert
+        Assert.Equal("board read failed: snapshot parser crashed", view.Error);
+        Assert.Equal(3, view.Columns.Sum(column => column.Count));
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void RefreshPropagatesOutOfMemorySnapshotFailure()
+    {
+        // Arrange
+        var failure = NewOutOfMemoryException();
         var snapshots = new ScriptedSnapshotReadPort(Snapshot(), failure);
         var client = LoadedClient(snapshots: snapshots);
 
@@ -495,6 +630,9 @@ public sealed class BoardClientTests
             return (BoardTaskDetailSnapshot)response;
         }
     }
+
+    private static Exception NewOutOfMemoryException() =>
+        (OutOfMemoryException)Activator.CreateInstance(typeof(OutOfMemoryException), "memory exhausted")!;
 
     private sealed class UnexpectedDetailFailureException(string message) : Exception(message);
 

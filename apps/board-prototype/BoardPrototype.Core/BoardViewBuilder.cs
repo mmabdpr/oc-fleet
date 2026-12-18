@@ -33,10 +33,10 @@ public static class BoardViewBuilder
         var footer = hasFilter
             ? string.Create(
                 CultureInfo.InvariantCulture,
-                $"Read-only board snapshot · {visibleCount} {CardLabel(visibleCount)} match '{trimmedFilter}' of {totalCount} in {columns.Length} columns")
+                $"Read-only board snapshot · {visibleCount} {CardLabel(visibleCount)} {MatchVerb(visibleCount)} '{trimmedFilter}' of {totalCount} in {columns.Length} {ColumnLabel(columns.Length)}")
             : string.Create(
                 CultureInfo.InvariantCulture,
-                $"Read-only board snapshot · {visibleCount} {CardLabel(visibleCount)} in {columns.Length} columns");
+                $"Read-only board snapshot · {visibleCount} {CardLabel(visibleCount)} in {columns.Length} {ColumnLabel(columns.Length)}");
 
         return new BoardView(
             $"Fleet board — {snapshot.Subject}",
@@ -128,6 +128,10 @@ public static class BoardViewBuilder
         direction == "desc" ? "↓" : "↑";
 
     private static string CardLabel(int count) => count == 1 ? "card" : "cards";
+
+    private static string MatchVerb(int count) => count == 1 ? "matches" : "match";
+
+    private static string ColumnLabel(int count) => count == 1 ? "column" : "columns";
 
     private static BoardTaskDetailView BuildDetail(BoardTaskDetailSnapshot detail)
     {

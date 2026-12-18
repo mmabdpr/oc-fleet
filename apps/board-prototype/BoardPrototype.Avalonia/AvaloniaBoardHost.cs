@@ -3,23 +3,22 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Media;
-using Avalonia.Media.Imaging;
 using Avalonia.Styling;
 using Avalonia.Themes.Fluent;
-using Avalonia.Threading;
 using BoardPrototype.Core;
 
 namespace BoardPrototype.Desktop;
 
 /// <summary>
-/// Native desktop lifetime shim over Avalonia. It owns window startup and the
-/// evidence hooks; all view construction lives in the measured view adapter
-/// and all state transitions live in the measured Core client. The real
-/// launch-check script exercises this external boundary.
+/// Native desktop window entry adapter. It creates the Avalonia window and
+/// wires the measured host controller to the Avalonia surface and scheduler.
+/// The platform lifetime launch below is the only member excluded because it
+/// enters Avalonia's native message loop; the launch check exercises it at the
+/// real external boundary.
 /// </summary>
-[ExcludeFromCodeCoverage]
 internal static class AvaloniaBoardHost
 {
+    [ExcludeFromCodeCoverage]
     public static int Run(
         string[] args,
         BoardClient client,
@@ -45,115 +44,18 @@ internal static class AvaloniaBoardHost
             MinHeight = 600,
             Background = Brush.Parse("#11131A"),
         };
-        Attach(window, client, initialView, options);
+        var surface = new AvaloniaBoardHostSurface(window);
+        var controller = new BoardHostController(
+            client,
+            initialView,
+            options,
+            surface,
+            new AvaloniaBoardHostScheduler(),
+            new SystemBoardHostEnvironment());
+        controller.Attach();
+        window.Opened += (_, _) => controller.Start();
+        window.Closed += (_, _) => controller.Stop();
         return window;
-    }
-
-    private static void Attach(
-        Window window,
-        BoardClient client,
-        BoardView initialView,
-        BoardHostOptions options)
-    {
-        var fingerprint = string.Empty;
-        var current = initialView;
-        Action<BoardView> render = null!;
-        render = view =>
-        {
-            var next = BoardViewFingerprint.Compute(view);
-            if (string.Equals(next, fingerprint, StringComparison.Ordinal))
-            {
-                return;
-            }
-
-            fingerprint = next;
-            current = view;
-            window.Title = view.Heading;
-            var actions = new BoardViewActions(
-                ChooseSort: (column, choice) => render(client.ChooseSort(column, choice)),
-                FlipSort: column => render(client.FlipSort(column)),
-                ToggleSync: () => render(client.ToggleSync()),
-                SetFilter: query => render(client.SetFilter(query)),
-                ClearFilter: () => render(client.ClearFilter()),
-                Refresh: () => render(client.Refresh()),
-                OpenDetail: taskId => render(client.OpenDetail(taskId)),
-                CloseDetail: () => render(client.CloseDetail()));
-            window.Content = AvaloniaBoardViewAdapter.BuildContent(view, actions);
-        };
-        render(initialView);
-
-        DispatcherTimer? refresh = null;
-        window.Opened += (_, _) =>
-        {
-            refresh = new DispatcherTimer
-            {
-                Interval = TimeSpan.FromMilliseconds(options.EffectiveRefreshMilliseconds),
-            };
-            refresh.Tick += (_, _) => render(client.Refresh());
-            refresh.Start();
-            Dispatcher.UIThread.Post(
-                () => SignalReady(window, current, options),
-                DispatcherPriority.Background);
-            if (options.ExitAfterMilliseconds is int exitAfterMs)
-            {
-                DispatcherTimer.RunOnce(
-                    () => window.Close(),
-                    TimeSpan.FromMilliseconds(exitAfterMs));
-            }
-        };
-        window.Closed += (_, _) =>
-        {
-            refresh?.Stop();
-            refresh = null;
-        };
-    }
-
-    private static void SignalReady(Window window, BoardView view, BoardHostOptions options)
-    {
-        if (options.ScreenshotPath is not null)
-        {
-            CaptureScreenshot(window, options.ScreenshotPath);
-        }
-
-        if (options.ReadyFile is null)
-        {
-            return;
-        }
-
-        var path = Path.GetFullPath(options.ReadyFile);
-        var directory = Path.GetDirectoryName(path);
-        if (!string.IsNullOrEmpty(directory))
-        {
-            Directory.CreateDirectory(directory);
-        }
-
-        var payload = BoardReadyPayload.Create(
-            view,
-            Environment.ProcessId,
-            DateTimeOffset.UtcNow,
-            options.ScreenshotPath);
-        File.WriteAllText(path, payload.ToJson());
-    }
-
-    private static void CaptureScreenshot(Window window, string path)
-    {
-        var width = (int)Math.Ceiling(window.Bounds.Width);
-        var height = (int)Math.Ceiling(window.Bounds.Height);
-        if (width <= 0 || height <= 0 || window.Content is not Visual content)
-        {
-            throw new InvalidOperationException("the board window has no rendered content to capture");
-        }
-
-        using var bitmap = new RenderTargetBitmap(new PixelSize(width, height));
-        bitmap.Render(content);
-        var fullPath = Path.GetFullPath(path);
-        var directory = Path.GetDirectoryName(fullPath);
-        if (!string.IsNullOrEmpty(directory))
-        {
-            Directory.CreateDirectory(directory);
-        }
-
-        bitmap.Save(fullPath, new PngBitmapEncoderOptions());
     }
 }
 

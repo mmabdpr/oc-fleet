@@ -662,6 +662,85 @@ public sealed class BoardSortModelTests
         Assert.IsType<ArgumentException>(failure.InnerException);
     }
 
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void ApplySharedSortsEveryColumnWhenTheChoiceIsOnlyOfferedOnDone()
+    {
+        // Arrange
+        var state = BoardSortModel.Default();
+
+        // Act
+        var shared = BoardSortModel.ApplyShared(state, "completed", "asc");
+
+        // Assert
+        Assert.True(shared.Sync);
+        Assert.Equal(new BoardSort("completed", "asc"), shared.Active);
+        Assert.Equal(8, shared.Columns.Count);
+        Assert.All(shared.Columns.Values, sort => Assert.Equal(new BoardSort("completed", "asc"), sort));
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void ApplySharedDefaultClearsTheSharedSort()
+    {
+        // Arrange
+        var state = BoardSortModel.Apply(BoardSortModel.Default(), "doing", "priority");
+
+        // Act
+        var shared = BoardSortModel.ApplyShared(state, "default");
+
+        // Assert
+        Assert.True(shared.Sync);
+        Assert.Null(shared.Active);
+        Assert.Empty(shared.Columns);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void ApplySharedEnablesSyncForAChoiceFromAnUnsynchronizedState()
+    {
+        // Arrange
+        var state = BoardSortModel.ToggleSync(BoardSortModel.Default());
+
+        // Act
+        var shared = BoardSortModel.ApplyShared(state, "title");
+
+        // Assert
+        Assert.True(shared.Sync);
+        Assert.Equal(new BoardSort("title", "asc"), shared.Active);
+        Assert.All(shared.Columns.Values, sort => Assert.Equal(new BoardSort("title", "asc"), sort));
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void ApplySharedRejectsNullState()
+    {
+        // Arrange
+        BoardSortState state = null!;
+
+        // Act
+        var exception = Record.Exception(() => BoardSortModel.ApplyShared(state, "title"));
+
+        // Assert
+        Assert.IsType<ArgumentNullException>(exception);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Theory]
+    [InlineData("unknown", null)]
+    [InlineData("title", "sideways")]
+    public void ApplySharedValidatesChoiceAndDirection(string choice, string? direction)
+    {
+        // Arrange
+        var state = BoardSortModel.Default();
+
+        // Act
+        var exception = Record.Exception(() => BoardSortModel.ApplyShared(state, choice, direction));
+
+        // Assert
+        Assert.IsType<ArgumentException>(exception);
+    }
+
     private static BoardCardSnapshot Card(
         string id,
         int priority = 10,

@@ -32,8 +32,12 @@ public sealed class BoardReadComposition
             clock);
         var board = boards.Open(root);
         var queries = new BoardQueryHandler(new FleetBoardReadAdapter(board));
-        var snapshots = new BoardQuerySnapshotReadAdapter(queries);
-        var details = new BoardQueryDetailReadAdapter(queries);
+        var snapshots = new BoardFileSnapshotReadGuard(
+            new BoardQuerySnapshotReadAdapter(queries),
+            root);
+        var details = new BoardFileDetailReadGuard(
+            new BoardQueryDetailReadAdapter(queries),
+            root);
         return new BoardReadComposition(new BoardClient(snapshots, details));
     }
 }

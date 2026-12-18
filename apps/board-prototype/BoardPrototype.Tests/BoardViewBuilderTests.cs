@@ -95,7 +95,7 @@ public sealed class BoardViewBuilderTests
         var view = BoardViewBuilder.Build(snapshot);
 
         // Assert
-        Assert.Equal("Read-only board snapshot · 2 cards in 1 columns", view.Footer);
+        Assert.Equal("Read-only board snapshot · 2 cards in 1 column", view.Footer);
         Assert.All(view.Columns[0].Cards, card =>
         {
             Assert.Empty(card.Details);
@@ -129,10 +129,36 @@ public sealed class BoardViewBuilderTests
         // Assert
         Assert.Equal(" ALPHA ", view.FilterQuery);
         Assert.True(view.HasFilter);
-        Assert.Equal("Read-only board snapshot · 1 card match 'ALPHA' of 3 in 2 columns", view.Footer);
+        Assert.Equal("Read-only board snapshot · 1 card matches 'ALPHA' of 3 in 2 columns", view.Footer);
         Assert.Equal(1, view.Columns[0].Count);
         Assert.Equal("sample-task-01", Assert.Single(view.Columns[0].Cards).Id);
         Assert.Equal(0, view.Columns[1].Count);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void BuildPluralizesFilteredCardsAndColumns()
+    {
+        // Arrange
+        var snapshot = new BoardSnapshot(
+            "/work/demo",
+            "demo",
+            "summary",
+            [
+                new BoardColumnSnapshot(
+                    "doing",
+                    "DOING",
+                    [
+                        Card("sample-task-01", "Alpha work"),
+                        Card("sample-task-02", "Alpha follow-up"),
+                    ]),
+            ]);
+
+        // Act
+        var view = BoardViewBuilder.Build(snapshot, BoardSortModel.Default(), "alpha", null, null);
+
+        // Assert
+        Assert.Equal("Read-only board snapshot · 2 cards match 'alpha' of 2 in 1 column", view.Footer);
     }
 
     // Test kind: state-based unit/microtest.

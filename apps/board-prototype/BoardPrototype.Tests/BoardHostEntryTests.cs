@@ -76,6 +76,54 @@ public sealed class BoardHostEntryTests
         Assert.Equal("Sort: Title ↑", startup.InitialView.SortSummary);
     }
 
+    // Test kind: contract test.
+    [Fact]
+    public void CreateAppliesASharedSortChoiceThatOnlyTheDoneColumnOffers()
+    {
+        // Arrange
+        using var temp = new TestBoardRoot();
+        temp.SeedWithFixture();
+        string[] args =
+        [
+            "--root", temp.Root,
+            "--sort", "completed",
+        ];
+
+        // Act
+        var startup = BoardHostStartup.Create(args, temp.Root);
+
+        // Assert
+        Assert.Equal("Sort: Completed time ↓", startup.InitialView.SortSummary);
+        Assert.True(startup.InitialView.SyncEnabled);
+        Assert.All(
+            startup.InitialView.Columns,
+            column =>
+            {
+                Assert.Equal("Done", column.SortShortLabel);
+                Assert.Equal("↓", column.SortGlyph);
+            });
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void RunWritesInvalidSortErrorsAndReturnsTwoWithoutLaunching()
+    {
+        // Arrange
+        using var temp = new TestBoardRoot();
+        temp.SeedWithFixture();
+        var launcher = new RecordingLauncher(0);
+        using var error = new StringWriter();
+        string[] args = ["--root", temp.Root, "--sort", "unknown"];
+
+        // Act
+        var exitCode = BoardHostEntry.Run(args, temp.Root, launcher, error);
+
+        // Assert
+        Assert.Equal(2, exitCode);
+        Assert.Equal(0, launcher.Calls);
+        Assert.Contains("unknown sort choice 'unknown'", error.ToString(), StringComparison.Ordinal);
+    }
+
     // Test kind: collaboration test.
     [Fact]
     public void RunInvokesTheOwnedLauncherWithPreparedStartup()

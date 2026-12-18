@@ -73,7 +73,7 @@ public static class BoardProjection
             task.Deps.ToArray(),
             columnStatus == TaskStatus.Blocked ? task.BlockedReason : null,
             task.LeaseExpired,
-            columnStatus == TaskStatus.Done && task.IntegratedAt is null,
+            columnStatus == TaskStatus.Done && string.IsNullOrWhiteSpace(task.IntegratedAt),
             task.Owner,
             task.Touches.ToArray(),
             task.CreatedAt,

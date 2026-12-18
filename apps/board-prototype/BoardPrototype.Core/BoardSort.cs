@@ -135,6 +135,20 @@ public static class BoardSortModel
         return state with { Active = sort, Columns = WithColumnSort(state.Columns, column, sort) };
     }
 
+    /// <summary>
+    /// Applies the launch-time shared sort choice across every column and
+    /// enables synchronized sorting. The chosen key is validated by the same
+    /// rules as interactive column choices; the default choice clears sorting.
+    /// </summary>
+    public static BoardSortState ApplyShared(
+        BoardSortState state,
+        string choiceKey,
+        string? direction = null)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        return Apply(state with { Sync = true }, "shared", choiceKey, direction);
+    }
+
     public static BoardSortState Flip(BoardSortState state, string column)
     {
         ArgumentNullException.ThrowIfNull(state);
@@ -285,8 +299,10 @@ public static class BoardSortModel
 }
 
 /// <summary>
-/// Pure read-only card filter matching the same fields as the shared board UI:
-/// id, title, owner, and touches, case-insensitively.
+/// Pure read-only card filter. The read-only contract matches task id, title,
+/// owner, and touches case-insensitively. The list read model does not include
+/// a task's sync reference; the sync reference remains visible in filtered
+/// task detail reads.
 /// </summary>
 public static class BoardFilter
 {

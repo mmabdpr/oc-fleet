@@ -18,7 +18,7 @@ public sealed record BoardHostStartup(
         var root = Path.GetFullPath(options.Root ?? currentDirectory);
         var composition = BoardReadComposition.Create(root);
         var client = composition.Client;
-        var initialView = client.LoadInitial();
+        _ = client.LoadInitial();
         if (options.Filter is not null)
         {
             client.SetFilter(options.Filter);
@@ -26,7 +26,7 @@ public sealed record BoardHostStartup(
 
         if (options.SortChoice is not null)
         {
-            client.ChooseSort("doing", options.SortChoice, options.SortDirection);
+            client.ChooseSharedSort(options.SortChoice, options.SortDirection);
         }
 
         if (options.DetailTaskId is not null)
