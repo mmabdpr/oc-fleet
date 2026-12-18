@@ -25,6 +25,7 @@ install it into the standard local OpenCode locations.
 
 --verify  Check that the installed plugin and engine match this checkout and
           that the Psychoscript GUI package is complete, without changing files.
+          Requires Node.js plus the standard diff and cmp utilities.
 EOF
     exit 0
     ;;
@@ -269,6 +270,7 @@ verify_installed_plugin() {
 
 verify_installed_engine() {
   if [ ! -d "$repo/artifacts/engine" ]; then
+    echo "install: artifacts/engine is absent; skipped installed engine comparison"
     return 0
   fi
   if [ ! -d "$engine_install_dir" ]; then
@@ -286,7 +288,10 @@ if [ "$mode" = "verify" ]; then
     echo "install: no installed plugin at $plugin_install_dir; run ./install.sh to install a local release" >&2
     exit 1
   fi
-  verify_gui_package "$plugin_install_dir"
+  if ! verify_gui_package "$plugin_install_dir"; then
+    echo "install: installed plugin package is incomplete; run ./install.sh to reinstall" >&2
+    exit 1
+  fi
   verify_installed_plugin
   verify_installed_engine
   echo "installed oc-fleet $version matches this checkout"
