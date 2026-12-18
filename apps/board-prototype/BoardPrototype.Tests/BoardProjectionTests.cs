@@ -260,7 +260,9 @@ public sealed class BoardProjectionTests
         Assert.Equal("2026-01-01T11:00:00Z", detail.CompletedAt);
         Assert.Equal("2026-01-01T11:05:00Z", detail.IntegratedAt);
         Assert.Equal("org/repo#7", detail.SyncReference);
+        Assert.Equal("abcdef1234567890abcdef", detail.HeadSha);
         Assert.Equal("fleet/sample-task-01", detail.Branch);
+        Assert.Equal(["apps/board"], detail.Touches);
         Assert.Equal(2, detail.Attempts);
         Assert.Equal("waiting", detail.BlockedReason);
         Assert.Equal("Acceptance text", detail.Acceptance);
@@ -311,6 +313,8 @@ public sealed class BoardProjectionTests
 
         // Assert
         Assert.Null(detail.ParentId);
+        Assert.Null(detail.HeadSha);
+        Assert.Empty(detail.Touches);
         Assert.Empty(detail.Children);
         Assert.Empty(detail.Reviews);
         Assert.Empty(detail.Verifications);
@@ -336,6 +340,8 @@ public sealed class BoardProjectionTests
         Assert.Empty(detail.Verifications);
         Assert.Empty(detail.Attachments);
         Assert.Empty(detail.Activity);
+        Assert.Null(detail.HeadSha);
+        Assert.Empty(detail.Touches);
         Assert.Null(detail.Delivery);
     }
 
@@ -418,6 +424,7 @@ public sealed class BoardProjectionTests
         Touches = ["apps/board"],
         ParentId = "sample-task-00",
         Owner = "worker-a",
+        HeadSha = "abcdef1234567890abcdef",
         LeaseUntil = "2026-01-01T12:00:00Z",
         Branch = "fleet/sample-task-01",
         Checkpoint = "Checkpoint text",

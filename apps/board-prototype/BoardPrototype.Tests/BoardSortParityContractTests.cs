@@ -71,11 +71,13 @@ public sealed class BoardSortParityContractTests
 
     // Test kind: contract test (cross-surface parity).
     [Fact]
-    public void SortSummariesUseSharedLabelsForRenamedKeys()
+    public void SortSummariesUseSharedLabelsAndDirectionHints()
     {
         // Arrange
-        var shared = ParseSortChoices(ReadSharedUiModel())
+        var source = ReadSharedUiModel();
+        var shared = ParseSortChoices(source)
             .ToDictionary(choice => choice.Key, StringComparer.Ordinal);
+        var hints = ParseDirectionHints(source);
         var keys = new[] { "created", "completed", "started" };
         var snapshot = new BoardSnapshot("/work/demo", "demo", "summary", []);
 
@@ -93,9 +95,181 @@ public sealed class BoardSortParityContractTests
         Assert.Equal(
             keys.ToDictionary(
                 key => key,
-                key => $"Sort: {shared[key].Label} ↓",
+                key => $"Sort: {shared[key].Label} {hints.Desc}",
                 StringComparer.Ordinal),
             actual);
+    }
+
+    // Test kind: contract test (cross-surface parity).
+    [Fact]
+    public void SortDialogTitlesMatchTheSharedUiModel()
+    {
+        // Arrange
+        var shared = ParseColumnSortTitles(ReadSharedUiModel());
+        var columns = shared.Keys.Append("customlane").Append("Custom Lane").Append(string.Empty).ToArray();
+
+        // Act
+        var actual = columns.ToDictionary(
+            column => column,
+            BoardSortModel.DialogTitle,
+            StringComparer.Ordinal);
+
+        // Assert
+        var expected = shared.ToDictionary(
+            pair => pair.Key,
+            pair => $"Sort {pair.Value}",
+            StringComparer.Ordinal);
+        expected["customlane"] = "Sort Customlane";
+        expected["Custom Lane"] = "Sort Custom Lane";
+        expected[string.Empty] = "Sort ";
+        Assert.Equal(expected.OrderBy(pair => pair.Key, StringComparer.Ordinal), actual.OrderBy(pair => pair.Key, StringComparer.Ordinal));
+    }
+
+    // Test kind: contract test (cross-surface parity).
+    [Fact]
+    public void LinkSortLabelsMatchTheSharedUiModel()
+    {
+        // Arrange
+        var shared = ParseSortLinkLabels(ReadSharedUiModel());
+
+        // Act
+        var actual = (On: BoardSortModel.LinkSortsLabel(true), Off: BoardSortModel.LinkSortsLabel(false));
+
+        // Assert
+        Assert.Equal(shared, actual);
+    }
+
+    // Test kind: contract test (cross-surface parity).
+    [Fact]
+    public void DirectionHintsMatchTheSharedUiModel()
+    {
+        // Arrange
+        var shared = ParseDirectionHints(ReadSharedUiModel());
+
+        // Act
+        var actual = (Asc: BoardSortModel.DirectionHint("asc"), Desc: BoardSortModel.DirectionHint("desc"));
+
+        // Assert
+        Assert.Equal(shared, actual);
+    }
+
+    // Test kind: contract test (cross-surface parity).
+    [Fact]
+    public void DetailMetaGroupsMatchTheSharedGroupsAndLabels()
+    {
+        // Arrange
+        var expected = ParseDetailMetaGroups(ReadSharedUiModel());
+        var snapshot = new BoardSnapshot("/work/demo", "demo", "summary", []);
+        var detail = new BoardTaskDetailSnapshot(
+            Id: "sample-task-01",
+            Title: "Sample task",
+            Status: "doing",
+            Size: "S",
+            Risk: "standard",
+            Priority: 10,
+            ParentId: null,
+            Owner: null,
+            LeaseUntil: null,
+            CreatedAt: "2026-01-01T08:00:00Z",
+            UpdatedAt: "2026-01-01T12:00:00Z",
+            CompletedAt: null,
+            IntegratedAt: null,
+            SyncReference: null,
+            HeadSha: "abcdef1234567890",
+            Branch: null,
+            Touches: [],
+            Attempts: 0,
+            BlockedReason: null,
+            Acceptance: string.Empty,
+            Checkpoint: string.Empty,
+            Body: string.Empty,
+            Dependencies: [],
+            Children: [],
+            Reviews: [],
+            Verifications: [],
+            Attachments: [],
+            Activity: [],
+            Delivery: null);
+
+        // Act
+        var view = BoardViewBuilder.Build(snapshot, BoardSortModel.Default(), null, detail, null);
+
+        // Assert
+        var rendered = Assert.IsType<BoardTaskDetailView>(view.Detail);
+        var actual = rendered.MetaGroups
+            .Select(group => (group.Key, group.Title, string.Join(",", group.Fields.Select(field => field.Label))))
+            .ToArray();
+        Assert.Equal(expected, actual);
+        var labels = rendered.MetaGroups.SelectMany(group => group.Fields).Select(field => field.Label).ToArray();
+        Assert.DoesNotContain("PR/MR", labels);
+        Assert.DoesNotContain("Checks", labels);
+        Assert.DoesNotContain("Merged", labels);
+    }
+
+
+    private static Dictionary<string, string> ParseColumnSortTitles(string source)
+    {
+        var block = Regex.Match(
+            source,
+            @"const SORT_COLUMN_TITLES[^=]*=\s*\{(?<body>.*?)\r?\n\}",
+            RegexOptions.Singleline);
+        Assert.True(block.Success, "SORT_COLUMN_TITLES was not found in the shared UI model.");
+        return Regex.Matches(
+                block.Groups["body"].Value,
+                @"^\s*(?<column>\w+):\s*""(?<title>[^""]+)""",
+                RegexOptions.Multiline)
+            .ToDictionary(
+                match => match.Groups["column"].Value,
+                match => match.Groups["title"].Value,
+                StringComparer.Ordinal);
+    }
+
+    private static (string On, string Off) ParseSortLinkLabels(string source)
+    {
+        var block = Regex.Match(
+            source,
+            @"export function sortLinkLabel\(sync: boolean\): string \{(?<body>.*?)\r?\n\}",
+            RegexOptions.Singleline);
+        Assert.True(block.Success, "sortLinkLabel was not found in the shared UI model.");
+        var values = Regex.Match(
+            block.Groups["body"].Value,
+            @"return sync \? ""(?<on>[^""]+)"" : ""(?<off>[^""]+)""");
+        Assert.True(values.Success, "sortLinkLabel return values were not found.");
+        return (values.Groups["on"].Value, values.Groups["off"].Value);
+    }
+
+    private static (string Asc, string Desc) ParseDirectionHints(string source)
+    {
+        var block = Regex.Match(
+            source,
+            @"export function directionHint\(direction: SortDirection\): string \{(?<body>.*?)\r?\n\}",
+            RegexOptions.Singleline);
+        Assert.True(block.Success, "directionHint was not found in the shared UI model.");
+        var values = Regex.Match(
+            block.Groups["body"].Value,
+            @"return direction === ""asc"" \? ""(?<asc>[^""]+)"" : ""(?<desc>[^""]+)""");
+        Assert.True(values.Success, "directionHint return values were not found.");
+        return (values.Groups["asc"].Value, values.Groups["desc"].Value);
+    }
+
+    private static (string Key, string Title, string Labels)[] ParseDetailMetaGroups(string source)
+    {
+        var block = Regex.Match(
+            source,
+            @"export function detailMetaGroups\(.*?\): DetailMetaGroup\[\] \{(?<body>.*?)\r?\n\}",
+            RegexOptions.Singleline);
+        Assert.True(block.Success, "detailMetaGroups was not found in the shared UI model.");
+        var groups = Regex.Matches(
+            block.Groups["body"].Value,
+            @"id:\s*""(?<id>\w+)"",\s*title:\s*""(?<title>[^""]+)"",\s*rows:\s*\[(?<rows>.*?)\],\s*\}",
+            RegexOptions.Singleline);
+        Assert.NotEmpty(groups);
+        return groups.Select(group => (
+                Key: group.Groups["id"].Value,
+                Title: group.Groups["title"].Value,
+                Labels: string.Join(",", Regex.Matches(group.Groups["rows"].Value, @"row\(""[^""]+"",\s*""(?<label>[^""]+)""")
+                    .Select(match => match.Groups["label"].Value))))
+            .ToArray();
     }
 
     private static string ReadSharedUiModel()
