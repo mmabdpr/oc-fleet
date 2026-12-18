@@ -490,7 +490,9 @@ The harness lives under `plugin/test/e2e/`:
 - `harness.test.tsx` contains state-based unit tests for input encoding
   (including each named key as its own case), screen text lookup, frame
   acknowledgment scanning, terminal platform support, node-pty spawn option
-  platform selection, control-socket path bounding and endpoint cleanup,
+  platform selection, control-socket path bounding, endpoint cleanup, and
+  platform fallback temp-root selection (including deleting an oversized
+  directory under a unique test-owned root through the default remover),
   terminal exit status mapping, supervisor configuration and exit status
   parsing, control-command mapping, and the board data port.
   `supervisor.test.tsx` contains collaboration tests for the supervisor control
@@ -504,7 +506,11 @@ The harness lives under `plugin/test/e2e/`:
   owned `fixtures/socket-peer.ts` peer adapter instead of handling `net.Socket`
   directly, and the adapter allocates its endpoint through the same bounded
   control-socket allocator as the harness, so long temp directories cannot break
-  the gate. `terminal-host.test.tsx` contains collaboration tests for the
+  the gate. The bind-failure tests use the peer server to occupy a bounded
+  control endpoint and assert that a second bind rejects on both Unix-domain
+  sockets and Windows named pipes, so the real bind-error path runs on every
+  platform; the peer adapter also cleans up its endpoint when its own bind
+  fails. `terminal-host.test.tsx` contains collaboration tests for the
   harness composition root using the owned process and screen ports, including
   idempotent shutdown and screen disposal when process launch fails; the real
   adapters are exercised by the adapter tests and the integration tests above.
@@ -551,13 +557,16 @@ boundaries.
 Platform scope: the full real-terminal OpenTUI fixture suite in
 `tui-interaction.test.tsx` is scoped to macOS and Linux via
 `supportsRealTerminalHost`. Windows skips that suite while the harness unit
-tests, collaboration tests, and real PTY/screen adapter contract tests still
-run, so the documented gates stay runnable on every supported platform. The
-harness itself launches the native Bun executable; on Windows the PTY adapter
-launches the supervisor through node-pty's bundled ConPTY path and routes
-termination through the supervisor's handle-based child termination, while on
-POSIX it routes termination through the supervisor's Unix-domain control
-socket.
+tests, collaboration tests, real PTY/screen adapter contract tests, and the
+control-channel bind-failure integration test still run, so the documented
+gates stay runnable on every supported platform. The control-socket allocator
+uses POSIX fallback roots (`/tmp`, `/var/tmp`) on Unix and the Windows system
+temp directory on Windows so synthetic Unix-socket tests do not fall back to
+POSIX-only paths. The harness itself launches the native Bun executable; on
+Windows the PTY adapter launches the supervisor through node-pty's bundled
+ConPTY path and routes termination through the supervisor's handle-based child
+termination, while on POSIX it routes termination through the supervisor's
+Unix-domain control socket.
 
 Run the interaction harness and plugin gates from the plugin directory:
 

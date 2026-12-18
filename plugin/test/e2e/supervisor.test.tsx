@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { join } from "node:path"
 import { createControlEndpoint } from "./harness/pty.ts"
 import {
     SUPERVISOR_CONFIG_ENV,
@@ -296,6 +296,27 @@ describe("control socket peer fixture (contract tests)", () => {
         // Assert
         await expect(connecting).rejects.toBeInstanceOf(Error)
     })
+
+    it("rejects starting a peer server on an occupied endpoint and cleans up its endpoint", async () => {
+        // Arrange
+        const endpoint = createControlEndpoint(process.platform)
+        const occupying = await startSocketPeerServer(endpoint)
+        cleanups.push(() => occupying.close())
+        let cleanupCount = 0
+        const secondEndpoint = {
+            socketPath: endpoint.socketPath,
+            cleanup: () => {
+                cleanupCount += 1
+            },
+        }
+
+        // Act
+        const starting = startSocketPeerServer(secondEndpoint)
+
+        // Assert
+        await expect(starting).rejects.toThrow(/EADDRINUSE|EACCES/)
+        expect(cleanupCount).toBe(1)
+    })
 })
 
 describe("supervisor control channel (collaboration tests)", () => {
@@ -537,23 +558,18 @@ describe("supervisor control channel (collaboration tests)", () => {
         await expect(received).resolves.toBe("g")
     })
 
-    it.skipIf(process.platform === "win32")(
-        "rejects channel creation when a real socket path cannot be bound",
-        async () => {
-            // Arrange
-            const endpoint = createControlEndpoint(process.platform)
-            cleanups.push(() => endpoint.cleanup())
-            const blocking = endpoint.socketPath
-            mkdirSync(dirname(blocking), { recursive: true })
-            writeFileSync(blocking, "occupied")
+    it("rejects channel creation when the control endpoint is already bound", async () => {
+        // Arrange
+        const endpoint = createControlEndpoint(process.platform)
+        const occupying = await startSocketPeerServer(endpoint)
+        cleanups.push(() => occupying.close())
 
-            // Act
-            const creating = createSupervisorChannel(blocking)
+        // Act
+        const creating = createSupervisorChannel(endpoint.socketPath)
 
-            // Assert
-            await expect(creating).rejects.toThrow(/EADDRINUSE/)
-        },
-    )
+        // Assert
+        await expect(creating).rejects.toThrow(/EADDRINUSE|EACCES/)
+    })
 })
 
 describe("supervisor control client (true external-boundary integration tests)", () => {

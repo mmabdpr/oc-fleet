@@ -113,7 +113,16 @@ const TEMP_DIRECTORY_SUFFIX_LENGTH = 6
 // Keep well below the smallest common Unix sun_path limit (103 bytes on
 // macOS, 107 bytes on Linux, including the terminating NUL).
 const MAX_CONTROL_SOCKET_PATH_BYTES = 100
-const FALLBACK_TMP_ROOTS = ["/tmp", "/var/tmp"] as const
+
+/**
+ * Select short fallback temp roots for a platform. POSIX systems provide the
+ * standard `/tmp` and `/var/tmp` directories; Windows uses its system temp
+ * directory instead of POSIX-only paths that do not exist on that platform.
+ */
+export function fallbackControlRoots(platform: NodeJS.Platform, systemRoot: string | undefined): readonly string[] {
+    if (platform === "win32") return [join(systemRoot ?? "C:\\Windows", "Temp")]
+    return ["/tmp", "/var/tmp"]
+}
 
 const SUPERVISOR_ENTRY = pathToFileURL(resolve(dirname(fileURLToPath(import.meta.url)), "pty-supervisor.ts")).href
 const SUPERVISOR_BOOTSTRAP = [
@@ -149,7 +158,7 @@ export function nodePtySpawnOptions(options: TerminalSpawnOptions, platform: Nod
  * removed before trying the next candidate.
  */
 export function createControlSocketDirectory(options: ControlDirectoryOptions = {}): ControlSocketDirectory {
-    const roots = options.roots ?? [tmpdir(), ...FALLBACK_TMP_ROOTS]
+    const roots = options.roots ?? [tmpdir(), ...fallbackControlRoots(process.platform, process.env.SystemRoot)]
     const createTempDirectory = options.createTempDirectory ?? ((prefix) => mkdtempSync(prefix))
     const removeDirectory =
         options.removeDirectory ?? ((directory) => rmSync(directory, { recursive: true, force: true }))

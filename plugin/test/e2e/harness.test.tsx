@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
-import { existsSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { mousePressSequence, mouseReleaseSequence, namedKeySequence } from "./harness/input.ts"
 import { findTextInLines } from "./harness/screen.ts"
@@ -8,6 +9,7 @@ import { createBoardDataPort, createBoardFetch, type BoardDataPort } from "./har
 import {
     createControlEndpoint,
     createControlSocketDirectory,
+    fallbackControlRoots,
     nodePtySpawnOptions,
     terminalExitFromStatus,
     type ControlDirectoryOptions,
@@ -319,24 +321,34 @@ describe("PTY control socket endpoint (state-based unit tests)", () => {
 
     it("continues after the default remover deletes an oversized temp directory", () => {
         // Arrange
+        const root = mkdtempSync(join(tmpdir(), "o-"))
+        const fallbackRoot = mkdtempSync(join(tmpdir(), "f-"))
+        const oversized = join(root, `ocf-pty-${"x".repeat(90)}`)
+        mkdirSync(oversized)
+        writeFileSync(join(oversized, "marker"), "content")
         let calls = 0
-        const oversized = join("/tmp", `ocf-pty-${"x".repeat(90)}`)
         const options: ControlDirectoryOptions = {
-            roots: [join("/tmp"), join("/var/tmp")],
+            roots: [root, fallbackRoot],
             createTempDirectory: (prefix) => {
                 calls += 1
                 return calls === 1 ? oversized : `${prefix}abc123`
             },
         }
 
-        // Act
-        const result = createControlSocketDirectory(options)
+        try {
+            // Act
+            const result = createControlSocketDirectory(options)
 
-        // Assert
-        expect(result).toEqual({
-            directory: join("/var/tmp", "ocf-pty-abc123"),
-            socketPath: join("/var/tmp", "ocf-pty-abc123", "control.sock"),
-        })
+            // Assert
+            expect(result).toEqual({
+                directory: join(fallbackRoot, "ocf-pty-abc123"),
+                socketPath: join(fallbackRoot, "ocf-pty-abc123", "control.sock"),
+            })
+            expect(existsSync(oversized)).toBe(false)
+        } finally {
+            rmSync(root, { recursive: true, force: true })
+            rmSync(fallbackRoot, { recursive: true, force: true })
+        }
     })
 
     it("throws when no temp root can hold a bounded socket path", () => {
@@ -351,6 +363,23 @@ describe("PTY control socket endpoint (state-based unit tests)", () => {
 
         // Assert
         expect(create).toThrow(/platform path limit/)
+    })
+
+    it.each([
+        ["darwin", undefined, ["/tmp", "/var/tmp"]],
+        ["linux", undefined, ["/tmp", "/var/tmp"]],
+        ["win32", undefined, [join("C:\\Windows", "Temp")]],
+        ["win32", "D:\\Windows", [join("D:\\Windows", "Temp")]],
+    ] as const)("selects fallback temp roots for %s with system root %s", (platform, systemRoot, expected) => {
+        // Arrange
+        const platformName = platform
+        const root = systemRoot
+
+        // Act
+        const roots = fallbackControlRoots(platformName, root)
+
+        // Assert
+        expect(roots).toEqual(expected)
     })
 
     it("creates a Windows named pipe control endpoint", () => {

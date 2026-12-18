@@ -1,5 +1,5 @@
 import net from "node:net"
-import { createControlEndpoint } from "../harness/pty.ts"
+import { createControlEndpoint, type ControlEndpoint } from "../harness/pty.ts"
 
 export type SocketPeer = {
     send(data: string): void
@@ -51,18 +51,35 @@ export async function connectSocketPeer(socketPath: string): Promise<SocketPeer>
 /**
  * Owned test server around a real Node socket server. The endpoint comes from
  * the harness control-endpoint allocator so socket paths stay under the
- * platform limit.
+ * platform limit, or from a caller that wants the peer to occupy a specific
+ * bounded endpoint. The server owns the endpoint cleanup on success or bind
+ * failure.
  */
-export async function startSocketPeerServer(): Promise<SocketPeerServer> {
-    const endpoint = createControlEndpoint(process.platform)
+export async function startSocketPeerServer(
+    endpoint: ControlEndpoint = createControlEndpoint(process.platform),
+): Promise<SocketPeerServer> {
     const sockets = new Set<net.Socket>()
     const server = net.createServer((socket) => {
         sockets.add(socket)
     })
-    await new Promise<void>((resolve, reject) => {
-        server.once("error", reject)
-        server.listen(endpoint.socketPath, () => resolve())
-    })
+    try {
+        await new Promise<void>((resolve, reject) => {
+            const onError = (error: Error) => {
+                server.off("listening", onListening)
+                reject(error)
+            }
+            const onListening = () => {
+                server.off("error", onError)
+                resolve()
+            }
+            server.once("error", onError)
+            server.once("listening", onListening)
+            server.listen(endpoint.socketPath)
+        })
+    } catch (error) {
+        endpoint.cleanup()
+        throw error
+    }
     return {
         socketPath: endpoint.socketPath,
         accept() {

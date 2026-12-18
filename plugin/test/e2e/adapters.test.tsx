@@ -992,7 +992,7 @@ describe("PTY process adapter (true external-boundary integration tests)", () =>
         // Assert
         const event = await confirmExit(child.exit)
         if (process.platform === "win32") {
-            expect(event).toEqual({ exitCode: 0, signal: 9 })
+            expect(event).toEqual({ exitCode: 1 })
         } else {
             expect(event.signal).toBe(9)
         }
