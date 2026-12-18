@@ -31,13 +31,20 @@ trap cleanup EXIT
 mkdir -p "$ARTIFACTS_DIR"
 rm -rf "$PUBLISH_FD" "$PUBLISH_SC"
 
+# RID-specific publish restores add runtime-specific transitive entries to the
+# lock file. Direct that generated lock file into each project's ignored obj/
+# directory so the tracked portable lock files stay unchanged.
+RID_LOCK_PROP="-p:NuGetLockFilePath=obj/packages.lock.json"
+
 echo "Publishing framework-dependent Release artifact ($RID)"
 dotnet publish "$APP_DIR/BoardPrototype.Avalonia/BoardPrototype.Avalonia.csproj" \
-    -c Release -r "$RID" --self-contained false -o "$PUBLISH_FD" --nologo >/dev/null
+    -c Release -r "$RID" --self-contained false -o "$PUBLISH_FD" --nologo \
+    "$RID_LOCK_PROP" >/dev/null
 
 echo "Publishing self-contained Release artifact ($RID)"
 dotnet publish "$APP_DIR/BoardPrototype.Avalonia/BoardPrototype.Avalonia.csproj" \
-    -c Release -r "$RID" --self-contained true -o "$PUBLISH_SC" --nologo >/dev/null
+    -c Release -r "$RID" --self-contained true -o "$PUBLISH_SC" --nologo \
+    "$RID_LOCK_PROP" >/dev/null
 
 echo "Building fixture tool and seeding demo board"
 dotnet build "$APP_DIR/BoardPrototype.Fixture/BoardPrototype.Fixture.csproj" -c Release --nologo >/dev/null

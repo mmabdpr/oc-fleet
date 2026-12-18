@@ -387,8 +387,12 @@ fi
 
 if [ -n "$EVIDENCE_DIR" ]; then
     mkdir -p "$EVIDENCE_DIR"
-    cp "$SCREENSHOT" "$EVIDENCE_DIR/board-prototype.png"
-    cp "$DETAIL_SCREENSHOT" "$EVIDENCE_DIR/board-prototype-detail.png"
+    if ! cmp -s "$SCREENSHOT" "$EVIDENCE_DIR/board-prototype.png"; then
+        cp "$SCREENSHOT" "$EVIDENCE_DIR/board-prototype.png"
+    fi
+    if ! cmp -s "$DETAIL_SCREENSHOT" "$EVIDENCE_DIR/board-prototype-detail.png"; then
+        cp "$DETAIL_SCREENSHOT" "$EVIDENCE_DIR/board-prototype-detail.png"
+    fi
     python3 - "$EVIDENCE_DIR/ready.json" <<'PY'
 import json
 import pathlib
@@ -404,9 +408,10 @@ evidence = {
     "screenshot": "board-prototype.png",
     "sync": True,
 }
-pathlib.Path(sys.argv[1]).write_text(
-    json.dumps(evidence, sort_keys=True, separators=(",", ":")) + "\n"
-)
+target = pathlib.Path(sys.argv[1])
+content = json.dumps(evidence, sort_keys=True, separators=(",", ":")) + "\n"
+if not target.exists() or target.read_text() != content:
+    target.write_text(content)
 PY
-    echo "evidence copied to $EVIDENCE_DIR"
+    echo "evidence verified in $EVIDENCE_DIR"
 fi
