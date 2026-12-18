@@ -25,9 +25,12 @@
         panelDirectory: "/workspace",
         dialog: null,
         select: null,
+        prompt: null,
+        confirm: null,
+        alert: null,
         toast: null,
         narrow: mode === "popup",
-        tabs: mode === "popup" ? [] : [{ sessionId: "ses_main" }],
+        tabs: mode === "popup" || mode === "inbox" ? [] : [{ sessionId: "ses_main" }],
         routedSession: mode === "no-session" ? null : { id: "ses_main", directory: "/workspace" },
         routedChanged: null,
     }
@@ -267,7 +270,9 @@
             toast.dataset.key = "host-toast"
             toast.dataset.role = "status"
             toast.dataset.variant = state.toast.variant || ""
-            toast.textContent = state.toast.title || ""
+            const title = state.toast.title || ""
+            const body = state.toast.body || ""
+            toast.textContent = body ? `${title} ${body}` : title
             shell.appendChild(toast)
         }
         if (state.select) {
@@ -293,6 +298,114 @@
                 })
                 modal.appendChild(button)
             })
+            shell.appendChild(modal)
+        }
+        if (state.prompt) {
+            const modal = document.createElement("div")
+            modal.dataset.key = "host-prompt-dialog"
+            modal.dataset.role = "dialog"
+            const title = document.createElement("div")
+            title.dataset.key = "host-prompt-title"
+            title.textContent = state.prompt.title || ""
+            modal.appendChild(title)
+            const input = document.createElement("input")
+            input.type = "text"
+            input.dataset.key = "host-prompt-input"
+            input.placeholder = state.prompt.placeholder || ""
+            input.value = state.prompt.value || ""
+            input.addEventListener("input", () => {
+                if (state.prompt) state.prompt.value = input.value
+            })
+            modal.appendChild(input)
+            const confirm = document.createElement("button")
+            confirm.type = "button"
+            confirm.dataset.key = "host-prompt-confirm"
+            confirm.textContent = "Confirm"
+            confirm.addEventListener("click", (event) => {
+                event.stopPropagation()
+                const current = state.prompt
+                const value = input.value
+                state.prompt = null
+                if (current) current.resolve(value)
+                render()
+            })
+            modal.appendChild(confirm)
+            const cancel = document.createElement("button")
+            cancel.type = "button"
+            cancel.dataset.key = "host-prompt-cancel"
+            cancel.textContent = "Cancel"
+            cancel.addEventListener("click", (event) => {
+                event.stopPropagation()
+                const current = state.prompt
+                state.prompt = null
+                if (current) current.resolve(null)
+                render()
+            })
+            modal.appendChild(cancel)
+            shell.appendChild(modal)
+        }
+        if (state.confirm) {
+            const modal = document.createElement("div")
+            modal.dataset.key = "host-confirm-dialog"
+            modal.dataset.role = "dialog"
+            const title = document.createElement("div")
+            title.dataset.key = "host-confirm-title"
+            title.textContent = state.confirm.title || ""
+            modal.appendChild(title)
+            const body = document.createElement("div")
+            body.dataset.key = "host-confirm-body"
+            body.textContent = state.confirm.body || ""
+            modal.appendChild(body)
+            const confirm = document.createElement("button")
+            confirm.type = "button"
+            confirm.dataset.key = "host-confirm-confirm"
+            confirm.textContent = state.confirm.confirmLabel || "Confirm"
+            confirm.addEventListener("click", (event) => {
+                event.stopPropagation()
+                const current = state.confirm
+                state.confirm = null
+                if (current) current.resolve(true)
+                render()
+            })
+            modal.appendChild(confirm)
+            const cancel = document.createElement("button")
+            cancel.type = "button"
+            cancel.dataset.key = "host-confirm-cancel"
+            cancel.textContent = "Cancel"
+            cancel.addEventListener("click", (event) => {
+                event.stopPropagation()
+                const current = state.confirm
+                state.confirm = null
+                if (current) current.resolve(false)
+                render()
+            })
+            modal.appendChild(cancel)
+            shell.appendChild(modal)
+        }
+        if (state.alert) {
+            const modal = document.createElement("div")
+            modal.dataset.key = "host-alert-dialog"
+            modal.dataset.role = "dialog"
+            const title = document.createElement("div")
+            title.dataset.key = "host-alert-title"
+            title.textContent = state.alert.title || ""
+            modal.appendChild(title)
+            const body = document.createElement("div")
+            body.dataset.key = "host-alert-body"
+            body.textContent = state.alert.body || ""
+            modal.appendChild(body)
+            const confirm = document.createElement("button")
+            confirm.type = "button"
+            confirm.dataset.key = "host-alert-confirm"
+            confirm.textContent = "OK"
+            confirm.addEventListener("click", (event) => {
+                event.stopPropagation()
+                const current = state.alert
+                state.alert = null
+                if (current) current.resolve()
+                render()
+            })
+            modal.appendChild(confirm)
             shell.appendChild(modal)
         }
         root.replaceChildren(shell)
@@ -362,14 +475,38 @@
                 state.dialog = null
                 render()
             },
-            PromptAsync() {
-                return Promise.resolve(promptAnswer)
+            PromptAsync(options) {
+                if (params.has("prompt")) return Promise.resolve(promptAnswer)
+                return new Promise((resolve) => {
+                    state.prompt = {
+                        title: options && options.title,
+                        placeholder: options && options.placeholder,
+                        value: options && typeof options.initial === "string" ? options.initial : "",
+                        resolve,
+                    }
+                    render()
+                })
             },
-            ConfirmAsync() {
-                return Promise.resolve(true)
+            ConfirmAsync(options) {
+                return new Promise((resolve) => {
+                    state.confirm = {
+                        title: options && options.title,
+                        body: options && options.body,
+                        confirmLabel: options && options.confirmLabel,
+                        resolve,
+                    }
+                    render()
+                })
             },
-            AlertAsync() {
-                return Promise.resolve()
+            AlertAsync(options) {
+                return new Promise((resolve) => {
+                    state.alert = {
+                        title: options && options.title,
+                        body: options && options.body,
+                        resolve,
+                    }
+                    render()
+                })
             },
             SelectAsync(options) {
                 return new Promise((resolve) => {
@@ -444,6 +581,8 @@
             commands: commands.map((command) => command.id),
             panelId: panelSpec && panelSpec.id,
             dialogId: dialogSpec && dialogSpec.id,
+            dialog: services.Dialog,
+            toast: services.Toast,
             version: () => version,
             dispose(reason) {
                 for (const listener of disposingListeners) listener(reason || "reload")

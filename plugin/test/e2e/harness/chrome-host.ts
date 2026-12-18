@@ -29,6 +29,8 @@ export type DesktopGuiHost = {
     pressKey(key: string): Promise<void>
     releaseKey(key: string): Promise<void>
     clickKey(key: string): Promise<void>
+    typeText(text: string): Promise<void>
+    screenshot(): Promise<string>
     close(): Promise<void>
 }
 
@@ -440,6 +442,13 @@ export async function launchChromeGuiHost(options: ChromeHostOptions = {}): Prom
                 await mouse("mouseMoved", point, { button: "none", buttons: 0 })
                 await mouse("mousePressed", point, { button: "left", buttons: 1, clickCount: 1 })
                 await mouse("mouseReleased", point, { button: "left", buttons: 0, clickCount: 1 })
+            },
+            async typeText(text) {
+                await send("Input.insertText", { text })
+            },
+            async screenshot() {
+                const result = await send("Page.captureScreenshot", { format: "png" })
+                return result.data as string
             },
             async close() {
                 await cleanup()

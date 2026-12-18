@@ -1,0 +1,674 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest"
+import { mkdirSync, rmSync, writeFileSync } from "node:fs"
+import { dirname, join, resolve } from "node:path"
+import { fileURLToPath } from "node:url"
+import { launchChromeGuiHost, type DesktopGuiHost } from "./harness/chrome-host.ts"
+import { createWorkflowBoardPort, type WorkflowBoardSnapshot } from "./harness/board-data.ts"
+import { startPluginHostServer, type PluginHostServer } from "./harness/plugin-host-server.ts"
+
+// True external-boundary integration tests (R-0003): a real Chromium browser
+// host drives the actual packaged Fleet GUI through CDP mouse clicks and text
+// input, with deterministic isolated fixture state per test. The browser uses
+// an isolated temporary profile and never touches user layouts or drafts.sqlite
+// (R-0016).
+
+const TEST_TIMEOUT_MS = 30000
+
+type ScenarioArtifacts = {
+    dir: string
+    log(step: string, detail?: string): void
+    write(name: string, data: string | Buffer): void
+}
+
+function artifactsRoot(): string {
+    return (
+        process.env.OC_FLEET_E2E_ARTIFACTS ??
+        resolve(dirname(fileURLToPath(import.meta.url)), "../../..", "artifacts", "e2e")
+    )
+}
+
+function createArtifacts(suite: string, scenario: string): ScenarioArtifacts {
+    const dir = join(artifactsRoot(), suite, scenario)
+    rmSync(dir, { recursive: true, force: true })
+    mkdirSync(dir, { recursive: true })
+    const lines: string[] = []
+    return {
+        dir,
+        log(step, detail) {
+            lines.push(detail === undefined ? step : `${step}: ${detail}`)
+            mkdirSync(dir, { recursive: true })
+            writeFileSync(join(dir, "workflow.log"), `${lines.join("\n")}\n`)
+        },
+        write(name, data) {
+            mkdirSync(dir, { recursive: true })
+            writeFileSync(join(dir, name), data)
+        },
+    }
+}
+
+function finishArtifacts(artifacts: ScenarioArtifacts, failed: boolean): void {
+    if (!failed && process.env.OC_FLEET_E2E_KEEP_ARTIFACTS !== "1") {
+        rmSync(artifacts.dir, { recursive: true, force: true })
+    }
+}
+
+async function finishDesktopScenario(
+    host: DesktopGuiHost,
+    artifacts: ScenarioArtifacts,
+    failed: boolean,
+): Promise<void> {
+    if (failed) {
+        artifacts.log("failure", "workflow failed before completion")
+        try {
+            const image = await host.screenshot()
+            artifacts.write("failure.png", Buffer.from(image, "base64"))
+        } catch {
+            // Keep the failure log even when the browser page cannot be captured.
+        }
+    }
+    finishArtifacts(artifacts, failed)
+}
+
+function delay(ms: number): Promise<void> {
+    return new Promise((resolveDelay) => setTimeout(resolveDelay, ms))
+}
+
+async function waitUntil<T>(probe: () => Promise<T>, predicate: (value: T) => boolean, timeoutMs = 5000): Promise<T> {
+    const deadline = Date.now() + timeoutMs
+    let last = await probe()
+    while (!predicate(last) && Date.now() < deadline) {
+        await delay(50)
+        last = await probe()
+    }
+    if (!predicate(last)) throw new Error(`workflow condition not met; last value: ${JSON.stringify(last)}`)
+    return last
+}
+
+async function waitForCards(host: DesktopGuiHost, columnId: string, expected: string[]): Promise<string[]> {
+    return waitUntil(
+        () => host.cardOrder(columnId),
+        (order) => JSON.stringify(order) === JSON.stringify(expected),
+    )
+}
+
+async function openBoard(host: DesktopGuiHost, server: PluginHostServer): Promise<void> {
+    await host.navigate(`${server.url}/`)
+    await host.waitForKey("host-command-open")
+    await host.clickKey("host-command-open")
+    await host.waitForKey("fleet-title")
+    await host.waitForKey("fleet-card-T-0101")
+}
+
+async function captureStage(
+    host: DesktopGuiHost,
+    artifacts: ScenarioArtifacts,
+    name: string,
+    detail: string,
+): Promise<void> {
+    const image = await host.screenshot()
+    artifacts.write(`${name}.png`, Buffer.from(image, "base64"))
+    artifacts.log(name, detail)
+}
+
+async function applyFilter(host: DesktopGuiHost, query: string): Promise<void> {
+    await host.clickKey("fleet-search")
+    await host.waitForKey("host-prompt-dialog")
+    await waitUntil(
+        () => host.text("host-prompt-title"),
+        (title) => title === "Filter tasks",
+    )
+    await host.clickKey("host-prompt-input")
+    await host.typeText(query)
+    await host.clickKey("host-prompt-confirm")
+    await waitForCards(host, "backlog", ["T-0102"])
+}
+
+describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
+    let host: DesktopGuiHost
+
+    beforeAll(async () => {
+        host = await launchChromeGuiHost()
+    }, TEST_TIMEOUT_MS)
+
+    afterAll(async () => {
+        if (host) await host.close()
+    })
+
+    it(
+        "opens the Fleet board panel from the command palette and renders the isolated fixture",
+        async () => {
+            // Arrange
+            const artifacts = createArtifacts("desktop-workflow", "open-panel")
+            const boardPort = createWorkflowBoardPort()
+            const server = await startPluginHostServer({ boardPort })
+            let failed = true
+            try {
+                await host.navigate(`${server.url}/`)
+                await host.waitForKey("host-command-open")
+
+                // Act
+                await host.clickKey("host-command-open")
+
+                // Assert
+                await host.waitForKey("fleet-title")
+                await host.waitForKey("fleet-card-T-0101")
+                expect(await host.text("fleet-title")).toBe("Fleet board")
+                expect(await host.exists("host-panel")).toBe(true)
+                expect(await waitForCards(host, "backlog", ["T-0102", "T-0103", "T-0101"])).toEqual([
+                    "T-0102",
+                    "T-0103",
+                    "T-0101",
+                ])
+                expect(await waitForCards(host, "ready", ["T-0202", "T-0203", "T-0201"])).toEqual([
+                    "T-0202",
+                    "T-0203",
+                    "T-0201",
+                ])
+                await captureStage(host, artifacts, "board-open", "Fleet board opened in the side panel")
+                failed = false
+            } finally {
+                try {
+                    await server.close()
+                } finally {
+                    await finishDesktopScenario(host, artifacts, failed)
+                }
+            }
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "opens a task detail card with visible metadata and acceptance criteria",
+        async () => {
+            // Arrange
+            const artifacts = createArtifacts("desktop-workflow", "inspect-task-detail")
+            const boardPort = createWorkflowBoardPort()
+            const server = await startPluginHostServer({ boardPort })
+            let failed = true
+            try {
+                await openBoard(host, server)
+
+                // Act
+                await host.clickKey("fleet-card-T-0102")
+
+                // Assert
+                await host.waitForKey("fleet-detail-title")
+                expect(
+                    await waitUntil(
+                        () => host.text("fleet-detail-title"),
+                        (value) => value === "Backlog beta",
+                    ),
+                ).toBe("Backlog beta")
+                expect(await host.text("fleet-detail-status")).toBe("backlog · P30 · S/standard")
+                expect(await host.text("fleet-detail-line-acceptance-0")).toBe(
+                    "Acceptance: verify isolated fixture workflow",
+                )
+                expect(await host.text("fleet-detail-line-description-0")).toBe("Workflow fixture task body")
+                expect(await host.text("fleet-detail-meta-4")).toBe("Owner: —")
+                expect(boardPort.snapshot().tasks.find((task) => task.id === "T-0102")?.status).toBe("backlog")
+                await captureStage(host, artifacts, "task-detail", "Task T-0102 detail opened from its card")
+                failed = false
+            } finally {
+                try {
+                    await server.close()
+                } finally {
+                    await finishDesktopScenario(host, artifacts, failed)
+                }
+            }
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "filters tasks through the search prompt and shows only matching cards",
+        async () => {
+            // Arrange
+            const artifacts = createArtifacts("desktop-workflow", "filter-tasks")
+            const boardPort = createWorkflowBoardPort()
+            const server = await startPluginHostServer({ boardPort })
+            let failed = true
+            try {
+                await openBoard(host, server)
+
+                // Act
+                await applyFilter(host, "beta")
+
+                // Assert
+                expect(await waitForCards(host, "backlog", ["T-0102"])).toEqual(["T-0102"])
+                expect(await waitForCards(host, "ready", ["T-0202"])).toEqual(["T-0202"])
+                expect(await host.exists("fleet-clear-filter")).toBe(true)
+                expect(await host.exists("fleet-card-T-0101")).toBe(false)
+                expect(boardPort.snapshot().tasks).toHaveLength(6)
+                await captureStage(host, artifacts, "filtered", "Tasks filtered by the beta search prompt")
+                failed = false
+            } finally {
+                try {
+                    await server.close()
+                } finally {
+                    await finishDesktopScenario(host, artifacts, failed)
+                }
+            }
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "clears the task filter with the clear-filter action and restores the board",
+        async () => {
+            // Arrange
+            const artifacts = createArtifacts("desktop-workflow", "clear-filter")
+            const boardPort = createWorkflowBoardPort()
+            const server = await startPluginHostServer({ boardPort })
+            let failed = true
+            try {
+                await openBoard(host, server)
+                await applyFilter(host, "beta")
+
+                // Act
+                await host.clickKey("fleet-clear-filter")
+
+                // Assert
+                expect(await waitForCards(host, "backlog", ["T-0102", "T-0103", "T-0101"])).toEqual([
+                    "T-0102",
+                    "T-0103",
+                    "T-0101",
+                ])
+                expect(await waitForCards(host, "ready", ["T-0202", "T-0203", "T-0201"])).toEqual([
+                    "T-0202",
+                    "T-0203",
+                    "T-0201",
+                ])
+                expect(
+                    await waitUntil(
+                        () => host.exists("fleet-clear-filter"),
+                        (value) => value === false,
+                    ),
+                ).toBe(false)
+                await captureStage(host, artifacts, "filter-cleared", "Filter cleared and full board restored")
+                failed = false
+            } finally {
+                try {
+                    await server.close()
+                } finally {
+                    await finishDesktopScenario(host, artifacts, failed)
+                }
+            }
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "adds a task through the add-task prompt dialogs and updates the board and fixture state",
+        async () => {
+            // Arrange
+            const artifacts = createArtifacts("desktop-workflow", "add-task")
+            const boardPort = createWorkflowBoardPort()
+            const server = await startPluginHostServer({ boardPort })
+            let failed = true
+            try {
+                await openBoard(host, server)
+
+                // Act
+                await host.clickKey("fleet-add")
+                await host.waitForKey("host-prompt-dialog")
+                await waitUntil(
+                    () => host.text("host-prompt-title"),
+                    (title) => title === "Add task",
+                )
+                await host.clickKey("host-prompt-input")
+                await host.typeText("Workflow added task")
+                await host.clickKey("host-prompt-confirm")
+                await host.waitForKey("host-prompt-dialog")
+                await waitUntil(
+                    () => host.text("host-prompt-title"),
+                    (title) => title === "Acceptance criteria",
+                )
+                await host.clickKey("host-prompt-input")
+                await host.typeText("Acceptance: added task is visible")
+                await host.clickKey("host-prompt-confirm")
+
+                // Assert
+                await host.waitForKey("host-toast")
+                expect(
+                    await waitUntil(
+                        () => host.text("host-toast"),
+                        (value) => value === "T-0301 created.",
+                    ),
+                ).toBe("T-0301 created.")
+                expect(
+                    await waitUntil(
+                        () => host.cardOrder("ready"),
+                        (order) => order[0] === "T-0301" && order.length === 4,
+                    ),
+                ).toEqual(["T-0301", "T-0202", "T-0203", "T-0201"])
+                expect(await host.text("fleet-card-title-T-0301")).toBe("Workflow added task")
+                const snapshot = boardPort.snapshot()
+                expect(snapshot.tasks.find((task) => task.id === "T-0301")).toMatchObject({
+                    title: "Workflow added task",
+                    status: "ready",
+                    acceptance: "Acceptance: added task is visible",
+                })
+                expect(snapshot.status.counts).toMatchObject({ backlog: 3, ready: 4 })
+                await captureStage(host, artifacts, "task-added", "New task T-0301 created and rendered")
+                failed = false
+            } finally {
+                try {
+                    await server.close()
+                } finally {
+                    await finishDesktopScenario(host, artifacts, failed)
+                }
+            }
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "runs a forced tick from the toolbar and records the tick in the UI and fixture state",
+        async () => {
+            // Arrange
+            const artifacts = createArtifacts("desktop-workflow", "run-tick")
+            const boardPort = createWorkflowBoardPort()
+            const server = await startPluginHostServer({ boardPort })
+            let failed = true
+            try {
+                await openBoard(host, server)
+
+                // Act
+                await host.clickKey("fleet-run")
+
+                // Assert
+                await host.waitForKey("fleet-notice")
+                expect(
+                    await waitUntil(
+                        () => host.text("fleet-notice"),
+                        (value) => value.includes("tick started"),
+                    ),
+                ).toContain("tick started")
+                const snapshot: WorkflowBoardSnapshot = boardPort.snapshot()
+                expect(snapshot.controls).toMatchObject({ ticks: 1, tickCalls: 1 })
+                expect(snapshot.loop).toEqual({ paused: false, ticks: 1 })
+                expect(snapshot.loopState.ticks).toBe(1)
+                await captureStage(host, artifacts, "tick-started", "Forced tick started from the toolbar")
+                failed = false
+            } finally {
+                try {
+                    await server.close()
+                } finally {
+                    await finishDesktopScenario(host, artifacts, failed)
+                }
+            }
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "pauses the fleet from the toolbar and reflects the paused state in the UI and fixture state",
+        async () => {
+            // Arrange
+            const artifacts = createArtifacts("desktop-workflow", "pause-fleet")
+            const boardPort = createWorkflowBoardPort()
+            const server = await startPluginHostServer({ boardPort })
+            let failed = true
+            try {
+                await openBoard(host, server)
+
+                // Act
+                await host.clickKey("fleet-pause")
+
+                // Assert
+                expect(
+                    await waitUntil(
+                        () => host.text("fleet-pause"),
+                        (value) => value === "Resume",
+                    ),
+                ).toBe("Resume")
+                expect(
+                    await waitUntil(
+                        () => host.text("fleet-counts"),
+                        (value) => value.includes("PAUSED") && value.includes("paused by workflow fixture"),
+                    ),
+                ).toContain("PAUSED")
+                expect(
+                    await waitUntil(
+                        () => host.text("fleet-tick-line"),
+                        (value) => value.includes("needs tick: suppressed"),
+                    ),
+                ).toContain("needs tick: suppressed")
+                const snapshot = boardPort.snapshot()
+                expect(snapshot.controls).toMatchObject({ paused: true, pauseCalls: 1 })
+                expect(snapshot.status).toMatchObject({ paused: true, paused_reason: "paused by workflow fixture" })
+                expect(snapshot.loop.paused).toBe(true)
+                await captureStage(host, artifacts, "fleet-paused", "Fleet paused from the toolbar")
+                failed = false
+            } finally {
+                try {
+                    await server.close()
+                } finally {
+                    await finishDesktopScenario(host, artifacts, failed)
+                }
+            }
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "claims a task through the task-actions select dialog and owner prompt",
+        async () => {
+            // Arrange
+            const artifacts = createArtifacts("desktop-workflow", "claim-task")
+            const boardPort = createWorkflowBoardPort()
+            const server = await startPluginHostServer({ boardPort })
+            let failed = true
+            try {
+                await openBoard(host, server)
+
+                // Act
+                await host.clickKey("fleet-fleet-actions")
+                await host.waitForKey("host-select-dialog")
+                await waitUntil(
+                    () => host.text("host-select-title"),
+                    (title) => title === "Fleet actions",
+                )
+                await host.clickKey("host-select-option-3")
+                await host.waitForKey("host-select-dialog")
+                await waitUntil(
+                    () => host.text("host-select-title"),
+                    (title) => title === "Task actions",
+                )
+                await host.clickKey("host-select-option-1")
+                await host.waitForKey("host-select-dialog")
+                await waitUntil(
+                    () => host.text("host-select-title"),
+                    (title) => title === "T-0102 · Backlog beta",
+                )
+                await host.clickKey("host-select-option-1")
+                await host.waitForKey("host-prompt-dialog")
+                await waitUntil(
+                    () => host.text("host-prompt-title"),
+                    (title) => title === "Claim owner",
+                )
+                await host.clickKey("host-prompt-confirm")
+
+                // Assert
+                await host.waitForKey("host-toast")
+                expect(
+                    await waitUntil(
+                        () => host.text("host-toast"),
+                        (value) => value === "T-0102 claimed",
+                    ),
+                ).toBe("T-0102 claimed")
+                expect(await waitForCards(host, "doing", ["T-0102"])).toEqual(["T-0102"])
+                expect(await waitForCards(host, "backlog", ["T-0103", "T-0101"])).toEqual(["T-0103", "T-0101"])
+                expect(await host.text("fleet-card-flags-T-0102")).toBe("tui")
+                const snapshot = boardPort.snapshot()
+                expect(snapshot.tasks.find((task) => task.id === "T-0102")).toMatchObject({
+                    status: "doing",
+                    owner: "tui",
+                    owner_session: "tui",
+                })
+                expect(snapshot.status.counts).toMatchObject({ backlog: 2, doing: 1 })
+                await captureStage(host, artifacts, "task-claimed", "Task T-0102 claimed into doing")
+                failed = false
+            } finally {
+                try {
+                    await server.close()
+                } finally {
+                    await finishDesktopScenario(host, artifacts, failed)
+                }
+            }
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "switches between the side panel and popup view with the view control",
+        async () => {
+            // Arrange
+            const artifacts = createArtifacts("desktop-workflow", "switch-view")
+            const boardPort = createWorkflowBoardPort()
+            const server = await startPluginHostServer({ boardPort })
+            let failed = true
+            try {
+                await openBoard(host, server)
+
+                // Act
+                await host.clickKey("fleet-switch-view")
+
+                // Assert
+                await host.waitForKey("host-dialog-board")
+                await host.waitForKey("fleet-title")
+                expect(await host.exists("host-panel")).toBe(false)
+                expect(await host.text("fleet-title")).toBe("Fleet board")
+                expect(await waitForCards(host, "backlog", ["T-0102", "T-0103", "T-0101"])).toEqual([
+                    "T-0102",
+                    "T-0103",
+                    "T-0101",
+                ])
+                const snapshot = boardPort.snapshot()
+                expect(snapshot.tasks).toHaveLength(6)
+                expect(snapshot.status.counts).toMatchObject({ backlog: 3, ready: 3 })
+                await captureStage(host, artifacts, "popup-view", "Fleet board switched to the popup view")
+                failed = false
+            } finally {
+                try {
+                    await server.close()
+                } finally {
+                    await finishDesktopScenario(host, artifacts, failed)
+                }
+            }
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "opens the Fleet board as a forced popup from the Inbox layout without a shell tab",
+        async () => {
+            // Arrange
+            const artifacts = createArtifacts("desktop-workflow", "inbox-popup")
+            const boardPort = createWorkflowBoardPort()
+            const server = await startPluginHostServer({ boardPort })
+            let failed = true
+            try {
+                await host.navigate(`${server.url}/?mode=inbox`)
+                await host.waitForKey("host-command-open")
+                const before = boardPort.snapshot()
+
+                // Act
+                await host.clickKey("host-command-open")
+
+                // Assert
+                await host.waitForKey("host-dialog-board")
+                await host.waitForKey("fleet-title")
+                await host.waitForKey("fleet-switch-view")
+                expect(await host.exists("host-panel")).toBe(false)
+                expect(await host.text("fleet-title")).toBe("Fleet board")
+                expect(await host.text("fleet-switch-view")).toBe("Popup only")
+                expect(await host.attribute("fleet-switch-view", "data-disabled")).toBe("true")
+                expect(await waitForCards(host, "backlog", ["T-0102", "T-0103", "T-0101"])).toEqual([
+                    "T-0102",
+                    "T-0103",
+                    "T-0101",
+                ])
+                expect(await waitForCards(host, "ready", ["T-0202", "T-0203", "T-0201"])).toEqual([
+                    "T-0202",
+                    "T-0203",
+                    "T-0201",
+                ])
+                const after = boardPort.snapshot()
+                expect(after.tasks).toEqual(before.tasks)
+                expect(after.status).toEqual(before.status)
+                expect(after.loop).toEqual(before.loop)
+                expect(after.controls).toEqual(before.controls)
+                await captureStage(
+                    host,
+                    artifacts,
+                    "inbox-popup",
+                    "Fleet board opened as a forced popup in the Inbox layout",
+                )
+                failed = false
+            } finally {
+                try {
+                    await server.close()
+                } finally {
+                    await finishDesktopScenario(host, artifacts, failed)
+                }
+            }
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "opens the project rules panel and reports the isolated fixture rules list",
+        async () => {
+            // Arrange
+            const artifacts = createArtifacts("desktop-workflow", "rules-panel")
+            const boardPort = createWorkflowBoardPort()
+            const server = await startPluginHostServer({ boardPort })
+            let failed = true
+            try {
+                await openBoard(host, server)
+
+                // Act
+                await host.clickKey("fleet-fleet-actions")
+                await host.waitForKey("host-select-dialog")
+                await waitUntil(
+                    () => host.text("host-select-title"),
+                    (title) => title === "Fleet actions",
+                )
+                await host.clickKey("host-select-option-4")
+
+                // Assert
+                await host.waitForKey("fleet-rules-panel")
+                expect(await host.text("fleet-rules-title")).toBe("Project rules")
+                await host.waitForKey("fleet-rule-R-0001")
+                expect(await host.exists("fleet-rules-empty")).toBe(false)
+                expect(await host.text("fleet-rule-id-R-0001")).toBe("R-0001")
+                expect(await host.text("fleet-rule-title-R-0001")).toBe("Workflow fixture rule")
+                expect(await host.text("fleet-rule-meta-R-0001")).toBe("must · requirement")
+                expect(await host.text("fleet-rule-enforcement-R-0001")).toBe("review")
+                expect(await host.text("fleet-rule-scope-R-0001")).toBe("plugin/test/e2e")
+                expect(await host.text("fleet-rule-check-R-0001")).toBe("check: npm run test:e2e")
+                expect(await host.text("fleet-rule-source-R-0001")).toBe("source: user")
+                expect(await host.text("fleet-rule-text-R-0001")).toBe(
+                    "End-to-end workflows keep their fixture state isolated.",
+                )
+                const rulesCall = boardPort.snapshot().calls.find((call) => call.method === "rules")
+                expect(rulesCall?.params).toEqual({ include_inactive: false })
+                await captureStage(
+                    host,
+                    artifacts,
+                    "rules-panel",
+                    "Project rules panel opened with fixture rule R-0001",
+                )
+                failed = false
+            } finally {
+                try {
+                    await server.close()
+                } finally {
+                    await finishDesktopScenario(host, artifacts, failed)
+                }
+            }
+        },
+        TEST_TIMEOUT_MS,
+    )
+})
