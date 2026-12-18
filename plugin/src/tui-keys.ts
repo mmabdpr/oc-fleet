@@ -336,7 +336,7 @@ export function boardCommands(ports: BoardCommandPorts): TuiKeyCommand[] {
         },
         {
             id: "oc-fleet.board.sync",
-            title: "Fleet: Toggle sort sync",
+            title: "Fleet: Toggle link sorts",
             group: "Fleet",
             bind: "y",
             run: ports.sync,

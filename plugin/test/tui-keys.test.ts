@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import type { FleetActions } from "../src/tui-controller.ts"
+import { HELP_TEXT } from "../src/tui-controller.ts"
 import { boardCommands, detailCommands, globalCommands } from "../src/tui-keys.ts"
 import type { BoardCommandPorts, DetailCommandPorts, TuiKeyCommand } from "../src/tui-keys.ts"
 
@@ -576,13 +577,32 @@ test("d flips the column sort direction", () => {
     assert.deepEqual(calls, ["direction"])
 })
 
-test("y toggles sort sync", () => {
+test("y toggles link sorts", () => {
     const calls: string[] = []
     const command = boardCommands(fakeBoardPorts(calls)).find((item) => item.bind === "y")!
 
     command.run()
 
     assert.deepEqual(calls, ["sync"])
+})
+
+test("the board sync command keeps the shared y shortcut and link sorts wording", () => {
+    // Arrange
+    const calls: string[] = []
+    const commands = boardCommands(fakeBoardPorts(calls))
+
+    // Act
+    const command = commands.find((item) => item.id === "oc-fleet.board.sync")!
+
+    // Assert
+    assert.equal(command.bind, "y")
+    assert.equal(command.title, "Fleet: Toggle link sorts")
+    assert.ok(
+        HELP_TEXT.includes(
+            "Board controls: t tick · p pause/resume · s sort · d direction · y link sorts · l loop · c coordinator.",
+        ),
+    )
+    assert.doesNotMatch(command.title, /sort sync/i)
 })
 
 test("l opens the loop session", () => {
