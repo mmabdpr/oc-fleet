@@ -144,6 +144,7 @@ public sealed class BoardPrototypeArchitectureTests
                 typeof(IBoardHostSurface),
                 typeof(IBoardHostScheduler),
                 typeof(IBoardHostEnvironment),
+                typeof(IBoardHostDiagnostics),
             ],
             parameterTypes);
     }

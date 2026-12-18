@@ -14,6 +14,7 @@ public sealed class BoardHostController
     private readonly IBoardHostSurface surface;
     private readonly IBoardHostScheduler scheduler;
     private readonly IBoardHostEnvironment environment;
+    private readonly IBoardHostDiagnostics diagnostics;
     private readonly BoardView initialView;
     private readonly BoardViewActions actions;
 
@@ -29,7 +30,8 @@ public sealed class BoardHostController
         BoardHostOptions options,
         IBoardHostSurface surface,
         IBoardHostScheduler scheduler,
-        IBoardHostEnvironment environment)
+        IBoardHostEnvironment environment,
+        IBoardHostDiagnostics diagnostics)
     {
         this.client = client;
         this.initialView = initialView;
@@ -37,6 +39,7 @@ public sealed class BoardHostController
         this.surface = surface;
         this.scheduler = scheduler;
         this.environment = environment;
+        this.diagnostics = diagnostics;
         current = initialView;
         actions = new(
             ChooseSort: (column, choice) => Render(client.ChooseSort(column, choice)),
@@ -105,10 +108,22 @@ public sealed class BoardHostController
         if (!screenshotCaptured && options.ScreenshotPath is { } screenshot)
         {
             screenshotCaptured = true;
-            surface.CaptureScreenshot(screenshot);
+            CaptureScreenshot(screenshot);
         }
 
         WriteReady();
+    }
+
+    private void CaptureScreenshot(string path)
+    {
+        try
+        {
+            surface.CaptureScreenshot(path);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            diagnostics.Report($"screenshot capture to '{path}' failed", exception);
+        }
     }
 
     private void WriteReady()
@@ -118,7 +133,19 @@ public sealed class BoardHostController
             return;
         }
 
-        var path = Path.GetFullPath(options.ReadyFile);
+        try
+        {
+            WriteReadyFile(options.ReadyFile);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            diagnostics.Report($"ready file write to '{options.ReadyFile}' failed", exception);
+        }
+    }
+
+    private void WriteReadyFile(string readyFile)
+    {
+        var path = Path.GetFullPath(readyFile);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var payload = BoardReadyPayload.Create(
             current,

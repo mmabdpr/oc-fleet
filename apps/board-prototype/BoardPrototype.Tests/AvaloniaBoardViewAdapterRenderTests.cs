@@ -14,6 +14,12 @@ namespace BoardPrototype.Tests;
 
 public sealed class HeadlessTestApplication : Application
 {
+    public static AppBuilder BuildAvaloniaApp() =>
+        AppBuilder.Configure<HeadlessTestApplication>()
+            .UseSkia()
+            .WithInterFont()
+            .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false });
+
     public override void Initialize()
     {
         Styles.Add(new FluentTheme());
@@ -58,7 +64,7 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
             Assert.Equal("Sync: on", ByTag<Button>(content, "sync").Content);
             Assert.Equal("Sort: Last changed ↓", ByTag<TextBlock>(content, "sort-summary").Text);
             Assert.NotNull(ByTag<Button>(content, "refresh"));
-            Assert.Equal("Refresh failed: offline", ByTag<TextBlock>(content, "error-banner").Text);
+            Assert.Equal("Board read failed: offline", ByTag<TextBlock>(content, "error-banner").Text);
 
             var combo = ByTag<ComboBox>(content, "sort-choice:doing");
             Assert.Equal(1, combo.SelectedIndex);
@@ -212,13 +218,39 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
             // Arrange
             var recorder = new ActionRecorder();
             var content = AvaloniaBoardViewAdapter.BuildContent(MinimalView(), recorder.Actions);
-            var filter = ByTag<TextBox>(content, "filter");
+            var window = new Window { Width = 600, Height = 400, Content = content };
+            window.Show();
+            var filter = ByTag<TextBox>(window, "filter");
 
             // Act
             filter.Text = "beta";
+            Dispatcher.UIThread.RunJobs();
 
             // Assert
             Assert.Equal(["beta"], recorder.SetFilters);
+            window.Close();
+        });
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void FilterTextBoxIgnoresRedundantTextChangedWithUnchangedQuery()
+    {
+        RunUi(() =>
+        {
+            // Arrange
+            var recorder = new ActionRecorder();
+            var content = AvaloniaBoardViewAdapter.BuildContent(MinimalView(), recorder.Actions);
+            var window = new Window { Width = 600, Height = 400, Content = content };
+            window.Show();
+            var filter = ByTag<TextBox>(window, "filter");
+
+            // Act
+            filter.RaiseEvent(new TextChangedEventArgs(TextBox.TextChangedEvent));
+
+            // Assert
+            Assert.Empty(recorder.SetFilters);
+            window.Close();
         });
     }
 
@@ -386,6 +418,8 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
                 Content = content,
             };
             window.Show();
+            window.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
 
             // Act
             var frame = window.CaptureRenderedFrame();
@@ -400,32 +434,73 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
 
     // Test kind: collaboration test.
     [Fact]
-    public async Task HostSchedulerRunsPostedTimerAndOneShotCallbacks()
+    public async Task HostSchedulerTimerTickInvokesTheScheduledCallback()
     {
         await Session.Dispatch(
             async () =>
             {
                 // Arrange
                 var scheduler = new AvaloniaBoardHostScheduler();
-                var timerTicks = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                var posted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                var once = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var ticked = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 var timer = scheduler.Schedule(
                     TimeSpan.FromMilliseconds(10),
-                    () => timerTicks.TrySetResult(true));
+                    () => ticked.TrySetResult(true));
+
+                try
+                {
+                    // Act
+                    timer.Start();
+
+                    // Assert
+                    Assert.True(await ticked.Task.WaitAsync(TimeSpan.FromSeconds(2)));
+                }
+                finally
+                {
+                    timer.Halt();
+                }
+
+                return true;
+            },
+            CancellationToken.None);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public async Task HostSchedulerPostInvokesTheQueuedCallback()
+    {
+        await Session.Dispatch(
+            async () =>
+            {
+                // Arrange
+                var scheduler = new AvaloniaBoardHostScheduler();
+                var posted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
                 // Act
-                timer.Start();
                 scheduler.Post(() => posted.TrySetResult(true));
-                scheduler.RunOnce(TimeSpan.FromMilliseconds(10), () => once.TrySetResult(true));
-                await Task.WhenAll(timerTicks.Task, posted.Task, once.Task)
-                    .WaitAsync(TimeSpan.FromSeconds(2));
-                timer.Halt();
 
                 // Assert
-                Assert.True(timerTicks.Task.IsCompleted);
-                Assert.True(posted.Task.IsCompleted);
-                Assert.True(once.Task.IsCompleted);
+                Assert.True(await posted.Task.WaitAsync(TimeSpan.FromSeconds(2)));
+                return true;
+            },
+            CancellationToken.None);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public async Task HostSchedulerRunOnceInvokesTheDelayedCallback()
+    {
+        await Session.Dispatch(
+            async () =>
+            {
+                // Arrange
+                var scheduler = new AvaloniaBoardHostScheduler();
+                var once = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+                // Act
+                scheduler.RunOnce(TimeSpan.FromMilliseconds(10), () => once.TrySetResult(true));
+
+                // Assert
+                Assert.True(await once.Task.WaitAsync(TimeSpan.FromSeconds(2)));
                 return true;
             },
             CancellationToken.None);
@@ -468,6 +543,8 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
                 Content = AvaloniaBoardViewAdapter.BuildContent(RichView(), new ActionRecorder().Actions),
             };
             window.Show();
+            window.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
             var surface = new AvaloniaBoardHostSurface(window);
 
             try
@@ -478,7 +555,7 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
                 // Assert
                 Assert.True(File.Exists(path));
                 var bytes = File.ReadAllBytes(path);
-                Assert.True(bytes.Length > 1024);
+                Assert.True(bytes.Length > 1024, $"captured PNG was only {bytes.Length} bytes");
                 Assert.Equal([0x89, 0x50, 0x4E, 0x47], bytes[..4]);
             }
             finally
@@ -682,7 +759,8 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
                 options,
                 surface,
                 scheduler,
-                new FixedHostEnvironment());
+                new FixedHostEnvironment(),
+                new FixedHostDiagnostics());
             controller.Attach();
             window.Show();
             controller.Start();
@@ -745,7 +823,8 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
         });
     }
 
-    private static void RunUi(Action action) => Session.Dispatch(action, CancellationToken.None);
+    private static void RunUi(Action action) =>
+        Session.Dispatch(action, CancellationToken.None).GetAwaiter().GetResult();
 
     private static BoardView RichView() => new(
         "Fleet board — demo",
@@ -977,6 +1056,13 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
         public int ProcessId => 5151;
 
         public DateTimeOffset UtcNow => new(2026, 1, 2, 0, 0, 0, TimeSpan.Zero);
+    }
+
+    private sealed class FixedHostDiagnostics : IBoardHostDiagnostics
+    {
+        public void Report(string message, Exception error)
+        {
+        }
     }
 
     private sealed class ActionRecorder

@@ -201,6 +201,142 @@ public sealed class BoardHostControllerTests
 
     // Test kind: collaboration test.
     [Fact]
+    public void PostedReadySignalStillWritesReadyWhenScreenshotCaptureFails()
+    {
+        // Arrange
+        using var temp = new TempEvidence();
+        var failure = new InvalidOperationException("capture failed");
+        var options = BoardHostOptions.Parse(
+            ["--ready-file", temp.ReadyFile, "--screenshot", temp.ScreenshotPath]);
+        var harness = new Harness(options);
+        harness.Surface.ScreenshotFailure = failure;
+        harness.Controller.Attach();
+        harness.Controller.Start();
+
+        // Act
+        var exception = Record.Exception(() => harness.Scheduler.RunPosted());
+
+        // Assert
+        Assert.Null(exception);
+        Assert.Equal([temp.ScreenshotPath], harness.Surface.Screenshots);
+        var report = Assert.Single(harness.Diagnostics.Reports);
+        Assert.Contains("screenshot capture", report.Message, StringComparison.Ordinal);
+        Assert.Same(failure, report.Error);
+        Assert.True(File.Exists(temp.ReadyFile));
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void PostedReadySignalRethrowsOutOfMemoryFromScreenshotCapture()
+    {
+        // Arrange
+        using var temp = new TempEvidence();
+        var failure = NewOutOfMemoryException("capture exhausted");
+        var options = BoardHostOptions.Parse(
+            ["--ready-file", temp.ReadyFile, "--screenshot", temp.ScreenshotPath]);
+        var harness = new Harness(options);
+        harness.Surface.ScreenshotFailure = failure;
+        harness.Controller.Attach();
+        harness.Controller.Start();
+
+        // Act
+        var thrown = Assert.Throws<OutOfMemoryException>(() => harness.Scheduler.RunPosted());
+
+        // Assert
+        Assert.Same(failure, thrown);
+        Assert.Empty(harness.Diagnostics.Reports);
+        Assert.False(File.Exists(temp.ReadyFile));
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void PostedReadySignalReportsAnUnwritableReadyFileWithoutThrowing()
+    {
+        // Arrange
+        using var temp = new TempEvidence();
+        var readyFile = ReadyFileInsideARegularFile(temp);
+        var harness = new Harness(BoardHostOptions.Parse(["--ready-file", readyFile]));
+        harness.Controller.Attach();
+        harness.Controller.Start();
+
+        // Act
+        var exception = Record.Exception(() => harness.Scheduler.RunPosted());
+
+        // Assert
+        Assert.Null(exception);
+        var report = Assert.Single(harness.Diagnostics.Reports);
+        Assert.Contains("ready file write", report.Message, StringComparison.Ordinal);
+        Assert.True(report.Error is IOException or UnauthorizedAccessException);
+        Assert.False(File.Exists(readyFile));
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void RefreshTickReportsAnUnwritableReadyFileAndStillRendersTheChangedView()
+    {
+        // Arrange
+        using var temp = new TempEvidence();
+        var readyFile = ReadyFileInsideARegularFile(temp);
+        var snapshots = new ScriptedSnapshotReadPort(Snapshot(), Snapshot(title: "Refreshed alpha"));
+        var harness = new Harness(
+            BoardHostOptions.Parse(["--ready-file", readyFile]),
+            snapshots);
+        harness.Controller.Attach();
+        harness.Controller.Start();
+        var timer = Assert.Single(harness.Scheduler.Timers);
+
+        // Act
+        var exception = Record.Exception(timer.Tick);
+
+        // Assert
+        Assert.Null(exception);
+        Assert.Equal(2, harness.Surface.Views.Count);
+        Assert.Equal("Refreshed alpha", Assert.Single(harness.Surface.Views[^1].Columns[0].Cards).Title);
+        var report = Assert.Single(harness.Diagnostics.Reports);
+        Assert.Contains("ready file write", report.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void PostedReadySignalRethrowsOutOfMemoryFromReadyPayloadCreation()
+    {
+        // Arrange
+        using var temp = new TempEvidence();
+        var failure = NewOutOfMemoryException("ready payload exhausted");
+        var harness = new Harness(
+            BoardHostOptions.Parse(["--ready-file", temp.ReadyFile]),
+            environment: new ThrowingEnvironment(failure));
+        harness.Controller.Attach();
+        harness.Controller.Start();
+
+        // Act
+        var thrown = Assert.Throws<OutOfMemoryException>(() => harness.Scheduler.RunPosted());
+
+        // Assert
+        Assert.Same(failure, thrown);
+        Assert.Empty(harness.Diagnostics.Reports);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void SystemDiagnosticsWritesTheMessageAndErrorToItsWriter()
+    {
+        // Arrange
+        var writer = new StringWriter();
+        var diagnostics = new SystemBoardHostDiagnostics(writer);
+        var failure = new InvalidOperationException("disk full");
+
+        // Act
+        diagnostics.Report("ready write", failure);
+
+        // Assert
+        Assert.Equal(
+            $"board host: ready write: disk full{Environment.NewLine}",
+            writer.ToString());
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
     public void RefreshTickWithUnchangedContentSkipsRenderingAndReadyWrites()
     {
         // Arrange
@@ -472,6 +608,17 @@ public sealed class BoardHostControllerTests
         Assert.InRange(now, before, DateTimeOffset.UtcNow);
     }
 
+    private static Exception NewOutOfMemoryException(string message) =>
+        (OutOfMemoryException)Activator.CreateInstance(typeof(OutOfMemoryException), message)!;
+
+    private static string ReadyFileInsideARegularFile(TempEvidence temp)
+    {
+        Directory.CreateDirectory(temp.DirectoryPath);
+        var blocker = Path.Combine(temp.DirectoryPath, "blocker");
+        File.WriteAllText(blocker, "not a directory");
+        return Path.Combine(blocker, "ready.json");
+    }
+
     private static BoardClient LoadedClient(
         ScriptedSnapshotReadPort? snapshots = null,
         ScriptedDetailReadPort? details = null)
@@ -553,7 +700,8 @@ public sealed class BoardHostControllerTests
             ScriptedSnapshotReadPort? snapshots = null,
             ScriptedDetailReadPort? details = null,
             BoardClient? client = null,
-            BoardView? initialView = null)
+            BoardView? initialView = null,
+            IBoardHostEnvironment? environment = null)
         {
             var boardClient = client ?? new BoardClient(
                 snapshots ?? new ScriptedSnapshotReadPort(Snapshot()),
@@ -561,18 +709,22 @@ public sealed class BoardHostControllerTests
             var view = initialView ?? boardClient.LoadInitial();
             Surface = new RecordingSurface();
             Scheduler = new ManualScheduler();
+            Diagnostics = new RecordingDiagnostics();
             Controller = new BoardHostController(
                 boardClient,
                 view,
                 options,
                 Surface,
                 Scheduler,
-                new FixedEnvironment());
+                environment ?? new FixedEnvironment(),
+                Diagnostics);
         }
 
         public RecordingSurface Surface { get; }
 
         public ManualScheduler Scheduler { get; }
+
+        public RecordingDiagnostics Diagnostics { get; }
 
         public BoardHostController Controller { get; }
     }
@@ -584,6 +736,20 @@ public sealed class BoardHostControllerTests
         public DateTimeOffset UtcNow => DateTimeOffset.UnixEpoch;
     }
 
+    private sealed class ThrowingEnvironment(Exception processIdFailure) : IBoardHostEnvironment
+    {
+        public int ProcessId => throw processIdFailure;
+
+        public DateTimeOffset UtcNow => DateTimeOffset.UnixEpoch;
+    }
+
+    private sealed class RecordingDiagnostics : IBoardHostDiagnostics
+    {
+        public List<(string Message, Exception Error)> Reports { get; } = [];
+
+        public void Report(string message, Exception error) => Reports.Add((message, error));
+    }
+
     private sealed class RecordingSurface : IBoardHostSurface
     {
         public List<string> Titles { get; } = [];
@@ -593,6 +759,8 @@ public sealed class BoardHostControllerTests
         public List<BoardViewActions> Actions { get; } = [];
 
         public List<string> Screenshots { get; } = [];
+
+        public Exception? ScreenshotFailure { get; set; }
 
         public int CloseCalls { get; private set; }
 
@@ -606,7 +774,14 @@ public sealed class BoardHostControllerTests
             Actions.Add(actions);
         }
 
-        public void CaptureScreenshot(string path) => Screenshots.Add(path);
+        public void CaptureScreenshot(string path)
+        {
+            Screenshots.Add(path);
+            if (ScreenshotFailure is { } failure)
+            {
+                throw failure;
+            }
+        }
 
         public void Close() => CloseCalls++;
     }

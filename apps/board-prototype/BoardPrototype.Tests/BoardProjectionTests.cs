@@ -223,7 +223,7 @@ public sealed class BoardProjectionTests
                     ByteSize = 42,
                     Sha256 = "abc",
                     CreatedAt = "2026-01-01T11:00:00Z",
-                    StoragePath = ".fleet/attachments/T-0001/A-0001/shot.png",
+                    StoragePath = ".fleet/attachments/sample-task-01/A-0001/shot.png",
                 },
             ],
             Events = events,

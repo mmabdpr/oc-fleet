@@ -66,6 +66,24 @@ public sealed class BoardFilterTests
 
     // Test kind: state-based unit/microtest.
     [Fact]
+    public void MatchesDoesNotSpanSeparateFieldsOrTouches()
+    {
+        // Arrange
+        var card = Card(
+            "sample-task-01",
+            title: "Stream snapshots",
+            owner: "worker-a",
+            touches: ["docs/guide", "apps/board"]);
+
+        // Act
+        var matches = BoardFilter.Matches(card, "guide apps");
+
+        // Assert
+        Assert.False(matches);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
     public void CardsReturnsEmptyWhenNothingMatches()
     {
         // Arrange

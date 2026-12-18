@@ -54,7 +54,18 @@ internal static class AvaloniaBoardViewAdapter
             Tag = "filter",
             PlaceholderText = "Filter tasks",
         };
-        filterBox.TextChanged += (_, _) => actions.SetFilter(filterBox.Text);
+        var lastFilter = view.FilterQuery;
+        filterBox.TextChanged += (_, _) =>
+        {
+            var query = filterBox.Text;
+            if (string.Equals(query, lastFilter, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            lastFilter = query;
+            actions.SetFilter(query);
+        };
         var toolbar = new StackPanel
         {
             Orientation = Orientation.Horizontal,
@@ -103,7 +114,7 @@ internal static class AvaloniaBoardViewAdapter
         {
             var errorText = new TextBlock
             {
-                Text = "Refresh failed: " + view.Error,
+                Text = "Board read failed: " + view.Error,
                 Tag = "error-banner",
                 FontSize = 12,
                 Foreground = Danger,

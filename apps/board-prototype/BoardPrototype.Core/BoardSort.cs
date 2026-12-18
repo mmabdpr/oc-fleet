@@ -1,5 +1,3 @@
-using System.Globalization;
-
 namespace BoardPrototype.Core;
 
 /// <summary>
@@ -329,10 +327,12 @@ public static class BoardFilter
             return true;
         }
 
-        var haystack = string.Create(
-            CultureInfo.InvariantCulture,
-            $"{card.Id}\n{card.Title}\n{card.Owner}\n{string.Join(' ', card.Touches)}")
-            .ToLowerInvariant();
-        return haystack.Contains(normalized, StringComparison.Ordinal);
+        return FieldMatches(card.Id, normalized)
+            || FieldMatches(card.Title, normalized)
+            || FieldMatches(card.Owner, normalized)
+            || card.Touches.Any(touch => FieldMatches(touch, normalized));
     }
+
+    private static bool FieldMatches(string? value, string normalized) =>
+        value is not null && value.ToLowerInvariant().Contains(normalized, StringComparison.Ordinal);
 }

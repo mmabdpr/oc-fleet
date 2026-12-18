@@ -51,7 +51,8 @@ internal static class AvaloniaBoardHost
             options,
             surface,
             new AvaloniaBoardHostScheduler(),
-            new SystemBoardHostEnvironment());
+            new SystemBoardHostEnvironment(),
+            new SystemBoardHostDiagnostics(Console.Error));
         controller.Attach();
         window.Opened += (_, _) => controller.Start();
         window.Closed += (_, _) => controller.Stop();

@@ -57,3 +57,22 @@ public sealed class SystemBoardHostEnvironment : IBoardHostEnvironment
 
     public DateTimeOffset UtcNow => DateTimeOffset.UtcNow;
 }
+
+/// <summary>
+/// Owned diagnostics port for non-fatal host failures such as an unwritable
+/// ready file or a failed screenshot capture.
+/// </summary>
+public interface IBoardHostDiagnostics
+{
+    void Report(string message, Exception exception);
+}
+
+/// <summary>
+/// Diagnostics writer that reports host runtime failures to a supplied text
+/// writer, usually standard error at the native composition root.
+/// </summary>
+public sealed class SystemBoardHostDiagnostics(TextWriter output) : IBoardHostDiagnostics
+{
+    public void Report(string message, Exception exception) =>
+        output.WriteLine($"board host: {message}: {exception.Message}");
+}
