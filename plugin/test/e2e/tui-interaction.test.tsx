@@ -304,12 +304,13 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("TUI interaction th
             if (titleRow === undefined) throw new Error(`missing selected card.\n${host.text()}`)
             const lines = host.screen.lines()
             const titleIndex = titleRow - 1
-            expect(lines[titleIndex]).toContain("T-0103  Backlog gamma")
+            expect(lines[titleIndex]).toContain("T-0103  Backlog gamma with …")
             expect(lines[titleIndex - 1]).toContain("┌──────────────────────────────┐")
-            expect(lines[titleIndex + 1]).toContain("P20 · S · standard")
-            expect(lines[titleIndex + 2]).toContain("backlog")
-            expect(lines[titleIndex + 3]).toContain("└──────────────────────────────┘")
-            expect(lines[titleIndex + 4]).toContain("████████")
+            expect(lines[titleIndex + 1]).toContain("P20 · S · standard · @coord…")
+            expect(lines[titleIndex + 2]).toContain("#42-with-a-very-long-sync-r…")
+            expect(lines[titleIndex + 3]).toContain("owner coordinator-with-a-lo…")
+            expect(lines[titleIndex + 4]).toContain("└──────────────────────────────┘")
+            expect(lines[titleIndex + 5]).toContain("████████")
         },
         TEST_TIMEOUT_MS,
     )

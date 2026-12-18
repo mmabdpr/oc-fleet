@@ -109,9 +109,7 @@ export function readable(value: unknown): string {
     return JSON.stringify(value, null, 2) ?? String(value)
 }
 
-export function referenceFor(task: BoardTask): string {
-    return task.sync_reference ?? (task.delivery?.pull_request_number ? `PR #${task.delivery.pull_request_number}` : "")
-}
+export { referenceFor } from "./tui-view.ts"
 
 export async function loadAllTasks(call: EngineCall, pageSize = PAGE_SIZE): Promise<BoardTask[]> {
     const tasks: BoardTask[] = []
@@ -488,6 +486,14 @@ export function createFleetActions(ports: FleetActionPorts): FleetActions {
     }
 
     const sync = async () => {
+        // Board sync is also reachable from the palette before the board has
+        // ever been opened, so make sure the engine is running first.
+        try {
+            await ports.ensure()
+        } catch (error) {
+            ports.toast(message(error), "error")
+            return
+        }
         await syncMenu(api())
     }
 

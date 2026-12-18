@@ -802,6 +802,8 @@ function BoardColumns(props: {
                                 <For each={items()}>
                                     {(task) => {
                                         const selected = () => props.selectedId === task.id
+                                        const titleLine = () => fitLine(`${task.id}  ${task.title}`, CARD_CONTENT_WIDTH)
+                                        const reference = () => fitLine(referenceFor(task), CARD_CONTENT_WIDTH)
                                         return (
                                             <box
                                                 flexDirection="column"
@@ -811,14 +813,12 @@ function BoardColumns(props: {
                                                 paddingRight={1}
                                                 onMouseDown={() => props.onOpen(task)}
                                             >
-                                                <text fg={selected() ? accent : text}>
-                                                    {`${task.id}  ${truncate(task.title, 24)}`}
-                                                </text>
+                                                <text fg={selected() ? accent : text}>{titleLine()}</text>
                                                 <text fg={muted}>
                                                     {fitLine(taskCardMeta(task), CARD_CONTENT_WIDTH)}
                                                 </text>
-                                                <Show when={referenceFor(task)}>
-                                                    <text fg={accent}>{referenceFor(task)}</text>
+                                                <Show when={reference()}>
+                                                    <text fg={accent}>{reference()}</text>
                                                 </Show>
                                                 <text fg={task.blocked_reason ? errorColor : muted}>
                                                     {taskFlagLine(task)}

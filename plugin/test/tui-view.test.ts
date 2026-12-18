@@ -27,6 +27,7 @@ import {
     pausedHeader,
     popupBoardLine,
     popupSize,
+    referenceFor,
     reviewLine,
     scrollViewportHeight,
     sectionHeading,
@@ -629,6 +630,19 @@ test("a card with a sync reference or pull request is taller", () => {
     assert.deepEqual([synced, pullRequest, plain], [6, 6, 5])
 })
 
+test("an empty sync reference falls back to the pull request for the card reference and height", () => {
+    // Arrange
+    const linked = task({ sync_reference: "", delivery: { pull_request_number: 9 } })
+
+    // Act
+    const reference = referenceFor(linked)
+    const height = taskCardHeight(linked)
+
+    // Assert
+    assert.equal(reference, "PR #9")
+    assert.equal(height, 6)
+})
+
 test("an unknown selection leaves the card scroll alone", () => {
     const top = selectedCardScrollTop([task()], "T-9999", 10, 0)
 
@@ -651,6 +665,17 @@ test("a selected card below the viewport scrolls just enough to show it", () => 
     const top = selectedCardScrollTop([task({ id: "T-1" }), task({ id: "T-2" })], "T-2", 8, 0)
 
     assert.equal(top, 4)
+})
+
+test("a selected card with a reference scrolls using its taller card height", () => {
+    // Arrange
+    const items = [task({ id: "T-1" }), task({ id: "T-2", sync_reference: "#7" })]
+
+    // Act
+    const top = selectedCardScrollTop(items, "T-2", 8, 0)
+
+    // Assert
+    assert.equal(top, 5)
 })
 
 test("a selected card above the viewport scrolls to its top edge", () => {
@@ -746,6 +771,18 @@ test("the card flag line falls back to the task status", () => {
     const line = taskFlagLine(task({ status: "blocked" }))
 
     assert.equal(line, "blocked")
+})
+
+test("the card flag line fits multiple long flags within the fixed card interior", () => {
+    // Arrange
+    const long = task({ owner: "coordinator-with-a-long-name", deps: ["T-0002", "T-0003"] })
+
+    // Act
+    const line = taskFlagLine(long)
+
+    // Assert
+    assert.ok(displayWidth(line) <= CARD_CONTENT_WIDTH)
+    assert.match(line, /…$/)
 })
 
 test("a heading block keeps its text and heading tone", () => {

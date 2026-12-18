@@ -1338,6 +1338,18 @@ test("fleet actions route sync to the board sync menu", async () => {
     assert.equal(syncDialog.calls[0].options.title, "Board sync")
 })
 
+test("fleet actions report an ensure failure before opening board sync", async () => {
+    // Arrange
+    const ensureFailure = actionPorts({ ensure: async () => Promise.reject(new Error("ensure down")) })
+
+    // Act
+    await createFleetActions(ensureFailure.ports).handleArgument("sync")
+
+    // Assert
+    assert.equal(ensureFailure.rec.toasts[0].message, "ensure down")
+    assert.equal(ensureFailure.rec.calls.length, 0)
+})
+
 test("fleet actions select popup and panel presentations and reopen the board", async () => {
     for (const mode of ["popup", "panel"] as const) {
         const closed = actionPorts({ viewMode: mode === "popup" ? "panel" : "popup" })

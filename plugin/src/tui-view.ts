@@ -135,20 +135,28 @@ export function columnScrollLeft(index: number, viewport: number, current: numbe
     return undefined
 }
 
-/** Usable cells inside a bordered 34-wide lane card: border (2) + padding (2). */
-export const CARD_CONTENT_WIDTH = 30
+/**
+ * Usable cells inside a bordered card in a bordered 34-wide lane: lane border
+ * (2), card border (2), and horizontal card padding (2) leave 28 cells.
+ */
+export const CARD_CONTENT_WIDTH = 28
 
 export function taskCardMeta(task: Pick<BoardTask, "priority" | "size" | "risk" | "owner">): string {
     return `P${task.priority} · ${task.size} · ${task.risk}${task.owner ? ` · @${task.owner}` : ""}`
 }
 
+/** External reference shown on a card: the sync reference, else a pull request. */
+export function referenceFor(task: Pick<BoardTask, "sync_reference" | "delivery">): string {
+    return task.sync_reference || (task.delivery?.pull_request_number ? `PR #${task.delivery.pull_request_number}` : "")
+}
+
 export function taskFlagLine(task: BoardTask): string {
-    return truncate(taskFlags(task).slice(0, 2).join(" · ") || task.status, 32)
+    return fitLine(taskFlags(task).slice(0, 2).join(" · ") || task.status, CARD_CONTENT_WIDTH)
 }
 
 /** Rows a board card occupies: border, title, meta, flags, and optional reference. */
 export function taskCardHeight(task: Pick<BoardTask, "sync_reference" | "delivery">): number {
-    return task.sync_reference || task.delivery?.pull_request_number ? 6 : 5
+    return referenceFor(task) ? 6 : 5
 }
 
 /**

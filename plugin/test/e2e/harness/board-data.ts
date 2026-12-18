@@ -71,10 +71,13 @@ const tasks: BoardTask[] = [
     }),
     makeTask({
         id: "T-0103",
-        title: "Backlog gamma",
+        title: "Backlog gamma with an intentionally long descriptive title",
         status: "backlog",
         priority: 20,
         updated_at: "2026-01-02T00:00:00Z",
+        owner: "coordinator-with-a-long-name",
+        deps: ["T-0101", "T-0102"],
+        sync_reference: "#42-with-a-very-long-sync-reference",
     }),
     makeTask({
         id: "T-0201",

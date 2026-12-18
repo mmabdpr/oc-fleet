@@ -2201,7 +2201,7 @@ describe("TUI host wiring (collaboration tests)", () => {
             expect(command(harness, "oc-fleet.help").enabled?.()).toBe(true)
 
             await command(harness, "oc-fleet.open").run("nonsense")
-            await command(harness, "oc-fleet.open").run("refresh")
+            await command(harness, "oc-fleet.open").run("sync")
             await command(harness, "oc-fleet.open").run("context")
             await settle()
             expect(harness.toasts.some((toast) => toast.message.includes("Unknown fleet command: nonsense"))).toBe(true)
@@ -3675,6 +3675,41 @@ describe("TUI small-terminal layout and readability (state-based render tests)",
             expect(metaLine).toBeDefined()
             expect(displayWidth(metaLine ?? "")).toBeLessThanOrEqual(CARD_CONTENT_WIDTH)
             expect(metaLine).toMatch(/…$/)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("fits long card title, reference, and flag lines to the card interior width", async () => {
+        // Arrange
+        const long = makeTask({
+            id: "T-5300",
+            title: "A very long task title that would wrap the fixed card",
+            status: "backlog",
+            owner: "coordinator-with-a-long-name",
+            deps: ["T-0001", "T-0002"],
+            sync_reference: "#42-with-a-very-long-sync-reference",
+        })
+        const harness = createHarness()
+        wireFullBoard(harness, { tasks: [long] })
+
+        // Act
+        const mounted = await mount(harness)
+
+        try {
+            // Assert
+            const lines = textLines(mounted.container)
+            const cardLines = [
+                lines.find((line) => line.startsWith("T-5300  ")),
+                lines.find((line) => line.startsWith("P10 · S · standard · @")),
+                lines.find((line) => line.startsWith("#42-")),
+                lines.find((line) => line.startsWith("owner coordinator")),
+            ]
+            for (const line of cardLines) {
+                expect(line).toBeDefined()
+                expect(displayWidth(line ?? "")).toBeLessThanOrEqual(CARD_CONTENT_WIDTH)
+                expect(line).toMatch(/…$/)
+            }
         } finally {
             mounted.dispose()
         }

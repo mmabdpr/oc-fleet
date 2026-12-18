@@ -651,7 +651,11 @@ const queryCases: readonly QueryCase[] = [
         expected: [
             { id: "T-0101", title: "Backlog alpha", status: "backlog" },
             { id: "T-0102", title: "Backlog beta", status: "backlog" },
-            { id: "T-0103", title: "Backlog gamma", status: "backlog" },
+            {
+                id: "T-0103",
+                title: "Backlog gamma with an intentionally long descriptive title",
+                status: "backlog",
+            },
             { id: "T-0201", title: "Ready alpha", status: "ready" },
             { id: "T-0202", title: "Ready beta", status: "ready" },
             { id: "T-0203", title: "Ready gamma", status: "ready" },
