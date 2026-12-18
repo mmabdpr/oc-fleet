@@ -2116,6 +2116,7 @@ type FixtureHostWindow = {
     fetch: (input: string, init?: RequestInit) => Promise<Response>
     eval: (source: string) => void
     document: Document
+    Event: typeof Event
     __fleetHost?: {
         ready: boolean
         error: string
@@ -2260,6 +2261,58 @@ describe("Desktop GUI browser fixture host adapter contract", () => {
 
             // Assert
             expect(await pending).toBe("typed value")
+        } finally {
+            fixture.close()
+        }
+    })
+
+    it("resolves the typed prompt value after a re-render while the prompt is open", async () => {
+        // Arrange
+        const fixture = await bootFixtureHost(server)
+        try {
+            const dialog = fixture.browser.__fleetHost!.dialog
+            const pending = dialog.PromptAsync({ title: "Prompt title" })
+            const input = (await waitForFixtureElement(
+                fixture.browser,
+                '[data-key="host-prompt-input"]',
+            )) as HTMLInputElement
+            fixture.browser.__fleetHost!.toast.Show({ title: "Refresh" })
+            input.value = "typed value"
+            input.dispatchEvent(new fixture.browser.Event("input", { bubbles: true }))
+            const confirm = fixture.browser.document.querySelector(
+                '[data-key="host-prompt-confirm"]',
+            ) as HTMLButtonElement
+
+            // Act
+            confirm.click()
+
+            // Assert
+            expect(await pending).toBe("typed value")
+        } finally {
+            fixture.close()
+        }
+    })
+
+    it("keeps the typed prompt input value when another re-render occurs", async () => {
+        // Arrange
+        const fixture = await bootFixtureHost(server)
+        try {
+            const dialog = fixture.browser.__fleetHost!.dialog
+            dialog.PromptAsync({ title: "Prompt title" })
+            const input = (await waitForFixtureElement(
+                fixture.browser,
+                '[data-key="host-prompt-input"]',
+            )) as HTMLInputElement
+            fixture.browser.__fleetHost!.toast.Show({ title: "First refresh" })
+            input.value = "typed value"
+            input.dispatchEvent(new fixture.browser.Event("input", { bubbles: true }))
+
+            // Act
+            fixture.browser.__fleetHost!.toast.Show({ title: "Second refresh" })
+
+            // Assert
+            expect(fixture.browser.document.querySelector('[data-key="host-prompt-input"]')).toBe(input)
+            expect(input.value).toBe("typed value")
         } finally {
             fixture.close()
         }

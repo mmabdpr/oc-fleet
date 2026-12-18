@@ -442,8 +442,8 @@
             input.dataset.key = "host-prompt-input"
             input.placeholder = state.prompt.placeholder || ""
             input.value = state.prompt.value || ""
-            input.oninput = () => {
-                if (state.prompt) state.prompt.value = input.value
+            input.oninput = (event) => {
+                if (state.prompt) state.prompt.value = event.currentTarget.value
             }
             modal.appendChild(input)
             const confirm = document.createElement("button")
@@ -453,7 +453,9 @@
             confirm.onclick = (event) => {
                 event.stopPropagation()
                 const current = state.prompt
-                const value = input.value
+                const dialog = event.currentTarget.closest('[data-key="host-prompt-dialog"]')
+                const promptInput = dialog ? dialog.querySelector('[data-key="host-prompt-input"]') : null
+                const value = promptInput ? promptInput.value : ""
                 state.prompt = null
                 if (current) current.resolve(value)
                 render()
