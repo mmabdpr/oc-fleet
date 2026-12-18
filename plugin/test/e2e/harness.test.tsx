@@ -583,8 +583,20 @@ const queryCases: readonly QueryCase[] = [
         name: "list",
         method: "list",
         params: {},
-        select: (result) => (result as { id: string }[]).map((task) => task.id),
-        expected: ["T-0101", "T-0102", "T-0103", "T-0201", "T-0202", "T-0203"],
+        select: (result) =>
+            (result as { id: string; title: string; status: string }[]).map((task) => ({
+                id: task.id,
+                title: task.title,
+                status: task.status,
+            })),
+        expected: [
+            { id: "T-0101", title: "Backlog alpha", status: "backlog" },
+            { id: "T-0102", title: "Backlog beta", status: "backlog" },
+            { id: "T-0103", title: "Backlog gamma", status: "backlog" },
+            { id: "T-0201", title: "Ready alpha", status: "ready" },
+            { id: "T-0202", title: "Ready beta", status: "ready" },
+            { id: "T-0203", title: "Ready gamma", status: "ready" },
+        ],
     },
     {
         name: "status",
@@ -664,6 +676,8 @@ type StubPortCall = {
     readonly params?: Record<string, unknown>
 }
 
+const stubListResult = [{ id: "T-0101", title: "Backlog alpha", status: "backlog" }]
+
 function createStubBoardPort(): { port: BoardDataPort; calls: StubPortCall[] } {
     const calls: StubPortCall[] = []
     return {
@@ -671,7 +685,7 @@ function createStubBoardPort(): { port: BoardDataPort; calls: StubPortCall[] } {
         port: {
             call(method, params) {
                 calls.push(params === undefined ? { method } : { method, params })
-                return { stub: "call", method, params: params ?? null }
+                return stubListResult
             },
             ensure() {
                 calls.push({ method: "ensure" })
@@ -724,7 +738,7 @@ describe("deterministic board data port (state-based unit tests)", () => {
     })
 })
 
-describe("deterministic board fetch adapter (state-based unit tests)", () => {
+describe("deterministic board fetch adapter (collaboration tests)", () => {
     it("routes a call RPC request to the injected board data port", async () => {
         // Arrange
         const { port, calls } = createStubBoardPort()
@@ -739,7 +753,11 @@ describe("deterministic board fetch adapter (state-based unit tests)", () => {
         // Assert
         expect({ status: response.status, body: await response.json() }).toEqual({
             status: 200,
-            body: { output: { result: { stub: "call", method: "list", params: { limit: 5 } } } },
+            body: {
+                output: {
+                    result: [{ id: "T-0101", title: "Backlog alpha", status: "backlog" }],
+                },
+            },
         })
         expect(calls).toEqual([{ method: "list", params: { limit: 5 } }])
     })

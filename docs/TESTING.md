@@ -498,20 +498,26 @@ The harness lives under `plugin/test/e2e/`:
   directory under a unique test-owned root through the default remover),
   terminal exit status mapping, supervisor configuration parsing, supervisor
   exit-status wire encoding (asserting the newline-terminated wire line) and
-  decoding (from literal wire lines), control-command mapping, deterministic
-  board data port fixture queries, and the board fetch adapter against an
-  injected port stub.
+  decoding (from literal wire lines), control-command mapping, and deterministic
+  board data port fixture queries; and collaboration tests for the board fetch
+  adapter against an injected port stub whose `list` result is a
+  contract-backed task array.
   `supervisor.test.tsx` contains contract tests for the socket peer fixture;
   collaboration tests for the supervisor control channel (including bind
-  failure through the injected server factory, connection loss, status parsing,
-  and disposal), the supervised child adapter (including spawn-error mapping),
-  runtime wiring, and the process loop (including status reporting and the
-  deterministic regression where the child exits during signal delivery); and
-  true external-boundary integration tests for the real control socket and
-  supervisor control client. The real-socket channel cases (delivering a
-  termination command over a real control socket and rejecting channel creation
-  when the endpoint is already bound) live in their own real-socket boundary
-  describe, separate from the collaboration tests. The real-socket integration
+  failure through the injected server factory, connection loss, status parsing
+  from literal wire lines, and disposal), the supervised child adapter
+  (including spawn-error mapping), runtime wiring, and the process loop
+  (including status reporting asserted as literal newline-terminated wire
+  output and the deterministic regression where the child exits during signal
+  delivery); and true external-boundary integration tests for the real control
+  socket and supervisor control client. The wire format is pinned by the
+  literal encoder and decoder tests in `harness.test.tsx`, so the channel and
+  loop collaboration tests feed and assert literal wire lines instead of
+  round-tripping the production encode and parse helpers. The real-socket
+  channel cases (delivering a termination command over a real control socket
+  and rejecting channel creation when the endpoint is already bound) live in
+  their own real-socket boundary describe, separate from the collaboration
+  tests. The real-socket integration
   tests cover control-command delivery, control-data flush, socket bind
   failure, environment removal, spawn failure, child termination, and a kill
   after child exit. The real socket tests use the

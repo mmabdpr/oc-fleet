@@ -9,8 +9,6 @@ import {
     createNodeSupervisorRuntime,
     createSupervisedChildAdapter,
     createSupervisorChannel,
-    encodeSupervisorExit,
-    parseSupervisorExit,
     runSupervisor,
     runSupervisorFromEnv,
     spawnSupervisedChild,
@@ -501,7 +499,7 @@ describe("supervisor control channel (collaboration tests)", () => {
         channel.onExit((status) => statuses.push(status))
 
         // Act
-        connection.emitData(encodeSupervisorExit({ code: 42, signal: null }))
+        connection.emitData('{"code":42,"signal":null}\n')
 
         // Assert
         expect(statuses).toEqual([{ code: 42, signal: null }])
@@ -515,11 +513,10 @@ describe("supervisor control channel (collaboration tests)", () => {
         server.accept(connection.connection)
         const statuses: SupervisorExitStatus[] = []
         channel.onExit((status) => statuses.push(status))
-        const encoded = encodeSupervisorExit({ code: null, signal: "SIGPIPE" })
-        connection.emitData(encoded.slice(0, 10))
+        connection.emitData('{"code":nu')
 
         // Act
-        connection.emitData(encoded.slice(10))
+        connection.emitData('ll,"signal":"SIGPIPE"}\n')
 
         // Assert
         expect(statuses).toEqual([{ code: null, signal: "SIGPIPE" }])
@@ -924,7 +921,7 @@ describe("supervisor process loop (collaboration tests)", () => {
         setup.child.emitExit(7, null)
 
         // Assert
-        expect(setup.control.sent.map(parseSupervisorExit)).toEqual([{ code: 7, signal: null }])
+        expect(setup.control.sent).toEqual(['{"code":7,"signal":null}\n'])
         expect(setup.exits).toEqual([7])
         expect(setup.control.closeCount()).toBe(1)
     })
@@ -938,7 +935,7 @@ describe("supervisor process loop (collaboration tests)", () => {
         setup.child.emitExit(null, null)
 
         // Assert
-        expect(setup.control.sent.map(parseSupervisorExit)).toEqual([{ code: null, signal: null }])
+        expect(setup.control.sent).toEqual(['{"code":null,"signal":null}\n'])
         expect(setup.exits).toEqual([1])
     })
 
@@ -951,7 +948,7 @@ describe("supervisor process loop (collaboration tests)", () => {
         setup.child.emitExit(null, "SIGPIPE")
 
         // Assert
-        expect(setup.control.sent.map(parseSupervisorExit)).toEqual([{ code: null, signal: "SIGPIPE" }])
+        expect(setup.control.sent).toEqual(['{"code":null,"signal":"SIGPIPE"}\n'])
         expect(setup.exits).toEqual([1])
         expect(setup.control.closeCount()).toBe(1)
     })
@@ -970,7 +967,7 @@ describe("supervisor process loop (collaboration tests)", () => {
 
         // Assert
         expect(setup.child.kills).toEqual(["SIGKILL"])
-        expect(setup.control.sent.map(parseSupervisorExit)).toEqual([{ code: 0, signal: null }])
+        expect(setup.control.sent).toEqual(['{"code":0,"signal":null}\n'])
         expect(setup.exits).toEqual([0])
         expect(setup.control.closeCount()).toBe(1)
     })
