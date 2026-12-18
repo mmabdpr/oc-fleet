@@ -334,6 +334,285 @@ Reviewers reject a test that cannot be classified, a collaboration test whose
 stub has no corresponding contract test, a mock of an unowned type, and an
 integrated test used for our own basic correctness.
 
+## Real TUI interaction harness
+
+The TUI interaction harness drives the actual plugin TUI through a real
+pseudoterminal and terminal emulator. It exists for interaction behavior that a
+jsdom render test cannot observe: mouse press and release routing, host dialog
+dismissal, keyboard dispatch through the OpenTUI key handler, focus changes, and
+layout-dependent clicks. Mouse, keyboard, focus, popover, panel, and sorting
+changes need interaction-level coverage here; unit and component tests remain
+the first place for state and collaboration coverage.
+
+The harness lives under `plugin/test/e2e/`:
+
+- `harness/input.ts` encodes terminal keyboard bytes and SGR mouse press/release
+  sequences (`M` for press, `m` for release) at 1-based terminal cells.
+- `harness/pty.ts` defines the owned `TerminalProcess` port and the
+  `@lydell/node-pty` adapter that spawns a process on a real PTY. The port takes
+  a `graceful` or `force` termination mode. On POSIX the adapter spawns a small
+  supervisor process through node-pty and gives it a per-spawn Unix-domain
+  control socket in a private temporary directory whose path is kept under the
+  platform socket-path limit, falling back to short system temp roots when the
+  configured temp directory is too long. On Windows the same supervisor runs
+  over a per-spawn named pipe. The supervisor owns the target process through
+  Node's `ChildProcess` handle, which is acquired at spawn while ownership is
+  guaranteed, and libuv serializes exit and reaping with the event loop. The
+  harness sends a single-character command over the control channel, the
+  supervisor maps it to `SIGTERM` or `SIGKILL` on its directly owned child
+  handle, and reports the target's actual exit code or terminating signal back
+  over the channel. Reporting the status over the channel preserves signal
+  terminations such as `SIGPIPE` even when Node's own signal disposition would
+  ignore a re-raised signal. The harness never signals a numeric node-pty PID,
+  so there is no observation-to-signal window in which a native reap and PID
+  reuse can redirect the signal. Once the child or supervisor has exited, writes
+  on the closed control channel cannot reach a reused process, and a termination
+  request after the wrapper recorded exit is a no-op. If the supervisor never
+  connects, termination commands remain queued and teardown fails when exit
+  cannot be confirmed rather than falling back to a numeric PID; if the
+  supervisor disconnects without reporting a status, the wrapper falls back to
+  the node-pty child exit. The control server handles bind errors and rejects
+  channel creation before the PTY launches, and a synchronous PTY launch failure
+  unwinds the acquired channel and temporary directory. On Windows the adapter
+  selects node-pty's bundled ConPTY path with `useConptyDll: true` for the
+  supervisor process; termination reaches the target through the supervisor's
+  `ChildProcess` handle, which works before the target emits any output and
+  avoids the pinned Windows terminal's deferred `kill()` path. The adapter
+  records the target status as soon as the supervisor reports it so later
+  termination requests are no-ops, but reports terminal completion only after
+  the PTY child exits so node-pty can drain trailing output before consumers
+  observe the exit or release their subscriptions. It also exposes `dispose()`
+  to release the underlying exit subscription, control channel, and temporary
+  socket directory.
+- `harness/pty-supervisor.ts` owns the supervisor control protocol: the
+  harness-side socket or named-pipe channel that queues or writes termination
+  commands and parses reported exit statuses, the supervisor-side control
+  client, the adapter around Node's `ChildProcess` handle that maps spawn
+  failures to a deterministic exit status, and the supervisor loop that
+  translates control commands, forwards signals to its directly owned child,
+  kills the child if the control channel closes, stops signaling once the child
+  has exited, and reports the child exit status over the control channel before
+  closing the channel and exiting. Keeping this protocol in its own owned module
+  lets collaboration tests cover the channel and loop deterministically,
+  including bind failure, connection loss, status parsing, spawn failures, and
+  a child that exits during signal delivery. The supervisor is spawned with the
+  Node.js executable that runs the tests and loads this module through Node's
+  built-in TypeScript stripping.
+- `harness/screen.ts` defines the owned `TerminalScreen` port and the
+  `@xterm/headless` adapter that parses PTY output into a readable screen,
+  answers terminal capability queries, and locates text with 1-based cell
+  coordinates.
+- `harness/terminal-host.ts` is the composition root: it launches the host
+  fixture with the native Bun executable from the local `bun` package
+  (`node_modules/bun/bin/bun.exe`, which is a native executable on every
+  platform rather than a shell or batch shim), connects the PTY and terminal
+  emulator, buffers terminal query replies produced while the process spawns,
+  and exposes `press`, `release`, `click`, `key`, `sync`, `waitForText`, and
+  `waitForTextGone` helpers. `sync` sends a synchronization marker and waits
+  until the fixture acknowledges that the input was processed and a frame
+  painted after that input was presented. Teardown skips termination signals
+  once exit is recorded, otherwise asks the process to exit gracefully,
+  escalates to a forced kill after the graceful deadline, and fails if exit
+  still cannot be confirmed; repeated `dispose()` calls return the same
+  shutdown promise, and shutdown releases the process and screen resources.
+  `supportsRealTerminalHost` reports whether
+  the full real-terminal fixture suite is verified on a platform: macOS and
+  Linux are supported, while Windows runs the harness unit, collaboration, and
+  adapter contract tests and skips the full OpenTUI/ConPTY fixture suite.
+- `harness/sync.ts` owns the OSC request/acknowledgment markers and strips
+  acknowledgments from PTY output, holding a split marker until the next chunk.
+- `harness/board-data.ts` owns the deterministic board data port used by the
+  fixture (tasks, status, loop, stats, quota, and sync data) and the fetch
+  adapter that serves the real OpenCode client's RPC requests from that port
+  without network access.
+- `fixtures/tui-host.tsx` is the terminal host fixture. It creates a real
+  OpenTUI/Solid renderer, mounts the real OpenCode host providers and context
+  factory from the vendored host bundle in `fixtures/opencode-host/`, runs the
+  real plugin `setup`, and renders the plugin's `session.panel` slot through the
+  upstream slot renderer and `PanelHost` session-panel component. The fixture
+  feeds plugin slot registrations into the same reactive registration store
+  shape and `resolveSlots` resolver used by the upstream plugin provider, so
+  placement selection, slot mounting, and panel lifecycle run the host
+  implementation rather than a fixture copy. The fixture opens the initial
+  board panel through the plugin context's panel API, and the real
+  `PanelProvider` tracks presentation changes requested by the plugin; a
+  host-owned status line displays the live panel presentation from `usePanel()`
+  so terminal tests can assert the host state alongside plugin output. The
+  vendored bundle is a build of OpenCode v2.5.1 `packages/tui/src` (MIT; see
+  `fixtures/opencode-host/README.md` and `LICENSE`), so dialog dismissal,
+  dialog selection, keymap layers, slot rendering, and panel presentation run
+  the host implementation rather than a fixture copy. The fixture supplies
+  deterministic board data through the owned port and typed adapters for the
+  remaining host services; it does not reimplement board rendering or sorting.
+  It answers `sync` requests by recording the renderer frame id when the
+  request arrives and acknowledging only after a strictly newer frame has been
+  presented, so the acknowledged paint started after the input was processed.
+- `tui-interaction.test.tsx` contains the true external-boundary integration
+  tests. The suite is scoped to the platforms reported by
+  `supportsRealTerminalHost` (macOS and Linux), so the documented gates stay
+  runnable on Windows while the adapter contract tests still exercise the real
+  PTY and terminal emulator there. The integration tests synchronize on the
+  frame acknowledgment between a mouse press and its release, and assert
+  observable terminal output: the sort dialog stays open after a full press and
+  release, a press alone does not open it, selecting an option with the mouse
+  or keyboard applies the named sort label and exact card order, and a keyboard
+  shortcut toggles both the board view label and the host panel presentation.
+  The full-click regression test waits for a frame painted after the release
+  before asserting that the dialog remains visible, so a dialog that opens on
+  press and is dismissed by the matching release cannot pass on the pre-release
+  frame. The keyboard test arranges focus on the intended option, sends Enter
+  as its single Act, and checks the resulting sort label and card order. Each
+  test uses a 45-second budget above the 15-second PTY wait so a slow failure
+  reports the captured terminal screen instead of a generic test timeout.
+- `adapters.test.tsx` contains contract tests for the `TerminalScreen` adapter
+  against the real headless terminal emulator, including mapping text after a
+  wide glyph to its terminal cell column and preserving cursor-created blank
+  cells as spaces; collaboration tests for the owned PTY wrapper and spawner,
+  including that a termination request is forwarded to the stable termination
+  port instead of signaling the node-pty child, that a kill after a confirmed
+  exit is a no-op, that an exit during termination delivers one request, that
+  supervisor status overrides the supervisor process exit while falling back to
+  the PTY child exit when the supervisor disconnects or never connects, that
+  Windows launches the supervisor with the bundled ConPTY path and routes
+  termination through the supervisor channel, that POSIX launches a supervisor
+  with a bounded control-socket path, that a bind failure prevents the PTY
+  launch, and that a synchronous launch failure unwinds the channel and
+  temporary directory; and true external-boundary integration tests for the
+  `TerminalProcess` adapter against a real PTY process, including input/output,
+  graceful termination of a child that handles `SIGTERM` with its distinct exit
+  code, forced termination of a child that ignores `SIGTERM`, termination of a
+  process that stalls before writing any output after the target writes a
+  readiness marker outside the PTY (asserting the mapped `SIGKILL` signal exit
+  on every platform, since Node reports a successful kill as a signal exit on
+  Windows and the supervisor forwards that status), and signal termination of a
+  process killed by `SIGPIPE` on POSIX. The mapping unit tests use portable
+  `SIGTERM` signal names on every platform, while the real PTY test covers
+  `SIGPIPE` on POSIX.
+  These thin adapter tests keep the owned adapters covered on every platform,
+  including where the full TUI fixture suite is skipped.
+- `harness.test.tsx` contains state-based unit tests for input encoding
+  (including each named key as its own case), screen text lookup, frame
+  acknowledgment scanning, terminal platform support, node-pty spawn option
+  platform selection, control-socket path bounding, endpoint cleanup, and
+  platform fallback temp-root selection (including deleting an oversized
+  directory under a unique test-owned root through the default remover),
+  terminal exit status mapping, supervisor configuration parsing, supervisor
+  exit-status wire encoding (asserting the newline-terminated wire line) and
+  decoding (from literal wire lines), control-command mapping, and deterministic
+  board data port fixture queries; and collaboration tests for the board fetch
+  adapter against an injected port stub whose `list` result is a
+  contract-backed task array.
+  `supervisor.test.tsx` contains contract tests for the socket peer fixture;
+  collaboration tests for the supervisor control channel (including bind
+  failure through the injected server factory, connection loss, status parsing
+  from literal wire lines, and disposal), the supervised child adapter
+  (including spawn-error mapping), runtime wiring, and the process loop
+  (including status reporting asserted as literal newline-terminated wire
+  output, that child exit leaves the control channel open until write completion
+  closes it and exits the supervisor, and the deterministic regression where the
+  child exits during signal delivery); and true external-boundary integration
+  tests for the real control socket and supervisor control client. The wire
+  format is pinned by the literal encoder and decoder tests in
+  `harness.test.tsx`, so the channel and
+  loop collaboration tests feed and assert literal wire lines instead of
+  round-tripping the production encode and parse helpers. The real-socket
+  channel cases (delivering a termination command over a real control socket
+  and rejecting channel creation when the endpoint is already bound) live in
+  their own real-socket boundary describe, separate from the collaboration
+  tests. The real-socket integration
+  tests cover control-command delivery, control-data flush, socket bind
+  failure, environment removal, spawn failure, child termination, and a kill
+  after child exit. The real socket tests use the
+  owned `fixtures/socket-peer.ts` peer adapter instead of handling `net.Socket`
+  directly, and the adapter allocates its endpoint through the same bounded
+  control-socket allocator as the harness, so long temp directories cannot break
+  the gate. The bind-failure tests use the peer server to occupy a bounded
+  control endpoint and assert that a second bind rejects on both Unix-domain
+  sockets and Windows named pipes, so the real bind-error path runs on every
+  platform; the peer adapter also cleans up its endpoint when its own bind
+  fails. `terminal-host.test.tsx` contains collaboration tests for the
+  harness composition root using the owned process and screen ports, including
+  idempotent shutdown and screen disposal when process launch fails; the real
+  adapters are exercised by the adapter tests and the integration tests above.
+
+The sort-menu mouse-release regression is reproduced by the host dialog
+contract: dialog-opening controls must act on mouse release. If a control opens
+a dialog on mouse press, the matching release lands on the newly opened dialog
+or its backdrop and dismisses it, so the dialog is gone after a full click. The
+integration test clicks the column sort label, waits for the frame painted
+after the release, and asserts the dialog remains visible. Deterministic
+press-only and press-plus-release coverage for the same behavior lives in
+`plugin/test/tui.test.tsx` as collaboration and state-based render tests, so the
+fast plugin suite localizes the behavior while the PTY test proves the real
+terminal path.
+
+### Running the harness
+
+The harness uses dev dependencies installed by `npm ci` in `plugin/`: the
+`bun` package supplies a native Bun executable
+(`node_modules/bun/bin/bun.exe`) on every platform (OpenTUI requires a runtime
+with its native FFI support; the harness does not require a global Bun install),
+`@lydell/node-pty` supplies the PTY adapter, `@xterm/headless` supplies the
+terminal emulator, and the OpenTUI/OpenCode host packages support the real host
+bundle. No terminal application or display server is needed. The vendored host
+bundle records its upstream revision and regeneration command in
+`plugin/test/e2e/fixtures/opencode-host/README.md`.
+
+Coverage boundary: `npm run test:coverage` merges the Vitest V8 report and the
+`node:test` c8 report, then enforces 100% statements, branches, functions, and
+lines for every file in the merged report and for the total. Its expected-file
+completeness check (which fails when an expected file is absent from the merged
+report) covers the hand-written product code under `plugin/src` and `plugin/gui`,
+which are the source roots listed in `plugin/scripts/coverage-merge.mjs`. The
+Vitest suite also executes the hand-written harness modules under
+`plugin/test/e2e/harness/` and the owned `plugin/test/e2e/fixtures/socket-peer.ts`
+adapter, so those files appear in the merged report and must reach 100% on every
+metric under the same per-file check. The subprocess fixture
+`plugin/test/e2e/fixtures/tui-host.tsx` runs inside a spawned Bun process; Bun
+does not emit V8 coverage for a spawned script, and the fixture is test-only
+rather than product code, so it is outside the metric coverage report. Its
+behavior is exercised by the real-terminal integration tests, and it is checked
+by the typecheck, lint, and formatting gates. The generated vendored host bundle
+and its build inputs under `plugin/test/e2e/fixtures/opencode-host/` (`host.js`,
+`host-entry.jsx`, `slot-provider.jsx`, and `build.mjs`) are generated or
+test-build inputs rather than hand-written product code and are outside the
+metric coverage report. The product-code coverage floor is unaffected by these
+boundaries.
+
+Platform scope: the full real-terminal OpenTUI fixture suite in
+`tui-interaction.test.tsx` is scoped to macOS and Linux via
+`supportsRealTerminalHost`. Windows skips that suite while the harness unit
+tests, collaboration tests, real PTY/screen adapter contract tests, and the
+control-channel bind-failure integration test still run, so the documented
+gates stay runnable on every supported platform. The control-socket allocator
+uses POSIX fallback roots (`/tmp`, `/var/tmp`) on Unix and the Windows system
+temp directory on Windows so synthetic Unix-socket tests do not fall back to
+POSIX-only paths. The harness itself launches the native Bun executable; on
+Windows the PTY adapter launches the supervisor through node-pty's bundled
+ConPTY path and routes termination through the supervisor's handle-based child
+termination, while on POSIX it routes termination through the supervisor's
+Unix-domain control socket.
+
+Run the interaction harness and plugin gates from the plugin directory:
+
+```sh
+cd plugin
+npm ci
+npm run typecheck
+npm run lint
+npm run format:check
+npm run test:e2e
+npm run test:jsx
+npm run test:coverage
+```
+
+`npm run test:e2e` runs the harness unit, collaboration, adapter contract, and
+real-terminal integration tests. `npm run test:jsx` also runs every
+`test/**/*.test.tsx` file, including `test/e2e`, and `npm run test:coverage`
+runs the same Vitest suite as part of the coverage gate. The plugin CI job
+invokes both `npm run test:jsx` and `npm run test:coverage`, so the real-terminal
+interaction tests run automatically in CI without a separate workflow.
+
 ## Primary sources
 
 Both series are by J.B. Rainsberger and are hosted on
