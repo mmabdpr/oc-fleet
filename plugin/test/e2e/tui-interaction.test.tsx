@@ -449,4 +449,23 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("TUI interaction th
         },
         TEST_TIMEOUT_MS,
     )
+
+    it(
+        "shows the link sorts wording in the TUI help dialog",
+        async () => {
+            // Arrange
+            const host = await openBoard()
+
+            // Act
+            host.write("?")
+
+            // Assert
+            await host.waitForText("Fleet: TUI help")
+            await host.waitForText("y link sorts")
+            await host.screen.flush()
+            expect(host.text()).toContain("y link sorts")
+            expect(host.text()).not.toContain("y sort sync")
+        },
+        TEST_TIMEOUT_MS,
+    )
 })
