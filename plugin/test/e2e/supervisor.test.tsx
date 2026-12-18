@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import net from "node:net"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
+import { createControlEndpoint } from "./harness/pty.ts"
 import {
     SUPERVISOR_CONFIG_ENV,
     connectSupervisorControl,
@@ -25,6 +25,7 @@ import {
     type SupervisorServer,
     type SupervisorServerFactory,
 } from "./harness/pty-supervisor.ts"
+import { connectSocketPeer, startSocketPeerServer } from "./fixtures/socket-peer.ts"
 
 // Collaboration tests for the POSIX supervisor control channel and process
 // wrapper, plus true external-boundary integration tests for the real Node
@@ -42,73 +43,6 @@ const cleanups: (() => Promise<void> | void)[] = []
 afterEach(async () => {
     while (cleanups.length > 0) await cleanups.pop()!()
 })
-
-let socketCounter = 0
-
-function createControlSocketPath() {
-    if (process.platform === "win32") {
-        const name = `oc-fleet-pty-test-${process.pid}-${socketCounter++}`
-        return { socketPath: `\\\\.\\pipe\\${name}`, cleanup: () => {} }
-    }
-    const directory = mkdtempSync(join(tmpdir(), "oc-fleet-pty-test-"))
-    return {
-        socketPath: join(directory, "control.sock"),
-        cleanup: () => rmSync(directory, { recursive: true, force: true }),
-    }
-}
-
-async function connectControlClient(socketPath: string): Promise<net.Socket> {
-    const deadline = Date.now() + WAIT_TIMEOUT_MS
-    for (;;) {
-        try {
-            return await new Promise<net.Socket>((resolve, reject) => {
-                const socket = net.createConnection(socketPath)
-                const onError = (error: Error) => {
-                    socket.destroy()
-                    reject(error)
-                }
-                socket.once("error", onError)
-                socket.once("connect", () => {
-                    socket.off("error", onError)
-                    resolve(socket)
-                })
-            })
-        } catch (error) {
-            if (Date.now() >= deadline) throw error
-            await delay(POLL_INTERVAL_MS)
-        }
-    }
-}
-
-async function startControlServer() {
-    const control = createControlSocketPath()
-    cleanups.push(control.cleanup)
-    const connections: net.Socket[] = []
-    const server = net.createServer((socket) => {
-        connections.push(socket)
-    })
-    await new Promise<void>((resolve, reject) => {
-        server.once("error", reject)
-        server.listen(control.socketPath, () => resolve())
-    })
-    cleanups.push(
-        () =>
-            new Promise<void>((resolve) => {
-                for (const socket of connections) socket.destroy()
-                server.close(() => resolve())
-            }),
-    )
-    return { socketPath: control.socketPath, connections }
-}
-
-async function waitForServerConnection(connections: net.Socket[]): Promise<net.Socket> {
-    const deadline = Date.now() + WAIT_TIMEOUT_MS
-    while (connections.length === 0) {
-        if (Date.now() >= deadline) throw new Error("timed out waiting for a control connection")
-        await delay(POLL_INTERVAL_MS)
-    }
-    return connections[0]
-}
 
 async function waitForFile(path: string): Promise<void> {
     const deadline = Date.now() + WAIT_TIMEOUT_MS
@@ -315,6 +249,54 @@ function waitForChildExit(child: SupervisedChild): Promise<{ code: number | null
         child.onExit((code, signal) => resolve({ code, signal }))
     })
 }
+
+describe("control socket peer fixture (contract tests)", () => {
+    it("delivers data from the connected client to the server peer", async () => {
+        // Arrange
+        const server = await startSocketPeerServer()
+        cleanups.push(() => server.close())
+        const accepted = server.accept()
+        const client = await connectSocketPeer(server.socketPath)
+        cleanups.push(() => client.close())
+        const connection = await accepted
+        const received = connection.nextData()
+
+        // Act
+        client.send("ping")
+
+        // Assert
+        await expect(received).resolves.toBe("ping")
+    })
+
+    it("delivers data from the server peer to the connected client", async () => {
+        // Arrange
+        const server = await startSocketPeerServer()
+        cleanups.push(() => server.close())
+        const accepted = server.accept()
+        const client = await connectSocketPeer(server.socketPath)
+        cleanups.push(() => client.close())
+        const connection = await accepted
+        const received = client.nextData()
+
+        // Act
+        connection.send("pong")
+
+        // Assert
+        await expect(received).resolves.toBe("pong")
+    })
+
+    it("rejects a client connection when no server is listening", async () => {
+        // Arrange
+        const endpoint = createControlEndpoint(process.platform)
+        cleanups.push(() => endpoint.cleanup())
+
+        // Act
+        const connecting = connectSocketPeer(endpoint.socketPath)
+
+        // Assert
+        await expect(connecting).rejects.toBeInstanceOf(Error)
+    })
+})
 
 describe("supervisor control channel (collaboration tests)", () => {
     it("binds the control server to the requested socket path", async () => {
@@ -540,18 +522,13 @@ describe("supervisor control channel (collaboration tests)", () => {
 
     it("delivers termination commands over a real control socket", async () => {
         // Arrange
-        const control = createControlSocketPath()
-        cleanups.push(control.cleanup)
-        const channel = await createSupervisorChannel(control.socketPath)
+        const endpoint = createControlEndpoint(process.platform)
+        cleanups.push(() => endpoint.cleanup())
+        const channel = await createSupervisorChannel(endpoint.socketPath)
         cleanups.push(() => channel.dispose())
-        const client = await connectControlClient(control.socketPath)
-        cleanups.push(() => {
-            client.destroy()
-        })
-        const received = new Promise<string>((resolve) => {
-            client.setEncoding("utf8")
-            client.once("data", resolve)
-        })
+        const client = await connectSocketPeer(endpoint.socketPath)
+        cleanups.push(() => client.close())
+        const received = client.nextData()
 
         // Act
         channel.terminate("graceful")
@@ -564,9 +541,9 @@ describe("supervisor control channel (collaboration tests)", () => {
         "rejects channel creation when a real socket path cannot be bound",
         async () => {
             // Arrange
-            const control = createControlSocketPath()
-            cleanups.push(control.cleanup)
-            const blocking = control.socketPath
+            const endpoint = createControlEndpoint(process.platform)
+            cleanups.push(() => endpoint.cleanup())
+            const blocking = endpoint.socketPath
             mkdirSync(dirname(blocking), { recursive: true })
             writeFileSync(blocking, "occupied")
 
@@ -582,14 +559,16 @@ describe("supervisor control channel (collaboration tests)", () => {
 describe("supervisor control client (true external-boundary integration tests)", () => {
     it("delivers control commands as strings from a real supervisor connection", async () => {
         // Arrange
-        const server = await startControlServer()
+        const server = await startSocketPeerServer()
+        cleanups.push(() => server.close())
+        const accepted = server.accept()
         const control = connectSupervisorControl(server.socketPath)
         cleanups.push(() => control.close())
         const received = new Promise<string>((resolve) => control.onData(resolve))
-        const connection = await waitForServerConnection(server.connections)
+        const connection = await accepted
 
         // Act
-        connection.write("g")
+        connection.send("g")
 
         // Assert
         await expect(received).resolves.toBe("g")
@@ -597,12 +576,13 @@ describe("supervisor control client (true external-boundary integration tests)",
 
     it("sends control data to the harness server and reports when flushed", async () => {
         // Arrange
-        const server = await startControlServer()
+        const server = await startSocketPeerServer()
+        cleanups.push(() => server.close())
+        const accepted = server.accept()
         const control = connectSupervisorControl(server.socketPath)
         cleanups.push(() => control.close())
-        const connection = await waitForServerConnection(server.connections)
-        connection.setEncoding("utf8")
-        const received = new Promise<string>((resolve) => connection.once("data", resolve))
+        const connection = await accepted
+        const received = connection.nextData()
         let resolveFlush!: () => void
         const flushed = new Promise<void>((resolve) => {
             resolveFlush = resolve
@@ -618,10 +598,12 @@ describe("supervisor control client (true external-boundary integration tests)",
 
     it("notifies when the control socket closes", async () => {
         // Arrange
-        const server = await startControlServer()
+        const server = await startSocketPeerServer()
+        cleanups.push(() => server.close())
+        const accepted = server.accept()
         const control = connectSupervisorControl(server.socketPath)
         const closed = new Promise<void>((resolve) => control.onClose(resolve))
-        await waitForServerConnection(server.connections)
+        await accepted
 
         // Act
         control.close()
@@ -632,11 +614,11 @@ describe("supervisor control client (true external-boundary integration tests)",
 
     it("swallows the socket error when no supervisor is listening", async () => {
         // Arrange
-        const control = createControlSocketPath()
-        cleanups.push(control.cleanup)
+        const endpoint = createControlEndpoint(process.platform)
+        cleanups.push(() => endpoint.cleanup())
 
         // Act
-        const supervisor = connectSupervisorControl(control.socketPath)
+        const supervisor = connectSupervisorControl(endpoint.socketPath)
 
         // Assert
         const closed = new Promise<void>((resolve) => supervisor.onClose(resolve))
@@ -748,6 +730,8 @@ describe("supervised child adapter (true external-boundary integration tests)", 
         // Arrange
         const directory = mkdtempSync(join(tmpdir(), "oc-fleet-supervised-"))
         cleanups.push(() => rmSync(directory, { recursive: true, force: true }))
+
+        // Act
         const child = spawnSupervisedChild({
             command: "oc-fleet-command-that-does-not-exist",
             args: [],
@@ -755,10 +739,8 @@ describe("supervised child adapter (true external-boundary integration tests)", 
             socketPath: join(directory, "unused.sock"),
         })
 
-        // Act
-        const event = await waitForChildExit(child)
-
         // Assert
+        const event = await waitForChildExit(child)
         expect(event).toEqual({ code: 1, signal: null })
     })
 

@@ -219,9 +219,9 @@ describe("terminal host orchestration (collaboration tests)", () => {
         // Arrange
         const setup = await launchWithFakes()
         const split = SYNC_ACK.length - 5
+        setup.fakeProcess.emitData(`before${SYNC_ACK.slice(0, split)}`)
 
         // Act
-        setup.fakeProcess.emitData(`before${SYNC_ACK.slice(0, split)}`)
         setup.fakeProcess.emitData(`${SYNC_ACK.slice(split)}after`)
 
         // Assert

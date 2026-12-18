@@ -203,9 +203,10 @@ export function createTerminalProcess(
     exitPort?: TerminalExitPort,
 ): TerminalProcess {
     let exited = false
-    let statusReceived = false
+    let childExited = false
     let disconnected = false
     let pendingChildExit: TerminalExit | undefined
+    let reportedStatus: TerminalExit | undefined
     const exitListeners = new Set<(event: TerminalExit) => void>()
     const emitExit = (event: TerminalExit) => {
         if (exited) return
@@ -213,19 +214,27 @@ export function createTerminalProcess(
         for (const listener of [...exitListeners]) listener(event)
     }
     const statusUnsubscribe = exitPort?.onExit((status) => {
-        statusReceived = true
-        emitExit(terminalExitFromStatus(status))
+        // Record the target status immediately so later termination requests
+        // are suppressed, but wait for the PTY child to exit before reporting
+        // terminal completion so node-pty can drain trailing output.
+        reportedStatus = terminalExitFromStatus(status)
+        if (childExited) emitExit(reportedStatus)
     })
     const disconnectUnsubscribe = exitPort?.onDisconnect(() => {
         disconnected = true
+        if (reportedStatus !== undefined) return
         if (pendingChildExit !== undefined) emitExit(pendingChildExit)
     })
     const exitSubscription = child.onExit((event) => {
+        childExited = true
         if (exitPort === undefined) {
             emitExit(event)
             return
         }
-        if (statusReceived) return
+        if (reportedStatus !== undefined) {
+            emitExit(reportedStatus)
+            return
+        }
         pendingChildExit = event
         if (disconnected || !exitPort.isConnected()) emitExit(event)
     })
@@ -243,7 +252,7 @@ export function createTerminalProcess(
             return () => exitListeners.delete(listener)
         },
         kill(mode) {
-            if (exited) return
+            if (exited || reportedStatus !== undefined) return
             termination.terminate(mode)
         },
         dispose() {

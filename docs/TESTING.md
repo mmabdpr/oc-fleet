@@ -377,9 +377,12 @@ The harness lives under `plugin/test/e2e/`:
   selects node-pty's bundled ConPTY path with `useConptyDll: true` for the
   supervisor process; termination reaches the target through the supervisor's
   `ChildProcess` handle, which works before the target emits any output and
-  avoids the pinned Windows terminal's deferred `kill()` path. The adapter also
-  records exit as soon as the supervisor reports it and exposes `dispose()` to
-  release the underlying exit subscription, control channel, and temporary
+  avoids the pinned Windows terminal's deferred `kill()` path. The adapter
+  records the target status as soon as the supervisor reports it so later
+  termination requests are no-ops, but reports terminal completion only after
+  the PTY child exits so node-pty can drain trailing output before consumers
+  observe the exit or release their subscriptions. It also exposes `dispose()`
+  to release the underlying exit subscription, control channel, and temporary
   socket directory.
 - `harness/pty-supervisor.ts` owns the supervisor control protocol: the
   harness-side socket or named-pipe channel that queues or writes termination
@@ -478,10 +481,12 @@ The harness lives under `plugin/test/e2e/`:
   `TerminalProcess` adapter against a real PTY process, including input/output,
   graceful termination of a child that handles `SIGTERM` with its distinct exit
   code, forced termination of a child that ignores `SIGTERM`, termination of a
-  process that stalls before writing any output, and signal termination of a
-  process killed by `SIGPIPE` on POSIX. These thin adapter tests keep the owned
-  adapters covered on every platform, including where the full TUI fixture suite
-  is skipped.
+  process that stalls before writing any output after the target writes a
+  readiness marker outside the PTY, and signal termination of a process killed
+  by `SIGPIPE` on POSIX. The mapping unit tests use portable `SIGTERM` signal
+  names on every platform, while the real PTY test covers `SIGPIPE` on POSIX.
+  These thin adapter tests keep the owned adapters covered on every platform,
+  including where the full TUI fixture suite is skipped.
 - `harness.test.tsx` contains state-based unit tests for input encoding
   (including each named key as its own case), screen text lookup, frame
   acknowledgment scanning, terminal platform support, node-pty spawn option
@@ -495,11 +500,14 @@ The harness lives under `plugin/test/e2e/`:
   deterministic regression where the child exits during signal delivery), plus
   true external-boundary integration tests for the real control socket,
   control-data flush, socket bind failure, environment removal, spawn failure,
-  child termination, and a kill after child exit. `terminal-host.test.tsx`
-  contains collaboration tests for the harness composition root using the owned
-  process and screen ports, including idempotent shutdown and screen disposal
-  when process launch fails; the real adapters are exercised by the adapter
-  tests and the integration tests above.
+  child termination, and a kill after child exit. The real socket tests use the
+  owned `fixtures/socket-peer.ts` peer adapter instead of handling `net.Socket`
+  directly, and the adapter allocates its endpoint through the same bounded
+  control-socket allocator as the harness, so long temp directories cannot break
+  the gate. `terminal-host.test.tsx` contains collaboration tests for the
+  harness composition root using the owned process and screen ports, including
+  idempotent shutdown and screen disposal when process launch fails; the real
+  adapters are exercised by the adapter tests and the integration tests above.
 
 The sort-menu mouse-release regression is reproduced by the host dialog
 contract: dialog-opening controls must act on mouse release. If a control opens
@@ -526,14 +534,19 @@ bundle records its upstream revision and regeneration command in
 
 Coverage boundary: `npm run test:coverage` reports and enforces 100% statements,
 branches, functions, and lines for the hand-written product code under
-`plugin/src` and `plugin/gui` and for the seven hand-written harness modules
-under `plugin/test/e2e/harness/` that execute in the Vitest process. The
-subprocess fixture `plugin/test/e2e/fixtures/tui-host.tsx` runs inside a
-spawned Bun process; Bun does not emit V8 coverage for a spawned script, and
-the fixture is test-only rather than product code, so it is outside the metric
-coverage report. Its behavior is exercised by the real-terminal integration
-tests, and it is checked by the typecheck, lint, and formatting gates. The
-product-code coverage floor is unaffected by this boundary.
+`plugin/src` and `plugin/gui` and for the hand-written harness modules under
+`plugin/test/e2e/harness/` plus the owned `plugin/test/e2e/fixtures/socket-peer.ts`
+adapter that execute in the Vitest process. The subprocess fixture
+`plugin/test/e2e/fixtures/tui-host.tsx` runs inside a spawned Bun process; Bun
+does not emit V8 coverage for a spawned script, and the fixture is test-only
+rather than product code, so it is outside the metric coverage report. Its
+behavior is exercised by the real-terminal integration tests, and it is checked
+by the typecheck, lint, and formatting gates. The generated vendored host bundle
+and its build inputs under `plugin/test/e2e/fixtures/opencode-host/` (`host.js`,
+`host-entry.jsx`, `slot-provider.jsx`, and `build.mjs`) are generated or
+test-build inputs rather than hand-written product code and are outside the
+metric coverage report. The product-code coverage floor is unaffected by these
+boundaries.
 
 Platform scope: the full real-terminal OpenTUI fixture suite in
 `tui-interaction.test.tsx` is scoped to macOS and Linux via

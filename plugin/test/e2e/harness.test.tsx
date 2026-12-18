@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { existsSync } from "node:fs"
-import { dirname } from "node:path"
+import { dirname, join } from "node:path"
 import { mousePressSequence, mouseReleaseSequence, namedKeySequence } from "./harness/input.ts"
 import { findTextInLines } from "./harness/screen.ts"
 import { SYNC_ACK, scanSyncOutput } from "./harness/sync.ts"
@@ -256,9 +256,9 @@ describe("PTY spawn options (state-based unit tests)", () => {
 describe("PTY control socket endpoint (state-based unit tests)", () => {
     it("skips a temp root whose socket path exceeds the platform limit", () => {
         // Arrange
-        const longRoot = `/${"a".repeat(120)}`
+        const longRoot = join("/", "a".repeat(120))
         const options: ControlDirectoryOptions = {
-            roots: [longRoot, "/short"],
+            roots: [longRoot, join("/short")],
             createTempDirectory: (prefix) => `${prefix}abc123`,
         }
 
@@ -267,17 +267,18 @@ describe("PTY control socket endpoint (state-based unit tests)", () => {
 
         // Assert
         expect(result).toEqual({
-            directory: "/short/ocf-pty-abc123",
-            socketPath: "/short/ocf-pty-abc123/control.sock",
+            directory: join("/short", "ocf-pty-abc123"),
+            socketPath: join("/short", "ocf-pty-abc123", "control.sock"),
         })
     })
 
     it("falls back to the next root when creating a temp directory fails", () => {
         // Arrange
+        const failingPrefix = join("/first", "ocf-pty-")
         const options: ControlDirectoryOptions = {
-            roots: ["/first", "/second"],
+            roots: [join("/first"), join("/second")],
             createTempDirectory: (prefix) => {
-                if (prefix === "/first/ocf-pty-") throw new Error("read-only")
+                if (prefix === failingPrefix) throw new Error("read-only")
                 return `${prefix}abc123`
             },
         }
@@ -286,15 +287,42 @@ describe("PTY control socket endpoint (state-based unit tests)", () => {
         const result = createControlSocketDirectory(options)
 
         // Assert
-        expect(result.directory).toBe("/second/ocf-pty-abc123")
+        expect(result.directory).toBe(join("/second", "ocf-pty-abc123"))
     })
 
     it("removes an oversized temp directory and tries the next root", () => {
         // Arrange
         let calls = 0
-        const oversized = `/tmp/ocf-pty-${"x".repeat(90)}`
+        const removed: string[] = []
+        const oversized = join("/tmp", `ocf-pty-${"x".repeat(90)}`)
         const options: ControlDirectoryOptions = {
-            roots: ["/tmp", "/var/tmp"],
+            roots: [join("/tmp"), join("/var/tmp")],
+            createTempDirectory: (prefix) => {
+                calls += 1
+                return calls === 1 ? oversized : `${prefix}abc123`
+            },
+            removeDirectory: (directory) => {
+                removed.push(directory)
+            },
+        }
+
+        // Act
+        const result = createControlSocketDirectory(options)
+
+        // Assert
+        expect(result).toEqual({
+            directory: join("/var/tmp", "ocf-pty-abc123"),
+            socketPath: join("/var/tmp", "ocf-pty-abc123", "control.sock"),
+        })
+        expect(removed).toEqual([oversized])
+    })
+
+    it("continues after the default remover deletes an oversized temp directory", () => {
+        // Arrange
+        let calls = 0
+        const oversized = join("/tmp", `ocf-pty-${"x".repeat(90)}`)
+        const options: ControlDirectoryOptions = {
+            roots: [join("/tmp"), join("/var/tmp")],
             createTempDirectory: (prefix) => {
                 calls += 1
                 return calls === 1 ? oversized : `${prefix}abc123`
@@ -305,13 +333,16 @@ describe("PTY control socket endpoint (state-based unit tests)", () => {
         const result = createControlSocketDirectory(options)
 
         // Assert
-        expect(result.directory).toBe("/var/tmp/ocf-pty-abc123")
+        expect(result).toEqual({
+            directory: join("/var/tmp", "ocf-pty-abc123"),
+            socketPath: join("/var/tmp", "ocf-pty-abc123", "control.sock"),
+        })
     })
 
     it("throws when no temp root can hold a bounded socket path", () => {
         // Arrange
         const options: ControlDirectoryOptions = {
-            roots: [`/${"a".repeat(120)}`],
+            roots: [join("/", "a".repeat(120))],
             createTempDirectory: (prefix) => `${prefix}abc123`,
         }
 
@@ -382,13 +413,13 @@ describe("terminal exit status mapping (state-based unit tests)", () => {
 
     it("maps a terminating signal to its numeric signal", () => {
         // Arrange
-        const status = { code: null, signal: "SIGPIPE" as const }
+        const status = { code: null, signal: "SIGTERM" as const }
 
         // Act
         const exit = terminalExitFromStatus(status)
 
         // Assert
-        expect(exit).toEqual({ exitCode: 0, signal: 13 })
+        expect(exit).toEqual({ exitCode: 0, signal: 15 })
     })
 
     it("keeps a numeric code reported with a signal", () => {

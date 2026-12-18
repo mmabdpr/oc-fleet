@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest"
-import { existsSync } from "node:fs"
-import { dirname } from "node:path"
+import { existsSync, mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { dirname, join } from "node:path"
 import {
     createSpawnTerminalProcess,
     createTerminalProcess,
@@ -46,8 +47,6 @@ const IGNORE_SIGTERM_SCRIPT = [
     "setInterval(() => {}, 1000)",
     'process.stdout.write("ready\\n")',
 ].join("; ")
-
-const NO_OUTPUT_SCRIPT = "setInterval(() => {}, 1000)"
 
 const WAIT_TIMEOUT_MS = 5000
 const POLL_INTERVAL_MS = 10
@@ -128,6 +127,14 @@ async function waitForOutput(child: EchoChild, needle: string): Promise<void> {
         if (Date.now() >= deadline) {
             throw new Error(`timed out waiting for "${needle}" in PTY output: ${JSON.stringify(child.output())}`)
         }
+        await delay(POLL_INTERVAL_MS)
+    }
+}
+
+async function waitForFile(path: string): Promise<void> {
+    const deadline = Date.now() + WAIT_TIMEOUT_MS
+    while (!existsSync(path)) {
+        if (Date.now() >= deadline) throw new Error(`timed out waiting for ${path}`)
         await delay(POLL_INTERVAL_MS)
     }
 }
@@ -499,7 +506,7 @@ describe("PTY process wrapper (collaboration tests)", () => {
         expect(termination.disposeCount()).toBe(1)
     })
 
-    it("reports the exit code sent by the supervisor control channel", () => {
+    it("holds the supervisor status until the PTY child exits", () => {
         // Arrange
         const fake = createFakePtyChild()
         const termination = createFakeTermination()
@@ -512,7 +519,7 @@ describe("PTY process wrapper (collaboration tests)", () => {
         exitPort.emitExit({ code: 42, signal: null })
 
         // Assert
-        expect(received).toEqual([{ exitCode: 42 }])
+        expect(received).toEqual([])
     })
 
     it("maps a supervisor signal status to a numeric terminal signal", () => {
@@ -523,12 +530,13 @@ describe("PTY process wrapper (collaboration tests)", () => {
         const child = createTerminalProcess(fake.child, termination.termination, exitPort.port)
         const received: TerminalExit[] = []
         child.onExit((event) => received.push(event))
+        exitPort.emitExit({ code: null, signal: "SIGTERM" })
 
         // Act
-        exitPort.emitExit({ code: null, signal: "SIGPIPE" })
+        fake.emitExit({ exitCode: 0 })
 
         // Assert
-        expect(received).toEqual([{ exitCode: 0, signal: 13 }])
+        expect(received).toEqual([{ exitCode: 0, signal: 15 }])
     })
 
     it("ignores the supervisor process exit after the target status was reported", () => {
@@ -546,6 +554,57 @@ describe("PTY process wrapper (collaboration tests)", () => {
 
         // Assert
         expect(received).toEqual([{ exitCode: 42 }])
+    })
+
+    it("ignores a later supervisor status after the terminal exit was reported", () => {
+        // Arrange
+        const fake = createFakePtyChild()
+        const termination = createFakeTermination()
+        const exitPort = createFakeExitPort()
+        const child = createTerminalProcess(fake.child, termination.termination, exitPort.port)
+        const received: TerminalExit[] = []
+        child.onExit((event) => received.push(event))
+        exitPort.emitExit({ code: 42, signal: null })
+        fake.emitExit({ exitCode: 0 })
+
+        // Act
+        exitPort.emitExit({ code: 7, signal: null })
+
+        // Assert
+        expect(received).toEqual([{ exitCode: 42 }])
+    })
+
+    it("does not forward a termination request after the supervisor status was recorded", () => {
+        // Arrange
+        const fake = createFakePtyChild()
+        const termination = createFakeTermination()
+        const exitPort = createFakeExitPort()
+        const child = createTerminalProcess(fake.child, termination.termination, exitPort.port)
+        exitPort.emitExit({ code: null, signal: "SIGTERM" })
+
+        // Act
+        child.kill("force")
+
+        // Assert
+        expect(termination.modes).toEqual([])
+        expect(fake.kills).toEqual([])
+    })
+
+    it("holds a supervisor disconnect after the target status until the PTY exits", () => {
+        // Arrange
+        const fake = createFakePtyChild()
+        const termination = createFakeTermination()
+        const exitPort = createFakeExitPort()
+        const child = createTerminalProcess(fake.child, termination.termination, exitPort.port)
+        const received: TerminalExit[] = []
+        child.onExit((event) => received.push(event))
+        exitPort.emitExit({ code: 42, signal: null })
+
+        // Act
+        exitPort.emitDisconnect()
+
+        // Assert
+        expect(received).toEqual([])
     })
 
     it("holds the PTY child exit while the supervisor connection is open", () => {
@@ -917,7 +976,15 @@ describe("PTY process adapter (true external-boundary integration tests)", () =>
 
     it("terminates a process that stalls before writing any output", async () => {
         // Arrange
-        const child = await spawnChild(NO_OUTPUT_SCRIPT)
+        const directory = mkdtempSync(join(tmpdir(), "oc-fleet-pty-silent-"))
+        cleanups.push(() => rmSync(directory, { recursive: true, force: true }))
+        const ready = join(directory, "ready")
+        const script = [
+            `require("node:fs").writeFileSync(${JSON.stringify(ready)}, "ready")`,
+            "setInterval(() => {}, 1000)",
+        ].join("; ")
+        const child = await spawnChild(script)
+        await waitForFile(ready)
 
         // Act
         child.process.kill("force")
@@ -925,7 +992,7 @@ describe("PTY process adapter (true external-boundary integration tests)", () =>
         // Assert
         const event = await confirmExit(child.exit)
         if (process.platform === "win32") {
-            expect(typeof event.exitCode).toBe("number")
+            expect(event).toEqual({ exitCode: 0, signal: 9 })
         } else {
             expect(event.signal).toBe(9)
         }
