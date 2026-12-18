@@ -20,6 +20,22 @@ public static class PublicDelivery
 {
     public const string Redaction = "[redacted]";
 
+    private const string LegacyChangesInstruction = "Intended touches (not a final diff";
+
+    private static readonly Regex Placeholder = new(
+        @"\[redacted\]|<redacted>",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    /// <summary>
+    /// The legacy generated Changes template instruction, from its opening
+    /// phrase through the closing parenthesis and colon when present. Matching
+    /// ignores letter case so provider text carrying a case variant is still
+    /// treated as dirty and removed from generated titles.
+    /// </summary>
+    private static readonly Regex LegacyInstruction = new(
+        Regex.Escape(LegacyChangesInstruction) + @"[^)\r\n]*\)?:?",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
     /// <summary>
     /// Absolute local paths, including home, temporary, workspace, application,
     /// system, and Windows drive or UNC paths.
@@ -85,8 +101,10 @@ public static class PublicDelivery
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
     /// <summary>
-    /// Compose the public title and the required Summary/Changes/Verification/
-    /// Risk sections from structured task fields.
+    /// Compose the clean public title and the Summary/Changes/Verification/
+    /// Risk sections from structured task fields. Internal values and literal
+    /// placeholder markers are removed rather than published, and the task
+    /// body and acceptance text are never copied.
     /// </summary>
     /// <param name="task">The task whose public fields are published.</param>
     /// <param name="config">The mapped local fleet configuration.</param>
@@ -101,14 +119,17 @@ public static class PublicDelivery
         string? configJson = null)
     {
         var sensitive = SensitiveValues(config, configJson);
-        var rawTitle = Redact(FleetValues.StripTaskPrefix(task.Title), sensitive);
+        var rawTitle = RemoveInternal(FleetValues.StripTaskPrefix(task.Title), sensitive);
         var title = RequireSafe(
             "pull request title",
-            Redact(FleetValues.CommitMessage(rawTitle, task.SyncReference), sensitive),
+            FleetValues.CommitMessage(rawTitle, task.SyncReference),
             sensitive);
-        var changes = task.Touches.Count == 0
-            ? "- No intended touches were reported."
-            : string.Join('\n', task.Touches.Select(touch => "- " + Redact(touch, sensitive)));
+        var paths = task.Touches
+            .Where(touch => IsCleanPublicText(touch, sensitive))
+            .ToArray();
+        var changes = paths.Length == 0
+            ? "No changed paths were reported."
+            : string.Join('\n', paths.Select(touch => "- " + touch));
         var verification = task.Verified
             ? "Automated verification passed."
             : task.VerifyRequired
@@ -126,8 +147,6 @@ public static class PublicDelivery
             string.Empty,
             "## Changes",
             string.Empty,
-            "Intended touches (not a final diff; the delivered diff may include different files):",
-            string.Empty,
             changes,
             string.Empty,
             "## Verification",
@@ -141,6 +160,50 @@ public static class PublicDelivery
         return new PublicDeliveryText(
             title,
             RequireSafe("pull request body", body, sensitive));
+    }
+
+    /// <summary>
+    /// True when supplied request text is safe to keep as public text: it is
+    /// present, contains no literal redaction placeholder or legacy internal
+    /// template instruction, and no recognized internal value survives.
+    /// </summary>
+    public static bool IsCleanPublicText(
+        string? text,
+        IEnumerable<string>? sensitive = null)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return false;
+        }
+
+        return !Placeholder.IsMatch(text)
+            && !LegacyInstruction.IsMatch(text)
+            && Matches(text, sensitive).Count == 0;
+    }
+
+    /// <summary>
+    /// Remove literal placeholder markers, the legacy template instruction,
+    /// and internal values instead of publishing them.
+    /// </summary>
+    private static string RemoveInternal(string text, IEnumerable<string> sensitive)
+    {
+        var value = Placeholder.Replace(text, string.Empty);
+        value = LegacyInstruction.Replace(value, string.Empty);
+        value = ApplyPatterns(value, null, remove: true);
+        value = ProviderModel.Replace(
+            value,
+            match => LooksLikePath(match.Value) ? match.Value : string.Empty);
+
+        foreach (var token in Tokens(sensitive))
+        {
+            value = Regex.Replace(
+                value,
+                Regex.Escape(token),
+                string.Empty,
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        }
+
+        return value;
     }
 
     /// <summary>
@@ -218,29 +281,33 @@ public static class PublicDelivery
     /// keep a match that is a normal repository path so touched paths survive,
     /// while all other matches are recorded and replaced.
     /// </summary>
-    private static string ApplyPatterns(string value, List<string>? matches)
+    private static string ApplyPatterns(string value, List<string>? matches, bool remove = false)
     {
-        value = LocalPath.Replace(value, match => Record(match, matches));
-        value = Session.Replace(value, match => Record(match, matches));
-        value = BranchMetadata.Replace(value, match => KeepOrRedact(value, match, matches));
-        value = TaskMetadata.Replace(value, match => Record(match, matches));
-        value = ProcessDirectory.Replace(value, match => Record(match, matches));
-        value = ModelLabel.Replace(value, match => Record(match, matches));
+        value = LocalPath.Replace(value, match => Replace(match, matches, remove));
+        value = Session.Replace(value, match => Replace(match, matches, remove));
+        value = BranchMetadata.Replace(value, match => KeepOrRedact(value, match, matches, remove));
+        value = TaskMetadata.Replace(value, match => Replace(match, matches, remove));
+        value = ProcessDirectory.Replace(value, match => Replace(match, matches, remove));
+        value = ModelLabel.Replace(value, match => Replace(match, matches, remove));
         return value;
     }
 
-    private static string Record(Match match, List<string>? matches)
+    private static string Replace(Match match, List<string>? matches, bool remove)
     {
         matches?.Add(match.Value);
-        return Redaction;
+        return remove ? string.Empty : Redaction;
     }
 
     /// <summary>
     /// Redact branch-like tokens such as <c>fleet/T-0042</c>, but preserve a
     /// repository-relative path that merely contains a fleet component.
     /// </summary>
-    private static string KeepOrRedact(string text, Match match, List<string>? matches) =>
-        IsPathToken(text, match) ? match.Value : Record(match, matches);
+    private static string KeepOrRedact(
+        string text,
+        Match match,
+        List<string>? matches,
+        bool remove = false) =>
+        IsPathToken(text, match) ? match.Value : Replace(match, matches, remove);
 
     /// <summary>
     /// True when the match sits inside a repository-relative path token. A
