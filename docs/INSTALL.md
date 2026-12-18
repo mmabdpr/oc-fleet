@@ -47,6 +47,22 @@ The script is repeatable and performs the full local release/install:
 `install.sh` never edits `opencode.json(c)`, changes the default agent, or
 touches an existing board. It requires .NET SDK 11 and Node.js 25+/npm 11+.
 
+After installing, confirm that the active local installation matches the
+checkout you built from:
+
+```sh
+./install.sh --verify
+```
+
+`--verify` is read-only. It checks the installed Psychoscript GUI package,
+compares the installed plugin metadata, boundary manifest, `src/`, `dist/`,
+and zero-build `gui/` files with the checkout, confirms the installed release
+archive exists, and compares the installed engine with `artifacts/engine` when
+that build output is present. It exits non-zero with a reinstall hint when the
+installed release is stale or incomplete, so an older GUI or engine cannot
+silently keep running after a fix lands. It only requires Node.js and never
+stages, removes, or writes files.
+
 ## Standard locations
 
 | Artifact | Standard location |
@@ -170,6 +186,18 @@ shared installed plugin exposes capture in every workspace.
 
 After installing a new local release:
 
+From the checkout used for the install, run the read-only verifier:
+
+```sh
+./install.sh --verify
+```
+
+It compares the installed plugin and engine against the checkout and reports a
+stale or incomplete installation before you reload OpenCode. If it fails, run
+`./install.sh` again and re-check.
+
+Then activate the installed release:
+
 1. Run `/reload` in OpenCode to reload plugins, commands, and agents.
 2. In OpenCode Desktop 2.6.1, reload or restart the app so it reads the
    installed Psychoscript GUI manifest again:
@@ -227,6 +255,8 @@ After installing a new local release:
 
 The script itself only creates/updates files and prints the config shape; the
 manual `/reload` or app/service restart activates the installed release.
+`./install.sh --verify` only reads files and reports whether the active
+installation matches the checkout.
 
 ## Updating a running installation
 
@@ -237,10 +267,13 @@ To make a plugin or engine fix active in the running fleet:
 
    ```sh
    ./install.sh
+   ./install.sh --verify
    ```
 
    Do not edit the running installation by hand or point OpenCode at the
-   checkout.
+   checkout. If `--verify` reports that the installed plugin or engine does not
+   match the checkout, run `./install.sh` again before reloading; this catches
+   stale local releases that predate the fix.
 
 2. Run `/reload` in OpenCode. If the background service keeps the previous
    plugin module, an old package resolution, or an engine child from the old
