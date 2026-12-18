@@ -21,7 +21,6 @@
     const placementParam = params.get("placement") === "mobile" ? "mobile" : "side"
     const fixtureState = params.get("state") || "populated"
     const brokenLayout = params.get("layout") === "broken"
-    const narrowMode = mode === "popup" || mode === "inbox"
     const state = {
         panelOpen: false,
         panelPlacement: placementParam,
@@ -33,8 +32,8 @@
         confirm: null,
         alert: null,
         toast: null,
-        narrow: narrowMode,
-        tabs: narrowMode ? [] : [{ sessionId: "ses_main" }],
+        narrow: mode === "popup",
+        tabs: mode === "popup" || mode === "inbox" ? [] : [{ sessionId: "ses_main" }],
         routedSession: mode === "no-session" ? null : { id: "ses_main", directory: "/workspace" },
         routedChanged: null,
     }

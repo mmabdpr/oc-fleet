@@ -134,7 +134,6 @@ function HarnessApp(props: {
     renderer: CliRenderer
     cols: number
     rows: number
-    port: BoardDataPort
     fetchImpl: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
 }) {
     const dialog = useDialog()
@@ -369,13 +368,7 @@ async function main() {
                             <ClipboardProvider value={clipboard}>
                                 <DialogProvider>
                                     <PanelProvider>
-                                        <HarnessApp
-                                            renderer={renderer}
-                                            cols={cols}
-                                            rows={rows}
-                                            port={port}
-                                            fetchImpl={fetchImpl}
-                                        />
+                                        <HarnessApp renderer={renderer} cols={cols} rows={rows} fetchImpl={fetchImpl} />
                                     </PanelProvider>
                                 </DialogProvider>
                             </ClipboardProvider>
