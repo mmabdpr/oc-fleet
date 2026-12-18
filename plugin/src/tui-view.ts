@@ -7,7 +7,7 @@ import type {
     VerificationRecord,
 } from "./tui-types.ts"
 import { attachmentSize, type AttachmentMetadata } from "./ui-model.ts"
-import { bar, formatWhen, sparkline, taskFlags, truncate, type MarkdownBlock } from "./tui-format.ts"
+import { bar, formatWhen, sparkline, taskFlags, truncate, type LaneId, type MarkdownBlock } from "./tui-format.ts"
 
 export { displayWidth } from "./tui-format.ts"
 
@@ -111,11 +111,16 @@ export function capacityLine(status: BoardStatus | null): string {
     return truncate(status?.capacity?.reason ?? "capacity unknown", 100)
 }
 
+function popupDimension(viewport: number, min: number, max: number, margin: number): number {
+    if (viewport < min) return viewport
+    return Math.min(viewport, Math.max(min, Math.min(max, viewport - margin)))
+}
+
 /** Popup board dimensions clamped to the renderer viewport. */
 export function popupSize(width: number, height: number): { width: number; height: number } {
     return {
-        width: Math.max(40, Math.min(140, width - 8)),
-        height: Math.max(14, Math.min(40, height - 6)),
+        width: popupDimension(width, 40, 140, 8),
+        height: popupDimension(height, 14, 40, 6),
     }
 }
 
@@ -131,11 +136,51 @@ export function columnScrollLeft(index: number, viewport: number, current: numbe
 }
 
 export function taskCardMeta(task: Pick<BoardTask, "priority" | "size" | "risk" | "owner">): string {
-    return `P${task.priority} · ${task.size}/${task.risk}${task.owner ? ` · @${task.owner}` : ""}`
+    return `P${task.priority} · ${task.size} · ${task.risk}${task.owner ? ` · @${task.owner}` : ""}`
 }
 
 export function taskFlagLine(task: BoardTask): string {
     return truncate(taskFlags(task).slice(0, 2).join(" · ") || task.status, 32)
+}
+
+/** Rows a board card occupies: border, title, meta, flags, and optional reference. */
+export function taskCardHeight(task: Pick<BoardTask, "sync_reference" | "delivery">): number {
+    return task.sync_reference || task.delivery?.pull_request_number ? 6 : 5
+}
+
+/**
+ * Vertical offset that keeps the selected card visible in its lane column.
+ * Returns undefined when the card is already inside the viewport so the
+ * renderer can leave scrollTop alone.
+ */
+export function selectedCardScrollTop(
+    items: readonly BoardTask[],
+    selectedId: string | null,
+    viewport: number,
+    current: number,
+): number | undefined {
+    const index = items.findIndex((item) => item.id === selectedId)
+    if (index < 0 || viewport <= 0) return undefined
+    let top = 2
+    for (let offset = 0; offset < index; offset += 1) top += taskCardHeight(items[offset])
+    const height = taskCardHeight(items[index])
+    const bottom = top + height - 1
+    if (top < current) return top
+    if (bottom >= current + viewport) return height >= viewport ? top : Math.max(0, bottom - viewport + 1)
+    return undefined
+}
+
+/** Lane whose sort a board control acts on, resolving the virtual all lane to the selected task. */
+export function sortLaneFor(lane: LaneId, task?: Pick<BoardTask, "status" | "archived_at"> | null): LaneId {
+    if (lane !== "all") return lane
+    if (!task) return lane
+    return task.archived_at ? "archived" : (task.status as LaneId)
+}
+
+/** Wrap an index around a list in either direction. */
+export function cycleIndex(index: number, delta: number, length: number): number {
+    if (length <= 0) return 0
+    return (((index + delta) % length) + length) % length
 }
 
 export type MarkdownTone = "heading" | "code" | "text"
@@ -161,20 +206,28 @@ export function detailStatusLine(
     return `${task.status} · review ${task.approvals}/${task.review_count}${task.verified ? " · verified" : ""}${task.verify_required ? " (required)" : ""}`
 }
 
+export function fieldRow(label: string, value: string): string {
+    return `  ${label.toLowerCase().padEnd(10)} ${value}`
+}
+
 export function metadataRow(label: string, value: string): string {
-    return `  ${label.toLowerCase()} ${value}`
+    return fieldRow(label, value)
 }
 
 export function headRow(task: Pick<BoardTask, "head_sha">): string {
-    return `  head ${truncate(task.head_sha ?? "—", 16)}`
+    return fieldRow("head", truncate(task.head_sha ?? "—", 16))
 }
 
 export function touchesRow(task: Pick<BoardTask, "touches">): string {
-    return `  touches ${task.touches.join(", ") || "—"}`
+    return fieldRow("touches", task.touches.join(", ") || "—")
 }
 
-export function attachmentLine(attachment: AttachmentMetadata): string {
-    return `  ${attachment.display_name} · ${attachment.media_type} · ${attachmentSize(attachment.byte_size)}`
+export function sectionHeading(title: string): string {
+    return `▌ ${title}`
+}
+
+export function attachmentLine(attachment: AttachmentMetadata, selected = false): string {
+    return `  ${selected ? "▸ " : ""}${attachment.display_name} · ${attachment.media_type} · ${attachmentSize(attachment.byte_size)}`
 }
 
 export function childLine(child: TaskLink): string {

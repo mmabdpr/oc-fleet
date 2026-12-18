@@ -919,7 +919,7 @@ describe("TUI board shell (state-based render tests)", () => {
             // Assert
             const body = text(mounted.container)
             expect(body).toContain("T-0300  Ready work")
-            expect(body).toContain("P10 · S/standard · @worker")
+            expect(body).toContain("P10 · S · standard · @worker")
             expect(body).toContain("PR #9")
             expect(body).toContain("Archived work")
         } finally {
@@ -1537,7 +1537,7 @@ describe("TUI board interaction wiring", () => {
             expect(body).toContain("WIP")
             expect(body).toContain("capacity unknown")
             expect(body).not.toContain("blocked reasons")
-            expect(body).not.toContain("loop ")
+            expect(textLines(minimalMount.container).some((line) => line.startsWith("loop "))).toBe(false)
         } finally {
             minimalMount.dispose()
         }
@@ -1696,7 +1696,8 @@ describe("TUI board interaction wiring", () => {
         wireFullBoard(coordinatorSession)
         const insideCoordinator = await mount(coordinatorSession)
         try {
-            expect(text(insideCoordinator.container)).not.toContain("coordinator")
+            expect(text(insideCoordinator.container)).not.toContain("Open coordinator")
+            expect(text(insideCoordinator.container)).not.toContain("Return to coordinator")
         } finally {
             insideCoordinator.dispose()
         }
@@ -2200,7 +2201,7 @@ describe("TUI host wiring (collaboration tests)", () => {
             expect(command(harness, "oc-fleet.help").enabled?.()).toBe(true)
 
             await command(harness, "oc-fleet.open").run("nonsense")
-            await command(harness, "oc-fleet.open").run("sync")
+            await command(harness, "oc-fleet.open").run("refresh")
             await command(harness, "oc-fleet.open").run("context")
             await settle()
             expect(harness.toasts.some((toast) => toast.message.includes("Unknown fleet command: nonsense"))).toBe(true)
@@ -2954,7 +2955,7 @@ describe("TUI board panel display-width hardening (state-based render tests)", (
 
         // Assert
         try {
-            const footer = textLines(mounted.container).find((line) => line === "/fleet maintenance · /fleet boardsync")
+            const footer = textLines(mounted.container).find((line) => line === "/fleet maintenance · /fleet sync")
             expect(footer).toBeDefined()
             expect(displayWidth(footer!)).toBeLessThanOrEqual(38)
         } finally {
@@ -3116,6 +3117,500 @@ describe("TUI board panel display-width hardening (state-based render tests)", (
             // Assert
             const lines = textLines(mounted.container)
             expect(lines.every((line) => !hasLoneSurrogate(line))).toBe(true)
+        } finally {
+            mounted.dispose()
+        }
+    })
+})
+
+describe("TUI keyboard board controls (collaboration tests)", () => {
+    it("starts a tick from the board keymap", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness)
+        harness.engine.on("tick", () => ({ started: true, session: "s-tick" }))
+        const mounted = await mount(harness)
+
+        try {
+            // Act
+            await command(harness, "oc-fleet.board.tick").run()
+            await settle()
+
+            // Assert
+            expect(harness.engine.calls.some((call) => call.method === "tick")).toBe(true)
+            expect(harness.toasts.map((toast) => toast.message)).toContain("Fleet tick started.")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("pauses auto-ticks from the board keymap", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness)
+        harness.engine.on("pause", () => ({ paused: true }))
+        const mounted = await mount(harness)
+
+        try {
+            // Act
+            await command(harness, "oc-fleet.board.pause").run()
+            await settle()
+
+            // Assert
+            expect(harness.engine.calls.some((call) => call.method === "pause")).toBe(true)
+            expect(harness.toasts.map((toast) => toast.message)).toContain("Fleet auto-ticks paused.")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("resumes auto-ticks from the board keymap", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness, { status: makeStatus({ paused: true }) })
+        harness.engine.on("resume", () => ({}))
+        const mounted = await mount(harness)
+
+        try {
+            // Act
+            await command(harness, "oc-fleet.board.pause").run()
+            await settle()
+
+            // Assert
+            expect(harness.engine.calls.some((call) => call.method === "resume")).toBe(true)
+            expect(harness.toasts.map((toast) => toast.message)).toContain("Fleet auto-ticks resumed.")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("opens the selected lane sort dialog from the board keymap", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness)
+        harness.dialogs.queue.selects.push("priority")
+        const mounted = await mount(harness)
+
+        try {
+            // Act
+            await command(harness, "oc-fleet.board.sort").run()
+            await settle()
+
+            // Assert
+            expect(harness.dialogs.calls[0]).toMatchObject({ kind: "select", options: { title: "Sort ready" } })
+            expect(harness.sort.active).toEqual({ key: "priority", direction: "asc" })
+            expect(harness.sort.columns).toMatchObject({ ready: { key: "priority", direction: "asc" } })
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("flips the selected lane sort direction from the board keymap", async () => {
+        // Arrange
+        const sort: SortState = {
+            sync: false,
+            active: { key: "updated", direction: "desc" },
+            columns: Object.fromEntries(
+                ["backlog", "ready", "doing", "review", "blocked", "done", "cancelled", "archived"].map((column) => [
+                    column,
+                    { key: "updated" as const, direction: "desc" as const },
+                ]),
+            ),
+        }
+        const harness = createHarness({ sort })
+        wireFullBoard(harness)
+        const mounted = await mount(harness)
+
+        try {
+            // Act
+            await command(harness, "oc-fleet.board.direction").run()
+            await settle()
+
+            // Assert
+            expect(harness.sort.columns).toMatchObject({
+                ready: { key: "updated", direction: "asc" },
+                backlog: { key: "updated", direction: "desc" },
+            })
+            expect(textLines(mounted.container)).toContain("↑")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("toggles sort sync from the board keymap", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness)
+        const mounted = await mount(harness)
+
+        try {
+            // Act
+            await command(harness, "oc-fleet.board.sync").run()
+            await settle()
+
+            // Assert
+            expect(harness.sort.sync).toBe(false)
+            expect(text(mounted.container)).toContain("[ sync: off ]")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("opens the loop session from the board keymap", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness)
+        const mounted = await mount(harness)
+
+        try {
+            // Act
+            await command(harness, "oc-fleet.board.loop").run()
+            await settle()
+
+            // Assert
+            expect(harness.focusCalls).toContain("s-loop")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("opens the coordinator session from the board keymap", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness)
+        const mounted = await mount(harness)
+
+        try {
+            // Act
+            await command(harness, "oc-fleet.board.coordinator").run()
+            await settle()
+
+            // Assert
+            expect(harness.focusCalls).toContain("s-parent")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("checks again from the refresh binding when the board is missing", async () => {
+        // Arrange
+        const harness = createHarness({ withLocation: false, withFeedback: "missing", withBackground: false })
+        harness.engine.on("list", () => {
+            throw new Error("fleet is not initialized")
+        })
+        harness.engine.on("status", () => makeStatus())
+        harness.engine.on("loop", () => fullLoop)
+        const mounted = await mount(harness)
+        harness.engine.on("list", () => boardTasks)
+
+        try {
+            // Act
+            await command(harness, "oc-fleet.board.refresh").run()
+            await settle()
+
+            // Assert
+            expect(harness.engine.calls.some((call) => call.method === "ensure")).toBe(true)
+            expect(text(mounted.container)).toContain("T-0300  Ready work")
+            expect(text(mounted.container)).not.toContain("No Fleet board in this workspace")
+            expect(harness.toasts.map((toast) => toast.message)).toContain("Board refreshed.")
+        } finally {
+            mounted.dispose()
+        }
+    })
+})
+
+describe("TUI keyboard attachment controls (collaboration tests)", () => {
+    const firstAttachment: AttachmentMetadata = {
+        id: "A-0200",
+        task_id: "T-0200",
+        original_file_name: "diagram.png",
+        display_name: "diagram.png",
+        media_type: "image/png",
+        byte_size: 2048,
+        sha256: "abc123",
+        created_at: "2026-01-03T00:00:00Z",
+        storage_path: "attachments/T-0200/A-0200",
+    }
+    const secondAttachment: AttachmentMetadata = {
+        id: "A-0201",
+        task_id: "T-0200",
+        original_file_name: "notes.txt",
+        display_name: "notes.txt",
+        media_type: "text/plain",
+        byte_size: 12,
+        sha256: "def456",
+        created_at: "2026-01-03T00:00:00Z",
+        storage_path: "attachments/T-0200/A-0201",
+    }
+    const taskWithAttachments = {
+        ...makeTask({ id: "T-0200", title: "Attachment task" }),
+        attachments: [firstAttachment, secondAttachment],
+        attachment_count: 2,
+    }
+    const taskWithoutAttachments = makeTask({ id: "T-0201", title: "Plain task" })
+
+    async function mountDetail(tasks: BoardTask[]) {
+        const harness = createHarness()
+        wireFullBoard(harness, { tasks })
+        const mounted = await mount(harness)
+        await command(harness, "oc-fleet.board.open").run()
+        await settle()
+        return { harness, mounted }
+    }
+
+    it("selects the next attachment and moves the pointer marker", async () => {
+        // Arrange
+        const { harness, mounted } = await mountDetail([taskWithAttachments])
+
+        try {
+            // Act
+            await command(harness, "oc-fleet.detail.attachment-next").run()
+            await settle()
+
+            // Assert
+            expect(textLines(mounted.container)).toContain("  ▸ notes.txt · text/plain · 12 B")
+            expect(textLines(mounted.container)).toContain("  diagram.png · image/png · 2.0 KiB")
+            expect(findByText(mounted.container, "  ▸ notes.txt").getAttribute("fg")).toBe("#00ffff")
+            expect(findByText(mounted.container, "  diagram.png · image/png").getAttribute("fg")).toBe("#ffffff")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("wraps to the previous attachment with the previous binding", async () => {
+        // Arrange
+        const { harness, mounted } = await mountDetail([taskWithAttachments])
+
+        try {
+            // Act
+            await command(harness, "oc-fleet.detail.attachment-prev").run()
+            await settle()
+
+            // Assert
+            expect(textLines(mounted.container)).toContain("  ▸ notes.txt · text/plain · 12 B")
+            expect(textLines(mounted.container)).toContain("  diagram.png · image/png · 2.0 KiB")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("opens the add-attachment prompt from the detail keymap", async () => {
+        // Arrange
+        const { harness, mounted } = await mountDetail([taskWithAttachments])
+        harness.dialogs.queue.prompts.push(undefined)
+
+        try {
+            // Act
+            await command(harness, "oc-fleet.detail.attachment-add").run()
+            await settle()
+
+            // Assert
+            expect(harness.dialogs.calls[0]).toMatchObject({
+                kind: "prompt",
+                options: { title: "Attachment path", placeholder: "/path/to/file" },
+            })
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("removes the selected attachment from the detail keymap", async () => {
+        // Arrange
+        const { harness, mounted } = await mountDetail([taskWithAttachments])
+        harness.dialogs.queue.confirms.push(true)
+        harness.engine.on("remove_attachment", () => ({}))
+
+        try {
+            // Act
+            await command(harness, "oc-fleet.detail.attachment-remove").run()
+            await settle()
+
+            // Assert
+            expect(harness.dialogs.calls[0]).toMatchObject({
+                kind: "confirm",
+                options: { title: "Remove attachment", message: "Remove diagram.png?" },
+            })
+            expect(harness.engine.calls.find((call) => call.method === "remove_attachment")?.params).toEqual({
+                id: "T-0200",
+                attachment_id: "A-0200",
+            })
+            expect(harness.toasts.map((toast) => toast.message)).toContain("T-0200 attachment removed")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("opens the selected attachment and reports open failures", async () => {
+        // Arrange
+        const { harness, mounted } = await mountDetail([taskWithAttachments])
+        harness.engine.on("open_attachment", () => {
+            throw new Error("open down")
+        })
+
+        try {
+            // Act
+            await command(harness, "oc-fleet.detail.attachment-open").run()
+            await settle()
+
+            // Assert
+            expect(harness.engine.calls.find((call) => call.method === "open_attachment")?.params).toEqual({
+                id: "T-0200",
+                attachment_id: "A-0200",
+            })
+            expect(harness.toasts.map((toast) => toast.message)).toContain("Attachment open failed: open down")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("leaves attachment cycling inert when the detail has no attachments", async () => {
+        // Arrange
+        const { harness, mounted } = await mountDetail([taskWithoutAttachments])
+
+        try {
+            // Act
+            await command(harness, "oc-fleet.detail.attachment-next").run()
+            await settle()
+
+            // Assert
+            expect(text(mounted.container)).toContain("Attachments (0)")
+            expect(harness.dialogs.calls).toHaveLength(0)
+            expect(harness.toasts).toHaveLength(0)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("leaves attachment open inert when the detail has no attachments", async () => {
+        // Arrange
+        const { harness, mounted } = await mountDetail([taskWithoutAttachments])
+
+        try {
+            // Act
+            await command(harness, "oc-fleet.detail.attachment-open").run()
+            await settle()
+
+            // Assert
+            expect(harness.engine.calls.some((call) => call.method === "open_attachment")).toBe(false)
+            expect(harness.dialogs.calls).toHaveLength(0)
+        } finally {
+            mounted.dispose()
+        }
+    })
+})
+
+describe("TUI small-terminal layout and readability (state-based render tests)", () => {
+    it("clamps a popup shell to a 10x10 terminal instead of clipping borders", async () => {
+        // Arrange
+        const harness = createHarness({ viewMode: "popup", width: 10, height: 10 })
+        wireFullBoard(harness)
+
+        // Act
+        const mounted = await mount(harness)
+
+        try {
+            // Assert
+            const root = mounted.container.firstElementChild?.firstElementChild
+            expect(root?.getAttribute("width")).toBe("10")
+            expect(root?.getAttribute("height")).toBe("10")
+            expect(root?.getAttribute("border")).toBe("true")
+            expect(text(mounted.container)).toContain("[ view: popup ]")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("scrolls the selected card vertically into view", async () => {
+        // Arrange
+        const tasks = [
+            makeTask({ id: "T-5001", title: "First card", status: "ready", updated_at: "2026-01-03T00:00:00Z" }),
+            makeTask({ id: "T-5002", title: "Second card", status: "ready", updated_at: "2026-01-02T00:00:00Z" }),
+            makeTask({ id: "T-5003", title: "Third card", status: "ready", updated_at: "2026-01-01T00:00:00Z" }),
+        ]
+        const harness = createHarness()
+        wireFullBoard(harness, { tasks })
+        const mounted = await mount(harness)
+        const scroller = mounted.container.querySelector<
+            Element & { width?: number; height?: number; scrollLeft?: number; scrollTop?: number }
+        >("scrollbox")
+        if (!scroller) throw new Error("missing board scrollbox")
+        scroller.width = undefined
+        scroller.height = 8
+        Object.defineProperty(scroller, "scrollLeft", { value: undefined, writable: true, configurable: true })
+        Object.defineProperty(scroller, "scrollTop", { value: undefined, writable: true, configurable: true })
+
+        try {
+            // Act
+            await command(harness, "oc-fleet.board.down").run()
+            await settle()
+
+            // Assert
+            expect(scroller.scrollTop).toBe(4)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("renders aligned metadata rows with section, status, and muted hierarchy", async () => {
+        // Arrange
+        const harness = createHarness({ width: 160, height: 40 })
+        wireFullBoard(harness, { tasks: [fullTask] })
+        const mounted = await mount(harness)
+
+        try {
+            // Act
+            await command(harness, "oc-fleet.board.open").run()
+            await settle()
+
+            // Assert
+            expect(findExactNth(mounted.container, "▌ Metadata", 0).getAttribute("fg")).toBe("#00ffff")
+            expect(findByText(mounted.container, "review · review 1/2").getAttribute("fg")).toBe("#c678dd")
+            expect(findByText(mounted.container, "  priority   P10").getAttribute("fg")).toBe("#ffffff")
+            expect(findByText(mounted.container, "  parent     T-0001 [ open ]").getAttribute("fg")).toBe("#00ffff")
+            expect(findByText(mounted.container, "  head       abcdef1234567890").getAttribute("fg")).toBe("#888888")
+            expect(findByText(mounted.container, "  touches    plugin/src/tui.tsx").getAttribute("fg")).toBe("#888888")
+            expect(text(mounted.container)).toContain("▌ Attachments (0)")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("renders keyboard hints for every board control in the footer", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness)
+
+        // Act
+        const mounted = await mount(harness)
+
+        try {
+            // Assert
+            const lines = textLines(mounted.container)
+            expect(lines).toContain("↑↓ task · ←→ lane · enter open · a actions")
+            expect(lines).toContain("r refresh/check again · / filter · v view · esc close")
+            expect(lines).toContain("t tick · p pause/resume · s sort · d direction · y sort sync")
+            expect(lines).toContain("l loop · c coordinator · click/wheel work")
+            expect(lines).toContain("/fleet maintenance · /fleet sync")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("renders keyboard hints for every detail attachment control", async () => {
+        // Arrange
+        const harness = createHarness({ width: 160, height: 40 })
+        wireFullBoard(harness)
+        const mounted = await mount(harness)
+
+        try {
+            // Act
+            await command(harness, "oc-fleet.board.open").run()
+            await settle()
+
+            // Assert
+            expect(textLines(mounted.container)).toContain(
+                "esc / backspace / b back · ↑↓ scroll · a actions · [ ] select attachment · u add · o open · x remove · wheel scroll",
+            )
         } finally {
             mounted.dispose()
         }
