@@ -111,6 +111,17 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: python3 scripts/check_dotnet_coverage.py artifacts/coverage
 
+      - name: Verify board app packaging script fixtures
+        if: matrix.os == 'ubuntu-latest'
+        run: python3 -m unittest apps/board-prototype/scripts/test_package.py
+
+      - name: Package and verify standalone board app for Linux
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          python3 apps/board-prototype/scripts/package.py \
+            --rids linux-x64 \
+            --output-dir artifacts/board-app
+
       - name: Verify the build did not modify tracked files
         run: |
           if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
