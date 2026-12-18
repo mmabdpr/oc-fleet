@@ -5,7 +5,7 @@
   "columns": [
     {
       "id": "backlog",
-      "width": 182,
+      "width": 161,
       "cardIds": [
         "T-0102",
         "T-0103",
@@ -14,7 +14,7 @@
     },
     {
       "id": "ready",
-      "width": 171,
+      "width": 161,
       "cardIds": [
         "T-0202",
         "T-0203",
@@ -23,27 +23,27 @@
     },
     {
       "id": "doing",
-      "width": 169,
+      "width": 161,
       "cardIds": []
     },
     {
       "id": "review",
-      "width": 176,
+      "width": 161,
       "cardIds": []
     },
     {
       "id": "blocked",
-      "width": 182,
+      "width": 161,
       "cardIds": []
     },
     {
       "id": "done",
-      "width": 165,
+      "width": 161,
       "cardIds": []
     },
     {
       "id": "cancelled",
-      "width": 193,
+      "width": 161,
       "cardIds": []
     }
   ],

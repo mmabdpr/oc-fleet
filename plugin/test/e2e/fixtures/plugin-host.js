@@ -60,19 +60,27 @@
         "status-danger": "#f87171",
     }
 
+    function styleWidth(value) {
+        if (value === "full") return "100%"
+        if (typeof value === "number" && Number.isFinite(value)) return `${value}px`
+        if (typeof value === "string" && /^\d+(?:\.\d+)?%$/.test(value)) return value
+        return undefined
+    }
+
     function applyLayout(el, props, kind) {
         const p = props || {}
         const s = el.style
         s.boxSizing = "border-box"
         s.minWidth = typeof p.minW === "number" ? `${p.minW}px` : "auto"
         s.flexShrink = p.shrink ? "1" : "0"
-        if (p.w === "full") s.width = "100%"
-        else if (typeof p.w === "number") s.width = `${p.w}px`
+        const width = styleWidth(p.w)
+        if (width !== undefined) s.width = width
         if (typeof p.grow === "number") s.flexGrow = String(p.grow)
+        if (p.h === "full") s.height = "100%"
+        else if (typeof p.h === "number" && Number.isFinite(p.h)) s.height = `${p.h}px`
         if (kind === "row" || kind === "col") {
             s.display = "flex"
             s.flexDirection = kind === "row" ? "row" : "column"
-            if (p.h === "full") s.height = "100%"
             if (typeof p.gap === "number") s.gap = `${p.gap}px`
             if (typeof p.pad === "number") s.padding = `${p.pad}px`
             if (p.border) s.border = "1px solid #444"
@@ -80,7 +88,9 @@
             if (p.clip) s.overflow = "hidden"
             if (p.scrollY) s.overflowY = "auto"
             if (p.wrap) s.flexWrap = "wrap"
-            if (p.align) s.alignItems = p.align === "center" ? "center" : "flex-start"
+            if (typeof p.align === "string") {
+                s.alignItems = p.align === "center" ? "center" : p.align === "start" ? "flex-start" : p.align === "end" ? "flex-end" : p.align
+            }
         }
         if (kind === "text") {
             s.whiteSpace = p.wrap ? "normal" : "nowrap"
@@ -88,6 +98,7 @@
             s.fontSize = `${typeof p.size === "number" ? p.size : 12}px`
             s.fontWeight = p.weight ? String(p.weight) : "400"
             s.color = TEXT_COLORS[p.color] || "#d0d0d0"
+            if (typeof p.textAlign === "string") s.textAlign = p.textAlign
         }
         if (kind === "button") {
             s.fontSize = p.size === "small" ? "12px" : "13px"
@@ -98,6 +109,7 @@
             s.color = "#e6e6e6"
             s.fontFamily = "inherit"
             if (p.pressed) s.background = "#2b4a6f"
+            if (p.loading) s.opacity = "0.65"
         }
     }
 

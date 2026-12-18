@@ -306,21 +306,36 @@ function findTuiBoxes(lines: readonly string[]): TuiBox[] {
     return boxes
 }
 
-function analyzePanelFrame(lines: readonly string[], violations: VisualViolation[]): void {
+function isCardBox(lines: readonly string[], box: TuiBox): boolean {
+    const top = lines[box.startRow]
+    return top[box.startCol - 1] === "│" && top[box.endCol + 1] === "│"
+}
+
+function analyzePanelFrame(lines: readonly string[], violations: VisualViolation[], expectCards: boolean): void {
     const push = (rule: string, key: string, message: string) => {
         violations.push({ rule, key, message })
     }
     const boxes = findTuiBoxes(lines)
-    const lanes = boxes.filter((box) => box.width === 34)
-    const cards = boxes.filter((box) => box.width === 32)
+    const lanes = boxes.filter((box) => !isCardBox(lines, box))
+    const cards = boxes.filter((box) => isCardBox(lines, box))
+    if (lanes.length === 0) {
+        push("missing-lane", "panel", "panel frame has no complete column lanes")
+    }
+    if (expectCards && cards.length === 0) {
+        push("missing-card", "panel", "populated panel frame has no complete card boxes")
+    }
+    const laneWidth = lanes.length > 0 ? lanes[0].width : 0
     for (const lane of lanes) {
         const key = `lane@${lane.startRow}`
+        if (lane.width !== laneWidth) {
+            push("clipped-column", key, `column width ${lane.width} does not match expected ${laneWidth}`)
+        }
         if (lane.brokenRows.length > 0) {
             push("clipped-column", key, "column border is overwritten or missing")
         }
         const header = lines[lane.startRow + 1]
         const inner = header.slice(lane.startCol + 1, lane.endCol)
-        if (inner.length !== 32 || inner[0] !== " " || inner[31] !== " ") {
+        if (inner.length !== lane.width - 2 || inner[0] !== " " || inner[inner.length - 1] !== " ") {
             push("clipped-column", key, "column header padding or border is clipped")
         } else if (!/^\S.*[↑↓].*\d+$/.test(inner.trim())) {
             push("clipped-column", key, "column header is clipped or incomplete")
@@ -328,12 +343,15 @@ function analyzePanelFrame(lines: readonly string[], violations: VisualViolation
     }
     for (const card of cards) {
         const key = `card@${card.startRow}`
+        if (card.width !== laneWidth - 2) {
+            push("card-spill", key, `card width ${card.width} does not match column geometry`)
+        }
         if (card.brokenRows.length > 0) {
             push("card-spill", key, "card border is overwritten or missing")
         }
         for (let row = card.startRow + 1; row < card.endRow; row += 1) {
             const inner = lines[row].slice(card.startCol + 1, card.endCol)
-            if (inner.length !== 30 || inner[0] !== " " || inner[29] !== " ") {
+            if (inner.length !== card.width - 2 || inner[0] !== " " || inner[inner.length - 1] !== " ") {
                 push("card-spill", key, "card content touches or spills past the card border")
                 break
             }
@@ -408,6 +426,7 @@ export type TuiLayoutOptions = {
     rows: number
     viewMode: "panel" | "popup"
     overlay?: boolean
+    expectCards?: boolean
 }
 
 /** Deterministic terminal layout assertions over a captured terminal frame. */
@@ -441,7 +460,7 @@ export function analyzeTuiLayout(frame: string, options: TuiLayoutOptions): Visu
         }
     }
     if (options.viewMode === "popup") analyzePopupFrame(lines, violations)
-    else analyzePanelFrame(lines, violations)
+    else analyzePanelFrame(lines, violations, options.expectCards === true)
     return violations
 }
 

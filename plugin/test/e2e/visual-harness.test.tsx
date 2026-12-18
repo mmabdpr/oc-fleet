@@ -10,6 +10,7 @@ import {
     GUI_GEOMETRY_EXPRESSION,
     normalizeTuiFrame,
     renderTerminalFrameSvg,
+    type TuiLayoutOptions,
     type VisualElement,
     type VisualGeometry,
     type VisualRect,
@@ -420,26 +421,59 @@ function cleanPopupFrame(): string {
     ].join("\n")
 }
 
+function brokenPanelFrame(): string {
+    const lines = cleanPanelFrame().split("\n")
+    lines[3] = "│Backlog            ↓ Changed 3 │"
+    lines[5] = `││${"x".repeat(30)}││`
+    lines[6] = "││ P30 · S/standard spills past the card border x"
+    return lines.join("\n")
+}
+
+function detachedCardFrame(): string {
+    return [
+        " Fleet board",
+        "",
+        laneTop(),
+        laneHeader(),
+        laneBottom(),
+        "",
+        cardTop(),
+        cardRow("T-0102  Backlog beta"),
+        cardBottom(),
+    ].join("\n")
+}
+
+const panelLayoutOptions: TuiLayoutOptions = { cols: 60, rows: 12, viewMode: "panel" }
+const popupLayoutOptions: TuiLayoutOptions = { cols: 60, rows: 5, viewMode: "popup" }
+
+const cleanTuiCases: Array<{ name: string; frame: string; options: TuiLayoutOptions }> = [
+    {
+        name: "panel",
+        frame: cleanPanelFrame(),
+        options: { cols: 60, rows: 12, viewMode: "panel", expectCards: true },
+    },
+    {
+        name: "popup",
+        frame: cleanPopupFrame(),
+        options: { cols: 60, rows: 8, viewMode: "popup" },
+    },
+    {
+        name: "overlay",
+        frame: cleanPanelFrame(),
+        options: { cols: 60, rows: 12, viewMode: "panel", overlay: true },
+    },
+]
+
 describe("TUI layout analyzer", () => {
-    it("accepts clean panel, popup, and overlay frames", () => {
+    it.each(cleanTuiCases)("accepts a clean $name frame", ({ frame, options }) => {
         // Arrange
-        const panel = cleanPanelFrame()
-        const popup = cleanPopupFrame()
+        const input = { frame, options }
 
         // Act
-        const panelViolations = analyzeTuiLayout(panel, { cols: 60, rows: 12, viewMode: "panel" })
-        const popupViolations = analyzeTuiLayout(popup, { cols: 60, rows: 8, viewMode: "popup" })
-        const overlayViolations = analyzeTuiLayout(panel, {
-            cols: 60,
-            rows: 12,
-            viewMode: "panel",
-            overlay: true,
-        })
+        const violations = analyzeTuiLayout(input.frame, input.options)
 
         // Assert
-        expect(panelViolations).toEqual([])
-        expect(popupViolations).toEqual([])
-        expect(overlayViolations).toEqual([])
+        expect(violations).toEqual([])
     })
 
     it("reports frame and row overflow before skipping overlay boxes", () => {
@@ -468,55 +502,61 @@ describe("TUI layout analyzer", () => {
         expect(violations.some((violation) => violation.rule === "border-overlap")).toBe(false)
     })
 
-    it("reports broken lane borders, clipped headers, and card spills", () => {
+    it.each([
+        {
+            name: "a broken lane border",
+            frame: brokenPanelFrame(),
+            expected: {
+                rule: "clipped-column",
+                key: "lane@2",
+                message: "column border is overwritten or missing",
+            },
+        },
+        {
+            name: "clipped lane header padding",
+            frame: brokenPanelFrame(),
+            expected: {
+                rule: "clipped-column",
+                key: "lane@2",
+                message: "column header padding or border is clipped",
+            },
+        },
+        {
+            name: "a broken card border",
+            frame: brokenPanelFrame(),
+            expected: {
+                rule: "card-spill",
+                key: "card@4",
+                message: "card border is overwritten or missing",
+            },
+        },
+        {
+            name: "card content spilling past its border",
+            frame: brokenPanelFrame(),
+            expected: {
+                rule: "card-spill",
+                key: "card@4",
+                message: "card content touches or spills past the card border",
+            },
+        },
+        {
+            name: "a card outside lane bounds",
+            frame: detachedCardFrame(),
+            expected: {
+                rule: "card-spill",
+                key: "card@6",
+                message: "card is outside the lane bounds",
+            },
+        },
+    ])("reports $name", ({ frame, expected }) => {
         // Arrange
-        const lines = cleanPanelFrame().split("\n")
-        lines[3] = "│Backlog            ↓ Changed 3 │"
-        lines[5] = `││${"x".repeat(30)}││`
-        lines[6] = "││ P30 · S/standard spills past the card border x"
-        const frame = lines.join("\n")
-        const cardOutside = [
-            " Fleet board",
-            "",
-            laneTop(),
-            laneHeader(),
-            laneBottom(),
-            "",
-            cardTop(),
-            cardRow("T-0102  Backlog beta"),
-            cardBottom(),
-        ].join("\n")
+        const input = { frame, options: panelLayoutOptions }
 
         // Act
-        const violations = analyzeTuiLayout(frame, { cols: 60, rows: 12, viewMode: "panel" })
-        const outsideViolations = analyzeTuiLayout(cardOutside, { cols: 60, rows: 12, viewMode: "panel" })
+        const violations = analyzeTuiLayout(input.frame, input.options)
 
         // Assert
-        expect(violations).toContainEqual({
-            rule: "clipped-column",
-            key: "lane@2",
-            message: "column border is overwritten or missing",
-        })
-        expect(violations).toContainEqual({
-            rule: "clipped-column",
-            key: "lane@2",
-            message: "column header padding or border is clipped",
-        })
-        expect(violations).toContainEqual({
-            rule: "card-spill",
-            key: "card@4",
-            message: "card border is overwritten or missing",
-        })
-        expect(violations).toContainEqual({
-            rule: "card-spill",
-            key: "card@4",
-            message: "card content touches or spills past the card border",
-        })
-        expect(outsideViolations).toContainEqual({
-            rule: "card-spill",
-            key: "card@6",
-            message: "card is outside the lane bounds",
-        })
+        expect(violations).toContainEqual(expected)
     })
 
     it("reports incomplete lane headers without a sort indicator or count", () => {
@@ -611,213 +651,499 @@ describe("TUI layout analyzer", () => {
         expect(violations.some((violation) => violation.key === "row-0")).toBe(false)
     })
 
-    it("reports missing popup borders and narrow boxes that are not popups", () => {
+    it.each([
+        {
+            name: "no popup box",
+            frame: ["plain terminal output", ""].join("\n"),
+            expected: {
+                rule: "popup-overflow",
+                key: "popup",
+                message: "popup border is missing",
+            },
+        },
+        {
+            name: "a missing popup bottom border",
+            frame: [
+                `${" ".repeat(30)}[ host panel: fullscreen ]`,
+                `   ┌${"─".repeat(48)}┐`,
+                `   │${" ".repeat(48)}│`,
+            ].join("\n"),
+            expected: {
+                rule: "popup-overflow",
+                key: "popup@1",
+                message: "popup bottom border is missing or overlapped",
+            },
+        },
+        {
+            name: "a missing popup border",
+            frame: [
+                `${" ".repeat(30)}[ host panel: fullscreen ]`,
+                `   ┌${"─".repeat(48)}┐`,
+                `   │${" ".repeat(48)}│`,
+            ].join("\n"),
+            expected: {
+                rule: "popup-overflow",
+                key: "popup",
+                message: "popup border is missing",
+            },
+        },
+        {
+            name: "a narrow box that is not a popup",
+            frame: ["┌────┐", "│    │", "└────┘"].join("\n"),
+            expected: {
+                rule: "popup-overflow",
+                key: "popup",
+                message: "popup border is missing",
+            },
+        },
+    ])("reports $name", ({ frame, expected }) => {
         // Arrange
-        const noBox = ["plain terminal output", ""].join("\n")
-        const noBottom = [
-            `${" ".repeat(30)}[ host panel: fullscreen ]`,
-            `   ┌${"─".repeat(48)}┐`,
-            `   │${" ".repeat(48)}│`,
-        ].join("\n")
-        const tooNarrow = ["┌────┐", "│    │", "└────┘"].join("\n")
+        const input = { frame, options: popupLayoutOptions }
 
         // Act
-        const noBoxViolations = analyzeTuiLayout(noBox, { cols: 60, rows: 5, viewMode: "popup" })
-        const noBottomViolations = analyzeTuiLayout(noBottom, { cols: 60, rows: 5, viewMode: "popup" })
-        const tooNarrowViolations = analyzeTuiLayout(tooNarrow, { cols: 60, rows: 5, viewMode: "popup" })
+        const violations = analyzeTuiLayout(input.frame, input.options)
 
         // Assert
-        expect(noBoxViolations).toContainEqual({
-            rule: "popup-overflow",
-            key: "popup",
-            message: "popup border is missing",
+        expect(violations).toContainEqual(expected)
+    })
+
+    it("reports a panel frame with no complete column lanes", () => {
+        // Arrange
+        const frame = ["plain terminal output", ""].join("\n")
+
+        // Act
+        const violations = analyzeTuiLayout(frame, panelLayoutOptions)
+
+        // Assert
+        expect(violations).toEqual([
+            {
+                rule: "missing-lane",
+                key: "panel",
+                message: "panel frame has no complete column lanes",
+            },
+        ])
+    })
+
+    it("reports a populated panel with no complete card boxes", () => {
+        // Arrange
+        const frame = [laneTop(), laneHeader(), laneBottom()].join("\n")
+
+        // Act
+        const violations = analyzeTuiLayout(frame, {
+            cols: 60,
+            rows: 12,
+            viewMode: "panel",
+            expectCards: true,
         })
-        expect(noBottomViolations).toContainEqual({
-            rule: "popup-overflow",
-            key: "popup@1",
-            message: "popup bottom border is missing or overlapped",
+
+        // Assert
+        expect(violations).toEqual([
+            {
+                rule: "missing-card",
+                key: "panel",
+                message: "populated panel frame has no complete card boxes",
+            },
+        ])
+    })
+
+    it("reports a column whose derived width differs from the other columns", () => {
+        // Arrange
+        const narrow = [`┌${"─".repeat(28)}┐`, `│ ${"Ready ↑ Changed 1".padEnd(26, " ")} │`, `└${"─".repeat(28)}┘`]
+        const frame = [laneTop(), laneHeader(), laneBottom(), ...narrow].join("\n")
+
+        // Act
+        const violations = analyzeTuiLayout(frame, panelLayoutOptions)
+
+        // Assert
+        expect(violations).toEqual([
+            {
+                rule: "clipped-column",
+                key: "lane@3",
+                message: "column width 30 does not match expected 34",
+            },
+        ])
+    })
+
+    it("reports a card whose derived width differs from its lane geometry", () => {
+        // Arrange
+        const frame = [
+            laneTop(),
+            laneHeader(),
+            `│┌${"─".repeat(28)}┐│`,
+            `││ ${"T-0102  Backlog beta".padEnd(26, " ").slice(0, 26)} ││`,
+            `││ ${"P30 · S/standard".padEnd(26, " ").slice(0, 26)} ││`,
+            `│└${"─".repeat(28)}┘│`,
+            laneBottom(),
+        ].join("\n")
+
+        // Act
+        const violations = analyzeTuiLayout(frame, panelLayoutOptions)
+
+        // Assert
+        expect(violations).toContainEqual({
+            rule: "card-spill",
+            key: "card@2",
+            message: "card width 30 does not match column geometry",
         })
-        expect(noBottomViolations).toContainEqual({
-            rule: "popup-overflow",
-            key: "popup",
-            message: "popup border is missing",
-        })
-        expect(tooNarrowViolations).toContainEqual({
-            rule: "popup-overflow",
-            key: "popup",
-            message: "popup border is missing",
-        })
+    })
+
+    it("reports a card without any complete column lane", () => {
+        // Arrange
+        const frame = [cardTop(), cardRow("T-0102  Backlog beta"), cardBottom()].join("\n")
+
+        // Act
+        const violations = analyzeTuiLayout(frame, panelLayoutOptions)
+
+        // Assert
+        expect(violations).toEqual([
+            {
+                rule: "missing-lane",
+                key: "panel",
+                message: "panel frame has no complete column lanes",
+            },
+            {
+                rule: "card-spill",
+                key: "card@0",
+                message: "card width 32 does not match column geometry",
+            },
+            {
+                rule: "card-spill",
+                key: "card@0",
+                message: "card is outside the lane bounds",
+            },
+        ])
     })
 })
 
 describe("visual artifacts and baselines", () => {
-    it("normalizes terminal frames and renders escaped SVG screenshots", () => {
+    it("normalizes terminal frames", () => {
         // Arrange
         const frame = 'a & b <c> "d"   \nsecond line\n\n\n'
 
         // Act
         const normalized = normalizeTuiFrame(frame)
-        const svg = renderTerminalFrameSvg(frame, { cols: 20, rows: 4 })
 
         // Assert
         expect(normalized).toBe('a & b <c> "d"\nsecond line')
-        expect(svg).toContain('width="192"')
-        expect(svg).toContain("a &amp; b &lt;c&gt; &quot;d&quot;")
-        expect(svg).toContain("second line")
     })
 
-    it("extracts a GUI baseline from panel or dialog geometry and element keys", () => {
+    it("renders terminal frames as escaped SVG screenshots", () => {
         // Arrange
-        const panel = geometry(cleanBoardGeometry())
-        const dialogElements = [
-            element("host-dialog-board", "div", box(0, 0, 623, 600)),
-            element("fleet-column-backlog", "col", box(20, 20, 280.4, 300), "host-dialog-board"),
-            element("fleet-card-T-0101", "col", box(30, 100, 260, 90), "fleet-column-backlog"),
-        ]
-        const detached = geometry([element("fleet-title", "text", box(0, 0, 10, 10))])
+        const frame = 'a & b <c> "d"   \nsecond line\n\n\n'
 
         // Act
-        const panelBaseline = guiLayoutBaseline("side", panel)
-        const dialogBaseline = guiLayoutBaseline("popup", geometry(dialogElements))
-        const detachedBaseline = guiLayoutBaseline("detached", detached)
+        const svg = renderTerminalFrameSvg(frame, { cols: 20, rows: 4 })
 
         // Assert
-        expect(panelBaseline.viewportWidth).toBe(1000)
-        expect(panelBaseline.panelWidth).toBe(623)
-        expect(panelBaseline.columns).toEqual([
-            { id: "backlog", width: 280, cardIds: ["T-0101"] },
-            { id: "ready", width: 280, cardIds: [] },
-        ])
-        expect(panelBaseline.keys).toContain("fleet-card-T-0101")
-        expect(dialogBaseline.panelWidth).toBe(623)
-        expect(dialogBaseline.columns[0].width).toBe(280)
-        expect(detachedBaseline.panelWidth).toBe(0)
-        expect(detachedBaseline.columns).toEqual([])
+        expect(svg).toBe(
+            [
+                '<svg xmlns="http://www.w3.org/2000/svg" width="192" height="96" viewBox="0 0 192 96">',
+                '<rect width="100%" height="100%" fill="#0b0f14"/>',
+                '<g fill="#d7dde5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14">',
+                '<text x="12" y="26" xml:space="preserve">a &amp; b &lt;c&gt; &quot;d&quot;</text>',
+                '<text x="12" y="44" xml:space="preserve">second line</text>',
+                "</g>",
+                "</svg>",
+                "",
+            ].join("\n"),
+        )
     })
 
-    it("compares GUI baselines with tolerance and reports every structural difference", () => {
-        // Arrange
-        const expected: GuiLayoutBaseline = {
+    it.each([
+        {
+            name: "panel geometry",
             scenario: "side",
-            viewportWidth: 1000,
-            panelWidth: 623,
-            columns: [
-                { id: "backlog", width: 280, cardIds: ["T-0102", "T-0101"] },
-                { id: "ready", width: 280, cardIds: [] },
-            ],
-            keys: ["fleet-column-backlog", "fleet-title"],
-        }
-        const tolerant: GuiLayoutBaseline = {
-            ...expected,
-            viewportWidth: 1001,
-            panelWidth: 624,
-            columns: [
-                { id: "backlog", width: 281, cardIds: ["T-0102", "T-0101"] },
-                { id: "ready", width: 279, cardIds: [] },
-            ],
-        }
-        const different: GuiLayoutBaseline = {
+            geometryUnderTest: geometry(cleanBoardGeometry()),
+            expected: {
+                scenario: "side",
+                viewportWidth: 1000,
+                panelWidth: 623,
+                columns: [
+                    { id: "backlog", width: 280, cardIds: ["T-0101"] },
+                    { id: "ready", width: 280, cardIds: [] },
+                ],
+                keys: [
+                    "fleet-card-T-0101",
+                    "fleet-card-title-T-0101",
+                    "fleet-column-backlog",
+                    "fleet-column-count-backlog",
+                    "fleet-column-count-ready",
+                    "fleet-column-header-backlog",
+                    "fleet-column-header-ready",
+                    "fleet-column-ready",
+                    "fleet-column-title-backlog",
+                    "fleet-column-title-ready",
+                    "fleet-columns",
+                    "fleet-panel",
+                    "fleet-sort-backlog",
+                    "fleet-title",
+                    "host-panel",
+                ],
+            },
+        },
+        {
+            name: "dialog geometry",
             scenario: "popup",
-            viewportWidth: 900,
-            panelWidth: 500,
-            columns: [
-                { id: "ready", width: 200, cardIds: ["T-0201"] },
-                { id: "doing", width: 200, cardIds: [] },
-                { id: "done", width: 200, cardIds: [] },
-            ],
-            keys: ["fleet-column-ready"],
-        }
-        const differentKeys: GuiLayoutBaseline = {
-            ...expected,
-            keys: ["fleet-column-backlog", "fleet-other"],
-        }
-        const shorterKeys: GuiLayoutBaseline = {
-            ...expected,
-            keys: ["fleet-column-backlog"],
-        }
+            geometryUnderTest: geometry([
+                element("host-dialog-board", "div", box(0, 0, 623, 600)),
+                element("fleet-column-backlog", "col", box(20, 20, 280.4, 300), "host-dialog-board"),
+                element("fleet-card-T-0101", "col", box(30, 100, 260, 90), "fleet-column-backlog"),
+            ]),
+            expected: {
+                scenario: "popup",
+                viewportWidth: 1000,
+                panelWidth: 623,
+                columns: [{ id: "backlog", width: 280, cardIds: ["T-0101"] }],
+                keys: ["fleet-card-T-0101", "fleet-column-backlog", "host-dialog-board"],
+            },
+        },
+        {
+            name: "detached geometry",
+            scenario: "detached",
+            geometryUnderTest: geometry([element("fleet-title", "text", box(0, 0, 10, 10))]),
+            expected: {
+                scenario: "detached",
+                viewportWidth: 1000,
+                panelWidth: 0,
+                columns: [],
+                keys: ["fleet-title"],
+            },
+        },
+    ])("extracts a GUI baseline from $name", ({ scenario, geometryUnderTest, expected }) => {
+        // Arrange
+        const input = { scenario, geometry: geometryUnderTest }
 
         // Act
-        const equalDiff = diffGuiBaseline(expected, expected, 1)
-        const tolerantDiff = diffGuiBaseline(expected, tolerant, 1)
-        const differentDiff = diffGuiBaseline(expected, different, 1)
-        const keyDiff = diffGuiBaseline(expected, differentKeys, 1)
-        const lengthDiff = diffGuiBaseline(expected, shorterKeys, 1)
+        const baseline = guiLayoutBaseline(input.scenario, input.geometry)
 
         // Assert
-        expect(equalDiff).toEqual([])
-        expect(tolerantDiff).toEqual([])
-        expect(differentDiff).toEqual([
-            "scenario differs: expected side, got popup",
-            "viewport width differs: expected 1000, got 900",
-            "panel width differs: expected 623, got 500",
-            "column count differs: expected 2, got 3",
-            "column 0 id differs: expected backlog, got ready",
-            "column backlog width differs: expected 280, got 200",
-            "column backlog cards differ: expected [T-0102, T-0101], got [T-0201]",
-            "column 1 id differs: expected ready, got doing",
-            "column ready width differs: expected 280, got 200",
-            "rendered element keys differ from the reviewed baseline",
-        ])
-        expect(keyDiff).toEqual(["rendered element keys differ from the reviewed baseline"])
-        expect(lengthDiff).toEqual(["rendered element keys differ from the reviewed baseline"])
+        expect(baseline).toEqual(expected)
     })
 
-    it("compares normalized TUI baselines line by line", () => {
+    const baseGuiBaseline: GuiLayoutBaseline = {
+        scenario: "side",
+        viewportWidth: 1000,
+        panelWidth: 623,
+        columns: [
+            { id: "backlog", width: 280, cardIds: ["T-0102", "T-0101"] },
+            { id: "ready", width: 280, cardIds: [] },
+        ],
+        keys: ["fleet-column-backlog", "fleet-title"],
+    }
+    const tolerantGuiBaseline: GuiLayoutBaseline = {
+        ...baseGuiBaseline,
+        viewportWidth: 1001,
+        panelWidth: 624,
+        columns: [
+            { id: "backlog", width: 281, cardIds: ["T-0102", "T-0101"] },
+            { id: "ready", width: 279, cardIds: [] },
+        ],
+    }
+    const differentGuiBaseline: GuiLayoutBaseline = {
+        scenario: "popup",
+        viewportWidth: 900,
+        panelWidth: 500,
+        columns: [
+            { id: "ready", width: 200, cardIds: ["T-0201"] },
+            { id: "doing", width: 200, cardIds: [] },
+            { id: "done", width: 200, cardIds: [] },
+        ],
+        keys: ["fleet-column-ready"],
+    }
+
+    it.each([
+        {
+            name: "identical baselines",
+            actual: baseGuiBaseline,
+            expectedDifferences: [],
+        },
+        {
+            name: "baselines within one pixel of tolerance",
+            actual: tolerantGuiBaseline,
+            expectedDifferences: [],
+        },
+        {
+            name: "baselines differing in every structural field",
+            actual: differentGuiBaseline,
+            expectedDifferences: [
+                "scenario differs: expected side, got popup",
+                "viewport width differs: expected 1000, got 900",
+                "panel width differs: expected 623, got 500",
+                "column count differs: expected 2, got 3",
+                "column 0 id differs: expected backlog, got ready",
+                "column backlog width differs: expected 280, got 200",
+                "column backlog cards differ: expected [T-0102, T-0101], got [T-0201]",
+                "column 1 id differs: expected ready, got doing",
+                "column ready width differs: expected 280, got 200",
+                "rendered element keys differ from the reviewed baseline",
+            ],
+        },
+        {
+            name: "baselines with the same key count but a changed key",
+            actual: { ...baseGuiBaseline, keys: ["fleet-column-backlog", "fleet-other"] },
+            expectedDifferences: ["rendered element keys differ from the reviewed baseline"],
+        },
+        {
+            name: "baselines with a shorter key list",
+            actual: { ...baseGuiBaseline, keys: ["fleet-column-backlog"] },
+            expectedDifferences: ["rendered element keys differ from the reviewed baseline"],
+        },
+    ])("compares GUI baselines: $name", ({ actual, expectedDifferences }) => {
         // Arrange
-        const expected = "line one\nline two"
-        const same = "line one   \nline two\n"
+        const input = { expected: baseGuiBaseline, actual, tolerance: 1 }
 
         // Act
-        const equalDiff = diffTuiBaseline(expected, same)
-        const shorterDiff = diffTuiBaseline("line one\nline two", "line one")
-        const longerDiff = diffTuiBaseline("line one", "line one\nline two\nline three")
-        const changedDiff = diffTuiBaseline("line one\nline two", "line one\nline changed")
+        const differences = diffGuiBaseline(input.expected, input.actual, input.tolerance)
 
         // Assert
-        expect(equalDiff).toEqual([])
-        expect(shorterDiff).toEqual(['line 2: expected "line two", got ""'])
-        expect(longerDiff).toEqual(['line 2: expected "", got "line two"', 'line 3: expected "", got "line three"'])
-        expect(changedDiff).toEqual(['line 2: expected "line two", got "line changed"'])
+        expect(differences).toEqual(expectedDifferences)
+    })
+
+    it.each([
+        {
+            name: "equal baselines after normalization",
+            expected: "line one\nline two",
+            actual: "line one   \nline two\n",
+            differences: [],
+        },
+        {
+            name: "a shorter actual frame",
+            expected: "line one\nline two",
+            actual: "line one",
+            differences: ['line 2: expected "line two", got ""'],
+        },
+        {
+            name: "a longer actual frame",
+            expected: "line one",
+            actual: "line one\nline two\nline three",
+            differences: ['line 2: expected "", got "line two"', 'line 3: expected "", got "line three"'],
+        },
+        {
+            name: "a changed line",
+            expected: "line one\nline two",
+            actual: "line one\nline changed",
+            differences: ['line 2: expected "line two", got "line changed"'],
+        },
+    ])("compares TUI baselines: $name", ({ expected, actual, differences }) => {
+        // Arrange
+        const input = { expected, actual }
+
+        // Act
+        const diff = diffTuiBaseline(input.expected, input.actual)
+
+        // Assert
+        expect(diff).toEqual(differences)
     })
 })
 
 describe("board fixture states", () => {
-    it("serves an empty board with zero counts", () => {
+    it("serves an empty board task list", () => {
         // Arrange
         const port = createBoardDataPort({ state: "empty" })
 
         // Act
-        const tasks = port.call("list") as unknown[]
-        const status = port.call("status") as { counts: Record<string, number> }
-        const stats = port.call("stats") as { total: number; blocked_reasons: Record<string, number> }
-        const shown = port.call("show", { id: "T-0101" })
+        const tasks = port.call("list")
 
         // Assert
         expect(tasks).toEqual([])
-        expect(status.counts.backlog).toBe(0)
-        expect(status.counts.ready).toBe(0)
-        expect(stats.total).toBe(0)
-        expect(stats.blocked_reasons).toEqual({})
+    })
+
+    it("serves empty board status counts", () => {
+        // Arrange
+        const port = createBoardDataPort({ state: "empty" })
+
+        // Act
+        const status = port.call("status")
+
+        // Assert
+        expect(status).toMatchObject({ counts: { backlog: 0, ready: 0 }, ready: [], blocked: [] })
+    })
+
+    it("serves empty board stats", () => {
+        // Arrange
+        const port = createBoardDataPort({ state: "empty" })
+
+        // Act
+        const stats = port.call("stats")
+
+        // Assert
+        expect(stats).toMatchObject({ total: 0, counts: {}, blocked_reasons: {} })
+    })
+
+    it("serves no board task for an empty show request", () => {
+        // Arrange
+        const port = createBoardDataPort({ state: "empty" })
+
+        // Act
+        const shown = port.call("show", { id: "T-0101" })
+
+        // Assert
         expect(shown).toBeUndefined()
     })
 
-    it("serves a blocked task and blocked reason for blocked layouts", () => {
+    it("serves all seven tasks for a blocked board fixture", () => {
         // Arrange
         const port = createBoardDataPort({ state: "blocked" })
 
         // Act
-        const tasks = port.call("list") as Array<{ id: string; blocked_reason?: string }>
-        const status = port.call("status") as { counts: Record<string, number>; blocked: Array<{ id: string }> }
-        const stats = port.call("stats") as { total: number; blocked_reasons: Record<string, number> }
-        const shown = port.call("show", { id: "T-0301" }) as { id: string; blocked_reason?: string }
+        const tasks = port.call("list") as unknown[]
 
         // Assert
         expect(tasks).toHaveLength(7)
-        expect(tasks.some((task) => task.id === "T-0301")).toBe(true)
-        expect(status.counts.blocked).toBe(1)
-        expect(status.blocked.map((task) => task.id)).toEqual(["T-0301"])
-        expect(stats.total).toBe(7)
-        expect(stats.blocked_reasons).toEqual({ "Waiting on review approval": 1 })
-        expect(shown.blocked_reason).toBe("Waiting on review approval")
+    })
+
+    it("serves the blocked task with its reason in the fixture list", () => {
+        // Arrange
+        const port = createBoardDataPort({ state: "blocked" })
+
+        // Act
+        const tasks = port.call("list")
+
+        // Assert
+        expect(tasks).toEqual(
+            expect.arrayContaining([
+                expect.objectContaining({
+                    id: "T-0301",
+                    status: "blocked",
+                    blocked_reason: "Waiting on review approval",
+                }),
+            ]),
+        )
+    })
+
+    it("serves blocked board status details", () => {
+        // Arrange
+        const port = createBoardDataPort({ state: "blocked" })
+
+        // Act
+        const status = port.call("status")
+
+        // Assert
+        expect(status).toMatchObject({ counts: { blocked: 1 }, blocked: [{ id: "T-0301" }] })
+    })
+
+    it("serves blocked board stats", () => {
+        // Arrange
+        const port = createBoardDataPort({ state: "blocked" })
+
+        // Act
+        const stats = port.call("stats")
+
+        // Assert
+        expect(stats).toMatchObject({
+            total: 7,
+            blocked_reasons: { "Waiting on review approval": 1 },
+        })
+    })
+
+    it("serves the blocked task detail for a show request", () => {
+        // Arrange
+        const port = createBoardDataPort({ state: "blocked" })
+
+        // Act
+        const shown = port.call("show", { id: "T-0301" })
+
+        // Assert
+        expect(shown).toMatchObject({ id: "T-0301", blocked_reason: "Waiting on review approval" })
     })
 })
