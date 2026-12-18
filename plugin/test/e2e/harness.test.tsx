@@ -1451,6 +1451,43 @@ describe("Desktop GUI browser executable resolution", () => {
         expect(executable).toBe("/custom/chrome")
     })
 
+    it("uses CHROME_PATH when OPENCODE_GUI_BROWSER is absent", () => {
+        // Arrange
+        const env = { CHROME_PATH: "/custom/chrome" }
+
+        // Act
+        const executable = findChromeExecutable("win32", env, (path) => path === "/custom/chrome")
+
+        // Assert
+        expect(executable).toBe("/custom/chrome")
+    })
+
+    it("prefers OPENCODE_GUI_BROWSER over CHROME_PATH when both exist", () => {
+        // Arrange
+        const env = { OPENCODE_GUI_BROWSER: "/custom/opencode-browser", CHROME_PATH: "/custom/chrome" }
+
+        // Act
+        const executable = findChromeExecutable(
+            "darwin",
+            env,
+            (path) => path === "/custom/opencode-browser" || path === "/custom/chrome",
+        )
+
+        // Assert
+        expect(executable).toBe("/custom/opencode-browser")
+    })
+
+    it("falls back to CHROME_PATH when OPENCODE_GUI_BROWSER does not exist", () => {
+        // Arrange
+        const env = { OPENCODE_GUI_BROWSER: "/missing/opencode-browser", CHROME_PATH: "/custom/chrome" }
+
+        // Act
+        const executable = findChromeExecutable("darwin", env, (path) => path === "/custom/chrome")
+
+        // Assert
+        expect(executable).toBe("/custom/chrome")
+    })
+
     it("falls back to platform candidates", () => {
         // Arrange
         const candidate = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
@@ -2211,6 +2248,7 @@ describe("Desktop GUI browser fixture host adapter contract", () => {
 
 const fakeBrowser = join(process.cwd(), "test/e2e/fixtures/fake-browser.cjs")
 const launchTestTimeout = 15000
+const launchHookTimeout = 45000
 
 function launchWithMode(mode: string, options: ChromeHostOptions = {}): Promise<DesktopGuiHost> {
     const previous = process.env.FAKE_BROWSER_MODE
@@ -2225,12 +2263,12 @@ describe("Desktop GUI browser adapter contract (fake CDP host)", () => {
     let host: DesktopGuiHost
 
     beforeAll(async () => {
+        // Omitting timeoutMs exercises the adapter's default launch budget.
         host = await launchWithMode("cdp-host", {
             executable: fakeBrowser,
-            timeoutMs: 5000,
             commandTimeoutMs: 5000,
         })
-    }, launchTestTimeout)
+    }, launchHookTimeout)
 
     afterAll(async () => {
         await host.close()
@@ -2407,6 +2445,55 @@ describe("Desktop GUI browser adapter contract (fake CDP host)", () => {
 
         // Assert
         await expect(press).rejects.toThrow("browser element not found: missing-key")
+    })
+
+    it("evaluates expressions in the page", async () => {
+        // Arrange
+        const expression = "globalThis.__fleetHost && globalThis.__fleetHost.ready === true"
+
+        // Act
+        const value = await host.evaluate<boolean>(expression)
+
+        // Assert
+        expect(value).toBe(true)
+    })
+
+    it("captures a PNG screenshot through CDP", async () => {
+        // Arrange
+        const expected = "iVBORw0KGgo="
+
+        // Act
+        const data = await host.screenshot()
+
+        // Assert
+        expect(data).toBe(expected)
+    })
+})
+
+describe("Desktop GUI browser screenshot failure contract", () => {
+    let host: DesktopGuiHost
+
+    beforeAll(async () => {
+        host = await launchWithMode("cdp-bad-screenshot", {
+            executable: fakeBrowser,
+            timeoutMs: 5000,
+            commandTimeoutMs: 5000,
+        })
+    }, launchTestTimeout)
+
+    afterAll(async () => {
+        await host.close()
+    })
+
+    it("rejects a screenshot response without PNG data", async () => {
+        // Arrange
+        const capture = () => host.screenshot()
+
+        // Act
+        const screenshot = capture()
+
+        // Assert
+        await expect(screenshot).rejects.toThrow("browser screenshot failed")
     })
 })
 
