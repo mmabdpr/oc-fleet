@@ -2103,6 +2103,7 @@ describe("Desktop GUI fixture host contract", () => {
 })
 
 type FixtureDialogService = {
+    Open(id: string, data?: Record<string, unknown>): void
     PromptAsync(options?: { title?: string; initial?: string; placeholder?: string }): Promise<string | null>
     ConfirmAsync(options?: { title?: string; body?: string; confirmLabel?: string }): Promise<boolean>
     AlertAsync(options?: { title?: string; body?: string }): Promise<void>
@@ -2125,6 +2126,7 @@ type FixtureHostWindow = {
         dialogId: string
         dialog: FixtureDialogService
         toast: FixtureToastService
+        dismissDialog: () => string | null
     }
 }
 
@@ -2238,6 +2240,79 @@ describe("Desktop GUI browser fixture host adapter contract", () => {
         // Assert
         expect(title).toBe("Sort Backlog")
         expect(dialogOpen).toBe(true)
+    })
+
+    it("dismisses the task detail dialog when the host dismisses it", async () => {
+        // Arrange
+        const fixture = await bootFixtureHost(server)
+        const open = (await waitForFixtureElement(
+            fixture.browser,
+            '[data-key="host-command-open"]',
+        )) as HTMLButtonElement
+        open.click()
+        const card = (await waitForFixtureElement(
+            fixture.browser,
+            '[data-key="fleet-card-T-0101"]',
+        )) as HTMLButtonElement
+        card.click()
+        await waitForFixtureElement(fixture.browser, '[data-key="host-dialog-task"]')
+        await waitForFixtureElement(fixture.browser, '[data-key="fleet-detail"]')
+        let dismissedId: string | null
+        let overlayPresent: boolean
+        let columnsPresent: boolean
+        try {
+            // Act
+            dismissedId = fixture.browser.__fleetHost!.dismissDialog()
+
+            // Observe
+            overlayPresent = fixture.browser.document.querySelector('[data-key="host-dialog-task"]') !== null
+            columnsPresent = fixture.browser.document.querySelector('[data-key="fleet-columns"]') !== null
+        } finally {
+            fixture.close()
+        }
+
+        // Assert
+        expect(dismissedId).toBe("task")
+        expect(overlayPresent).toBe(false)
+        expect(columnsPresent).toBe(true)
+    })
+
+    it("opens the task dialog without stale detail after host dismissal", async () => {
+        // Arrange
+        const fixture = await bootFixtureHost(server)
+        const open = (await waitForFixtureElement(
+            fixture.browser,
+            '[data-key="host-command-open"]',
+        )) as HTMLButtonElement
+        open.click()
+        const card = (await waitForFixtureElement(
+            fixture.browser,
+            '[data-key="fleet-card-T-0101"]',
+        )) as HTMLButtonElement
+        card.click()
+        await waitForFixtureElement(fixture.browser, '[data-key="host-dialog-task"]')
+        await waitForFixtureElement(fixture.browser, '[data-key="fleet-detail"]')
+        fixture.browser.__fleetHost!.dismissDialog()
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        let overlayPresent: boolean
+        let detailPresent: boolean
+        try {
+            // Act
+            fixture.browser.__fleetHost!.dialog.Open("task", {
+                sessionId: "ses_main",
+                directory: "/repo",
+            })
+
+            // Observe
+            overlayPresent = fixture.browser.document.querySelector('[data-key="host-dialog-task"]') !== null
+            detailPresent = fixture.browser.document.querySelector('[data-key="fleet-detail"]') !== null
+        } finally {
+            fixture.close()
+        }
+
+        // Assert
+        expect(overlayPresent).toBe(true)
+        expect(detailPresent).toBe(false)
     })
 
     it("resolves a prompt dialog with the current input value", async () => {

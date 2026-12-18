@@ -4,7 +4,7 @@
 // code renders only the projected board read model and forwards user events to
 // controller handlers; it never reads storage or mutates board state.
 
-const DEFAULT_LAYOUT = Object.freeze({ columnsPerRow: 2, columnWidth: "48%", gap: 8, width: 0 })
+const DEFAULT_LAYOUT = Object.freeze({ columnWidth: 230, gap: 8, width: 0 })
 
 function layoutOf(model) {
     return model.layout || DEFAULT_LAYOUT
@@ -194,9 +194,45 @@ function columnNode(ui, view, column, handlers, layout) {
                 },
                 [
                     txt(ui, `fleet-card-id-${item.id}`, item.id, 12, "text-base", { weight: 600 }),
-                    txt(ui, `fleet-card-size-${item.id}`, item.size, 11, "text-weak"),
-                    txt(ui, `fleet-card-risk-${item.id}`, item.risk, 11, item.riskColor),
-                    txt(ui, `fleet-card-priority-${item.id}`, item.priority, 11, "text-base"),
+                    ui.row(
+                        {
+                            key: `fleet-card-badge-size-${item.id}`,
+                            minW: 0,
+                            shrink: true,
+                            gap: 0,
+                            pad: 2,
+                            border: "border-weak",
+                            radius: 3,
+                            align: "center",
+                        },
+                        [txt(ui, `fleet-card-size-${item.id}`, item.size, 10, "text-weak")],
+                    ),
+                    ui.row(
+                        {
+                            key: `fleet-card-badge-risk-${item.id}`,
+                            minW: 0,
+                            shrink: true,
+                            gap: 0,
+                            pad: 2,
+                            border: "border-weak",
+                            radius: 3,
+                            align: "center",
+                        },
+                        [txt(ui, `fleet-card-risk-${item.id}`, item.risk, 10, item.riskColor)],
+                    ),
+                    ui.row(
+                        {
+                            key: `fleet-card-badge-priority-${item.id}`,
+                            minW: 0,
+                            shrink: true,
+                            gap: 0,
+                            pad: 2,
+                            border: "border-weak",
+                            radius: 3,
+                            align: "center",
+                        },
+                        [txt(ui, `fleet-card-priority-${item.id}`, item.priority, 10, "text-base")],
+                    ),
                 ],
             ),
             blockTxt(ui, `fleet-card-title-${item.id}`, item.title, 13, "text-base", { weight: 600 }),
@@ -228,8 +264,8 @@ function columnNode(ui, view, column, handlers, layout) {
         {
             key: `fleet-column-${column.id}`,
             w: layout.columnWidth,
-            minW: 0,
-            shrink: true,
+            minW: layout.columnWidth,
+            shrink: false,
             clip: true,
             gap: 6,
             pad: 8,
@@ -250,7 +286,8 @@ function columnsNode(ui, view, model, handlers) {
             shrink: true,
             gap: layout.gap,
             align: "start",
-            wrap: true,
+            clip: true,
+            scrollX: true,
         },
         model.columns.map((column) => columnNode(ui, view, column, handlers, layout)),
     )
@@ -441,7 +478,9 @@ function detailNode(ui, view, detail, handlers) {
     ]
     if (detail.loading) children.push(blockTxt(ui, "fleet-detail-loading", "Loading task…", 12, "text-weak"))
     if (detail.error) children.push(blockTxt(ui, "fleet-detail-error", detail.error, 12, "status-danger"))
-    if (detail.statusLine) children.push(blockTxt(ui, "fleet-detail-status", detail.statusLine, 12, "text-base"))
+    if (detail.statusLine) {
+        children.push(blockTxt(ui, "fleet-detail-status", detail.statusLine, 12, detail.statusColor))
+    }
     if (detail.reviewSummary) {
         children.push(blockTxt(ui, "fleet-detail-review-summary", detail.reviewSummary, 12, "text-weak"))
     }
@@ -595,7 +634,6 @@ function renderBoard(ui, view, model, handlers) {
             ...statusLines(ui, view, model, handlers),
         ]
         if (model.missing) children.push(missingNode(ui, model))
-        else if (model.detail) children.push(detailNode(ui, view, model.detail, handlers))
         else if (model.rules) children.push(rulesNode(ui, view, model.rules, handlers))
         else {
             children.push(sortControlsRow(ui, view, model, handlers))
@@ -619,4 +657,9 @@ function renderBoard(ui, view, model, handlers) {
     })
 }
 
-module.exports = { renderBoard }
+function renderTaskDetail(ui, view, model, handlers) {
+    if (!model.detail) return null
+    return view.Memo("fleet-task-detail", model.version, () => detailNode(ui, view, model.detail, handlers))
+}
+
+module.exports = { renderBoard, renderTaskDetail }

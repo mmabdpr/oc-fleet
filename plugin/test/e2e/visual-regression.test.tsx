@@ -106,6 +106,17 @@ async function captureGui(
     return { geometry, screenshotBase64 }
 }
 
+async function waitForGuiText(host: DesktopGuiHost, key: string, expected: string): Promise<void> {
+    const deadline = Date.now() + 5000
+    let last = ""
+    while (Date.now() < deadline) {
+        last = (await host.exists(key)) ? await host.text(key) : ""
+        if (last === expected) return
+        await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+    throw new Error(`browser text mismatch for ${key}: expected ${expected}, got ${last}`)
+}
+
 type TuiCaptureOptions = {
     cols: number
     rows: number
@@ -283,7 +294,7 @@ describe("Desktop Fleet GUI visual layout regression", () => {
     )
 
     it(
-        "captures the 500px mobile placement as a full-width single column without layout violations",
+        "captures the 500px mobile placement with fixed-width horizontally scrollable columns",
         async () => {
             // Arrange
             const url = `${populatedServer.url}/?mode=side&width=500&placement=mobile`
@@ -296,8 +307,18 @@ describe("Desktop Fleet GUI visual layout regression", () => {
             expect(await narrowHost.attribute("host-panel", "data-width")).toBe("500")
             const backlogBox = await narrowHost.rect("fleet-column-backlog")
             const readyBox = await narrowHost.rect("fleet-column-ready")
-            expect(backlogBox.width).toBeGreaterThan(400)
-            expect(readyBox.y).toBeGreaterThan(backlogBox.y)
+            expect(backlogBox.width).toBeCloseTo(230, 0)
+            expect(readyBox.width).toBeCloseTo(230, 0)
+            expect(Math.abs(readyBox.y - backlogBox.y)).toBeLessThanOrEqual(1)
+            expect(readyBox.x).toBeGreaterThan(backlogBox.x)
+            const scroller = await narrowHost.evaluate<{ overflowX: string; scrollWidth: number; clientWidth: number }>(
+                `(() => {
+                    const row = document.querySelector('[data-key="fleet-columns"]')
+                    return { overflowX: getComputedStyle(row).overflowX, scrollWidth: row.scrollWidth, clientWidth: row.clientWidth }
+                })()`,
+            )
+            expect(scroller.overflowX).toBe("auto")
+            expect(scroller.scrollWidth).toBeGreaterThan(scroller.clientWidth)
             await expectGuiBaseline("gui-mobile", capture)
         },
         TEST_TIMEOUT_MS,
@@ -329,6 +350,57 @@ describe("Desktop Fleet GUI visual layout regression", () => {
 
             // Assert
             await expectGuiBaseline("gui-inbox-popup", capture)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures the side panel with a task detail overlay without layout violations",
+        async () => {
+            // Arrange
+            const url = `${populatedServer.url}/?mode=side`
+
+            // Act
+            const capture = await captureGui(wideHost, url, ["fleet-title", "fleet-card-T-0101"], async (host) => {
+                await host.clickKey("fleet-card-T-0101")
+                await host.waitForKey("host-dialog-task")
+                await host.waitForKey("fleet-detail-title")
+                await waitForGuiText(host, "fleet-detail-title", "Backlog alpha")
+            })
+
+            // Assert
+            expect(await wideHost.text("fleet-detail-title")).toBe("Backlog alpha")
+            expect(await wideHost.exists("fleet-columns")).toBe(true)
+            expect(await wideHost.exists("host-dialog-task-frame")).toBe(true)
+            await expectGuiBaseline("gui-side-task-detail", capture)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures the Inbox popup with a task detail overlay without layout violations",
+        async () => {
+            // Arrange
+            const url = `${populatedServer.url}/?mode=inbox&width=360`
+
+            // Act
+            const capture = await captureGui(
+                narrowHost,
+                url,
+                ["host-dialog-board", "fleet-card-T-0101"],
+                async (host) => {
+                    await host.clickKey("fleet-card-T-0101")
+                    await host.waitForKey("host-dialog-task")
+                    await host.waitForKey("fleet-detail-title")
+                    await waitForGuiText(host, "fleet-detail-title", "Backlog alpha")
+                },
+            )
+
+            // Assert
+            expect(await narrowHost.exists("host-dialog-board")).toBe(false)
+            expect(await narrowHost.exists("fleet-columns")).toBe(false)
+            expect(await narrowHost.exists("host-dialog-task")).toBe(true)
+            await expectGuiBaseline("gui-inbox-task-detail", capture)
         },
         TEST_TIMEOUT_MS,
     )
