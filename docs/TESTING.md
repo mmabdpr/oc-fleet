@@ -631,26 +631,29 @@ completeness check (which fails when an expected file is absent from the merged
 report) covers the hand-written product code under `plugin/src` and `plugin/gui`,
 which are the source roots listed in `plugin/scripts/coverage-merge.mjs`. The
 Vitest suite also executes the hand-written harness modules under
-`plugin/test/e2e/harness/` and the owned `plugin/test/e2e/fixtures/socket-peer.ts`
+`plugin/test/e2e/harness/` (including the visual layout analyzer and baseline
+comparison modules) and the owned `plugin/test/e2e/fixtures/socket-peer.ts`
 adapter, so those files appear in the merged report and must reach 100% on every
 metric under the same per-file check. The subprocess fixture
 `plugin/test/e2e/fixtures/tui-host.tsx` runs inside a spawned Bun process; Bun
 does not emit V8 coverage for a spawned script, and the fixture is test-only
 rather than product code, so it is outside the metric coverage report. Its
 behavior is exercised by the real-terminal integration tests, and it is checked
-by the typecheck, lint, and formatting gates. The browser-side fixtures
-`plugin/test/e2e/fixtures/plugin-host.js` and `plugin-host.html`, and the
-spawned `plugin/test/e2e/fixtures/fake-browser.cjs` process double, are
-test-only fixtures executed by the browser or subprocess rather than imported
-into the Vitest module graph; their observable contracts are covered by harness
-contract tests and real-browser workflow tests, and they are checked by the
-lint gate (with `tui-host.tsx` also typechecked and format-checked). The
-generated vendored host bundle
-and its build inputs under `plugin/test/e2e/fixtures/opencode-host/` (`host.js`,
-`host-entry.jsx`, `slot-provider.jsx`, and `build.mjs`) are generated or
-test-build inputs rather than hand-written product code and are outside the
-metric coverage report. The product-code coverage floor is unaffected by these
-boundaries.
+by the typecheck, lint, and formatting gates. The browser fixture scripts
+`plugin/test/e2e/fixtures/plugin-host.js` and
+`plugin/test/e2e/fixtures/fake-browser.cjs` are test-only adapters exercised
+through harness contract tests and real browser interaction and workflow tests,
+and checked by the lint gate, but they are plain JavaScript/CJS files outside
+the typecheck and formatting gates. The static browser fixture page
+`plugin/test/e2e/fixtures/plugin-host.html` and the visual baselines,
+screenshots, and seeded broken-frame data under `plugin/test/e2e/visual/` are
+test data rather than product code; they are read or served by the visual tests
+but are not checked by the typecheck, lint, or formatting gates. The generated
+vendored host bundle and its build inputs under
+`plugin/test/e2e/fixtures/opencode-host/` (`host.js`, `host-entry.jsx`,
+`slot-provider.jsx`, and `build.mjs`) are generated or test-build inputs rather
+than hand-written product code and are outside the metric coverage report. The
+product-code coverage floor is unaffected by these boundaries.
 
 Platform scope: the full real-terminal OpenTUI fixture suites in
 `tui-interaction.test.tsx` and `tui-workflow.test.tsx` are scoped to macOS and
@@ -678,6 +681,7 @@ npm run format:check
 npm run test
 npm run test:e2e
 npm run test:jsx
+npm run test:visual
 npm run test:coverage
 npm run build:gui
 ```
@@ -686,11 +690,14 @@ npm run build:gui
 real-terminal and real Desktop GUI integration tests, including the
 end-to-end click-through workflow suite. `npm run test:jsx` also runs every
 `test/**/*.test.tsx` file, including `test/e2e`, and `npm run test:coverage`
-runs the same Vitest suite as part of the coverage gate. The plugin CI job
-invokes the same gates, including `npm run test:jsx` and
-`npm run test:coverage`, so the real-terminal, Desktop GUI interaction, and
-workflow tests run automatically in CI without a separate workflow; the Desktop
-GUI suites need a Chrome or Chromium executable (or `OPENCODE_GUI_BROWSER`).
+runs the same Vitest suite as part of the coverage gate. `npm run test:visual`
+runs the visual/layout regression gate described below and the same visual
+tests also run under `npm run test:e2e`, `npm run test:jsx`, and
+`npm run test:coverage`. The plugin CI job invokes both `npm run test:jsx` and
+`npm run test:coverage`, so the real-terminal, Desktop GUI interaction,
+workflow, and visual/layout regression tests run automatically in CI without a
+separate workflow; the Desktop GUI suites need a Chrome or Chromium executable
+(or `OPENCODE_GUI_BROWSER`).
 
 ## End-to-end click-through UI workflow suite
 
@@ -831,6 +838,174 @@ and `npm run build:gui`. Desktop workflows require Chrome or Chromium (or
 collaboration tests still run. Workflow tests are classified as true
 external-boundary integration tests; their deterministic fixture ports and
 contract cases back the assertions without mocking unowned host APIs.
+
+## Automated visual and layout regression checks
+
+The visual/layout regression gate catches the class of defects that interaction
+tests do not: horizontal overflow, clipped or cut-off columns and headers, card
+text spilling outside card borders, overlapping controls or text, and broken
+layout geometry at representative panel and terminal sizes. It captures real
+rendered frames and screenshots for both the OpenCode Desktop Fleet GUI and the
+Fleet TUI, runs deterministic geometry assertions, and compares reviewed
+baselines. It uses isolated browser profiles and fixture host adapters only; it
+never asks the user to change OpenCode's Interface layout or edits
+`drafts.sqlite`.
+
+### Harness and fixtures
+
+- `plugin/test/e2e/harness/visual-layout.ts` owns the deterministic layout
+  analyzers and review-artifact rendering. `GUI_GEOMETRY_EXPRESSION` runs in
+  the real browser page and records element rectangles, scroll/client sizes, and
+  ancestor keys. `analyzeGuiLayout` checks document and container horizontal
+  overflow, viewport overflow, clipped columns and headers, card bounds and
+  text spill, column/card overlap, and overlapping leaf controls/text.
+  `analyzeTuiLayout` parses the captured terminal frame and checks row bounds,
+  lane and card box borders and padding, lane header integrity, popup border and
+  footer overlap, and content rendered outside the popup. `normalizeTuiFrame`
+  makes terminal text snapshots diffable, and `renderTerminalFrameSvg` renders
+  a captured terminal frame as a standalone reviewable SVG image.
+- `plugin/test/e2e/harness/visual-baseline.ts` extracts the platform-tolerant
+  GUI layout fingerprint (scenario, viewport width, container width, column
+  widths and card order, and sorted rendered element keys) and compares GUI and
+  TUI baselines.
+- `plugin/test/e2e/visual-regression.test.tsx` contains the true
+  external-boundary visual checks. The Desktop GUI scenarios drive the actual
+  packaged `plugin/gui` modules in a real Chromium-family browser through the
+  owned `DesktopGuiHost` adapter and capture PNG screenshots through CDP. The
+  TUI scenarios launch the real OpenTUI host fixture through the real PTY and
+  capture the rendered terminal frame. `visual-harness.test.tsx` contains the
+  state-based unit and contract tests for the analyzers, baseline diffing, SVG
+  rendering, and fixture board states.
+- `plugin/test/e2e/fixtures/plugin-host.js` maps the `@opencode/ui` layout
+  props used by the packaged GUI to browser layout styles: `"full"` and numeric
+  pixel widths and heights, percentage widths such as the fallback two-column
+  `"48%"` column width, `minW`, `shrink`, `grow`, `gap`, `pad`, `border`,
+  `radius`, `clip`, `scrollY`, `wrap`, `align`, text properties including
+  `textAlign`, and button variant, pressed, and loading styles. It passes the
+  requested panel width and placement into the panel, and supports
+  deterministic fixture states through query parameters:
+  `mode=side|popup|inbox|no-session|error`, `width=<px>` (default 623),
+  `placement=mobile`, `state=loading|error`, and `layout=broken` for the seeded
+  broken-layout regression fixture. The fixture emulates browser CSS box layout
+  for the packaged view's layout props; it does not measure host fonts, so font
+  metrics and text height are intentionally excluded from baseline geometry.
+  Presentational props not used by the packaged GUI are ignored.
+  `plugin/test/e2e/fixtures/tui-host.tsx` reads `TUI_HOST_STATE`
+  (`populated`, `empty`, `loading`, `error`, or `blocked`) and serves
+  deterministic board data through the owned board data port.
+- `plugin/test/e2e/harness/board-data.ts` owns the deterministic fixture data:
+  populated tasks, an empty board, and a blocked board with a blocked reason.
+  The real host fixtures never touch the user's board, OpenCode layout, or
+  `drafts.sqlite`.
+
+### Covered scenarios and assertions
+
+The Desktop GUI scenarios capture screenshots and geometry at the side panel
+width (~623px) in populated, empty, loading, error, and blocked states plus an
+open sort choices dialog. The narrow 360px side panel, 360px mobile placement,
+wide popup dialog (~623px), and narrow Inbox popup (~360px, without a session
+tab) are each covered in the populated state only. The seeded broken GUI fixture
+uses the side layout with `layout=broken` and is asserted directly rather than
+compared to a baseline. The TUI scenarios capture the 150x45 populated panel,
+empty, loading, error, and blocked states, and the open sort dialog; the narrow
+80x50 panel and the 150x45 popup view are covered in the populated state only.
+
+Geometry thresholds are deterministic and platform tolerant:
+
+- GUI layout assertions use `LAYOUT_TOLERANCE_PX = 1` CSS pixel for subpixel
+  rounding and platform font metrics. Font-dependent heights and exact text
+  widths are not compared across platforms; column widths, container widths,
+  card order, and element keys are compared within the documented tolerance.
+  The browser fixture emulates the packaged view's layout props (including
+  percentage and computed numeric column widths), so reviewed column widths and
+  baselines are driven by CSS layout rules rather than system font
+  measurements.
+- TUI assertions operate on terminal cells and require complete lane/card boxes
+  to preserve their borders and inner padding. Lane and card widths are derived
+  from the captured boxes rather than hardcoded: complete lanes must agree with
+  the first lane's width and header geometry, complete cards must match the
+  lane's inner width and stay inside the lane, and populated/blocked panel
+  captures must contain at least one complete lane and card box so an empty
+  analysis cannot pass. The board columns live in a horizontal scrollbox, so a
+  lane clipped at the viewport edge is expected horizontal scrolling; every
+  fully visible lane and card is validated. The open sort dialog is an
+  intentional modal overlay, so its frame check verifies row bounds without
+  treating the overlay occlusion as a layout defect.
+
+### Reviewed baselines and screenshots
+
+Reviewed baselines live under `plugin/test/e2e/visual/baselines/`:
+
+- `gui/<scenario>.json` holds the reviewed GUI layout fingerprint compared with
+  the 1px tolerance.
+- `tui/<scenario>.txt` holds the normalized terminal frame snapshot compared
+  line by line.
+- `screenshots/gui/<scenario>.png` holds the reviewed PNG screenshot captured
+  from the real browser.
+- `screenshots/tui/<scenario>.svg` holds the reviewed SVG rendering of the
+  captured terminal frame.
+
+The screenshots are reviewable visual artifacts. A reviewer (human or agent)
+can inspect both the GUI PNGs and TUI SVGs to judge hierarchy, spacing,
+alignment, contrast, wrapping, clipping, overflow, overlap, and affordance
+clarity in addition to the deterministic geometry assertions. Every normal gate
+run and every update run writes fresh screenshots, geometry reports, and
+normalized frames to the gitignored `plugin/test/e2e/visual/artifacts/`
+directory before layout and baseline assertions run, so even a failing capture
+can be inspected locally without modifying tracked files.
+
+### Seeded broken-layout regression fixtures
+
+The gate is proven against seeded broken layouts:
+
+- The Desktop GUI fixture supports `?layout=broken`, which applies the seeded
+  pre-fix failure mode to the real rendered plugin: non-wrapping columns,
+  fixed-width columns that exceed the panel, and card titles that overflow their
+  card box. The visual test asserts that `analyzeGuiLayout` reports
+  `horizontal-overflow` and `card-spill` for this fixture. If a future change
+  removes the real layout constraints, the normal populated scenarios fail the
+  same assertions.
+- `plugin/test/e2e/visual/fixtures/broken-tui-panel.txt` and
+  `broken-tui-popup.txt` contain seeded broken terminal frames with card text
+  spilling past card borders, a clipped lane header/border, footer text
+  overlapping a popup border, and content rendered outside the popup. The
+  visual tests assert that `analyzeTuiLayout` reports `clipped-column`,
+  `card-spill`, `border-overlap`, and `popup-overflow`.
+
+### Running the visual gate and updating baselines
+
+Run the visual/layout regression gate from `plugin/`:
+
+```sh
+cd plugin
+npm run test:visual
+```
+
+The same tests run as part of `npm run test:e2e`, `npm run test:jsx`, and
+`npm run test:coverage`, and therefore run in the plugin CI job. The Desktop GUI
+scenarios require a Chrome or Chromium executable (or `OPENCODE_GUI_BROWSER`);
+the TUI scenarios require macOS or Linux via `supportsRealTerminalHost` and
+skip on unsupported platforms while the analyzer unit/contract tests still run.
+
+When a layout or visual change is intentional, update and review the baselines
+from `plugin/`:
+
+```sh
+cd plugin
+npm run test:visual:update
+```
+
+The command rewrites the reviewed GUI fingerprints, TUI text snapshots, and
+screenshot artifacts under `plugin/test/e2e/visual/baselines/`; the tests enable
+update mode when npm reports the `test:visual:update` lifecycle event or when
+`VISUAL_UPDATE=1` is set (for example
+`VISUAL_UPDATE=1 npx vitest run test/e2e/visual-regression.test.tsx`). Review
+the refreshed PNG and SVG screenshots and the baseline diffs for visual quality
+and design correctness before committing them together with the layout change.
+Never update baselines to hide a layout violation: if the deterministic layout
+assertions fail, fix the layout first, then update the reviewed baselines. After
+committing, run `npm run test:visual` without the update trigger and confirm it
+passes without modifying tracked files.
 
 ## Primary sources
 
