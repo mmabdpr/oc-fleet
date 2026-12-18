@@ -454,11 +454,13 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         var number = DeliveryNumber(record);
         var publicText = PublicDelivery.Compose(task, _config, DeliveryConfigText());
 
-        // Reused requests are rewritten before the merge so the squash subject
-        // and the published body both come from the sanitized text. The
-        // reconcile also moves the request onto the override base when one was
-        // set directly on the record without a Deliver rerun; otherwise it
-        // keeps the recorded base, matching the remote.
+        // Reused requests are reconciled before the merge: a missing or dirty
+        // title or body is rewritten from the sanitized text while a clean
+        // maintainer-edited field is preserved, and the squash subject is the
+        // resolved public title. The reconcile also moves the request onto the
+        // override base when one was set directly on the record without a
+        // Deliver rerun; otherwise it keeps the recorded base, matching the
+        // remote.
         var targetBase = DeliveryMergePolicy.TargetBase(record);
         var reconciled = ReconcileExistingDelivery(record.Provider, record, publicText, targetBase);
         record = reconciled.Record;
@@ -954,7 +956,12 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             && !string.Equals(existing.BaseBranch, targetBase, StringComparison.Ordinal);
         if (!rewriteTitle && !rewriteBody && !changeBase)
         {
-            return (existing with { BaseBranch = targetBase }, published);
+            return (existing with
+            {
+                BaseBranch = targetBase,
+                RequestTitle = published.Title,
+                RequestBody = published.Body,
+            }, published);
         }
 
         var id = number.ToString(CultureInfo.InvariantCulture);
@@ -990,9 +997,14 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
                 "delivery_unsafe");
         }
 
-        // The provider now serves the edited base, so callers must not keep
-        // merging against the stale recorded base.
-        return (existing with { BaseBranch = targetBase }, published);
+        // The provider now serves the edited base and reconciled public text,
+        // so callers must not keep merging against stale recorded values.
+        return (existing with
+        {
+            BaseBranch = targetBase,
+            RequestTitle = published.Title,
+            RequestBody = published.Body,
+        }, published);
     }
 
     /// <summary>

@@ -27,6 +27,16 @@ public static class PublicDelivery
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
     /// <summary>
+    /// The legacy generated Changes template instruction, from its opening
+    /// phrase through the closing parenthesis and colon when present. Matching
+    /// ignores letter case so provider text carrying a case variant is still
+    /// treated as dirty and removed from generated titles.
+    /// </summary>
+    private static readonly Regex LegacyInstruction = new(
+        Regex.Escape(LegacyChangesInstruction) + @"[^)\r\n]*\)?:?",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    /// <summary>
     /// Absolute local paths, including home, temporary, workspace, application,
     /// system, and Windows drive or UNC paths.
     /// </summary>
@@ -166,15 +176,19 @@ public static class PublicDelivery
             return false;
         }
 
-        return !text.Contains(Redaction, StringComparison.OrdinalIgnoreCase)
-            && !text.Contains(LegacyChangesInstruction, StringComparison.Ordinal)
+        return !Placeholder.IsMatch(text)
+            && !LegacyInstruction.IsMatch(text)
             && Matches(text, sensitive).Count == 0;
     }
 
-    /// <summary>Remove internal values instead of publishing a placeholder.</summary>
+    /// <summary>
+    /// Remove literal placeholder markers, the legacy template instruction,
+    /// and internal values instead of publishing them.
+    /// </summary>
     private static string RemoveInternal(string text, IEnumerable<string> sensitive)
     {
         var value = Placeholder.Replace(text, string.Empty);
+        value = LegacyInstruction.Replace(value, string.Empty);
         value = ApplyPatterns(value, null, remove: true);
         value = ProviderModel.Replace(
             value,

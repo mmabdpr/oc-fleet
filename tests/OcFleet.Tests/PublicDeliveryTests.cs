@@ -43,12 +43,15 @@ public sealed class PublicDeliveryTests
     [Theory]
     [InlineData("[redacted]")]
     [InlineData("[REDACTED]")]
+    [InlineData("[Redacted]")]
     [InlineData("<redacted>")]
+    [InlineData("<REDACTED>")]
+    [InlineData("<Redacted>")]
     public void ComposeRemovesLiteralPlaceholdersFromTheTitleAndBody(string placeholder)
     {
         // Arrange
         var task = MakeTask(
-            title: "T-0270: Find and fix the source of " + placeholder
+            title: "T-0001: Find and fix the source of " + placeholder
                     + " artifacts in commit messages and PR text");
 
         // Act
@@ -66,6 +69,29 @@ public sealed class PublicDeliveryTests
         Assert.Empty(PublicDelivery.Matches(text.Title));
     }
 
+    // Test kind: state-based unit test. The legacy intended-touches template
+    // instruction in a task title is stripped in any letter case instead of
+    // being published verbatim.
+    [Theory]
+    [InlineData("T-0001: fix delivery Intended touches (not a final diff; the delivered diff may include different files): text")]
+    [InlineData("T-0001: fix delivery intended touches (NOT A FINAL DIFF): text")]
+    public void ComposeRemovesTheLegacyTemplateInstructionFromTheTitle(string title)
+    {
+        // Arrange
+        var task = MakeTask(title: title);
+
+        // Act
+        var text = PublicDelivery.Compose(task);
+
+        // Assert
+        Assert.Equal("chore: fix delivery text", text.Title);
+        Assert.DoesNotContain("Intended touches", text.Title, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("not a final diff", text.Title, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Intended touches", text.Body, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("not a final diff", text.Body, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(PublicDelivery.Matches(text.Title));
+    }
+
     // Test kind: state-based unit test. The clean-text check decides whether
     // an existing request field may be preserved across delivery operations.
     [Theory]
@@ -73,9 +99,15 @@ public sealed class PublicDeliveryTests
     [InlineData("", false)]
     [InlineData("   ", false)]
     [InlineData("clean public text", true)]
+    [InlineData("clean prose about intended touches", true)]
     [InlineData("title with [redacted] marker", false)]
     [InlineData("title with [REDACTED] marker", false)]
+    [InlineData("title with [Redacted] marker", false)]
+    [InlineData("title with <redacted> marker", false)]
+    [InlineData("title with <REDACTED> marker", false)]
+    [InlineData("title with <Redacted> marker", false)]
     [InlineData("## Changes\nIntended touches (not a final diff; the delivered diff may include different files):", false)]
+    [InlineData("## Changes\nintended touches (NOT A FINAL DIFF; the delivered diff may include different files):", false)]
     [InlineData("title with T-0042", false)]
     public void IsCleanPublicTextRejectsMissingPlaceholdersTemplateTextAndInternalValues(
         string? text,
@@ -299,6 +331,10 @@ public sealed class PublicDeliveryTests
                 ".fleet/config.json",
                 @"C:\Users\researcher\project\file.cs",
                 "[redacted]",
+                "[Redacted]",
+                "<redacted>",
+                "<REDACTED>",
+                "Intended touches (not a final diff)",
             ]);
 
         // Act
@@ -310,7 +346,9 @@ public sealed class PublicDeliveryTests
         Assert.DoesNotContain("T-0042", text.Body, StringComparison.Ordinal);
         Assert.DoesNotContain(".fleet", text.Body, StringComparison.Ordinal);
         Assert.DoesNotContain("researcher", text.Body, StringComparison.Ordinal);
-        Assert.DoesNotContain(PublicDelivery.Redaction, text.Body, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("redacted", text.Body, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Intended touches", text.Body, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("not a final diff", text.Body, StringComparison.OrdinalIgnoreCase);
     }
 
     // Test kind: state-based unit test.

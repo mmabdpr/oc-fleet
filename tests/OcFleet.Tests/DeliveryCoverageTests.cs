@@ -450,7 +450,48 @@ public sealed class DeliveryCoverageTests
         if (dirtyBody)
         {
             Assert.Contains("- src/feature.cs", edit, StringComparison.Ordinal);
+            Assert.Contains("## Summary\n\nchore: delivery coverage", edit, StringComparison.Ordinal);
+            if (!dirtyTitle)
+            {
+                Assert.DoesNotContain("--title", edit, StringComparison.Ordinal);
+                Assert.DoesNotContain("## Summary\n\n" + cleanTitle, edit, StringComparison.Ordinal);
+            }
         }
+    }
+
+    // Test kind: contract fixture for reused request text carrying any literal
+    // placeholder form in any letter case. Such text is not clean public text
+    // and both fields are replaced with freshly composed public text.
+    [Theory]
+    [InlineData("[Redacted]")]
+    [InlineData("<redacted>")]
+    [InlineData("<REDACTED>")]
+    public void DeliverRewritesExistingRequestContainingAnyPlaceholderForm(string placeholder)
+    {
+        // Arrange
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree, touches: ["src/feature.cs"]);
+        Script(
+            harness.Process,
+            Ok(GithubFind(
+                42,
+                baseBranch: "main",
+                title: "fix(delivery): keep " + placeholder + " out",
+                body: "## Summary\n\nClean body with " + placeholder)),
+            Ok());
+
+        // Act
+        var record = harness.Board.Deliver(id);
+
+        // Assert
+        Assert.Equal(42, record.PullRequestNumber);
+        var edit = Assert.Single(
+            harness.Process.ProviderCalls,
+            call => call.Contains("gh pr edit 42", StringComparison.Ordinal));
+        Assert.Contains("--title chore: delivery coverage", edit, StringComparison.Ordinal);
+        Assert.Contains("--body", edit, StringComparison.Ordinal);
+        Assert.Contains("- src/feature.cs", edit, StringComparison.Ordinal);
+        Assert.DoesNotContain("redacted", edit, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -2300,25 +2341,73 @@ public sealed class DeliveryCoverageTests
         Assert.DoesNotContain("Intended touches", merge, StringComparison.Ordinal);
     }
 
-    // Test kind: contract fixture for merge rewrite of dirty generated text.
-    // A request still carrying a placeholder or legacy template is rewritten
-    // with clean public text before the squash merge.
+    // Test kind: contract fixture for merge with a clean retained title and a
+    // dirty body. Only the body is regenerated, its Summary uses the freshly
+    // composed title, and the squash subject uses the preserved clean title.
     [Fact]
-    public void MergeDeliveryRewritesDirtyPlaceholderTextAndUsesCleanSquashSubject()
+    public void MergeDeliveryPreservesCleanTitleWhenBodyIsRewritten()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree, headSha: null, touches: ["src/feature.cs"]);
+        _ = harness.Store.Save(Delivery(id, review: "fleet_approved"));
+        const string title = "fix(delivery): preserve clean public text";
+        const string freshBody = "## Summary\n\nchore: delivery coverage";
+        Script(
+            harness.Process,
+            Ok(GithubView(
+                statusCheckRollup: new object[] { Check("SUCCESS") },
+                reviewDecision: "APPROVED",
+                title: title,
+                body: "## Summary\n\nOld body with <redacted>")),
+            Ok(),
+            Ok(),
+            Ok(GithubView(state: "MERGED", title: title, body: freshBody)));
+
+        // Act
+        var task = harness.Board.MergeDelivery(id);
+
+        // Assert
+        Assert.Equal(TaskStatus.Done, task.Status);
+        var edit = Assert.Single(
+            harness.Process.ProviderCalls,
+            call => call.Contains("gh pr edit 7", StringComparison.Ordinal));
+        Assert.DoesNotContain("--title", edit, StringComparison.Ordinal);
+        Assert.Contains("--body", edit, StringComparison.Ordinal);
+        Assert.Contains(freshBody, edit, StringComparison.Ordinal);
+        Assert.Contains("- src/feature.cs", edit, StringComparison.Ordinal);
+        Assert.DoesNotContain("redacted", edit, StringComparison.OrdinalIgnoreCase);
+        var merge = Assert.Single(
+            harness.Process.ProviderCalls,
+            call => call.Contains("gh pr merge 7", StringComparison.Ordinal));
+        Assert.Contains("--subject " + title, merge, StringComparison.Ordinal);
+        Assert.DoesNotContain("--subject chore: delivery coverage", merge, StringComparison.Ordinal);
+    }
+
+    // Test kind: contract fixture for merge rewrite of dirty generated text.
+    // A request still carrying any placeholder form or the legacy template is
+    // rewritten with clean public text before the squash merge.
+    [Theory]
+    [InlineData("[redacted]")]
+    [InlineData("<redacted>")]
+    [InlineData("<REDACTED>")]
+    public void MergeDeliveryRewritesDirtyPlaceholderTextAndUsesCleanSquashSubject(string placeholder)
     {
         // Arrange
         using var harness = new Harness();
         var id = harness.NewTask(
             harness.Worktree,
             headSha: null,
-            title: "T-0001: Find and fix the source of [redacted] artifacts in commit messages and PR text");
+            title: "T-0001: Find and fix the source of " + placeholder
+                   + " artifacts in commit messages and PR text");
         _ = harness.Store.Save(Delivery(id, review: "fleet_approved"));
         Script(
             harness.Process,
             Ok(GithubView(
                 statusCheckRollup: new object[] { Check("SUCCESS") },
                 reviewDecision: "APPROVED",
-                title: "chore: Find and fix the source of [redacted] artifacts in commit messages and PR text",
+                title: "chore: Find and fix the source of " + placeholder
+                       + " artifacts in commit messages and PR text",
                 body: "## Changes\nIntended touches (not a final diff; the delivered diff may include different files):")),
             Ok(),
             Ok(),
@@ -2338,8 +2427,8 @@ public sealed class DeliveryCoverageTests
             "chore: Find and fix the source of artifacts in commit messages and PR text",
             edit,
             StringComparison.Ordinal);
-        Assert.DoesNotContain("[redacted]", edit, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("Intended touches", edit, StringComparison.Ordinal);
+        Assert.DoesNotContain("redacted", edit, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Intended touches", edit, StringComparison.OrdinalIgnoreCase);
         var merge = Assert.Single(
             harness.Process.ProviderCalls,
             call => call.Contains("gh pr merge 7", StringComparison.Ordinal));
@@ -2347,7 +2436,8 @@ public sealed class DeliveryCoverageTests
             "--subject chore: Find and fix the source of artifacts in commit messages and PR text",
             merge,
             StringComparison.Ordinal);
-        Assert.DoesNotContain("[redacted]", merge, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("redacted", merge, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Intended touches", merge, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
