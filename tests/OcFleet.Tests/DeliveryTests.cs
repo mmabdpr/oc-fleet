@@ -17,22 +17,61 @@ public sealed class DeliveryTests
     }
 
     [Fact]
-    public void CommitSubjectStripsTaskIdsAndInternalMetadata()
+    public void CommitSubjectStripsTaskIdsAndKeepsProductWords()
     {
-        var subject = FleetValues.CommitSubject("T-0012: Fix fleet board worktree output for T-0013");
-        Assert.Equal("chore: Fix output", subject);
+        // Arrange
+        const string title = "T-0012: Fix fleet board worktree output for T-0013";
+
+        // Act
+        var subject = FleetValues.CommitSubject(title);
+
+        // Assert
+        Assert.Equal("chore: Fix fleet board worktree output", subject);
         Assert.DoesNotContain("T-", subject, StringComparison.Ordinal);
-        Assert.DoesNotContain("fleet", subject, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("board", subject, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("worktree", subject, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("fleet board worktree", subject, StringComparison.Ordinal);
+        Assert.DoesNotContain("[redacted]", subject, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("T-0099:")]
+    public void CommitSubjectFallsBackToAConventionalSummary(string title)
+    {
+        // Arrange
+        var input = title;
+
+        // Act
+        var subject = FleetValues.CommitSubject(input);
+
+        // Assert
+        Assert.Equal("chore: update repository", subject);
     }
 
     [Fact]
-    public void CommitSubjectFallsBackToAConventionalSummary()
+    public void CommitSubjectPreservesOrdinaryProductWords()
     {
-        Assert.Equal("chore: update repository", FleetValues.CommitSubject(""));
-        Assert.Equal("chore: update repository", FleetValues.CommitSubject("T-0099: fleet board"));
-        Assert.True(FleetValues.CommitSubject("Fix " + new string('x', 200)).Length <= 100);
+        // Arrange
+        const string title = "T-0099: fleet board sync";
+
+        // Act
+        var subject = FleetValues.CommitSubject(title);
+
+        // Assert
+        Assert.Equal("chore: fleet board sync", subject);
+        Assert.DoesNotContain("[redacted]", subject, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CommitSubjectCapsLongTitlesAtTheSubjectWidth()
+    {
+        // Arrange
+        var title = "Fix " + new string('x', 200);
+
+        // Act
+        var subject = FleetValues.CommitSubject(title);
+
+        // Assert
+        Assert.True(subject.Length <= 100);
     }
 
     [Fact]
@@ -47,17 +86,33 @@ public sealed class DeliveryTests
     }
 
     [Fact]
-    public void CommitMessageKeepsProductConventionalCommitAndStripsFleetMetadata()
+    public void CommitMessageKeepsProductConventionalCommitAndStripsTaskMetadata()
     {
-        var message = FleetValues.CommitMessage(
-            "T-0012: Fix fleet board worktree output for T-0013",
-            "#24");
+        // Arrange
+        const string title = "T-0012: Fix fleet board worktree output for T-0013";
 
-        Assert.Equal("chore: Fix output (#24)", message);
+        // Act
+        var message = FleetValues.CommitMessage(title, "#24");
+
+        // Assert
+        Assert.Equal("chore: Fix fleet board worktree output (#24)", message);
         Assert.DoesNotContain("T-", message, StringComparison.Ordinal);
-        Assert.DoesNotContain("fleet", message, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("board", message, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("worktree", message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("fleet board worktree", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("[redacted]", message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CommitMessageKeepsDescriptiveBoardAndFleetWording()
+    {
+        // Arrange
+        const string title = "chore: add board columns to the fleet UI";
+
+        // Act
+        var message = FleetValues.CommitMessage(title, "#24");
+
+        // Assert
+        Assert.Equal("chore: add board columns to the fleet UI (#24)", message);
+        Assert.DoesNotContain("[redacted]", message, StringComparison.Ordinal);
     }
 
     [Fact]

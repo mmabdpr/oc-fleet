@@ -227,10 +227,14 @@ Only these are **S1** and justify `BLOCK`:
   composition root, when the task declares a `Boundary:`;
 - a fabricated co-author, sign-off, or other invented identity in the commit
   history;
-- a commit message that is not a Conventional Commit, or that contains a fleet
-  task ID, the word `fleet`, board/status references, worktree paths, or other
-  local/internal process metadata. A linked remote issue reference such as
-  `Refs #24` is allowed and must not be blocked;
+- a commit message that is not a Conventional Commit, fails to describe the
+  product change, or contains a placeholder such as `[redacted]`; a commit
+  message that contains task IDs, `fleet/` branch names, `.fleet` or worktree
+  paths, session or model identifiers, or other local/internal process
+  metadata. Ordinary product words such as board, fleet, worktree, and kanban
+  are allowed when they describe the change; never replace descriptive words
+  with placeholders such as `[redacted]`. A linked remote issue reference such
+  as `Refs #24` is allowed and must not be blocked;
 - a security, data-loss, or corruption risk;
 - code that cannot work or cannot be implemented as written.
 

@@ -185,10 +185,13 @@ the product, negotiate scope, delegate, push, or ask the user.
 - Write **Conventional Commits** product messages, not board metadata. Use
   `type(scope): imperative summary` (for example
   `fix(site): reject colliding output paths`); add a short body explaining why
-  and how it was tested when useful. Never put fleet task IDs (`T-0012`), the
-  word `fleet`, kanban/board/status references, worktree paths, or any other
-  local/internal process metadata in the subject or body. The task ID belongs
-  on the board, not in product history.
+  and how it was tested when useful. Describe the product change in plain
+  language. Ordinary product words such as board, fleet, worktree, and kanban
+  are allowed when they describe the change; never replace descriptive words
+  with placeholders such as `[redacted]`. Never put task IDs (`T-0012`),
+  `fleet/` branch names, `.fleet` or worktree paths, session or model
+  identifiers, or any other local/internal process metadata in the subject or
+  body. The task ID belongs on the board, not in product history.
 - When the task is linked to a GitHub/GitLab issue through board sync (the task
   payload includes `sync_reference`), append that remote issue reference to the
   end of each commit message, for example a final `Refs #24` line or

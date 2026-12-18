@@ -50,13 +50,18 @@ generates `plugin/dist/gui-experimental.cjs`, commit the regenerated file.
 - Commit messages and pull request titles must follow
   [Conventional Commits](https://www.conventionalcommits.org/), for example
   `fix(plugin): handle an expired engine lease` or `docs: add contributing guide`.
+- Describe the product change in plain language. Ordinary product words such as
+  board, fleet, worktree, and kanban are allowed when they describe the change;
+  never replace descriptive words with placeholders such as `[redacted]`.
 - Keep commits focused. Do not mix formatting-only changes with behavior changes.
 - Pull request bodies use four sections: **Summary**, **Changes**,
   **Verification**, and **Risk**. The repository template provides the structure.
-- Do not include task identifiers, board references, worktree paths, or other
-  internal process metadata in commits, pull request titles, or pull request
-  bodies.
-- Do not add secrets, tokens, credentials, or private machine paths.
+- Do not include task IDs, `fleet/` branch names, `.fleet` or worktree paths,
+  session or model identifiers, or other internal process metadata in commits,
+  pull request titles, or pull request bodies.
+- Do not add secrets, tokens, credentials, or private machine paths, or
+  fabricated `Co-authored-by`, `Signed-off-by`, or invented bot/person identity
+  trailers.
 
 ### Pull request title rule
 

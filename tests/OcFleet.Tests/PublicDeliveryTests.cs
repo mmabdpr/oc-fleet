@@ -83,14 +83,56 @@ public sealed class PublicDeliveryTests
     [InlineData("T-0042")]
     [InlineData("fleet/T-0042")]
     [InlineData("see .fleet/worktrees/T-0042")]
-    [InlineData("worktree lease checkpoint kanban board")]
+    [InlineData("task-42")]
+    [InlineData("board-7")]
+    [InlineData("fleet-12")]
     [InlineData("model: provider-alpha/artifact#tag-a")]
     public void RedactRemovesEveryCoveredInternalValue(string input)
     {
-        var redacted = PublicDelivery.Redact(input);
+        // Arrange
+        var text = input;
 
+        // Act
+        var redacted = PublicDelivery.Redact(text);
+
+        // Assert
         Assert.Contains(PublicDelivery.Redaction, redacted, StringComparison.Ordinal);
         Assert.Empty(PublicDelivery.Matches(redacted));
+    }
+
+    [Theory]
+    [InlineData("fleet board worktree kanban checkpoint lease")]
+    [InlineData("chore: add board columns to the fleet UI")]
+    [InlineData("docs: explain worktree and kanban settings for the board")]
+    public void RedactKeepsOrdinaryProductWordsInProse(string input)
+    {
+        // Arrange
+        var text = input;
+
+        // Act
+        var redacted = PublicDelivery.Redact(text);
+
+        // Assert
+        Assert.Equal(text, redacted);
+        Assert.Empty(PublicDelivery.Matches(text));
+    }
+
+    [Theory]
+    [InlineData("chore: add board columns to the fleet UI")]
+    [InlineData("fix(ui): show checkpoint and lease status on the board")]
+    [InlineData("docs: describe worktree and kanban settings")]
+    public void ComposeKeepsOrdinaryProductWordsInTheTitle(string title)
+    {
+        // Arrange
+        var task = MakeTask(title: title);
+
+        // Act
+        var text = PublicDelivery.Compose(task);
+
+        // Assert
+        Assert.Equal(title, text.Title);
+        Assert.DoesNotContain(PublicDelivery.Redaction, text.Title, StringComparison.Ordinal);
+        Assert.Empty(PublicDelivery.Matches(text.Title));
     }
 
     [Fact]
@@ -207,11 +249,17 @@ public sealed class PublicDeliveryTests
     [InlineData("config/fleet.example.json,")]
     [InlineData("docs/fleet-guide.md")]
     [InlineData("docs/fleet/guide.md")]
+    [InlineData("docs/fleet/guide.md!")]
     [InlineData("plugin/fleet-tools")]
     public void RedactKeepsPathComponentsThatContainProcessWords(string path)
     {
-        var redacted = PublicDelivery.Redact(path);
+        // Arrange
+        var text = path;
 
+        // Act
+        var redacted = PublicDelivery.Redact(text);
+
+        // Assert
         Assert.Equal(path, redacted);
         Assert.Empty(PublicDelivery.Matches(path));
     }
@@ -219,10 +267,16 @@ public sealed class PublicDeliveryTests
     [Theory]
     [InlineData("fleet/release-notes.md", "[redacted]")]
     [InlineData("branch fleet/feature-notes.md is stale", "branch [redacted] is stale")]
+    [InlineData("see x/fleet/notes here", "see x/[redacted] here")]
     public void RedactRemovesFleetPrefixedBranchLikeTokens(string input, string expected)
     {
-        var redacted = PublicDelivery.Redact(input);
+        // Arrange
+        var text = input;
 
+        // Act
+        var redacted = PublicDelivery.Redact(text);
+
+        // Assert
         Assert.Equal(expected, redacted);
         Assert.Empty(PublicDelivery.Matches(redacted));
     }
@@ -295,11 +349,16 @@ public sealed class PublicDeliveryTests
     [Fact]
     public void ComposeStripsALeadingTaskPrefixBeforeRedactingAndSanitizing()
     {
+        // Arrange
+        var task = MakeTask(title: "T-0042: raise artifact-name for delivery");
+
+        // Act
         var text = PublicDelivery.Compose(
-            MakeTask(title: "T-0042: raise artifact-name for delivery"),
+            task,
             new FleetConfig(),
             """{"review_models":{"alpha":"artifact-name"}}""");
 
+        // Assert
         Assert.Equal("chore: raise [redacted] for delivery", text.Title);
         Assert.Contains(PublicDelivery.Redaction, text.Title, StringComparison.Ordinal);
         Assert.DoesNotContain("artifact-name", text.Title, StringComparison.Ordinal);
@@ -387,15 +446,46 @@ public sealed class PublicDeliveryTests
     }
 
     [Fact]
-    public void RequireSafeRejectsInternalValuesAndAllowsCleanText()
+    public void RequireSafeRejectsInternalValues()
     {
-        var error = Assert.Throws<FleetException>(
-            () => PublicDelivery.RequireSafe("pull request body", "fleet/T-0042"));
+        // Arrange
+        const string internalText = "fleet/T-0042";
 
+        // Act
+        var error = Assert.Throws<FleetException>(
+            () => PublicDelivery.RequireSafe("pull request body", internalText));
+
+        // Assert
         Assert.Equal("delivery_unsafe", error.Code);
         Assert.Contains("pull request body", error.Message, StringComparison.Ordinal);
-        Assert.Equal("clean text", PublicDelivery.RequireSafe("body", "clean text"));
-        Assert.Equal(string.Empty, PublicDelivery.RequireSafe("body", null));
+    }
+
+    [Theory]
+    [InlineData("clean text")]
+    [InlineData(null)]
+    public void RequireSafeAllowsCleanText(string? text)
+    {
+        // Arrange
+        var input = text;
+
+        // Act
+        var safe = PublicDelivery.RequireSafe("body", input);
+
+        // Assert
+        Assert.Equal(text ?? string.Empty, safe);
+    }
+
+    [Fact]
+    public void RequireSafeAllowsDescriptiveOrdinaryWords()
+    {
+        // Arrange
+        const string text = "chore: add board columns to the fleet UI";
+
+        // Act
+        var safe = PublicDelivery.RequireSafe("pull request title", text);
+
+        // Assert
+        Assert.Equal(text, safe);
     }
 
     private static string RepositoryRoot()

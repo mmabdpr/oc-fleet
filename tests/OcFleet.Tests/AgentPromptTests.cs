@@ -14,6 +14,9 @@ public sealed class AgentPromptTests
     private const string BoundaryStart = "<!-- root-agent-boundary:start -->";
     private const string BoundaryEnd = "<!-- root-agent-boundary:end -->";
     private static readonly string[] RootAgentPromptPaths = ["agents/fleet.md", "agents/fleet-loop.md"];
+    private const string OrdinaryWordsGuidance =
+        "ordinary product words such as board, fleet, worktree, and kanban are allowed when they describe the change; "
+        + "never replace descriptive words with placeholders such as `[redacted]`";
     private static readonly string[] ForbiddenLatitudePhrases =
     [
         "may act directly whenever that is faster, safer, or necessary",
@@ -293,6 +296,102 @@ public sealed class AgentPromptTests
 
         Assert.True(File.Exists(Path.Combine(harness.PluginDirectory, "package.json")));
         AssertNoTransientLeftovers(harness.Home);
+    }
+
+    [Theory]
+    [InlineData("agents/fleet.md")]
+    [InlineData("agents/fleet-loop.md")]
+    [InlineData("agents/fleet-worker.md")]
+    [InlineData("agents/fleet-reviewer.md")]
+    [InlineData("agents/fleet-verifier.md")]
+    [InlineData("CHARTER.md")]
+    [InlineData("CONTRIBUTING.md")]
+    [InlineData("README.md")]
+    [InlineData("docs/DELIVERY.md")]
+    [InlineData(".github/pull_request_template.md")]
+    public void CommitGuidanceAllowsOrdinaryProductWordsAndForbidsPlaceholders(string relativePath)
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), relativePath);
+
+        // Act
+        var guidance = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Contains(OrdinaryWordsGuidance, guidance, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("task IDs", guidance, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("fleet/", guidance, StringComparison.Ordinal);
+        Assert.Contains(".fleet", guidance, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("agents/fleet.md")]
+    [InlineData("agents/fleet-loop.md")]
+    [InlineData("agents/fleet-worker.md")]
+    [InlineData("agents/fleet-reviewer.md")]
+    [InlineData("agents/fleet-verifier.md")]
+    [InlineData("CHARTER.md")]
+    [InlineData("CONTRIBUTING.md")]
+    [InlineData("README.md")]
+    [InlineData("docs/DELIVERY.md")]
+    [InlineData(".github/pull_request_template.md")]
+    public void CommitGuidanceDoesNotBanOrdinaryProductWords(string relativePath)
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), relativePath);
+        string[] overBroadPhrases =
+        [
+            "the word `fleet`",
+            "must not mention fleet",
+            "board/status references",
+            "task/board/worktree metadata",
+        ];
+
+        // Act
+        var guidance = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        foreach (var phrase in overBroadPhrases)
+        {
+            Assert.DoesNotContain(phrase, guidance, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    [Theory]
+    [InlineData("agents/fleet.md")]
+    [InlineData("agents/fleet-loop.md")]
+    [InlineData("agents/fleet-worker.md")]
+    [InlineData("CHARTER.md")]
+    [InlineData("CONTRIBUTING.md")]
+    public void CommitGuidanceStillForbidsFabricatedIdentityTrailers(string relativePath)
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), relativePath);
+
+        // Act
+        var guidance = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Contains("Co-authored-by", guidance, StringComparison.Ordinal);
+        Assert.Contains("Signed-off-by", guidance, StringComparison.Ordinal);
+        Assert.Contains("fabricated", guidance, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("agents/fleet-reviewer.md")]
+    [InlineData("agents/fleet-verifier.md")]
+    public void ReviewCommitGuidanceStillBlocksFabricatedIdentityTrailers(string relativePath)
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), relativePath);
+
+        // Act
+        var guidance = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Contains("fabricated", guidance, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("co-author", guidance, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("sign-off", guidance, StringComparison.OrdinalIgnoreCase);
     }
 
     private static string RepositoryRoot()

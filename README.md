@@ -41,8 +41,11 @@ requests. Do not push implementation directly to `main`.
 
 Commits and pull request titles use [Conventional Commits](https://www.conventionalcommits.org/),
 for example `ci: add plugin checks`, `test: cover engine routing`, or
-`chore: configure dependabot`. Releases are cut from `v<version>` tags, and the
-tag must match the version in `plugin/package.json`.
+`chore: configure dependabot`. Write subjects that describe the product change;
+ordinary product words such as board, fleet, worktree, and kanban are allowed
+when they describe the change; never replace descriptive words with
+placeholders such as `[redacted]`. Releases are cut from `v<version>` tags, and
+the tag must match the version in `plugin/package.json`.
 
 ## Requirements
 
@@ -630,11 +633,14 @@ reviews and verification. Delivery state lives in `.fleet/deliveries.json`.
 Public request text is generated from structured task fields, never copied from
 the task body or acceptance criteria. The sanitizer redacts the model values in
 the local config (including unmapped review/agent entries), structural
-provider/model references, absolute paths, session ids, and
-task/board/worktree metadata; it fails closed when an existing local config
-cannot be read or parsed, rather than publishing an unknown model value.
-Reused requests are rewritten from the same structured text. The published
-contract is documented in [`docs/DELIVERY.md`](docs/DELIVERY.md).
+provider/model references, absolute paths, session ids, and internal identifier
+metadata such as task IDs, `fleet/` branch names, and `.fleet` paths; it fails
+closed when an existing local config cannot be read or parsed, rather than
+publishing an unknown model value. Ordinary product words such as board, fleet,
+worktree, and kanban are preserved in descriptive text, and placeholders such as
+`[redacted]` are never produced for them. Reused requests are rewritten from
+the same structured text. The published contract is documented in
+[`docs/DELIVERY.md`](docs/DELIVERY.md).
 
 For a local-only repository with no `origin` remote, `fleet_integrate` with
 `{ "auto": true }` merges finished task branches into the local
