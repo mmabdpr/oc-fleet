@@ -530,6 +530,34 @@ const cases: ContractCase<BoardUiSubject>[] = [
         },
     },
     {
+        name: "keeps risk labels distinguishable when the host palette collapses semantic tones",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+            const tasks = ["risky", "standard", "trivial", "high"].map((risk, index) => ({
+                ...quietTask,
+                id: `T-010${index}`,
+                title: `Risk ${risk}`,
+                status: "ready",
+                risk,
+            }))
+            const model = boardModelFor({ tasks })
+
+            // Act
+            const rendered = subject.render(model, handlers)
+
+            // Assert
+            assert.equal(findUiNode(rendered.node, "fleet-card-risk-T-0100")?.text, "risky")
+            assert.equal(findUiNode(rendered.node, "fleet-card-risk-T-0100")?.props.color, "status-danger")
+            assert.equal(findUiNode(rendered.node, "fleet-card-risk-T-0101")?.text, "standard")
+            assert.equal(findUiNode(rendered.node, "fleet-card-risk-T-0101")?.props.color, "text-base")
+            assert.equal(findUiNode(rendered.node, "fleet-card-risk-T-0102")?.text, "trivial")
+            assert.equal(findUiNode(rendered.node, "fleet-card-risk-T-0102")?.props.color, "text-base")
+            assert.equal(findUiNode(rendered.node, "fleet-card-risk-T-0103")?.text, "high")
+            assert.equal(findUiNode(rendered.node, "fleet-card-risk-T-0103")?.props.color, "text-weak")
+        },
+    },
+    {
         name: "renders refreshing, error, and notice status lines",
         run(_t, subject) {
             // Arrange

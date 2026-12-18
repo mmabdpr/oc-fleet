@@ -399,8 +399,8 @@ export function detailMetaGroups(task: DetailMetaTask, currentId?: string): Deta
                 row("priority", "Priority", `P${task.priority}`),
                 row("size", "Size", task.size || "—"),
                 row("risk", "Risk", task.risk || "—"),
-                row("parent", "Parent", task.parent_id ?? "—"),
-                row("owner", "Owner", task.owner ?? "—"),
+                row("parent", "Parent", task.parent_id || "—"),
+                row("owner", "Owner", task.owner || "—"),
                 row("lease", "Lease", task.lease_until ? formatWhen(task.lease_until) : "—"),
             ],
         },
@@ -418,17 +418,17 @@ export function detailMetaGroups(task: DetailMetaTask, currentId?: string): Deta
             id: "code",
             title: "Code",
             rows: [
-                row("head", "Head", truncate(task.head_sha ?? "—", 16)),
+                row("head", "Head", truncate(task.head_sha || "—", 16)),
                 row("branch", "Branch", task.branch || "—"),
-                row("touches", "Touches", (task.touches ?? []).join(", ") || "—"),
+                row("touches", "Touches", (task.touches || []).join(", ") || "—"),
             ],
         },
         {
             id: "tracking",
             title: "Tracking",
             rows: [
-                row("attempts", "Attempts", task.attempts === undefined ? "—" : String(task.attempts)),
-                row("remote_reference", "Remote reference", task.sync_reference ?? "—"),
+                row("attempts", "Attempts", String(task.attempts ?? "—")),
+                row("remote_reference", "Remote reference", task.sync_reference || "—"),
             ],
         },
     ]

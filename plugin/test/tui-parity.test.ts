@@ -121,22 +121,38 @@ test("task flags expose review, delivery, sync, and blocked state", () => {
     )
 })
 
-test("risk roles map to semantic tones and theme colors", () => {
+test("risk roles map supplied risks to semantic tones", () => {
+    // Arrange
+    const risks = ["risky", "standard", "trivial", "unknown", undefined]
+
+    // Act
+    const roles = risks.map((risk) => riskRole(risk))
+
+    // Assert
+    assert.deepEqual(roles, ["danger", "info", "success", "neutral", "neutral"])
+})
+
+test("risk tone colors resolve semantic roles through a theme palette", () => {
     // Arrange
     const palette = { danger: "error", info: "info", success: "success", neutral: "muted" }
     const risks = ["risky", "standard", "trivial", "unknown", undefined]
 
     // Act
-    const roles = risks.map((risk) => riskRole(risk))
     const colors = risks.map((risk) => riskToneColor(risk, palette))
 
     // Assert
-    assert.deepEqual(roles, ["danger", "info", "success", "neutral", "neutral"])
     assert.deepEqual(colors, ["error", "info", "success", "muted", "muted"])
-    assert.equal(riskTone("risky"), "#e06c75")
-    assert.equal(riskTone("standard"), "#61afef")
-    assert.equal(riskTone("trivial"), "#98c379")
-    assert.equal(riskTone("unknown"), "#98c379")
+})
+
+test("legacy risk tone hex mapping covers the semantic roles", () => {
+    // Arrange
+    const risks = ["risky", "standard", "trivial", "unknown"]
+
+    // Act
+    const tones = risks.map((risk) => riskTone(risk))
+
+    // Assert
+    assert.deepEqual(tones, ["#e06c75", "#61afef", "#98c379", "#98c379"])
 })
 
 test("delivery bars handle missing and partial checks", () => {

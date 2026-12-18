@@ -291,14 +291,21 @@ function riskRole(risk) {
     return "neutral"
 }
 
+/**
+ * Map semantic risk roles onto the host Psychoscript text palette. The host
+ * palette exposes only `status-danger`, `text-base`, and `text-weak`, so the
+ * positive info/success roles share `text-base` while unknown/neutral risks
+ * use `text-weak`. Cards and detail rows always render the exact risk label,
+ * keeping collapsed tones distinguishable without hard-coded hex colors.
+ */
 function riskColor(risk) {
     switch (riskRole(risk)) {
         case "danger":
             return "status-danger"
-        case "info":
-            return "text-base"
-        default:
+        case "neutral":
             return "text-weak"
+        default:
+            return "text-base"
     }
 }
 
@@ -445,7 +452,7 @@ function detailMetaGroups(task, currentId) {
                 row("risk", "Risk", task.risk || "—"),
                 row("parent", "Parent", task.parent_id || "—"),
                 row("owner", "Owner", task.owner || "—"),
-                row("lease", "Lease", formatWhen(task.lease_until)),
+                row("lease", "Lease", task.lease_until ? formatWhen(task.lease_until) : "—"),
             ],
         },
         {
@@ -454,8 +461,8 @@ function detailMetaGroups(task, currentId) {
             rows: [
                 row("created", "Created", formatWhen(task.created_at)),
                 row("updated", "Updated", formatWhen(task.updated_at)),
-                row("completed", "Completed", formatWhen(task.completed_at)),
-                row("integrated", "Integrated", formatWhen(task.integrated_at)),
+                row("completed", "Completed", task.completed_at ? formatWhen(task.completed_at) : "—"),
+                row("integrated", "Integrated", task.integrated_at ? formatWhen(task.integrated_at) : "—"),
             ],
         },
         {

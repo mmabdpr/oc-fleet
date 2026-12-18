@@ -126,25 +126,29 @@ function boardStatus(overrides: Partial<BoardStatus> = {}): BoardStatus {
 }
 
 test("detail metadata fills every row from the task payload", () => {
-    const rows = detailMeta(
-        metaTask({
-            priority: 25,
-            size: "M",
-            risk: "risky",
-            parent_id: "T-0009",
-            owner: "fleet-worker",
-            lease_until: "2026-01-02T03:04:05Z",
-            created_at: "2026-01-01T00:00:00Z",
-            updated_at: "2026-01-02T00:00:00Z",
-            completed_at: "2026-01-03T00:00:00Z",
-            integrated_at: "2026-01-04T00:00:00Z",
-            head_sha: "abcdef1234567890abcdef",
-            branch: "fleet/T-0042",
-            touches: ["plugin/src/a.ts", "plugin/src/b.ts"],
-            attempts: 3,
-            sync_reference: "#24",
-        }),
-    )
+    // Arrange
+    const input = metaTask({
+        priority: 25,
+        size: "M",
+        risk: "risky",
+        parent_id: "T-0009",
+        owner: "fleet-worker",
+        lease_until: "2026-01-02T03:04:05Z",
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-02T00:00:00Z",
+        completed_at: "2026-01-03T00:00:00Z",
+        integrated_at: "2026-01-04T00:00:00Z",
+        head_sha: "abcdef1234567890abcdef",
+        branch: "fleet/T-0042",
+        touches: ["plugin/src/a.ts", "plugin/src/b.ts"],
+        attempts: 3,
+        sync_reference: "#24",
+    })
+
+    // Act
+    const rows = detailMeta(input)
+
+    // Assert
     assert.deepEqual(rows, [
         ["Priority", "P25"],
         ["Size", "M"],
@@ -165,7 +169,13 @@ test("detail metadata fills every row from the task payload", () => {
 })
 
 test("detail metadata renders dashes for absent optional values", () => {
-    const rows = detailMeta(metaTask({ size: "", risk: "" }))
+    // Arrange
+    const input = metaTask({ size: "", risk: "" })
+
+    // Act
+    const rows = detailMeta(input)
+
+    // Assert
     assert.deepEqual(
         rows.map(([label, value]) => [label, value]),
         [
@@ -922,13 +932,6 @@ test("sort control labels and options are shared", () => {
     assert.equal(labels.flipped, "desc")
     assert.equal(labels.glyph, "↑")
     assert.equal(labels.descendingGlyph, "↓")
-    assert.equal(directionHint("asc"), "Asc ↑")
-    assert.equal(directionHint("desc"), "Desc ↓")
-    assert.equal(sortDialogTitle("backlog"), "Sort Backlog")
-    assert.equal(sortDialogTitle("done"), "Sort Done")
-    assert.equal(sortDialogTitle("custom"), "Sort Custom")
-    assert.equal(sortLinkLabel(true), "Link sorts: on")
-    assert.equal(sortLinkLabel(false), "Link sorts: off")
     assert.deepEqual(labels.column, sort)
     assert.equal(labels.missingColumn, undefined)
     assert.deepEqual(
@@ -947,6 +950,39 @@ test("sort control labels and options are shared", () => {
         labels.directions.map((direction) => direction.label),
         ["Ascending ↑", "Descending ↓"],
     )
+})
+
+test("sort direction hints pair labels with direction glyphs", () => {
+    // Arrange
+    const directions: Array<"asc" | "desc"> = ["asc", "desc"]
+
+    // Act
+    const hints = directions.map((direction) => directionHint(direction))
+
+    // Assert
+    assert.deepEqual(hints, ["Asc ↑", "Desc ↓"])
+})
+
+test("sort dialog titles use Title Case column names", () => {
+    // Arrange
+    const columns = ["backlog", "done", "custom"]
+
+    // Act
+    const titles = columns.map((column) => sortDialogTitle(column))
+
+    // Assert
+    assert.deepEqual(titles, ["Sort Backlog", "Sort Done", "Sort Custom"])
+})
+
+test("sort link labels name the sort linkage explicitly", () => {
+    // Arrange
+    const states = [true, false]
+
+    // Act
+    const labels = states.map((sync) => sortLinkLabel(sync))
+
+    // Assert
+    assert.deepEqual(labels, ["Link sorts: on", "Link sorts: off"])
 })
 
 test("sortTasks places non-finite priorities last", () => {

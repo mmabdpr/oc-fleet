@@ -700,7 +700,7 @@ unitCases("riskRole", (risk: string | undefined) => model.riskRole(risk), [
 unitCases("riskColor", (risk: string | undefined) => model.riskColor(risk), [
     { name: "risky", input: "risky", expected: "status-danger" },
     { name: "standard", input: "standard", expected: "text-base" },
-    { name: "trivial", input: "trivial", expected: "text-weak" },
+    { name: "trivial", input: "trivial", expected: "text-base" },
     { name: "high", input: "high", expected: "text-weak" },
     { name: "low", input: "low", expected: "text-weak" },
     { name: "undefined", input: undefined, expected: "text-weak" },
@@ -2399,30 +2399,67 @@ test("parity: columnSort matches the shared ui-model semantics", () => {
     assert.deepEqual(actual, expected)
 })
 
-const metadataParityCases: BoardTask[] = [
+type MetadataParityTask = BoardTask & { head_sha?: string }
+
+const metadataParityCases: MetadataParityTask[] = [
     task("T-0001"),
-    task("T-0001", {
-        owner: "worker",
-        parent_id: "T-0000",
-        lease_until: "2026-01-02T03:04:05Z",
-        created_at: "2026-01-01T00:00:00Z",
-        updated_at: "2026-01-02T00:00:00Z",
-        completed_at: "2026-01-03T00:00:00Z",
-        integrated_at: "2026-01-04T00:00:00Z",
-        sync_reference: "#24",
-        branch: "task/parity",
-        attempts: 2,
-        delivery: { url: "https://example.test/pr/1", merged: true },
-    }),
+    {
+        ...task("T-0001", {
+            owner: "worker",
+            parent_id: "T-0000",
+            lease_until: "2026-01-02T03:04:05Z",
+            created_at: "2026-01-01T00:00:00Z",
+            updated_at: "2026-01-02T00:00:00Z",
+            completed_at: "2026-01-03T00:00:00Z",
+            integrated_at: "2026-01-04T00:00:00Z",
+            sync_reference: "#24",
+            branch: "task/parity",
+            touches: ["plugin/gui/view.js", "plugin/src/tui.tsx"],
+            attempts: 2,
+            delivery: { url: "https://example.test/pr/1", merged: true },
+        }),
+        head_sha: "abcdef1234567890abcdef",
+    },
+    {
+        ...task("T-0001", {
+            owner: "",
+            parent_id: "",
+            lease_until: "",
+            created_at: "",
+            updated_at: "",
+            completed_at: "",
+            integrated_at: "",
+            sync_reference: "",
+            branch: "",
+            touches: [],
+            attempts: 0,
+        }),
+        head_sha: "",
+    },
+    {
+        ...task("T-0001"),
+        owner: null,
+        parent_id: null,
+        lease_until: null,
+        created_at: null,
+        updated_at: null,
+        completed_at: null,
+        integrated_at: null,
+        sync_reference: null,
+        branch: null,
+        touches: null,
+        attempts: null,
+        head_sha: null,
+    } as unknown as MetadataParityTask,
 ]
 
 for (const entry of metadataParityCases) {
     test(`parity: detail metadata for ${entry.id} matches the shared ui-model`, () => {
         // Arrange
-        const input = { ...entry, attempts: entry.attempts ?? 0 } as Parameters<typeof sharedDetailMeta>[0]
+        const input = entry as unknown as Parameters<typeof sharedDetailMeta>[0]
 
         // Act
-        const actual = model.detailMetaRows(input as BoardTask)
+        const actual = model.detailMetaRows(entry)
 
         // Assert
         assert.deepEqual(actual, sharedDetailMeta(input))
@@ -2432,10 +2469,10 @@ for (const entry of metadataParityCases) {
 for (const entry of metadataParityCases) {
     test(`parity: detail metadata groups for ${entry.id} match the shared ui-model`, () => {
         // Arrange
-        const input = { ...entry, attempts: entry.attempts ?? 0 } as Parameters<typeof sharedDetailMetaGroups>[0]
+        const input = entry as unknown as Parameters<typeof sharedDetailMetaGroups>[0]
 
         // Act
-        const actual = model.detailMetaGroups(input as BoardTask, entry.id).map((group) => ({
+        const actual = model.detailMetaGroups(entry, entry.id).map((group) => ({
             id: group.id,
             title: group.title,
             rows: group.rows.map((row) => ({
