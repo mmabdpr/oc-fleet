@@ -473,26 +473,7 @@ test("board commands keep their ids and key bindings", () => {
     )
     assert.deepEqual(
         commands.map((command) => command.bind),
-        [
-            "up",
-            "down",
-            "left",
-            "right",
-            "enter",
-            "a",
-            "r",
-            "t",
-            "p",
-            "s",
-            "d",
-            "y",
-            "l",
-            "c",
-            "/",
-            "escape",
-            "v",
-            "?",
-        ],
+        ["up", "down", "left", "right", "enter", "a", "r", "t", "p", "s", "d", "y", "l", "c", "/", "escape", "v", "?"],
     )
 })
 
