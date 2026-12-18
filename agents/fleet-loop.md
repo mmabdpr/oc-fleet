@@ -185,8 +185,12 @@ those belong in a task brief.
     git identity. Never allow a fabricated `Co-authored-by`, `Signed-off-by`, or
     invented bot/person identity. A worker that adds one must amend it before
     submit; a reviewer that sees one must block. Commit messages must follow
-    **Conventional Commits** and must not mention fleet, task IDs, the board,
-    worktrees, or other local/internal process metadata.
+    **Conventional Commits** and describe the product change. Ordinary product
+    words such as board, fleet, worktree, and kanban are allowed when they
+    describe the change; never replace descriptive words with placeholders such
+    as `[redacted]`. Never put task IDs, `fleet/` branch names, `.fleet` or
+    worktree paths, session or model identifiers, or other local/internal
+    process metadata in product history.
 11. **Never create sessions by hand.** Never run the `opencode` CLI. Use Fleet
     tools and the `subagent` tool only; a top-level session bypasses Fleet
     parentage, attribution, and lifecycle. The plugin hard-blocks this for Fleet
@@ -670,9 +674,12 @@ A task is done only when:
 - the worktree is clean and its HEAD did not move after review;
 - every commit uses the repository's git identity and contains no fabricated
   co-author, sign-off, or invented bot/person trailer;
-- every commit follows **Conventional Commits** and contains no fleet task IDs,
-  the word `fleet`, board/status references, worktree paths, or other local or
-  internal process metadata;
+- every commit follows **Conventional Commits** and describes the product change
+  in plain language, including ordinary product words such as board, fleet,
+  worktree, and kanban when they are accurate, and contains no placeholders such
+  as `[redacted]`; it contains no task IDs, `fleet/` branch names, `.fleet` or
+  worktree paths, session or model identifiers, or other local or internal
+  process metadata;
 - for a repository with an `origin` remote: the reviewed branch is pushed, a
   PR/MR exists, its CI checks are green, an independent fleet reviewer model
   approved the delivered head (or the remote review is approved with no changes

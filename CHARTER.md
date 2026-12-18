@@ -140,7 +140,10 @@ Fabricated authorship is a review-blocking defect, not a harmless convention.
 ## 18. Product history is not a board ledger
 
 Every commit message follows Conventional Commits and describes the product
-change. Do not put fleet task IDs, board or status references, worktree paths,
-or other local/internal process metadata in product history. The board carries
-that metadata; commits carry only what future maintainers need.
+change in plain language. Ordinary product words such as board, fleet, worktree,
+and kanban are allowed when they describe the change; never replace descriptive
+words with placeholders such as `[redacted]`. Do not put task IDs, `fleet/`
+branch names, `.fleet` or worktree paths, session or model identifiers, or other
+local/internal process metadata in product history. The board carries that
+metadata; commits carry only what future maintainers need.
 
