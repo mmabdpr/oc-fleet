@@ -1,11 +1,11 @@
 {
   "scenario": "gui-mobile",
   "viewportWidth": 600,
-  "panelWidth": 360,
+  "panelWidth": 500,
   "columns": [
     {
       "id": "backlog",
-      "width": 344,
+      "width": 484,
       "cardIds": [
         "T-0102",
         "T-0103",
@@ -14,7 +14,7 @@
     },
     {
       "id": "ready",
-      "width": 344,
+      "width": 484,
       "cardIds": [
         "T-0202",
         "T-0203",
@@ -23,27 +23,27 @@
     },
     {
       "id": "doing",
-      "width": 344,
+      "width": 484,
       "cardIds": []
     },
     {
       "id": "review",
-      "width": 344,
+      "width": 484,
       "cardIds": []
     },
     {
       "id": "blocked",
-      "width": 344,
+      "width": 484,
       "cardIds": []
     },
     {
       "id": "done",
-      "width": 344,
+      "width": 484,
       "cardIds": []
     },
     {
       "id": "cancelled",
-      "width": 344,
+      "width": 484,
       "cardIds": []
     }
   ],

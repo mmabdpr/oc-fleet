@@ -473,7 +473,12 @@ export function normalizeTuiFrame(frame: string): string {
         .replace(/\n+$/, "")
 }
 
-/** Renders a captured terminal frame as a reviewable standalone SVG screenshot. */
+/**
+ * Renders a captured terminal frame as a reviewable standalone SVG screenshot.
+ * Captured frames are plain text without ANSI color attributes, so every glyph
+ * uses one high-contrast fill on a dark background; this supports geometry and
+ * text review, while color and contrast review uses the GUI PNG screenshots.
+ */
 export function renderTerminalFrameSvg(frame: string, options: { cols: number; rows: number }): string {
     const lines = normalizeTuiFrame(frame).split("\n")
     const charWidth = 8.4

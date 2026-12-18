@@ -863,7 +863,10 @@ never asks the user to change OpenCode's Interface layout or edits
   lane and card box borders and padding, lane header integrity, popup border and
   footer overlap, and content rendered outside the popup. `normalizeTuiFrame`
   makes terminal text snapshots diffable, and `renderTerminalFrameSvg` renders
-  a captured terminal frame as a standalone reviewable SVG image.
+  a captured terminal frame as a standalone reviewable monochrome SVG image.
+  Captured terminal frames are plain text without ANSI color attributes, so the
+  SVG paints every glyph in one high-contrast fill on a dark background; color
+  and contrast quality review uses the real GUI PNG screenshots instead.
 - `plugin/test/e2e/harness/visual-baseline.ts` extracts the platform-tolerant
   GUI layout fingerprint (scenario, viewport width, container width, column
   widths and card order, and sorted rendered element keys) and compares GUI and
@@ -902,9 +905,12 @@ never asks the user to change OpenCode's Interface layout or edits
 
 The Desktop GUI scenarios capture screenshots and geometry at the side panel
 width (~623px) in populated, empty, loading, error, and blocked states plus an
-open sort choices dialog. The narrow 360px side panel, 360px mobile placement,
+open sort choices dialog. The narrow 360px side panel, 500px mobile placement,
 wide popup dialog (~623px), and narrow Inbox popup (~360px, without a session
-tab) are each covered in the populated state only. The seeded broken GUI fixture
+tab) are each covered in the populated state only. The mobile placement scenario
+explicitly asserts the rendered panel is placed as `mobile` at 500px and lays
+out one full-width column even though a side panel at that width uses two
+columns. The seeded broken GUI fixture
 uses the side layout with `layout=broken` and is asserted directly rather than
 compared to a baseline. The TUI scenarios capture the 150x45 populated panel,
 empty, loading, error, and blocked states, and the open sort dialog; the narrow
@@ -913,12 +919,13 @@ empty, loading, error, and blocked states, and the open sort dialog; the narrow
 Geometry thresholds are deterministic and platform tolerant:
 
 - GUI layout assertions use `LAYOUT_TOLERANCE_PX = 1` CSS pixel for subpixel
-  rounding and platform font metrics. Font-dependent heights and exact text
-  widths are not compared across platforms; column widths, container widths,
-  card order, and element keys are compared within the documented tolerance.
-  The browser fixture emulates the packaged view's layout props (including
-  percentage and computed numeric column widths), so reviewed column widths and
-  baselines are driven by CSS layout rules rather than system font
+  rounding and platform font metrics. Viewport, panel, and column widths are
+  compared within the 1px tolerance; the scenario name, column ids and order,
+  card order within each column, and the sorted rendered element keys must match
+  exactly. Font-dependent heights and exact text widths are not compared across
+  platforms. The browser fixture emulates the packaged view's layout props
+  (including percentage and computed numeric column widths), so reviewed column
+  widths and baselines are driven by CSS layout rules rather than system font
   measurements.
 - TUI assertions operate on terminal cells and require complete lane/card boxes
   to preserve their borders and inner padding. Lane and card widths are derived
@@ -936,19 +943,25 @@ Geometry thresholds are deterministic and platform tolerant:
 
 Reviewed baselines live under `plugin/test/e2e/visual/baselines/`:
 
-- `gui/<scenario>.json` holds the reviewed GUI layout fingerprint compared with
-  the 1px tolerance.
+- `gui/<scenario>.json` holds the reviewed GUI layout fingerprint. Viewport,
+  panel, and column widths are compared with the 1px tolerance; the scenario
+  name, column ids and order, card order within each column, and rendered
+  element keys must match exactly.
 - `tui/<scenario>.txt` holds the normalized terminal frame snapshot compared
   line by line.
 - `screenshots/gui/<scenario>.png` holds the reviewed PNG screenshot captured
   from the real browser.
-- `screenshots/tui/<scenario>.svg` holds the reviewed SVG rendering of the
-  captured terminal frame.
+- `screenshots/tui/<scenario>.svg` holds the reviewed monochrome SVG rendering
+  of the captured terminal frame.
 
 The screenshots are reviewable visual artifacts. A reviewer (human or agent)
-can inspect both the GUI PNGs and TUI SVGs to judge hierarchy, spacing,
-alignment, contrast, wrapping, clipping, overflow, overlap, and affordance
-clarity in addition to the deterministic geometry assertions. Every normal gate
+can inspect the GUI PNGs for hierarchy, spacing, alignment, contrast, wrapping,
+clipping, overflow, overlap, and affordance clarity, and the TUI SVGs for
+hierarchy, spacing, alignment, wrapping, clipping, overflow, overlap, and
+affordance clarity in addition to the deterministic geometry assertions. The
+TUI SVGs intentionally render plain terminal text in one high-contrast fill
+because captured frames carry no ANSI color attributes; TUI color and contrast
+review is therefore out of scope for the SVG artifact. Every normal gate
 run and every update run writes fresh screenshots, geometry reports, and
 normalized frames to the gitignored `plugin/test/e2e/visual/artifacts/`
 directory before layout and baseline assertions run, so even a failing capture

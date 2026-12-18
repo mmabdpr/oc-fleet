@@ -38,6 +38,11 @@ const baselinesDir = join(visualDir, "baselines")
 const artifactsDir = join(visualDir, "artifacts")
 const fixturesDir = join(visualDir, "fixtures")
 const updateBaselines = process.env.VISUAL_UPDATE === "1" || process.env.npm_lifecycle_event === "test:visual:update"
+// Explicit budgets keep real-browser setup deterministic under CI load: each
+// browser launch has a fixed budget inside the hook budget, and every test has
+// its own fixed budget instead of relying on Vitest's implicit timeout.
+const BROWSER_LAUNCH_TIMEOUT_MS = 30000
+const HOOK_TIMEOUT_MS = 90000
 const TEST_TIMEOUT_MS = 45000
 
 type GuiCapture = {
@@ -153,9 +158,9 @@ describe("Desktop Fleet GUI visual layout regression", () => {
         populatedServer = await startPluginHostServer()
         emptyServer = await startPluginHostServer({ boardPort: createBoardDataPort({ state: "empty" }) })
         blockedServer = await startPluginHostServer({ boardPort: createBoardDataPort({ state: "blocked" }) })
-        wideHost = await launchChromeGuiHost()
-        narrowHost = await launchChromeGuiHost({ width: 600, height: 1600 })
-    }, TEST_TIMEOUT_MS)
+        wideHost = await launchChromeGuiHost({ timeoutMs: BROWSER_LAUNCH_TIMEOUT_MS })
+        narrowHost = await launchChromeGuiHost({ width: 600, height: 1600, timeoutMs: BROWSER_LAUNCH_TIMEOUT_MS })
+    }, HOOK_TIMEOUT_MS)
 
     afterAll(async () => {
         if (wideHost) await wideHost.close()
@@ -163,7 +168,7 @@ describe("Desktop Fleet GUI visual layout regression", () => {
         if (populatedServer) await populatedServer.close()
         if (emptyServer) await emptyServer.close()
         if (blockedServer) await blockedServer.close()
-    })
+    }, HOOK_TIMEOUT_MS)
 
     it(
         "captures the populated side panel at 623px without layout violations",
@@ -278,15 +283,21 @@ describe("Desktop Fleet GUI visual layout regression", () => {
     )
 
     it(
-        "captures the 360px mobile placement without layout violations",
+        "captures the 500px mobile placement as a full-width single column without layout violations",
         async () => {
             // Arrange
-            const url = `${populatedServer.url}/?mode=side&width=360&placement=mobile`
+            const url = `${populatedServer.url}/?mode=side&width=500&placement=mobile`
 
             // Act
             const capture = await captureGui(narrowHost, url, ["fleet-title", "fleet-card-T-0101"])
 
             // Assert
+            expect(await narrowHost.attribute("host-panel", "data-placement")).toBe("mobile")
+            expect(await narrowHost.attribute("host-panel", "data-width")).toBe("500")
+            const backlogBox = await narrowHost.rect("fleet-column-backlog")
+            const readyBox = await narrowHost.rect("fleet-column-ready")
+            expect(backlogBox.width).toBeGreaterThan(400)
+            expect(readyBox.y).toBeGreaterThan(backlogBox.y)
             await expectGuiBaseline("gui-mobile", capture)
         },
         TEST_TIMEOUT_MS,

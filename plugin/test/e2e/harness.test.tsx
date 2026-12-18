@@ -2211,6 +2211,7 @@ describe("Desktop GUI browser fixture host adapter contract", () => {
 
 const fakeBrowser = join(process.cwd(), "test/e2e/fixtures/fake-browser.cjs")
 const launchTestTimeout = 15000
+const launchHookTimeout = 45000
 
 function launchWithMode(mode: string, options: ChromeHostOptions = {}): Promise<DesktopGuiHost> {
     const previous = process.env.FAKE_BROWSER_MODE
@@ -2225,12 +2226,12 @@ describe("Desktop GUI browser adapter contract (fake CDP host)", () => {
     let host: DesktopGuiHost
 
     beforeAll(async () => {
+        // Omitting timeoutMs exercises the adapter's default launch budget.
         host = await launchWithMode("cdp-host", {
             executable: fakeBrowser,
-            timeoutMs: 5000,
             commandTimeoutMs: 5000,
         })
-    }, launchTestTimeout)
+    }, launchHookTimeout)
 
     afterAll(async () => {
         await host.close()
