@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-require-imports -- Psychoscript modules are zero-build CommonJS */
-/* global module, require, setInterval */
+/* global module, require */
 
 const { renderBoard } = require("./view")
 
@@ -25,6 +25,10 @@ function createPsychoscriptHost(ctx, ui, task) {
     const Dialog = ctx.GetService("Dialog")
     const Toast = ctx.GetService("Toast")
     const changed = ctx.CreateSignal()
+    const activeTimers = new Set()
+    ctx.Disposing.Connect(() => {
+        for (const timer of [...activeTimers]) timer.clear()
+    })
 
     const dialogs = {
         prompt(options) {
@@ -75,8 +79,29 @@ function createPsychoscriptHost(ctx, ui, task) {
             task.spawn(callback)
         },
         timers: {
-            setInterval(callback, ms) {
-                return setInterval(callback, ms)
+            every(callback, ms) {
+                let active = true
+                let handle = null
+                const clear = () => {
+                    active = false
+                    activeTimers.delete(timer)
+                    if (handle !== null) {
+                        const pending = handle
+                        handle = null
+                        task.cancel(pending)
+                    }
+                }
+                const schedule = () => {
+                    handle = task.delay(ms / 1000, () => {
+                        handle = null
+                        callback()
+                        if (active) schedule()
+                    })
+                }
+                const timer = { clear }
+                activeTimers.add(timer)
+                schedule()
+                return timer
             },
         },
         notify(text, variant) {

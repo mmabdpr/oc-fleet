@@ -45,32 +45,8 @@ type WindowHalf = {
 
 // The installed Psychoscript VM exposes bare globals declared by the host
 // contract (`task`) and has no Node `globalThis`. Match that scope by passing
-// `task` and the timer adapter as bare globals and shadowing `globalThis` with
-// undefined.
-type FakeInterval = { id: number; callback: () => void; ms: number }
-type FakeTimers = {
-    intervals: FakeInterval[]
-    setInterval: (callback: () => void, ms: number) => number
-    fireAll(): void
-}
-
-function createFakeTimers(): FakeTimers {
-    const intervals: FakeInterval[] = []
-    let nextId = 0
-    return {
-        intervals,
-        setInterval(callback, ms) {
-            nextId += 1
-            intervals.push({ id: nextId, callback, ms })
-            return nextId
-        },
-        fireAll() {
-            for (const interval of [...intervals]) interval.callback()
-        },
-    }
-}
-
-function loadWindowHalf(task: FakeTask["task"], timers: FakeTimers): WindowHalf {
+// `task` as the only bare global and shadowing `globalThis` with undefined.
+function loadWindowHalf(task: FakeTask["task"]): WindowHalf {
     return loadPsychoscript<WindowHalf>(psychoscriptPath("init.js"), {
         modules: {
             "@opencode/plugin": {
@@ -80,7 +56,7 @@ function loadWindowHalf(task: FakeTask["task"], timers: FakeTimers): WindowHalf 
             },
             "@opencode/ui": createFakeUi(),
         },
-        globals: { task, globalThis: undefined, setInterval: timers.setInterval },
+        globals: { task, globalThis: undefined },
     })
 }
 
@@ -105,11 +81,9 @@ function startPlugin(
     panel: PsychoscriptPanelSpec
     dialog: PsychoscriptDialogSpec
     commands: PsychoscriptCommandSpec[]
-    timers: FakeTimers
     command(id: string): PsychoscriptCommandSpec
 } {
-    const timers = createFakeTimers()
-    loadWindowHalf(taskFixture.task, timers).setup(fixture.ctx)
+    loadWindowHalf(taskFixture.task).setup(fixture.ctx)
     const panel = fixture.panels[0]
     const dialog = fixture.dialogs[0]
     if (!panel || !dialog) throw new Error("plugin did not register its panel and dialog")
@@ -119,7 +93,6 @@ function startPlugin(
         panel,
         dialog,
         commands: fixture.commands,
-        timers,
         command(id) {
             const found = fixture.commands.find((entry) => entry.id === id)
             if (!found) throw new Error(`missing command: ${id}`)
@@ -128,8 +101,14 @@ function startPlugin(
     }
 }
 
-const props: PsychoscriptPanelProps = { sessionId: "ses_main", directory: "/repo" }
-type PanelWithSize = PsychoscriptPanelProps & { width: number; height: number }
+const props: PsychoscriptPanelProps = {
+    sessionId: "ses_main",
+    directory: "/repo",
+    active: true,
+    placement: "side",
+    width: 623,
+    height: 800,
+}
 const routed: { id: string; directory: string } = { id: "ses_main", directory: "/repo" }
 const hostModule = loadPsychoscript<HostModule>(psychoscriptPath("host.js"))
 
@@ -400,7 +379,7 @@ test("the idle panel renders board controls through the host UI adapter", () => 
     const node = renderedNode(panel, viewFixture.view)
 
     // Assert
-    assert.deepEqual(viewFixture.memos, [{ key: "fleet-panel", version: "0:0" }])
+    assert.deepEqual(viewFixture.memos, [{ key: "fleet-panel", version: "0:0:623" }])
     assert.equal(node.type, "col")
     assert.equal(node.props.key, "fleet-panel")
     assert.equal(node.props.pad, 12)
@@ -424,14 +403,13 @@ test("a mobile panel render uses compact spacing", () => {
     assert.equal(node?.props.pad, 8)
 })
 
-test("a panel render passes its width into responsive column geometry", () => {
+test("a panel render passes its supported width into responsive column geometry", () => {
     // Arrange
     const { panel } = startPlugin()
     const viewFixture = createFakeView()
-    const sizedProps: PanelWithSize = { ...props, width: 623, height: 800 }
 
     // Act
-    const node = panel.render(viewFixture.view, sizedProps)
+    const node = panel.render(viewFixture.view, props)
 
     // Assert
     assert.deepEqual(viewFixture.memos, [{ key: "fleet-panel", version: "0:0:623" }])
@@ -450,7 +428,7 @@ test("a narrow panel render uses compact full-width columns", () => {
     // Arrange
     const { panel } = startPlugin()
     const viewFixture = createFakeView()
-    const narrowProps: PanelWithSize = { ...props, width: 360, height: 800 }
+    const narrowProps: PsychoscriptPanelProps = { ...props, width: 360 }
 
     // Act
     const node = panel.render(viewFixture.view, narrowProps)
@@ -470,7 +448,7 @@ test("a panel render falls back to the last focused session directory when props
     await emitRoutedSession(fixture, task, routed)
 
     // Act
-    const node = panel.render(createFakeView().view, { sessionId: "", directory: "" })
+    const node = panel.render(createFakeView().view, { ...props, sessionId: "", directory: "" })
 
     // Assert
     assert.equal(findUiNode(node, "fleet-directory")?.text, "/repo")
@@ -478,7 +456,7 @@ test("a panel render falls back to the last focused session directory when props
 
 test("focusing the panel schedules a refresh task and a low-frequency background timer", () => {
     // Arrange
-    const { fixture, task, panel, timers } = startPlugin()
+    const { fixture, task, panel } = startPlugin()
 
     // Act
     panel.onFocus?.(props)
@@ -487,30 +465,54 @@ test("focusing the panel schedules a refresh task and a low-frequency background
     assert.equal(task.queue.length, 1)
     assert.equal(fixture.rpcCalls.length, 0)
     assert.deepEqual(
-        timers.intervals.map((interval) => interval.ms),
-        [5000],
+        task.delays.map((delay) => delay.seconds),
+        [5],
     )
 })
 
 test("dialog rendering reuses the background timer scheduled on focus", () => {
     // Arrange
-    const { panel, dialog, timers } = startPlugin()
+    const { panel, dialog, task } = startPlugin()
     panel.onFocus?.(props)
 
     // Act
-    dialog.render(createFakeView().view, { data: props })
+    dialog.render(createFakeView().view, { data: { sessionId: props.sessionId, directory: props.directory } })
 
     // Assert
-    assert.equal(timers.intervals.length, 1)
-    assert.equal(timers.intervals[0]?.ms, 5000)
+    assert.equal(task.delays.length, 1)
+    assert.equal(task.delays[0]?.seconds, 5)
+})
+
+test("dialog rendering schedules the background timer when the panel has not been focused", () => {
+    // Arrange
+    const { dialog, task } = startPlugin()
+
+    // Act
+    dialog.render(createFakeView().view, { data: { sessionId: props.sessionId, directory: props.directory } })
+
+    // Assert
+    assert.equal(task.delays.length, 1)
+    assert.equal(task.delays[0]?.seconds, 5)
+})
+
+test("window disposal clears the background refresh timer", () => {
+    // Arrange
+    const { fixture, task, panel } = startPlugin()
+    panel.onFocus?.(props)
+
+    // Act
+    fixture.emitDisposing()
+
+    // Assert
+    assert.equal(task.delays[0]?.cancelled, true)
 })
 
 test("the background timer schedules a guarded refresh task", async () => {
     // Arrange
     const fixture = createPsychoscriptHostFixture({ routed, tabs: [{ sessionId: "ses_main" }] })
-    const { task, timers } = await startedPlugin(fixture)
+    const { task } = await startedPlugin(fixture)
     fixture.rpcCalls.length = 0
-    timers.fireAll()
+    task.fireDelay()
 
     // Act
     await task.runAll()
@@ -1210,7 +1212,7 @@ test("the coordinator entry in Fleet actions opens the parent session through th
     assert.deepEqual(fixture.tabOpenCalls, [{ sessionId: "ses_parent", focus: true }])
 })
 
-test("the popup dialog renderer shows the board model for the Inbox fallback", async () => {
+test("the popup dialog renderer uses compact full-width columns from supported dialog data", async () => {
     // Arrange
     const fixture = createPsychoscriptHostFixture({ routed, tabs: [] })
     const { task, dialog, command } = startPlugin(fixture)
@@ -1225,41 +1227,11 @@ test("the popup dialog renderer shows the board model for the Inbox fallback", a
     assert.equal(viewFixture.memos[0]?.key, "fleet-panel")
     assert.equal(findUiNode(node, "fleet-title")?.text, "Fleet board")
     assert.equal(findUiNode(node, "fleet-directory")?.text, "/repo")
+    assert.equal(node?.props.pad, 8)
     assert.equal(findUiNode(node, "fleet-columns")?.props.wrap, true)
     assert.equal(findUiNode(node, "fleet-columns")?.props.scrollX, undefined)
-    assert.equal(findUiNode(node, "fleet-column-backlog")?.props.w, "48%")
-})
-
-test("the popup dialog renderer uses compact full-width columns at a narrow measured width", () => {
-    // Arrange
-    const fixture = createPsychoscriptHostFixture({ routed, tabs: [] })
-    const { dialog } = startPlugin(fixture)
-    const viewFixture = createFakeView()
-    const sizedDialogProps = { data: { sessionId: "ses_main", directory: "/repo" }, width: 360, height: 800 }
-
-    // Act
-    const node = dialog.render(viewFixture.view, sizedDialogProps)
-
-    // Assert
-    assert.deepEqual(viewFixture.memos, [{ key: "fleet-panel", version: "0:0:360" }])
-    assert.equal(node?.props.pad, 8)
     assert.equal(findUiNode(node, "fleet-column-backlog")?.props.w, "full")
-})
-
-test("the popup dialog renderer uses two columns at a wide measured width", () => {
-    // Arrange
-    const fixture = createPsychoscriptHostFixture({ routed, tabs: [] })
-    const { dialog } = startPlugin(fixture)
-    const viewFixture = createFakeView()
-    const sizedDialogProps = { data: { sessionId: "ses_main", directory: "/repo" }, width: 623, height: 800 }
-
-    // Act
-    const node = dialog.render(viewFixture.view, sizedDialogProps)
-
-    // Assert
-    assert.deepEqual(viewFixture.memos, [{ key: "fleet-panel", version: "0:0:623" }])
-    assert.equal(node?.props.pad, 12)
-    assert.equal(findUiNode(node, "fleet-column-backlog")?.props.w, 287)
+    assert.equal(findUiNode(node, "fleet-column-ready")?.props.w, "full")
 })
 
 test("the popup dialog renderer falls back to an empty session when data is missing", () => {
@@ -1483,10 +1455,14 @@ test("a palette run command without a routed session reports no workspace folder
     })
 })
 
-function createHost(fixture: PsychoscriptHostFixture = createPsychoscriptHostFixture()) {
+function createHost(
+    fixture: PsychoscriptHostFixture = createPsychoscriptHostFixture(),
+    task: FakeTask = createFakeTask(),
+) {
     return {
         fixture,
-        host: hostModule.createPsychoscriptHost(fixture.ctx, createFakeUi(), createFakeTask().task),
+        task,
+        host: hostModule.createPsychoscriptHost(fixture.ctx, createFakeUi(), task.task),
     }
 }
 
@@ -1742,6 +1718,66 @@ test("the host adapter renderBoard delegates to the @opencode/ui view adapter", 
     assert.equal(findUiNode(rendered, "fleet-columns")?.props.wrap, true)
     assert.equal(findUiNode(rendered, "fleet-columns")?.props.scrollX, undefined)
     assert.deepEqual(viewFixture.memos, [{ key: "fleet-panel", version: "1:1" }])
+})
+
+test("the host timer port schedules through task.delay and reschedules after each tick", () => {
+    // Arrange
+    const { host, task } = createHost()
+    let ticks = 0
+    host.timers.every(() => {
+        ticks += 1
+    }, 5000)
+
+    // Act
+    task.fireDelay(0)
+
+    // Assert
+    assert.equal(ticks, 1)
+    assert.deepEqual(
+        task.delays.map((delay) => delay.seconds),
+        [5, 5],
+    )
+})
+
+test("clearing a host timer cancels its pending task handle", () => {
+    // Arrange
+    const { host, task } = createHost()
+    const timer = host.timers.every(() => {}, 5000)
+
+    // Act
+    timer.clear()
+
+    // Assert
+    assert.equal(task.delays[0]?.cancelled, true)
+})
+
+test("the host timer port stops rescheduling when its callback clears the timer", () => {
+    // Arrange
+    const { host, task } = createHost()
+    let ticks = 0
+    const timer = host.timers.every(() => {
+        ticks += 1
+        timer.clear()
+    }, 5000)
+
+    // Act
+    task.fireDelay(0)
+
+    // Assert
+    assert.equal(ticks, 1)
+    assert.equal(task.delays.length, 1)
+})
+
+test("the host timer port clears active timers when the window disposes", () => {
+    // Arrange
+    const { fixture, host, task } = createHost()
+    host.timers.every(() => {}, 5000)
+
+    // Act
+    fixture.emitDisposing("reload")
+
+    // Assert
+    assert.equal(task.delays[0]?.cancelled, true)
 })
 
 test("the host adapter maps an RPC response without json or error fields", () => {

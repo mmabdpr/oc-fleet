@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import {
+    createFakeTask,
     createFakeUi,
     createPsychoscriptHostFixture,
     defaultRpcOutput,
@@ -78,7 +79,7 @@ const implementations: readonly ContractImplementation<RpcContractSubject>[] = [
         name: "host adapter transport",
         create() {
             const fixture = createPsychoscriptHostFixture()
-            const host = hostModule.createPsychoscriptHost(fixture.ctx, createFakeUi(), { spawn() {} })
+            const host = hostModule.createPsychoscriptHost(fixture.ctx, createFakeUi(), createFakeTask().task)
             return {
                 bridge: bridgeModule.createRpcBridge({ transport: host.transport }),
                 calls: () =>

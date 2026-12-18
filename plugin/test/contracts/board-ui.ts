@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { defineContractSuite, type ContractCase, type ContractImplementation } from "./contract-suite.ts"
 import {
     BoardUiHandlerFailureError,
+    createFakeTask,
     createFakeUi,
     createFakeView,
     createPsychoscriptHostFixture,
@@ -61,7 +62,7 @@ const implementations: readonly ContractImplementation<BoardUiSubject>[] = [
         name: "host adapter @opencode/ui boundary",
         create() {
             const fixture = createPsychoscriptHostFixture()
-            const host = hostModule.createPsychoscriptHost(fixture.ctx, createFakeUi(), { spawn() {} })
+            const host = hostModule.createPsychoscriptHost(fixture.ctx, createFakeUi(), createFakeTask().task)
             return {
                 render(model, handlers) {
                     const viewFixture = createFakeView()
@@ -849,7 +850,7 @@ const cases: ContractCase<BoardUiSubject>[] = [
         },
     },
     {
-        name: "uses percentage column widths when no panel width is available for popup dialogs",
+        name: "uses percentage column widths when no panel width is available for side panels",
         run(_t, subject) {
             // Arrange
             const { handlers } = createRecorder()
@@ -864,6 +865,23 @@ const cases: ContractCase<BoardUiSubject>[] = [
             assert.equal(findUiNode(rendered.node, "fleet-column-cancelled")?.props.w, "48%")
             assert.equal(findUiNode(rendered.node, "fleet-column-backlog")?.props.minW, 0)
             assert.equal(findUiNode(rendered.node, "fleet-column-backlog")?.props.shrink, true)
+        },
+    },
+    {
+        name: "wraps popup dialog columns full-width from the supported placement contract",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+
+            // Act
+            const rendered = subject.render(boardModelFor({ placement: "popup" }), handlers)
+
+            // Assert
+            assert.equal(rendered.node.props.pad, 8)
+            assert.equal(findUiNode(rendered.node, "fleet-columns")?.props.wrap, true)
+            assert.equal(findUiNode(rendered.node, "fleet-columns")?.props.scrollX, undefined)
+            assert.equal(findUiNode(rendered.node, "fleet-column-backlog")?.props.w, "full")
+            assert.equal(findUiNode(rendered.node, "fleet-column-cancelled")?.props.w, "full")
         },
     },
     {

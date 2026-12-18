@@ -97,7 +97,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
     function startBackgroundRefresh() {
         if (backgroundTimer !== null) return
-        backgroundTimer = host.timers.setInterval(() => {
+        backgroundTimer = host.timers.every(() => {
             host.spawn(() => controller.backgroundRefresh())
         }, BACKGROUND_REFRESH_MS)
     }
@@ -114,10 +114,8 @@ module.exports = plugin.defineWindow((ctx) => {
         size: "x-large",
         render: (view, props) => {
             const data = props.data || {}
-            const placement = props.placement || data.placement || "popup"
-            const width = props.width ?? data.width
             startBackgroundRefresh()
-            return render(view, data, placement, width)
+            return render(view, data, "popup", undefined)
         },
     })
 
@@ -209,7 +207,7 @@ module.exports = plugin.defineWindow((ctx) => {
         icon: "window-analytics",
         order: 40,
         mobile: { title: "Fleet", order: 40, kind: "drawer", icon: "window-analytics" },
-        render: (view, props) => render(view, props, props.placement || "side", props.width),
+        render: (view, props) => render(view, props, props.placement, props.width),
         onFocus: (props) => {
             startBackgroundRefresh()
             const session = sessionFrom(props)

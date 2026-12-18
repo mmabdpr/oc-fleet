@@ -647,7 +647,7 @@ function boardModel(state, signalVersion) {
     })
     const placement = state.placement || "side"
     const width = Number.isFinite(state.width) && state.width > 0 ? state.width : 0
-    const compact = placement === "mobile" || (width > 0 && width < COMPACT_MAX_WIDTH)
+    const compact = placement === "mobile" || placement === "popup" || (width > 0 && width < COMPACT_MAX_WIDTH)
     const layout = boardLayout(state, compact)
     const layoutSuffix = layout.width > 0 ? `:${layout.width}` : ""
     const detail = state.detail && state.detail.id ? detailModel(state.detail, state.tasks || []) : null

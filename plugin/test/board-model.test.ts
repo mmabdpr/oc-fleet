@@ -1888,6 +1888,20 @@ test("boardModel keeps mobile placement single-column full-width even with a pan
     assert.deepEqual(projected.layout, { columnsPerRow: 1, columnWidth: "full", gap: 8, width: 0 })
 })
 
+test("boardModel keeps popup placement single-column full-width without a dialog width", () => {
+    // Arrange
+    const state = widthState({ placement: "popup" })
+
+    // Act
+    const projected = boardLayoutModel(state, 3)
+
+    // Assert
+    assert.equal(projected.version, "2:3")
+    assert.equal(projected.placement, "popup")
+    assert.equal(projected.compact, true)
+    assert.deepEqual(projected.layout, { columnsPerRow: 1, columnWidth: "full", gap: 8, width: 0 })
+})
+
 const parityTasks = [
     task("T-0004", {
         title: "Bravo",
