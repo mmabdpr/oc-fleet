@@ -53,6 +53,20 @@ public static class BoardSortModel
     private static readonly Dictionary<string, BoardSortChoice> ChoicesByKey =
         AllChoices.ToDictionary(choice => choice.Key, StringComparer.Ordinal);
 
+    private static readonly Dictionary<string, string> ColumnTitles =
+        new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["backlog"] = "Backlog",
+            ["ready"] = "Ready",
+            ["doing"] = "Doing",
+            ["review"] = "Review",
+            ["blocked"] = "Blocked",
+            ["done"] = "Done",
+            ["cancelled"] = "Cancelled",
+            ["archived"] = "Archived",
+            ["all"] = "All",
+        };
+
     private static readonly string[] BacklogReadyChoices =
         [DefaultChoice, "priority", "created", "updated", "title", "size"];
 
@@ -85,6 +99,23 @@ public static class BoardSortModel
     public static string Label(string key) => ChoicesByKey[key].Label;
 
     public static string ShortLabel(string key) => ChoicesByKey[key].ShortLabel;
+
+    public static string DialogTitle(string column)
+    {
+        var title = ColumnTitles.TryGetValue(column, out var known)
+            ? known
+            : Capitalize(column);
+        return $"Sort {title}";
+    }
+
+    public static string DirectionHint(string direction) =>
+        direction == "asc" ? "Asc ↑" : "Desc ↓";
+
+    public static string LinkSortsLabel(bool sync) =>
+        sync ? "Link sorts: on" : "Link sorts: off";
+
+    private static string Capitalize(string column) =>
+        column.Length == 0 ? string.Empty : char.ToUpperInvariant(column[0]) + column[1..];
 
     public static string DefaultDirection(string key) => key switch
     {

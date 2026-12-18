@@ -25,8 +25,9 @@ public sealed record BoardColumnView(
     string AccentKey,
     string Heading,
     int Count,
-    string SortShortLabel,
-    string SortGlyph,
+    string SortDialogTitle,
+    string SortLabel,
+    string SortDirectionHint,
     IReadOnlyList<BoardSortOptionView> SortOptions,
     IReadOnlyList<BoardCardView> Cards);
 
@@ -52,8 +53,13 @@ public sealed record BoardTaskDetailView(
     string Id,
     string Status,
     string Title,
-    IReadOnlyList<BoardDetailFieldView> Fields,
+    IReadOnlyList<BoardDetailMetaGroupView> MetaGroups,
     IReadOnlyList<BoardDetailSectionView> Sections);
+
+public sealed record BoardDetailMetaGroupView(
+    string Key,
+    string Title,
+    IReadOnlyList<BoardDetailFieldView> Fields);
 
 public sealed record BoardDetailFieldView(string Label, string Value);
 

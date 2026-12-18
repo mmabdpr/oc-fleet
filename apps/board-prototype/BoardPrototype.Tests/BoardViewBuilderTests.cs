@@ -41,8 +41,8 @@ public sealed class BoardViewBuilderTests
         Assert.Equal("demo", view.BoardName);
         Assert.Equal("Doing 1/2 · Ready 0", view.StatusLine);
         Assert.Equal("Read-only board snapshot · 1 card in 2 columns", view.Footer);
-        Assert.Equal("Sort: Last changed ↓", view.SortSummary);
-        Assert.Equal("Sync: on", view.SyncLabel);
+        Assert.Equal("Sort: Last changed Desc ↓", view.SortSummary);
+        Assert.Equal("Link sorts: on", view.SyncLabel);
         Assert.True(view.SyncEnabled);
         Assert.Equal(string.Empty, view.FilterQuery);
         Assert.False(view.HasFilter);
@@ -54,8 +54,9 @@ public sealed class BoardViewBuilderTests
         Assert.Equal("doing", doing.AccentKey);
         Assert.Equal("DOING", doing.Heading);
         Assert.Equal(1, doing.Count);
-        Assert.Equal("Changed", doing.SortShortLabel);
-        Assert.Equal("↓", doing.SortGlyph);
+        Assert.Equal("Sort Doing", doing.SortDialogTitle);
+        Assert.Equal("Last changed", doing.SortLabel);
+        Assert.Equal("Desc ↓", doing.SortDirectionHint);
         Assert.Equal(7, doing.SortOptions.Count);
         Assert.Equal("updated", Assert.Single(doing.SortOptions, option => option.Selected).Key);
         var card = Assert.Single(doing.Cards);
@@ -182,9 +183,10 @@ public sealed class BoardViewBuilderTests
         var view = BoardViewBuilder.Build(snapshot, sort, null, null, null);
 
         // Assert
-        Assert.Equal("Sort: default order", view.SortSummary);
-        Assert.Equal("Sort", view.Columns[0].SortShortLabel);
-        Assert.Equal("↕", view.Columns[0].SortGlyph);
+        Assert.Equal("Sort: Default order", view.SortSummary);
+        Assert.Equal("Sort Doing", view.Columns[0].SortDialogTitle);
+        Assert.Equal("Sort", view.Columns[0].SortLabel);
+        Assert.Equal(string.Empty, view.Columns[0].SortDirectionHint);
         Assert.Equal("default", Assert.Single(view.Columns[0].SortOptions, option => option.Selected).Key);
         Assert.Equal(["b", "a"], view.Columns[0].Cards.Select(card => card.Id));
     }
@@ -210,11 +212,12 @@ public sealed class BoardViewBuilderTests
         var view = BoardViewBuilder.Build(snapshot, sort, null, null, null);
 
         // Assert
-        Assert.Equal("Sort: Last changed ↑", view.SortSummary);
-        Assert.Equal("Sync: off", view.SyncLabel);
+        Assert.Equal("Sort: Last changed Asc ↑", view.SortSummary);
+        Assert.Equal("Link sorts: off", view.SyncLabel);
         Assert.False(view.SyncEnabled);
-        Assert.Equal("Changed", view.Columns[0].SortShortLabel);
-        Assert.Equal("↑", view.Columns[0].SortGlyph);
+        Assert.Equal("Sort Doing", view.Columns[0].SortDialogTitle);
+        Assert.Equal("Last changed", view.Columns[0].SortLabel);
+        Assert.Equal("Asc ↑", view.Columns[0].SortDirectionHint);
         Assert.Equal("updated", Assert.Single(view.Columns[0].SortOptions, option => option.Selected).Key);
         Assert.Equal(["b", "a"], view.Columns[0].Cards.Select(card => card.Id));
     }
@@ -237,7 +240,9 @@ public sealed class BoardViewBuilderTests
         var view = BoardViewBuilder.Build(snapshot, sort, null, null, null);
 
         // Assert
-        Assert.Equal("Done", view.Columns[0].SortShortLabel);
+        Assert.Equal("Sort Backlog", view.Columns[0].SortDialogTitle);
+        Assert.Equal("Completed", view.Columns[0].SortLabel);
+        Assert.Equal("Desc ↓", view.Columns[0].SortDirectionHint);
         Assert.DoesNotContain(view.Columns[0].SortOptions, option => option.Selected);
     }
 
@@ -323,7 +328,9 @@ public sealed class BoardViewBuilderTests
             "2026-01-01T11:00:00Z",
             "2026-01-01T11:05:00Z",
             "org/repo#7",
+            "abcdef1234567890abcdef",
             "fleet/sample-task-01",
+            ["plugin/src/a.ts", "plugin/src/b.ts"],
             2,
             "waiting on review",
             "Acceptance text",
@@ -360,6 +367,8 @@ public sealed class BoardViewBuilderTests
         Assert.Equal("sample-task-01", rendered.Id);
         Assert.Equal("review", rendered.Status);
         Assert.Equal("Sample detail task", rendered.Title);
+        Assert.Equal(["task", "timeline", "code", "tracking"], rendered.MetaGroups.Select(group => group.Key));
+        Assert.Equal(["Task", "Timeline", "Code", "Tracking"], rendered.MetaGroups.Select(group => group.Title));
         Assert.Equal(
             [
                 ("Priority", "P7"),
@@ -368,15 +377,29 @@ public sealed class BoardViewBuilderTests
                 ("Parent", "sample-task-00"),
                 ("Owner", "worker-a"),
                 ("Lease", "2026-01-01 12:00:00"),
+            ],
+            rendered.MetaGroups[0].Fields.Select(field => (field.Label, field.Value)));
+        Assert.Equal(
+            [
                 ("Created", "2026-01-01 08:00:00"),
                 ("Updated", "2026-01-01 12:00:00"),
                 ("Completed", "2026-01-01 11:00:00"),
                 ("Integrated", "2026-01-01 11:05:00"),
-                ("Sync", "org/repo#7"),
-                ("Branch", "fleet/sample-task-01"),
-                ("Attempts", "2"),
             ],
-            rendered.Fields.Select(field => (field.Label, field.Value)));
+            rendered.MetaGroups[1].Fields.Select(field => (field.Label, field.Value)));
+        Assert.Equal(
+            [
+                ("Head", "abcdef123456789…"),
+                ("Branch", "fleet/sample-task-01"),
+                ("Touches", "plugin/src/a.ts, plugin/src/b.ts"),
+            ],
+            rendered.MetaGroups[2].Fields.Select(field => (field.Label, field.Value)));
+        Assert.Equal(
+            [
+                ("Attempts", "2"),
+                ("Remote reference", "org/repo#7"),
+            ],
+            rendered.MetaGroups[3].Fields.Select(field => (field.Label, field.Value)));
         Assert.Equal(
             [
                 "blocked",
@@ -447,6 +470,8 @@ public sealed class BoardViewBuilderTests
             null,
             null,
             null,
+            null,
+            [],
             0,
             "   ",
             " ",
@@ -465,7 +490,9 @@ public sealed class BoardViewBuilderTests
 
         // Assert
         var rendered = Assert.IsType<BoardTaskDetailView>(view.Detail);
-        var fields = rendered.Fields.ToDictionary(field => field.Label, field => field.Value, StringComparer.Ordinal);
+        Assert.Equal(["task", "timeline", "code", "tracking"], rendered.MetaGroups.Select(group => group.Key));
+        var fields = rendered.MetaGroups.SelectMany(group => group.Fields)
+            .ToDictionary(field => field.Label, field => field.Value, StringComparer.Ordinal);
         Assert.Equal("—", fields["Parent"]);
         Assert.Equal("—", fields["Owner"]);
         Assert.Equal("—", fields["Lease"]);
@@ -473,9 +500,11 @@ public sealed class BoardViewBuilderTests
         Assert.Equal("2026-01-01 12:00:00", fields["Updated"]);
         Assert.Equal("—", fields["Completed"]);
         Assert.Equal("—", fields["Integrated"]);
-        Assert.Equal("—", fields["Sync"]);
+        Assert.Equal("—", fields["Head"]);
         Assert.Equal("—", fields["Branch"]);
+        Assert.Equal("—", fields["Touches"]);
         Assert.Equal("0", fields["Attempts"]);
+        Assert.Equal("—", fields["Remote reference"]);
         var delivery = Assert.Single(rendered.Sections);
         Assert.Equal("delivery", delivery.Key);
         Assert.Equal(["branch main · checks 0/0 pending · review pending · unmerged"], delivery.Lines);

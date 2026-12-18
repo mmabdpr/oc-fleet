@@ -61,16 +61,17 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
             Assert.Contains(Descendants(content).OfType<TextBlock>(), text => text.Text == "Read-only board snapshot · 2 cards in 7 columns");
             Assert.Equal("alpha", ByTag<TextBox>(content, "filter").Text);
             Assert.NotNull(ByTag<Button>(content, "clear-filter"));
-            Assert.Equal("Sync: on", ByTag<Button>(content, "sync").Content);
-            Assert.Equal("Sort: Last changed ↓", ByTag<TextBlock>(content, "sort-summary").Text);
+            Assert.Equal("Link sorts: on", ByTag<Button>(content, "sync").Content);
+            Assert.Equal("Sort: Priority Asc ↑", ByTag<TextBlock>(content, "sort-summary").Text);
             Assert.NotNull(ByTag<Button>(content, "refresh"));
             Assert.Equal("Board read failed: offline", ByTag<TextBlock>(content, "error-banner").Text);
 
             var combo = ByTag<ComboBox>(content, "sort-choice:doing");
             Assert.Equal(1, combo.SelectedIndex);
             Assert.Equal(2, combo.ItemCount);
+            Assert.Equal("Sort Doing", ToolTip.GetTip(combo));
             var direction = ByTag<Button>(content, "sort-direction:doing");
-            Assert.Equal("P ↑", direction.Content);
+            Assert.Equal("Priority Asc ↑", direction.Content);
             Assert.NotNull(ByTag<Button>(content, "card:sample-task-01"));
             Assert.NotNull(ByTag<Button>(content, "card:sample-task-02"));
             Assert.Contains(Descendants(content).OfType<TextBlock>(), text => text.Text == "sample-task-01");
@@ -87,8 +88,16 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
             Assert.NotNull(detailClose);
             Assert.Contains(Descendants(content).OfType<TextBlock>(), text => text.Text == "sample-task-01 · doing");
             Assert.Contains(Descendants(content).OfType<TextBlock>(), text => text.Text == "Ship the board app");
+            Assert.Equal("Task", ByTag<TextBlock>(content, "detail-meta-group:task").Text);
+            Assert.Equal("Timeline", ByTag<TextBlock>(content, "detail-meta-group:timeline").Text);
+            Assert.Equal("Code", ByTag<TextBlock>(content, "detail-meta-group:code").Text);
+            Assert.Equal("Tracking", ByTag<TextBlock>(content, "detail-meta-group:tracking").Text);
             Assert.Contains(Descendants(content).OfType<TextBlock>(), text => text.Text == "Priority");
             Assert.Contains(Descendants(content).OfType<TextBlock>(), text => text.Text == "P10");
+            Assert.Contains(Descendants(content).OfType<TextBlock>(), text => text.Text == "Head");
+            Assert.Contains(Descendants(content).OfType<TextBlock>(), text => text.Text == "abcdef123456789…");
+            Assert.Contains(Descendants(content).OfType<TextBlock>(), text => text.Text == "Touches");
+            Assert.Contains(Descendants(content).OfType<TextBlock>(), text => text.Text == "plugin/src/a.ts, plugin/src/b.ts");
             Assert.Contains(Descendants(content).OfType<TextBlock>(), text => text.Text == "BLOCKED");
             Assert.Contains(Descendants(content).OfType<TextBlock>(), text => text.Text == "Acceptance");
         });
@@ -113,8 +122,9 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
                         "unknown",
                         "OTHER",
                         0,
+                        "Sort Unknown",
                         "Sort",
-                        "↕",
+                        string.Empty,
                         [new BoardSortOptionView("default", "Default order", false)],
                         []),
                 ],
@@ -155,8 +165,9 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
                         accentKey,
                         accentKey.ToUpperInvariant(),
                         0,
-                        "Sort",
-                        "↕",
+                        "Sort Doing",
+                        "Default order",
+                        string.Empty,
                         [new BoardSortOptionView("default", "Default order", true)],
                         []),
                 ],
@@ -672,7 +683,7 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
             var oldSync = ByTag<Button>(window, "sync");
             oldSync.Focus();
             Dispatcher.UIThread.RunJobs();
-            var next = MinimalView() with { SyncLabel = "Sync: off", SyncEnabled = false };
+            var next = MinimalView() with { SyncLabel = "Link sorts: off", SyncEnabled = false };
 
             // Act
             surface.ShowView(next, recorder.Actions);
@@ -831,8 +842,8 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
         "demo",
         "Doing 1/2 · Ready 0",
         "Read-only board snapshot · 2 cards in 7 columns",
-        "Sort: Last changed ↓",
-        "Sync: on",
+        "Sort: Priority Asc ↑",
+        "Link sorts: on",
         true,
         "alpha",
         true,
@@ -842,8 +853,9 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
                 "doing",
                 "DOING",
                 2,
-                "P",
-                "↑",
+                "Sort Doing",
+                "Priority",
+                "Asc ↑",
                 [
                     new BoardSortOptionView("default", "Default order", false),
                     new BoardSortOptionView("priority", "Priority", true),
@@ -862,18 +874,39 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
                         [],
                         []),
                 ]),
-            new BoardColumnView("ready", "READY", 0, "Sort", "↕", [new BoardSortOptionView("default", "Default order", true)], []),
-            new BoardColumnView("review", "REVIEW", 0, "Sort", "↕", [new BoardSortOptionView("default", "Default order", true)], []),
-            new BoardColumnView("blocked", "BLOCKED", 0, "Sort", "↕", [new BoardSortOptionView("default", "Default order", true)], []),
-            new BoardColumnView("backlog", "BACKLOG", 0, "Sort", "↕", [new BoardSortOptionView("default", "Default order", true)], []),
-            new BoardColumnView("done", "DONE", 0, "Sort", "↕", [new BoardSortOptionView("default", "Default order", true)], []),
-            new BoardColumnView("other", "OTHER", 0, "Sort", "↕", [new BoardSortOptionView("default", "Default order", true)], []),
+            new BoardColumnView("ready", "READY", 0, "Sort Ready", "Sort", "", [new BoardSortOptionView("default", "Default order", true)], []),
+            new BoardColumnView("review", "REVIEW", 0, "Sort Review", "Sort", "", [new BoardSortOptionView("default", "Default order", true)], []),
+            new BoardColumnView("blocked", "BLOCKED", 0, "Sort Blocked", "Sort", "", [new BoardSortOptionView("default", "Default order", true)], []),
+            new BoardColumnView("backlog", "BACKLOG", 0, "Sort Backlog", "Sort", "", [new BoardSortOptionView("default", "Default order", true)], []),
+            new BoardColumnView("done", "DONE", 0, "Sort Done", "Sort", "", [new BoardSortOptionView("default", "Default order", true)], []),
+            new BoardColumnView("other", "OTHER", 0, "Sort Other", "Sort", "", [new BoardSortOptionView("default", "Default order", true)], []),
         ],
         new BoardTaskDetailView(
             "sample-task-01",
             "doing",
             "Ship the board app",
-            [new BoardDetailFieldView("Priority", "P10")],
+            [
+                new BoardDetailMetaGroupView(
+                    "task",
+                    "Task",
+                    [new BoardDetailFieldView("Priority", "P10"), new BoardDetailFieldView("Size", "S")]),
+                new BoardDetailMetaGroupView(
+                    "timeline",
+                    "Timeline",
+                    [new BoardDetailFieldView("Created", "2026-01-01 08:00:00")]),
+                new BoardDetailMetaGroupView(
+                    "code",
+                    "Code",
+                    [
+                        new BoardDetailFieldView("Head", "abcdef123456789…"),
+                        new BoardDetailFieldView("Branch", "fleet/sample-task-01"),
+                        new BoardDetailFieldView("Touches", "plugin/src/a.ts, plugin/src/b.ts"),
+                    ]),
+                new BoardDetailMetaGroupView(
+                    "tracking",
+                    "Tracking",
+                    [new BoardDetailFieldView("Attempts", "1"), new BoardDetailFieldView("Remote reference", "—")]),
+            ],
             [
                 new BoardDetailSectionView("blocked", "BLOCKED", ["waiting on review"]),
                 new BoardDetailSectionView("acceptance", "Acceptance", ["Acceptance criteria"]),
@@ -884,8 +917,8 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
         "demo",
         "summary",
         "Read-only board snapshot · 0 cards in 1 columns",
-        "Sort: Last changed ↓",
-        "Sync: on",
+        "Sort: Default order",
+        "Link sorts: on",
         true,
         string.Empty,
         false,
@@ -895,8 +928,9 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
                 "doing",
                 "DOING",
                 0,
-                "Changed",
-                "↓",
+                "Sort Doing",
+                "Default order",
+                string.Empty,
                 [
                     new BoardSortOptionView("default", "Default order", true),
                     new BoardSortOptionView("priority", "Priority", false),
@@ -961,8 +995,9 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
                     "doing",
                     "DOING",
                     30,
-                    "Changed",
-                    "↓",
+                    "Sort Doing",
+                    "Last changed",
+                    "Desc ↓",
                     [
                         new BoardSortOptionView("default", "Default order", false),
                         new BoardSortOptionView("updated", "Last changed", true),
