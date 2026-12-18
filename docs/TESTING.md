@@ -421,10 +421,11 @@ The harness lives under `plugin/test/e2e/`:
   adapter contract tests and skips the full OpenTUI/ConPTY fixture suite.
 - `harness/sync.ts` owns the OSC request/acknowledgment markers and strips
   acknowledgments from PTY output, holding a split marker until the next chunk.
-- `harness/board-data.ts` owns the deterministic board data port used by the
-  fixture (tasks, status, loop, stats, quota, and sync data) and the fetch
-  adapter that serves the real OpenCode client's RPC requests from that port
-  without network access.
+- `harness/board-data.ts` owns the deterministic read-only board data port used
+  by the fixture (tasks, status, loop, stats, quota, and sync data), the mutable
+  isolated `createWorkflowBoardPort` fixture used by click-through workflows,
+  and the fetch adapter that serves the real OpenCode client's RPC requests
+  from those ports without network access.
 - `fixtures/tui-host.tsx` is the terminal host fixture. It creates a real
   OpenTUI/Solid renderer, mounts the real OpenCode host providers and context
   factory from the vendored host bundle in `fixtures/opencode-host/`, runs the
@@ -442,8 +443,13 @@ The harness lives under `plugin/test/e2e/`:
   `fixtures/opencode-host/README.md` and `LICENSE`), so dialog dismissal,
   dialog selection, keymap layers, slot rendering, and panel presentation run
   the host implementation rather than a fixture copy. The fixture supplies
-  deterministic board data through the owned port and typed adapters for the
-  remaining host services; it does not reimplement board rendering or sorting.
+  deterministic board data through the owned read-only port by default and
+  through the mutable workflow port when `TUI_HOST_STATE_PATH` is set, plus
+  typed adapters for the remaining host services; it does not reimplement board
+  rendering or sorting. When `TUI_HOST_STATE_PATH` is set (through the
+  `statePath` launch option), the fixture atomically persists its workflow
+  snapshot after each port operation so click-through tests can assert
+  observable fixture state next to the terminal screen.
   It answers `sync` requests by recording the renderer frame id when the
   request arrives and acknowledging only after a strictly newer frame has been
   presented, so the acknowledged paint started after the input was processed.
@@ -557,7 +563,8 @@ palette, and mouse press/release sorting and dialog interactions.
 - `plugin/test/e2e/harness/chrome-host.ts` defines the owned `DesktopGuiHost`
   port and its CDP browser adapter. It launches an isolated browser profile in
   a temporary directory, allocates a loopback debugging port, probes page
-  targets, dispatches real CDP mouse press/release/click events, and tears down
+  targets, dispatches real CDP mouse press/release/click events, inserts text
+  through the browser input path, captures page screenshots, and tears down
   deterministically by closing the socket, waiting for process exit with
   SIGTERM-to-SIGKILL escalation, and removing the profile directory with
   retries.
@@ -566,6 +573,7 @@ palette, and mouse press/release sorting and dialog interactions.
   from the owned board data port over loopback.
 - `plugin/test/e2e/fixtures/plugin-host.js` is the browser-side Psychoscript
   host adapter. It emulates the host services the packaged GUI modules expect
+  (including prompt, confirm, alert, select, toast, layout, sessions, and tabs)
   and loads those modules directly; it is not a replacement for the real
   Desktop host. Its declared plugin contract version is checked against
   `plugin/gui/plugin.toml` so host drift fails the suite. The emulated host
@@ -575,18 +583,23 @@ palette, and mouse press/release sorting and dialog interactions.
   modules needs matching contract coverage.
 - `plugin/test/e2e/fixtures/fake-browser.cjs` is a test-only browser process
   double for adapter contract and failure-class coverage (startup failures,
-  socket errors, command timeouts, socket close, and mouse dispatch
-  validation), so the browser adapter stays covered even on hosts without a
-  browser. `plugin/test/e2e/harness.test.tsx` also covers the browser fixture
-  host adapter's observable host-service contract (opening the board panel and
-  the sort choices dialog) in jsdom without a browser.
+  socket errors, command timeouts, socket close, mouse dispatch validation,
+  text input, and screenshot capture), so the browser adapter stays covered even
+  on hosts without a browser. `plugin/test/e2e/harness.test.tsx` also covers the
+  browser fixture host adapter's observable host-service contract (opening the
+  board panel, the sort choices dialog, prompt input/cancel, confirm
+  confirm/cancel, alert dismissal, and toast rendering) in jsdom without a
+  browser.
 - `plugin/test/e2e/desktop-interaction.test.tsx` holds the true
-  external-boundary integration tests. They use the isolated temporary profile
+  external-boundary interaction tests. They use the isolated temporary profile
   and loopback fixture host and never change the user's OpenCode layout or
   edit drafts.sqlite. They cover opening the Fleet board panel through the
   command palette, the narrow popup path without a session shell tab,
   press-only not changing sort, mouse release/click flipping sort, and the sort
-  choices dialog.
+  choices dialog. `plugin/test/e2e/desktop-workflow.test.tsx` extends the same
+  real-browser path into full click-through user journeys with fixture-state
+  assertions and artifacts, described under
+  [End-to-end click-through UI workflow suite](#end-to-end-click-through-ui-workflow-suite).
 
 Set `OPENCODE_GUI_BROWSER` to a Chrome or Chromium executable when the browser
 is not in a standard platform location. The real-browser integration suite
@@ -625,16 +638,23 @@ metric under the same per-file check. The subprocess fixture
 does not emit V8 coverage for a spawned script, and the fixture is test-only
 rather than product code, so it is outside the metric coverage report. Its
 behavior is exercised by the real-terminal integration tests, and it is checked
-by the typecheck, lint, and formatting gates. The generated vendored host bundle
+by the typecheck, lint, and formatting gates. The browser-side fixtures
+`plugin/test/e2e/fixtures/plugin-host.js` and `plugin-host.html`, and the
+spawned `plugin/test/e2e/fixtures/fake-browser.cjs` process double, are
+test-only fixtures executed by the browser or subprocess rather than imported
+into the Vitest module graph; their observable contracts are covered by harness
+contract tests and real-browser workflow tests, and they are checked by the
+lint gate (with `tui-host.tsx` also typechecked and format-checked). The
+generated vendored host bundle
 and its build inputs under `plugin/test/e2e/fixtures/opencode-host/` (`host.js`,
 `host-entry.jsx`, `slot-provider.jsx`, and `build.mjs`) are generated or
 test-build inputs rather than hand-written product code and are outside the
 metric coverage report. The product-code coverage floor is unaffected by these
 boundaries.
 
-Platform scope: the full real-terminal OpenTUI fixture suite in
-`tui-interaction.test.tsx` is scoped to macOS and Linux via
-`supportsRealTerminalHost`. Windows skips that suite while the harness unit
+Platform scope: the full real-terminal OpenTUI fixture suites in
+`tui-interaction.test.tsx` and `tui-workflow.test.tsx` are scoped to macOS and
+Linux via `supportsRealTerminalHost`. Windows skips those suites while the harness unit
 tests, collaboration tests, real PTY/screen adapter contract tests, and the
 control-channel bind-failure integration test still run, so the documented
 gates stay runnable on every supported platform. The control-socket allocator
@@ -653,20 +673,144 @@ cd plugin
 npm ci
 npm run typecheck
 npm run lint
+npm run lint:boundaries
 npm run format:check
+npm run test
 npm run test:e2e
 npm run test:jsx
 npm run test:coverage
+npm run build:gui
 ```
 
 `npm run test:e2e` runs the harness unit, collaboration, adapter contract, and
-real-terminal and real Desktop GUI integration tests. `npm run test:jsx` also
-runs every `test/**/*.test.tsx` file, including `test/e2e`, and
-`npm run test:coverage` runs the same Vitest suite as part of the coverage gate.
-The plugin CI job invokes both `npm run test:jsx` and `npm run test:coverage`,
-so the real-terminal and Desktop GUI interaction tests run automatically in CI
-without a separate workflow; the Desktop GUI suite needs a Chrome or Chromium
-executable (or `OPENCODE_GUI_BROWSER`).
+real-terminal and real Desktop GUI integration tests, including the
+end-to-end click-through workflow suite. `npm run test:jsx` also runs every
+`test/**/*.test.tsx` file, including `test/e2e`, and `npm run test:coverage`
+runs the same Vitest suite as part of the coverage gate. The plugin CI job
+invokes the same gates, including `npm run test:jsx` and
+`npm run test:coverage`, so the real-terminal, Desktop GUI interaction, and
+workflow tests run automatically in CI without a separate workflow; the Desktop
+GUI suites need a Chrome or Chromium executable (or `OPENCODE_GUI_BROWSER`).
+
+## End-to-end click-through UI workflow suite
+
+The workflow suite drives complete user journeys through the real Desktop GUI
+and real TUI host paths, exercising controls, menus, dialogs, and actions while
+asserting both the visible UI and the isolated fixture state. It complements
+the interaction harness tests (which focus on input mechanics) and the separate
+visual/layout regression checks (which own screenshot baselines and geometry
+assertions); it does not replace either.
+
+### Workflow fixtures and isolation
+
+- `plugin/test/e2e/harness/board-data.ts` exports `createWorkflowBoardPort`, a
+  mutable isolated board fixture built on the same deterministic task, status,
+  loop, quota, and sync seed data as the read-only port. Each instance owns its
+  task list, loop controls, call journal, and `snapshot()` accessor; `add`,
+  `claim`, `tick`, `pause`, and `resume` mutate only that instance and notify
+  an optional observer after each port operation. Query read models are cached
+  until a mutation invalidates them, so unchanged silent refreshes keep the
+  same object identities as the read-only port and do not recreate rendered
+  cards while a test clicks them; `snapshot()` still returns isolated copies.
+- Desktop GUI workflow tests start a fresh loopback fixture server with a fresh
+  workflow port per scenario. The real browser loads the packaged GUI modules
+  through the owned browser host adapter; the fixture host renders host-owned
+  prompt, confirm, alert, select, and toast surfaces and drives the real plugin
+  code. `DesktopGuiHost` additionally exposes `typeText` (`Input.insertText`) and
+  `screenshot` (`Page.captureScreenshot`) through the owned CDP adapter.
+- TUI workflow tests launch the real OpenTUI/Solid host fixture in a new PTY per
+  scenario with a temporary state snapshot path (`TUI_HOST_STATE_PATH`), which
+  selects the mutable workflow board port instead of the read-only interaction
+  port. The fixture persists its isolated workflow snapshot atomically after
+  each port operation, so tests assert the rendered terminal screen and the
+  observable fixture state (tasks, counts, controls, loop) together.
+- Every test uses its own deterministic fixture workspace/board and temporary
+  files/directories, and cleans them up in `finally` or after-scenario teardown.
+  Neither surface depends on the user's OpenCode Interface layout or
+  `drafts.sqlite`, and no test edits user layout files or opens the user's real
+  session storage. The workflows run in generic workspaces in Inbox mode
+  without requiring a user layout change.
+
+### Scenarios
+
+`plugin/test/e2e/desktop-workflow.test.tsx` (real Chromium via CDP):
+
+- opens the Fleet board panel from the command palette and renders the isolated
+  fixture cards;
+- opens a task detail card and checks visible title, status, metadata, and
+  acceptance/description sections;
+- filters tasks through the search prompt and shows only matching cards;
+- clears the filter through the clear-filter action and restores the board;
+- adds a task through the add-task prompt dialogs and checks the new card,
+  toast, and fixture task/status counts;
+- runs a forced tick from the toolbar and checks the notice plus fixture tick
+  and loop counters;
+- pauses the fleet from the toolbar and checks the Resume label, paused counts
+  and tick line, and fixture pause state;
+- claims a task through the task-actions select dialogs and owner prompt and
+  checks the moved card, flags, toast, and fixture task state;
+- switches between the side panel and popup view with the view control;
+- opens the project rules panel and checks the fixture rules query.
+
+`plugin/test/e2e/tui-workflow.test.tsx` (real PTY, macOS and Linux):
+
+- opens a task detail card and checks its header, status, owner, metadata, and
+  acceptance section;
+- filters the board through the host filter prompt and checks the filter
+  indicator plus hidden/shown cards;
+- runs a tick from the toolbar and checks the rendered loop tick count and
+  fixture tick state;
+- pauses and resumes the fleet from the toolbar and checks the rendered
+  controls/header plus fixture pause state;
+- claims a task through the task-actions select dialog and owner prompt and
+  checks the updated detail header/status/owner plus fixture task and counts;
+- toggles between panel and popup views with the keyboard shortcut.
+
+### Artifacts, cleanup, and regeneration
+
+The workflow tests write per-scenario artifacts under `artifacts/e2e/` at the
+repository root (`desktop-workflow/<scenario>/` and
+`tui-workflow/<scenario>/`). Set `OC_FLEET_E2E_ARTIFACTS` to override the root
+(for example in CI). Desktop scenarios capture PNG screenshots at meaningful
+stages and write `workflow.log`; TUI scenarios write rendered terminal text
+snapshots and `workflow.log`. A failed scenario keeps its artifacts and also
+captures a failure screenshot (`failure.png`) or failure terminal snapshot
+(`failure.txt`) where the host can still be read. Successful scenarios remove
+their own artifact directory after teardown unless
+`OC_FLEET_E2E_KEEP_ARTIFACTS=1` is set, which keeps successful stage artifacts
+for local inspection.
+
+Each run removes and recreates its scenario directory at the start, so stale
+artifacts do not accumulate. To clean everything manually, delete
+`artifacts/e2e/`; to regenerate artifacts, rerun the workflow command (optionally
+with `OC_FLEET_E2E_KEEP_ARTIFACTS=1` to keep passing screenshots/logs).
+
+### Running the workflow suite
+
+From the plugin directory:
+
+```sh
+npm ci
+npm run test:e2e
+```
+
+`npm run test:e2e` runs the complete end-to-end suite, including both workflow
+files. To run one surface while iterating:
+
+```sh
+npx vitest run test/e2e/desktop-workflow.test.tsx
+npx vitest run test/e2e/tui-workflow.test.tsx
+```
+
+The plugin CI gate runs the same files through `npm run test:jsx` and
+`npm run test:coverage` (both include `test/e2e`), alongside `npm run typecheck`,
+`npm run lint`, `npm run lint:boundaries`, `npm run format:check`, `npm run test`,
+and `npm run build:gui`. Desktop workflows require Chrome or Chromium (or
+`OPENCODE_GUI_BROWSER`); TUI workflows skip on platforms where
+`supportsRealTerminalHost` is false, while the harness contract and
+collaboration tests still run. Workflow tests are classified as true
+external-boundary integration tests; their deterministic fixture ports and
+contract cases back the assertions without mocking unowned host APIs.
 
 ## Primary sources
 
