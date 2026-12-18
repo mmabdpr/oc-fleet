@@ -1,6 +1,5 @@
-import type { JSX } from "solid-js"
-import type { Owner } from "solid-js"
-import type { CliRenderer } from "@opentui/core"
+import type { JSX, Owner, ParentProps } from "solid-js"
+import type { BoxRenderable, CliRenderer } from "@opentui/core"
 import type { OpenCodeClient } from "@opencode/client"
 import type { ResolvedTheme } from "@opencode/theme/tui"
 import type {
@@ -60,13 +59,28 @@ export type HostKeymapState = {
     active(): readonly KeymapActive[]
 }
 
+export type HostPanelTarget = {
+    readonly plugin: string
+    readonly name: string
+    readonly sessionID: string
+}
+
 export type HostPanel = {
     release(pluginID: string): void
-    open(
-        target: { readonly plugin: string; readonly name: string; readonly sessionID: string },
-        presentation?: PanelPresentation,
-    ): void
-    current(): { readonly plugin: string; readonly name: string; readonly sessionID: string } | undefined
+    open(target: HostPanelTarget, presentation?: PanelPresentation): void
+    current(): HostPanelTarget | undefined
+}
+
+export type HostPanelState = {
+    current(): HostPanelTarget | undefined
+    width(): number
+    canSplit(): boolean
+    presentation(): PanelPresentation
+    setWidth(width: number): void
+    open(target: HostPanelTarget, presentation?: PanelPresentation): void
+    close(): void
+    release(plugin: string): void
+    toggleFullscreen(): void
 }
 
 export type HostSessionTabs = {
@@ -119,12 +133,44 @@ export type HostServices = {
     readonly local: HostLocal
 }
 
+export type HostSlotPlacement = {
+    readonly kind: "prepend" | "append" | "before" | "after" | "replace"
+    readonly target: string
+}
+
+export type HostSlotRender = (input: PanelInput) => JSX.Element
+
 export type HostRegisteredSlot = {
-    readonly placement: {
-        readonly kind: "prepend" | "append" | "before" | "after" | "replace"
-        readonly target: string
+    readonly placement: HostSlotPlacement
+    readonly render: HostSlotRender
+}
+
+export type HostSlotClaim = {
+    readonly key: string
+    readonly plugin: string
+    readonly placement: HostSlotPlacement
+    readonly render: HostSlotRender
+}
+
+export type HostSlotted = {
+    readonly before: readonly HostSlotClaim[]
+    readonly prepend: readonly HostSlotClaim[]
+    readonly append: readonly HostSlotClaim[]
+    readonly after: readonly HostSlotClaim[]
+    readonly replace?: HostSlotClaim
+}
+
+export type HostResolvedSlots = {
+    readonly slotted: ReadonlyMap<string, HostSlotted>
+    readonly suppressed: readonly unknown[]
+    readonly degraded: readonly unknown[]
+}
+
+export type HostPluginContextValue = {
+    readonly slots: {
+        readonly register: (path: string) => () => void
+        readonly resolved: () => HostResolvedSlots
     }
-    render(input: PanelInput): JSX.Element
 }
 
 export type HostRegistry = {
@@ -174,10 +220,28 @@ export function ClipboardProvider(props: {
     children?: JSX.Element
 }): JSX.Element
 export function DialogProvider(props: { children?: JSX.Element }): JSX.Element
+export function PanelProvider(props: ParentProps): JSX.Element
 
 export function useDialog(): HostDialog
 export function useToast(): HostToast
 export function useThemes(): HostThemes
+export function usePanel(): HostPanelState
+
+export function PanelHost(props: {
+    panel: HostPanelTarget
+    width: number
+    focused: boolean
+    onFocus: () => void
+    onTarget: (node: BoxRenderable | undefined) => void
+}): JSX.Element
+
+export function PluginSlotProvider(props: ParentProps<{ value: HostPluginContextValue }>): JSX.Element
+export function Slot(props: ParentProps<{ path: string; input?: unknown }>): JSX.Element
+
+export function resolveSlots(input: {
+    readonly paths: ReadonlySet<string>
+    readonly claims: readonly HostSlotClaim[]
+}): HostResolvedSlots
 
 export const Keymap: {
     Provider(props: { config: ResolvedConfig; children?: JSX.Element }): JSX.Element

@@ -107,11 +107,9 @@ describe("TUI interaction through a real terminal", () => {
 
             // Act
             host.release(sortLabel)
+            await host.sync()
 
             // Assert
-            await host.waitForText("Sort backlog")
-            await host.waitForText("Default order")
-            await host.waitForText("Priority")
             await host.screen.flush()
             expect(host.text()).toContain("Sort backlog")
             expect(host.text()).toContain("Default order")
@@ -166,14 +164,17 @@ describe("TUI interaction through a real terminal", () => {
         async () => {
             // Arrange
             const host = await openBoard()
+            await host.waitForText("[ host panel: panel ]")
 
             // Act
             host.write("v")
 
             // Assert
             await host.waitForText("[ view: popup ]")
+            await host.waitForText("[ host panel: fullscreen ]")
             await host.screen.flush()
             expect(host.text()).toContain("[ view: popup ]")
+            expect(host.text()).toContain("[ host panel: fullscreen ]")
         },
         TEST_TIMEOUT_MS,
     )

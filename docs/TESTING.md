@@ -359,9 +359,10 @@ The harness lives under `plugin/test/e2e/`:
   buffers terminal query replies produced while the process spawns, and exposes
   `press`, `release`, `click`, `key`, `sync`, `waitForText`, and
   `waitForTextGone` helpers. `sync` sends a synchronization marker and waits
-  until the fixture acknowledges that the input was processed and a frame was
-  painted. Teardown asks the process to exit, escalates to a forced kill after
-  the graceful deadline, and fails if exit still cannot be confirmed.
+  until the fixture acknowledges that the input was processed and a frame
+  painted after that input was presented. Teardown asks the process to exit,
+  escalates to a forced kill after the graceful deadline, and fails if exit
+  still cannot be confirmed.
 - `harness/sync.ts` owns the OSC request/acknowledgment markers and strips
   acknowledgments from PTY output, holding a split marker until the next chunk.
 - `harness/board-data.ts` owns the deterministic board data port used by the
@@ -371,24 +372,39 @@ The harness lives under `plugin/test/e2e/`:
 - `fixtures/tui-host.tsx` is the terminal host fixture. It creates a real
   OpenTUI/Solid renderer, mounts the real OpenCode host providers and context
   factory from the vendored host bundle in `fixtures/opencode-host/`, runs the
-  real plugin `setup`, and renders the plugin's `session.panel` slot claim. The
+  real plugin `setup`, and renders the plugin's `session.panel` slot through the
+  upstream slot renderer and `PanelHost` session-panel component. The fixture
+  feeds plugin slot registrations into the same reactive registration store
+  shape and `resolveSlots` resolver used by the upstream plugin provider, so
+  placement selection, slot mounting, and panel lifecycle run the host
+  implementation rather than a fixture copy. The fixture opens the initial
+  board panel through the plugin context's panel API, and the real
+  `PanelProvider` tracks presentation changes requested by the plugin; a
+  host-owned status line displays the live panel presentation from `usePanel()`
+  so terminal tests can assert the host state alongside plugin output. The
   vendored bundle is a build of OpenCode v2.5.1 `packages/tui/src` (MIT; see
-  `fixtures/opencode-host/README.md` and `LICENSE`), so dialog dismissal, dialog
-  selection, keymap layers, and slot rendering run the host implementation
-  rather than a fixture copy. The fixture supplies deterministic board data
-  through the owned port and typed adapters for the remaining host services; it
-  does not reimplement board rendering or sorting. It also answers `sync`
-  requests only after OpenTUI has processed input and rendered the next frame.
+  `fixtures/opencode-host/README.md` and `LICENSE`), so dialog dismissal,
+  dialog selection, keymap layers, slot rendering, and panel presentation run
+  the host implementation rather than a fixture copy. The fixture supplies
+  deterministic board data through the owned port and typed adapters for the
+  remaining host services; it does not reimplement board rendering or sorting.
+  It answers `sync` requests by recording the renderer frame id when the
+  request arrives and acknowledging only after a strictly newer frame has been
+  presented, so the acknowledged paint started after the input was processed.
 - `tui-interaction.test.tsx` contains the true external-boundary integration
   tests. They synchronize on the frame acknowledgment between a mouse press and
   its release, and assert observable terminal output: the sort dialog stays
   open after a full press and release, a press alone does not open it, selecting
   an option with the mouse or keyboard applies the named sort label and exact
-  card order, and a keyboard shortcut toggles the board view. The keyboard test
-  arranges focus on the intended option, sends Enter as its single Act, and
-  checks the resulting sort label and card order. Each test uses a 45-second
-  budget above the 15-second PTY wait so a slow failure reports the captured
-  terminal screen instead of a generic test timeout.
+  card order, and a keyboard shortcut toggles both the board view label and the
+  host panel presentation. The full-click regression test waits for a frame
+  painted after the release before asserting that the dialog remains visible,
+  so a dialog that opens on press and is dismissed by the matching release
+  cannot pass on the pre-release frame. The keyboard test arranges focus on the
+  intended option, sends Enter as its single Act, and checks the resulting sort
+  label and card order. Each test uses a 45-second budget above the 15-second
+  PTY wait so a slow failure reports the captured terminal screen instead of a
+  generic test timeout.
 - `harness.test.tsx` contains state-based unit tests for input encoding, screen
   text lookup, frame acknowledgment scanning, and the board data port.
   `terminal-host.test.tsx` contains collaboration tests for the harness
@@ -399,11 +415,12 @@ The sort-menu mouse-release regression is reproduced by the host dialog
 contract: dialog-opening controls must act on mouse release. If a control opens
 a dialog on mouse press, the matching release lands on the newly opened dialog
 or its backdrop and dismisses it, so the dialog is gone after a full click. The
-integration test clicks the column sort label and asserts the dialog remains
-visible after the release. Deterministic press-only and press-plus-release
-coverage for the same behavior lives in `plugin/test/tui.test.tsx` as
-collaboration and state-based render tests, so the fast plugin suite localizes
-the behavior while the PTY test proves the real terminal path.
+integration test clicks the column sort label, waits for the frame painted
+after the release, and asserts the dialog remains visible. Deterministic
+press-only and press-plus-release coverage for the same behavior lives in
+`plugin/test/tui.test.tsx` as collaboration and state-based render tests, so the
+fast plugin suite localizes the behavior while the PTY test proves the real
+terminal path.
 
 ### Running the harness
 
@@ -416,12 +433,17 @@ bundle. No terminal application or display server is needed. Harness modules are
 hand-written code and remain subject to the 100% coverage gate without
 exclusions.
 
-Run the interaction harness from the plugin directory:
+Run the interaction harness and plugin gates from the plugin directory:
 
 ```sh
 cd plugin
 npm ci
+npm run typecheck
+npm run lint
+npm run format:check
 npm run test:e2e
+npm run test:jsx
+npm run test:coverage
 ```
 
 `npm run test:e2e` runs the harness unit, collaboration, and real-terminal

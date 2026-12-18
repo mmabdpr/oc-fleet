@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 import { mousePressSequence, mouseReleaseSequence, namedKeySequence } from "./harness/input.ts"
 import { findTextInLines } from "./harness/screen.ts"
 import { SYNC_ACK, scanSyncOutput } from "./harness/sync.ts"
-import { createBoardDataPort, createBoardFetch } from "./harness/board-data.ts"
+import { createBoardDataPort, createBoardFetch, type BoardDataPort } from "./harness/board-data.ts"
 
 describe("terminal input encoding (state-based unit tests)", () => {
     it("encodes a mouse press with the SGR M terminator", () => {
@@ -175,154 +175,198 @@ describe("terminal frame synchronization scanning (state-based unit tests)", () 
     })
 })
 
+type QueryCase = {
+    readonly name: string
+    readonly method: string
+    readonly params?: Record<string, unknown>
+    readonly select: (result: unknown) => unknown
+    readonly expected: unknown
+}
+
+const queryCases: readonly QueryCase[] = [
+    {
+        name: "list",
+        method: "list",
+        params: {},
+        select: (result) => (result as { id: string }[]).map((task) => task.id),
+        expected: ["T-0101", "T-0102", "T-0103", "T-0201", "T-0202", "T-0203"],
+    },
+    {
+        name: "status",
+        method: "status",
+        select: (result) => (result as { counts: { backlog: number } }).counts.backlog,
+        expected: 3,
+    },
+    {
+        name: "show by id",
+        method: "show",
+        params: { id: "T-0102" },
+        select: (result) => (result as { id: string }).id,
+        expected: "T-0102",
+    },
+    {
+        name: "show without id",
+        method: "show",
+        select: (result) => (result as { id: string }).id,
+        expected: "T-0101",
+    },
+    {
+        name: "loop_status",
+        method: "loop_status",
+        select: (result) => (result as { ticks: number }).ticks,
+        expected: 0,
+    },
+    {
+        name: "stats",
+        method: "stats",
+        select: (result) => (result as { total: number }).total,
+        expected: 6,
+    },
+    {
+        name: "quota",
+        method: "quota",
+        select: (result) => (result as { degraded: boolean }).degraded,
+        expected: false,
+    },
+    {
+        name: "sync_status",
+        method: "sync_status",
+        select: (result) => (result as { link_count: number }).link_count,
+        expected: 0,
+    },
+]
+
+type ControlCase = {
+    readonly method: string
+    readonly expected: Record<string, unknown>
+}
+
+const controlCases: readonly ControlCase[] = [
+    { method: "ensure", expected: { initialized: true } },
+    { method: "loop", expected: { paused: false, ticks: 0 } },
+    { method: "tick", expected: { started: false } },
+    { method: "pause", expected: { paused: false } },
+    { method: "resume", expected: {} },
+]
+
+type PortCase = {
+    readonly name: string
+    readonly invoke: (port: BoardDataPort) => unknown
+    readonly expected: unknown
+}
+
+const portCases: readonly PortCase[] = [
+    { name: "ensure", invoke: (port) => port.ensure(), expected: { initialized: true } },
+    { name: "loop", invoke: (port) => port.loop(), expected: { paused: false, ticks: 0 } },
+    { name: "tick", invoke: (port) => port.tick(), expected: { started: false } },
+    { name: "pause", invoke: (port) => port.pause(), expected: { paused: false } },
+    { name: "resume", invoke: (port) => port.resume(), expected: {} },
+    { name: "unknown call", invoke: (port) => port.call("missing"), expected: undefined },
+]
+
 describe("deterministic board data port (state-based unit tests)", () => {
-    it("serves board tasks and status through the owned port", async () => {
-        // Arrange
-        const port = createBoardDataPort()
-        const fetch = createBoardFetch(port)
+    it.each(queryCases)(
+        "serves the $name RPC query through the fetch adapter",
+        async ({ method, params, select, expected }) => {
+            // Arrange
+            const port = createBoardDataPort()
+            const fetch = createBoardFetch(port)
 
-        // Act
-        const response = await fetch("http://tui-host.test/api/rpc/oc-fleet/call", {
-            method: "POST",
-            body: JSON.stringify({ input: { method: "list", params: {} } }),
-        })
-        const body = (await response.json()) as { output: { result: { id: string }[] } }
-
-        // Assert
-        expect(response.status).toBe(200)
-        expect(body.output.result.map((task) => task.id)).toEqual([
-            "T-0101",
-            "T-0102",
-            "T-0103",
-            "T-0201",
-            "T-0202",
-            "T-0203",
-        ])
-    })
-
-    it("serves status, show, loop status, stats, quota, and sync data", async () => {
-        // Arrange
-        const port = createBoardDataPort()
-        const fetch = createBoardFetch(port)
-        const call = async (method: string, params?: Record<string, unknown>) => {
+            // Act
             const response = await fetch("http://tui-host.test/api/rpc/oc-fleet/call", {
                 method: "POST",
                 body: JSON.stringify({ input: { method, params } }),
             })
-            return (await response.json()) as { output: { result: unknown } }
-        }
+            const body = (await response.json()) as { output: { result: unknown } }
 
-        // Act
-        const [status, show, missingShow, loopStatus, stats, quota, sync] = await Promise.all([
-            call("status"),
-            call("show", { id: "T-0102" }),
-            call("show"),
-            call("loop_status"),
-            call("stats"),
-            call("quota"),
-            call("sync_status"),
-        ])
+            // Assert
+            expect({ status: response.status, result: select(body.output.result) }).toEqual({
+                status: 200,
+                result: expected,
+            })
+        },
+    )
 
-        // Assert
-        expect((status.output.result as { counts: { backlog: number } }).counts.backlog).toBe(3)
-        expect((show.output.result as { id: string }).id).toBe("T-0102")
-        expect((missingShow.output.result as { id: string }).id).toBe("T-0101")
-        expect((loopStatus.output.result as { ticks: number }).ticks).toBe(0)
-        expect((stats.output.result as { total: number }).total).toBe(6)
-        expect((quota.output.result as { degraded: boolean }).degraded).toBe(false)
-        expect((sync.output.result as { link_count: number }).link_count).toBe(0)
-    })
-
-    it("serves every control RPC method", async () => {
-        // Arrange
-        const port = createBoardDataPort()
-        const fetch = createBoardFetch(port)
-        const call = async (method: string, init?: RequestInit) => {
-            const response = await fetch(`http://tui-host.test/api/rpc/oc-fleet/${method}`, init)
-            return { status: response.status, body: response.status === 200 ? await response.json() : undefined }
-        }
-
-        // Act
-        const [ensure, loop, tick, pause, resume] = await Promise.all([
-            call("ensure"),
-            call("loop"),
-            call("tick"),
-            call("pause"),
-            call("resume"),
-        ])
-
-        // Assert
-        expect(ensure.body).toEqual({ output: { initialized: true } })
-        expect(loop.body).toEqual({ output: { paused: false, ticks: 0 } })
-        expect(tick.body).toEqual({ output: { started: false } })
-        expect(pause.body).toEqual({ output: { paused: false } })
-        expect(resume.body).toEqual({ output: {} })
-    })
-
-    it("accepts URL and Request fetch inputs", async () => {
+    it.each(controlCases)("serves the $method RPC control method", async ({ method, expected }) => {
         // Arrange
         const port = createBoardDataPort()
         const fetch = createBoardFetch(port)
 
         // Act
-        const urlResponse = await fetch(new URL("http://tui-host.test/api/rpc/oc-fleet/ensure"))
-        const requestResponse = await fetch(new Request("http://tui-host.test/api/rpc/oc-fleet/ensure"))
-
-        // Assert
-        expect(urlResponse.status).toBe(200)
-        expect(requestResponse.status).toBe(200)
-    })
-
-    it("returns 404 for unknown routes and RPC methods", async () => {
-        // Arrange
-        const port = createBoardDataPort()
-        const fetch = createBoardFetch(port)
-
-        // Act
-        const route = await fetch("http://tui-host.test/not-rpc")
-        const method = await fetch("http://tui-host.test/api/rpc/oc-fleet/unknown", {
+        const response = await fetch(`http://tui-host.test/api/rpc/oc-fleet/${method}`, {
             method: "POST",
             body: JSON.stringify({ input: {} }),
         })
 
         // Assert
-        expect(route.status).toBe(404)
-        expect(method.status).toBe(404)
-    })
-
-    it("falls back to the first task when show has no id", () => {
-        // Arrange
-        const port = createBoardDataPort()
-
-        // Act
-        const result = port.call("show") as { id: string }
-
-        // Assert
-        expect(result.id).toBe("T-0101")
-    })
-
-    it("exposes the deterministic control results directly on the port", () => {
-        // Arrange
-        const port = createBoardDataPort()
-
-        // Act
-        const results = {
-            ensure: port.ensure(),
-            loop: port.loop(),
-            tick: port.tick(),
-            pause: port.pause(),
-            resume: port.resume(),
-            missing: port.call("missing"),
-        }
-
-        // Assert
-        expect(results).toEqual({
-            ensure: { initialized: true },
-            loop: { paused: false, ticks: 0 },
-            tick: { started: false },
-            pause: { paused: false },
-            resume: {},
-            missing: undefined,
+        expect({ status: response.status, body: await response.json() }).toEqual({
+            status: 200,
+            body: { output: expected },
         })
+    })
+
+    it("accepts a URL fetch input", async () => {
+        // Arrange
+        const port = createBoardDataPort()
+        const fetch = createBoardFetch(port)
+
+        // Act
+        const response = await fetch(new URL("http://tui-host.test/api/rpc/oc-fleet/ensure"))
+
+        // Assert
+        expect({ status: response.status, body: await response.json() }).toEqual({
+            status: 200,
+            body: { output: { initialized: true } },
+        })
+    })
+
+    it("accepts a Request fetch input", async () => {
+        // Arrange
+        const port = createBoardDataPort()
+        const fetch = createBoardFetch(port)
+
+        // Act
+        const response = await fetch(new Request("http://tui-host.test/api/rpc/oc-fleet/ensure"))
+
+        // Assert
+        expect(response.status).toBe(200)
+    })
+
+    it("returns 404 for a path outside the RPC prefix", async () => {
+        // Arrange
+        const port = createBoardDataPort()
+        const fetch = createBoardFetch(port)
+
+        // Act
+        const response = await fetch("http://tui-host.test/not-rpc")
+
+        // Assert
+        expect(response.status).toBe(404)
+    })
+
+    it("returns 404 for an unknown RPC method", async () => {
+        // Arrange
+        const port = createBoardDataPort()
+        const fetch = createBoardFetch(port)
+
+        // Act
+        const response = await fetch("http://tui-host.test/api/rpc/oc-fleet/unknown", {
+            method: "POST",
+            body: JSON.stringify({ input: {} }),
+        })
+
+        // Assert
+        expect(response.status).toBe(404)
+    })
+
+    it.each(portCases)("exposes the $name result directly on the port", ({ invoke, expected }) => {
+        // Arrange
+        const port = createBoardDataPort()
+
+        // Act
+        const result = invoke(port)
+
+        // Assert
+        expect(result).toEqual(expected)
     })
 })

@@ -1,10 +1,10 @@
 /** @jsxImportSource @opentui/solid */
-import { createSignal, getOwner } from "solid-js"
-import { createStore, produce, type Store } from "solid-js/store"
-import { CliRenderEvents, createCliRenderer, type CliRenderer } from "@opentui/core"
+import { createMemo, createSignal, getOwner, Show } from "solid-js"
+import { createStore, produce, unwrap, type Store } from "solid-js/store"
+import { CliRenderEvents, createCliRenderer, type CliRenderer, type CliRendererFrameEvent } from "@opentui/core"
 import { render } from "@opentui/solid"
 import { OpenCode } from "@opencode/client"
-import type { Context, PanelInput, Route, Storage } from "@opencode/plugin/tui/context"
+import type { Context, Route, Storage } from "@opencode/plugin/tui/context"
 import plugin from "../../../src/tui.tsx"
 import { createBoardDataPort, createBoardFetch, type BoardDataPort } from "../harness/board-data.ts"
 import { SYNC_ACK } from "../harness/sync.ts"
@@ -13,21 +13,29 @@ import {
     ConfigProvider,
     DialogProvider,
     Keymap,
+    PanelHost,
+    PanelProvider,
+    PluginSlotProvider,
     ThemeProvider,
     ToastProvider,
     createPluginContext,
     resolveConfig,
+    resolveSlots,
     useDialog,
+    usePanel,
     useThemes,
     useToast,
     type HostDispose,
     type HostKeymapState,
     type HostLocal,
     type HostPanel,
+    type HostPluginContextValue,
     type HostRegisteredSlot,
     type HostRegistry,
     type HostServices,
     type HostSessionTabs,
+    type HostSlotClaim,
+    type HostSlotRender,
     type HostThemes,
     type HostToast,
 } from "./opencode-host/host.js"
@@ -35,30 +43,6 @@ import {
 function isHostRegisteredSlot(value: unknown): value is HostRegisteredSlot {
     if (typeof value !== "object" || value === null) return false
     return "placement" in value && "render" in value
-}
-
-function createSlotRegistry() {
-    const slots = new Map<string, HostRegisteredSlot>()
-    const registry: HostRegistry = {
-        has(kind, name) {
-            return kind === "slots" && slots.has(name)
-        },
-        set(kind, name, value) {
-            if (kind === "slots" && isHostRegisteredSlot(value)) slots.set(name, value)
-        },
-        remove(kind, name) {
-            if (kind === "slots") slots.delete(name)
-        },
-        active() {
-            return true
-        },
-    }
-    return {
-        registry,
-        firstSlot(): HostRegisteredSlot | undefined {
-            return slots.values().next().value
-        },
-    }
 }
 
 function createMemoryStorage(): Storage {
@@ -114,22 +98,6 @@ function createRouteHost() {
     }
 }
 
-function createPanelHost(): HostPanel {
-    let panel: { readonly plugin: string; readonly name: string; readonly sessionID: string } | undefined
-    return {
-        release(pluginID) {
-            if (panel?.plugin === pluginID) panel = undefined
-        },
-        open(target, presentation) {
-            void presentation
-            panel = target
-        },
-        current() {
-            return panel
-        },
-    }
-}
-
 function createSessionTabsHost(): HostSessionTabs {
     return {
         enabled: () => false,
@@ -162,8 +130,10 @@ function HarnessApp(props: { renderer: CliRenderer; cols: number; rows: number; 
     const shortcuts = Keymap.useShortcuts()
     const keymapState = Keymap.useState()
     const themes = useThemes()
+    const panels = usePanel()
+    panels.setWidth(props.cols)
+
     const routeHost = createRouteHost()
-    const registry = createSlotRegistry()
     const client = OpenCode.make({
         baseUrl: "http://tui-host.test",
         fetch: createBoardFetch(props.port),
@@ -177,6 +147,74 @@ function HarnessApp(props: { renderer: CliRenderer; cols: number; rows: number; 
     const toastHost: HostToast = {
         show(options) {
             toast.show(options)
+        },
+    }
+
+    const [registrations, setRegistrations] = createStore<{
+        "oc-fleet.tui": {
+            active: boolean
+            slots: Record<string, HostRegisteredSlot>
+        }
+    }>({
+        "oc-fleet.tui": { active: true, slots: {} },
+    })
+    const [mounted, setMounted] = createStore<Record<string, number>>({})
+    const registerSlot = (slotPath: string) => {
+        setMounted(slotPath, (count) => (count ?? 0) + 1)
+        return () =>
+            setMounted(
+                produce((counts) => {
+                    const count = counts[slotPath]
+                    if (count && count > 1) counts[slotPath] = count - 1
+                    else delete counts[slotPath]
+                }),
+            )
+    }
+    const slotItems = new WeakMap<HostSlotRender, HostSlotClaim>()
+    const claims = createMemo(() =>
+        Object.entries(registrations["oc-fleet.tui"].slots).map(([key, slot]) => {
+            const cached = slotItems.get(slot.render)
+            if (cached) return cached
+            const item: HostSlotClaim = {
+                key: `oc-fleet.tui/${key}`,
+                plugin: "oc-fleet.tui",
+                placement: unwrap(slot.placement),
+                render: slot.render,
+            }
+            slotItems.set(slot.render, item)
+            return item
+        }),
+    )
+    const resolved = createMemo(() => resolveSlots({ paths: new Set(Object.keys(mounted)), claims: claims() }))
+    const registry: HostRegistry = {
+        has(kind, name) {
+            return kind === "slots" && Boolean(registrations["oc-fleet.tui"].slots[name])
+        },
+        set(kind, name, value) {
+            if (kind !== "slots" || !isHostRegisteredSlot(value)) return
+            setRegistrations("oc-fleet.tui", "slots", name, () => value)
+        },
+        remove(kind, name) {
+            if (kind !== "slots") return
+            setRegistrations(
+                produce((draft) => {
+                    delete draft["oc-fleet.tui"].slots[name]
+                }),
+            )
+        },
+        active() {
+            return registrations["oc-fleet.tui"].active
+        },
+    }
+    const panelHost: HostPanel = {
+        release(pluginID) {
+            panels.release(pluginID)
+        },
+        open(target, presentation) {
+            panels.open(target, presentation)
+        },
+        current() {
+            return panels.current()
         },
     }
     const host: HostServices = {
@@ -207,7 +245,7 @@ function HarnessApp(props: { renderer: CliRenderer; cols: number; rows: number; 
         },
         storage: createMemoryStorage(),
         sessionTabs: createSessionTabsHost(),
-        panel: createPanelHost(),
+        panel: panelHost,
         local: createLocalHost(),
     }
     const owned: HostDispose[] = []
@@ -216,28 +254,35 @@ function HarnessApp(props: { renderer: CliRenderer; cols: number; rows: number; 
         id: "oc-fleet.tui",
         options: {},
         owned,
-        registry: registry.registry,
+        registry,
     })
     void Promise.resolve(plugin.setup(context)).catch((error: unknown) => {
         console.error(error)
         process.exit(1)
     })
-    const claim = registry.firstSlot()
-    if (!claim) throw new Error("the plugin did not claim the session.panel slot")
-    const panel: PanelInput = {
-        name: "oc-fleet.board",
-        sessionID: "s-1",
-        width: props.cols,
-        presentation: "panel",
-        focused: true,
-        focus: () => {},
-        close: () => {},
-        toggleFullscreen: () => {},
+    if (!context.ui.panel.open("oc-fleet.board", { presentation: "panel" })) {
+        throw new Error("the host refused to open the board panel")
     }
+    const pluginValue: HostPluginContextValue = { slots: { register: registerSlot, resolved } }
     return (
-        <box width={props.cols} height={props.rows} flexDirection="column">
-            {claim.render(panel)}
-        </box>
+        <PluginSlotProvider value={pluginValue}>
+            <box width={props.cols} height={props.rows} flexDirection="column">
+                <Show keyed when={panels.current()}>
+                    {(panel) => (
+                        <PanelHost
+                            panel={panel}
+                            width={props.cols}
+                            focused={true}
+                            onFocus={() => {}}
+                            onTarget={(node) => node?.focus()}
+                        />
+                    )}
+                </Show>
+                <box position="absolute" top={0} right={1}>
+                    <text>{`[ host panel: ${panels.current() ? panels.presentation() : "closed"} ]`}</text>
+                </box>
+            </box>
+        </PluginSlotProvider>
     )
 }
 
@@ -253,17 +298,17 @@ async function main() {
         useKittyKeyboard: null,
         screenMode: "alternate-screen",
     })
-    let pendingSync = false
+    const pendingSyncFrames: number[] = []
     renderer.subscribeOsc((sequence) => {
-        if (sequence.includes("oc-fleet-sync")) {
-            pendingSync = true
-            renderer.requestRender()
-        }
+        if (!sequence.includes("oc-fleet-sync")) return
+        pendingSyncFrames.push(renderer.frameId)
+        renderer.requestRender()
     })
-    renderer.on(CliRenderEvents.FRAME, () => {
-        if (!pendingSync) return
-        pendingSync = false
-        process.stdout.write(SYNC_ACK)
+    renderer.on(CliRenderEvents.FRAME, (event: CliRendererFrameEvent) => {
+        while (pendingSyncFrames.length > 0 && pendingSyncFrames[0] < event.frameId) {
+            pendingSyncFrames.shift()
+            process.stdout.write(SYNC_ACK)
+        }
     })
 
     const config = resolveConfig({}, { terminalSuspend: true, environment: {} })
@@ -284,7 +329,9 @@ async function main() {
                         <ToastProvider>
                             <ClipboardProvider value={clipboard}>
                                 <DialogProvider>
-                                    <HarnessApp renderer={renderer} cols={cols} rows={rows} port={port} />
+                                    <PanelProvider>
+                                        <HarnessApp renderer={renderer} cols={cols} rows={rows} port={port} />
+                                    </PanelProvider>
                                 </DialogProvider>
                             </ClipboardProvider>
                         </ToastProvider>
