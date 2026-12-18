@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>BoardPrototype.Core</RootNamespace>
+    <AssemblyName>BoardPrototype.Core</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../../src/OcFleet.Core/OcFleet.Core.csproj" />
+  </ItemGroup>
+
+</Project>

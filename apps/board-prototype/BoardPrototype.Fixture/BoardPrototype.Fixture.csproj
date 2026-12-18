@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>BoardPrototype.Fixture</RootNamespace>
+    <AssemblyName>BoardFixture</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../../src/OcFleet.Core/OcFleet.Core.csproj" />
+  </ItemGroup>
+
+</Project>
