@@ -305,6 +305,46 @@ function cleanupInstallFixture(fixture: InstallFixture): void {
     rmSync(fixture.home, { recursive: true, force: true })
 }
 
+function runInstallScript(fixture: InstallFixture, args: string[] = []) {
+    return spawnSync("/bin/bash", ["install.sh", ...args], {
+        cwd: fixture.repository,
+        env: fixture.env,
+        encoding: "utf8",
+        timeout: 60_000,
+    })
+}
+
+function installCleanRelease(fixture: InstallFixture): void {
+    const result = runInstallScript(fixture)
+    if (result.status !== 0) {
+        throw new Error(`install.sh failed: ${result.stderr}`)
+    }
+}
+
+function snapshotTree(root: string): string[] {
+    const entries: string[] = []
+    const walk = (directory: string): void => {
+        for (const entry of readdirSync(directory, { withFileTypes: true })) {
+            const full = join(directory, entry.name)
+            const stats = lstatSync(full)
+            const kind = entry.isDirectory() ? "dir" : entry.isSymbolicLink() ? "link" : "file"
+            entries.push(`${relative(root, full).split(sep).join("/")} ${kind} ${stats.mtimeMs} ${stats.size}`)
+            if (entry.isDirectory()) walk(full)
+        }
+    }
+    walk(root)
+    return entries.sort()
+}
+
+function stagingDirectories(root: string): string[] {
+    if (!existsSync(root)) return []
+    return readdirSync(root, { withFileTypes: true }).flatMap((entry) => {
+        const full = join(root, entry.name)
+        const nested = entry.isDirectory() ? stagingDirectories(full) : []
+        return entry.name.startsWith(".oc-fleet-") ? [full, ...nested] : nested
+    })
+}
+
 // Boundary kind (R-0003): true external-boundary integration for the installer
 // packaging contract. Runs the real install.sh in an isolated temporary
 // repository and home with stubbed dotnet/npm executables, then checks the
@@ -372,4 +412,84 @@ test("install.sh rejects a package missing the boundary manifest", (t) => {
     assert.notEqual(result.status, 0)
     assert.match(result.stderr, /boundary-manifest\.json/)
     assert.equal(existsSync(fixture.installedPlugin), false)
+})
+
+// Boundary kind (R-0003): true external-boundary integration for the installer
+// verification contract. Runs the real install.sh --verify against an isolated
+// install fixture and checks exit codes, output, and the read-only invariant.
+
+test("install.sh --verify succeeds on a clean install without modifying installed files", (t) => {
+    // Arrange
+    const fixture = createInstallFixture(true)
+    t.after(() => cleanupInstallFixture(fixture))
+    installCleanRelease(fixture)
+    const before = snapshotTree(fixture.home)
+
+    // Act
+    const result = runInstallScript(fixture, ["--verify"])
+
+    // Assert
+    assert.equal(result.status, 0, result.stderr)
+    assert.ok(result.stdout.includes(`installed oc-fleet ${fixture.version} matches this checkout`))
+    assert.match(result.stdout, /artifacts\/engine is absent; skipped installed engine comparison/)
+    assert.deepEqual(snapshotTree(fixture.home), before)
+    assert.deepEqual(stagingDirectories(fixture.home), [])
+})
+
+test("install.sh --verify fails with a reinstall hint when an installed GUI file is stale", (t) => {
+    // Arrange
+    const fixture = createInstallFixture(true)
+    t.after(() => cleanupInstallFixture(fixture))
+    installCleanRelease(fixture)
+    const staleFile = join(fixture.installedPlugin, "gui", "view.js")
+    writeFileSync(staleFile, `${readFileSync(staleFile, "utf8")}\n// stale\n`)
+    const before = snapshotTree(fixture.home)
+
+    // Act
+    const result = runInstallScript(fixture, ["--verify"])
+
+    // Assert
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, /installed plugin gui does not match this checkout; run \.\/install\.sh to reinstall/)
+    assert.deepEqual(snapshotTree(fixture.home), before)
+    assert.deepEqual(stagingDirectories(fixture.home), [])
+})
+
+test("install.sh --verify fails with a reinstall hint when the installed release archive is missing", (t) => {
+    // Arrange
+    const fixture = createInstallFixture(true)
+    t.after(() => cleanupInstallFixture(fixture))
+    installCleanRelease(fixture)
+    const archive = join(fixture.home, ".local", "share", "oc-fleet", "releases", `oc-fleet-${fixture.version}.tar.gz`)
+    rmSync(archive)
+    const before = snapshotTree(fixture.home)
+
+    // Act
+    const result = runInstallScript(fixture, ["--verify"])
+
+    // Assert
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, /installed release archive is missing/)
+    assert.match(result.stderr, /run \.\/install\.sh to reinstall/)
+    assert.deepEqual(snapshotTree(fixture.home), before)
+    assert.deepEqual(stagingDirectories(fixture.home), [])
+})
+
+test("install.sh --verify emits a reinstall hint when the installed GUI package is incomplete", (t) => {
+    // Arrange
+    const fixture = createInstallFixture(true)
+    t.after(() => cleanupInstallFixture(fixture))
+    installCleanRelease(fixture)
+    rmSync(join(fixture.installedPlugin, "gui", "plugin.toml"))
+    const before = snapshotTree(fixture.home)
+
+    // Act
+    const result = runInstallScript(fixture, ["--verify"])
+
+    // Assert
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, /missing gui\/plugin\.toml/)
+    assert.match(result.stderr, /run \.\/install\.sh to reinstall/)
+    assert.deepEqual(snapshotTree(fixture.home), before)
+    assert.deepEqual(stagingDirectories(fixture.home), [])
 })
