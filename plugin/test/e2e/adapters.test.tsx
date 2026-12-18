@@ -185,7 +185,9 @@ function createFakePtyChild() {
     const kills: (string | undefined)[] = []
     const dataListeners = new Set<(data: string) => void>()
     const exitListeners = new Set<(event: TerminalExit) => void>()
+    let exitSubscriptionDisposed = false
     const child: NodePtyChild = {
+        pid: 4242,
         write(data) {
             writes.push(data)
         },
@@ -195,7 +197,12 @@ function createFakePtyChild() {
         },
         onExit(listener) {
             exitListeners.add(listener)
-            return { dispose: () => exitListeners.delete(listener) }
+            return {
+                dispose: () => {
+                    exitSubscriptionDisposed = true
+                    exitListeners.delete(listener)
+                },
+            }
         },
         kill(signal) {
             kills.push(signal)
@@ -205,6 +212,7 @@ function createFakePtyChild() {
         child,
         writes,
         kills,
+        isExitSubscriptionDisposed: () => exitSubscriptionDisposed,
         emitData(data: string) {
             for (const listener of [...dataListeners]) listener(data)
         },
@@ -214,11 +222,28 @@ function createFakePtyChild() {
     }
 }
 
+function createFakeIdentity(initial: string | undefined) {
+    let current = initial
+    const reads: number[] = []
+    return {
+        read(pid: number) {
+            reads.push(pid)
+            return current
+        },
+        set(next: string | undefined) {
+            current = next
+        },
+        reads,
+    }
+}
+
 describe("PTY process wrapper (collaboration tests)", () => {
+    const identity = () => createFakeIdentity("4242:Thu Dec 17 21:00:00 2026")
+
     it("forwards writes to the PTY child", () => {
         // Arrange
         const fake = createFakePtyChild()
-        const child = createTerminalProcess(fake.child, "linux")
+        const child = createTerminalProcess(fake.child, "linux", identity().read)
 
         // Act
         child.write("ping\r")
@@ -230,7 +255,7 @@ describe("PTY process wrapper (collaboration tests)", () => {
     it("delivers PTY output to subscribed listeners", () => {
         // Arrange
         const fake = createFakePtyChild()
-        const child = createTerminalProcess(fake.child, "linux")
+        const child = createTerminalProcess(fake.child, "linux", identity().read)
         const received: string[] = []
         child.onData((data) => received.push(data))
 
@@ -244,7 +269,7 @@ describe("PTY process wrapper (collaboration tests)", () => {
     it("delivers PTY exit events to subscribed listeners", () => {
         // Arrange
         const fake = createFakePtyChild()
-        const child = createTerminalProcess(fake.child, "linux")
+        const child = createTerminalProcess(fake.child, "linux", identity().read)
         const received: TerminalExit[] = []
         child.onExit((event) => received.push(event))
 
@@ -258,19 +283,35 @@ describe("PTY process wrapper (collaboration tests)", () => {
     it("forwards a kill request with the mapped POSIX signal while running", () => {
         // Arrange
         const fake = createFakePtyChild()
-        const child = createTerminalProcess(fake.child, "linux")
+        const processIdentity = identity()
+        const child = createTerminalProcess(fake.child, "linux", processIdentity.read)
 
         // Act
         child.kill("force")
 
         // Assert
         expect(fake.kills).toEqual(["SIGKILL"])
+        expect(processIdentity.reads).toEqual([4242, 4242])
+    })
+
+    it("forwards a signal-free kill on Windows without reading POSIX identity", () => {
+        // Arrange
+        const fake = createFakePtyChild()
+        const processIdentity = identity()
+        const child = createTerminalProcess(fake.child, "win32", processIdentity.read)
+
+        // Act
+        child.kill("graceful")
+
+        // Assert
+        expect(fake.kills).toEqual([undefined])
+        expect(processIdentity.reads).toEqual([])
     })
 
     it("does not forward a cleanup kill after the child has exited", () => {
         // Arrange
         const fake = createFakePtyChild()
-        const child = createTerminalProcess(fake.child, "linux")
+        const child = createTerminalProcess(fake.child, "linux", identity().read)
         fake.emitExit({ exitCode: 42 })
 
         // Act
@@ -278,6 +319,63 @@ describe("PTY process wrapper (collaboration tests)", () => {
 
         // Assert
         expect(fake.kills).toEqual([])
+    })
+
+    it.each(["graceful", "force"] as const)(
+        "does not signal a reused PID after native exit before the exit callback (%s)",
+        (mode) => {
+            // Arrange
+            const fake = createFakePtyChild()
+            const processIdentity = identity()
+            const child = createTerminalProcess(fake.child, "linux", processIdentity.read)
+            processIdentity.set("4242:Thu Dec 17 21:00:01 2026")
+
+            // Act
+            child.kill(mode)
+
+            // Assert
+            expect(fake.kills).toEqual([])
+        },
+    )
+
+    it("does not signal when the spawned process is gone before the exit callback", () => {
+        // Arrange
+        const fake = createFakePtyChild()
+        const processIdentity = identity()
+        const child = createTerminalProcess(fake.child, "linux", processIdentity.read)
+        processIdentity.set(undefined)
+
+        // Act
+        child.kill("force")
+
+        // Assert
+        expect(fake.kills).toEqual([])
+    })
+
+    it("does not signal when the process identity could not be captured at spawn", () => {
+        // Arrange
+        const fake = createFakePtyChild()
+        const processIdentity = createFakeIdentity(undefined)
+        const child = createTerminalProcess(fake.child, "linux", processIdentity.read)
+        processIdentity.set("4242:Thu Dec 17 21:00:01 2026")
+
+        // Act
+        child.kill("force")
+
+        // Assert
+        expect(fake.kills).toEqual([])
+    })
+
+    it("disposes the underlying child exit subscription", () => {
+        // Arrange
+        const fake = createFakePtyChild()
+        const child = createTerminalProcess(fake.child, "linux", identity().read)
+
+        // Act
+        child.dispose()
+
+        // Assert
+        expect(fake.isExitSubscriptionDisposed()).toBe(true)
     })
 })
 

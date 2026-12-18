@@ -211,6 +211,23 @@ export function launchTuiHost(
         }
     }
 
+    let disposePromise: Promise<void> | undefined
+    const shutdown = async (): Promise<void> => {
+        killIfRunning("graceful")
+        let failure: string | undefined
+        if (!(await waitForExit(gracefulExitMs))) {
+            killIfRunning("force")
+            if (!(await waitForExit(forceKillMs))) {
+                failure = `TUI host process did not exit after forced kill.\n${screen.text()}`
+            }
+        }
+        dataSubscription()
+        exitSubscription()
+        activeProcess.dispose()
+        screen.dispose()
+        if (failure !== undefined) throw new Error(failure)
+    }
+
     return {
         screen,
         write(data) {
@@ -243,21 +260,9 @@ export function launchTuiHost(
             return screen.text()
         },
         exit,
-        async dispose() {
-            killIfRunning("graceful")
-            if (!(await waitForExit(gracefulExitMs))) {
-                killIfRunning("force")
-                if (!(await waitForExit(forceKillMs))) {
-                    dataSubscription()
-                    exitSubscription()
-                    const output = screen.text()
-                    screen.dispose()
-                    throw new Error(`TUI host process did not exit after forced kill.\n${output}`)
-                }
-            }
-            dataSubscription()
-            exitSubscription()
-            screen.dispose()
+        dispose() {
+            disposePromise ??= shutdown()
+            return disposePromise
         },
     }
 }

@@ -25,6 +25,7 @@ function createFakeProcess(options: FakeProcessOptions = {}) {
     const killModes: TerminalKillMode[] = []
     const dataListeners = new Set<(data: string) => void>()
     const exitListeners = new Set<(event: TerminalExit) => void>()
+    let disposed = false
     const exitOnKill = options.exitOnKill ?? true
     const process: TerminalProcess = {
         write(data) {
@@ -51,6 +52,9 @@ function createFakeProcess(options: FakeProcessOptions = {}) {
                 for (const listener of [...exitListeners]) listener({ exitCode: 0 })
             }
         },
+        dispose() {
+            disposed = true
+        },
     }
     return {
         process,
@@ -63,6 +67,7 @@ function createFakeProcess(options: FakeProcessOptions = {}) {
             for (const listener of [...exitListeners]) listener(event)
         },
         isKilled: () => killModes.length > 0,
+        isDisposed: () => disposed,
     }
 }
 
@@ -470,6 +475,21 @@ describe("terminal host orchestration (collaboration tests)", () => {
 
         // Assert
         expect(setup.fakeProcess.killModes).toEqual(["graceful"])
+        expect(setup.fakeProcess.isDisposed()).toBe(true)
+        expect(setup.fakeScreen.isDisposed()).toBe(true)
+    })
+
+    it("does not repeat shutdown when dispose is called again", async () => {
+        // Arrange
+        const setup = launchWithFakes()
+        await setup.host.dispose()
+
+        // Act
+        await setup.host.dispose()
+
+        // Assert
+        expect(setup.fakeProcess.killModes).toEqual(["graceful"])
+        expect(setup.fakeProcess.isDisposed()).toBe(true)
         expect(setup.fakeScreen.isDisposed()).toBe(true)
     })
 
@@ -513,6 +533,7 @@ describe("terminal host orchestration (collaboration tests)", () => {
         // Assert
         await expect(disposing).rejects.toThrow(/did not exit after forced kill[\s\S]*captured screen/)
         expect(setup.fakeProcess.killModes).toEqual(["graceful", "force"])
+        expect(setup.fakeProcess.isDisposed()).toBe(true)
         expect(setup.fakeScreen.isDisposed()).toBe(true)
     })
 })

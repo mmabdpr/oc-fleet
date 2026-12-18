@@ -3,7 +3,7 @@ import { mousePressSequence, mouseReleaseSequence, namedKeySequence } from "./ha
 import { findTextInLines } from "./harness/screen.ts"
 import { SYNC_ACK, scanSyncOutput } from "./harness/sync.ts"
 import { createBoardDataPort, createBoardFetch, type BoardDataPort } from "./harness/board-data.ts"
-import { nodePtyKillSignal } from "./harness/pty.ts"
+import { nodePtyKillSignal, parseProcessIdentity, readProcessIdentity } from "./harness/pty.ts"
 import { supportsRealTerminalHost } from "./harness/terminal-host.ts"
 
 describe("terminal input encoding (state-based unit tests)", () => {
@@ -210,6 +210,58 @@ describe("terminal platform support (state-based unit tests)", () => {
 
         // Assert
         expect(supported).toBe(expected)
+    })
+})
+
+describe("process identity token parsing (state-based unit tests)", () => {
+    it("builds a stable identity token from the process start time", () => {
+        // Arrange
+        const psOutput = "Thu Dec 17 21:00:00 2026    \n"
+
+        // Act
+        const identity = parseProcessIdentity(4242, psOutput)
+
+        // Assert
+        expect(identity).toBe("4242:Thu Dec 17 21:00:00 2026")
+    })
+
+    it("returns undefined when the process start time output is blank", () => {
+        // Arrange
+        const psOutput = "   \n"
+
+        // Act
+        const identity = parseProcessIdentity(4242, psOutput)
+
+        // Assert
+        expect(identity).toBeUndefined()
+    })
+})
+
+describe("process identity adapter (contract tests)", () => {
+    it("reads an identity token for the current process on POSIX", () => {
+        // Arrange
+        const pid = process.pid
+
+        // Act
+        const identity = readProcessIdentity(pid)
+
+        // Assert
+        if (process.platform === "win32") {
+            expect(identity).toBeUndefined()
+        } else {
+            expect(identity).toMatch(new RegExp(`^${pid}:`))
+        }
+    })
+
+    it("returns undefined for a process that does not exist", () => {
+        // Arrange
+        const missingPid = Number.MAX_SAFE_INTEGER
+
+        // Act
+        const identity = readProcessIdentity(missingPid)
+
+        // Assert
+        expect(identity).toBeUndefined()
     })
 })
 
