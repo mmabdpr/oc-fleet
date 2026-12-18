@@ -15,6 +15,18 @@ const ECHO_SCRIPT = [
     "})",
 ].join("; ")
 
+const GRACEFUL_EXIT_SCRIPT = [
+    'process.stdout.write("ready\\n")',
+    'process.on("SIGTERM", () => process.exit(42))',
+    "setInterval(() => {}, 1000)",
+].join("; ")
+
+const IGNORE_SIGTERM_SCRIPT = [
+    'process.stdout.write("ready\\n")',
+    'process.on("SIGTERM", () => {})',
+    "setInterval(() => {}, 1000)",
+].join("; ")
+
 const WAIT_TIMEOUT_MS = 5000
 const POLL_INTERVAL_MS = 10
 
@@ -36,10 +48,10 @@ afterEach(async () => {
     while (cleanups.length > 0) await cleanups.pop()!()
 })
 
-function spawnEchoChild(): EchoChild {
+function spawnChild(script: string): EchoChild {
     const child = spawnNodePtyProcess({
         command: process.execPath,
-        args: ["-e", ECHO_SCRIPT],
+        args: ["-e", script],
         cwd: process.cwd(),
         env: { ...process.env, TERM: "xterm-256color" },
         cols: 80,
@@ -132,12 +144,24 @@ describe("terminal screen adapter (contract tests)", () => {
         await screen.flush()
         expect(responses).toEqual(["\x1b[?1;2c"])
     })
+
+    it("maps a match after a wide glyph to its terminal cell column", async () => {
+        // Arrange
+        const screen = createScreen()
+
+        // Act
+        screen.feed("界Changed")
+
+        // Assert
+        await screen.flush()
+        expect(screen.find("Changed")).toEqual({ column: 3, row: 1 })
+    })
 })
 
 describe("PTY process adapter (true external-boundary integration tests)", () => {
     it("writes input and delivers process output through a real PTY", async () => {
         // Arrange
-        const child = spawnEchoChild()
+        const child = spawnChild(ECHO_SCRIPT)
         await waitForOutput(child, "ready")
 
         // Act
@@ -148,9 +172,9 @@ describe("PTY process adapter (true external-boundary integration tests)", () =>
         expect(child.output()).toContain("echo:ping")
     })
 
-    it("terminates the process with a graceful kill request", async () => {
+    it("terminates a SIGTERM-handling process with a graceful kill request", async () => {
         // Arrange
-        const child = spawnEchoChild()
+        const child = spawnChild(GRACEFUL_EXIT_SCRIPT)
         await waitForOutput(child, "ready")
 
         // Act
@@ -158,12 +182,16 @@ describe("PTY process adapter (true external-boundary integration tests)", () =>
 
         // Assert
         const event = await confirmExit(child.exit)
-        expect(typeof event.exitCode).toBe("number")
+        if (process.platform === "win32") {
+            expect(typeof event.exitCode).toBe("number")
+        } else {
+            expect(event.exitCode).toBe(42)
+        }
     })
 
-    it("terminates the process with a forced kill request", async () => {
+    it("terminates a SIGTERM-ignoring process with a forced kill request", async () => {
         // Arrange
-        const child = spawnEchoChild()
+        const child = spawnChild(IGNORE_SIGTERM_SCRIPT)
         await waitForOutput(child, "ready")
 
         // Act
@@ -171,6 +199,10 @@ describe("PTY process adapter (true external-boundary integration tests)", () =>
 
         // Assert
         const event = await confirmExit(child.exit)
-        expect(typeof event.exitCode).toBe("number")
+        if (process.platform === "win32") {
+            expect(typeof event.exitCode).toBe("number")
+        } else {
+            expect(event.signal).toBe(9)
+        }
     })
 })

@@ -417,11 +417,14 @@ The harness lives under `plugin/test/e2e/`:
   test uses a 45-second budget above the 15-second PTY wait so a slow failure
   reports the captured terminal screen instead of a generic test timeout.
 - `adapters.test.tsx` contains contract tests for the `TerminalScreen` adapter
-  against the real headless terminal emulator and true external-boundary
+  against the real headless terminal emulator, including mapping text after a
+  wide glyph to its terminal cell column, and true external-boundary
   integration tests for the `TerminalProcess` adapter against a real PTY
-  process, including input/output, graceful termination, and forced
-  termination. These thin adapter tests keep the owned adapters covered on
-  every platform, including where the full TUI fixture suite is skipped.
+  process, including input/output, graceful termination of a child that handles
+  `SIGTERM` with its distinct exit code, and forced termination of a child that
+  ignores `SIGTERM` (Windows asserts signal-free termination). These thin
+  adapter tests keep the owned adapters covered on every platform, including
+  where the full TUI fixture suite is skipped.
 - `harness.test.tsx` contains state-based unit tests for input encoding, screen
   text lookup, frame acknowledgment scanning, terminal platform support and
   kill-mode mapping, and the board data port. `terminal-host.test.tsx` contains
