@@ -1,11 +1,12 @@
 /* eslint-disable @typescript-eslint/no-require-imports -- Psychoscript modules are zero-build CommonJS */
 /* global module, require */
 
-const { renderBoard } = require("./view")
+const { renderBoard, renderTaskDetail } = require("./view")
 
 const PANEL_ID = "fleet"
 const COMMAND_ID = "open"
 const DIALOG_ID = "board"
+const TASK_DIALOG_ID = "task"
 
 function mapResponse(response) {
     return {
@@ -123,6 +124,14 @@ function createPsychoscriptHost(ctx, ui, task) {
         closePopup() {
             Dialog.Close()
         },
+        taskDialog: {
+            open(data) {
+                Dialog.Open(TASK_DIALOG_ID, { sessionId: data.sessionId, directory: data.directory })
+            },
+            close() {
+                Dialog.Close()
+            },
+        },
         availability(sessionId) {
             const tabs = Tabs.List()
             const hasShellTab = Boolean(sessionId) && tabs.some((tab) => tab.sessionId === sessionId)
@@ -146,7 +155,10 @@ function createPsychoscriptHost(ctx, ui, task) {
         renderBoard(view, model, handlers) {
             return renderBoard(ui, view, model, handlers)
         },
+        renderTaskDetail(view, model, handlers) {
+            return renderTaskDetail(ui, view, model, handlers)
+        },
     }
 }
 
-module.exports = { COMMAND_ID, DIALOG_ID, PANEL_ID, createPsychoscriptHost, mapResponse }
+module.exports = { COMMAND_ID, DIALOG_ID, TASK_DIALOG_ID, PANEL_ID, createPsychoscriptHost, mapResponse }

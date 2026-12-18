@@ -1,7 +1,18 @@
 /* global module */
 
 const MISSING_BOARD = /(not initialized|missing board|board not found|no fleet board)/i
-const REQUIRED_PORTS = ["onChange", "bridge", "dialogs", "notify", "tabs", "view", "surface", "shellFactory", "model"]
+const REQUIRED_PORTS = [
+    "onChange",
+    "bridge",
+    "dialogs",
+    "notify",
+    "tabs",
+    "view",
+    "taskDialog",
+    "surface",
+    "shellFactory",
+    "model",
+]
 const PLACEHOLDER = "—"
 const CANCELLED = { cancelled: true }
 const SYNC_MAPPING_KEYS = ["backlog", "ready", "doing", "review", "blocked", "done"]
@@ -29,7 +40,7 @@ function defaultTo(value, fallback) {
 function createBoardController(ports) {
     if (!ports || REQUIRED_PORTS.some((name) => !ports[name])) {
         throw new TypeError(
-            "fleet board requires bridge, dialogs, notify, tabs, view, surface, shellFactory, model, and onChange ports",
+            "fleet board requires bridge, dialogs, notify, tabs, view, taskDialog, surface, shellFactory, model, and onChange ports",
         )
     }
 
@@ -393,12 +404,17 @@ function createBoardController(ports) {
 
     function openRules() {
         detailSeq += 1
+        const hadDetail = Boolean(board.detail.id)
+        const restorePopup = hadDetail && board.viewMode === "popup"
+        const data = { sessionId: board.sessionId, directory: shell.state().directory }
         board = {
             ...board,
             detail: { ...EMPTY_DETAIL, history: [] },
             rules: { ...board.rules, open: true },
         }
         publish()
+        if (hadDetail) ports.taskDialog.close()
+        if (restorePopup) ports.view.openPopup(data)
         return refreshRules()
     }
 
@@ -537,6 +553,8 @@ function createBoardController(ports) {
 
     async function loadDetail(id, history) {
         const root = shell.state().directory
+        const directory = root || ""
+        const wasOpen = Boolean(board.detail.id)
         if (!root) {
             board = {
                 ...board,
@@ -544,6 +562,7 @@ function createBoardController(ports) {
                 detail: { ...EMPTY_DETAIL, history, id, error: "no workspace folder is available" },
             }
             publish()
+            if (!wasOpen) ports.taskDialog.open({ sessionId: board.sessionId, directory })
             return snapshot()
         }
         const seq = ++detailSeq
@@ -553,6 +572,7 @@ function createBoardController(ports) {
             detail: { id, history, task: null, loading: true, error: "" },
         }
         publish()
+        if (!wasOpen) ports.taskDialog.open({ sessionId: board.sessionId, directory })
         try {
             const response = await ports.bridge.query.call(root, "show", { id, reviews: true })
             if (seq !== detailSeq) return snapshot()
@@ -591,10 +611,31 @@ function createBoardController(ports) {
         return loadDetail(board.detail.id, board.detail.history)
     }
 
+    function closeDetailOverlay(hadDetail, restorePopup, data) {
+        if (hadDetail) ports.taskDialog.close()
+        if (restorePopup) ports.view.openPopup(data)
+    }
+
     function closeDetail() {
         detailSeq += 1
+        const hadDetail = Boolean(board.detail.id)
+        const restorePopup = hadDetail && board.viewMode === "popup"
+        const data = { sessionId: board.sessionId, directory: shell.state().directory }
         board = { ...board, detail: { ...EMPTY_DETAIL, history: [] } }
         publish()
+        closeDetailOverlay(hadDetail, restorePopup, data)
+        return snapshot()
+    }
+
+    function dismissDetail() {
+        const hadDetail = Boolean(board.detail.id)
+        if (!hadDetail) return snapshot()
+        detailSeq += 1
+        const restorePopup = board.viewMode === "popup"
+        const data = { sessionId: board.sessionId, directory: shell.state().directory }
+        board = { ...board, detail: { ...EMPTY_DETAIL, history: [] } }
+        publish()
+        if (restorePopup) ports.view.openPopup(data)
         return snapshot()
     }
 
@@ -1548,6 +1589,7 @@ function createBoardController(ports) {
         jumpDetail,
         refreshDetail,
         closeDetail,
+        dismissDetail,
         addAttachment,
         openAttachment,
         removeAttachment,

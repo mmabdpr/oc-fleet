@@ -35,7 +35,11 @@ function ancestorKeys(elements: Map<string, VisualGeometry["elements"][number]>,
 export function guiLayoutBaseline(scenario: string, geometry: VisualGeometry): GuiLayoutBaseline {
     const elements = new Map<string, VisualGeometry["elements"][number]>()
     for (const element of geometry.elements) elements.set(element.key, element)
-    const container = elements.get("host-panel") ?? elements.get("host-dialog-board")
+    const container =
+        elements.get("host-panel") ??
+        elements.get("host-dialog-board") ??
+        elements.get("host-dialog-task-frame") ??
+        elements.get("host-dialog-task")
     const columns = geometry.elements
         .filter((element) => COLUMN_KEY.test(element.key))
         .map((column) => ({

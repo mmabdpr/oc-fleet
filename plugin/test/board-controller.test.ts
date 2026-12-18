@@ -130,6 +130,8 @@ function createBoardHarness(options: HarnessOptions = {}) {
         openSide: [] as Array<{ sessionId: string; directory: string }>,
         openPopup: [] as Array<{ sessionId: string; directory: string }>,
         closePopup: 0,
+        taskDialogOpen: [] as Array<{ sessionId: string; directory: string }>,
+        taskDialogClose: 0,
         availability: [] as string[],
         states: [] as BoardState[],
     }
@@ -253,6 +255,14 @@ function createBoardHarness(options: HarnessOptions = {}) {
             },
             closePopup() {
                 calls.closePopup += 1
+            },
+        },
+        taskDialog: {
+            open(data) {
+                calls.taskDialogOpen.push(data)
+            },
+            close() {
+                calls.taskDialogClose += 1
             },
         },
         surface: {
@@ -1652,11 +1662,8 @@ test("refreshDetail reloads the open task with its history intact", async () => 
 
 test("closeDetail clears the open task and history", async () => {
     // Arrange
-    const harness = await readyHarness({
-        initialStateOverrides: {
-            detail: { id: "T-0001", task: defaultTask(), history: ["T-0000"], loading: false, error: "" },
-        },
-    })
+    const harness = await readyHarness()
+    await harness.controller.openTask("T-0001")
 
     // Act
     const state = harness.controller.closeDetail()
@@ -1665,6 +1672,164 @@ test("closeDetail clears the open task and history", async () => {
     assert.equal(state.detail.id, "")
     assert.equal(state.detail.task, null)
     assert.deepEqual(state.detail.history, [])
+    assert.equal(harness.calls.taskDialogClose, 1)
+    assert.deepEqual(harness.calls.openPopup, [])
+})
+
+test("openTask opens the host task detail dialog with the workspace", async () => {
+    // Arrange
+    const harness = await readyHarness()
+    await harness.controller.openTask("T-0001")
+
+    // Assert
+    assert.deepEqual(harness.calls.taskDialogOpen, [{ sessionId: "", directory: "/repo" }])
+    assert.equal(harness.calls.taskDialogClose, 0)
+})
+
+test("navigating to a linked task keeps the already open task dialog", async () => {
+    // Arrange
+    const harness = await readyHarness()
+    await harness.controller.openTask("T-0001")
+
+    // Act
+    await harness.controller.openLinkedTask("T-0002")
+
+    // Assert
+    assert.equal(harness.calls.taskDialogOpen.length, 1)
+    assert.equal(harness.controller.state().detail.id, "T-0002")
+})
+
+test("opening a task without a workspace still opens the task dialog error overlay", async () => {
+    // Arrange
+    const harness = createBoardHarness()
+
+    // Act
+    const state = await harness.controller.openTask("T-0001")
+
+    // Assert
+    assert.equal(state.detail.error, "no workspace folder is available")
+    assert.deepEqual(harness.calls.taskDialogOpen, [{ sessionId: "", directory: "" }])
+})
+
+test("navigating without a workspace keeps the already open error overlay", async () => {
+    // Arrange
+    const harness = createBoardHarness()
+    await harness.controller.openTask("T-0001")
+
+    // Act
+    await harness.controller.openLinkedTask("T-0002")
+
+    // Assert
+    assert.equal(harness.calls.taskDialogOpen.length, 1)
+})
+
+test("closeDetail in popup mode closes the task dialog and reopens the board popup", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        initialStateOverrides: { sessionId: "ses_child", viewMode: "popup" },
+    })
+    await harness.controller.openTask("T-0001")
+
+    // Act
+    const state = harness.controller.closeDetail()
+
+    // Assert
+    assert.equal(state.detail.id, "")
+    assert.equal(harness.calls.taskDialogClose, 1)
+    assert.deepEqual(harness.calls.openPopup, [{ sessionId: "ses_child", directory: "/repo" }])
+})
+
+test("closeDetail without an open task does not touch host dialogs", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        initialStateOverrides: { sessionId: "ses_child", viewMode: "popup" },
+    })
+
+    // Act
+    const state = harness.controller.closeDetail()
+
+    // Assert
+    assert.equal(state.detail.id, "")
+    assert.equal(harness.calls.taskDialogClose, 0)
+    assert.deepEqual(harness.calls.openPopup, [])
+})
+
+test("dismissDetail clears side-panel detail without closing the host dialog again", async () => {
+    // Arrange
+    const harness = await readyHarness()
+    await harness.controller.openTask("T-0001")
+
+    // Act
+    const state = harness.controller.dismissDetail()
+
+    // Assert
+    assert.equal(state.detail.id, "")
+    assert.equal(harness.calls.taskDialogClose, 0)
+    assert.deepEqual(harness.calls.openPopup, [])
+})
+
+test("dismissDetail in popup mode clears detail and reopens the board popup", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        initialStateOverrides: { sessionId: "ses_child", viewMode: "popup" },
+    })
+    await harness.controller.openTask("T-0001")
+
+    // Act
+    const state = harness.controller.dismissDetail()
+
+    // Assert
+    assert.equal(state.detail.id, "")
+    assert.equal(harness.calls.taskDialogClose, 0)
+    assert.deepEqual(harness.calls.openPopup, [{ sessionId: "ses_child", directory: "/repo" }])
+})
+
+test("dismissDetail without an open task leaves popup dialogs alone", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        initialStateOverrides: { sessionId: "ses_child", viewMode: "popup" },
+    })
+
+    // Act
+    const state = harness.controller.dismissDetail()
+
+    // Assert
+    assert.equal(state.detail.id, "")
+    assert.deepEqual(harness.calls.openPopup, [])
+})
+
+test("openRules from an overlay in popup mode closes detail and restores the board popup", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        initialStateOverrides: { sessionId: "ses_child", viewMode: "popup" },
+        rules: [{ id: "R-0001", title: "Rule one" }],
+    })
+    await harness.controller.openTask("T-0001")
+
+    // Act
+    const state = await harness.controller.openRules()
+
+    // Assert
+    assert.equal(state.detail.id, "")
+    assert.equal(state.rules.open, true)
+    assert.equal(harness.calls.taskDialogClose, 1)
+    assert.deepEqual(harness.calls.openPopup, [{ sessionId: "ses_child", directory: "/repo" }])
+})
+
+test("openRules without detail in popup mode keeps the board popup in place", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        initialStateOverrides: { sessionId: "ses_child", viewMode: "popup" },
+        rules: [{ id: "R-0001", title: "Rule one" }],
+    })
+
+    // Act
+    const state = await harness.controller.openRules()
+
+    // Assert
+    assert.equal(state.rules.open, true)
+    assert.equal(harness.calls.taskDialogClose, 0)
+    assert.deepEqual(harness.calls.openPopup, [])
 })
 
 test("taskActions requires a workspace", async () => {

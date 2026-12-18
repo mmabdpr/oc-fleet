@@ -13,6 +13,7 @@ import {
     psychoscriptPath,
     PsychoscriptHostUnavailableError,
     type BoardModel,
+    type BoardModelModule,
     type BoardTask,
     type BoardViewHandlers,
     type FakeHostResponse,
@@ -80,18 +81,21 @@ function startPlugin(
     task: FakeTask
     panel: PsychoscriptPanelSpec
     dialog: PsychoscriptDialogSpec
+    detailDialog: PsychoscriptDialogSpec
     commands: PsychoscriptCommandSpec[]
     command(id: string): PsychoscriptCommandSpec
 } {
     loadWindowHalf(taskFixture.task).setup(fixture.ctx)
     const panel = fixture.panels[0]
-    const dialog = fixture.dialogs[0]
-    if (!panel || !dialog) throw new Error("plugin did not register its panel and dialog")
+    const dialog = fixture.dialogs.find((entry) => entry.id === "board")
+    const detailDialog = fixture.dialogs.find((entry) => entry.id === "task")
+    if (!panel || !dialog || !detailDialog) throw new Error("plugin did not register its panel and dialogs")
     return {
         fixture,
         task: taskFixture,
         panel,
         dialog,
+        detailDialog,
         commands: fixture.commands,
         command(id) {
             const found = fixture.commands.find((entry) => entry.id === id)
@@ -111,6 +115,7 @@ const props: PsychoscriptPanelProps = {
 }
 const routed: { id: string; directory: string } = { id: "ses_main", directory: "/repo" }
 const hostModule = loadPsychoscript<HostModule>(psychoscriptPath("host.js"))
+const boardModelModule = loadPsychoscript<BoardModelModule>(psychoscriptPath("board-model.js"))
 
 async function startedPlugin(
     fixture: PsychoscriptHostFixture = createPsychoscriptHostFixture(),
@@ -138,6 +143,21 @@ async function activateButton(
     const button = findUiNode(node, key)
     const onPress = button?.props.onPress
     if (typeof onPress !== "function") throw new Error(`missing button handler: ${key}`)
+    onPress()
+    await task.runAll()
+}
+
+async function activateDetailButton(
+    detailDialog: PsychoscriptDialogSpec,
+    task: FakeTask,
+    key: string,
+    view: FakeView = createFakeView().view,
+): Promise<void> {
+    const node = detailDialog.render(view, { data: { sessionId: "ses_main", directory: "/repo" } })
+    if (!node) throw new Error("task detail render returned no node")
+    const button = findUiNode(node, key)
+    const onPress = button?.props.onPress
+    if (typeof onPress !== "function") throw new Error(`missing detail button handler: ${key}`)
     onPress()
     await task.runAll()
 }
@@ -223,13 +243,13 @@ test("the plugin registers one panel, one dialog, and palette commands for every
     const task = createFakeTask()
 
     // Act
-    const { panel, dialog, commands, command } = startPlugin(fixture, task)
+    const { panel, dialog, detailDialog, commands, command } = startPlugin(fixture, task)
 
     // Assert
     assert.equal(fixture.panels.length, 1)
-    assert.equal(fixture.dialogs.length, 1)
+    assert.equal(fixture.dialogs.length, 2)
     assert.equal(commands.length, 7)
-    assert.equal(fixture.contributions.length, 9)
+    assert.equal(fixture.contributions.length, 10)
     assert.equal(fixture.routedListeners.length, 1)
     assert.equal(task.queue.length, 0)
     assert.equal(panel.id, "fleet")
@@ -244,6 +264,11 @@ test("the plugin registers one panel, one dialog, and palette commands for every
         { id: dialog.id, title: dialog.title, size: dialog.size },
         { id: "board", title: "Fleet board", size: "x-large" },
     )
+    assert.deepEqual(
+        { id: detailDialog.id, title: detailDialog.title, size: detailDialog.size },
+        { id: "task", title: "Task details", size: "x-large" },
+    )
+    assert.equal(hostModule.TASK_DIALOG_ID, "task")
     assert.deepEqual(
         commands.map((entry) => entry.id),
         ["open", "view", "run", "add", "pause", "resume", "context"],
@@ -418,13 +443,14 @@ test("a panel render passes its supported width into responsive column geometry"
     assert.equal(node?.props.shrink, true)
     assert.equal(node?.props.clip, true)
     const columns = findUiNode(node, "fleet-columns")
-    assert.equal(columns?.props.wrap, true)
-    assert.equal(columns?.props.scrollX, undefined)
-    assert.equal(findUiNode(node, "fleet-column-backlog")?.props.w, 287)
-    assert.equal(findUiNode(node, "fleet-column-ready")?.props.w, 287)
+    assert.equal(columns?.props.wrap, undefined)
+    assert.equal(columns?.props.scrollX, true)
+    assert.equal(findUiNode(node, "fleet-column-backlog")?.props.w, 230)
+    assert.equal(findUiNode(node, "fleet-column-ready")?.props.w, 230)
+    assert.equal(findUiNode(node, "fleet-column-backlog")?.props.minW, 230)
 })
 
-test("a narrow panel render uses compact full-width columns", () => {
+test("a narrow panel render keeps fixed-width columns in a horizontal scroll row", () => {
     // Arrange
     const { panel } = startPlugin()
     const viewFixture = createFakeView()
@@ -436,9 +462,9 @@ test("a narrow panel render uses compact full-width columns", () => {
     // Assert
     assert.deepEqual(viewFixture.memos, [{ key: "fleet-panel", version: "0:0:360" }])
     assert.equal(node?.props.pad, 8)
-    assert.equal(findUiNode(node, "fleet-column-backlog")?.props.w, "full")
-    assert.equal(findUiNode(node, "fleet-columns")?.props.wrap, true)
-    assert.equal(findUiNode(node, "fleet-columns")?.props.scrollX, undefined)
+    assert.equal(findUiNode(node, "fleet-column-backlog")?.props.w, 230)
+    assert.equal(findUiNode(node, "fleet-columns")?.props.wrap, undefined)
+    assert.equal(findUiNode(node, "fleet-columns")?.props.scrollX, true)
 })
 
 test("a panel render falls back to the last focused session directory when props are empty", async () => {
@@ -493,6 +519,39 @@ test("dialog rendering schedules the background timer when the panel has not bee
     // Assert
     assert.equal(task.delays.length, 1)
     assert.equal(task.delays[0]?.seconds, 5)
+})
+
+test("task detail dialog rendering schedules the background timer when the panel has not been focused", () => {
+    // Arrange
+    const { detailDialog, task } = startPlugin()
+
+    // Act
+    detailDialog.render(createFakeView().view, { data: { sessionId: props.sessionId, directory: props.directory } })
+
+    // Assert
+    assert.equal(task.delays.length, 1)
+    assert.equal(task.delays[0]?.seconds, 5)
+})
+
+test("dismissing the task detail dialog clears the open detail state", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({
+        rpc: rpcWith({ board_tasks: { result: [sampleTask] } }),
+    })
+    const { task, panel, detailDialog } = await startedPlugin(fixture)
+    await activateButton(panel, task, "fleet-card-T-0001")
+    const viewFixture = createFakeView()
+    assert.ok(detailDialog.render(viewFixture.view, { data: { sessionId: "ses_main", directory: "/repo" } }))
+
+    // Act
+    detailDialog.onDismiss?.()
+    await task.runAll()
+
+    // Assert
+    assert.equal(
+        detailDialog.render(createFakeView().view, { data: { sessionId: "ses_main", directory: "/repo" } }),
+        null,
+    )
 })
 
 test("window disposal clears the background refresh timer", () => {
@@ -981,6 +1040,10 @@ test("the task card press queries detail through the show boundary", async () =>
         fixture.rpcCalls.some((call) => call.method === "call" && call.input.method === "show"),
         true,
     )
+    assert.equal(
+        fixture.dialogCalls.some((call) => call.kind === "open" && call.id === "task"),
+        true,
+    )
 })
 
 test("the detail refresh button reloads the open task through the show boundary", async () => {
@@ -988,12 +1051,12 @@ test("the detail refresh button reloads the open task through the show boundary"
     const fixture = createPsychoscriptHostFixture({
         rpc: rpcWith({ board_tasks: { result: [sampleTask] } }),
     })
-    const { task, panel } = await startedPlugin(fixture)
+    const { task, panel, detailDialog } = await startedPlugin(fixture)
     await activateButton(panel, task, "fleet-card-T-0001")
     fixture.rpcCalls.length = 0
 
     // Act
-    await activateButton(panel, task, "fleet-detail-refresh")
+    await activateDetailButton(detailDialog, task, "fleet-detail-refresh")
 
     // Assert
     assert.equal(
@@ -1007,13 +1070,13 @@ test("the detail close button clears detail without host requests", async () => 
     const fixture = createPsychoscriptHostFixture({
         rpc: rpcWith({ board_tasks: { result: [sampleTask] } }),
     })
-    const { task, panel } = await startedPlugin(fixture)
+    const { task, panel, detailDialog } = await startedPlugin(fixture)
     await activateButton(panel, task, "fleet-card-T-0001")
     fixture.rpcCalls.length = 0
     const signalFires = fixture.signalFires()
 
     // Act
-    await activateButton(panel, task, "fleet-detail-close")
+    await activateDetailButton(detailDialog, task, "fleet-detail-close")
 
     // Assert
     assert.equal(fixture.signalFires() > signalFires, true)
@@ -1025,12 +1088,12 @@ test("the detail back button without history does not query the show boundary", 
     const fixture = createPsychoscriptHostFixture({
         rpc: rpcWith({ board_tasks: { result: [sampleTask] } }),
     })
-    const { task, panel } = await startedPlugin(fixture)
+    const { task, panel, detailDialog } = await startedPlugin(fixture)
     await activateButton(panel, task, "fleet-card-T-0001")
     fixture.rpcCalls.length = 0
 
     // Act
-    await activateButton(panel, task, "fleet-detail-back")
+    await activateDetailButton(detailDialog, task, "fleet-detail-back")
 
     // Assert
     assert.equal(fixture.rpcCalls.length, 0)
@@ -1041,12 +1104,12 @@ test("the detail trail button selecting the open task does not query the show bo
     const fixture = createPsychoscriptHostFixture({
         rpc: rpcWith({ board_tasks: { result: [sampleTask] } }),
     })
-    const { task, panel } = await startedPlugin(fixture)
+    const { task, panel, detailDialog } = await startedPlugin(fixture)
     await activateButton(panel, task, "fleet-card-T-0001")
     fixture.rpcCalls.length = 0
 
     // Act
-    await activateButton(panel, task, "fleet-detail-trail-0")
+    await activateDetailButton(detailDialog, task, "fleet-detail-trail-0")
 
     // Assert
     assert.equal(fixture.rpcCalls.length, 0)
@@ -1064,12 +1127,12 @@ test("the detail parent link opens the linked task through the show boundary", a
             }),
         }),
     })
-    const { task, panel } = await startedPlugin(fixture)
+    const { task, panel, detailDialog } = await startedPlugin(fixture)
     await activateButton(panel, task, "fleet-card-T-0001")
     fixture.rpcCalls.length = 0
 
     // Act
-    await activateButton(panel, task, "fleet-detail-meta-link-3")
+    await activateDetailButton(detailDialog, task, "fleet-detail-meta-link-3")
 
     // Assert
     assert.deepEqual(
@@ -1092,12 +1155,12 @@ test("the add attachment button prompts and dispatches attach_file through the c
             },
         },
     })
-    const { task, panel } = await startedPlugin(fixture)
+    const { task, panel, detailDialog } = await startedPlugin(fixture)
     await activateButton(panel, task, "fleet-card-T-0001")
     fixture.rpcCalls.length = 0
 
     // Act
-    await activateButton(panel, task, "fleet-attachment-add")
+    await activateDetailButton(detailDialog, task, "fleet-attachment-add")
 
     // Assert
     assert.equal(rpcMethods(fixture).includes("attach_file"), true)
@@ -1112,13 +1175,13 @@ test("the open attachment button queries open_attachment and shows an alert", as
             open_attachment: { result: { content_base64: "YWJj" } },
         }),
     })
-    const { task, panel } = await startedPlugin(fixture)
+    const { task, panel, detailDialog } = await startedPlugin(fixture)
     await activateButton(panel, task, "fleet-card-T-0001")
     fixture.rpcCalls.length = 0
     fixture.dialogCalls.length = 0
 
     // Act
-    await activateButton(panel, task, "fleet-attachment-open-att1")
+    await activateDetailButton(detailDialog, task, "fleet-attachment-open-att1")
 
     // Assert
     assert.equal(rpcMethods(fixture).includes("open_attachment"), true)
@@ -1137,12 +1200,12 @@ test("the remove attachment button confirms and dispatches remove_attachment thr
         }),
         dialog: { confirm: () => true },
     })
-    const { task, panel } = await startedPlugin(fixture)
+    const { task, panel, detailDialog } = await startedPlugin(fixture)
     await activateButton(panel, task, "fleet-card-T-0001")
     fixture.rpcCalls.length = 0
 
     // Act
-    await activateButton(panel, task, "fleet-attachment-remove-att1")
+    await activateDetailButton(detailDialog, task, "fleet-attachment-remove-att1")
 
     // Assert
     assert.equal(rpcMethods(fixture).includes("remove_attachment"), true)
@@ -1214,7 +1277,7 @@ test("the coordinator entry in Fleet actions opens the parent session through th
     assert.deepEqual(fixture.tabOpenCalls, [{ sessionId: "ses_parent", focus: true }])
 })
 
-test("the popup dialog renderer uses compact full-width columns from supported dialog data", async () => {
+test("the popup dialog renderer keeps compact fixed-width columns in a horizontal row", async () => {
     // Arrange
     const fixture = createPsychoscriptHostFixture({ routed, tabs: [] })
     const { task, dialog, command } = startPlugin(fixture)
@@ -1230,10 +1293,10 @@ test("the popup dialog renderer uses compact full-width columns from supported d
     assert.equal(findUiNode(node, "fleet-title")?.text, "Fleet board")
     assert.equal(findUiNode(node, "fleet-directory")?.text, "/repo")
     assert.equal(node?.props.pad, 8)
-    assert.equal(findUiNode(node, "fleet-columns")?.props.wrap, true)
-    assert.equal(findUiNode(node, "fleet-columns")?.props.scrollX, undefined)
-    assert.equal(findUiNode(node, "fleet-column-backlog")?.props.w, "full")
-    assert.equal(findUiNode(node, "fleet-column-ready")?.props.w, "full")
+    assert.equal(findUiNode(node, "fleet-columns")?.props.wrap, undefined)
+    assert.equal(findUiNode(node, "fleet-columns")?.props.scrollX, true)
+    assert.equal(findUiNode(node, "fleet-column-backlog")?.props.w, 230)
+    assert.equal(findUiNode(node, "fleet-column-ready")?.props.w, 230)
 })
 
 test("the popup dialog renderer falls back to an empty session when data is missing", () => {
@@ -1246,6 +1309,17 @@ test("the popup dialog renderer falls back to an empty session when data is miss
     // Assert
     assert.equal(node?.props.key, "fleet-panel")
     assert.equal(findUiNode(node, "fleet-directory")?.text, "No workspace")
+})
+
+test("the task detail dialog renderer falls back to an empty session when data is missing", () => {
+    // Arrange
+    const { detailDialog } = startPlugin()
+
+    // Act
+    const node = detailDialog.render(createFakeView().view, {})
+
+    // Assert
+    assert.equal(node, null)
 })
 
 test("a failing server response surfaces the board error and retry control", async () => {
@@ -1457,6 +1531,43 @@ test("a palette run command without a routed session reports no workspace folder
     })
 })
 
+function detailHandlers(): BoardViewHandlers {
+    const noop = () => {}
+    return {
+        refresh: noop,
+        tick: noop,
+        pause: noop,
+        resume: noop,
+        add: noop,
+        search: noop,
+        clearFilter: noop,
+        toggleSync: noop,
+        chooseSort: noop,
+        flipSort: noop,
+        switchView: noop,
+        openTask: noop,
+        taskActions: noop,
+        fleetActions: noop,
+        openRules: noop,
+        closeRules: noop,
+        refreshRules: noop,
+        addRule: noop,
+        updateRule: noop,
+        archiveRule: noop,
+        reviewRules: noop,
+        closeDetail: noop,
+        refreshDetail: noop,
+        addAttachment: noop,
+        openAttachment: noop,
+        removeAttachment: noop,
+        backDetail: noop,
+        jumpDetail: noop,
+        openLinkedTask: noop,
+        openLoop: noop,
+        openCoordinator: noop,
+    }
+}
+
 function createHost(
     fixture: PsychoscriptHostFixture = createPsychoscriptHostFixture(),
     task: FakeTask = createFakeTask(),
@@ -1646,6 +1757,7 @@ test("the host adapter renderBoard delegates to the @opencode/ui view adapter", 
         version: "1:1",
         placement: "side",
         compact: false,
+        layout: { columnWidth: 230, gap: 8, width: 0 },
         directory: "/repo",
         sessionId: "ses_main",
         phase: "ready",
@@ -1717,9 +1829,62 @@ test("the host adapter renderBoard delegates to the @opencode/ui view adapter", 
     assert.equal(rendered?.props.key, "fleet-panel")
     assert.equal(rendered?.props.minW, 0)
     assert.equal(rendered?.props.shrink, true)
-    assert.equal(findUiNode(rendered, "fleet-columns")?.props.wrap, true)
-    assert.equal(findUiNode(rendered, "fleet-columns")?.props.scrollX, undefined)
+    assert.equal(findUiNode(rendered, "fleet-columns")?.props.wrap, undefined)
+    assert.equal(findUiNode(rendered, "fleet-columns")?.props.scrollX, true)
     assert.deepEqual(viewFixture.memos, [{ key: "fleet-panel", version: "1:1" }])
+})
+
+test("the host adapter taskDialog port opens and closes the task detail dialog", () => {
+    // Arrange
+    const { fixture, host } = createHost()
+
+    // Act
+    host.taskDialog.open({ sessionId: "ses_main", directory: "/repo" })
+    host.taskDialog.close()
+
+    // Assert
+    assert.deepEqual(fixture.dialogCalls, [
+        { kind: "open", id: "task", data: { sessionId: "ses_main", directory: "/repo" } },
+        { kind: "close" },
+    ])
+})
+
+test("the host adapter renderTaskDetail delegates the task detail overlay to the view adapter", () => {
+    // Arrange
+    const { host } = createHost()
+    const viewFixture = createFakeView()
+    const state = {
+        ...boardModelModule.initialBoardState(),
+        version: 1,
+        directory: "/repo",
+        sessionId: "ses_main",
+        loaded: true,
+        tasks: [sampleTask],
+        detail: { id: "T-0001", task: sampleTask, history: [], loading: false, error: "" },
+    }
+    const model = boardModelModule.boardModel(state, 1)
+    const handlers = detailHandlers()
+
+    // Act
+    const rendered = host.renderTaskDetail(viewFixture.view, model, handlers)
+
+    // Assert
+    assert.equal(rendered?.props.key, "fleet-detail")
+    assert.equal(findUiNode(rendered, "fleet-detail-title")?.text, "Migrate board view")
+    assert.deepEqual(viewFixture.memos, [{ key: "fleet-task-detail", version: "1:1" }])
+})
+
+test("the host adapter renderTaskDetail returns no node when no task detail is open", () => {
+    // Arrange
+    const { host } = createHost()
+    const viewFixture = createFakeView()
+    const model = boardModelModule.boardModel(boardModelModule.initialBoardState(), 0)
+
+    // Act
+    const rendered = host.renderTaskDetail(viewFixture.view, model, detailHandlers())
+
+    // Assert
+    assert.equal(rendered, null)
 })
 
 test("the host timer port schedules through task.delay and reschedules after each tick", () => {
