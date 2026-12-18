@@ -134,7 +134,7 @@ describe(
             // Assert
             const directionChanged = await waitFor(
                 () => host.text("fleet-sort-flip-backlog"),
-                beforeDirection === "↓" ? "↑" : "↓",
+                beforeDirection === "Desc ↓" ? "Asc ↑" : "Desc ↓",
             )
             expect(directionChanged).not.toBe(beforeDirection)
             expect(await waitForCards(host, "backlog", ["T-0101", "T-0103", "T-0102"])).toEqual([
@@ -153,7 +153,7 @@ describe(
 
             // Assert
             await host.waitForKey("host-select-dialog")
-            expect(await host.text("host-select-title")).toBe("Sort backlog")
+            expect(await host.text("host-select-title")).toBe("Sort Backlog")
             expect(await host.text("host-select-option-1")).toBe("Priority")
         })
 
@@ -172,7 +172,7 @@ describe(
                 "T-0103",
                 "T-0102",
             ])
-            expect(await host.text("fleet-sort-backlog")).toBe("P")
+            expect(await host.text("fleet-sort-backlog")).toBe("Priority")
             expect(await host.exists("host-select-dialog")).toBe(false)
         })
 
@@ -372,15 +372,15 @@ describe(
             expect(await host.exists("host-toast")).toBe(false)
         })
 
-        it("toggles sort sync from the toolbar", async () => {
+        it("toggles sort linking from the toolbar", async () => {
             // Arrange
             await openPanel(host, `${server.url}/`)
 
             // Act
-            await host.clickKey("fleet-sync")
+            await host.clickKey("fleet-sort-link")
 
             // Assert
-            expect(await waitForText(host, "fleet-sync", "Sync: off")).toBe("Sync: off")
+            expect(await waitForText(host, "fleet-sort-link", "Link sorts: off")).toBe("Link sorts: off")
         })
 
         it("rejects navigation when the browser GUI host reports an error", async () => {

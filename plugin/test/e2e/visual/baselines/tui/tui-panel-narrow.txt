@@ -12,10 +12,10 @@
  sync not configured
  needs tick: no
 
- [ refresh ] [ actions ] [ filter ] [ fleet actions ] [ sync: on ]
+ [ refresh ] [ actions ] [ filter ] [ fleet actions ] [ Link sorts: on ]
 
  ┌────────────────────────────────┐ ┌────────────────────────────────┐ ┌───────
- │ Backlog            ↓ Changed 3 │ │ Ready              ↓ Changed 3 │ │ Doing
+ │ Backlog  Desc ↓ Last changed 3 │ │ Ready    Desc ↓ Last changed 3 │ │ Doing
  │┌──────────────────────────────┐│ │┌──────────────────────────────┐│ │ —
  ││ T-0102  Backlog beta         ││ ││ T-0202  Ready beta           ││ │
  ││ P30 · S · standard           ││ ││ P30 · S · standard           ││ │

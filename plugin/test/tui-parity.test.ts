@@ -7,6 +7,9 @@ import {
     filterTasks,
     laneCounts,
     parseMarkdown,
+    riskRole,
+    riskTone,
+    riskToneColor,
     sparkline,
     taskFlags,
     truncate,
@@ -116,6 +119,40 @@ test("task flags expose review, delivery, sync, and blocked state", () => {
         flags.some((flag) => flag.startsWith("blocked:")),
         false,
     )
+})
+
+test("risk roles map supplied risks to semantic tones", () => {
+    // Arrange
+    const risks = ["risky", "standard", "trivial", "unknown", undefined]
+
+    // Act
+    const roles = risks.map((risk) => riskRole(risk))
+
+    // Assert
+    assert.deepEqual(roles, ["danger", "info", "success", "neutral", "neutral"])
+})
+
+test("risk tone colors resolve semantic roles through a theme palette", () => {
+    // Arrange
+    const palette = { danger: "error", info: "info", success: "success", neutral: "muted" }
+    const risks = ["risky", "standard", "trivial", "unknown", undefined]
+
+    // Act
+    const colors = risks.map((risk) => riskToneColor(risk, palette))
+
+    // Assert
+    assert.deepEqual(colors, ["error", "info", "success", "muted", "muted"])
+})
+
+test("legacy risk tone hex mapping covers the semantic roles", () => {
+    // Arrange
+    const risks = ["risky", "standard", "trivial", "unknown"]
+
+    // Act
+    const tones = risks.map((risk) => riskTone(risk))
+
+    // Assert
+    assert.deepEqual(tones, ["#e06c75", "#61afef", "#98c379", "#98c379"])
 })
 
 test("delivery bars handle missing and partial checks", () => {

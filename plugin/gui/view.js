@@ -78,21 +78,28 @@ function actionRows(ui, view, model, handlers) {
             handlers.search,
         ),
     ]
-    actions.push(
-        ui.button({
-            key: "fleet-sync",
-            text: model.syncLabel,
-            variant: "ghost",
-            size: "small",
-            shrink: true,
-            minW: 0,
-            disabled: false,
-            loading: false,
-            pressed: model.sync,
-            onPress: view.Handler(handlers.toggleSync),
-        }),
-    )
     return ui.row({ key: "fleet-actions", w: "full", minW: 0, shrink: true, gap: 6, wrap: true }, actions)
+}
+
+function sortControlsRow(ui, view, model, handlers) {
+    return ui.row(
+        { key: "fleet-sort-controls", w: "full", minW: 0, shrink: true, gap: 6, align: "center", wrap: true },
+        [
+            txt(ui, "fleet-sort-controls-label", "Sort columns", 12, "text-weak"),
+            ui.button({
+                key: "fleet-sort-link",
+                text: model.syncLabel,
+                variant: "ghost",
+                size: "small",
+                shrink: true,
+                minW: 0,
+                disabled: false,
+                loading: false,
+                pressed: model.sync,
+                onPress: view.Handler(handlers.toggleSync),
+            }),
+        ],
+    )
 }
 
 function statusLines(ui, view, model, handlers) {
@@ -438,30 +445,37 @@ function detailNode(ui, view, detail, handlers) {
     if (detail.reviewSummary) {
         children.push(blockTxt(ui, "fleet-detail-review-summary", detail.reviewSummary, 12, "text-weak"))
     }
-    detail.meta.forEach((row, index) => {
-        if (row.linkId) {
-            children.push(
-                ui.row(
-                    {
-                        key: `fleet-detail-meta-${index}`,
-                        w: "full",
-                        minW: 0,
-                        shrink: true,
-                        gap: 4,
-                        align: "center",
-                        wrap: true,
-                    },
-                    [
-                        txt(ui, `fleet-detail-meta-label-${index}`, `${row.label}:`, 12, "text-weak"),
-                        btn(ui, view, `fleet-detail-meta-link-${index}`, row.value, "ghost", false, false, () =>
-                            handlers.openLinkedTask(row.linkId),
-                        ),
-                    ],
-                ),
-            )
-        } else {
-            children.push(blockTxt(ui, `fleet-detail-meta-${index}`, `${row.label}: ${row.value}`, 12, "text-base"))
-        }
+    detail.metaGroups.forEach((group) => {
+        children.push(
+            blockTxt(ui, `fleet-detail-meta-group-${group.id}`, group.title, 12, "text-weak", { weight: 600 }),
+        )
+        group.rows.forEach((row) => {
+            const index = row.index
+            if (row.linkId) {
+                children.push(
+                    ui.row(
+                        {
+                            key: `fleet-detail-meta-${index}`,
+                            w: "full",
+                            minW: 0,
+                            shrink: true,
+                            gap: 4,
+                            align: "center",
+                            wrap: true,
+                        },
+                        [
+                            txt(ui, `fleet-detail-meta-label-${index}`, `${row.label}:`, 12, "text-weak"),
+                            btn(ui, view, `fleet-detail-meta-link-${index}`, row.value, "ghost", false, false, () =>
+                                handlers.openLinkedTask(row.linkId),
+                            ),
+                        ],
+                    ),
+                )
+            } else {
+                const color = row.id === "risk" ? detail.riskColor : "text-base"
+                children.push(blockTxt(ui, `fleet-detail-meta-${index}`, `${row.label}: ${row.value}`, 12, color))
+            }
+        })
     })
     for (const section of detail.sections) {
         if (section.key === "attachments") continue
@@ -583,7 +597,10 @@ function renderBoard(ui, view, model, handlers) {
         if (model.missing) children.push(missingNode(ui, model))
         else if (model.detail) children.push(detailNode(ui, view, model.detail, handlers))
         else if (model.rules) children.push(rulesNode(ui, view, model.rules, handlers))
-        else children.push(columnsNode(ui, view, model, handlers))
+        else {
+            children.push(sortControlsRow(ui, view, model, handlers))
+            children.push(columnsNode(ui, view, model, handlers))
+        }
         const pad = model.compact ? 8 : 12
         return ui.col(
             {

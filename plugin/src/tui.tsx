@@ -10,7 +10,16 @@ import { engineFor } from "./engine"
 import { nodeEnginePorts } from "./ports"
 import { versionLabel } from "./version-label"
 import type { BoardTask, LoopInfo } from "./tui-types"
-import { LANES, deliveryBar, laneCounts, parseMarkdown, statusTone, truncate, type LaneId } from "./tui-format"
+import {
+    LANES,
+    deliveryBar,
+    laneCounts,
+    parseMarkdown,
+    riskToneColor,
+    statusTone,
+    truncate,
+    type LaneId,
+} from "./tui-format"
 import {
     chooseFleetCommand,
     chooseTaskAction,
@@ -28,14 +37,16 @@ import {
     defaultSortState,
     deliveryStack,
     deliveryView,
-    detailMeta,
+    detailMetaGroups,
     detailSectionIds,
-    directionGlyph,
+    directionHint,
     flipColumnSort,
     loopView,
     quotaView,
     sortChoiceOptions,
-    sortKeyShort,
+    sortDialogTitle,
+    sortKeyLabel,
+    sortLinkLabel,
     statsView,
     syncView,
     toggleSortSync,
@@ -74,7 +85,6 @@ import {
     eventLine,
     fieldRow,
     fitLine,
-    headRow,
     laneRow,
     loopLine,
     markdownBlockView,
@@ -92,7 +102,6 @@ import {
     taskCardMeta,
     taskFlagLine,
     throughputLine,
-    touchesRow,
     verificationLine,
     wipLine,
 } from "./tui-view"
@@ -332,7 +341,7 @@ function BoardPanel(props: {
         if (!column) return
         const current = columnSort(sortState().columns, column)
         const choice = await dialog.select<SortChoice>({
-            title: `Sort ${column}`,
+            title: sortDialogTitle(column),
             options: sortChoiceOptions(column).map((item) => ({ title: item.label, value: item.id })),
             current: current?.key ?? "default",
         })
@@ -662,7 +671,7 @@ function BoardPanel(props: {
                             [ fleet actions ]
                         </text>
                         <text fg={muted} onMouseDown={toggleSync}>
-                            {line(`[ sync: ${sortState().sync ? "on" : "off"} ]`)}
+                            {`[ ${sortLinkLabel(sortState().sync)} ]`}
                         </text>
                     </box>
 
@@ -699,7 +708,7 @@ function BoardPanel(props: {
                         <text fg={muted}>{line("↑↓ task · ←→ lane · enter open · a actions")}</text>
                         <text fg={muted}>{line("r refresh/check again · / filter · v view · esc close")}</text>
                         <text fg={muted}>{line("/fleet maintenance · /fleet sync")}</text>
-                        <text fg={muted}>{line("t tick · p pause/resume · s sort · d direction · y sort sync")}</text>
+                        <text fg={muted}>{line("t tick · p pause/resume · s sort · d direction · y link sorts")}</text>
                         <text fg={muted}>{line("l loop · c coordinator · click/wheel work")}</text>
                         <text fg={muted} onMouseDown={props.onClose}>
                             [ close ]
@@ -784,14 +793,14 @@ function BoardColumns(props: {
                                         <Show when={sort()}>
                                             {(current) => (
                                                 <text fg={accent} onMouseDown={() => props.onToggleDirection(lane.id)}>
-                                                    {directionGlyph(current().direction)}
+                                                    {directionHint(current().direction)}
                                                 </text>
                                             )}
                                         </Show>
                                         {/* Open the host dialog on release: a dialog opened
                                             on press receives the matching release and dismisses. */}
                                         <text fg={muted} onMouseUp={() => props.onSort(lane.id)}>
-                                            {sort() ? sortKeyShort(sort()!.key) : "Sort"}
+                                            {sort() ? sortKeyLabel(sort()!.key) : "Sort"}
                                         </text>
                                         <text fg={muted}>{items().length}</text>
                                     </box>
@@ -851,6 +860,9 @@ export function DetailView(props: {
     const heading = ctx.theme.text.feedback?.info?.base ?? text
     const accent = ctx.theme.text.feedback?.info?.base ?? text
     const errorColor = ctx.theme.text.feedback?.error?.base ?? text
+    const successColor = ctx.theme.text.feedback?.success?.base ?? muted
+    const riskColor = () =>
+        riskToneColor(task().risk, { danger: errorColor, info: accent, success: successColor, neutral: muted })
     // Detail rows are single display lines. Fit them to the panel width minus
     // the scrollbox's right padding so the longest row cannot touch the
     // scrollbar gutter.
@@ -890,16 +902,29 @@ export function DetailView(props: {
 
                     <Show when={has("metadata")}>
                         <text fg={heading}>{sectionTitle(section("metadata"))}</text>
-                        <For each={detailMeta(task())}>
-                            {([label, value]) => <text fg={text}>{fit(metadataRow(label, value))}</text>}
+                        <For each={detailMetaGroups(task(), task().id)}>
+                            {(group) => (
+                                <box flexDirection="column">
+                                    <text fg={muted}>{fit(sectionHeading(group.title))}</text>
+                                    <For each={group.rows}>
+                                        {(row) => (
+                                            <Show
+                                                when={row.linkId}
+                                                fallback={
+                                                    <text fg={row.id === "risk" ? riskColor() : text}>
+                                                        {fit(metadataRow(row.label, row.value))}
+                                                    </text>
+                                                }
+                                            >
+                                                <text fg={accent} onMouseDown={() => props.onOpen(row.linkId)}>
+                                                    {fit(fieldRow(row.label, `${row.value} [ open ]`))}
+                                                </text>
+                                            </Show>
+                                        )}
+                                    </For>
+                                </box>
+                            )}
                         </For>
-                        <text fg={muted}>{fit(headRow(task()))}</text>
-                        <text fg={muted}>{fit(touchesRow(task()))}</text>
-                        <Show when={task().parent_id}>
-                            <text fg={accent} onMouseDown={() => props.onOpen(task().parent_id as string)}>
-                                {fit(fieldRow("parent", `${task().parent_id} [ open ]`))}
-                            </text>
-                        </Show>
                     </Show>
 
                     <text fg={heading}>{sectionTitle(`Attachments (${attachmentCount(task())})`)}</text>

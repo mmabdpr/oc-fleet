@@ -298,8 +298,24 @@ export function statusTone(status: string): string {
     }
 }
 
+/** Semantic risk tone shared by the TUI theme tokens and the GUI host tokens. */
+export type RiskTone = "danger" | "info" | "success" | "neutral"
+
+export function riskRole(risk: string | undefined): RiskTone {
+    if (risk === "risky") return "danger"
+    if (risk === "standard") return "info"
+    if (risk === "trivial") return "success"
+    return "neutral"
+}
+
+/** Resolve a semantic risk tone against theme feedback tokens, falling back to text tones. */
+export function riskToneColor<T>(risk: string | undefined, palette: Readonly<Record<RiskTone, T>>): T {
+    return palette[riskRole(risk)]
+}
+
 export function riskTone(risk: string): string {
-    return risk === "risky" ? "#e06c75" : risk === "standard" ? "#61afef" : "#98c379"
+    const role = riskRole(risk)
+    return role === "danger" ? "#e06c75" : role === "info" ? "#61afef" : "#98c379"
 }
 
 export function verdictTone(verdict: string): string {

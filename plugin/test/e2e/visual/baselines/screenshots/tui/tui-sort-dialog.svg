@@ -13,13 +13,13 @@
 <text x="12" y="188" xml:space="preserve">   Blocked   ░░░░░░░░░░░░ 0</text>
 <text x="12" y="206" xml:space="preserve">   Cancelled ░░░░░░░░░░░░ 0</text>
 <text x="12" y="224" xml:space="preserve"> quota healthy</text>
-<text x="12" y="242" xml:space="preserve"> capacity unknown                                Sort backlog                                     esc</text>
+<text x="12" y="242" xml:space="preserve"> capacity unknown                                Sort Backlog                                     esc</text>
 <text x="12" y="260" xml:space="preserve"> needs tick: no</text>
 <text x="12" y="278" xml:space="preserve">                                                 Search</text>
 <text x="12" y="296" xml:space="preserve"> [ refresh ] [ actions ] [ filter ] [ fleet a</text>
 <text x="12" y="314" xml:space="preserve">                                                 Default order</text>
 <text x="12" y="332" xml:space="preserve"> ┌────────────────────────────────┐ ┌────────    Priority                                                 ┌────────────────────────────────┐ ┌───────</text>
-<text x="12" y="350" xml:space="preserve"> │ Backlog            ↓ Changed 3 │ │ Ready      Created time                                             │ Review             ↓ Changed 0 │ │ Blocke</text>
+<text x="12" y="350" xml:space="preserve"> │ Backlog  Desc ↓ Last changed 3 │ │ Ready      Created                                                  │ Review   Desc ↓ Last changed 0 │ │ Blocke</text>
 <text x="12" y="368" xml:space="preserve"> │┌──────────────────────────────┐│ │┌───────┃ ▪ Last changed                                             │ —                              │ │ —</text>
 <text x="12" y="386" xml:space="preserve"> ││ T-0102  Backlog beta         ││ ││ T-0202    Title                                                    │                                │ │</text>
 <text x="12" y="404" xml:space="preserve"> ││ P30 · S · standard           ││ ││ P30 ·     Size                                                     │                                │ │</text>

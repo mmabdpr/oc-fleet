@@ -3,12 +3,15 @@ import test from "node:test"
 import {
     attachmentRows as sharedAttachmentRows,
     attachmentSize as sharedAttachmentSize,
+    deliveryView as sharedDeliveryView,
     detailMeta as sharedDetailMeta,
+    detailMetaGroups as sharedDetailMetaGroups,
 } from "../src/ui-model.ts"
 import {
     availableTaskActions as sharedAvailableTaskActions,
     TASK_ACTION_LABELS as SHARED_TASK_ACTION_LABELS,
 } from "../src/ui-actions.ts"
+import { riskRole as sharedRiskRole } from "../src/tui-format.ts"
 import {
     applyColumnSort as sharedApply,
     COLUMN_SORT_CHOICES as SHARED_COLUMN_SORT_CHOICES,
@@ -16,13 +19,16 @@ import {
     defaultDirection as sharedDefaultDirection,
     defaultSortState as sharedDefaultSortState,
     directionGlyph as sharedDirectionGlyph,
+    directionHint as sharedDirectionHint,
     flipColumnSort as sharedFlip,
     otherDirection as sharedOtherDirection,
     sortChoiceOptions as sharedSortChoiceOptions,
+    sortDialogTitle as sharedSortDialogTitle,
     sortDirectionOptions as sharedSortDirectionOptions,
     SORT_CHOICES as SHARED_SORT_CHOICES,
     sortKeyLabel as sharedSortKeyLabel,
     sortKeyShort as sharedSortKeyShort,
+    sortLinkLabel as sharedSortLinkLabel,
     sortTasks as sharedSortTasks,
     toggleSortSync as sharedToggleSortSync,
     toggledColumnSorts as sharedToggledColumnSorts,
@@ -44,7 +50,33 @@ import {
 // are asserted. Parity cases keep the GUI projection aligned with the shared
 // ui-model.ts sorting semantics used by the TUI.
 
-const model = loadPsychoscript<BoardModelModule>(psychoscriptPath("board-model.js"))
+const model = loadPsychoscript<
+    BoardModelModule & {
+        deliveryBar(delivery: BoardTask["delivery"], width?: number): string
+        deliverySummary(delivery: BoardTask["delivery"]): string
+        deliveryView(delivery: BoardTask["delivery"]): Record<string, unknown> | undefined
+        detailMetaGroups(
+            task: BoardTask,
+            currentId?: string,
+        ): Array<{
+            id: string
+            title: string
+            rows: Array<{ id: string; label: string; value: string; linkId: string }>
+        }>
+        detailMetaModel(
+            task: BoardTask,
+            currentId?: string,
+        ): Array<{
+            id: string
+            title: string
+            rows: Array<{ id: string; label: string; value: string; linkId: string; index: number }>
+        }>
+        directionHint(direction: string): string
+        riskRole(risk: string | undefined): string
+        sortDialogTitle(column: string): string
+        sortLinkLabel(sync: boolean): string
+    }
+>(psychoscriptPath("board-model.js"))
 
 type TableCase<Input, Output> = { name: string; input: Input; expected: Output }
 
@@ -180,14 +212,26 @@ const unsortedTasks = [
 
 unitCases("sortKeyLabel", (choice: string) => model.sortKeyLabel(choice), [
     { name: "priority", input: "priority", expected: "Priority" },
-    { name: "created", input: "created", expected: "Created time" },
+    { name: "created", input: "created", expected: "Created" },
     { name: "updated", input: "updated", expected: "Last changed" },
-    { name: "completed", input: "completed", expected: "Completed time" },
-    { name: "started", input: "started", expected: "Started working" },
+    { name: "completed", input: "completed", expected: "Completed" },
+    { name: "started", input: "started", expected: "Started" },
     { name: "title", input: "title", expected: "Title" },
     { name: "size", input: "size", expected: "Size" },
     { name: "default", input: "default", expected: "Default order" },
     { name: "unknown", input: "unknown", expected: "Default order" },
+])
+
+unitCases("sortDialogTitle", (column: string) => model.sortDialogTitle(column), [
+    { name: "backlog", input: "backlog", expected: "Sort Backlog" },
+    { name: "ready", input: "ready", expected: "Sort Ready" },
+    { name: "archived", input: "archived", expected: "Sort Archived" },
+    { name: "unknown title-cases", input: "customlane", expected: "Sort Customlane" },
+])
+
+unitCases("sortLinkLabel", (sync: boolean) => model.sortLinkLabel(sync), [
+    { name: "linked sorts", input: true, expected: "Link sorts: on" },
+    { name: "independent sorts", input: false, expected: "Link sorts: off" },
 ])
 
 unitCases("sortKeyShort", (choice: string) => model.sortKeyShort(choice), [
@@ -216,6 +260,11 @@ unitCases("otherDirection", (direction: string) => model.otherDirection(directio
 unitCases("directionGlyph", (direction: string) => model.directionGlyph(direction), [
     { name: "asc", input: "asc", expected: "↑" },
     { name: "desc", input: "desc", expected: "↓" },
+])
+
+unitCases("directionHint", (direction: string) => model.directionHint(direction), [
+    { name: "asc", input: "asc", expected: "Asc ↑" },
+    { name: "desc", input: "desc", expected: "Desc ↓" },
 ])
 
 unitCases(
@@ -640,11 +689,21 @@ unitCases("statusTone", (status: string) => model.statusTone(status), [
     { name: "unknown", input: "mystery", expected: "#d19a66" },
 ])
 
+unitCases("riskRole", (risk: string | undefined) => model.riskRole(risk), [
+    { name: "risky", input: "risky", expected: "danger" },
+    { name: "standard", input: "standard", expected: "info" },
+    { name: "trivial", input: "trivial", expected: "success" },
+    { name: "unknown", input: "high", expected: "neutral" },
+    { name: "undefined", input: undefined, expected: "neutral" },
+])
+
 unitCases("riskColor", (risk: string | undefined) => model.riskColor(risk), [
-    { name: "high", input: "high", expected: "#e06c75" },
-    { name: "low", input: "low", expected: "#98c379" },
-    { name: "standard", input: "standard", expected: "#d19a66" },
-    { name: "undefined", input: undefined, expected: "#d19a66" },
+    { name: "risky", input: "risky", expected: "status-danger" },
+    { name: "standard", input: "standard", expected: "text-base" },
+    { name: "trivial", input: "trivial", expected: "text-base" },
+    { name: "high", input: "high", expected: "text-weak" },
+    { name: "low", input: "low", expected: "text-weak" },
+    { name: "undefined", input: undefined, expected: "text-weak" },
 ])
 
 unitCases("countsLine", (status: BoardStatus) => model.countsLine(status), [
@@ -766,7 +825,7 @@ unitCases("deliveryStack", (delivery: BoardTask["delivery"]) => model.deliverySt
 
 unitCases("detailMetaRows", (item: BoardTask) => model.detailMetaRows(item), [
     {
-        name: "summarizes a full task",
+        name: "summarizes a full task without duplicating delivery fields",
         input: task("T-0001", {
             owner: "worker",
             parent_id: "T-0000",
@@ -777,6 +836,7 @@ unitCases("detailMetaRows", (item: BoardTask) => model.detailMetaRows(item), [
             integrated_at: "2026-01-04T00:00:00Z",
             sync_reference: "#24",
             branch: "task/full",
+            touches: ["plugin/gui/view.js", "plugin/src/tui.tsx"],
             attempts: 3,
             delivery: {
                 url: "https://example.test/pr/1",
@@ -802,13 +862,11 @@ unitCases("detailMetaRows", (item: BoardTask) => model.detailMetaRows(item), [
             ["Updated", "2026-01-02 00:00:00"],
             ["Completed", "2026-01-03 00:00:00"],
             ["Integrated", "2026-01-04 00:00:00"],
-            ["Sync", "#24"],
+            ["Head", "—"],
             ["Branch", "task/full"],
+            ["Touches", "plugin/gui/view.js, plugin/src/tui.tsx"],
             ["Attempts", "3"],
-            ["PR/MR", "https://example.test/pr/1"],
-            ["CI", "2/3 passing · 1 pending · 4 failing"],
-            ["PR review", "approved"],
-            ["Merged", "merged"],
+            ["Remote reference", "#24"],
         ],
     },
     {
@@ -825,17 +883,15 @@ unitCases("detailMetaRows", (item: BoardTask) => model.detailMetaRows(item), [
             ["Updated", "—"],
             ["Completed", "—"],
             ["Integrated", "—"],
-            ["Sync", "—"],
+            ["Head", "—"],
             ["Branch", "—"],
+            ["Touches", "—"],
             ["Attempts", "—"],
-            ["PR/MR", "—"],
-            ["CI", "—"],
-            ["PR review", "—"],
-            ["Merged", "—"],
+            ["Remote reference", "—"],
         ],
     },
     {
-        name: "renders zero delivery checks for an empty delivery payload",
+        name: "keeps delivery facts out of metadata for an empty delivery payload",
         input: task("T-0001", { delivery: {} }),
         expected: [
             ["Priority", "P2"],
@@ -848,13 +904,146 @@ unitCases("detailMetaRows", (item: BoardTask) => model.detailMetaRows(item), [
             ["Updated", "—"],
             ["Completed", "—"],
             ["Integrated", "—"],
-            ["Sync", "—"],
+            ["Head", "—"],
             ["Branch", "—"],
+            ["Touches", "—"],
             ["Attempts", "—"],
-            ["PR/MR", "—"],
-            ["CI", "0/0 passing · 0 pending · 0 failing"],
-            ["PR review", "—"],
-            ["Merged", "—"],
+            ["Remote reference", "—"],
+        ],
+    },
+    {
+        name: "truncates a long head commit and shows its full value under sixteen characters",
+        input: { ...task("T-0001"), head_sha: "abcdef1234567890abcdef" } as BoardTask,
+        expected: [
+            ["Priority", "P2"],
+            ["Size", "M"],
+            ["Risk", "standard"],
+            ["Parent", "—"],
+            ["Owner", "—"],
+            ["Lease", "—"],
+            ["Created", "—"],
+            ["Updated", "—"],
+            ["Completed", "—"],
+            ["Integrated", "—"],
+            ["Head", "abcdef123456789…"],
+            ["Branch", "—"],
+            ["Touches", "—"],
+            ["Attempts", "—"],
+            ["Remote reference", "—"],
+        ],
+    },
+    {
+        name: "keeps a short head commit unchanged",
+        input: { ...task("T-0001"), head_sha: "abcdef1234567890" } as BoardTask,
+        expected: [
+            ["Priority", "P2"],
+            ["Size", "M"],
+            ["Risk", "standard"],
+            ["Parent", "—"],
+            ["Owner", "—"],
+            ["Lease", "—"],
+            ["Created", "—"],
+            ["Updated", "—"],
+            ["Completed", "—"],
+            ["Integrated", "—"],
+            ["Head", "abcdef1234567890"],
+            ["Branch", "—"],
+            ["Touches", "—"],
+            ["Attempts", "—"],
+            ["Remote reference", "—"],
+        ],
+    },
+])
+
+unitCases("detailMetaGroups", (item: BoardTask) => model.detailMetaGroups(item, item.id), [
+    {
+        name: "groups shared metadata rows and links a parent task",
+        input: task("T-0001", { parent_id: "T-0000", touches: ["a.ts"] }),
+        expected: [
+            {
+                id: "task",
+                title: "Task",
+                rows: [
+                    { id: "priority", label: "Priority", value: "P2", linkId: "" },
+                    { id: "size", label: "Size", value: "M", linkId: "" },
+                    { id: "risk", label: "Risk", value: "standard", linkId: "" },
+                    { id: "parent", label: "Parent", value: "T-0000", linkId: "T-0000" },
+                    { id: "owner", label: "Owner", value: "—", linkId: "" },
+                    { id: "lease", label: "Lease", value: "—", linkId: "" },
+                ],
+            },
+            {
+                id: "timeline",
+                title: "Timeline",
+                rows: [
+                    { id: "created", label: "Created", value: "—", linkId: "" },
+                    { id: "updated", label: "Updated", value: "—", linkId: "" },
+                    { id: "completed", label: "Completed", value: "—", linkId: "" },
+                    { id: "integrated", label: "Integrated", value: "—", linkId: "" },
+                ],
+            },
+            {
+                id: "code",
+                title: "Code",
+                rows: [
+                    { id: "head", label: "Head", value: "—", linkId: "" },
+                    { id: "branch", label: "Branch", value: "—", linkId: "" },
+                    { id: "touches", label: "Touches", value: "a.ts", linkId: "" },
+                ],
+            },
+            {
+                id: "tracking",
+                title: "Tracking",
+                rows: [
+                    { id: "attempts", label: "Attempts", value: "—", linkId: "" },
+                    { id: "remote_reference", label: "Remote reference", value: "—", linkId: "" },
+                ],
+            },
+        ],
+    },
+    {
+        name: "omits a parent link when it points at the current task",
+        input: task("T-0001", { parent_id: "T-0001" }),
+        expected: [
+            {
+                id: "task",
+                title: "Task",
+                rows: [
+                    { id: "priority", label: "Priority", value: "P2", linkId: "" },
+                    { id: "size", label: "Size", value: "M", linkId: "" },
+                    { id: "risk", label: "Risk", value: "standard", linkId: "" },
+                    { id: "parent", label: "Parent", value: "T-0001", linkId: "" },
+                    { id: "owner", label: "Owner", value: "—", linkId: "" },
+                    { id: "lease", label: "Lease", value: "—", linkId: "" },
+                ],
+            },
+            {
+                id: "timeline",
+                title: "Timeline",
+                rows: [
+                    { id: "created", label: "Created", value: "—", linkId: "" },
+                    { id: "updated", label: "Updated", value: "—", linkId: "" },
+                    { id: "completed", label: "Completed", value: "—", linkId: "" },
+                    { id: "integrated", label: "Integrated", value: "—", linkId: "" },
+                ],
+            },
+            {
+                id: "code",
+                title: "Code",
+                rows: [
+                    { id: "head", label: "Head", value: "—", linkId: "" },
+                    { id: "branch", label: "Branch", value: "—", linkId: "" },
+                    { id: "touches", label: "Touches", value: "—", linkId: "" },
+                ],
+            },
+            {
+                id: "tracking",
+                title: "Tracking",
+                rows: [
+                    { id: "attempts", label: "Attempts", value: "—", linkId: "" },
+                    { id: "remote_reference", label: "Remote reference", value: "—", linkId: "" },
+                ],
+            },
         ],
     },
 ])
@@ -900,7 +1089,7 @@ unitCases(
                 size: "M",
                 risk: "standard",
                 priority: "P2",
-                riskColor: "#d19a66",
+                riskColor: "text-base",
                 flags: "worker · deps 1 · review 1/2 · lease expired · integrated · PR #42 · CI passing · review approved · base dev · stack T-0000 #2",
                 blocked: "Blocked: waiting",
             },
@@ -914,7 +1103,7 @@ unitCases(
                 size: "M",
                 risk: "standard",
                 priority: "P2",
-                riskColor: "#d19a66",
+                riskColor: "text-base",
                 flags: "",
                 blocked: "Cancelled: duplicate",
             },
@@ -928,7 +1117,7 @@ unitCases(
                 size: "M",
                 risk: "standard",
                 priority: "P2",
-                riskColor: "#d19a66",
+                riskColor: "text-base",
                 flags: "",
                 blocked: "",
             },
@@ -945,7 +1134,7 @@ unitCases(
                 size: "M",
                 risk: "standard",
                 priority: "P2",
-                riskColor: "#d19a66",
+                riskColor: "text-base",
                 flags: "review 0/1 · PR #7 · CI ? · review ?",
                 blocked: "",
             },
@@ -1109,7 +1298,16 @@ const fullDetailTask = task("T-0001", {
     children: [{ id: "T-0003", title: "Child", status: "ready" }],
     reviews: [{ verdict: "APPROVE", model_family: "primary", summary: "looks good" }],
     verifications: [{ status: "PASS", evidence: "tests pass" }],
-    delivery: { url: "https://example.test/pr/1", checks_state: "passing", review_state: "approved" },
+    delivery: {
+        url: "https://example.test/pr/1",
+        pull_request_number: 7,
+        checks_state: "passing",
+        checks_passing: 2,
+        checks_total: 3,
+        checks_pending: 1,
+        checks_failing: 0,
+        review_state: "approved",
+    },
     sync_reference: "#24",
     attachments: [
         {
@@ -1164,7 +1362,11 @@ test("detailSections renders every optional section and trims activity to the la
     assert.deepEqual(byKey.get("children")?.links, [{ id: "T-0003", title: "Child", status: "ready" }])
     assert.deepEqual(byKey.get("reviews")?.lines, ["APPROVE primary · looks good"])
     assert.deepEqual(byKey.get("verification")?.lines, ["PASS · tests pass"])
-    assert.equal(byKey.get("delivery")?.lines[0], "https://example.test/pr/1 · CI passing · review approved")
+    assert.deepEqual(byKey.get("delivery")?.lines, [
+        "#7 · CI 2/3 passing · review approved · merge ?",
+        "CI ███████░░░ 2/3  https://example.test/pr/1",
+        "2/3 passing · 1 pending · 0 failing · review approved · merge ?",
+    ])
     assert.deepEqual(byKey.get("sync"), { key: "sync", title: "Remote sync", lines: ["#24"] })
     assert.deepEqual(byKey.get("attachments"), {
         key: "attachments",
@@ -1201,17 +1403,38 @@ test("detailSections resolves dependency links against the loaded board tasks", 
     ])
 })
 
-test("detailSections renders a stacked delivery line", () => {
+test("detailSections renders full delivery facts in the Delivery section including stacked metadata", () => {
     // Arrange
     const stacked = task("T-0002", {
-        delivery: { stack_parent_id: "T-0000", stack_order: 1, base_branch: "dev" },
+        delivery: {
+            checks_passing: 1,
+            checks_total: 2,
+            checks_pending: 0,
+            checks_failing: 0,
+            review_state: "approved",
+            merged: true,
+            stack_parent_id: "T-0000",
+            stack_order: 1,
+            base_branch: "dev",
+        },
     })
 
     // Act
     const sections = model.detailSections(stacked, [])
 
     // Assert
-    assert.deepEqual(sections, [{ key: "delivery", title: "Delivery", lines: ["base dev · stack T-0000 #1"] }])
+    assert.deepEqual(sections, [
+        {
+            key: "delivery",
+            title: "Delivery",
+            lines: [
+                "PR · CI 1/2 ? · review approved · merge ?",
+                "CI █████░░░░░ 1/2",
+                "1/2 passing · 0 pending · 0 failing · review approved · merge MERGED",
+                "base dev · stack T-0000 #1",
+            ],
+        },
+    ])
 })
 
 test("detailSections returns no sections for a bare task", () => {
@@ -1237,7 +1460,15 @@ test("detailSections falls back for delivery placeholders and events without met
 
     // Assert
     assert.deepEqual(sections, [
-        { key: "delivery", title: "Delivery", lines: ["delivery · CI ? · review ?"] },
+        {
+            key: "delivery",
+            title: "Delivery",
+            lines: [
+                "PR · CI 0/0 ? · review ? · merge ?",
+                "CI ░░░░░░░░░░ —",
+                "0/0 passing · 0 pending · 0 failing · review ? · merge ?",
+            ],
+        },
         { key: "events", title: "Activity", lines: ["created"] },
     ])
 })
@@ -1317,7 +1548,13 @@ unitCases(
         const projected = model.detailModel(input.detail, input.tasks)
         return {
             reviewSummary: projected?.reviewSummary,
-            links: projected?.meta.filter((row) => row.linkId !== ""),
+            links: projected?.meta
+                .filter((row) => row.linkId !== "")
+                .map(({ label, value, linkId }) => ({
+                    label,
+                    value,
+                    linkId,
+                })),
         }
     },
     [
@@ -2162,35 +2399,228 @@ test("parity: columnSort matches the shared ui-model semantics", () => {
     assert.deepEqual(actual, expected)
 })
 
-const metadataParityCases: BoardTask[] = [
+type MetadataParityTask = BoardTask & { head_sha?: string }
+
+const metadataParityCases: MetadataParityTask[] = [
     task("T-0001"),
-    task("T-0001", {
-        owner: "worker",
-        parent_id: "T-0000",
-        lease_until: "2026-01-02T03:04:05Z",
-        created_at: "2026-01-01T00:00:00Z",
-        updated_at: "2026-01-02T00:00:00Z",
-        completed_at: "2026-01-03T00:00:00Z",
-        integrated_at: "2026-01-04T00:00:00Z",
-        sync_reference: "#24",
-        branch: "task/parity",
-        attempts: 2,
-        delivery: { url: "https://example.test/pr/1", merged: true },
-    }),
+    {
+        ...task("T-0001", {
+            owner: "worker",
+            parent_id: "T-0000",
+            lease_until: "2026-01-02T03:04:05Z",
+            created_at: "2026-01-01T00:00:00Z",
+            updated_at: "2026-01-02T00:00:00Z",
+            completed_at: "2026-01-03T00:00:00Z",
+            integrated_at: "2026-01-04T00:00:00Z",
+            sync_reference: "#24",
+            branch: "task/parity",
+            touches: ["plugin/gui/view.js", "plugin/src/tui.tsx"],
+            attempts: 2,
+            delivery: { url: "https://example.test/pr/1", merged: true },
+        }),
+        head_sha: "abcdef1234567890abcdef",
+    },
+    {
+        ...task("T-0001", {
+            owner: "",
+            parent_id: "",
+            lease_until: "",
+            created_at: "",
+            updated_at: "",
+            completed_at: "",
+            integrated_at: "",
+            sync_reference: "",
+            branch: "",
+            touches: [],
+            attempts: 0,
+        }),
+        head_sha: "",
+    },
+    {
+        ...task("T-0001"),
+        owner: null,
+        parent_id: null,
+        lease_until: null,
+        created_at: null,
+        updated_at: null,
+        completed_at: null,
+        integrated_at: null,
+        sync_reference: null,
+        branch: null,
+        touches: null,
+        attempts: null,
+        head_sha: null,
+    } as unknown as MetadataParityTask,
 ]
 
 for (const entry of metadataParityCases) {
     test(`parity: detail metadata for ${entry.id} matches the shared ui-model`, () => {
         // Arrange
-        const input = { ...entry, attempts: entry.attempts ?? 0 } as Parameters<typeof sharedDetailMeta>[0]
+        const input = entry as unknown as Parameters<typeof sharedDetailMeta>[0]
 
         // Act
-        const actual = model.detailMetaRows(input as BoardTask).slice(0, 13)
+        const actual = model.detailMetaRows(entry)
 
         // Assert
         assert.deepEqual(actual, sharedDetailMeta(input))
     })
 }
+
+for (const entry of metadataParityCases) {
+    test(`parity: detail metadata groups for ${entry.id} match the shared ui-model`, () => {
+        // Arrange
+        const input = entry as unknown as Parameters<typeof sharedDetailMetaGroups>[0]
+
+        // Act
+        const actual = model.detailMetaGroups(entry, entry.id).map((group) => ({
+            id: group.id,
+            title: group.title,
+            rows: group.rows.map((row) => ({
+                id: row.id,
+                label: row.label,
+                value: row.value,
+                linkId: row.linkId,
+            })),
+        }))
+
+        // Assert
+        assert.deepEqual(
+            actual,
+            sharedDetailMetaGroups(input, entry.id).map((group) => ({
+                id: group.id,
+                title: group.title,
+                rows: group.rows.map((row) => ({
+                    id: row.id,
+                    label: row.label,
+                    value: row.value,
+                    linkId: row.linkId,
+                })),
+            })),
+        )
+    })
+}
+
+for (const risk of ["risky", "standard", "trivial", "unknown", undefined]) {
+    test(`parity: riskRole ${risk ?? "undefined"} matches the shared risk semantics`, () => {
+        // Arrange
+        const expected = sharedRiskRole(risk)
+
+        // Act
+        const actual = model.riskRole(risk)
+
+        // Assert
+        assert.equal(actual, expected)
+    })
+}
+
+for (const column of ["backlog", "ready", "done", "customlane"]) {
+    test(`parity: sortDialogTitle ${column} matches the shared ui-model`, () => {
+        // Arrange
+        const expected = sharedSortDialogTitle(column)
+
+        // Act
+        const actual = model.sortDialogTitle(column)
+
+        // Assert
+        assert.equal(actual, expected)
+    })
+}
+
+for (const sync of [true, false]) {
+    test(`parity: sortLinkLabel ${sync} matches the shared ui-model`, () => {
+        // Arrange
+        const expected = sharedSortLinkLabel(sync)
+
+        // Act
+        const actual = model.sortLinkLabel(sync)
+
+        // Assert
+        assert.equal(actual, expected)
+    })
+}
+
+for (const direction of ["asc", "desc"] as const) {
+    test(`parity: directionHint ${direction} matches the shared ui-model`, () => {
+        // Arrange
+        const expected = sharedDirectionHint(direction)
+
+        // Act
+        const actual = model.directionHint(direction)
+
+        // Assert
+        assert.equal(actual, expected)
+    })
+}
+
+const deliveryParityCases: Array<{ name: string; input: BoardTask["delivery"] }> = [
+    { name: "missing", input: undefined },
+    { name: "empty", input: {} },
+    {
+        name: "full",
+        input: {
+            url: "https://example.test/pr/1",
+            pull_request_number: 7,
+            checks_state: "passing",
+            checks_passing: 2,
+            checks_total: 3,
+            checks_pending: 1,
+            checks_failing: 4,
+            review_state: "approved",
+            merged: true,
+            stack_parent_id: "T-0000",
+            stack_order: 2,
+            base_branch: "dev",
+        },
+    },
+    {
+        name: "merged timestamp",
+        input: { merged_at: "2026-01-02T03:04:05Z", mergeable: "CLEAN" } as unknown as BoardTask["delivery"],
+    },
+    {
+        name: "merged without timestamp",
+        input: { merged: true, merge_state: "BLOCKED" } as unknown as BoardTask["delivery"],
+    },
+]
+
+for (const entry of deliveryParityCases) {
+    test(`parity: deliveryView ${entry.name} matches the shared ui-model`, () => {
+        // Arrange
+        const expected = sharedDeliveryView(entry.input)
+
+        // Act
+        const actual = model.deliveryView(entry.input)
+
+        // Assert
+        assert.deepEqual(actual, expected)
+    })
+}
+
+test("deliverySummary falls back when no delivery payload is present", () => {
+    // Arrange
+    const missing = undefined
+
+    // Act
+    const summary = model.deliverySummary(missing)
+
+    // Assert
+    assert.equal(summary, "no delivery")
+})
+
+test("deliveryBar clamps widths and handles zero totals", () => {
+    // Arrange
+    const narrow = { checks_passing: 5, checks_total: 2 }
+    const zero = { checks_total: 0 }
+
+    // Act
+    const results = [
+        model.deliveryBar(narrow, 0),
+        model.deliveryBar(zero, 4),
+        model.deliveryBar({ checks_total: 2 }, 4),
+    ]
+
+    // Assert
+    assert.deepEqual(results, ["CI █ 5/2", "CI ░░░░ —", "CI ░░░░ 0/2"])
+})
 
 test("parity: task action labels match the shared ui-actions table", () => {
     // Arrange

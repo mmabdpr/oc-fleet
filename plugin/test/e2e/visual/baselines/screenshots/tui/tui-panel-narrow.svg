@@ -15,10 +15,10 @@
 <text x="12" y="224" xml:space="preserve"> sync not configured</text>
 <text x="12" y="242" xml:space="preserve"> needs tick: no</text>
 <text x="12" y="260" xml:space="preserve"></text>
-<text x="12" y="278" xml:space="preserve"> [ refresh ] [ actions ] [ filter ] [ fleet actions ] [ sync: on ]</text>
+<text x="12" y="278" xml:space="preserve"> [ refresh ] [ actions ] [ filter ] [ fleet actions ] [ Link sorts: on ]</text>
 <text x="12" y="296" xml:space="preserve"></text>
 <text x="12" y="314" xml:space="preserve"> ┌────────────────────────────────┐ ┌────────────────────────────────┐ ┌───────</text>
-<text x="12" y="332" xml:space="preserve"> │ Backlog            ↓ Changed 3 │ │ Ready              ↓ Changed 3 │ │ Doing</text>
+<text x="12" y="332" xml:space="preserve"> │ Backlog  Desc ↓ Last changed 3 │ │ Ready    Desc ↓ Last changed 3 │ │ Doing</text>
 <text x="12" y="350" xml:space="preserve"> │┌──────────────────────────────┐│ │┌──────────────────────────────┐│ │ —</text>
 <text x="12" y="368" xml:space="preserve"> ││ T-0102  Backlog beta         ││ ││ T-0202  Ready beta           ││ │</text>
 <text x="12" y="386" xml:space="preserve"> ││ P30 · S · standard           ││ ││ P30 · S · standard           ││ │</text>

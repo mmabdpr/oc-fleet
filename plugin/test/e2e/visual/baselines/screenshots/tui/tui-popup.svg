@@ -11,10 +11,10 @@
 <text x="12" y="152" xml:space="preserve">     │ [ tick ]  [ pause ]                                                                                                                      │</text>
 <text x="12" y="170" xml:space="preserve">     │ WIP 0/3 · ready 3 · review 0 · blocked 0 · done 0                                                                                        │</text>
 <text x="12" y="188" xml:space="preserve">     │                                                                                                                                          │</text>
-<text x="12" y="206" xml:space="preserve">     │ [ refresh ] [ actions ] [ filter ] [ fleet actions ] [ sync: on ]                                                                        │</text>
+<text x="12" y="206" xml:space="preserve">     │ [ refresh ] [ actions ] [ filter ] [ fleet actions ] [ Link sorts: on ]                                                                  │</text>
 <text x="12" y="224" xml:space="preserve">     │                                                                                                                                          │</text>
 <text x="12" y="242" xml:space="preserve">     │ ┌────────────────────────────────┐ ┌────────────────────────────────┐ ┌────────────────────────────────┐ ┌────────────────────────────── │</text>
-<text x="12" y="260" xml:space="preserve">     │ │ Backlog            ↓ Changed 3 │ │ Ready              ↓ Changed 3 │ │ Doing              ↓ Changed 0 │ │ Review             ↓ Changed  │</text>
+<text x="12" y="260" xml:space="preserve">     │ │ Backlog  Desc ↓ Last changed 3 │ │ Ready    Desc ↓ Last changed 3 │ │ Doing    Desc ↓ Last changed 0 │ │ Review   Desc ↓ Last changed  │</text>
 <text x="12" y="278" xml:space="preserve">     │ │┌──────────────────────────────┐│ │┌──────────────────────────────┐│ │ —                              │ │ —                             │</text>
 <text x="12" y="296" xml:space="preserve">     │ ││ T-0102  Backlog beta         ││ ││ T-0202  Ready beta           ││ │                                │ │                               │</text>
 <text x="12" y="314" xml:space="preserve">     │ ││ P30 · S · standard           ││ ││ P30 · S · standard           ││ │                                │ │                               │</text>
@@ -41,7 +41,7 @@
 <text x="12" y="692" xml:space="preserve">     │ ↑↓ task · ←→ lane · enter open · a actions  r refresh/check again · / filter · v view · esc close  /fleet maintenance · /fleet sync      │</text>
 <text x="12" y="710" xml:space="preserve">     │                                                                                                                                          │</text>
 <text x="12" y="728" xml:space="preserve">     │                                                                                                                                          │</text>
-<text x="12" y="746" xml:space="preserve">     │ t tick · p pause/resume · s sort · d direction · y sort sync  l loop · c coordinator · click/wheel work  [ close ]                       │</text>
+<text x="12" y="746" xml:space="preserve">     │ t tick · p pause/resume · s sort · d direction · y link sorts  l loop · c coordinator · click/wheel work  [ close ]                      │</text>
 <text x="12" y="764" xml:space="preserve">     └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘</text>
 </g>
 </svg>
