@@ -19,10 +19,10 @@ import {
     createSetupController,
     detailChildTasks,
     detailDependencyTasks,
-    detailMetaRows,
     detailTrail,
     loadLine,
     message,
+    riskColor,
     statusTone,
     taskLinkOf,
     tickLine,
@@ -274,67 +274,27 @@ test("tickLine renders tick state, reasons, and loop status", () => {
     )
 })
 
-// Boundary kind: state-based unit tests for the detail metadata rows, split by
-// delivery field group.
+// Boundary kind: state-based unit test for mapping shared risk roles onto the
+// legacy GUI theme tokens.
 
-test("detailMetaRows falls back to dashes when delivery is missing", () => {
+test("riskColor maps shared risk roles to GUI theme tones", () => {
     // Arrange
-    const detail = taskDetail()
+    const cases: Array<{ risk: string | undefined; expected: string }> = [
+        { risk: "risky", expected: "var(--text-danger, #e06c75)" },
+        { risk: "standard", expected: "var(--text-link, #4da3ff)" },
+        { risk: "trivial", expected: "var(--text-success, #98c379)" },
+        { risk: "high", expected: "var(--text-weak, #888)" },
+        { risk: undefined, expected: "var(--text-weak, #888)" },
+    ]
 
     // Act
-    const rows = detailMetaRows(detail)
+    const colors = cases.map((item) => riskColor(item.risk))
 
     // Assert
-    assert.deepEqual(rows.slice(-4), [
-        ["PR/MR", "—"],
-        ["CI", "—"],
-        ["PR review", "—"],
-        ["Merged", "—"],
-    ])
-})
-
-test("detailMetaRows renders the PR/MR link and CI counts from delivery", () => {
-    // Arrange
-    const detail = taskDetail({
-        delivery: {
-            url: "https://example.test/pr/1",
-            checks_total: 2,
-            checks_passing: 2,
-            review_state: "approved",
-            merged: true,
-        },
-    })
-
-    // Act
-    const rows = detailMetaRows(detail)
-
-    // Assert
-    assert.deepEqual(rows.slice(-4, -2), [
-        ["PR/MR", "https://example.test/pr/1"],
-        ["CI", "2/2 passing · 0 pending · 0 failing"],
-    ])
-})
-
-test("detailMetaRows renders the PR review state and merged marker from delivery", () => {
-    // Arrange
-    const detail = taskDetail({
-        delivery: {
-            url: "https://example.test/pr/1",
-            checks_total: 2,
-            checks_passing: 2,
-            review_state: "approved",
-            merged: true,
-        },
-    })
-
-    // Act
-    const rows = detailMetaRows(detail)
-
-    // Assert
-    assert.deepEqual(rows.slice(-2), [
-        ["PR review", "approved"],
-        ["Merged", "merged"],
-    ])
+    assert.deepEqual(
+        colors,
+        cases.map((item) => item.expected),
+    )
 })
 
 test("task link helpers fall back to unknown titles and statuses", () => {
