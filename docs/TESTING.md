@@ -961,11 +961,14 @@ hierarchy, spacing, alignment, wrapping, clipping, overflow, overlap, and
 affordance clarity in addition to the deterministic geometry assertions. The
 TUI SVGs intentionally render plain terminal text in one high-contrast fill
 because captured frames carry no ANSI color attributes; TUI color and contrast
-review is therefore out of scope for the SVG artifact. Every normal gate
-run and every update run writes fresh screenshots, geometry reports, and
-normalized frames to the gitignored `plugin/test/e2e/visual/artifacts/`
-directory before layout and baseline assertions run, so even a failing capture
-can be inspected locally without modifying tracked files.
+review is therefore out of scope for the SVG artifact. Every baseline-checked
+scenario writes fresh screenshots, geometry reports, and normalized frames to
+the gitignored `plugin/test/e2e/visual/artifacts/` directory before its layout
+and baseline assertions run, so even a failing baseline capture can be
+inspected locally without modifying tracked files. Extra host-attribute and
+rectangle assertions for the mobile placement scenario run before it writes
+that scenario's artifacts, and the seeded broken-GUI capture is asserted
+directly rather than persisted as a baseline artifact.
 
 ### Seeded broken-layout regression fixtures
 
