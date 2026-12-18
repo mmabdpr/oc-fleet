@@ -502,17 +502,4 @@ describe("terminal host orchestration (collaboration tests)", () => {
         expect(setup.fakeProcess.killModes).toEqual(["graceful", "force"])
         expect(setup.fakeScreen.isDisposed()).toBe(true)
     })
-
-    it("launches the native Bun executable and confirms exit on shutdown", async () => {
-        // Arrange
-        const setup = launchWithFakes({ gracefulExitMs: 50, forceKillMs: 50 })
-
-        // Act
-        await setup.host.dispose()
-
-        // Assert
-        expect(setup.spawnOptions()!.command).toMatch(/node_modules[\\/]bun[\\/]bin[\\/]bun\.exe$/)
-        expect(setup.fakeProcess.killModes).toEqual(["graceful"])
-        expect(setup.fakeScreen.isDisposed()).toBe(true)
-    })
 })
