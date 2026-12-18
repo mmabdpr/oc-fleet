@@ -350,17 +350,38 @@ The harness lives under `plugin/test/e2e/`:
   sequences (`M` for press, `m` for release) at 1-based terminal cells.
 - `harness/pty.ts` defines the owned `TerminalProcess` port and the
   `@lydell/node-pty` adapter that spawns a process on a real PTY. The port takes
-  a `graceful` or `force` termination mode; the adapter maps those modes to
-  `SIGTERM` and `SIGKILL` on POSIX and to a signal-free `kill()` on Windows,
-  where node-pty rejects every signal argument. On POSIX the adapter captures
-  the process identity (PID plus the operating system's process start time) at
-  spawn and verifies it immediately before signaling, skipping the signal when
-  the PID is gone or now belongs to another process. This closes the window in
-  which node-pty has already reaped the child on a native thread while its
-  JavaScript exit notification is still pending, so a reused PID is never
-  signaled. The adapter also records exit as soon as the PTY reports it, makes
-  any later `kill()` a no-op, and exposes `dispose()` to release the underlying
-  exit subscription.
+  a `graceful` or `force` termination mode. On POSIX the adapter spawns a small
+  supervisor process through node-pty and gives it a per-spawn Unix-domain
+  control socket; the supervisor owns the target process through Node's
+  `ChildProcess` handle, which is acquired at spawn while ownership is
+  guaranteed, and libuv serializes exit and reaping with the event loop. The
+  harness sends a single-character command over that socket, the supervisor
+  maps it to `SIGTERM` or `SIGKILL` on its directly owned child handle, and
+  mirrors the child's exit code or re-raises its terminating signal. The
+  harness never signals a numeric node-pty PID, so there is no observation-to-
+  signal window in which a native reap and PID reuse can redirect the signal.
+  Once the child or supervisor has exited, writes on the closed control socket
+  cannot reach a reused process, and a termination request after the wrapper
+  recorded exit is a no-op. If the supervisor never connects, termination
+  commands remain queued and teardown fails when exit cannot be confirmed
+  rather than falling back to a numeric PID. On Windows the adapter selects
+  node-pty's bundled ConPTY path with `useConptyDll: true`, which terminates
+  through process handles instead of the default console PID enumeration and
+  fallback path, and calls the owned child's signal-free `kill()` because
+  node-pty rejects signal arguments there. The adapter also records exit as
+  soon as the PTY reports it and exposes `dispose()` to release the underlying
+  exit subscription, control channel, and temporary socket directory.
+- `harness/pty-supervisor.ts` owns the POSIX supervisor control protocol: the
+  harness-side Unix-domain socket channel that queues or writes termination
+  commands, the supervisor-side control client, the adapter around Node's
+  `ChildProcess` handle, and the supervisor loop that translates control
+  commands, forwards signals to its directly owned child, kills the child if
+  the control channel closes, and mirrors the child exit status or signal.
+  Keeping this protocol in its own owned module lets collaboration tests cover
+  the channel and loop deterministically, including a child that exits during
+  signal delivery. The supervisor is spawned with the Node.js executable that
+  runs the tests and loads this module through Node's built-in TypeScript
+  stripping.
 - `harness/screen.ts` defines the owned `TerminalScreen` port and the
   `@xterm/headless` adapter that parses PTY output into a readable screen,
   answers terminal capability queries, and locates text with 1-based cell
@@ -430,25 +451,32 @@ The harness lives under `plugin/test/e2e/`:
 - `adapters.test.tsx` contains contract tests for the `TerminalScreen` adapter
   against the real headless terminal emulator, including mapping text after a
   wide glyph to its terminal cell column and preserving cursor-created blank
-  cells as spaces; collaboration tests for the owned PTY wrapper, including
-  the regression that a cleanup kill after a confirmed exit is a no-op, that a
-  termination request after native exit but before the JavaScript exit callback
-  does not signal a reused PID, and that the wrapper disposes its underlying
-  exit subscription; and true external-boundary integration tests for the
-  `TerminalProcess` adapter against a real PTY process, including input/output,
-  graceful termination of a child that handles `SIGTERM` with its distinct exit
-  code, and forced termination of a child that ignores `SIGTERM` (Windows
-  asserts signal-free termination). These thin adapter tests keep the owned
-  adapters covered on every platform, including where the full TUI fixture
-  suite is skipped.
-- `harness.test.tsx` contains state-based unit tests for input encoding, screen
-  text lookup, frame acknowledgment scanning, terminal platform support and
-  kill-mode mapping, process identity token parsing, and the board data port,
-  plus contract tests for the OS process identity reader.
-  `terminal-host.test.tsx` contains collaboration tests for the harness
-  composition root using the owned process and screen ports, including
-  idempotent shutdown; the real adapters are exercised by the adapter tests and
-  the integration tests above.
+  cells as spaces; collaboration tests for the owned PTY wrapper and spawner,
+  including that a termination request is forwarded to the stable termination
+  port instead of signaling the node-pty child, that a kill after a confirmed
+  exit is a no-op, that an exit during termination delivers one request, that
+  Windows selects the bundled ConPTY spawn path and signal-free termination,
+  that POSIX launches a supervisor with the target configuration, and that the
+  wrapper disposes its exit subscription and termination resources; and true
+  external-boundary integration tests for the `TerminalProcess` adapter against
+  a real PTY process, including input/output, graceful termination of a child
+  that handles `SIGTERM` with its distinct exit code, and forced termination of
+  a child that ignores `SIGTERM` (Windows asserts signal-free termination).
+  These thin adapter tests keep the owned adapters covered on every platform,
+  including where the full TUI fixture suite is skipped.
+- `harness.test.tsx` contains state-based unit tests for input encoding
+  (including each named key as its own case), screen text lookup, frame
+  acknowledgment scanning, terminal platform support, node-pty spawn option
+  platform selection, supervisor configuration parsing and control-command
+  mapping, and the board data port. `supervisor.test.tsx` contains
+  collaboration tests for the supervisor control channel, runtime wiring, and
+  process loop, including the deterministic regression where the child exits
+  during signal delivery, plus true external-boundary integration tests for the
+  real control socket, environment removal, child termination, and a kill
+  after child exit. `terminal-host.test.tsx` contains collaboration tests for
+  the harness composition root using the owned process and screen ports,
+  including idempotent shutdown; the real adapters are exercised by the adapter
+  tests and the integration tests above.
 
 The sort-menu mouse-release regression is reproduced by the host dialog
 contract: dialog-opening controls must act on mouse release. If a control opens
@@ -475,7 +503,7 @@ bundle records its upstream revision and regeneration command in
 
 Coverage boundary: `npm run test:coverage` reports and enforces 100% statements,
 branches, functions, and lines for the hand-written product code under
-`plugin/src` and `plugin/gui` and for the six hand-written harness modules
+`plugin/src` and `plugin/gui` and for the seven hand-written harness modules
 under `plugin/test/e2e/harness/` that execute in the Vitest process. The
 subprocess fixture `plugin/test/e2e/fixtures/tui-host.tsx` runs inside a
 spawned Bun process; Bun does not emit V8 coverage for a spawned script, and
@@ -489,8 +517,9 @@ Platform scope: the full real-terminal OpenTUI fixture suite in
 `supportsRealTerminalHost`. Windows skips that suite while the harness unit
 tests, collaboration tests, and real PTY/screen adapter contract tests still
 run, so the documented gates stay runnable on every supported platform. The
-harness itself launches the native Bun executable and uses node-pty's
-signal-free termination on Windows.
+harness itself launches the native Bun executable; on Windows the PTY adapter
+uses node-pty's bundled ConPTY handle-based path with signal-free termination,
+while on POSIX it routes termination through the supervisor control channel.
 
 Run the interaction harness and plugin gates from the plugin directory:
 

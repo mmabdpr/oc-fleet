@@ -3,7 +3,8 @@ import { mousePressSequence, mouseReleaseSequence, namedKeySequence } from "./ha
 import { findTextInLines } from "./harness/screen.ts"
 import { SYNC_ACK, scanSyncOutput } from "./harness/sync.ts"
 import { createBoardDataPort, createBoardFetch, type BoardDataPort } from "./harness/board-data.ts"
-import { nodePtyKillSignal, parseProcessIdentity, readProcessIdentity } from "./harness/pty.ts"
+import { nodePtySpawnOptions } from "./harness/pty.ts"
+import { killSignalForCommand, parseSupervisorConfig, supervisorConfigFromEnv } from "./harness/pty-supervisor.ts"
 import { supportsRealTerminalHost } from "./harness/terminal-host.ts"
 
 describe("terminal input encoding (state-based unit tests)", () => {
@@ -31,24 +32,22 @@ describe("terminal input encoding (state-based unit tests)", () => {
         expect(encoded).toBe("\x1b[<0;7;3m")
     })
 
-    it("encodes named keys as terminal escape sequences", () => {
+    it.each([
+        ["up", "\x1b[A"],
+        ["down", "\x1b[B"],
+        ["left", "\x1b[D"],
+        ["right", "\x1b[C"],
+        ["enter", "\r"],
+        ["escape", "\x1b"],
+    ] as const)("encodes the %s key as its terminal escape sequence", (key, expected) => {
         // Arrange
-        const expected: Record<"up" | "down" | "left" | "right" | "enter" | "escape", string> = {
-            up: "\x1b[A",
-            down: "\x1b[B",
-            left: "\x1b[D",
-            right: "\x1b[C",
-            enter: "\r",
-            escape: "\x1b",
-        }
+        const namedKey = key
 
         // Act
-        const encoded = Object.fromEntries(
-            Object.keys(expected).map((key) => [key, namedKeySequence(key as keyof typeof expected)]),
-        )
+        const encoded = namedKeySequence(namedKey)
 
         // Assert
-        expect(encoded).toEqual(expected)
+        expect(encoded).toBe(expected)
     })
 
     it("rejects a mouse coordinate outside the terminal cell grid", () => {
@@ -179,25 +178,6 @@ describe("terminal frame synchronization scanning (state-based unit tests)", () 
 
 describe("terminal platform support (state-based unit tests)", () => {
     it.each([
-        ["darwin", "graceful", "SIGTERM"],
-        ["darwin", "force", "SIGKILL"],
-        ["linux", "graceful", "SIGTERM"],
-        ["linux", "force", "SIGKILL"],
-        ["win32", "graceful", undefined],
-        ["win32", "force", undefined],
-    ] as const)("maps %s %s kill to %s", (platform, mode, expected) => {
-        // Arrange
-        const platformName = platform
-        const killMode = mode
-
-        // Act
-        const signal = nodePtyKillSignal(platformName, killMode)
-
-        // Assert
-        expect(signal).toBe(expected)
-    })
-
-    it.each([
         ["darwin", true],
         ["linux", true],
         ["win32", false],
@@ -213,55 +193,111 @@ describe("terminal platform support (state-based unit tests)", () => {
     })
 })
 
-describe("process identity token parsing (state-based unit tests)", () => {
-    it("builds a stable identity token from the process start time", () => {
+describe("PTY spawn options (state-based unit tests)", () => {
+    const baseOptions = {
+        command: "env",
+        args: ["echo", "hi"],
+        cwd: "workspace",
+        env: { TERM: "xterm-256color", EXTRA: "value" },
+        cols: 100,
+        rows: 30,
+    }
+
+    it.each([
+        ["darwin", false],
+        ["linux", false],
+        ["win32", true],
+    ] as const)("selects the bundled ConPTY path on %s as %s", (platform, expected) => {
         // Arrange
-        const psOutput = "Thu Dec 17 21:00:00 2026    \n"
+        const platformName = platform
 
         // Act
-        const identity = parseProcessIdentity(4242, psOutput)
+        const spawnOptions = nodePtySpawnOptions(baseOptions, platformName)
 
         // Assert
-        expect(identity).toBe("4242:Thu Dec 17 21:00:00 2026")
+        expect(spawnOptions).toEqual({
+            name: "xterm-256color",
+            cols: 100,
+            rows: 30,
+            cwd: "workspace",
+            env: { TERM: "xterm-256color", EXTRA: "value" },
+            ...(expected ? { useConptyDll: true } : {}),
+        })
     })
 
-    it("returns undefined when the process start time output is blank", () => {
+    it("copies the environment so the caller's object is not mutated", () => {
         // Arrange
-        const psOutput = "   \n"
+        const env = { TERM: "xterm-256color" }
+        const options = { ...baseOptions, env }
 
         // Act
-        const identity = parseProcessIdentity(4242, psOutput)
+        const spawnOptions = nodePtySpawnOptions(options, "linux")
+        spawnOptions.env.ADDED = "yes"
 
         // Assert
-        expect(identity).toBeUndefined()
+        expect(env).toEqual({ TERM: "xterm-256color" })
     })
 })
 
-describe("process identity adapter (contract tests)", () => {
-    it("reads an identity token for the current process on POSIX", () => {
+describe("PTY supervisor protocol (state-based unit tests)", () => {
+    it.each([
+        ["g", "SIGTERM"],
+        ["f", "SIGKILL"],
+        ["x", undefined],
+    ] as const)("maps the %s supervisor command to %s", (command, expected) => {
         // Arrange
-        const pid = process.pid
+        const controlCommand = command
 
         // Act
-        const identity = readProcessIdentity(pid)
+        const signal = killSignalForCommand(controlCommand)
 
         // Assert
-        if (process.platform === "win32") {
-            expect(identity).toBeUndefined()
-        } else {
-            expect(identity).toMatch(new RegExp(`^${pid}:`))
-        }
+        expect(signal).toBe(expected)
     })
 
-    it("returns undefined for a process that does not exist", () => {
+    it("parses the supervisor configuration payload", () => {
         // Arrange
-        const missingPid = Number.MAX_SAFE_INTEGER
+        const config = {
+            command: "env",
+            args: ["echo", "hi"],
+            cwd: "workspace",
+            socketPath: "control.sock",
+        }
+        const raw = JSON.stringify(config)
 
         // Act
-        const identity = readProcessIdentity(missingPid)
+        const parsed = parseSupervisorConfig(raw)
 
         // Assert
-        expect(identity).toBeUndefined()
+        expect(parsed).toEqual(config)
+    })
+
+    it("rejects a missing supervisor configuration payload", () => {
+        // Arrange
+        const raw = undefined
+
+        // Act
+        const parse = () => parseSupervisorConfig(raw)
+
+        // Assert
+        expect(parse).toThrow(/missing PTY supervisor configuration/)
+    })
+
+    it("reads the supervisor configuration from the environment", () => {
+        // Arrange
+        const config = {
+            command: "env",
+            args: ["echo", "hi"],
+            cwd: "workspace",
+            socketPath: "control.sock",
+        }
+        const env = { OC_FLEET_PTY_SUPERVISOR: JSON.stringify(config) }
+
+        // Act
+        const parsed = supervisorConfigFromEnv(env)
+
+        // Assert
+        expect(parsed).toEqual(config)
     })
 })
 

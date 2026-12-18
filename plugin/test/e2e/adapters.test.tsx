@@ -1,11 +1,19 @@
 import { afterEach, describe, expect, it } from "vitest"
+import { existsSync } from "node:fs"
+import { dirname } from "node:path"
 import {
+    createSpawnTerminalProcess,
     createTerminalProcess,
     spawnNodePtyProcess,
     type NodePtyChild,
+    type NodePtySpawnOptions,
     type TerminalExit,
+    type TerminalKillMode,
     type TerminalProcess,
+    type TerminalSpawnOptions,
+    type TerminalTermination,
 } from "./harness/pty.ts"
+import { SUPERVISOR_CONFIG_ENV, parseSupervisorConfig, type SupervisorChannel } from "./harness/pty-supervisor.ts"
 import { createTerminalScreen, type TerminalScreen } from "./harness/screen.ts"
 
 // Thin contract, collaboration, and true external-boundary integration tests
@@ -78,13 +86,20 @@ function spawnChild(script: string): EchoChild {
     })
     cleanups.push(async () => {
         stopData()
-        stopExit()
-        if (exited) return
-        try {
-            child.kill("force")
-        } catch {
-            // The child already exited.
+        if (!exited) {
+            try {
+                child.kill("force")
+            } catch {
+                // The child already exited.
+            }
+            try {
+                await confirmExit(exit)
+            } catch {
+                // Shutdown still releases the adapter resources below.
+            }
         }
+        stopExit()
+        child.dispose()
     })
     return {
         process: child,
@@ -187,7 +202,6 @@ function createFakePtyChild() {
     const exitListeners = new Set<(event: TerminalExit) => void>()
     let exitSubscriptionDisposed = false
     const child: NodePtyChild = {
-        pid: 4242,
         write(data) {
             writes.push(data)
         },
@@ -222,28 +236,74 @@ function createFakePtyChild() {
     }
 }
 
-function createFakeIdentity(initial: string | undefined) {
-    let current = initial
-    const reads: number[] = []
+function createFakeTermination(onTerminate?: (mode: TerminalKillMode) => void) {
+    const modes: TerminalKillMode[] = []
+    let disposeCount = 0
+    const termination: TerminalTermination = {
+        terminate(mode) {
+            modes.push(mode)
+            onTerminate?.(mode)
+        },
+        dispose() {
+            disposeCount += 1
+        },
+    }
     return {
-        read(pid: number) {
-            reads.push(pid)
-            return current
-        },
-        set(next: string | undefined) {
-            current = next
-        },
-        reads,
+        termination,
+        modes,
+        disposeCount: () => disposeCount,
     }
 }
 
-describe("PTY process wrapper (collaboration tests)", () => {
-    const identity = () => createFakeIdentity("4242:Thu Dec 17 21:00:00 2026")
+function createFakeSpawner() {
+    const calls: { command: string; args: readonly string[]; options: NodePtySpawnOptions }[] = []
+    const fake = createFakePtyChild()
+    return {
+        spawnPty(command: string, args: readonly string[], options: NodePtySpawnOptions): NodePtyChild {
+            calls.push({ command, args, options })
+            return fake.child
+        },
+        calls,
+        fake,
+    }
+}
 
+function createFakeChannel() {
+    const socketPaths: string[] = []
+    const modes: TerminalKillMode[] = []
+    let disposeCount = 0
+    return {
+        createChannel(socketPath: string): SupervisorChannel {
+            socketPaths.push(socketPath)
+            return {
+                terminate(mode) {
+                    modes.push(mode)
+                },
+                dispose() {
+                    disposeCount += 1
+                },
+            }
+        },
+        socketPaths,
+        modes,
+        disposeCount: () => disposeCount,
+    }
+}
+
+const BASE_SPAWN_OPTIONS: TerminalSpawnOptions = {
+    command: "target-command",
+    args: ["echo", "hi"],
+    cwd: "workspace",
+    env: { TERM: "xterm-256color" },
+    cols: 100,
+    rows: 30,
+}
+
+describe("PTY process wrapper (collaboration tests)", () => {
     it("forwards writes to the PTY child", () => {
         // Arrange
         const fake = createFakePtyChild()
-        const child = createTerminalProcess(fake.child, "linux", identity().read)
+        const child = createTerminalProcess(fake.child, createFakeTermination().termination)
 
         // Act
         child.write("ping\r")
@@ -255,7 +315,7 @@ describe("PTY process wrapper (collaboration tests)", () => {
     it("delivers PTY output to subscribed listeners", () => {
         // Arrange
         const fake = createFakePtyChild()
-        const child = createTerminalProcess(fake.child, "linux", identity().read)
+        const child = createTerminalProcess(fake.child, createFakeTermination().termination)
         const received: string[] = []
         child.onData((data) => received.push(data))
 
@@ -266,10 +326,25 @@ describe("PTY process wrapper (collaboration tests)", () => {
         expect(received).toEqual(["echo:ping"])
     })
 
+    it("stops delivering PTY output after unsubscribing", () => {
+        // Arrange
+        const fake = createFakePtyChild()
+        const child = createTerminalProcess(fake.child, createFakeTermination().termination)
+        const received: string[] = []
+        const stop = child.onData((data) => received.push(data))
+        stop()
+
+        // Act
+        fake.emitData("echo:late")
+
+        // Assert
+        expect(received).toEqual([])
+    })
+
     it("delivers PTY exit events to subscribed listeners", () => {
         // Arrange
         const fake = createFakePtyChild()
-        const child = createTerminalProcess(fake.child, "linux", identity().read)
+        const child = createTerminalProcess(fake.child, createFakeTermination().termination)
         const received: TerminalExit[] = []
         child.onExit((event) => received.push(event))
 
@@ -280,102 +355,231 @@ describe("PTY process wrapper (collaboration tests)", () => {
         expect(received).toEqual([{ exitCode: 7, signal: 15 }])
     })
 
-    it("forwards a kill request with the mapped POSIX signal while running", () => {
+    it("stops delivering PTY exit events after unsubscribing", () => {
         // Arrange
         const fake = createFakePtyChild()
-        const processIdentity = identity()
-        const child = createTerminalProcess(fake.child, "linux", processIdentity.read)
+        const child = createTerminalProcess(fake.child, createFakeTermination().termination)
+        const received: TerminalExit[] = []
+        const stop = child.onExit((event) => received.push(event))
+        stop()
 
         // Act
-        child.kill("force")
+        fake.emitExit({ exitCode: 7 })
 
         // Assert
-        expect(fake.kills).toEqual(["SIGKILL"])
-        expect(processIdentity.reads).toEqual([4242, 4242])
+        expect(received).toEqual([])
     })
 
-    it("forwards a signal-free kill on Windows without reading POSIX identity", () => {
-        // Arrange
-        const fake = createFakePtyChild()
-        const processIdentity = identity()
-        const child = createTerminalProcess(fake.child, "win32", processIdentity.read)
+    it.each(["graceful", "force"] as const)(
+        "forwards a %s termination request to the stable termination port",
+        (mode) => {
+            // Arrange
+            const fake = createFakePtyChild()
+            const termination = createFakeTermination()
+            const child = createTerminalProcess(fake.child, termination.termination)
 
-        // Act
-        child.kill("graceful")
+            // Act
+            child.kill(mode)
 
-        // Assert
-        expect(fake.kills).toEqual([undefined])
-        expect(processIdentity.reads).toEqual([])
-    })
+            // Assert
+            expect(termination.modes).toEqual([mode])
+            expect(fake.kills).toEqual([])
+        },
+    )
 
     it("does not forward a cleanup kill after the child has exited", () => {
         // Arrange
         const fake = createFakePtyChild()
-        const child = createTerminalProcess(fake.child, "linux", identity().read)
+        const termination = createFakeTermination()
+        const child = createTerminalProcess(fake.child, termination.termination)
         fake.emitExit({ exitCode: 42 })
 
         // Act
         child.kill("force")
 
         // Assert
+        expect(termination.modes).toEqual([])
         expect(fake.kills).toEqual([])
     })
 
-    it.each(["graceful", "force"] as const)(
-        "does not signal a reused PID after native exit before the exit callback (%s)",
-        (mode) => {
-            // Arrange
-            const fake = createFakePtyChild()
-            const processIdentity = identity()
-            const child = createTerminalProcess(fake.child, "linux", processIdentity.read)
-            processIdentity.set("4242:Thu Dec 17 21:00:01 2026")
-
-            // Act
-            child.kill(mode)
-
-            // Assert
-            expect(fake.kills).toEqual([])
-        },
-    )
-
-    it("does not signal when the spawned process is gone before the exit callback", () => {
+    it("delivers a kill request once when the process exits during termination", () => {
         // Arrange
         const fake = createFakePtyChild()
-        const processIdentity = identity()
-        const child = createTerminalProcess(fake.child, "linux", processIdentity.read)
-        processIdentity.set(undefined)
+        const termination = createFakeTermination(() => {
+            fake.emitExit({ exitCode: 0 })
+        })
+        const child = createTerminalProcess(fake.child, termination.termination)
 
         // Act
         child.kill("force")
 
         // Assert
+        expect(termination.modes).toEqual(["force"])
         expect(fake.kills).toEqual([])
     })
 
-    it("does not signal when the process identity could not be captured at spawn", () => {
+    it("disposes the child exit subscription and the termination port", () => {
         // Arrange
         const fake = createFakePtyChild()
-        const processIdentity = createFakeIdentity(undefined)
-        const child = createTerminalProcess(fake.child, "linux", processIdentity.read)
-        processIdentity.set("4242:Thu Dec 17 21:00:01 2026")
-
-        // Act
-        child.kill("force")
-
-        // Assert
-        expect(fake.kills).toEqual([])
-    })
-
-    it("disposes the underlying child exit subscription", () => {
-        // Arrange
-        const fake = createFakePtyChild()
-        const child = createTerminalProcess(fake.child, "linux", identity().read)
+        const termination = createFakeTermination()
+        const child = createTerminalProcess(fake.child, termination.termination)
 
         // Act
         child.dispose()
 
         // Assert
         expect(fake.isExitSubscriptionDisposed()).toBe(true)
+        expect(termination.disposeCount()).toBe(1)
+    })
+})
+
+describe("PTY process spawner platform selection (collaboration tests)", () => {
+    it("launches the original command with bundled ConPTY on Windows", () => {
+        // Arrange
+        const spawner = createFakeSpawner()
+        const channels = createFakeChannel()
+        const spawnProcess = createSpawnTerminalProcess({
+            platform: "win32",
+            spawnPty: spawner.spawnPty,
+            createChannel: channels.createChannel,
+        })
+
+        // Act
+        const child = spawnProcess(BASE_SPAWN_OPTIONS)
+        cleanups.push(() => child.dispose())
+
+        // Assert
+        expect(spawner.calls).toEqual([
+            {
+                command: "target-command",
+                args: ["echo", "hi"],
+                options: {
+                    name: "xterm-256color",
+                    cols: 100,
+                    rows: 30,
+                    cwd: "workspace",
+                    env: { TERM: "xterm-256color" },
+                    useConptyDll: true,
+                },
+            },
+        ])
+        expect(channels.socketPaths).toEqual([])
+    })
+
+    it("terminates a Windows PTY child without a signal argument", () => {
+        // Arrange
+        const spawner = createFakeSpawner()
+        const channels = createFakeChannel()
+        const spawnProcess = createSpawnTerminalProcess({
+            platform: "win32",
+            spawnPty: spawner.spawnPty,
+            createChannel: channels.createChannel,
+        })
+        const child = spawnProcess(BASE_SPAWN_OPTIONS)
+        cleanups.push(() => child.dispose())
+
+        // Act
+        child.kill("graceful")
+
+        // Assert
+        expect(spawner.fake.kills).toEqual([undefined])
+    })
+
+    it("disposes a Windows PTY child without signaling it", () => {
+        // Arrange
+        const spawner = createFakeSpawner()
+        const channels = createFakeChannel()
+        const spawnProcess = createSpawnTerminalProcess({
+            platform: "win32",
+            spawnPty: spawner.spawnPty,
+            createChannel: channels.createChannel,
+        })
+        const child = spawnProcess(BASE_SPAWN_OPTIONS)
+
+        // Act
+        child.dispose()
+
+        // Assert
+        expect(spawner.fake.isExitSubscriptionDisposed()).toBe(true)
+        expect(spawner.fake.kills).toEqual([])
+    })
+
+    it("launches a supervisor process with the target configuration on POSIX", () => {
+        // Arrange
+        const spawner = createFakeSpawner()
+        const channels = createFakeChannel()
+        const spawnProcess = createSpawnTerminalProcess({
+            platform: "linux",
+            spawnPty: spawner.spawnPty,
+            createChannel: channels.createChannel,
+        })
+
+        // Act
+        const child = spawnProcess(BASE_SPAWN_OPTIONS)
+        cleanups.push(() => child.dispose())
+
+        // Assert
+        expect(spawner.calls).toHaveLength(1)
+        const call = spawner.calls[0]
+        expect(call.command).toBe(process.execPath)
+        expect(call.args.slice(0, 2)).toEqual(["--input-type=module", "-e"])
+        expect(call.args[2]).toContain("pty-supervisor.ts")
+        expect(call.args[2]).toContain("runSupervisorFromEnv")
+        expect(call.options.useConptyDll).toBeUndefined()
+        expect(call.options.name).toBe("xterm-256color")
+        expect(call.options.cols).toBe(100)
+        expect(call.options.rows).toBe(30)
+        expect(call.options.cwd).toBe("workspace")
+        expect(call.options.env.TERM).toBe("xterm-256color")
+        const config = parseSupervisorConfig(call.options.env[SUPERVISOR_CONFIG_ENV])
+        expect(config).toEqual({
+            command: BASE_SPAWN_OPTIONS.command,
+            args: BASE_SPAWN_OPTIONS.args,
+            cwd: BASE_SPAWN_OPTIONS.cwd,
+            socketPath: channels.socketPaths[0],
+        })
+        expect(config.socketPath.endsWith("control.sock")).toBe(true)
+    })
+
+    it.each(["graceful", "force"] as const)("forwards a %s termination request to the supervisor channel", (mode) => {
+        // Arrange
+        const spawner = createFakeSpawner()
+        const channels = createFakeChannel()
+        const spawnProcess = createSpawnTerminalProcess({
+            platform: "darwin",
+            spawnPty: spawner.spawnPty,
+            createChannel: channels.createChannel,
+        })
+        const child = spawnProcess(BASE_SPAWN_OPTIONS)
+        cleanups.push(() => child.dispose())
+
+        // Act
+        child.kill(mode)
+
+        // Assert
+        expect(channels.modes).toEqual([mode])
+        expect(spawner.fake.kills).toEqual([])
+    })
+
+    it("disposes the supervisor channel and removes its control directory", () => {
+        // Arrange
+        const spawner = createFakeSpawner()
+        const channels = createFakeChannel()
+        const spawnProcess = createSpawnTerminalProcess({
+            platform: "linux",
+            spawnPty: spawner.spawnPty,
+            createChannel: channels.createChannel,
+        })
+        const child = spawnProcess(BASE_SPAWN_OPTIONS)
+        const directory = dirname(channels.socketPaths[0])
+
+        // Act
+        child.dispose()
+
+        // Assert
+        expect(channels.disposeCount()).toBe(1)
+        expect(existsSync(directory)).toBe(false)
+        expect(spawner.fake.isExitSubscriptionDisposed()).toBe(true)
     })
 })
 
