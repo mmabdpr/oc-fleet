@@ -129,7 +129,7 @@
             }
         }
         if (props && typeof props.onPress === "function") {
-            el.addEventListener("click", (event) => {
+            el.onclick = (event) => {
                 event.stopPropagation()
                 try {
                     const result = props.onPress()
@@ -137,9 +137,92 @@
                 } catch (err) {
                     recordError(err)
                 }
-            })
+            }
         }
         return el
+    }
+
+    // Patch keyed nodes in place across renders so refreshes keep the same
+    // control attached between a pointer press and release.
+    function sameNodeShape(current, next) {
+        if (current.nodeType !== next.nodeType) return false
+        if (current.nodeType !== 1) return true
+        if (current.tagName !== next.tagName) return false
+        const currentKey = current.dataset.key
+        const nextKey = next.dataset.key
+        if (currentKey !== undefined || nextKey !== undefined) return currentKey === nextKey
+        return true
+    }
+
+    function patchNode(current, next) {
+        if (current.nodeType === 3) {
+            if (current.nodeValue !== next.nodeValue) current.nodeValue = next.nodeValue
+            return current
+        }
+        if (current.nodeType !== 1 || next.nodeType !== 1) return next
+        if (current.tagName !== next.tagName) return next
+        for (const attribute of Array.from(current.attributes)) {
+            if (!next.hasAttribute(attribute.name)) current.removeAttribute(attribute.name)
+        }
+        for (const attribute of Array.from(next.attributes)) {
+            if (attribute.name === "style") continue
+            if (current.getAttribute(attribute.name) !== attribute.value) {
+                current.setAttribute(attribute.name, attribute.value)
+            }
+        }
+        current.style.cssText = next.style.cssText
+        current.onclick = next.onclick || null
+        current.oninput = next.oninput || null
+        if (current.tagName === "INPUT" && "value" in next && current.value !== next.value) {
+            current.value = next.value
+        }
+        patchChildren(current, next)
+        return current
+    }
+
+    function patchChildren(currentParent, nextParent) {
+        const currentChildren = Array.from(currentParent.childNodes)
+        const nextChildren = Array.from(nextParent.childNodes)
+        const keyed = new Map()
+        for (const child of currentChildren) {
+            if (child.nodeType === 1 && child.dataset.key !== undefined && !keyed.has(child.dataset.key)) {
+                keyed.set(child.dataset.key, child)
+            }
+        }
+        const used = new Set()
+        let unkeyedIndex = 0
+        const resolved = nextChildren.map((nextChild) => {
+            const nextKey = nextChild.nodeType === 1 ? nextChild.dataset.key : undefined
+            let candidate
+            if (nextKey !== undefined) {
+                candidate = keyed.get(nextKey)
+            } else {
+                while (unkeyedIndex < currentChildren.length) {
+                    const child = currentChildren[unkeyedIndex]
+                    unkeyedIndex += 1
+                    if (used.has(child)) continue
+                    if (child.nodeType === 1 && child.dataset.key !== undefined) continue
+                    if (sameNodeShape(child, nextChild)) {
+                        candidate = child
+                        break
+                    }
+                }
+            }
+            if (candidate && !used.has(candidate) && sameNodeShape(candidate, nextChild)) {
+                used.add(candidate)
+                return patchNode(candidate, nextChild)
+            }
+            return nextChild
+        })
+        for (const child of currentChildren) {
+            if (!used.has(child)) child.remove()
+        }
+        for (let index = 0; index < resolved.length; index += 1) {
+            const existing = currentParent.childNodes[index]
+            if (existing !== resolved[index]) {
+                currentParent.insertBefore(resolved[index], existing || null)
+            }
+        }
     }
 
     const ui = {
@@ -273,7 +356,7 @@
             button.dataset.key = `host-command-${command.id}`
             button.dataset.role = "button"
             button.textContent = command.title
-            button.addEventListener("click", (event) => {
+            button.onclick = (event) => {
                 event.stopPropagation()
                 try {
                     const result = command.run()
@@ -281,7 +364,7 @@
                 } catch (err) {
                     recordError(err)
                 }
-            })
+            }
             palette.appendChild(button)
         }
         shell.appendChild(palette)
@@ -335,13 +418,13 @@
                 button.dataset.key = `host-select-option-${index}`
                 button.dataset.value = String(option.value)
                 button.textContent = option.label
-                button.addEventListener("click", (event) => {
+                button.onclick = (event) => {
                     event.stopPropagation()
                     const current = state.select
                     state.select = null
                     if (current) current.resolve(option.value)
                     render()
-                })
+                }
                 modal.appendChild(button)
             })
             shell.appendChild(modal)
@@ -359,34 +442,36 @@
             input.dataset.key = "host-prompt-input"
             input.placeholder = state.prompt.placeholder || ""
             input.value = state.prompt.value || ""
-            input.addEventListener("input", () => {
-                if (state.prompt) state.prompt.value = input.value
-            })
+            input.oninput = (event) => {
+                if (state.prompt) state.prompt.value = event.currentTarget.value
+            }
             modal.appendChild(input)
             const confirm = document.createElement("button")
             confirm.type = "button"
             confirm.dataset.key = "host-prompt-confirm"
             confirm.textContent = "Confirm"
-            confirm.addEventListener("click", (event) => {
+            confirm.onclick = (event) => {
                 event.stopPropagation()
                 const current = state.prompt
-                const value = input.value
+                const dialog = event.currentTarget.closest('[data-key="host-prompt-dialog"]')
+                const promptInput = dialog ? dialog.querySelector('[data-key="host-prompt-input"]') : null
+                const value = promptInput ? promptInput.value : ""
                 state.prompt = null
                 if (current) current.resolve(value)
                 render()
-            })
+            }
             modal.appendChild(confirm)
             const cancel = document.createElement("button")
             cancel.type = "button"
             cancel.dataset.key = "host-prompt-cancel"
             cancel.textContent = "Cancel"
-            cancel.addEventListener("click", (event) => {
+            cancel.onclick = (event) => {
                 event.stopPropagation()
                 const current = state.prompt
                 state.prompt = null
                 if (current) current.resolve(null)
                 render()
-            })
+            }
             modal.appendChild(cancel)
             shell.appendChild(modal)
         }
@@ -406,25 +491,25 @@
             confirm.type = "button"
             confirm.dataset.key = "host-confirm-confirm"
             confirm.textContent = state.confirm.confirmLabel || "Confirm"
-            confirm.addEventListener("click", (event) => {
+            confirm.onclick = (event) => {
                 event.stopPropagation()
                 const current = state.confirm
                 state.confirm = null
                 if (current) current.resolve(true)
                 render()
-            })
+            }
             modal.appendChild(confirm)
             const cancel = document.createElement("button")
             cancel.type = "button"
             cancel.dataset.key = "host-confirm-cancel"
             cancel.textContent = "Cancel"
-            cancel.addEventListener("click", (event) => {
+            cancel.onclick = (event) => {
                 event.stopPropagation()
                 const current = state.confirm
                 state.confirm = null
                 if (current) current.resolve(false)
                 render()
-            })
+            }
             modal.appendChild(cancel)
             shell.appendChild(modal)
         }
@@ -444,18 +529,22 @@
             confirm.type = "button"
             confirm.dataset.key = "host-alert-confirm"
             confirm.textContent = "OK"
-            confirm.addEventListener("click", (event) => {
+            confirm.onclick = (event) => {
                 event.stopPropagation()
                 const current = state.alert
                 state.alert = null
                 if (current) current.resolve()
                 render()
-            })
+            }
             modal.appendChild(confirm)
             shell.appendChild(modal)
         }
         if (brokenLayout) applyBrokenLayout(shell)
-        root.replaceChildren(shell)
+        if (root.firstChild && sameNodeShape(root.firstChild, shell)) {
+            patchNode(root.firstChild, shell)
+        } else {
+            root.replaceChildren(shell)
+        }
     }
 
     function applyBrokenLayout(container) {
