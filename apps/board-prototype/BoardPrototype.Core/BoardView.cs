@@ -9,7 +9,14 @@ public sealed record BoardView(
     string BoardName,
     string StatusLine,
     string Footer,
-    IReadOnlyList<BoardColumnView> Columns);
+    string SortSummary,
+    string SyncLabel,
+    bool SyncEnabled,
+    string FilterQuery,
+    bool HasFilter,
+    string? Error,
+    IReadOnlyList<BoardColumnView> Columns,
+    BoardTaskDetailView? Detail);
 
 /// <summary>
 /// One column of the board view.
@@ -18,7 +25,15 @@ public sealed record BoardColumnView(
     string AccentKey,
     string Heading,
     int Count,
+    string SortShortLabel,
+    string SortGlyph,
+    IReadOnlyList<BoardSortOptionView> SortOptions,
     IReadOnlyList<BoardCardView> Cards);
+
+/// <summary>
+/// One selectable sort option shown in a column header.
+/// </summary>
+public sealed record BoardSortOptionView(string Key, string Label, bool Selected);
 
 /// <summary>
 /// One card of the board view with display-ready text.
@@ -29,3 +44,34 @@ public sealed record BoardCardView(
     string Meta,
     IReadOnlyList<string> Details,
     IReadOnlyList<string> Warnings);
+
+/// <summary>
+/// Framework-neutral description of the task detail panel.
+/// </summary>
+public sealed record BoardTaskDetailView(
+    string Id,
+    string Status,
+    string Title,
+    IReadOnlyList<BoardDetailFieldView> Fields,
+    IReadOnlyList<BoardDetailSectionView> Sections);
+
+public sealed record BoardDetailFieldView(string Label, string Value);
+
+public sealed record BoardDetailSectionView(
+    string Key,
+    string Heading,
+    IReadOnlyList<string> Lines);
+
+/// <summary>
+/// Host wiring for read-only view interactions. The host adapts these owned
+/// callbacks to its own control events.
+/// </summary>
+public sealed record BoardViewActions(
+    Action<string, string> ChooseSort,
+    Action<string> FlipSort,
+    Action ToggleSync,
+    Action<string?> SetFilter,
+    Action ClearFilter,
+    Action Refresh,
+    Action<string> OpenDetail,
+    Action CloseDetail);

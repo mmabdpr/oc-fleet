@@ -3,143 +3,60 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Media;
-using Avalonia.Media.Imaging;
 using Avalonia.Styling;
 using Avalonia.Themes.Fluent;
-using Avalonia.Threading;
 using BoardPrototype.Core;
 
 namespace BoardPrototype.Desktop;
 
 /// <summary>
-/// Unavoidable native UI platform shim over Avalonia's desktop lifetime. It
-/// owns window startup, the render adapter handoff, and optional evidence
-/// hooks; launch-check.sh exercises the real boundary.
+/// Native desktop window entry adapter. It creates the Avalonia window and
+/// wires the measured host controller to the Avalonia surface and scheduler.
+/// The platform lifetime launch below is the only member excluded because it
+/// enters Avalonia's native message loop; the launch check exercises it at the
+/// real external boundary.
 /// </summary>
-[ExcludeFromCodeCoverage]
 internal static class AvaloniaBoardHost
 {
+    [ExcludeFromCodeCoverage]
     public static int Run(
         string[] args,
-        BoardScreenLoader loader,
+        BoardClient client,
         BoardView initialView,
         BoardHostOptions options)
     {
-        var builder = AppBuilder.Configure(() => new BoardApplication(loader, initialView, options));
+        var builder = AppBuilder.Configure(() => new BoardApplication(client, initialView, options));
         builder.UsePlatformDetect();
         builder.WithInterFont();
         return builder.StartWithClassicDesktopLifetime(args);
     }
 
     public static Window CreateWindow(
-        BoardScreenLoader loader,
+        BoardClient client,
         BoardView initialView,
         BoardHostOptions options)
     {
         var window = new Window
         {
-            Title = initialView.Heading,
             Width = 1440,
             Height = 900,
             MinWidth = 960,
             MinHeight = 600,
             Background = Brush.Parse("#11131A"),
-            Content = AvaloniaBoardViewAdapter.BuildContent(initialView),
         };
-        Attach(window, loader, initialView, options);
+        var surface = new AvaloniaBoardHostSurface(window);
+        var controller = new BoardHostController(
+            client,
+            initialView,
+            options,
+            surface,
+            new AvaloniaBoardHostScheduler(),
+            new SystemBoardHostEnvironment(),
+            new SystemBoardHostDiagnostics(Console.Error));
+        controller.Attach();
+        window.Opened += (_, _) => controller.Start();
+        window.Closed += (_, _) => controller.Stop();
         return window;
-    }
-
-    private static void Attach(
-        Window window,
-        BoardScreenLoader loader,
-        BoardView initialView,
-        BoardHostOptions options)
-    {
-        DispatcherTimer? refresh = null;
-        window.Opened += (_, _) =>
-        {
-            if (options.RefreshMilliseconds is int refreshMs)
-            {
-                refresh = new DispatcherTimer
-                {
-                    Interval = TimeSpan.FromMilliseconds(refreshMs),
-                };
-                refresh.Tick += (_, _) =>
-                {
-                    var view = loader.Load();
-                    window.Title = view.Heading;
-                    window.Content = AvaloniaBoardViewAdapter.BuildContent(view);
-                };
-                refresh.Start();
-            }
-
-            Dispatcher.UIThread.Post(
-                () => SignalReady(window, initialView, options),
-                DispatcherPriority.Background);
-        };
-        window.Closed += (_, _) =>
-        {
-            refresh?.Stop();
-            refresh = null;
-        };
-        if (options.ExitAfterMilliseconds is int exitAfterMs)
-        {
-            window.Opened += (_, _) =>
-            {
-                DispatcherTimer.RunOnce(
-                    () => window.Close(),
-                    TimeSpan.FromMilliseconds(exitAfterMs));
-            };
-        }
-    }
-
-    private static void SignalReady(Window window, BoardView view, BoardHostOptions options)
-    {
-        if (options.ScreenshotPath is not null)
-        {
-            CaptureScreenshot(window, options.ScreenshotPath);
-        }
-
-        if (options.ReadyFile is null)
-        {
-            return;
-        }
-
-        var path = Path.GetFullPath(options.ReadyFile);
-        var directory = Path.GetDirectoryName(path);
-        if (!string.IsNullOrEmpty(directory))
-        {
-            Directory.CreateDirectory(directory);
-        }
-
-        var payload = BoardReadyPayload.Create(
-            view,
-            Environment.ProcessId,
-            DateTimeOffset.UtcNow,
-            options.ScreenshotPath);
-        File.WriteAllText(path, payload.ToJson());
-    }
-
-    private static void CaptureScreenshot(Window window, string path)
-    {
-        var width = (int)Math.Ceiling(window.Bounds.Width);
-        var height = (int)Math.Ceiling(window.Bounds.Height);
-        if (width <= 0 || height <= 0 || window.Content is not Visual content)
-        {
-            throw new InvalidOperationException("the board window has no rendered content to capture");
-        }
-
-        using var bitmap = new RenderTargetBitmap(new PixelSize(width, height));
-        bitmap.Render(content);
-        var fullPath = Path.GetFullPath(path);
-        var directory = Path.GetDirectoryName(fullPath);
-        if (!string.IsNullOrEmpty(directory))
-        {
-            Directory.CreateDirectory(directory);
-        }
-
-        bitmap.Save(fullPath, new PngBitmapEncoderOptions());
     }
 }
 
@@ -149,7 +66,7 @@ internal static class AvaloniaBoardHost
 /// </summary>
 [ExcludeFromCodeCoverage]
 internal sealed class BoardApplication(
-    BoardScreenLoader loader,
+    BoardClient client,
     BoardView initialView,
     BoardHostOptions options) : Application
 {
@@ -163,7 +80,7 @@ internal sealed class BoardApplication(
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            desktop.MainWindow = AvaloniaBoardHost.CreateWindow(loader, initialView, options);
+            desktop.MainWindow = AvaloniaBoardHost.CreateWindow(client, initialView, options);
         }
 
         base.OnFrameworkInitializationCompleted();

@@ -38,5 +38,10 @@ public static class BoardHostEntry
             error.WriteLine(exception.Message);
             return 2;
         }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            error.WriteLine($"board read failed: {exception.Message}");
+            return 1;
+        }
     }
 }

@@ -16,35 +16,46 @@ CI builds the solution first, then runs the test project without building and
 collects coverage through the runtime `XPlat Code Coverage` data collector:
 
 ```sh
-dotnet restore --locked-mode
+dotnet restore OcFleet.slnx --locked-mode
+dotnet restore apps/board-prototype/BoardPrototype.slnx --locked-mode
 dotnet build OcFleet.slnx -c Release --no-restore
+dotnet build apps/board-prototype/BoardPrototype.slnx -c Release --no-restore
+rm -rf artifacts/coverage
 dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-build \
   --collect:"XPlat Code Coverage" \
+  --results-directory artifacts/coverage
+dotnet test apps/board-prototype/BoardPrototype.Tests/BoardPrototype.Tests.csproj -c Release --no-build \
+  --collect:"XPlat Code Coverage" \
+  --settings apps/board-prototype/coverlet.runsettings \
   --results-directory artifacts/coverage
 python3 scripts/check_dotnet_coverage.py artifacts/coverage
 ```
 
-The separate Release solution build validates warnings, formatting, and
-compilation; the test run uses `--no-build`, so tests cannot silently rebuild
-different assemblies. `coverlet.collector` writes one Cobertura XML file per
-test run under `artifacts/coverage/<run-id>/coverage.cobertura.xml`.
+The separate Release solution builds validate warnings and compilation; each
+test run uses `--no-build`, so tests cannot silently rebuild different
+assemblies. `coverlet.collector` writes one Cobertura XML file per test run
+under `artifacts/coverage/<run-id>/coverage.cobertura.xml`. The core test suite
+uses the default collector settings; the board app suite uses
+`apps/board-prototype/coverlet.runsettings` to measure the app assemblies and
+exclude only the app test assembly.
 
 On ubuntu CI, `scripts/check_dotnet_coverage.py` is the authoritative gate. It
 recursively reads every `*.cobertura.xml` under the results directory and fails
 when no report exists, when the reports parse to no packages or classes, when
-any expected assembly (`OcFleet.Core`, `fleetctl`, `fleetd`, or
-`oc-fleet-engine`) is absent from the reports, or when any included package,
-class, or method is below 100% line or branch coverage. The expected assembly
-set is defined explicitly in the checker, so a collector that omits an assembly
-fails the gate instead of producing a partial 100% report. A method with at
-least one `<line>` must also have a hit on every line, so rounding cannot hide
-an uncovered method. Failure output lists each failing package, class, or
-method with its uncovered lines or branches.
+any expected assembly (`OcFleet.Core`, `fleetctl`, `fleetd`, `oc-fleet-engine`,
+`BoardPrototype.Core`, `BoardPrototype`, or `BoardFixture`) is absent from the
+reports, or when any included package, class, or method is below 100% line or
+branch coverage. The expected assembly set is defined explicitly in the
+checker, so a collector that omits an assembly fails the gate instead of
+producing a partial 100% report. A method with at least one `<line>` must also
+have a hit on every line, so rounding cannot hide an uncovered method. Failure
+output lists each failing package, class, or method with its uncovered lines or
+branches.
 
 ### Results
 
-Verified with the collector and checker command above. Every hand-written file
-in the four assemblies is at 100% line, branch, and method coverage.
+Verified with the collector and checker commands above. Every hand-written
+file in the seven assemblies is at 100% line, branch, and method coverage.
 
 | Assembly | Line | Branch | Method |
 | --- | --- | --- | --- |
@@ -52,6 +63,9 @@ in the four assemblies is at 100% line, branch, and method coverage.
 | `fleetctl` | 100% | 100% | 100% |
 | `fleetd` | 100% | 100% | 100% |
 | `oc-fleet-engine` | 100% | 100% | 100% |
+| `BoardPrototype.Core` | 100% | 100% | 100% |
+| `BoardPrototype` | 100% | 100% | 100% |
+| `BoardFixture` | 100% | 100% | 100% |
 | Total | 100% | 100% | 100% |
 
 ### Generated-code exclusions
@@ -65,11 +79,16 @@ The checker ignores exactly two documented generated-code families:
   output, including generated regex types.
 
 Ignored generated files are removed from the per-package and total
-denominators. No hand-written assembly, namespace, class, or method is
-excluded. There are no `[ExcludeFromCodeCoverage]` attributes, ignore pragmas,
-per-file thresholds, or lower per-assembly thresholds. A threshold or exclusion
-cannot hide hand-written code: every remaining line and branch is measured and
-must reach 100%.
+denominators. The only coverage attributes in the repository are three narrow
+`[ExcludeFromCodeCoverage]` attributes on unavoidable native Avalonia entry
+points in `apps/board-prototype/BoardPrototype.Avalonia`: `AvaloniaBoardHost.Run`
+(the Avalonia `AppBuilder` configuration and desktop lifetime loop),
+`AvaloniaHostLauncher` (the native launch handoff), and `BoardApplication` (the
+Avalonia `Application` theme/lifetime entry). The board app's measured Core,
+fixture, view-adapter, controller, and host-adapter logic is included and must
+reach 100%. There are no ignore pragmas, per-file thresholds, or lower
+per-assembly thresholds. A threshold or exclusion cannot hide hand-written
+code: every remaining line and branch is measured and must reach 100%.
 
 ### Negative proof
 
@@ -82,24 +101,28 @@ python3 -m unittest scripts/test_check_dotnet_coverage.py
 They cover a below-100 line rate, a below-100 branch rate, a method with an
 unhit line, an empty report with no packages, an ignored generated
 `CompiledModels` class, a hand-written path containing `CompiledModels` in its
-directory name, a report missing one of the four expected assemblies, and a
-missing report. CI runs the same command on the .NET ubuntu job next to the
-coverage gate, so a checker regression cannot silently weaken the gate.
+directory name, a report missing one of the seven expected assemblies, a report
+missing an app assembly, and a missing report. CI runs the same command on the
+.NET ubuntu job next to the coverage gate, so a checker regression cannot
+silently weaken the gate.
 
 ### Local debugging
 
-The `coverlet.msbuild` path remains available for local debugging only:
+The `coverlet.msbuild` path remains available for local debugging of the core
+test suite only:
 
 ```sh
 dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -p:CollectCoverage=true
 ```
 
 It writes `artifacts/coverage/dotnet/coverage.cobertura.xml` and uses the
-default `Threshold=0`; it is not the CI gate. The checker can also read that
-output directly:
+default `Threshold=0`; it is not the CI gate and contains only the core
+assemblies. To run the repository checker, combine it with the board app
+coverage reports as shown in the command above. The checker can read such a
+combined directory directly:
 
 ```sh
-python3 scripts/check_dotnet_coverage.py artifacts/coverage/dotnet
+python3 scripts/check_dotnet_coverage.py artifacts/coverage
 ```
 
 ## Plugin coverage

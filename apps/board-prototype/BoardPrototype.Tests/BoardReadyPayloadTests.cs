@@ -26,6 +26,10 @@ public sealed class BoardReadyPayloadTests
         Assert.Equal("example-board", payload.Board);
         Assert.Equal(2, payload.Columns);
         Assert.Equal(2, payload.Cards);
+        Assert.Null(payload.Filter);
+        Assert.Null(payload.DetailTask);
+        Assert.True(payload.Sync);
+        Assert.Null(payload.Error);
         Assert.Equal(4321, payload.Pid);
         Assert.Equal(readyAt, DateTimeOffset.Parse(payload.ReadyAt, CultureInfo.InvariantCulture));
         Assert.Equal("board.png", payload.Screenshot);
@@ -48,6 +52,32 @@ public sealed class BoardReadyPayloadTests
 
     // Test kind: state-based unit/microtest.
     [Fact]
+    public void CreateCarriesFilterDetailSyncAndErrorState()
+    {
+        // Arrange
+        var view = View() with
+        {
+            FilterQuery = "  example  ",
+            HasFilter = true,
+            Detail = new BoardTaskDetailView("example-task-01", "doing", "First", [], []),
+            SyncEnabled = false,
+            SyncLabel = "Sync: off",
+            Error = "refresh failed",
+        };
+        var readyAt = DateTimeOffset.Parse("2026-01-01T12:00:00Z", CultureInfo.InvariantCulture);
+
+        // Act
+        var payload = BoardReadyPayload.Create(view, 4321, readyAt, null);
+
+        // Assert
+        Assert.Equal("example", payload.Filter);
+        Assert.Equal("example-task-01", payload.DetailTask);
+        Assert.False(payload.Sync);
+        Assert.Equal("refresh failed", payload.Error);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
     public void CreateRejectsNullView()
     {
         // Arrange
@@ -65,7 +95,7 @@ public sealed class BoardReadyPayloadTests
     public void ToJsonUsesTheRuntimeFieldNamesConsumedByLaunchChecks()
     {
         // Arrange
-        var view = View();
+        var view = View() with { HasFilter = true, FilterQuery = "example" };
         var readyAt = DateTimeOffset.Parse("2026-01-01T12:00:00Z", CultureInfo.InvariantCulture);
         var payload = BoardReadyPayload.Create(view, 4321, readyAt, "board.png");
 
@@ -78,6 +108,10 @@ public sealed class BoardReadyPayloadTests
         Assert.Equal("example-board", root.GetProperty("board").GetString());
         Assert.Equal(2, root.GetProperty("columns").GetInt32());
         Assert.Equal(2, root.GetProperty("cards").GetInt32());
+        Assert.Equal("example", root.GetProperty("filter").GetString());
+        Assert.Equal(JsonValueKind.Null, root.GetProperty("detail").ValueKind);
+        Assert.True(root.GetProperty("sync").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, root.GetProperty("error").ValueKind);
         Assert.Equal(4321, root.GetProperty("pid").GetInt32());
         Assert.Equal(payload.ReadyAt, root.GetProperty("readyAt").GetString());
         Assert.Equal("board.png", root.GetProperty("screenshot").GetString());
@@ -88,16 +122,29 @@ public sealed class BoardReadyPayloadTests
         "example-board",
         "Doing 1/2",
         "Read-only board snapshot",
+        "Sort: Last changed ↓",
+        "Sync: on",
+        true,
+        string.Empty,
+        false,
+        null,
         [
             new BoardColumnView(
                 "doing",
                 "DOING",
                 1,
+                "Changed",
+                "↓",
+                [new BoardSortOptionView("default", "Default order", false)],
                 [new BoardCardView("example-task-01", "First", "S", [], [])]),
             new BoardColumnView(
                 "ready",
                 "READY",
                 1,
+                "Changed",
+                "↓",
+                [new BoardSortOptionView("default", "Default order", false)],
                 [new BoardCardView("example-task-02", "Second", "S", [], [])]),
-        ]);
+        ],
+        null);
 }

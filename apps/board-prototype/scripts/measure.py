@@ -193,9 +193,10 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="board-prototype-samples-") as temp_name:
         temp = pathlib.Path(temp_name)
         startup = measure_startup(app, root, temp, args.startup_runs)
-        idle = measure_scenario(app, root, temp, "idle", [])
-        active = measure_scenario(app, root, temp, "active", ["--refresh-ms", "100"])
-        active["refreshMs"] = 100
+        idle = measure_scenario(app, root, temp, "idle", ["--refresh-ms", "3000"])
+        idle["refreshMs"] = 3000
+        active = measure_scenario(app, root, temp, "active", ["--refresh-ms", "1000"])
+        active["refreshMs"] = 1000
 
     measurements = {
         "environment": {

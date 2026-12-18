@@ -12,40 +12,41 @@
   "startup": {
     "runs": 5,
     "samplesMs": [
-      2048.8,
-      1170.3,
-      1311.0,
-      1183.6,
-      1247.9
+      2060.4,
+      1292.3,
+      1116.9,
+      1335.7,
+      1087.3
     ],
-    "medianMs": 1247.9,
-    "minMs": 1170.3,
-    "maxMs": 2048.8
+    "medianMs": 1292.3,
+    "minMs": 1087.3,
+    "maxMs": 2060.4
   },
   "idle": {
-    "readyAtMs": 1398.0,
+    "readyAtMs": 1329.6,
     "samples": 15,
-    "rssMedianMiB": 228.3,
-    "rssPeakMiB": 228.3,
-    "rssMinMiB": 228.3,
-    "cpuAveragePercent": 0.32,
-    "cpuPsMedianPercent": 0.2,
-    "cpuPsPeakPercent": 11.6
+    "rssMedianMiB": 225.2,
+    "rssPeakMiB": 226.9,
+    "rssMinMiB": 225.1,
+    "cpuAveragePercent": 4.79,
+    "cpuPsMedianPercent": 0.7,
+    "cpuPsPeakPercent": 22.6,
+    "refreshMs": 3000
   },
   "activeRefresh": {
-    "readyAtMs": 1242.6,
+    "readyAtMs": 1355.8,
     "samples": 15,
-    "rssMedianMiB": 238.6,
-    "rssPeakMiB": 246.0,
-    "rssMinMiB": 234.2,
-    "cpuAveragePercent": 47.28,
-    "cpuPsMedianPercent": 41.3,
-    "cpuPsPeakPercent": 78.6,
-    "refreshMs": 100
+    "rssMedianMiB": 227.5,
+    "rssPeakMiB": 228.8,
+    "rssMinMiB": 225.1,
+    "cpuAveragePercent": 16.32,
+    "cpuPsMedianPercent": 12.0,
+    "cpuPsPeakPercent": 64.9,
+    "refreshMs": 1000
   },
   "footprint": {
     "frameworkDependent": {
-      "totalMiB": 37.9,
+      "totalMiB": 38.0,
       "fileCount": 52,
       "largestFiles": [
         {
@@ -83,7 +84,7 @@
       ]
     },
     "selfContained": {
-      "totalMiB": 123.4,
+      "totalMiB": 123.5,
       "fileCount": 247,
       "largestFiles": [
         {
