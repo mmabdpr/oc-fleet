@@ -20,7 +20,11 @@
     const root = document.getElementById("host")
     const placementParam = params.get("placement") === "mobile" ? "mobile" : "side"
     const fixtureState = params.get("state") || "populated"
-    const brokenLayout = params.get("layout") === "broken"
+    const layoutMode = params.get("layout") || ""
+    const brokenLayout = layoutMode === "broken"
+    const stackedLayout = layoutMode === "stacked"
+    const detailMode = params.get("detail") === "inline" ? "inline" : "overlay"
+    const legacyDesign = params.get("design") === "legacy"
     const state = {
         panelOpen: false,
         panelPlacement: placementParam,
@@ -369,6 +373,9 @@
             palette.appendChild(button)
         }
         shell.appendChild(palette)
+        const dialogSpec = state.dialog ? dialogSpecs.get(state.dialog.id) : null
+        const inlineTaskDetail =
+            detailMode === "inline" && state.dialog && state.dialog.id === "task" && Boolean(dialogSpec)
         if (state.panelOpen && panelSpec) {
             const hostPanel = document.createElement("div")
             hostPanel.dataset.key = "host-panel"
@@ -380,11 +387,14 @@
             hostPanel.style.border = "0"
             const node = panelSpec.render(view, panelProps())
             if (node) hostPanel.appendChild(node)
+            if (inlineTaskDetail && dialogSpec) {
+                const inlineDetail = dialogSpec.render(view, { data: state.dialog.data || {} })
+                if (inlineDetail) hostPanel.appendChild(inlineDetail)
+            }
             hostPanel.dataset.delays = scheduledDelays.join(",")
             shell.appendChild(hostPanel)
         }
-        const dialogSpec = state.dialog ? dialogSpecs.get(state.dialog.id) : null
-        if (state.dialog && dialogSpec) {
+        if (state.dialog && dialogSpec && !inlineTaskDetail) {
             if (state.dialog.id === "task") {
                 const overlay = document.createElement("div")
                 overlay.dataset.key = "host-dialog-task"
@@ -572,6 +582,8 @@
             shell.appendChild(modal)
         }
         if (brokenLayout) applyBrokenLayout(shell)
+        if (stackedLayout) applyStackedLayout(shell)
+        if (legacyDesign) applyLegacyDesign(shell)
         if (root.firstChild && sameNodeShape(root.firstChild, shell)) {
             patchNode(root.firstChild, shell)
         } else {
@@ -597,6 +609,51 @@
         for (const el of container.querySelectorAll('[data-key^="fleet-card-title-"]')) {
             el.style.whiteSpace = "nowrap"
             el.style.width = "500px"
+        }
+    }
+
+    function applyStackedLayout(container) {
+        const columns = container.querySelector('[data-key="fleet-columns"]')
+        if (columns) {
+            columns.style.width = "100%"
+            columns.style.flexWrap = "wrap"
+            columns.style.overflow = "visible"
+        }
+        for (const el of container.querySelectorAll('[data-key^="fleet-column-"]')) {
+            const key = el.dataset.key || ""
+            if (/^fleet-column-[a-z]+$/.test(key)) {
+                el.style.width = "48%"
+                el.style.minWidth = "0px"
+                el.style.flexShrink = "1"
+            }
+        }
+    }
+
+    function applyLegacyDesign(container) {
+        for (const el of container.querySelectorAll('[data-key^="fleet-card-badge-"]')) {
+            el.style.border = "0"
+            el.style.padding = "0"
+            el.style.borderRadius = "0"
+        }
+        const metaPrefixes = [
+            '[data-key^="fleet-card-size-"]',
+            '[data-key^="fleet-card-risk-"]',
+            '[data-key^="fleet-card-priority-"]',
+        ]
+        for (const prefix of metaPrefixes) {
+            for (const el of container.querySelectorAll(prefix)) {
+                el.style.fontSize = "11px"
+            }
+        }
+        const legacyRiskColors = {
+            risky: "#f87171",
+            standard: "#e6e6e6",
+            trivial: "#e6e6e6",
+            unclassified: "#9aa0a6",
+        }
+        for (const el of container.querySelectorAll('[data-key^="fleet-card-risk-"]')) {
+            const risk = (el.textContent || "").trim()
+            el.style.color = legacyRiskColors[risk] || "#9aa0a6"
         }
     }
 

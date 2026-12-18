@@ -2,8 +2,17 @@
 // baseline comparison, SVG rendering, and deterministic board fixture states.
 // The true external-boundary visual checks live in visual-regression.test.tsx.
 
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { describe, expect, it } from "vitest"
 import { createBoardDataPort } from "./harness/board-data.ts"
+import {
+    diffDesignTokens,
+    GUI_DESIGN_TOKEN_EXPRESSION,
+    type DesignTokenBaseline,
+    type DesignTokenValue,
+} from "./harness/design-tokens.ts"
 import {
     analyzeGuiLayout,
     analyzeTuiLayout,
@@ -21,6 +30,15 @@ import {
     guiLayoutBaseline,
     type GuiLayoutBaseline,
 } from "./harness/visual-baseline.ts"
+import {
+    collectBaselineEntries,
+    createReviewManifest,
+    diffReviewManifest,
+    hashBaselineBytes,
+    normalizeBaselineReviewNote,
+    type BaselineReviewEntry,
+    type BaselineReviewManifest,
+} from "./harness/visual-review.ts"
 
 function box(x: number, y: number, width: number, height: number): VisualRect {
     return { x, y, width, height }
@@ -99,6 +117,57 @@ describe("GUI layout analyzer", () => {
 
         // Act
         const violations = analyzeGuiLayout(geometryUnderTest)
+
+        // Assert
+        expect(violations).toEqual([])
+    })
+
+    it("reports a task detail rendered outside the host task dialog overlay", () => {
+        // Arrange
+        const elements = [
+            ...cleanBoardGeometry(),
+            element("fleet-detail", "col", box(21, 400, 581, 200), "fleet-panel"),
+        ]
+
+        // Act
+        const violations = analyzeGuiLayout(geometry(elements))
+
+        // Assert
+        expect(violations).toContainEqual({
+            rule: "task-detail-overlay",
+            key: "fleet-detail",
+            message: "task detail must render inside the host task dialog overlay",
+        })
+    })
+
+    it("reports a task detail inside the task dialog but outside its frame", () => {
+        // Arrange
+        const elements = [
+            element("host-dialog-task", "div", box(0, 0, 1000, 800)),
+            element("fleet-detail", "col", box(100, 100, 600, 300), "host-dialog-task"),
+        ]
+
+        // Act
+        const violations = analyzeGuiLayout(geometry(elements))
+
+        // Assert
+        expect(violations).toContainEqual({
+            rule: "task-detail-overlay",
+            key: "fleet-detail",
+            message: "task detail must render inside the host task dialog overlay",
+        })
+    })
+
+    it("accepts a task detail rendered inside the task dialog frame", () => {
+        // Arrange
+        const elements = [
+            element("host-dialog-task", "div", box(0, 0, 1000, 800)),
+            element("host-dialog-task-frame", "div", box(90, 100, 820, 500), "host-dialog-task"),
+            element("fleet-detail", "col", box(106, 116, 788, 300), "host-dialog-task-frame"),
+        ]
+
+        // Act
+        const violations = analyzeGuiLayout(geometry(elements))
 
         // Assert
         expect(violations).toEqual([])
@@ -1254,5 +1323,219 @@ describe("board fixture states", () => {
 
         // Assert
         expect(shown).toMatchObject({ id: "T-0301", blocked_reason: "Waiting on review approval" })
+    })
+
+    it("serves all card design-token fixture variants", () => {
+        // Arrange
+        const port = createBoardDataPort({ state: "tokens" })
+
+        // Act
+        const tasks = port.call("list") as Array<{
+            id: string
+            size: string
+            risk: string
+            priority: number
+        }>
+
+        // Assert
+        expect(tasks.map((task) => [task.id, task.size, task.risk, task.priority])).toEqual([
+            ["T-0401", "XS", "trivial", 5],
+            ["T-0402", "S", "standard", 10],
+            ["T-0403", "M", "risky", 40],
+            ["T-0404", "L", "unclassified", 100],
+        ])
+    })
+})
+
+describe("card design tokens", () => {
+    const token: DesignTokenValue = {
+        text: "S",
+        color: "rgb(154, 160, 166)",
+        fontSize: "10px",
+        borderTopWidth: "1px",
+        borderTopStyle: "solid",
+        borderTopColor: "rgb(68, 68, 68)",
+        borderRadius: "3px",
+        padding: "2px",
+    }
+
+    it("accepts a token snapshot identical to the reviewed design", () => {
+        // Arrange
+        const expected: DesignTokenBaseline = { "size-badge": token }
+        const actual: DesignTokenBaseline = { "size-badge": token }
+
+        // Act
+        const differences = diffDesignTokens(expected, actual)
+
+        // Assert
+        expect(differences).toEqual([])
+    })
+
+    it("reports a changed token field", () => {
+        // Arrange
+        const expected: DesignTokenBaseline = { "size-badge": token }
+        const actual: DesignTokenBaseline = {
+            "size-badge": { ...token, fontSize: "11px" },
+        }
+
+        // Act
+        const differences = diffDesignTokens(expected, actual)
+
+        // Assert
+        expect(differences).toEqual(['size-badge.fontSize: expected "10px", got "11px"'])
+    })
+
+    it("reports missing and unexpected token probes", () => {
+        // Arrange
+        const expected: DesignTokenBaseline = { missing: token, present: token }
+        const actual: DesignTokenBaseline = { present: token, unexpected: token }
+
+        // Act
+        const differences = diffDesignTokens(expected, actual)
+
+        // Assert
+        expect(differences).toEqual([
+            "missing design token probe: missing",
+            "unexpected design token probe: unexpected",
+        ])
+    })
+
+    it("builds the browser probe from the reviewed token selector list", () => {
+        // Arrange
+        const expression = GUI_DESIGN_TOKEN_EXPRESSION
+
+        // Act
+        const includesProbe = expression.includes("fleet-card-badge-size-T-0402")
+
+        // Assert
+        expect(includesProbe).toBe(true)
+    })
+})
+
+describe("visual baseline review manifest", () => {
+    it("trims a valid baseline review note", () => {
+        // Arrange
+        const input = "  Reviewed layout and token updates  "
+
+        // Act
+        const normalized = normalizeBaselineReviewNote(input)
+
+        // Assert
+        expect(normalized).toBe("Reviewed layout and token updates")
+    })
+
+    it.each([
+        { name: "missing", input: undefined },
+        { name: "too short", input: "too short" },
+    ])("rejects a $name baseline review note", ({ input }) => {
+        // Arrange
+        const note = input
+
+        // Act
+        const normalize = () => normalizeBaselineReviewNote(note)
+
+        // Assert
+        expect(normalize).toThrow("visual baseline updates require a review note of at least 12 characters")
+    })
+
+    it("collects hashes for every baseline file except the review manifest", async () => {
+        // Arrange
+        const root = await mkdtemp(join(tmpdir(), "oc-fleet-visual-review-"))
+        const jsonPath = join(root, "gui", "scenario.json")
+        const imagePath = join(root, "screenshots", "gui", "scenario.png")
+        const manifestPath = join(root, "review.json")
+        await mkdir(join(root, "gui"), { recursive: true })
+        await mkdir(join(root, "screenshots", "gui"), { recursive: true })
+        const jsonText = '{"scenario":"side"}\n'
+        const imageBytes = Buffer.from([1, 2, 3])
+        await writeFile(jsonPath, jsonText)
+        await writeFile(imagePath, imageBytes)
+        await writeFile(manifestPath, '{"version":1}\n')
+        await symlink(jsonPath, join(root, "linked.json"))
+
+        try {
+            // Act
+            const entries = await collectBaselineEntries(root)
+
+            // Assert
+            expect(entries).toEqual([
+                { path: "gui/scenario.json", sha256: hashBaselineBytes(jsonText) },
+                { path: "screenshots/gui/scenario.png", sha256: hashBaselineBytes(imageBytes) },
+            ])
+        } finally {
+            await rm(root, { recursive: true, force: true })
+        }
+    })
+
+    it("creates a sorted manifest with reviewed metadata and note", () => {
+        // Arrange
+        const entries: BaselineReviewEntry[] = [
+            { path: "tui/scenario.txt", sha256: "bbb" },
+            { path: "gui/scenario.json", sha256: "aaa" },
+        ]
+
+        // Act
+        const manifest = createReviewManifest(entries, "  Reviewed layout updates  ")
+
+        // Assert
+        expect(manifest).toEqual({
+            version: 1,
+            reviewed: true,
+            note: "Reviewed layout updates",
+            entries: [
+                { path: "gui/scenario.json", sha256: "aaa" },
+                { path: "tui/scenario.txt", sha256: "bbb" },
+            ],
+        })
+    })
+
+    it("accepts a manifest that matches all baseline hashes and its review note", () => {
+        // Arrange
+        const entries: BaselineReviewEntry[] = [
+            { path: "gui/scenario.json", sha256: "aaa" },
+            { path: "tui/scenario.txt", sha256: "bbb" },
+        ]
+        const manifest: BaselineReviewManifest = {
+            version: 1,
+            reviewed: true,
+            note: "Reviewed complete baseline set",
+            entries: [...entries].reverse(),
+        }
+
+        // Act
+        const differences = diffReviewManifest(manifest, entries)
+
+        // Assert
+        expect(differences).toEqual([])
+    })
+
+    it("reports malformed, missing, changed, and unexpected baseline entries", () => {
+        // Arrange
+        const manifest: BaselineReviewManifest = {
+            version: 2,
+            reviewed: false,
+            note: "short",
+            entries: [
+                { path: "gui/missing.json", sha256: "missing-hash" },
+                { path: "gui/changed.json", sha256: "old" },
+            ],
+        }
+        const actual: BaselineReviewEntry[] = [
+            { path: "tui/unexpected.txt", sha256: "extra" },
+            { path: "gui/changed.json", sha256: "new" },
+        ]
+
+        // Act
+        const differences = diffReviewManifest(manifest, actual)
+
+        // Assert
+        expect(differences).toEqual([
+            "review manifest version differs: expected 1, got 2",
+            "review manifest is not marked reviewed",
+            "review manifest note is shorter than 12 characters",
+            "baseline hash mismatch for gui/changed.json: expected old, got new",
+            "missing reviewed baseline file: gui/missing.json",
+            "unreviewed baseline file: tui/unexpected.txt",
+        ])
     })
 })
