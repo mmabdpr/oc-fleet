@@ -37,7 +37,7 @@ const visualDir = join(harnessDir, "visual")
 const baselinesDir = join(visualDir, "baselines")
 const artifactsDir = join(visualDir, "artifacts")
 const fixturesDir = join(visualDir, "fixtures")
-const updateBaselines = process.env.VISUAL_UPDATE === "1" || process.env.npm_lifecycle_event === "test:visual:update"
+const updateBaselines = process.env.VISUAL_UPDATE === "1"
 // Explicit budgets keep real-browser setup deterministic under CI load: each
 // browser launch has a fixed budget inside the hook budget, and every test has
 // its own fixed budget instead of relying on Vitest's implicit timeout.

@@ -601,11 +601,12 @@ palette, and mouse press/release sorting and dialog interactions.
   assertions and artifacts, described under
   [End-to-end click-through UI workflow suite](#end-to-end-click-through-ui-workflow-suite).
 
-Set `OPENCODE_GUI_BROWSER` to a Chrome or Chromium executable when the browser
-is not in a standard platform location. The real-browser integration suite
-requires a browser host and fails with that message instead of silently
-skipping when none is available; the adapter contract and failure-class tests
-in `harness.test.tsx` still run without a browser.
+Set `OPENCODE_GUI_BROWSER` (or `CHROME_PATH`, with `OPENCODE_GUI_BROWSER` taking
+precedence) to a Chrome or Chromium executable on Windows or when the browser
+is not in a standard macOS or Linux location. The real-browser integration suite
+requires a browser host and fails with a clear unavailability message instead of
+silently skipping when none is available; the adapter contract and
+failure-class tests in `harness.test.tsx` still run without a browser.
 
 The fixture emulation should be reviewed whenever the GUI modules start using
 new Desktop host services; the contract-version drift check catches plugin
@@ -697,7 +698,7 @@ tests also run under `npm run test:e2e`, `npm run test:jsx`, and
 `npm run test:coverage`, so the real-terminal, Desktop GUI interaction,
 workflow, and visual/layout regression tests run automatically in CI without a
 separate workflow; the Desktop GUI suites need a Chrome or Chromium executable
-(or `OPENCODE_GUI_BROWSER`).
+(or `OPENCODE_GUI_BROWSER`/`CHROME_PATH`).
 
 ## End-to-end click-through UI workflow suite
 
@@ -833,7 +834,7 @@ The plugin CI gate runs the same files through `npm run test:jsx` and
 `npm run test:coverage` (both include `test/e2e`), alongside `npm run typecheck`,
 `npm run lint`, `npm run lint:boundaries`, `npm run format:check`, `npm run test`,
 and `npm run build:gui`. Desktop workflows require Chrome or Chromium (or
-`OPENCODE_GUI_BROWSER`); TUI workflows skip on platforms where
+`OPENCODE_GUI_BROWSER`/`CHROME_PATH`); TUI workflows skip on platforms where
 `supportsRealTerminalHost` is false, while the harness contract and
 collaboration tests still run. Workflow tests are classified as true
 external-boundary integration tests; their deterministic fixture ports and
@@ -999,9 +1000,10 @@ npm run test:visual
 
 The same tests run as part of `npm run test:e2e`, `npm run test:jsx`, and
 `npm run test:coverage`, and therefore run in the plugin CI job. The Desktop GUI
-scenarios require a Chrome or Chromium executable (or `OPENCODE_GUI_BROWSER`);
-the TUI scenarios require macOS or Linux via `supportsRealTerminalHost` and
-skip on unsupported platforms while the analyzer unit/contract tests still run.
+scenarios require a Chrome or Chromium executable (or
+`OPENCODE_GUI_BROWSER`/`CHROME_PATH`); the TUI scenarios require macOS or Linux
+via `supportsRealTerminalHost` and skip on unsupported platforms while the
+analyzer unit/contract tests still run.
 
 When a layout or visual change is intentional, update and review the baselines
 from `plugin/`:
@@ -1011,13 +1013,18 @@ cd plugin
 npm run test:visual:update
 ```
 
-The command rewrites the reviewed GUI fingerprints, TUI text snapshots, and
-screenshot artifacts under `plugin/test/e2e/visual/baselines/`; the tests enable
-update mode when npm reports the `test:visual:update` lifecycle event or when
-`VISUAL_UPDATE=1` is set (for example
-`VISUAL_UPDATE=1 npx vitest run test/e2e/visual-regression.test.tsx`). Review
-the refreshed PNG and SVG screenshots and the baseline diffs for visual quality
-and design correctness before committing them together with the layout change.
+The command runs `plugin/test/e2e/run-visual-regression.mjs --update`, which
+explicitly sets `VISUAL_UPDATE=1` for the same visual test files while rewriting
+the reviewed GUI fingerprints, TUI text snapshots, and screenshot artifacts
+under `plugin/test/e2e/visual/baselines/`. Update mode is enabled only when
+`VISUAL_UPDATE=1` is set: `npm run test:visual:update` sets it explicitly and
+works on every supported platform, and direct invocation is possible in a POSIX
+shell (for example
+`VISUAL_UPDATE=1 npx vitest run test/e2e/visual-regression.test.tsx`). A normal
+`npm run test:visual` clears `VISUAL_UPDATE` so a stale shell value cannot
+overwrite baselines. Review the refreshed PNG and SVG screenshots and the
+baseline diffs for visual quality and design correctness before committing them
+together with the layout change.
 Never update baselines to hide a layout violation: if the deterministic layout
 assertions fail, fix the layout first, then update the reviewed baselines. After
 committing, run `npm run test:visual` without the update trigger and confirm it

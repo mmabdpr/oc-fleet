@@ -1451,6 +1451,43 @@ describe("Desktop GUI browser executable resolution", () => {
         expect(executable).toBe("/custom/chrome")
     })
 
+    it("uses CHROME_PATH when OPENCODE_GUI_BROWSER is absent", () => {
+        // Arrange
+        const env = { CHROME_PATH: "/custom/chrome" }
+
+        // Act
+        const executable = findChromeExecutable("win32", env, (path) => path === "/custom/chrome")
+
+        // Assert
+        expect(executable).toBe("/custom/chrome")
+    })
+
+    it("prefers OPENCODE_GUI_BROWSER over CHROME_PATH when both exist", () => {
+        // Arrange
+        const env = { OPENCODE_GUI_BROWSER: "/custom/opencode-browser", CHROME_PATH: "/custom/chrome" }
+
+        // Act
+        const executable = findChromeExecutable(
+            "darwin",
+            env,
+            (path) => path === "/custom/opencode-browser" || path === "/custom/chrome",
+        )
+
+        // Assert
+        expect(executable).toBe("/custom/opencode-browser")
+    })
+
+    it("falls back to CHROME_PATH when OPENCODE_GUI_BROWSER does not exist", () => {
+        // Arrange
+        const env = { OPENCODE_GUI_BROWSER: "/missing/opencode-browser", CHROME_PATH: "/custom/chrome" }
+
+        // Act
+        const executable = findChromeExecutable("darwin", env, (path) => path === "/custom/chrome")
+
+        // Assert
+        expect(executable).toBe("/custom/chrome")
+    })
+
     it("falls back to platform candidates", () => {
         // Arrange
         const candidate = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"

@@ -90,8 +90,9 @@ export function findChromeExecutable(
     env: Record<string, string | undefined> = process.env,
     exists: (path: string) => boolean = existsSync,
 ): string | undefined {
-    const override = env.OPENCODE_GUI_BROWSER
-    if (override && exists(override)) return override
+    for (const override of [env.OPENCODE_GUI_BROWSER, env.CHROME_PATH]) {
+        if (override && exists(override)) return override
+    }
     for (const candidate of CHROME_CANDIDATES[platform] ?? []) {
         if (exists(candidate)) return candidate
     }
@@ -283,7 +284,7 @@ export async function launchChromeGuiHost(options: ChromeHostOptions = {}): Prom
     const executable = options.executable ?? findChromeExecutable(platform, env, options.exists)
     if (!executable) {
         throw new DesktopGuiHostUnavailableError(
-            "no Chrome or Chromium executable found; set OPENCODE_GUI_BROWSER to the browser executable",
+            "no Chrome or Chromium executable found; set OPENCODE_GUI_BROWSER or CHROME_PATH to the browser executable",
         )
     }
     const timeoutMs = options.timeoutMs ?? DEFAULT_LAUNCH_TIMEOUT_MS
