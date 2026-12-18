@@ -181,4 +181,31 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("TUI interaction th
         },
         TEST_TIMEOUT_MS,
     )
+
+    it(
+        "keeps populated lanes and cards after a keyboard refresh",
+        async () => {
+            // Arrange
+            const host = await openBoard()
+            await host.waitForText("T-0201")
+
+            // Act
+            host.write("r")
+            await host.sync()
+            await host.wait(100)
+            await host.sync()
+
+            // Assert
+            await host.screen.flush()
+            const body = host.text()
+            expect(body).toContain("Backlog")
+            expect(body).toContain("Ready")
+            expect(body).toContain("Doing")
+            expect(body).toContain("T-0101")
+            expect(body).toContain("T-0102")
+            expect(body).toContain("T-0201")
+            expect(body).toContain("T-0203")
+        },
+        TEST_TIMEOUT_MS,
+    )
 })

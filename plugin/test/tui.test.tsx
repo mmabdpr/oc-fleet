@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { PluginContextProvider } from "@opencode/plugin/tui"
 import plugin from "../src/tui.tsx"
 import type { BoardStatus, BoardTask, LoopInfo, LoopState, QuotaPlan, Stats, SyncStatus } from "../src/tui-types.ts"
-import { createFleetActions, type DialogPort, type FleetActionPorts } from "../src/tui-controller.ts"
+import { PAGE_SIZE, createFleetActions, type DialogPort, type FleetActionPorts } from "../src/tui-controller.ts"
 import { displayWidth } from "../src/tui-view.ts"
 import {
     defaultSortState,
@@ -387,6 +387,14 @@ function findExactNth(container: ParentNode, label: string, index: number): Elem
     return element
 }
 
+function laneHeader(container: ParentNode, title: string): string {
+    return findExactNth(container, title, 0).parentElement?.textContent ?? ""
+}
+
+function laneText(container: ParentNode, title: string): string {
+    return findExactNth(container, title, 0).parentElement?.parentElement?.textContent ?? ""
+}
+
 function mousePress(element: Element) {
     element.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))
 }
@@ -663,6 +671,106 @@ function wireFullBoard(harness: Harness, overrides: { tasks?: BoardTask[]; statu
     harness.engine.on("delivery", () => ({ pull_request_number: 7, checks_state: "green" }))
 }
 
+function wirePaginatedBoard(harness: Harness, readTasks: () => BoardTask[]) {
+    const sorted = () =>
+        [...readTasks()].sort(
+            (left, right) =>
+                left.priority - right.priority ||
+                left.created_at.localeCompare(right.created_at) ||
+                left.id.localeCompare(right.id),
+        )
+    const counts = () => {
+        const result: Record<string, number> = {
+            backlog: 0,
+            ready: 0,
+            doing: 0,
+            review: 0,
+            blocked: 0,
+            done: 0,
+            cancelled: 0,
+            archived: 0,
+        }
+        for (const item of readTasks()) {
+            const lane = item.archived_at ? "archived" : item.status
+            result[lane] = (result[lane] ?? 0) + 1
+        }
+        return result
+    }
+    harness.engine.on("list", (params) => {
+        const offset = Number(params?.offset ?? 0)
+        const limit = Number(params?.limit ?? PAGE_SIZE)
+        const rows = params?.include_archived === true ? sorted() : sorted().filter((item) => !item.archived_at)
+        return rows.slice(offset, offset + limit)
+    })
+    harness.engine.on("status", () => makeStatus({ counts: counts() }))
+    harness.engine.on("loop", () => fullLoop)
+    harness.engine.on("loop_status", () => fullLoopState)
+    harness.engine.on("stats", () => fullStats)
+    harness.engine.on("quota", () => fullQuota)
+    harness.engine.on("sync_status", () => fullSync)
+    harness.engine.on("show", (params) => readTasks().find((item) => item.id === params?.id) ?? fullTask)
+    harness.engine.on("delivery", () => ({ pull_request_number: 7, checks_state: "green" }))
+}
+
+function pagedBoardTasks(): BoardTask[] {
+    const statuses = ["backlog", "ready", "review", "blocked", "done", "cancelled"] as const
+    const epoch = (seconds: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, seconds)).toISOString()
+    const fillers = Array.from({ length: PAGE_SIZE }, (_, index) =>
+        makeTask({
+            id: `T-${6000 + index}`,
+            title: `Task ${index}`,
+            status: statuses[index % statuses.length],
+            priority: 1 + (index % 70),
+            created_at: epoch(index),
+            updated_at: epoch(1000 + index),
+            touches: [`src/file-${index}.ts`],
+        }),
+    )
+    return [
+        ...fillers,
+        makeTask({
+            id: "T-7001",
+            title: "Doing one",
+            status: "doing",
+            priority: 85,
+            size: "M",
+            created_at: epoch(3000),
+            updated_at: epoch(3001),
+            started_at: epoch(3000),
+        }),
+        makeTask({
+            id: "T-7002",
+            title: "Doing two",
+            status: "doing",
+            priority: 88,
+            size: "M",
+            created_at: epoch(3002),
+            updated_at: epoch(3003),
+            started_at: epoch(3002),
+        }),
+        makeTask({
+            id: "T-7003",
+            title: "Doing three",
+            status: "doing",
+            priority: 90,
+            size: "S",
+            created_at: epoch(3004),
+            updated_at: epoch(3005),
+            started_at: epoch(3004),
+        }),
+        makeTask({
+            id: "T-7999",
+            title: "Archived beyond page",
+            status: "done",
+            priority: 95,
+            created_at: epoch(3990),
+            updated_at: epoch(3991),
+            completed_at: epoch(3991),
+            archived_at: epoch(3992),
+        }),
+    ]
+}
+
 const longPauseReason =
     "Idle tick churn while the two-contender atomicity pass runs;\nworkers and the coordinator loop resume after the merge lands"
 const longBlockedReason =
@@ -913,21 +1021,69 @@ describe("TUI board shell (state-based render tests)", () => {
         }
     })
 
-    it("renders loading and paging indicators", async () => {
+    it("renders Doing cards and counts that sit beyond the first list page", async () => {
+        // Arrange
         const harness = createHarness()
-        const tasks = Array.from({ length: 200 }, (_, index) =>
-            makeTask({ id: `T-${String(index).padStart(4, "0")}`, title: `Task ${index}` }),
-        )
-        wireFullBoard(harness, { tasks })
+        wirePaginatedBoard(harness, () => pagedBoardTasks())
+
+        // Act
         const mounted = await mount(harness)
+
         try {
-            expect(text(mounted.container)).toContain("[ more · 200 loaded ]")
-            harness.engine.on("list", () => [])
-            await command(harness, "oc-fleet.board.down").run()
-            press(mounted.container, "[ more · 200 loaded ]")
-            await settle()
+            // Assert
+            expect(laneHeader(mounted.container, "Doing")).toContain("Changed3")
+            const doing = laneText(mounted.container, "Doing")
+            expect(doing).toContain("T-7001  Doing one")
+            expect(doing).toContain("T-7002  Doing two")
+            expect(doing).toContain("T-7003  Doing three")
+            expect(doing).not.toContain("T-6000")
+            expect(laneText(mounted.container, "Archived")).toContain("T-7999  Archived beyond page")
+            expect(text(mounted.container)).not.toContain("[ more ·")
         } finally {
             mounted.dispose()
+        }
+    })
+
+    it("updates Doing cards and counts after a status change and silent refresh", async () => {
+        // Arrange
+        vi.useFakeTimers()
+        const harness = createHarness()
+        const tasks = pagedBoardTasks()
+        wirePaginatedBoard(harness, () => tasks)
+        const mounted = await mount(harness)
+        const epoch = (seconds: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, seconds)).toISOString()
+        const replace = (id: string, patch: Partial<BoardTask>) => {
+            const index = tasks.findIndex((item) => item.id === id)
+            tasks[index] = { ...tasks[index], ...patch }
+        }
+        const moved = tasks.findIndex((item) => item.id === "T-6001")
+        tasks[moved] = {
+            ...tasks[moved],
+            status: "doing",
+            started_at: epoch(4000),
+            updated_at: epoch(4000),
+        }
+        replace("T-7001", { status: "done", completed_at: epoch(4101), updated_at: epoch(4101) })
+        replace("T-7002", { status: "done", completed_at: epoch(4102), updated_at: epoch(4102) })
+
+        try {
+            // Act
+            await vi.advanceTimersByTimeAsync(3000)
+            await settle()
+
+            // Assert
+            expect(laneHeader(mounted.container, "Doing")).toContain("Changed2")
+            const doing = laneText(mounted.container, "Doing")
+            expect(doing).toContain("T-6001  Task 1")
+            expect(doing).toContain("T-7003  Doing three")
+            expect(doing).not.toContain("T-7001")
+            expect(doing).not.toContain("T-7002")
+            const done = laneText(mounted.container, "Done")
+            expect(done).toContain("T-7001  Doing one")
+            expect(done).toContain("T-7002  Doing two")
+        } finally {
+            mounted.dispose()
+            vi.useRealTimers()
         }
     })
 })
@@ -1382,7 +1538,6 @@ describe("TUI board interaction wiring", () => {
             expect(body).toContain("capacity unknown")
             expect(body).not.toContain("blocked reasons")
             expect(body).not.toContain("loop ")
-            expect(body).not.toContain("[ more ·")
         } finally {
             minimalMount.dispose()
         }
