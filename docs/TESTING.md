@@ -705,19 +705,28 @@ assertions); it does not replace either.
 
 - `plugin/test/e2e/harness/board-data.ts` exports `createWorkflowBoardPort`, a
   mutable isolated board fixture built on the same deterministic task, status,
-  loop, quota, and sync seed data as the read-only port. Each instance owns its
-  task list, loop controls, call journal, and `snapshot()` accessor; `add`,
-  `claim`, `tick`, `pause`, and `resume` mutate only that instance and notify
-  an optional observer after each port operation. Query read models are cached
-  until a mutation invalidates them, so unchanged silent refreshes keep the
-  same object identities as the read-only port and do not recreate rendered
-  cards while a test clicks them; `snapshot()` still returns isolated copies.
+  loop, quota, and sync seed data as the read-only port. It also returns a
+  deterministic project-rules response (`{ count, rules, markdown }`) with a
+  non-empty fixture rule (`R-0001`) so the rules panel renders a real row.
+  Each instance owns its task list, loop controls, call journal, and
+  `snapshot()` accessor; `add`, `claim`, `tick`, `pause`, and `resume` mutate
+  only that instance and notify an optional observer after each port
+  operation. Query read models are cached until a mutation invalidates them,
+  so unchanged silent refreshes keep the same object identities as the
+  read-only port and do not recreate rendered cards while a test clicks them;
+  `snapshot()` still returns isolated copies.
 - Desktop GUI workflow tests start a fresh loopback fixture server with a fresh
   workflow port per scenario. The real browser loads the packaged GUI modules
   through the owned browser host adapter; the fixture host renders host-owned
   prompt, confirm, alert, select, and toast surfaces and drives the real plugin
-  code. `DesktopGuiHost` additionally exposes `typeText` (`Input.insertText`) and
-  `screenshot` (`Page.captureScreenshot`) through the owned CDP adapter.
+  code. The fixture query string selects the host layout mode: `?mode=side`
+  (default, routed session with a shell tab), `?mode=popup` (narrow layout with
+  no session tab), `?mode=inbox` (routed session without a shell tab in a
+  non-narrow layout), and `?mode=no-session` (no routed session). Interaction
+  tests cover the narrow popup and no-session paths, while workflow tests
+  exercise the side panel and the Inbox forced-popup path. `DesktopGuiHost`
+  additionally exposes `typeText` (`Input.insertText`) and `screenshot`
+  (`Page.captureScreenshot`) through the owned CDP adapter.
 - TUI workflow tests launch the real OpenTUI/Solid host fixture in a new PTY per
   scenario with a temporary state snapshot path (`TUI_HOST_STATE_PATH`), which
   selects the mutable workflow board port instead of the read-only interaction
@@ -728,15 +737,18 @@ assertions); it does not replace either.
   files/directories, and cleans them up in `finally` or after-scenario teardown.
   Neither surface depends on the user's OpenCode Interface layout or
   `drafts.sqlite`, and no test edits user layout files or opens the user's real
-  session storage. The workflows run in generic workspaces in Inbox mode
-  without requiring a user layout change.
+  session storage. The side-panel workflows run in a generic workspace fixture
+  with an available shell tab; the Inbox workflow fixture models a generic
+  workspace whose routed session has no shell tab and therefore opens the Fleet
+  board through the supported layout-independent popup path without requiring a
+  user layout change.
 
 ### Scenarios
 
 `plugin/test/e2e/desktop-workflow.test.tsx` (real Chromium via CDP):
 
-- opens the Fleet board panel from the command palette and renders the isolated
-  fixture cards;
+- opens the Fleet board side panel from the command palette in a routed-session
+  workspace with a shell tab and renders the isolated fixture cards;
 - opens a task detail card and checks visible title, status, metadata, and
   acceptance/description sections;
 - filters tasks through the search prompt and shows only matching cards;
@@ -747,24 +759,31 @@ assertions); it does not replace either.
   and loop counters;
 - pauses the fleet from the toolbar and checks the Resume label, paused counts
   and tick line, and fixture pause state;
-- claims a task through the task-actions select dialogs and owner prompt and
-  checks the moved card, flags, toast, and fixture task state;
-- switches between the side panel and popup view with the view control;
-- opens the project rules panel and checks the fixture rules query.
+- claims a task through the Fleet actions menu, task-actions select dialog, and
+  owner prompt and checks the moved card, flags, toast, and fixture task state;
+- switches between the side panel and popup view with the view control and
+  checks the fixture state is unchanged;
+- opens the Fleet board as a forced popup from the Inbox layout (a routed
+  session without a shell tab), checks the disabled `Popup only` view control,
+  card order, and unchanged fixture state without editing user layout or
+  session storage;
+- opens the project rules panel from the Fleet actions menu and checks the
+  rendered fixture rule row (`R-0001`) and rules query arguments.
 
 `plugin/test/e2e/tui-workflow.test.tsx` (real PTY, macOS and Linux):
 
 - opens a task detail card and checks its header, status, owner, metadata, and
-  acceptance section;
+  acceptance section plus unchanged persisted fixture state;
 - filters the board through the host filter prompt and checks the filter
-  indicator plus hidden/shown cards;
+  indicator, hidden/shown cards, and unchanged persisted fixture state;
 - runs a tick from the toolbar and checks the rendered loop tick count and
   fixture tick state;
 - pauses and resumes the fleet from the toolbar and checks the rendered
   controls/header plus fixture pause state;
 - claims a task through the task-actions select dialog and owner prompt and
   checks the updated detail header/status/owner plus fixture task and counts;
-- toggles between panel and popup views with the keyboard shortcut.
+- toggles between panel and popup views with the keyboard shortcut and checks
+  unchanged persisted fixture state.
 
 ### Artifacts, cleanup, and regeneration
 
@@ -775,10 +794,11 @@ repository root (`desktop-workflow/<scenario>/` and
 stages and write `workflow.log`; TUI scenarios write rendered terminal text
 snapshots and `workflow.log`. A failed scenario keeps its artifacts and also
 captures a failure screenshot (`failure.png`) or failure terminal snapshot
-(`failure.txt`) where the host can still be read. Successful scenarios remove
-their own artifact directory after teardown unless
-`OC_FLEET_E2E_KEEP_ARTIFACTS=1` is set, which keeps successful stage artifacts
-for local inspection.
+(`failure.txt`) where the host can still be read; desktop failure capture and
+artifact cleanup run in a nested `finally` even if closing the fixture server
+fails. Successful scenarios remove their own artifact directory after teardown
+unless `OC_FLEET_E2E_KEEP_ARTIFACTS=1` is set, which keeps successful stage
+artifacts for local inspection.
 
 Each run removes and recreates its scenario directory at the start, so stale
 artifacts do not accumulate. To clean everything manually, delete
