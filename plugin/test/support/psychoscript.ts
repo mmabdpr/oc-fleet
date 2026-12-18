@@ -262,6 +262,7 @@ export type BoardState = {
     viewMode: "side" | "popup"
     sessionId: string
     placement: "side" | "mobile" | "popup"
+    width?: number
     busy?: boolean
     notice?: string
     error?: string
@@ -293,6 +294,7 @@ export type BoardModel = {
     version: string
     placement: "side" | "mobile" | "popup"
     compact: boolean
+    layout: { columnWidth: number; gap: number; width: number }
     directory: string
     sessionId: string
     phase: string
@@ -308,6 +310,7 @@ export type BoardModel = {
     syncLabel: string
     viewMode: "side" | "popup"
     viewLabel: string
+    viewForced?: boolean
     counts: string
     versionLabel: string
     load: string
@@ -325,7 +328,15 @@ export type BoardModel = {
         error: string
         title: string
         statusLine: string
+        fullStatusLine?: string
         reviewSummary: string
+        riskColor: string
+        statusColor: string
+        metaGroups?: Array<{
+            id: string
+            title: string
+            rows: Array<{ index: number; id?: string; label: string; value: string; linkId?: string }>
+        }>
         meta: Array<{ label: string; value: string; linkId: string }>
         sections: Array<{
             key: string
@@ -488,6 +499,10 @@ export type BoardControllerPorts = {
         openPopup(data: { sessionId: string; directory: string }): void
         closePopup(): void
     }
+    taskDialog: {
+        open(data: { sessionId: string; directory: string }): void
+        close(): void
+    }
     surface: {
         availability(sessionId: string): { narrow: boolean; hasShellTab: boolean }
     }
@@ -525,6 +540,7 @@ export type BoardController = {
     jumpDetail(id: string, index: number): Promise<BoardState>
     refreshDetail(): Promise<BoardState>
     closeDetail(): BoardState
+    dismissDetail(): BoardState
     addAttachment(): Promise<BoardState>
     openAttachment(attachment: BoardAttachmentModel): Promise<BoardState>
     removeAttachment(attachment: BoardAttachmentModel): Promise<BoardState>
@@ -543,6 +559,7 @@ export type BoardControllerModule = {
 
 export type BoardViewModule = {
     renderBoard(ui: FakeUi, view: FakeView, model: BoardModel, handlers: BoardViewHandlers): FakeUiNode | null
+    renderTaskDetail(ui: FakeUi, view: FakeView, model: BoardModel, handlers: BoardViewHandlers): FakeUiNode | null
 }
 
 export type BoardViewHandlers = {
@@ -582,6 +599,7 @@ export type BoardViewHandlers = {
 export type HostModule = {
     COMMAND_ID: string
     DIALOG_ID: string
+    TASK_DIALOG_ID: string
     PANEL_ID: string
     mapResponse(response: {
         ok: boolean
@@ -610,6 +628,10 @@ export type HostModule = {
         openSide(data: { sessionId: string; directory: string }): void
         openPopup(data: { sessionId: string; directory: string }): void
         closePopup(): void
+        taskDialog: {
+            open(data: { sessionId: string; directory: string }): void
+            close(): void
+        }
         availability(sessionId: string): { narrow: boolean; hasShellTab: boolean }
         openSession(sessionId: string): void
         onRoutedChanged(listener: (session: RoutedSession | null) => void): void
@@ -617,6 +639,7 @@ export type HostModule = {
         addCommand(spec: PsychoscriptCommandSpec): unknown
         addDialog(spec: PsychoscriptDialogSpec): unknown
         renderBoard(view: FakeView, model: BoardModel, handlers: BoardViewHandlers): FakeUiNode | null
+        renderTaskDetail(view: FakeView, model: BoardModel, handlers: BoardViewHandlers): FakeUiNode | null
     }
 }
 

@@ -6,7 +6,7 @@ const ui = require("@opencode/ui")
 const { createRpcBridge } = require("./bridge")
 const { createBoardController } = require("./board-controller")
 const boardModelModule = require("./board-model")
-const { createPsychoscriptHost, COMMAND_ID, DIALOG_ID, PANEL_ID } = require("./host")
+const { createPsychoscriptHost, COMMAND_ID, DIALOG_ID, TASK_DIALOG_ID, PANEL_ID } = require("./host")
 const { createShellController } = require("./shell")
 
 const BACKGROUND_REFRESH_MS = 5000
@@ -31,6 +31,7 @@ module.exports = plugin.defineWindow((ctx) => {
             openPopup: host.openPopup,
             closePopup: host.closePopup,
         },
+        taskDialog: host.taskDialog,
         surface: {
             availability: host.availability,
         },
@@ -79,10 +80,9 @@ module.exports = plugin.defineWindow((ctx) => {
         }
     }
 
-    function render(view, props, placement, width) {
-        const session = sessionFrom(props)
+    function boardModelFor(session, placement, width) {
         const state = controller.state()
-        const model = boardModelModule.boardModel(
+        return boardModelModule.boardModel(
             {
                 ...state,
                 directory: session.directory,
@@ -92,7 +92,11 @@ module.exports = plugin.defineWindow((ctx) => {
             },
             host.signal.version(),
         )
-        return host.renderBoard(view, model, handlersFor(session))
+    }
+
+    function render(view, props, placement, width) {
+        const session = sessionFrom(props)
+        return host.renderBoard(view, boardModelFor(session, placement, width), handlersFor(session))
     }
 
     function startBackgroundRefresh() {
@@ -116,6 +120,21 @@ module.exports = plugin.defineWindow((ctx) => {
             const data = props.data || {}
             startBackgroundRefresh()
             return render(view, data, "popup", undefined)
+        },
+    })
+
+    host.addDialog({
+        id: TASK_DIALOG_ID,
+        title: "Task details",
+        size: "x-large",
+        onDismiss: () => {
+            host.spawn(() => controller.dismissDetail())
+        },
+        render: (view, props) => {
+            const data = props.data || {}
+            startBackgroundRefresh()
+            const session = sessionFrom(data)
+            return host.renderTaskDetail(view, boardModelFor(session, "popup", undefined), handlersFor(session))
         },
     })
 

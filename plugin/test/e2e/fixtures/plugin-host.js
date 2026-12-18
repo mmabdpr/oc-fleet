@@ -39,7 +39,7 @@
     }
     let version = 0
     let panelSpec = null
-    let dialogSpec = null
+    const dialogSpecs = new Map()
     const commands = []
     const disposingListeners = []
     const scheduledDelays = []
@@ -86,6 +86,7 @@
             if (typeof p.radius === "number") s.borderRadius = `${p.radius}px`
             if (p.clip) s.overflow = "hidden"
             if (p.scrollY) s.overflowY = "auto"
+            if (p.scrollX) s.overflowX = "auto"
             if (p.wrap) s.flexWrap = "wrap"
             if (typeof p.align === "string") {
                 s.alignItems = p.align === "center" ? "center" : p.align === "start" ? "flex-start" : p.align === "end" ? "flex-end" : p.align
@@ -96,7 +97,7 @@
             s.overflowWrap = p.wrap ? "anywhere" : "normal"
             s.fontSize = `${typeof p.size === "number" ? p.size : 12}px`
             s.fontWeight = p.weight ? String(p.weight) : "400"
-            s.color = TEXT_COLORS[p.color] || "#d0d0d0"
+            s.color = TEXT_COLORS[p.color] || p.color || "#d0d0d0"
             if (typeof p.textAlign === "string") s.textAlign = p.textAlign
         }
         if (kind === "button") {
@@ -382,17 +383,48 @@
             hostPanel.dataset.delays = scheduledDelays.join(",")
             shell.appendChild(hostPanel)
         }
-        if (state.dialog && dialogSpec && state.dialog.id === dialogSpec.id) {
-            const hostDialog = document.createElement("div")
-            hostDialog.dataset.key = `host-dialog-${state.dialog.id}`
-            hostDialog.style.width = `${panelWidth}px`
-            hostDialog.style.boxSizing = "border-box"
-            hostDialog.style.padding = "0"
-            hostDialog.style.border = "0"
-            const node = dialogSpec.render(view, { data: state.dialog.data || {} })
-            if (node) hostDialog.appendChild(node)
-            hostDialog.dataset.delays = scheduledDelays.join(",")
-            shell.appendChild(hostDialog)
+        const dialogSpec = state.dialog ? dialogSpecs.get(state.dialog.id) : null
+        if (state.dialog && dialogSpec) {
+            if (state.dialog.id === "task") {
+                const overlay = document.createElement("div")
+                overlay.dataset.key = "host-dialog-task"
+                overlay.dataset.role = "dialog"
+                overlay.style.position = "fixed"
+                overlay.style.inset = "0"
+                overlay.style.display = "flex"
+                overlay.style.alignItems = "center"
+                overlay.style.justifyContent = "center"
+                overlay.style.padding = "24px"
+                overlay.style.background = "rgba(0, 0, 0, 0.58)"
+                overlay.style.zIndex = "15"
+                const frame = document.createElement("div")
+                frame.dataset.key = "host-dialog-task-frame"
+                frame.style.width = "820px"
+                frame.style.maxWidth = "92vw"
+                frame.style.maxHeight = "86vh"
+                frame.style.overflowY = "auto"
+                frame.style.background = "#141414"
+                frame.style.border = "1px solid #3a3a3a"
+                frame.style.borderRadius = "10px"
+                frame.style.padding = "16px"
+                frame.style.boxSizing = "border-box"
+                const node = dialogSpec.render(view, { data: state.dialog.data || {} })
+                if (node) frame.appendChild(node)
+                frame.dataset.delays = scheduledDelays.join(",")
+                overlay.appendChild(frame)
+                shell.appendChild(overlay)
+            } else {
+                const hostDialog = document.createElement("div")
+                hostDialog.dataset.key = `host-dialog-${state.dialog.id}`
+                hostDialog.style.width = `${panelWidth}px`
+                hostDialog.style.boxSizing = "border-box"
+                hostDialog.style.padding = "0"
+                hostDialog.style.border = "0"
+                const node = dialogSpec.render(view, { data: state.dialog.data || {} })
+                if (node) hostDialog.appendChild(node)
+                hostDialog.dataset.delays = scheduledDelays.join(",")
+                shell.appendChild(hostDialog)
+            }
         }
         if (state.toast) {
             const toast = document.createElement("div")
@@ -551,7 +583,10 @@
         const panel = container.querySelector('[data-key="fleet-panel"]')
         if (panel) panel.style.overflow = "visible"
         const columns = container.querySelector('[data-key="fleet-columns"]')
-        if (columns) columns.style.flexWrap = "nowrap"
+        if (columns) {
+            columns.style.flexWrap = "nowrap"
+            columns.style.overflow = "visible"
+        }
         for (const el of container.querySelectorAll('[data-key^="fleet-column-"]')) {
             const key = el.dataset.key || ""
             if (/^fleet-column-[a-z]+$/.test(key)) {
@@ -625,7 +660,7 @@
         },
         Dialog: {
             Open(id, data) {
-                state.panelOpen = false
+                if (id !== "task") state.panelOpen = false
                 state.dialog = { id, data: data || {} }
                 render()
             },
@@ -719,7 +754,7 @@
             return {}
         },
         AddDialog(spec) {
-            dialogSpec = spec
+            dialogSpecs.set(spec.id, spec)
             return {}
         },
     }
@@ -738,10 +773,18 @@
             state,
             commands: commands.map((command) => command.id),
             panelId: panelSpec && panelSpec.id,
-            dialogId: dialogSpec && dialogSpec.id,
+            dialogId: dialogSpecs.has("board") ? "board" : undefined,
             dialog: services.Dialog,
             toast: services.Toast,
             version: () => version,
+            dismissDialog() {
+                const id = state.dialog ? state.dialog.id : null
+                const spec = id ? dialogSpecs.get(id) : null
+                state.dialog = null
+                if (spec && typeof spec.onDismiss === "function") spec.onDismiss()
+                render()
+                return id
+            },
             dispose(reason) {
                 for (const listener of disposingListeners) listener(reason || "reload")
             },
