@@ -345,6 +345,114 @@ public sealed class DeliveryCoverageTests
         Assert.Equal(42, harness.Store.Get(id)!.PullRequestNumber);
     }
 
+    // Test kind: contract fixture for the public title/body generated for a new
+    // request. Literal placeholders and legacy template instructions must not
+    // reach the provider command.
+    [Fact]
+    public void DeliverCreatesCleanPublicTextWithoutPlaceholdersOrTemplateInstructions()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var id = harness.NewTask(
+            harness.Worktree,
+            title: "T-0001: Find and fix the source of [redacted] artifacts in commit messages and PR text",
+            body: "internal body with [redacted] and T-0001",
+            touches: ["src/feature.cs"]);
+        Script(
+            harness.Process,
+            Ok("[]"),
+            Ok("https://github.com/acme/repo/pull/17\n"));
+
+        // Act
+        var record = harness.Board.Deliver(id);
+
+        // Assert
+        Assert.Equal(17, record.PullRequestNumber);
+        var create = Assert.Single(
+            harness.Process.ProviderCalls,
+            call => call.StartsWith("gh pr create", StringComparison.Ordinal));
+        Assert.Contains(
+            "--title chore: Find and fix the source of artifacts in commit messages and PR text",
+            create,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain("[redacted]", create, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Intended touches", create, StringComparison.Ordinal);
+        Assert.DoesNotContain("internal body", create, StringComparison.Ordinal);
+        Assert.Contains("- src/feature.cs", create, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test through the owned delivery process port.
+    // A clean maintainer-edited title and body on a reused request are kept.
+    [Theory]
+    [InlineData("github")]
+    [InlineData("gitlab")]
+    public void DeliverPreservesCleanExistingRequestText(string provider)
+    {
+        // Arrange
+        var isGitlab = provider == "gitlab";
+        using var harness = new Harness(remoteUrl: isGitlab ? GitlabRemote : GithubRemote);
+        var id = harness.NewTask(harness.Worktree, touches: ["src/feature.cs"]);
+        const string title = "fix(delivery): preserve clean public text";
+        const string body = "## Summary\n\nClean maintainer-edited body.";
+        var existing = isGitlab
+            ? GitlabFind(42, baseBranch: "main", title: title, description: body)
+            : GithubFind(42, baseBranch: "main", title: title, body: body);
+        Script(harness.Process, Ok(existing));
+
+        // Act
+        var record = harness.Board.Deliver(id);
+
+        // Assert
+        Assert.Equal(42, record.PullRequestNumber);
+        var call = Assert.Single(harness.Process.ProviderCalls);
+        Assert.DoesNotContain(" edit ", call, StringComparison.Ordinal);
+        Assert.DoesNotContain(" update ", call, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test through the owned delivery process port.
+    // Only the field that is missing, unsafe, or template text is replaced.
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void DeliverRewritesOnlyDirtyPublicTextFields(bool dirtyTitle, bool dirtyBody)
+    {
+        // Arrange
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree, touches: ["src/feature.cs"]);
+        const string cleanTitle = "fix(delivery): preserve clean public text";
+        const string cleanBody = "## Summary\n\nClean maintainer-edited body.";
+        var existingTitle = dirtyTitle ? "chore: old [redacted] title" : cleanTitle;
+        var existingBody = dirtyBody
+            ? "## Changes\nIntended touches (not a final diff; the delivered diff may include different files):"
+            : cleanBody;
+        Script(
+            harness.Process,
+            Ok(GithubFind(42, baseBranch: "main", title: existingTitle, body: existingBody)),
+            Ok());
+
+        // Act
+        _ = harness.Board.Deliver(id);
+
+        // Assert
+        var editCalls = harness.Process.ProviderCalls
+            .Where(call => call.Contains("gh pr edit 42", StringComparison.Ordinal))
+            .ToArray();
+        var edit = Assert.Single(editCalls);
+        Assert.Equal(dirtyTitle, edit.Contains("--title", StringComparison.Ordinal));
+        Assert.Equal(dirtyBody, edit.Contains("--body", StringComparison.Ordinal));
+        Assert.DoesNotContain("[redacted]", edit, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Intended touches", edit, StringComparison.Ordinal);
+        if (dirtyTitle)
+        {
+            Assert.Contains("--title chore: delivery coverage", edit, StringComparison.Ordinal);
+        }
+
+        if (dirtyBody)
+        {
+            Assert.Contains("- src/feature.cs", edit, StringComparison.Ordinal);
+        }
+    }
+
     [Fact]
     public void DeliverForcePushesABranchRebasedAfterReview()
     {
@@ -849,6 +957,41 @@ public sealed class DeliveryCoverageTests
             harness.Process.ProviderCalls,
             call => call.Contains("gh pr create", StringComparison.Ordinal));
         Assert.Equal(1, RetargetEvents(harness, child));
+    }
+
+    // Test kind: collaboration test through the owned delivery process port.
+    // A refresh retarget moves the base while keeping clean edited public text.
+    [Fact]
+    public void RefreshDeliveryRetargetPreservesCleanEditedRequestText()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Doing, title: "parent");
+        _ = harness.Store.Save(Delivery(parent, head: "parent-head", merged: true));
+        var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
+        _ = harness.Store.Save(StackedDelivery(child, parent));
+        const string title = "fix(delivery): preserve clean public text";
+        const string body = "## Summary\n\nClean maintainer-edited body.";
+        Script(
+            harness.Process,
+            Ok(GithubView(state: "MERGED", headRefOid: "parent-head")),
+            Ok(GithubView(title: title, body: body)),
+            Ok(),
+            Ok(GithubView(title: title, body: body)));
+
+        // Act
+        var record = harness.Board.RefreshDelivery(child);
+
+        // Assert
+        Assert.Equal("main", record.BaseBranch);
+        var edit = Assert.Single(
+            harness.Process.ProviderCalls,
+            call => call.Contains("gh pr edit 9", StringComparison.Ordinal));
+        Assert.Contains("--base main", edit, StringComparison.Ordinal);
+        Assert.DoesNotContain("--title", edit, StringComparison.Ordinal);
+        Assert.DoesNotContain("--body", edit, StringComparison.Ordinal);
+        Assert.DoesNotContain("[redacted]", edit, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Intended touches", edit, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -2117,6 +2260,96 @@ public sealed class DeliveryCoverageTests
         Assert.Equal(4, harness.Process.ProviderCalls.Count);
     }
 
+    // Test kind: collaboration test through the owned delivery process port.
+    // A clean maintainer-edited title and body survive merge and the merge
+    // uses the preserved clean title as its squash subject.
+    [Fact]
+    public void MergeDeliveryPreservesCleanEditedGithubRequestTextForTheSquashSubject()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree, headSha: null);
+        _ = harness.Store.Save(Delivery(id, review: "fleet_approved"));
+        const string title = "fix(delivery): preserve clean public text";
+        const string body = "## Summary\n\nClean maintainer-edited body.";
+        Script(
+            harness.Process,
+            Ok(GithubView(
+                statusCheckRollup: new object[] { Check("SUCCESS") },
+                reviewDecision: "APPROVED",
+                title: title,
+                body: body)),
+            Ok(),
+            Ok(GithubView(state: "MERGED", title: title, body: body)));
+
+        // Act
+        var task = harness.Board.MergeDelivery(id);
+
+        // Assert
+        Assert.Equal(TaskStatus.Done, task.Status);
+        Assert.Equal(3, harness.Process.ProviderCalls.Count);
+        Assert.DoesNotContain(
+            harness.Process.ProviderCalls,
+            call => call.Contains(" edit ", StringComparison.Ordinal));
+        var merge = Assert.Single(
+            harness.Process.ProviderCalls,
+            call => call.Contains("gh pr merge 7", StringComparison.Ordinal));
+        Assert.Contains("--subject " + title, merge, StringComparison.Ordinal);
+        Assert.DoesNotContain("chore: delivery coverage", merge, StringComparison.Ordinal);
+        Assert.DoesNotContain("[redacted]", merge, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Intended touches", merge, StringComparison.Ordinal);
+    }
+
+    // Test kind: contract fixture for merge rewrite of dirty generated text.
+    // A request still carrying a placeholder or legacy template is rewritten
+    // with clean public text before the squash merge.
+    [Fact]
+    public void MergeDeliveryRewritesDirtyPlaceholderTextAndUsesCleanSquashSubject()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var id = harness.NewTask(
+            harness.Worktree,
+            headSha: null,
+            title: "T-0001: Find and fix the source of [redacted] artifacts in commit messages and PR text");
+        _ = harness.Store.Save(Delivery(id, review: "fleet_approved"));
+        Script(
+            harness.Process,
+            Ok(GithubView(
+                statusCheckRollup: new object[] { Check("SUCCESS") },
+                reviewDecision: "APPROVED",
+                title: "chore: Find and fix the source of [redacted] artifacts in commit messages and PR text",
+                body: "## Changes\nIntended touches (not a final diff; the delivered diff may include different files):")),
+            Ok(),
+            Ok(),
+            Ok(GithubView(state: "MERGED")));
+
+        // Act
+        var task = harness.Board.MergeDelivery(id);
+
+        // Assert
+        Assert.Equal(TaskStatus.Done, task.Status);
+        var edit = Assert.Single(
+            harness.Process.ProviderCalls,
+            call => call.Contains("gh pr edit 7", StringComparison.Ordinal));
+        Assert.Contains("--title", edit, StringComparison.Ordinal);
+        Assert.Contains("--body", edit, StringComparison.Ordinal);
+        Assert.Contains(
+            "chore: Find and fix the source of artifacts in commit messages and PR text",
+            edit,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain("[redacted]", edit, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Intended touches", edit, StringComparison.Ordinal);
+        var merge = Assert.Single(
+            harness.Process.ProviderCalls,
+            call => call.Contains("gh pr merge 7", StringComparison.Ordinal));
+        Assert.Contains(
+            "--subject chore: Find and fix the source of artifacts in commit messages and PR text",
+            merge,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain("[redacted]", merge, StringComparison.OrdinalIgnoreCase);
+    }
+
     [Fact]
     public void MergeDeliveryMergesAndFinishesGitlabRequests()
     {
@@ -2140,6 +2373,44 @@ public sealed class DeliveryCoverageTests
             harness.Process.ProviderCalls[2],
             StringComparison.Ordinal);
         Assert.Contains("--remove-source-branch", harness.Process.ProviderCalls[2], StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test through the owned delivery process port.
+    // Clean edited GitLab merge request text is preserved through merge.
+    [Fact]
+    public void MergeDeliveryPreservesCleanEditedGitlabRequestText()
+    {
+        // Arrange
+        using var harness = new Harness(remoteUrl: GitlabRemote);
+        var id = harness.NewTask(harness.Worktree, headSha: null);
+        _ = harness.Store.Save(Delivery(id, provider: "gitlab"));
+        const string title = "fix(delivery): preserve clean public text";
+        const string body = "## Summary\n\nClean maintainer-edited body.";
+        Script(
+            harness.Process,
+            Ok(GitlabView(
+                headPipeline: Pipeline("success"),
+                approvedBy: new object[] { new Dictionary<string, object?> { ["username"] = "alice" } },
+                title: title,
+                description: body)),
+            Ok(),
+            Ok(GitlabView(state: "merged", title: title, description: body)));
+
+        // Act
+        var task = harness.Board.MergeDelivery(id);
+
+        // Assert
+        Assert.Equal(TaskStatus.Done, task.Status);
+        Assert.Equal(3, harness.Process.ProviderCalls.Count);
+        Assert.DoesNotContain(
+            harness.Process.ProviderCalls,
+            call => call.Contains("mr update", StringComparison.Ordinal));
+        var merge = Assert.Single(
+            harness.Process.ProviderCalls,
+            call => call.Contains("glab mr merge 7", StringComparison.Ordinal));
+        Assert.Contains("--squash-message " + title, merge, StringComparison.Ordinal);
+        Assert.DoesNotContain("chore: delivery coverage", merge, StringComparison.Ordinal);
+        Assert.DoesNotContain("[redacted]", merge, StringComparison.OrdinalIgnoreCase);
     }
 
     [Theory]
@@ -2947,7 +3218,9 @@ public sealed class DeliveryCoverageTests
         string? headRefOid = Head,
         string? mergeable = "MERGEABLE",
         string? mergeState = "CLEAN",
-        bool includeRollup = true)
+        bool includeRollup = true,
+        string? title = null,
+        string? body = null)
     {
         var payload = new Dictionary<string, object?>
         {
@@ -2962,6 +3235,8 @@ public sealed class DeliveryCoverageTests
             ["headRefOid"] = headRefOid,
             ["mergedAt"] = mergedAt,
             ["mergeCommit"] = mergeCommit,
+            ["title"] = title,
+            ["body"] = body,
         };
         if (includeRollup)
         {
@@ -2983,7 +3258,9 @@ public sealed class DeliveryCoverageTests
         string? mergeCommit = null,
         string? mergedAt = null,
         bool includePipeline = true,
-        bool includeConflicts = true)
+        bool includeConflicts = true,
+        string? title = null,
+        string? description = null)
     {
         var payload = new Dictionary<string, object?>
         {
@@ -2995,6 +3272,8 @@ public sealed class DeliveryCoverageTests
             ["squash_commit_sha"] = squashCommit,
             ["merge_commit_sha"] = mergeCommit,
             ["merged_at"] = mergedAt,
+            ["title"] = title,
+            ["description"] = description,
         };
         if (includePipeline)
         {
@@ -3030,7 +3309,9 @@ public sealed class DeliveryCoverageTests
         int number,
         string? head = Head,
         string state = "OPEN",
-        string? baseBranch = null) =>
+        string? baseBranch = null,
+        string? title = null,
+        string? body = null) =>
         JsonSerializer.Serialize(new[]
         {
             new Dictionary<string, object?>
@@ -3040,6 +3321,8 @@ public sealed class DeliveryCoverageTests
                 ["headRefOid"] = head,
                 ["state"] = state,
                 ["baseRefName"] = baseBranch,
+                ["title"] = title,
+                ["body"] = body,
             },
         });
 
@@ -3047,7 +3330,9 @@ public sealed class DeliveryCoverageTests
         int number,
         string? head = Head,
         string state = "opened",
-        string? baseBranch = null) =>
+        string? baseBranch = null,
+        string? title = null,
+        string? description = null) =>
         JsonSerializer.Serialize(new[]
         {
             new Dictionary<string, object?>
@@ -3057,6 +3342,8 @@ public sealed class DeliveryCoverageTests
                 ["sha"] = head,
                 ["state"] = state,
                 ["target_branch"] = baseBranch,
+                ["title"] = title,
+                ["description"] = description,
             },
         });
 

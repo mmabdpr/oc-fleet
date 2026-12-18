@@ -14,10 +14,13 @@ The request title is a Conventional Commit subject derived from the task title,
 with the linked remote issue reference when board sync has one. Ordinary product
 words such as board, fleet, worktree, and kanban are allowed when they describe
 the change; never replace descriptive words with placeholders such as
-`[redacted]`. The body always contains these sections:
+`[redacted]`. Generated public text also removes literal redaction markers and
+internal template instructions rather than copying them into a request. The
+body always contains these sections:
 
 - **Summary**: the same sanitized product summary used for the title.
-- **Changes**: the repository-relative paths recorded in the task's `touches`.
+- **Changes**: a short list of the repository-relative paths recorded in the
+  task's `touches`; a path that fails sanitization is omitted.
 - **Verification**: whether automated verification passed, is required, or was
   not required for the task.
 - **Risk**: the task's recorded risk level described in product terms.
@@ -40,9 +43,13 @@ reviewer, verifier, and scout instead of a provider or model identifier.
 
 ## Sanitization
 
-`PublicDelivery` composes the title and body and applies the sanitizer before
-the provider command runs. It redacts, and then fails closed with
-`delivery_unsafe` if any internal value survives:
+`PublicDelivery` composes the title and body and applies sanitization before
+the provider command runs. It removes recognized internal values and literal
+placeholder markers from generated public text, and then fails closed with
+`delivery_unsafe` if any internal value survives. Public text never contains
+the literal `[redacted]` marker: a task title that already carries a
+placeholder has it removed before publication, and a task title that contains
+a recognized internal value has that value removed. The sanitizer recognizes:
 
 - provider/model identifiers, both the values configured locally (including
   model keys under `review_models` and `agent_models` that this build does not
@@ -71,11 +78,17 @@ If the local config exists but cannot be read or parsed, delivery stops with
 
 ## Reused pull/merge requests
 
-When delivery finds an existing request for the task branch, it replaces that
-request's title and body with the freshly composed public text before recording
-the delivery. An existing request without a usable number, or a failed provider
-update, also fails closed with `delivery_unsafe`, so stale text is never
-silently accepted.
+When delivery finds an existing request for the task branch, it reads that
+request's current public title and body and preserves each field that is
+already clean. Clean maintainer edits therefore survive a delivery rerun,
+refresh retarget, and merge instead of being replaced by newly generated text.
+A missing title or body, text containing an internal value, a literal
+placeholder, or the legacy intended-touches template instruction is replaced
+with freshly composed public text. A base change is applied independently, so
+a clean request can still move to its target base without rewriting its text.
+
+An existing request without a usable number, or a failed provider update, also
+fails closed with `delivery_unsafe`, so stale text is never silently accepted.
 
 Task authors should keep the public summary and touched paths product-focused.
 Put implementation detail, credentials, and local identifiers in the task body;

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace OcFleet.Core;
 
@@ -59,6 +60,22 @@ public sealed record DeliveryRecord
 
     public int? PullRequestNumber { get; init; }
     public string? Url { get; init; }
+
+    /// <summary>
+    /// Public title last observed on the remote request. It is provider read
+    /// data for one delivery operation, not persisted board state, and is
+    /// used to preserve clean edits instead of overwriting them.
+    /// </summary>
+    [JsonIgnore]
+    public string? RequestTitle { get; init; }
+
+    /// <summary>
+    /// Public body last observed on the remote request. Like
+    /// <see cref="RequestTitle"/>, it is transient provider read data.
+    /// </summary>
+    [JsonIgnore]
+    public string? RequestBody { get; init; }
+
     public string? HeadSha { get; init; }
     public string? PushedAt { get; init; }
     public string ChecksState { get; init; } = "pending";

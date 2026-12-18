@@ -10,16 +10,21 @@ namespace OcFleet.Tests;
 /// </summary>
 public sealed class PublicDeliveryTests
 {
+    // Test kind: state-based unit test. Public text comes only from structured
+    // fields and never copies internal task text or template instructions.
     [Fact]
     public void ComposePublishesStructuredSectionsAndNeverCopiesBodyOrAcceptance()
     {
+        // Arrange
         var task = MakeTask(
-            body: "internal body with ses_synthetic1234",
-            acceptance: "internal acceptance with T-0042",
+            body: "internal body with ses_synthetic1234 and [redacted]",
+            acceptance: "internal acceptance with T-0042 and Intended touches (not a final diff)",
             touches: ["src/feature.cs"]);
 
+        // Act
         var text = PublicDelivery.Compose(task);
 
+        // Assert
         Assert.Contains("## Summary", text.Body, StringComparison.Ordinal);
         Assert.Contains("## Changes", text.Body, StringComparison.Ordinal);
         Assert.Contains("## Verification", text.Body, StringComparison.Ordinal);
@@ -29,6 +34,95 @@ public sealed class PublicDeliveryTests
         Assert.DoesNotContain("internal acceptance", text.Body, StringComparison.Ordinal);
         Assert.DoesNotContain("ses_synthetic", text.Body, StringComparison.Ordinal);
         Assert.DoesNotContain("T-0042", text.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain(PublicDelivery.Redaction, text.Body, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Intended touches", text.Body, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test. Literal placeholders and internal
+    // values are removed rather than echoed into a public title or body.
+    [Theory]
+    [InlineData("[redacted]")]
+    [InlineData("[REDACTED]")]
+    [InlineData("<redacted>")]
+    public void ComposeRemovesLiteralPlaceholdersFromTheTitleAndBody(string placeholder)
+    {
+        // Arrange
+        var task = MakeTask(
+            title: "T-0270: Find and fix the source of " + placeholder
+                    + " artifacts in commit messages and PR text");
+
+        // Act
+        var text = PublicDelivery.Compose(task);
+
+        // Assert
+        Assert.Equal(
+            "chore: Find and fix the source of artifacts in commit messages and PR text",
+            text.Title);
+        Assert.DoesNotContain(placeholder, text.Title, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(PublicDelivery.Redaction, text.Title, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(PublicDelivery.Redaction, text.Body, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("<redacted>", text.Body, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Intended touches", text.Body, StringComparison.Ordinal);
+        Assert.Empty(PublicDelivery.Matches(text.Title));
+    }
+
+    // Test kind: state-based unit test. The clean-text check decides whether
+    // an existing request field may be preserved across delivery operations.
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("", false)]
+    [InlineData("   ", false)]
+    [InlineData("clean public text", true)]
+    [InlineData("title with [redacted] marker", false)]
+    [InlineData("title with [REDACTED] marker", false)]
+    [InlineData("## Changes\nIntended touches (not a final diff; the delivered diff may include different files):", false)]
+    [InlineData("title with T-0042", false)]
+    public void IsCleanPublicTextRejectsMissingPlaceholdersTemplateTextAndInternalValues(
+        string? text,
+        bool expected)
+    {
+        // Arrange
+        var input = text;
+
+        // Act
+        var clean = PublicDelivery.IsCleanPublicText(input);
+
+        // Assert
+        Assert.Equal(expected, clean);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void IsCleanPublicTextRejectsConfiguredModelValues()
+    {
+        // Arrange
+        const string text = "public text naming artifact-name";
+        string[] sensitive = ["artifact-name"];
+
+        // Act
+        var clean = PublicDelivery.IsCleanPublicText(text, sensitive);
+
+        // Assert
+        Assert.False(clean);
+    }
+
+    // Test kind: state-based unit test. Internal metadata is removed from the
+    // title while repository-relative paths survive.
+    [Fact]
+    public void ComposeRemovesInternalMetadataFromTheTitleAndKeepsRepositoryPaths()
+    {
+        // Arrange
+        var task = MakeTask(title: "T-0001: update src/feature without T-0042");
+
+        // Act
+        var text = PublicDelivery.Compose(task);
+
+        // Assert
+        Assert.Contains("src/feature", text.Title, StringComparison.Ordinal);
+        Assert.DoesNotContain("T-0042", text.Title, StringComparison.Ordinal);
+        Assert.DoesNotContain("T-0001", text.Title, StringComparison.Ordinal);
+        Assert.DoesNotContain(PublicDelivery.Redaction, text.Title, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(PublicDelivery.Matches(text.Title));
     }
 
     [Fact]
@@ -190,8 +284,38 @@ public sealed class PublicDeliveryTests
         Assert.Empty(PublicDelivery.Matches(redacted));
     }
 
+    // Test kind: state-based unit test. Internal paths in touches are omitted
+    // instead of being published as placeholders.
     [Fact]
-    public void ComposeLabelsTheChangesSectionAsIntendedTouches()
+    public void ComposeOmitsUnsafeTouchesInsteadOfEmittingPlaceholders()
+    {
+        // Arrange
+        var task = MakeTask(
+            touches:
+            [
+                "src/feature.cs",
+                "fleet/T-0042",
+                "T-0042",
+                ".fleet/config.json",
+                @"C:\Users\researcher\project\file.cs",
+                "[redacted]",
+            ]);
+
+        // Act
+        var text = PublicDelivery.Compose(task);
+
+        // Assert
+        Assert.Contains("- src/feature.cs", text.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("fleet/T-0042", text.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("T-0042", text.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain(".fleet", text.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("researcher", text.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain(PublicDelivery.Redaction, text.Body, StringComparison.OrdinalIgnoreCase);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void ComposeListsTouchesWithoutTemplateInstructions()
     {
         // Arrange
         var task = MakeTask(touches: ["src/feature.cs"]);
@@ -201,13 +325,14 @@ public sealed class PublicDeliveryTests
 
         // Assert
         Assert.Contains("## Changes", text.Body, StringComparison.Ordinal);
-        Assert.Contains("Intended touches", text.Body, StringComparison.Ordinal);
-        Assert.Contains("not a final diff", text.Body, StringComparison.Ordinal);
         Assert.Contains("- src/feature.cs", text.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("Intended touches", text.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("not a final diff", text.Body, StringComparison.Ordinal);
     }
 
+    // Test kind: state-based unit test.
     [Fact]
-    public void ComposeLabelsAnEmptyChangesListAsIntendedTouches()
+    public void ComposeLabelsAnEmptyChangesListCleanly()
     {
         // Arrange
         var task = MakeTask();
@@ -216,9 +341,10 @@ public sealed class PublicDeliveryTests
         var text = PublicDelivery.Compose(task);
 
         // Assert
-        Assert.Contains("Intended touches", text.Body, StringComparison.Ordinal);
-        Assert.Contains("No intended touches were reported.", text.Body, StringComparison.Ordinal);
-        Assert.DoesNotContain("No changed files were reported.", text.Body, StringComparison.Ordinal);
+        Assert.Contains("## Changes", text.Body, StringComparison.Ordinal);
+        Assert.Contains("No changed paths were reported.", text.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("Intended touches", text.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("No intended touches were reported.", text.Body, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -296,6 +422,7 @@ public sealed class PublicDeliveryTests
     [Fact]
     public void RedactUsesLegacyPerFamilyConfigValues()
     {
+        // Arrange
         const string legacy =
             """
             {
@@ -311,6 +438,7 @@ public sealed class PublicDeliveryTests
             }
             """;
 
+        // Act
         var text = PublicDelivery.Compose(
             MakeTask(
                 title: "raise model-two and artifact-name and worker-model",
@@ -318,12 +446,18 @@ public sealed class PublicDeliveryTests
             new FleetConfig(),
             legacy);
 
+        // Assert
         Assert.DoesNotContain("model-two", text.Title, StringComparison.Ordinal);
         Assert.DoesNotContain("artifact-name", text.Title, StringComparison.Ordinal);
         Assert.DoesNotContain("worker-model", text.Title, StringComparison.Ordinal);
         Assert.DoesNotContain("tag-b", text.Title, StringComparison.Ordinal);
         Assert.DoesNotContain("internal body", text.Body, StringComparison.Ordinal);
-        Assert.Contains(PublicDelivery.Redaction, text.Title, StringComparison.Ordinal);
+        Assert.DoesNotContain("model-two", text.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("artifact-name", text.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("worker-model", text.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain(PublicDelivery.Redaction, text.Title, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(PublicDelivery.Redaction, text.Body, StringComparison.OrdinalIgnoreCase);
+        Assert.NotEmpty(text.Title);
 
         var sensitive = PublicDelivery.SensitiveValues(new FleetConfig(), legacy);
         Assert.Contains("model-two", sensitive);
@@ -334,15 +468,18 @@ public sealed class PublicDeliveryTests
     [Fact]
     public void ComposeSanitizesTheRawTitleBeforeCommitMessageTruncates()
     {
+        // Arrange
         var title = new string('a', FleetValues.CommitSubjectWidth - 18) + " artifact-name";
 
+        // Act
         var text = PublicDelivery.Compose(
             MakeTask(title: title),
             new FleetConfig(),
             """{"review_models":{"alpha":"artifact-name"}}""");
 
+        // Assert
         Assert.DoesNotContain("artifact", text.Title, StringComparison.Ordinal);
-        Assert.Contains(PublicDelivery.Redaction, text.Title, StringComparison.Ordinal);
+        Assert.DoesNotContain(PublicDelivery.Redaction, text.Title, StringComparison.OrdinalIgnoreCase);
         Assert.True(text.Title.Length <= FleetValues.CommitSubjectWidth);
     }
 
@@ -359,8 +496,8 @@ public sealed class PublicDeliveryTests
             """{"review_models":{"alpha":"artifact-name"}}""");
 
         // Assert
-        Assert.Equal("chore: raise [redacted] for delivery", text.Title);
-        Assert.Contains(PublicDelivery.Redaction, text.Title, StringComparison.Ordinal);
+        Assert.Equal("chore: raise for delivery", text.Title);
+        Assert.DoesNotContain(PublicDelivery.Redaction, text.Title, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("artifact-name", text.Title, StringComparison.Ordinal);
         Assert.DoesNotContain("T-0042", text.Title, StringComparison.Ordinal);
         Assert.DoesNotContain("T-0042", text.Body, StringComparison.Ordinal);
@@ -405,20 +542,27 @@ public sealed class PublicDeliveryTests
     [Fact]
     public void RedactUsesConfiguredProviderAndModelValues()
     {
+        // Arrange
         var config = new FleetConfig();
         config.ReviewModels.Primary = "provider-alpha/artifact-42";
         config.AgentModels.Scout = "scout-runner";
 
+        // Act
         var text = PublicDelivery.Compose(
             MakeTask(
                 title: "raise provider-alpha/artifact-42 and scout-runner",
                 body: "provider-alpha/artifact-42 and scout-runner"),
             config);
 
+        // Assert
         Assert.DoesNotContain("provider-alpha", text.Title, StringComparison.Ordinal);
+        Assert.DoesNotContain("artifact-42", text.Title, StringComparison.Ordinal);
+        Assert.DoesNotContain("scout-runner", text.Title, StringComparison.Ordinal);
+        Assert.DoesNotContain("provider-alpha", text.Body, StringComparison.Ordinal);
         Assert.DoesNotContain("artifact-42", text.Body, StringComparison.Ordinal);
         Assert.DoesNotContain("scout-runner", text.Body, StringComparison.Ordinal);
-        Assert.Contains(PublicDelivery.Redaction, text.Title, StringComparison.Ordinal);
+        Assert.DoesNotContain(PublicDelivery.Redaction, text.Title, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(PublicDelivery.Redaction, text.Body, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
