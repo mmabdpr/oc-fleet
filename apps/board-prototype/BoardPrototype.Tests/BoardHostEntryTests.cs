@@ -27,6 +27,7 @@ public sealed class BoardHostEntryTests
         Assert.Equal(Path.GetFileName(temp.Root), startup.InitialView.BoardName);
         Assert.Equal(6, startup.InitialView.Columns.Count);
         Assert.Equal(10, startup.InitialView.Columns.Sum(column => column.Count));
+        Assert.NotNull(startup.Client);
     }
 
     // Test kind: contract test.
@@ -43,9 +44,84 @@ public sealed class BoardHostEntryTests
 
         // Assert
         Assert.Null(startup.Options.Root);
-        Assert.NotNull(startup.Loader);
+        Assert.NotNull(startup.Client);
         Assert.Equal(Path.GetFileName(temp.Root), startup.InitialView.BoardName);
         Assert.Equal(10, startup.InitialView.Columns.Sum(column => column.Count));
+    }
+
+    // Test kind: contract test.
+    [Fact]
+    public void CreateAppliesInitialFilterSortAndDetailFromOptions()
+    {
+        // Arrange
+        using var temp = new TestBoardRoot();
+        temp.SeedWithFixture();
+        string[] args =
+        [
+            "--root", temp.Root,
+            "--filter", "example-task-05",
+            "--detail", "example-task-05",
+            "--sort", "title",
+            "--sort-direction", "asc",
+        ];
+
+        // Act
+        var startup = BoardHostStartup.Create(args, temp.Root);
+
+        // Assert
+        Assert.Equal("example-task-05", startup.InitialView.FilterQuery);
+        Assert.True(startup.InitialView.HasFilter);
+        Assert.Equal(1, startup.InitialView.Columns.Sum(column => column.Count));
+        Assert.Equal("example-task-05", startup.InitialView.Detail!.Id);
+        Assert.Equal("Sort: Title ↑", startup.InitialView.SortSummary);
+    }
+
+    // Test kind: contract test.
+    [Fact]
+    public void CreateAppliesASharedSortChoiceThatOnlyTheDoneColumnOffers()
+    {
+        // Arrange
+        using var temp = new TestBoardRoot();
+        temp.SeedWithFixture();
+        string[] args =
+        [
+            "--root", temp.Root,
+            "--sort", "completed",
+        ];
+
+        // Act
+        var startup = BoardHostStartup.Create(args, temp.Root);
+
+        // Assert
+        Assert.Equal("Sort: Completed time ↓", startup.InitialView.SortSummary);
+        Assert.True(startup.InitialView.SyncEnabled);
+        Assert.All(
+            startup.InitialView.Columns,
+            column =>
+            {
+                Assert.Equal("Done", column.SortShortLabel);
+                Assert.Equal("↓", column.SortGlyph);
+            });
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void RunWritesInvalidSortErrorsAndReturnsTwoWithoutLaunching()
+    {
+        // Arrange
+        using var temp = new TestBoardRoot();
+        temp.SeedWithFixture();
+        var launcher = new RecordingLauncher(0);
+        using var error = new StringWriter();
+        string[] args = ["--root", temp.Root, "--sort", "unknown"];
+
+        // Act
+        var exitCode = BoardHostEntry.Run(args, temp.Root, launcher, error);
+
+        // Assert
+        Assert.Equal(2, exitCode);
+        Assert.Equal(0, launcher.Calls);
+        Assert.Contains("unknown sort choice 'unknown'", error.ToString(), StringComparison.Ordinal);
     }
 
     // Test kind: collaboration test.
@@ -68,8 +144,8 @@ public sealed class BoardHostEntryTests
         Assert.Same(args, launcher.Args);
         Assert.NotNull(launcher.Startup);
         Assert.Equal(temp.Root, launcher.Startup!.Options.Root);
-        Assert.NotNull(launcher.Startup.Loader);
-        Assert.Equal("", error.ToString());
+        Assert.NotNull(launcher.Startup.Client);
+        Assert.Equal(string.Empty, error.ToString());
     }
 
     // Test kind: collaboration test.
@@ -108,6 +184,25 @@ public sealed class BoardHostEntryTests
         Assert.Contains("no fleet board", error.ToString(), StringComparison.Ordinal);
     }
 
+    // Test kind: collaboration test.
+    [Fact]
+    public void RunWritesUnexpectedFailuresAndReturnsOne()
+    {
+        // Arrange
+        using var temp = new TestBoardRoot();
+        temp.SeedWithFixture();
+        var launcher = new ThrowingLauncher(new IOException("launch channel unavailable"));
+        using var error = new StringWriter();
+        string[] args = ["--root", temp.Root];
+
+        // Act
+        var exitCode = BoardHostEntry.Run(args, temp.Root, launcher, error);
+
+        // Assert
+        Assert.Equal(1, exitCode);
+        Assert.Contains("board read failed: launch channel unavailable", error.ToString(), StringComparison.Ordinal);
+    }
+
     private sealed class RecordingLauncher(int exitCode) : IBoardHostLauncher
     {
         public int Calls { get; private set; }
@@ -123,5 +218,10 @@ public sealed class BoardHostEntryTests
             Startup = startup;
             return exitCode;
         }
+    }
+
+    private sealed class ThrowingLauncher(Exception failure) : IBoardHostLauncher
+    {
+        public int Launch(string[] args, BoardHostStartup startup) => throw failure;
     }
 }

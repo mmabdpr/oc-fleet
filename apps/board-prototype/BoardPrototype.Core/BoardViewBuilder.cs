@@ -3,34 +3,80 @@ using System.Globalization;
 namespace BoardPrototype.Core;
 
 /// <summary>
-/// Pure render mapping from a board snapshot to framework-neutral view
-/// descriptors. Hosts only translate the descriptors, so view behavior stays
-/// testable without a UI framework.
+/// Pure render mapping from a board snapshot and read-only view state to
+/// framework-neutral view descriptors. Hosts only translate the descriptors, so
+/// view behavior stays testable without a UI framework.
 /// </summary>
 public static class BoardViewBuilder
 {
-    public static BoardView Build(BoardSnapshot snapshot)
+    public static BoardView Build(BoardSnapshot snapshot) =>
+        Build(snapshot, BoardSortModel.Default(), null, null, null);
+
+    public static BoardView Build(
+        BoardSnapshot snapshot,
+        BoardSortState sort,
+        string? filter,
+        BoardTaskDetailSnapshot? detail,
+        string? error)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
+        ArgumentNullException.ThrowIfNull(sort);
 
+        var filterQuery = filter ?? string.Empty;
+        var trimmedFilter = filterQuery.Trim();
+        var hasFilter = trimmedFilter.Length > 0;
         var columns = snapshot.Columns
-            .Select(column => new BoardColumnView(
-                column.Key,
-                column.Label,
-                column.Cards.Count,
-                column.Cards.Select(Card).ToArray()))
+            .Select(column => BuildColumn(column, sort, filter))
             .ToArray();
-        var cardCount = columns.Sum(static column => column.Count);
-        var cardLabel = cardCount == 1 ? "card" : "cards";
+        var visibleCount = columns.Sum(static column => column.Count);
+        var totalCount = snapshot.Columns.Sum(static column => column.Cards.Count);
+        var footer = hasFilter
+            ? string.Create(
+                CultureInfo.InvariantCulture,
+                $"Read-only board snapshot · {visibleCount} {CardLabel(visibleCount)} {MatchVerb(visibleCount)} '{trimmedFilter}' of {totalCount} in {columns.Length} {ColumnLabel(columns.Length)}")
+            : string.Create(
+                CultureInfo.InvariantCulture,
+                $"Read-only board snapshot · {visibleCount} {CardLabel(visibleCount)} in {columns.Length} {ColumnLabel(columns.Length)}");
 
         return new BoardView(
             $"Fleet board — {snapshot.Subject}",
             snapshot.Subject,
             snapshot.Summary,
-            string.Create(
-                CultureInfo.InvariantCulture,
-                $"Read-only board snapshot · {cardCount} {cardLabel} in {columns.Length} columns"),
-            columns);
+            footer,
+            SortSummary(sort),
+            sort.Sync ? "Sync: on" : "Sync: off",
+            sort.Sync,
+            filterQuery,
+            hasFilter,
+            string.IsNullOrWhiteSpace(error) ? null : error,
+            columns,
+            detail is null ? null : BuildDetail(detail));
+    }
+
+    private static BoardColumnView BuildColumn(
+        BoardColumnSnapshot column,
+        BoardSortState sort,
+        string? filter)
+    {
+        var effective = BoardSortModel.Effective(sort, column.Key);
+        var visible = BoardFilter.Cards(column.Cards, filter);
+        var sorted = BoardSortModel.SortCards(visible, effective);
+        var selectedKey = effective?.Key ?? BoardSortModel.DefaultChoice;
+        var options = BoardSortModel.ChoicesFor(column.Key)
+            .Select(choice => new BoardSortOptionView(
+                choice.Key,
+                choice.Label,
+                string.Equals(choice.Key, selectedKey, StringComparison.Ordinal)))
+            .ToArray();
+
+        return new BoardColumnView(
+            column.Key,
+            column.Label,
+            sorted.Count,
+            BoardSortModel.ShortLabel(selectedKey),
+            effective is null ? "↕" : DirectionGlyph(effective.Direction),
+            options,
+            sorted.Select(Card).ToArray());
     }
 
     private static BoardCardView Card(BoardCardSnapshot card)
@@ -66,5 +112,195 @@ public static class BoardViewBuilder
             meta,
             details,
             warnings);
+    }
+
+    private static string SortSummary(BoardSortState sort)
+    {
+        if (sort.Active is null)
+        {
+            return "Sort: default order";
+        }
+
+        return $"Sort: {BoardSortModel.Label(sort.Active.Key)} {DirectionGlyph(sort.Active.Direction)}";
+    }
+
+    private static string DirectionGlyph(string direction) =>
+        direction == "desc" ? "↓" : "↑";
+
+    private static string CardLabel(int count) => count == 1 ? "card" : "cards";
+
+    private static string MatchVerb(int count) => count == 1 ? "matches" : "match";
+
+    private static string ColumnLabel(int count) => count == 1 ? "column" : "columns";
+
+    private static BoardTaskDetailView BuildDetail(BoardTaskDetailSnapshot detail)
+    {
+        var fields = new[]
+        {
+            new BoardDetailFieldView("Priority", $"P{detail.Priority.ToString(CultureInfo.InvariantCulture)}"),
+            new BoardDetailFieldView("Size", detail.Size),
+            new BoardDetailFieldView("Risk", detail.Risk),
+            new BoardDetailFieldView("Parent", ValueOrDash(detail.ParentId)),
+            new BoardDetailFieldView("Owner", ValueOrDash(detail.Owner)),
+            new BoardDetailFieldView("Lease", FormatWhen(detail.LeaseUntil)),
+            new BoardDetailFieldView("Created", FormatWhen(detail.CreatedAt)),
+            new BoardDetailFieldView("Updated", FormatWhen(detail.UpdatedAt)),
+            new BoardDetailFieldView("Completed", FormatWhen(detail.CompletedAt)),
+            new BoardDetailFieldView("Integrated", FormatWhen(detail.IntegratedAt)),
+            new BoardDetailFieldView("Sync", ValueOrDash(detail.SyncReference)),
+            new BoardDetailFieldView("Branch", ValueOrDash(detail.Branch)),
+            new BoardDetailFieldView("Attempts", detail.Attempts.ToString(CultureInfo.InvariantCulture)),
+        };
+
+        var sections = new List<BoardDetailSectionView>();
+        if (!string.IsNullOrWhiteSpace(detail.BlockedReason))
+        {
+            sections.Add(new BoardDetailSectionView("blocked", "BLOCKED", [detail.BlockedReason]));
+        }
+
+        if (!string.IsNullOrWhiteSpace(detail.Acceptance))
+        {
+            sections.Add(new BoardDetailSectionView("acceptance", "Acceptance criteria", [detail.Acceptance]));
+        }
+
+        if (!string.IsNullOrWhiteSpace(detail.Checkpoint))
+        {
+            sections.Add(new BoardDetailSectionView("checkpoint", "Checkpoint", [detail.Checkpoint]));
+        }
+
+        if (!string.IsNullOrWhiteSpace(detail.Body))
+        {
+            sections.Add(new BoardDetailSectionView("description", "Description", [detail.Body]));
+        }
+
+        if (detail.Attachments.Count > 0)
+        {
+            sections.Add(new BoardDetailSectionView(
+                "attachments",
+                $"Attachments ({detail.Attachments.Count.ToString(CultureInfo.InvariantCulture)})",
+                detail.Attachments
+                    .Select(attachment => string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"{attachment.DisplayName} · {attachment.MediaType} · {attachment.ByteSize} bytes · {attachment.StoragePath}"))
+                    .ToArray()));
+        }
+
+        if (detail.Dependencies.Count > 0)
+        {
+            sections.Add(new BoardDetailSectionView(
+                "dependencies",
+                $"Dependencies ({detail.Dependencies.Count.ToString(CultureInfo.InvariantCulture)})",
+                detail.Dependencies.Select(dependency => "depends on " + dependency).ToArray()));
+        }
+
+        if (detail.Children.Count > 0)
+        {
+            sections.Add(new BoardDetailSectionView(
+                "children",
+                $"Children ({detail.Children.Count.ToString(CultureInfo.InvariantCulture)})",
+                detail.Children
+                    .Select(child => $"{child.Id} · {child.Status} · {child.Title}")
+                    .ToArray()));
+        }
+
+        if (detail.Reviews.Count > 0)
+        {
+            var lines = new List<string>();
+            foreach (var review in detail.Reviews)
+            {
+                lines.Add(string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"{review.Verdict} · {review.ModelFamily} · {review.At} · {review.Summary}"));
+                if (!string.IsNullOrWhiteSpace(review.Findings))
+                {
+                    lines.Add("findings: " + review.Findings);
+                }
+            }
+
+            sections.Add(new BoardDetailSectionView(
+                "reviews",
+                $"Reviews ({detail.Reviews.Count.ToString(CultureInfo.InvariantCulture)})",
+                lines));
+        }
+
+        if (detail.Verifications.Count > 0)
+        {
+            sections.Add(new BoardDetailSectionView(
+                "verification",
+                $"Verification ({detail.Verifications.Count.ToString(CultureInfo.InvariantCulture)})",
+                detail.Verifications
+                    .Select(verification => $"{verification.Status} · {verification.At} · {verification.Evidence}")
+                    .ToArray()));
+        }
+
+        if (detail.SyncReference is not null)
+        {
+            sections.Add(new BoardDetailSectionView("sync", "Remote sync", [ValueOrDash(detail.SyncReference)]));
+        }
+
+        if (detail.Delivery is not null)
+        {
+            sections.Add(new BoardDetailSectionView("delivery", "Delivery", DeliveryLines(detail.Delivery)));
+        }
+
+        if (detail.Activity.Count > 0)
+        {
+            sections.Add(new BoardDetailSectionView(
+                "activity",
+                $"Activity ({detail.Activity.Count.ToString(CultureInfo.InvariantCulture)})",
+                detail.Activity
+                    .Select(activity =>
+                    {
+                        var actor = activity.Actor ?? "system";
+                        var line = $"{activity.Kind} · {actor} · {activity.At}";
+                        return string.IsNullOrWhiteSpace(activity.Data)
+                            ? line
+                            : string.Create(CultureInfo.InvariantCulture, $"{line} · {activity.Data}");
+                    })
+                    .ToArray()));
+        }
+
+        return new BoardTaskDetailView(detail.Id, detail.Status, detail.Title, fields, sections);
+    }
+
+    private static IReadOnlyList<string> DeliveryLines(BoardDeliverySnapshot delivery)
+    {
+        var parts = new List<string>();
+        if (delivery.PullRequestNumber is int number)
+        {
+            parts.Add("PR/MR #" + number.ToString(CultureInfo.InvariantCulture));
+        }
+
+        if (!string.IsNullOrWhiteSpace(delivery.Url))
+        {
+            parts.Add(delivery.Url);
+        }
+
+        parts.Add("branch " + delivery.Branch);
+        parts.Add(string.Create(
+            CultureInfo.InvariantCulture,
+            $"checks {delivery.ChecksPassing}/{delivery.ChecksTotal} {delivery.ChecksState}"));
+        parts.Add("review " + delivery.ReviewState);
+        if (!string.IsNullOrWhiteSpace(delivery.Mergeable))
+        {
+            parts.Add("mergeable " + delivery.Mergeable);
+        }
+
+        parts.Add(delivery.Merged ? "merged" : "unmerged");
+        return [string.Join(" · ", parts)];
+    }
+
+    private static string ValueOrDash(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? "—" : value;
+
+    private static string FormatWhen(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return "—";
+        }
+
+        var formatted = value.Trim().Replace('T', ' ');
+        return formatted[^1] == 'Z' ? formatted[..^1] : formatted;
     }
 }

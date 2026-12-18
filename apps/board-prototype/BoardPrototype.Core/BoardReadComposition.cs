@@ -3,18 +3,18 @@ using OcFleet.Core;
 namespace BoardPrototype.Core;
 
 /// <summary>
-/// Application composition root for the read-only prototype. It wires the
+/// Application composition root for the read-only board app. It wires the
 /// existing core query path over the real SQLite board and exposes only the
-/// owned snapshot read port to the loader and UI host.
+/// owned board client to the loader and UI host.
 /// </summary>
 public sealed class BoardReadComposition
 {
-    private BoardReadComposition(BoardScreenLoader loader)
+    private BoardReadComposition(BoardClient client)
     {
-        Loader = loader;
+        Client = client;
     }
 
-    public BoardScreenLoader Loader { get; }
+    public BoardClient Client { get; }
 
     public static BoardReadComposition Create(string root)
     {
@@ -32,7 +32,12 @@ public sealed class BoardReadComposition
             clock);
         var board = boards.Open(root);
         var queries = new BoardQueryHandler(new FleetBoardReadAdapter(board));
-        var snapshots = new BoardQuerySnapshotReadAdapter(queries);
-        return new BoardReadComposition(new BoardScreenLoader(snapshots));
+        var snapshots = new BoardFileSnapshotReadGuard(
+            new BoardQuerySnapshotReadAdapter(queries),
+            root);
+        var details = new BoardFileDetailReadGuard(
+            new BoardQueryDetailReadAdapter(queries),
+            root);
+        return new BoardReadComposition(new BoardClient(snapshots, details));
     }
 }

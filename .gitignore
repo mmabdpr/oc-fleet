@@ -12,3 +12,5 @@ artifacts/
 plugin/node_modules/
 plugin/coverage/
 TestResults/
+__pycache__/
+*.pyc
