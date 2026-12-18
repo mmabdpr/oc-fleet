@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { createBoardDataPort } from "./harness/board-data.ts"
 import { launchChromeGuiHost, type DesktopGuiHost } from "./harness/chrome-host.ts"
+import { diffDesignTokens, GUI_DESIGN_TOKEN_EXPRESSION, type DesignTokenBaseline } from "./harness/design-tokens.ts"
 import { startPluginHostServer, type PluginHostServer } from "./harness/plugin-host-server.ts"
 import { launchTuiHost, supportsRealTerminalHost } from "./harness/terminal-host.ts"
 import {
@@ -31,13 +32,22 @@ import {
     type TuiLayoutOptions,
     type VisualGeometry,
 } from "./harness/visual-layout.ts"
+import {
+    collectBaselineEntries,
+    createReviewManifest,
+    diffReviewManifest,
+    normalizeBaselineReviewNote,
+    type BaselineReviewManifest,
+} from "./harness/visual-review.ts"
 
 const harnessDir = dirname(fileURLToPath(import.meta.url))
 const visualDir = join(harnessDir, "visual")
 const baselinesDir = join(visualDir, "baselines")
+const designTokensBaselinePath = join(baselinesDir, "gui", "design-tokens.json")
 const artifactsDir = join(visualDir, "artifacts")
 const fixturesDir = join(visualDir, "fixtures")
 const updateBaselines = process.env.VISUAL_UPDATE === "1"
+const reviewNote = updateBaselines ? normalizeBaselineReviewNote(process.env.VISUAL_REVIEW_NOTE) : ""
 // Explicit budgets keep real-browser setup deterministic under CI load: each
 // browser launch has a fixed budget inside the hook budget, and every test has
 // its own fixed budget instead of relying on Vitest's implicit timeout.
@@ -91,6 +101,18 @@ async function expectTuiBaseline(scenario: string, frame: string, options: TuiCa
     expect(diffTuiBaseline(expected, normalized)).toEqual([])
 }
 
+async function expectDesignTokens(tokens: DesignTokenBaseline): Promise<void> {
+    const serialized = `${JSON.stringify(tokens, null, 2)}\n`
+    await writeFileEnsured(join(artifactsDir, "gui", "design-tokens.json"), serialized)
+    if (updateBaselines) {
+        await writeFileEnsured(designTokensBaselinePath, serialized)
+        return
+    }
+    const expectedText = await readFile(designTokensBaselinePath, "utf8")
+    const expected = JSON.parse(expectedText) as DesignTokenBaseline
+    expect(diffDesignTokens(expected, tokens)).toEqual([])
+}
+
 async function captureGui(
     host: DesktopGuiHost,
     url: string,
@@ -104,6 +126,19 @@ async function captureGui(
     const geometry = await host.evaluate<VisualGeometry>(GUI_GEOMETRY_EXPRESSION)
     const screenshotBase64 = await host.screenshot()
     return { geometry, screenshotBase64 }
+}
+
+async function captureTokenGui(
+    host: DesktopGuiHost,
+    url: string,
+): Promise<{ capture: GuiCapture; tokens: DesignTokenBaseline }> {
+    await host.navigate(url)
+    await host.clickKey("host-command-open")
+    for (const key of ["fleet-title", "fleet-card-T-0401"]) await host.waitForKey(key)
+    const geometry = await host.evaluate<VisualGeometry>(GUI_GEOMETRY_EXPRESSION)
+    const tokens = await host.evaluate<DesignTokenBaseline>(GUI_DESIGN_TOKEN_EXPRESSION)
+    const screenshotBase64 = await host.screenshot()
+    return { capture: { geometry, screenshotBase64 }, tokens }
 }
 
 async function waitForGuiText(host: DesktopGuiHost, key: string, expected: string): Promise<void> {
@@ -162,6 +197,7 @@ describe("Desktop Fleet GUI visual layout regression", () => {
     let populatedServer: PluginHostServer
     let emptyServer: PluginHostServer
     let blockedServer: PluginHostServer
+    let tokenServer: PluginHostServer
     let wideHost: DesktopGuiHost
     let narrowHost: DesktopGuiHost
 
@@ -169,6 +205,7 @@ describe("Desktop Fleet GUI visual layout regression", () => {
         populatedServer = await startPluginHostServer()
         emptyServer = await startPluginHostServer({ boardPort: createBoardDataPort({ state: "empty" }) })
         blockedServer = await startPluginHostServer({ boardPort: createBoardDataPort({ state: "blocked" }) })
+        tokenServer = await startPluginHostServer({ boardPort: createBoardDataPort({ state: "tokens" }) })
         wideHost = await launchChromeGuiHost({ timeoutMs: BROWSER_LAUNCH_TIMEOUT_MS })
         narrowHost = await launchChromeGuiHost({ width: 600, height: 1600, timeoutMs: BROWSER_LAUNCH_TIMEOUT_MS })
     }, HOOK_TIMEOUT_MS)
@@ -179,6 +216,7 @@ describe("Desktop Fleet GUI visual layout regression", () => {
         if (populatedServer) await populatedServer.close()
         if (emptyServer) await emptyServer.close()
         if (blockedServer) await blockedServer.close()
+        if (tokenServer) await tokenServer.close()
     }, HOOK_TIMEOUT_MS)
 
     it(
@@ -256,6 +294,22 @@ describe("Desktop Fleet GUI visual layout regression", () => {
 
             // Assert
             await expectGuiBaseline("gui-side-blocked", capture)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures the reviewed card token fixture without layout violations",
+        async () => {
+            // Arrange
+            const url = `${tokenServer.url}/?mode=side`
+
+            // Act
+            const { capture, tokens } = await captureTokenGui(wideHost, url)
+
+            // Assert
+            await expectGuiBaseline("gui-tokens", capture)
+            await expectDesignTokens(tokens)
         },
         TEST_TIMEOUT_MS,
     )
@@ -420,6 +474,82 @@ describe("Desktop Fleet GUI visual layout regression", () => {
                 expect.arrayContaining([
                     expect.objectContaining({ rule: "horizontal-overflow" }),
                     expect.objectContaining({ rule: "card-spill" }),
+                ]),
+            )
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "detects the seeded pre-fix wrapped and stacked column regression fixture",
+        async () => {
+            // Arrange
+            const url = `${populatedServer.url}/?mode=side&layout=stacked`
+
+            // Act
+            const capture = await captureGui(wideHost, url, ["fleet-title", "fleet-card-T-0101"])
+            const violations = analyzeGuiLayout(capture.geometry)
+
+            // Assert
+            expect(violations).toEqual(
+                expect.arrayContaining([
+                    expect.objectContaining({ rule: "column-layout", key: "fleet-columns" }),
+                    expect.objectContaining({ rule: "column-wrap" }),
+                ]),
+            )
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "detects the seeded pre-fix inline task detail regression fixture",
+        async () => {
+            // Arrange
+            const url = `${populatedServer.url}/?mode=side&detail=inline`
+
+            // Act
+            const capture = await captureGui(wideHost, url, ["fleet-title", "fleet-card-T-0101"], async (host) => {
+                await host.clickKey("fleet-card-T-0101")
+                await host.waitForKey("fleet-detail-title")
+                await waitForGuiText(host, "fleet-detail-title", "Backlog alpha")
+            })
+            const violations = analyzeGuiLayout(capture.geometry)
+
+            // Assert
+            expect(violations).toEqual(
+                expect.arrayContaining([
+                    expect.objectContaining({
+                        rule: "task-detail-overlay",
+                        key: "fleet-detail",
+                        message: "task detail must render inside the host task dialog overlay",
+                    }),
+                ]),
+            )
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "detects the seeded pre-fix design token regression fixture",
+        async () => {
+            // Arrange
+            const expected = JSON.parse(await readFile(designTokensBaselinePath, "utf8")) as DesignTokenBaseline
+            const url = `${tokenServer.url}/?mode=side&design=legacy`
+
+            // Act
+            const { tokens } = await captureTokenGui(wideHost, url)
+            const differences = diffDesignTokens(expected, tokens)
+
+            // Assert
+            expect(differences).toEqual(
+                expect.arrayContaining([
+                    expect.stringContaining("size-badge.borderTopWidth"),
+                    expect.stringContaining("size-badge.borderTopStyle"),
+                    expect.stringContaining("size-s.fontSize"),
+                    expect.stringContaining("risk-risky.color"),
+                    expect.stringContaining("risk-standard.color"),
+                    expect.stringContaining("risk-trivial.color"),
+                    expect.stringContaining("risk-unclassified.color"),
                 ]),
             )
         },
@@ -598,4 +728,30 @@ describe("seeded broken TUI layout regression fixtures", () => {
             )
         },
     )
+})
+
+describe("reviewed visual baseline manifest", () => {
+    it("seals updated baselines with the review note or verifies tracked hashes", async () => {
+        // Arrange
+        const entries = await collectBaselineEntries(baselinesDir)
+        const manifestPath = join(baselinesDir, "review.json")
+        if (updateBaselines) {
+            const manifest = createReviewManifest(entries, reviewNote)
+
+            // Act
+            await writeFileEnsured(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`)
+
+            // Assert
+            const written = JSON.parse(await readFile(manifestPath, "utf8")) as BaselineReviewManifest
+            expect(written).toEqual(manifest)
+            return
+        }
+        const expected = JSON.parse(await readFile(manifestPath, "utf8")) as BaselineReviewManifest
+
+        // Act
+        const differences = diffReviewManifest(expected, entries)
+
+        // Assert
+        expect(differences).toEqual([])
+    })
 })

@@ -175,6 +175,14 @@ export function analyzeGuiLayout(geometry: VisualGeometry, tolerance = LAYOUT_TO
         }
     }
 
+    const detail = elements.get("fleet-detail")
+    if (detail) {
+        const ancestors = ancestorKeys(elements, detail)
+        if (!ancestors.includes("host-dialog-task") || !ancestors.includes("host-dialog-task-frame")) {
+            push("task-detail-overlay", "fleet-detail", "task detail must render inside the host task dialog overlay")
+        }
+    }
+
     for (const element of geometry.elements) {
         if (element.rect.width <= 0 || element.rect.height <= 0) continue
         const scrolled = insideHorizontalScroller(elements, element)

@@ -1,0 +1,122 @@
+{
+  "size-badge": {
+    "text": "S",
+    "color": "rgb(238, 238, 238)",
+    "fontSize": "16px",
+    "borderTopWidth": "1px",
+    "borderTopStyle": "solid",
+    "borderTopColor": "rgb(68, 68, 68)",
+    "borderRadius": "3px",
+    "padding": "2px"
+  },
+  "size-xs": {
+    "text": "XS",
+    "color": "rgb(154, 160, 166)",
+    "fontSize": "10px",
+    "borderTopWidth": "0px",
+    "borderTopStyle": "none",
+    "borderTopColor": "rgb(154, 160, 166)",
+    "borderRadius": "0px",
+    "padding": "0px"
+  },
+  "size-s": {
+    "text": "S",
+    "color": "rgb(154, 160, 166)",
+    "fontSize": "10px",
+    "borderTopWidth": "0px",
+    "borderTopStyle": "none",
+    "borderTopColor": "rgb(154, 160, 166)",
+    "borderRadius": "0px",
+    "padding": "0px"
+  },
+  "size-m": {
+    "text": "M",
+    "color": "rgb(154, 160, 166)",
+    "fontSize": "10px",
+    "borderTopWidth": "0px",
+    "borderTopStyle": "none",
+    "borderTopColor": "rgb(154, 160, 166)",
+    "borderRadius": "0px",
+    "padding": "0px"
+  },
+  "size-l": {
+    "text": "L",
+    "color": "rgb(154, 160, 166)",
+    "fontSize": "10px",
+    "borderTopWidth": "0px",
+    "borderTopStyle": "none",
+    "borderTopColor": "rgb(154, 160, 166)",
+    "borderRadius": "0px",
+    "padding": "0px"
+  },
+  "risk-badge": {
+    "text": "standard",
+    "color": "rgb(238, 238, 238)",
+    "fontSize": "16px",
+    "borderTopWidth": "1px",
+    "borderTopStyle": "solid",
+    "borderTopColor": "rgb(68, 68, 68)",
+    "borderRadius": "3px",
+    "padding": "2px"
+  },
+  "risk-standard": {
+    "text": "standard",
+    "color": "rgb(77, 163, 255)",
+    "fontSize": "10px",
+    "borderTopWidth": "0px",
+    "borderTopStyle": "none",
+    "borderTopColor": "rgb(77, 163, 255)",
+    "borderRadius": "0px",
+    "padding": "0px"
+  },
+  "risk-risky": {
+    "text": "risky",
+    "color": "rgb(224, 108, 117)",
+    "fontSize": "10px",
+    "borderTopWidth": "0px",
+    "borderTopStyle": "none",
+    "borderTopColor": "rgb(224, 108, 117)",
+    "borderRadius": "0px",
+    "padding": "0px"
+  },
+  "risk-trivial": {
+    "text": "trivial",
+    "color": "rgb(152, 195, 121)",
+    "fontSize": "10px",
+    "borderTopWidth": "0px",
+    "borderTopStyle": "none",
+    "borderTopColor": "rgb(152, 195, 121)",
+    "borderRadius": "0px",
+    "padding": "0px"
+  },
+  "risk-unclassified": {
+    "text": "unclassified",
+    "color": "rgb(136, 136, 136)",
+    "fontSize": "10px",
+    "borderTopWidth": "0px",
+    "borderTopStyle": "none",
+    "borderTopColor": "rgb(136, 136, 136)",
+    "borderRadius": "0px",
+    "padding": "0px"
+  },
+  "priority-badge": {
+    "text": "P40",
+    "color": "rgb(238, 238, 238)",
+    "fontSize": "16px",
+    "borderTopWidth": "1px",
+    "borderTopStyle": "solid",
+    "borderTopColor": "rgb(68, 68, 68)",
+    "borderRadius": "3px",
+    "padding": "2px"
+  },
+  "priority-value": {
+    "text": "P40",
+    "color": "rgb(230, 230, 230)",
+    "fontSize": "10px",
+    "borderTopWidth": "0px",
+    "borderTopStyle": "none",
+    "borderTopColor": "rgb(230, 230, 230)",
+    "borderRadius": "0px",
+    "padding": "0px"
+  }
+}
