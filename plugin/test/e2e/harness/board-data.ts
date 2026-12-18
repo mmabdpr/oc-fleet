@@ -10,6 +10,12 @@ import type {
     SyncStatus,
 } from "../../../src/tui-types.ts"
 
+export type BoardFixtureState = "populated" | "empty" | "blocked"
+
+export type BoardDataPortOptions = {
+    state?: BoardFixtureState
+}
+
 export type BoardDataPort = {
     call(method: string, params?: Record<string, unknown>): unknown
     ensure(): EnsureResult
@@ -175,19 +181,74 @@ const rulesResponse: { count: number; rules: ProjectRule[]; markdown: string } =
     markdown: "## Project rules\n\n- **R-0001** Workflow fixture rule (must)",
 }
 
-function rpcResult(method: string, params?: Record<string, unknown>): unknown {
+const blockedTask: BoardTask = makeTask({
+    id: "T-0301",
+    title: "Blocked by missing approval",
+    status: "blocked",
+    priority: 40,
+    size: "M",
+    risk: "risky",
+    blocked_reason: "Waiting on review approval",
+    updated_at: "2026-01-04T00:00:00Z",
+})
+
+type BoardFixtureData = {
+    tasks: BoardTask[]
+    status: BoardStatus
+    stats: Stats
+}
+
+const populatedData: BoardFixtureData = { tasks, status, stats }
+const emptyStatus: BoardStatus = {
+    ...status,
+    counts: { backlog: 0, ready: 0, doing: 0, review: 0, blocked: 0, done: 0, cancelled: 0, archived: 0 },
+    ready: [],
+    blocked: [],
+}
+const emptyData: BoardFixtureData = {
+    tasks: [],
+    status: emptyStatus,
+    stats: { ...stats, total: 0, counts: {}, blocked_reasons: {} },
+}
+const blockedData: BoardFixtureData = {
+    tasks: [...tasks, blockedTask],
+    status: {
+        ...status,
+        counts: { ...status.counts, blocked: 1 },
+        blocked: [blockedTask],
+    },
+    stats: {
+        ...stats,
+        total: tasks.length + 1,
+        counts: { ...stats.counts, blocked: 1 },
+        blocked_reasons: { "Waiting on review approval": 1 },
+    },
+}
+
+function fixtureData(state: BoardFixtureState): BoardFixtureData {
+    switch (state) {
+        case "empty":
+            return emptyData
+        case "blocked":
+            return blockedData
+        case "populated":
+            return populatedData
+    }
+}
+
+function rpcResult(data: BoardFixtureData, method: string, params?: Record<string, unknown>): unknown {
     switch (method) {
         case "list":
         case "board_tasks":
-            return tasks
+            return data.tasks
         case "status":
-            return status
+            return data.status
         case "show":
-            return tasks.find((task) => task.id === params?.id) ?? tasks[0]
+            return data.tasks.find((task) => task.id === params?.id) ?? data.tasks[0]
         case "loop_status":
             return loopState
         case "stats":
-            return stats
+            return data.stats
         case "quota":
             return quota
         case "sync_status":
@@ -281,10 +342,11 @@ function workflowStats(list: BoardTask[]): Stats {
 }
 
 /** Owned deterministic board data port used by the real terminal host fixture. */
-export function createBoardDataPort(): BoardDataPort {
+export function createBoardDataPort(options: BoardDataPortOptions = {}): BoardDataPort {
+    const data = fixtureData(options.state ?? "populated")
     return {
         call(method, params) {
-            return rpcResult(method, params)
+            return rpcResult(data, method, params)
         },
         ensure() {
             return { initialized: true }

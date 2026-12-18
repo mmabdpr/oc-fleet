@@ -49,11 +49,12 @@ export type DesktopGuiHost = {
     attribute(key: string, name: string): Promise<string | null>
     rect(key: string): Promise<DesktopGuiPoint & { width: number; height: number }>
     cardOrder(columnId: string): Promise<string[]>
+    evaluate<T>(expression: string): Promise<T>
+    screenshot(): Promise<string>
     pressKey(key: string): Promise<void>
     releaseKey(key: string): Promise<void>
     clickKey(key: string): Promise<void>
     typeText(text: string): Promise<void>
-    screenshot(): Promise<string>
     close(): Promise<void>
 }
 
@@ -89,8 +90,9 @@ export function findChromeExecutable(
     env: Record<string, string | undefined> = process.env,
     exists: (path: string) => boolean = existsSync,
 ): string | undefined {
-    const override = env.OPENCODE_GUI_BROWSER
-    if (override && exists(override)) return override
+    for (const override of [env.OPENCODE_GUI_BROWSER, env.CHROME_PATH]) {
+        if (override && exists(override)) return override
+    }
     for (const candidate of CHROME_CANDIDATES[platform] ?? []) {
         if (exists(candidate)) return candidate
     }
@@ -282,7 +284,7 @@ export async function launchChromeGuiHost(options: ChromeHostOptions = {}): Prom
     const executable = options.executable ?? findChromeExecutable(platform, env, options.exists)
     if (!executable) {
         throw new DesktopGuiHostUnavailableError(
-            "no Chrome or Chromium executable found; set OPENCODE_GUI_BROWSER to the browser executable",
+            "no Chrome or Chromium executable found; set OPENCODE_GUI_BROWSER or CHROME_PATH to the browser executable",
         )
     }
     const timeoutMs = options.timeoutMs ?? DEFAULT_LAUNCH_TIMEOUT_MS
@@ -474,6 +476,22 @@ export async function launchChromeGuiHost(options: ChromeHostOptions = {}): Prom
                     `(() => { const col = document.querySelector(${JSON.stringify(selectorFor(`fleet-column-${columnId}`))}); if (!col) return []; return Array.from(col.querySelectorAll("[data-key]")).map((el) => el.getAttribute("data-key") || "").filter((key) => /^fleet-card-T-\\d+$/.test(key)).map((key) => key.slice("fleet-card-".length)); })()`,
                 )
             },
+            async evaluate<T>(expression: string) {
+                return evaluate<T>(expression)
+            },
+            async screenshot() {
+                const size = await evaluate<{ width: number; height: number }>(
+                    "({ width: Math.max(document.documentElement.scrollWidth, document.documentElement.clientWidth), height: Math.max(document.documentElement.scrollHeight, document.documentElement.clientHeight) })",
+                )
+                const result = await send("Page.captureScreenshot", {
+                    format: "png",
+                    captureBeyondViewport: true,
+                    clip: { x: 0, y: 0, width: size.width, height: size.height, scale: 1 },
+                })
+                const data = result.data
+                if (typeof data !== "string") throw new Error("browser screenshot failed")
+                return data
+            },
             async pressKey(key) {
                 const point = await center(key)
                 await mouse("mouseMoved", point, { button: "none", buttons: 0 })
@@ -491,10 +509,6 @@ export async function launchChromeGuiHost(options: ChromeHostOptions = {}): Prom
             },
             async typeText(text) {
                 await send("Input.insertText", { text })
-            },
-            async screenshot() {
-                const result = await send("Page.captureScreenshot", { format: "png" })
-                return result.data as string
             },
             async close() {
                 await cleanup()

@@ -18,9 +18,12 @@
     const panelHeight = Number(params.get("height")) > 0 ? Number(params.get("height")) : 800
     const promptAnswer = params.get("prompt") || ""
     const root = document.getElementById("host")
+    const placementParam = params.get("placement") === "mobile" ? "mobile" : "side"
+    const fixtureState = params.get("state") || "populated"
+    const brokenLayout = params.get("layout") === "broken"
     const state = {
         panelOpen: false,
-        panelPlacement: "side",
+        panelPlacement: placementParam,
         panelSessionId: "",
         panelDirectory: "/workspace",
         dialog: null,
@@ -43,38 +46,78 @@
 
     function applyLayoutProps(el, props) {
         if (!props) return
-        if (props.w !== undefined) {
-            el.dataset.w = String(props.w)
-            el.style.boxSizing = "border-box"
-            if (props.w === "full") {
-                el.style.width = "100%"
-            } else if (typeof props.w === "number") {
-                el.style.width = `${props.w}px`
-                el.style.flex = `0 0 ${props.w}px`
-            } else {
-                el.style.width = String(props.w)
-            }
-        }
-        if (props.pad !== undefined) {
-            el.dataset.pad = String(props.pad)
-            el.style.padding = `${props.pad}px`
-        }
-        if (props.gap !== undefined) {
-            el.dataset.gap = String(props.gap)
-            el.style.gap = `${props.gap}px`
-        }
-        if (props.wrap !== undefined) {
-            el.dataset.wrap = String(props.wrap)
-            if (props.wrap) el.style.flexWrap = "wrap"
-        }
+        if (props.w !== undefined) el.dataset.w = String(props.w)
+        if (props.pad !== undefined) el.dataset.pad = String(props.pad)
+        if (props.gap !== undefined) el.dataset.gap = String(props.gap)
+        if (props.wrap !== undefined) el.dataset.wrap = String(props.wrap)
         if (props.disabled !== undefined) el.dataset.disabled = String(Boolean(props.disabled))
     }
 
-    function makeNode(tag, props, children) {
+    const TEXT_COLORS = {
+        "text-base": "#e6e6e6",
+        "text-weak": "#9aa0a6",
+        "status-danger": "#f87171",
+    }
+
+    function styleWidth(value) {
+        if (value === "full") return "100%"
+        if (typeof value === "number" && Number.isFinite(value)) return `${value}px`
+        if (typeof value === "string" && /^\d+(?:\.\d+)?%$/.test(value)) return value
+        return undefined
+    }
+
+    function applyLayout(el, props, kind) {
+        const p = props || {}
+        const s = el.style
+        s.boxSizing = "border-box"
+        s.minWidth = typeof p.minW === "number" ? `${p.minW}px` : "auto"
+        s.flexShrink = p.shrink ? "1" : "0"
+        const width = styleWidth(p.w)
+        if (width !== undefined) s.width = width
+        if (typeof p.grow === "number") s.flexGrow = String(p.grow)
+        if (p.h === "full") s.height = "100%"
+        else if (typeof p.h === "number" && Number.isFinite(p.h)) s.height = `${p.h}px`
+        if (kind === "row" || kind === "col") {
+            s.display = "flex"
+            s.flexDirection = kind === "row" ? "row" : "column"
+            if (typeof p.gap === "number") s.gap = `${p.gap}px`
+            if (typeof p.pad === "number") s.padding = `${p.pad}px`
+            if (p.border) s.border = "1px solid #444"
+            if (typeof p.radius === "number") s.borderRadius = `${p.radius}px`
+            if (p.clip) s.overflow = "hidden"
+            if (p.scrollY) s.overflowY = "auto"
+            if (p.wrap) s.flexWrap = "wrap"
+            if (typeof p.align === "string") {
+                s.alignItems = p.align === "center" ? "center" : p.align === "start" ? "flex-start" : p.align === "end" ? "flex-end" : p.align
+            }
+        }
+        if (kind === "text") {
+            s.whiteSpace = p.wrap ? "normal" : "nowrap"
+            s.overflowWrap = p.wrap ? "anywhere" : "normal"
+            s.fontSize = `${typeof p.size === "number" ? p.size : 12}px`
+            s.fontWeight = p.weight ? String(p.weight) : "400"
+            s.color = TEXT_COLORS[p.color] || "#d0d0d0"
+            if (typeof p.textAlign === "string") s.textAlign = p.textAlign
+        }
+        if (kind === "button") {
+            s.fontSize = p.size === "small" ? "12px" : "13px"
+            s.padding = "4px 8px"
+            s.border = "1px solid #555"
+            s.borderRadius = "4px"
+            s.background = p.variant === "ghost" ? "transparent" : "#24364a"
+            s.color = "#e6e6e6"
+            s.fontFamily = "inherit"
+            if (p.pressed) s.background = "#2b4a6f"
+            if (p.loading) s.opacity = "0.65"
+        }
+    }
+
+    function makeNode(tag, props, children, kind) {
         const el = document.createElement(tag)
         if (props && props.key) el.dataset.key = props.key
         if (props && props.role) el.dataset.role = props.role
         applyLayoutProps(el, props)
+        applyLayout(el, props, kind)
         for (const child of children || []) {
             if (child === null || child === undefined || child === false) continue
             if (Array.isArray(child)) {
@@ -101,18 +144,21 @@
 
     const ui = {
         text(content, props) {
-            return makeNode("span", { ...(props || {}), role: "text" }, [String(content ?? "")])
+            return makeNode("span", { ...(props || {}), role: "text" }, [String(content ?? "")], "text")
         },
         row(props, children) {
-            return makeNode("div", { ...(props || {}), role: "row" }, children)
+            return makeNode("div", { ...(props || {}), role: "row" }, children, "row")
         },
         col(props, children) {
-            return makeNode("div", { ...(props || {}), role: "col" }, children)
+            return makeNode("div", { ...(props || {}), role: "col" }, children, "col")
         },
         button(props) {
-            const el = makeNode("button", { ...(props || {}), role: "button" }, [
-                String(props && props.text ? props.text : ""),
-            ])
+            const el = makeNode(
+                "button",
+                { ...(props || {}), role: "button" },
+                [String(props && props.text ? props.text : "")],
+                "button",
+            )
             el.type = "button"
             if (props && props.disabled) el.disabled = true
             if (props && props.pressed !== undefined) el.setAttribute("aria-pressed", String(props.pressed))
@@ -203,7 +249,7 @@
 
     function openPanel(placement, sessionId) {
         state.panelOpen = true
-        state.panelPlacement = placement || "side"
+        state.panelPlacement = placementParam === "mobile" ? "mobile" : placement || "side"
         const routed = state.routedSession
         state.panelSessionId = sessionId || (routed && routed.id) || "ses_main"
         state.panelDirectory = (routed && routed.directory) || "/workspace"
@@ -256,7 +302,7 @@
         if (state.dialog && dialogSpec && state.dialog.id === dialogSpec.id) {
             const hostDialog = document.createElement("div")
             hostDialog.dataset.key = `host-dialog-${state.dialog.id}`
-            hostDialog.style.width = "623px"
+            hostDialog.style.width = `${panelWidth}px`
             hostDialog.style.boxSizing = "border-box"
             hostDialog.style.padding = "0"
             hostDialog.style.border = "0"
@@ -408,12 +454,35 @@
             modal.appendChild(confirm)
             shell.appendChild(modal)
         }
+        if (brokenLayout) applyBrokenLayout(shell)
         root.replaceChildren(shell)
+    }
+
+    function applyBrokenLayout(container) {
+        const panel = container.querySelector('[data-key="fleet-panel"]')
+        if (panel) panel.style.overflow = "visible"
+        const columns = container.querySelector('[data-key="fleet-columns"]')
+        if (columns) columns.style.flexWrap = "nowrap"
+        for (const el of container.querySelectorAll('[data-key^="fleet-column-"]')) {
+            const key = el.dataset.key || ""
+            if (/^fleet-column-[a-z]+$/.test(key)) {
+                el.style.width = "400px"
+                el.style.flexShrink = "0"
+            }
+        }
+        for (const el of container.querySelectorAll('[data-key^="fleet-card-title-"]')) {
+            el.style.whiteSpace = "nowrap"
+            el.style.width = "500px"
+        }
     }
 
     const services = {
         Server: {
             async RpcAsync(rpcId, method, input) {
+                if (fixtureState === "loading") return new Promise(() => {})
+                if (fixtureState === "error") {
+                    return { ok: false, status: 503, json: { error: "board unavailable" }, text: "", error: "" }
+                }
                 const res = await fetch(`/api/rpc/${encodeURIComponent(rpcId)}/${encodeURIComponent(method)}`, {
                     method: "POST",
                     headers: { "content-type": "application/json" },

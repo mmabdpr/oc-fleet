@@ -130,7 +130,12 @@ function createLocalHost(): HostLocal {
     }
 }
 
-function HarnessApp(props: { renderer: CliRenderer; cols: number; rows: number; port: BoardDataPort }) {
+function HarnessApp(props: {
+    renderer: CliRenderer
+    cols: number
+    rows: number
+    fetchImpl: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
+}) {
     const dialog = useDialog()
     const toast = useToast()
     const keymap = Keymap.use()
@@ -143,7 +148,7 @@ function HarnessApp(props: { renderer: CliRenderer; cols: number; rows: number; 
     const routeHost = createRouteHost()
     const client = OpenCode.make({
         baseUrl: "http://tui-host.test",
-        fetch: createBoardFetch(props.port),
+        fetch: props.fetchImpl,
     })
     const themesHost: HostThemes = {
         get current() {
@@ -334,11 +339,26 @@ async function main() {
         writeFileSync(temporary, JSON.stringify(snapshot))
         renameSync(temporary, statePath)
     }
-    // Interaction suites keep the read-only deterministic port; workflow
-    // scenarios opt into the mutable isolated port through a snapshot path.
+    // Interaction and visual suites keep the read-only deterministic port;
+    // workflow scenarios opt into the mutable isolated port through a snapshot path.
     const workflowPort = statePath ? createWorkflowBoardPort(persistSnapshot) : undefined
     if (workflowPort) persistSnapshot(workflowPort.snapshot())
-    const port: BoardDataPort = workflowPort ?? createBoardDataPort()
+    const fixtureState = process.env.TUI_HOST_STATE ?? "populated"
+    const port: BoardDataPort =
+        workflowPort ??
+        createBoardDataPort({
+            state: fixtureState === "empty" ? "empty" : fixtureState === "blocked" ? "blocked" : "populated",
+        })
+    const fetchImpl =
+        fixtureState === "loading"
+            ? () => new Promise<Response>(() => {})
+            : fixtureState === "error"
+              ? async () =>
+                    new Response(JSON.stringify({ error: { message: "board unavailable" } }), {
+                        status: 503,
+                        headers: { "content-type": "application/json" },
+                    })
+              : createBoardFetch(port)
     await render(
         () => (
             <ConfigProvider config={config}>
@@ -348,7 +368,7 @@ async function main() {
                             <ClipboardProvider value={clipboard}>
                                 <DialogProvider>
                                     <PanelProvider>
-                                        <HarnessApp renderer={renderer} cols={cols} rows={rows} port={port} />
+                                        <HarnessApp renderer={renderer} cols={cols} rows={rows} fetchImpl={fetchImpl} />
                                     </PanelProvider>
                                 </DialogProvider>
                             </ClipboardProvider>

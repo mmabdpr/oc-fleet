@@ -1,0 +1,7 @@
+                                        [ host panel: fullscreen ]
+
+   ┌──────────────────────────────────────────────────────────┐
+   │                                                          │
+   │ Fleet board  [ view: popup ]  [ close ]                  │
+   └─click─also─works─·─wheel─scrolls─────────────────────────┘
+   /fleet maintenance · /fleet boardsync  [ close ]

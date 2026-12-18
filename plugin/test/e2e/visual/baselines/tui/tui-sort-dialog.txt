@@ -1,0 +1,43 @@
+                                                                                                                                [ host panel: panel ]
+ Fleet board  [ view: panel ]  [ close ]  /repo
+
+
+ [ tick ]  [ pause ]
+
+ distribution ██▁▁▁▁▁   ready 3 · review 0 · blocked 0
+   Ready     ██████░░░░░░ 3
+   Review    ░░░░░░░░░░░░ 0
+   Blocked   ░░░░░░░░░░░░ 0
+   Cancelled ░░░░░░░░░░░░ 0
+ quota healthy
+ capacity unknown                                Sort backlog                                     esc
+ needs tick: no
+                                                 Search
+ [ refresh ] [ actions ] [ filter ] [ fleet a
+                                                 Default order
+ ┌────────────────────────────────┐ ┌────────    Priority                                                 ┌────────────────────────────────┐ ┌───────
+ │ Backlog            ↓ Changed 3 │ │ Ready      Created time                                             │ Review             ↓ Changed 0 │ │ Blocke
+ │┌──────────────────────────────┐│ │┌───────┃ ▪ Last changed                                             │ —                              │ │ —
+ ││ T-0102  Backlog beta         ││ ││ T-0202    Title                                                    │                                │ │
+ ││ P30 · S/standard             ││ ││ P30 ·     Size                                                     │                                │ │
+ ││ backlog                      ││ ││ ready                                                              │                                │ │
+ │└──────────────────────────────┘│ │└──────────────────────────────┘│ │                                │ │                                │ │
+ │┌──────────────────────────────┐│ │┌──────────────────────────────┐│ │                                │ │                                │ │
+ ││ T-0103  Backlog gamma        ││ ││ T-0203  Ready gamma          ││ │                                │ │                                │ │
+ ││ P20 · S/standard             ││ ││ P20 · S/standard             ││ │                                │ │                                │ │
+ ││ backlog                      ││ ││ ready                        ││ │                                │ │                                │ │
+ │└──────────────────────────────┘│ │└──────────────────────────────┘│ │                                │ │                                │ │
+ │┌──────────────────────────────┐│ │┌──────────────────────────────┐│ │                                │ │                                │ │
+ ││ T-0101  Backlog alpha        ││ ││ T-0201  Ready alpha          ││ │                                │ │                                │ │
+ ││ P10 · S/standard             ││ ││ P10 · S/standard             ││ │                                │ │                                │ │
+ ││ backlog                      ││ ││ ready                        ││ │                                │ │                                │ │
+ │└──────────────────────────────┘│ │└──────────────────────────────┘│ │                                │ │                                │ │
+ └────────────────────────────────┘ └────────────────────────────────┘ └────────────────────────────────┘ └────────────────────────────────┘ └───────
+
+
+
+
+
+ ██████████████████████████████████████████████████████████████████████████████▌
+
+ ↑↓ task · ←→ lane · enter open  a actions · r refresh · / filter  v view · esc close  click also works · wheel scrolls
