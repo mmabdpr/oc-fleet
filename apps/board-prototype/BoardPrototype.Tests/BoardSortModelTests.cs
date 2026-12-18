@@ -112,6 +112,64 @@ public sealed class BoardSortModelTests
     }
 
     // Test kind: state-based unit/microtest.
+    [Theory]
+    [InlineData("backlog", "Sort Backlog")]
+    [InlineData("ready", "Sort Ready")]
+    [InlineData("doing", "Sort Doing")]
+    [InlineData("review", "Sort Review")]
+    [InlineData("blocked", "Sort Blocked")]
+    [InlineData("done", "Sort Done")]
+    [InlineData("cancelled", "Sort Cancelled")]
+    [InlineData("archived", "Sort Archived")]
+    [InlineData("all", "Sort All")]
+    [InlineData("customlane", "Sort Customlane")]
+    [InlineData("Custom Lane", "Sort Custom Lane")]
+    [InlineData("", "Sort ")]
+    public void DialogTitleUsesTheSharedColumnTitlesAndFallback(string column, string expected)
+    {
+        // Arrange
+        var expectedTitle = expected;
+
+        // Act
+        var title = BoardSortModel.DialogTitle(column);
+
+        // Assert
+        Assert.Equal(expectedTitle, title);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Theory]
+    [InlineData("asc", "Asc ↑")]
+    [InlineData("desc", "Desc ↓")]
+    public void DirectionHintUsesTheSharedLabels(string direction, string expected)
+    {
+        // Arrange
+        var expectedHint = expected;
+
+        // Act
+        var hint = BoardSortModel.DirectionHint(direction);
+
+        // Assert
+        Assert.Equal(expectedHint, hint);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Theory]
+    [InlineData(true, "Link sorts: on")]
+    [InlineData(false, "Link sorts: off")]
+    public void LinkSortsLabelUsesTheSharedLabels(bool sync, string expected)
+    {
+        // Arrange
+        var expectedLabel = expected;
+
+        // Act
+        var label = BoardSortModel.LinkSortsLabel(sync);
+
+        // Assert
+        Assert.Equal(expectedLabel, label);
+    }
+
+    // Test kind: state-based unit/microtest.
     [Fact]
     public void ApplyRejectsNullState()
     {

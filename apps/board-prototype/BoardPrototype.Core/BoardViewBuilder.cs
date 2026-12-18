@@ -44,7 +44,7 @@ public static class BoardViewBuilder
             snapshot.Summary,
             footer,
             SortSummary(sort),
-            sort.Sync ? "Sync: on" : "Sync: off",
+            BoardSortModel.LinkSortsLabel(sort.Sync),
             sort.Sync,
             filterQuery,
             hasFilter,
@@ -62,6 +62,10 @@ public static class BoardViewBuilder
         var visible = BoardFilter.Cards(column.Cards, filter);
         var sorted = BoardSortModel.SortCards(visible, effective);
         var selectedKey = effective?.Key ?? BoardSortModel.DefaultChoice;
+        var sortLabel = effective is null ? "Sort" : BoardSortModel.Label(effective.Key);
+        var directionHint = effective is null
+            ? string.Empty
+            : BoardSortModel.DirectionHint(effective.Direction);
         var options = BoardSortModel.ChoicesFor(column.Key)
             .Select(choice => new BoardSortOptionView(
                 choice.Key,
@@ -73,8 +77,9 @@ public static class BoardViewBuilder
             column.Key,
             column.Label,
             sorted.Count,
-            BoardSortModel.ShortLabel(selectedKey),
-            effective is null ? "↕" : DirectionGlyph(effective.Direction),
+            BoardSortModel.DialogTitle(column.Key),
+            sortLabel,
+            directionHint,
             options,
             sorted.Select(Card).ToArray());
     }
@@ -118,14 +123,11 @@ public static class BoardViewBuilder
     {
         if (sort.Active is null)
         {
-            return "Sort: default order";
+            return $"Sort: {BoardSortModel.Label(BoardSortModel.DefaultChoice)}";
         }
 
-        return $"Sort: {BoardSortModel.Label(sort.Active.Key)} {DirectionGlyph(sort.Active.Direction)}";
+        return $"Sort: {BoardSortModel.Label(sort.Active.Key)} {BoardSortModel.DirectionHint(sort.Active.Direction)}";
     }
-
-    private static string DirectionGlyph(string direction) =>
-        direction == "desc" ? "↓" : "↑";
 
     private static string CardLabel(int count) => count == 1 ? "card" : "cards";
 
@@ -138,8 +140,8 @@ public static class BoardViewBuilder
         var fields = new[]
         {
             new BoardDetailFieldView("Priority", $"P{detail.Priority.ToString(CultureInfo.InvariantCulture)}"),
-            new BoardDetailFieldView("Size", detail.Size),
-            new BoardDetailFieldView("Risk", detail.Risk),
+            new BoardDetailFieldView("Size", ValueOrDash(detail.Size)),
+            new BoardDetailFieldView("Risk", ValueOrDash(detail.Risk)),
             new BoardDetailFieldView("Parent", ValueOrDash(detail.ParentId)),
             new BoardDetailFieldView("Owner", ValueOrDash(detail.Owner)),
             new BoardDetailFieldView("Lease", FormatWhen(detail.LeaseUntil)),
@@ -147,9 +149,18 @@ public static class BoardViewBuilder
             new BoardDetailFieldView("Updated", FormatWhen(detail.UpdatedAt)),
             new BoardDetailFieldView("Completed", FormatWhen(detail.CompletedAt)),
             new BoardDetailFieldView("Integrated", FormatWhen(detail.IntegratedAt)),
-            new BoardDetailFieldView("Sync", ValueOrDash(detail.SyncReference)),
+            new BoardDetailFieldView("Head", HeadValue(detail.HeadSha)),
             new BoardDetailFieldView("Branch", ValueOrDash(detail.Branch)),
+            new BoardDetailFieldView("Touches", ValueOrDash(string.Join(", ", detail.Touches))),
             new BoardDetailFieldView("Attempts", detail.Attempts.ToString(CultureInfo.InvariantCulture)),
+            new BoardDetailFieldView("Remote reference", ValueOrDash(detail.SyncReference)),
+        };
+        var metaGroups = new[]
+        {
+            new BoardDetailMetaGroupView("task", "Task", fields[..6]),
+            new BoardDetailMetaGroupView("timeline", "Timeline", fields[6..10]),
+            new BoardDetailMetaGroupView("code", "Code", fields[10..13]),
+            new BoardDetailMetaGroupView("tracking", "Tracking", fields[13..]),
         };
 
         var sections = new List<BoardDetailSectionView>();
@@ -260,7 +271,13 @@ public static class BoardViewBuilder
                     .ToArray()));
         }
 
-        return new BoardTaskDetailView(detail.Id, detail.Status, detail.Title, fields, sections);
+        return new BoardTaskDetailView(detail.Id, detail.Status, detail.Title, metaGroups, sections);
+    }
+
+    private static string HeadValue(string? headSha)
+    {
+        var value = ValueOrDash(headSha);
+        return value.Length <= 16 ? value : string.Concat(value.AsSpan(0, 15), "…");
     }
 
     private static IReadOnlyList<string> DeliveryLines(BoardDeliverySnapshot delivery)

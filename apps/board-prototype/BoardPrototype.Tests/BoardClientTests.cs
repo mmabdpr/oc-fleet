@@ -166,11 +166,12 @@ public sealed class BoardClientTests
 
         // Assert
         Assert.True(view.SyncEnabled);
-        Assert.Equal("Sort: Completed ↑", view.SortSummary);
+        Assert.Equal("Sort: Completed Asc ↑", view.SortSummary);
+        Assert.Equal(["Sort Doing", "Sort Ready", "Sort Review"], view.Columns.Select(column => column.SortDialogTitle));
         Assert.All(view.Columns, column =>
         {
-            Assert.Equal("Done", column.SortShortLabel);
-            Assert.Equal("↑", column.SortGlyph);
+            Assert.Equal("Completed", column.SortLabel);
+            Assert.Equal("Asc ↑", column.SortDirectionHint);
         });
     }
 
@@ -186,11 +187,11 @@ public sealed class BoardClientTests
         var view = client.ChooseSharedSort("default");
 
         // Assert
-        Assert.Equal("Sort: default order", view.SortSummary);
+        Assert.Equal("Sort: Default order", view.SortSummary);
         Assert.All(view.Columns, column =>
         {
-            Assert.Equal("Sort", column.SortShortLabel);
-            Assert.Equal("↕", column.SortGlyph);
+            Assert.Equal("Sort", column.SortLabel);
+            Assert.Equal(string.Empty, column.SortDirectionHint);
         });
     }
 
@@ -205,7 +206,7 @@ public sealed class BoardClientTests
         var view = client.ChooseSort("doing", "priority", "asc");
 
         // Assert
-        Assert.Equal("Sort: Priority ↑", view.SortSummary);
+        Assert.Equal("Sort: Priority Asc ↑", view.SortSummary);
         Assert.Equal(["sample-task-02", "sample-task-01"], view.Columns[0].Cards.Select(card => card.Id));
     }
 
@@ -221,7 +222,7 @@ public sealed class BoardClientTests
         var view = client.ChooseSort("doing", "default");
 
         // Assert
-        Assert.Equal("Sort: default order", view.SortSummary);
+        Assert.Equal("Sort: Default order", view.SortSummary);
         Assert.Equal(["sample-task-01", "sample-task-02"], view.Columns[0].Cards.Select(card => card.Id));
     }
 
@@ -236,7 +237,7 @@ public sealed class BoardClientTests
         var view = client.ChooseSort("doing", "title");
 
         // Assert
-        Assert.Equal("Sort: Title ↑", view.SortSummary);
+        Assert.Equal("Sort: Title Asc ↑", view.SortSummary);
         Assert.Equal(["sample-task-01", "sample-task-02"], view.Columns[0].Cards.Select(card => card.Id));
     }
 
@@ -251,7 +252,7 @@ public sealed class BoardClientTests
         var view = client.FlipSort("doing");
 
         // Assert
-        Assert.Equal("Sort: Last changed ↑", view.SortSummary);
+        Assert.Equal("Sort: Last changed Asc ↑", view.SortSummary);
         Assert.Equal(["sample-task-02", "sample-task-01"], view.Columns[0].Cards.Select(card => card.Id));
     }
 
@@ -267,7 +268,7 @@ public sealed class BoardClientTests
 
         // Assert
         Assert.False(view.SyncEnabled);
-        Assert.Equal("Sync: off", view.SyncLabel);
+        Assert.Equal("Link sorts: off", view.SyncLabel);
     }
 
     // Test kind: collaboration test.
@@ -602,6 +603,8 @@ public sealed class BoardClientTests
             null,
             null,
             null,
+            null,
+            [],
             0,
             null,
             string.Empty,

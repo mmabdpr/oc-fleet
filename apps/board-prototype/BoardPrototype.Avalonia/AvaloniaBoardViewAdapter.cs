@@ -220,7 +220,7 @@ internal static class AvaloniaBoardViewAdapter
         var combo = new ComboBox
         {
             ItemsSource = options.Select(option => option.Label).ToArray(),
-            Width = 114,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
             FontSize = 11,
             Padding = new Thickness(6, 2),
             Tag = "sort-choice:" + column.AccentKey,
@@ -246,10 +246,14 @@ internal static class AvaloniaBoardViewAdapter
 
             actions.ChooseSort(column.AccentKey, options[index].Key);
         };
+        ToolTip.SetTip(combo, column.SortDialogTitle);
         var direction = new Button
         {
-            Content = column.SortShortLabel + " " + column.SortGlyph,
-            Width = 72,
+            Content = column.SortDirectionHint.Length == 0
+                ? column.SortLabel
+                : column.SortLabel + " " + column.SortDirectionHint,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
             FontSize = 11,
             Padding = new Thickness(2, 2),
             Tag = "sort-direction:" + column.AccentKey,
@@ -257,7 +261,7 @@ internal static class AvaloniaBoardViewAdapter
         direction.Click += (_, _) => actions.FlipSort(column.AccentKey);
         var sortRow = new StackPanel
         {
-            Orientation = Orientation.Horizontal,
+            Orientation = Orientation.Vertical,
             Spacing = 4,
             Children = { combo, direction },
         };
@@ -400,29 +404,40 @@ internal static class AvaloniaBoardViewAdapter
             TextWrapping = TextWrapping.Wrap,
         });
 
-        foreach (var field in detail.Fields)
+        foreach (var group in detail.MetaGroups)
         {
-            var row = new Grid
+            stack.Children.Add(new TextBlock
             {
-                ColumnDefinitions = new ColumnDefinitions("88,*"),
-            };
-            var label = new TextBlock
-            {
-                Text = field.Label,
-                FontSize = 11,
+                Text = group.Title,
+                Tag = "detail-meta-group:" + group.Key,
+                FontSize = 12,
+                FontWeight = FontWeight.SemiBold,
                 Foreground = Muted,
-            };
-            var value = new TextBlock
+            });
+            foreach (var field in group.Fields)
             {
-                Text = field.Value,
-                FontSize = 11,
-                Foreground = Text,
-                TextWrapping = TextWrapping.Wrap,
-            };
-            row.Children.Add(label);
-            row.Children.Add(value);
-            Grid.SetColumn(value, 1);
-            stack.Children.Add(row);
+                var row = new Grid
+                {
+                    ColumnDefinitions = new ColumnDefinitions("108,*"),
+                };
+                var label = new TextBlock
+                {
+                    Text = field.Label,
+                    FontSize = 11,
+                    Foreground = Muted,
+                };
+                var value = new TextBlock
+                {
+                    Text = field.Value,
+                    FontSize = 11,
+                    Foreground = Text,
+                    TextWrapping = TextWrapping.Wrap,
+                };
+                row.Children.Add(label);
+                row.Children.Add(value);
+                Grid.SetColumn(value, 1);
+                stack.Children.Add(row);
+            }
         }
 
         foreach (var section in detail.Sections)
