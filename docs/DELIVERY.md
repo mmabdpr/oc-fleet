@@ -11,8 +11,10 @@ task body or acceptance text.
 ## What is public
 
 The request title is a Conventional Commit subject derived from the task title,
-with the linked remote issue reference when board sync has one. The body always
-contains these sections:
+with the linked remote issue reference when board sync has one. Ordinary product
+words such as board, fleet, worktree, and kanban are allowed when they describe
+the change; never replace descriptive words with placeholders such as
+`[redacted]`. The body always contains these sections:
 
 - **Summary**: the same sanitized product summary used for the title.
 - **Changes**: the repository-relative paths recorded in the task's `touches`.
@@ -28,8 +30,9 @@ The following stay in the ignored board state and are not copied into request
 text:
 
 - the task body and acceptance criteria;
-- session identifiers and lease, checkpoint, task, board, or worktree metadata;
-- branch names and local worktree paths;
+- session identifiers and lease or checkpoint metadata;
+- task IDs (such as `T-0042`), `board-7` and `fleet-12` identifiers, `fleet/`
+  branch names, and `.fleet` or local worktree paths;
 - local provider and model identifiers from the gitignored `.fleet/config.json`.
 
 Public text uses role placeholders such as primary, secondary, fallback, worker,
@@ -48,15 +51,20 @@ the provider command runs. It redacts, and then fails closed with
 - absolute home, temporary, workspace, application, library, system, Windows
   drive, and UNC paths;
 - session identifiers and session-id labels;
-- task, board, branch, worktree, kanban, checkpoint, and lease metadata;
+- task, board, and fleet identifiers (such as `T-0042`, `task-12`, `board-7`,
+  and `fleet-12`) and `fleet/` branch names;
 - `.fleet` paths.
 
 The sanitizer is not a general-purpose secret scanner. It recognizes the
 identifier and path shapes listed above, plus the model values in the local
 config. Repository-relative source and documentation paths are preserved so the
-Changes section stays useful, and prose that does not match a covered shape is
-published unchanged. Keep credentials and private details out of task titles and
-touched paths rather than relying on pattern matching.
+Changes section stays useful; a path that merely contains a fleet component (for
+example `docs/fleet/guide.md`) is preserved, while a token that begins with the
+`fleet/` branch prefix is redacted. Prose that does not match a covered shape is
+published unchanged, so ordinary product words such as board, fleet, worktree,
+and kanban are never turned into placeholders. Keep credentials and private
+details out of task titles and touched paths rather than relying on pattern
+matching.
 
 If the local config exists but cannot be read or parsed, delivery stops with
 `delivery_unsafe`; an unknown model value is never published.

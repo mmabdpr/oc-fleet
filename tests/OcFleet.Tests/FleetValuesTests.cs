@@ -175,18 +175,28 @@ public sealed class FleetValuesTests
         Assert.False(FleetValues.TouchesOverlap(emptyLeft, ["src"]));
     }
 
-    [Fact]
-    public void CommitSubjectStripsInternalIdentifiers()
+    [Theory]
+    [InlineData("T-0012: feat(core): add thing", "feat(core): add thing")]
+    [InlineData("T-0012: fleet board sync", "chore: fleet board sync")]
+    [InlineData("fleet task T-12 board worktree kanban sync", "chore: fleet task board worktree kanban sync")]
+    [InlineData("T-0012: fix: handle UTF-8 and SHA-256 output", "fix: handle UTF-8 and SHA-256 output")]
+    [InlineData("Add support for", "chore: Add support")]
+    [InlineData("---::: ", "chore: update repository")]
+    [InlineData(null, "chore: update repository")]
+    [InlineData("fix: keep this", "fix: keep this")]
+    [InlineData("Fix: uppercase", "Fix: uppercase")]
+    [InlineData("random words", "chore: random words")]
+    public void CommitSubjectStripsTaskIdentifiersAndKeepsDescriptiveWords(string? title, string expected)
     {
-        Assert.Equal("feat(core): add thing", FleetValues.CommitSubject("T-0012: feat(core): add thing"));
-        Assert.Equal("chore: sync", FleetValues.CommitSubject("T-0012: fleet board sync"));
-        Assert.Equal("chore: task sync", FleetValues.CommitSubject("fleet task T-12 board worktree kanban sync"));
-        Assert.Equal("chore: Add support", FleetValues.CommitSubject("Add support for"));
-        Assert.Equal("chore: update repository", FleetValues.CommitSubject("---::: "));
-        Assert.Equal("chore: update repository", FleetValues.CommitSubject(null!));
-        Assert.Equal("fix: keep this", FleetValues.CommitSubject("fix: keep this"));
-        Assert.Equal("Fix: uppercase", FleetValues.CommitSubject("Fix: uppercase"));
-        Assert.Equal("chore: random words", FleetValues.CommitSubject("random words"));
+        // Arrange
+        var input = title!;
+
+        // Act
+        var subject = FleetValues.CommitSubject(input);
+
+        // Assert
+        Assert.Equal(expected, subject);
+        Assert.DoesNotContain("[redacted]", subject, StringComparison.Ordinal);
     }
 
     [Fact]
