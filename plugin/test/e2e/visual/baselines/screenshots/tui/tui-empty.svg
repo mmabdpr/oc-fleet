@@ -43,6 +43,6 @@
 <text x="12" y="728" xml:space="preserve"></text>
 <text x="12" y="746" xml:space="preserve"> ██████████████████████████████████████████████████████████████████████████████▌</text>
 <text x="12" y="764" xml:space="preserve"></text>
-<text x="12" y="782" xml:space="preserve"> ↑↓ task · ←→ lane · enter open  a actions · r refresh · / filter  v view · esc close  click also works · wheel scrolls</text>
+<text x="12" y="782" xml:space="preserve"> ↑↓ task · ←→ lane · enter open · a actions  r refresh/check again · / filter · v view · esc close  /fleet maintenance · /fleet sync</text>
 </g>
 </svg>

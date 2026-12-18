@@ -131,6 +131,11 @@ export type DetailCommandPorts = {
     back(): void
     actions(): void
     scroll(delta: number): void
+    previousAttachment(): void
+    nextAttachment(): void
+    addAttachment(): void
+    openAttachment(): void
+    removeAttachment(): void
 }
 
 /** Keys active while a task detail is open. */
@@ -192,6 +197,41 @@ export function detailCommands(ports: DetailCommandPorts): TuiKeyCommand[] {
             bind: "pagedown",
             run: () => ports.scroll(8),
         },
+        {
+            id: "oc-fleet.detail.attachment-prev",
+            title: "Fleet: Previous attachment",
+            group: "Fleet",
+            bind: "[",
+            run: ports.previousAttachment,
+        },
+        {
+            id: "oc-fleet.detail.attachment-next",
+            title: "Fleet: Next attachment",
+            group: "Fleet",
+            bind: "]",
+            run: ports.nextAttachment,
+        },
+        {
+            id: "oc-fleet.detail.attachment-add",
+            title: "Fleet: Add attachment",
+            group: "Fleet",
+            bind: "u",
+            run: ports.addAttachment,
+        },
+        {
+            id: "oc-fleet.detail.attachment-open",
+            title: "Fleet: Open selected attachment",
+            group: "Fleet",
+            bind: "o",
+            run: ports.openAttachment,
+        },
+        {
+            id: "oc-fleet.detail.attachment-remove",
+            title: "Fleet: Remove selected attachment",
+            group: "Fleet",
+            bind: "x",
+            run: ports.removeAttachment,
+        },
     ]
 }
 
@@ -201,6 +241,13 @@ export type BoardCommandPorts = {
     open(): void
     actions(): void
     refresh(): void
+    tick(): void
+    togglePause(): void
+    sort(): void
+    direction(): void
+    sync(): void
+    loop(): void
+    coordinator(): void
     filter(): void
     close(): void
     toggleView(): void
@@ -258,6 +305,55 @@ export function boardCommands(ports: BoardCommandPorts): TuiKeyCommand[] {
             group: "Fleet",
             bind: "r",
             run: ports.refresh,
+        },
+        {
+            id: "oc-fleet.board.tick",
+            title: "Fleet: Run tick",
+            group: "Fleet",
+            bind: "t",
+            run: ports.tick,
+        },
+        {
+            id: "oc-fleet.board.pause",
+            title: "Fleet: Pause or resume auto ticks",
+            group: "Fleet",
+            bind: "p",
+            run: ports.togglePause,
+        },
+        {
+            id: "oc-fleet.board.sort",
+            title: "Fleet: Choose column sort",
+            group: "Fleet",
+            bind: "s",
+            run: ports.sort,
+        },
+        {
+            id: "oc-fleet.board.direction",
+            title: "Fleet: Flip column sort direction",
+            group: "Fleet",
+            bind: "d",
+            run: ports.direction,
+        },
+        {
+            id: "oc-fleet.board.sync",
+            title: "Fleet: Toggle sort sync",
+            group: "Fleet",
+            bind: "y",
+            run: ports.sync,
+        },
+        {
+            id: "oc-fleet.board.loop",
+            title: "Fleet: Open loop session",
+            group: "Fleet",
+            bind: "l",
+            run: ports.loop,
+        },
+        {
+            id: "oc-fleet.board.coordinator",
+            title: "Fleet: Open coordinator",
+            group: "Fleet",
+            bind: "c",
+            run: ports.coordinator,
         },
         {
             id: "oc-fleet.board.filter",

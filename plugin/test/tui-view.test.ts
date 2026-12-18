@@ -5,14 +5,17 @@ import { truncate } from "../src/tui-format.ts"
 import {
     attachmentLine,
     blockedRow,
+    CARD_CONTENT_WIDTH,
     capacityLine,
     childLine,
     columnScrollLeft,
+    cycleIndex,
     detailHeader,
     detailStatusLine,
     displayWidth,
     distributionLine,
     eventLine,
+    fieldRow,
     fitLine,
     headRow,
     laneRow,
@@ -24,7 +27,13 @@ import {
     pausedHeader,
     popupBoardLine,
     popupSize,
+    referenceFor,
     reviewLine,
+    scrollViewportHeight,
+    sectionHeading,
+    selectedCardScrollTop,
+    sortLaneFor,
+    taskCardHeight,
     taskCardMeta,
     taskFlagLine,
     throughputLine,
@@ -541,10 +550,34 @@ test("the popup size leaves room around the renderer viewport", () => {
     assert.deepEqual(size, { width: 92, height: 24 })
 })
 
-test("a narrow popup clamps to the minimum size", () => {
+test("a popup below the minimum size fills the viewport instead of clipping", () => {
     const size = popupSize(10, 10)
 
+    assert.deepEqual(size, { width: 10, height: 10 })
+})
+
+test("a popup just below the minimum keeps the viewport dimensions", () => {
+    const size = popupSize(39, 13)
+
+    assert.deepEqual(size, { width: 39, height: 13 })
+})
+
+test("a popup at the minimum keeps its borders inside the viewport", () => {
+    const size = popupSize(40, 14)
+
     assert.deepEqual(size, { width: 40, height: 14 })
+})
+
+test("a popup between the minimum and preferred size clamps to the minimum", () => {
+    const size = popupSize(45, 20)
+
+    assert.deepEqual(size, { width: 40, height: 14 })
+})
+
+test("a popup close to the minimum never exceeds the viewport margin", () => {
+    const size = popupSize(50, 20)
+
+    assert.deepEqual(size, { width: 42, height: 14 })
 })
 
 test("a wide popup clamps to the maximum size", () => {
@@ -577,16 +610,179 @@ test("a lane column left of the viewport scrolls back", () => {
     assert.equal(left, 34)
 })
 
-test("the card meta line includes size, risk, and owner", () => {
+test("the card meta line includes priority, size, risk, and owner", () => {
     const meta = taskCardMeta(task({ priority: 10, size: "S", risk: "standard", owner: "worker" }))
 
-    assert.equal(meta, "P10 · S/standard · @worker")
+    assert.equal(meta, "P10 · S · standard · @worker")
 })
 
 test("the card meta line omits an absent owner", () => {
     const meta = taskCardMeta(task({ priority: 10, size: "S", risk: "standard" }))
 
-    assert.equal(meta, "P10 · S/standard")
+    assert.equal(meta, "P10 · S · standard")
+})
+
+test("a card with a sync reference or pull request is taller", () => {
+    const synced = taskCardHeight(task({ sync_reference: "#7" }))
+    const pullRequest = taskCardHeight(task({ delivery: { pull_request_number: 9 } }))
+    const plain = taskCardHeight(task())
+
+    assert.deepEqual([synced, pullRequest, plain], [6, 6, 5])
+})
+
+test("an empty sync reference falls back to the pull request for the card reference and height", () => {
+    // Arrange
+    const linked = task({ sync_reference: "", delivery: { pull_request_number: 9 } })
+
+    // Act
+    const reference = referenceFor(linked)
+    const height = taskCardHeight(linked)
+
+    // Assert
+    assert.equal(reference, "PR #9")
+    assert.equal(height, 6)
+})
+
+test("a whitespace-only sync reference is treated as no reference", () => {
+    // Arrange
+    const blank = task({ sync_reference: " \t " })
+
+    // Act
+    const reference = referenceFor(blank)
+    const height = taskCardHeight(blank)
+
+    // Assert
+    assert.deepEqual([reference, height], ["", 5])
+})
+
+test("a whitespace-only sync reference falls back to the pull request", () => {
+    // Arrange
+    const linked = task({ sync_reference: " \n ", delivery: { pull_request_number: 12 } })
+
+    // Act
+    const reference = referenceFor(linked)
+    const height = taskCardHeight(linked)
+
+    // Assert
+    assert.deepEqual([reference, height], ["PR #12", 6])
+})
+
+test("an unknown selection leaves the card scroll alone", () => {
+    const top = selectedCardScrollTop([task()], "T-9999", 10, 0)
+
+    assert.equal(top, undefined)
+})
+
+test("a zero-height card viewport leaves the card scroll alone", () => {
+    const top = selectedCardScrollTop([task()], "T-0001", 0, 0)
+
+    assert.equal(top, undefined)
+})
+
+test("a selected card already inside the viewport needs no vertical scroll", () => {
+    const top = selectedCardScrollTop([task({ id: "T-1" }), task({ id: "T-2" })], "T-2", 24, 0)
+
+    assert.equal(top, undefined)
+})
+
+test("a selected card below the viewport scrolls just enough to show it", () => {
+    const top = selectedCardScrollTop([task({ id: "T-1" }), task({ id: "T-2" })], "T-2", 8, 0)
+
+    assert.equal(top, 4)
+})
+
+test("a selected card with a reference scrolls using its taller card height", () => {
+    // Arrange
+    const items = [task({ id: "T-1" }), task({ id: "T-2", sync_reference: "#7" })]
+
+    // Act
+    const top = selectedCardScrollTop(items, "T-2", 8, 0)
+
+    // Assert
+    assert.equal(top, 5)
+})
+
+test("a selected card above the viewport scrolls to its top edge", () => {
+    const top = selectedCardScrollTop([task({ id: "T-1" }), task({ id: "T-2" })], "T-2", 8, 20)
+
+    assert.equal(top, 7)
+})
+
+test("a card taller than the viewport scrolls to its top edge", () => {
+    const tall = task({ id: "T-1", sync_reference: "#7" })
+    const top = selectedCardScrollTop([tall], "T-1", 5, 0)
+
+    assert.equal(top, 2)
+})
+
+test("the sort target resolves the all lane through the selected task", () => {
+    // Arrange
+    const concreteLane = task({ status: "doing" })
+    // Act
+    const concrete = sortLaneFor("ready", concreteLane)
+    const empty = sortLaneFor("all")
+    const active = sortLaneFor("all", concreteLane)
+    const archived = sortLaneFor("all", task({ status: "done", archived_at: "2026-01-03T00:00:00Z" }))
+
+    // Assert
+    assert.deepEqual([concrete, empty, active, archived], ["ready", undefined, "doing", "archived"])
+})
+
+test("the board card scroll uses the usable render viewport height", () => {
+    // Arrange
+    const renderable = { height: 9, viewport: { height: 7 } }
+
+    // Act
+    const height = scrollViewportHeight(renderable)
+
+    // Assert
+    assert.equal(height, 7)
+})
+
+test("the board card scroll falls back to the outer box height without a usable viewport", () => {
+    // Arrange
+    const renderables = [
+        { height: 9 },
+        { height: 9, viewport: { height: undefined } },
+        { height: 9, viewport: { height: 0 } },
+    ]
+
+    // Act
+    const heights = renderables.map((renderable) => scrollViewportHeight(renderable))
+
+    // Assert
+    assert.deepEqual(heights, [9, 9, 9])
+})
+
+test("the board card scroll uses its default height when no renderer geometry exists", () => {
+    // Arrange
+    const renderables: Array<{ height?: number; viewport?: { height?: number } }> = [{}, { height: 0 }]
+
+    // Act
+    const heights = renderables.map((renderable) => scrollViewportHeight(renderable))
+
+    // Assert
+    assert.deepEqual(heights, [24, 24])
+})
+
+test("wide card metadata fits within the fixed card interior", () => {
+    // Arrange
+    const meta = taskCardMeta(task({ owner: "coordinator-with-a-long-name" }))
+
+    // Act
+    const line = fitLine(meta, CARD_CONTENT_WIDTH)
+
+    // Assert
+    assert.ok(displayWidth(line) <= CARD_CONTENT_WIDTH)
+    assert.match(line, /…$/)
+})
+
+test("cycling an attachment index wraps in both directions", () => {
+    const forward = cycleIndex(2, 1, 3)
+    const backward = cycleIndex(0, -1, 3)
+    const empty = cycleIndex(0, 1, 0)
+
+    assert.deepEqual([forward, backward, empty], [0, 2, 0])
 })
 
 test("the card flag line joins the first two flags", () => {
@@ -599,6 +795,18 @@ test("the card flag line falls back to the task status", () => {
     const line = taskFlagLine(task({ status: "blocked" }))
 
     assert.equal(line, "blocked")
+})
+
+test("the card flag line fits multiple long flags within the fixed card interior", () => {
+    // Arrange
+    const long = task({ owner: "coordinator-with-a-long-name", deps: ["T-0002", "T-0003"] })
+
+    // Act
+    const line = taskFlagLine(long)
+
+    // Assert
+    assert.ok(displayWidth(line) <= CARD_CONTENT_WIDTH)
+    assert.match(line, /…$/)
 })
 
 test("a heading block keeps its text and heading tone", () => {
@@ -653,34 +861,46 @@ test("the detail status marks a required verification", () => {
     assert.equal(line, "review · review 1/2 (required)")
 })
 
-test("a metadata row lowercases its label", () => {
+test("a field row aligns its label and value", () => {
+    const line = fieldRow("Priority", "P10")
+
+    assert.equal(line, "  priority   P10")
+})
+
+test("a metadata row lowercases and aligns its label", () => {
     const line = metadataRow("Priority", "P10")
 
-    assert.equal(line, "  priority P10")
+    assert.equal(line, "  priority   P10")
+})
+
+test("a section heading marks the start of a detail section", () => {
+    const heading = sectionHeading("Metadata")
+
+    assert.equal(heading, "▌ Metadata")
 })
 
 test("the head row truncates the head sha", () => {
     const line = headRow({ head_sha: "abcdef1234567890abc" })
 
-    assert.equal(line, "  head abcdef123456789…")
+    assert.equal(line, "  head       abcdef123456789…")
 })
 
 test("the head row shows a dash when no head is recorded", () => {
     const line = headRow({})
 
-    assert.equal(line, "  head —")
+    assert.equal(line, "  head       —")
 })
 
 test("the touches row joins every touch", () => {
     const line = touchesRow({ touches: ["a.ts", "b.ts"] })
 
-    assert.equal(line, "  touches a.ts, b.ts")
+    assert.equal(line, "  touches    a.ts, b.ts")
 })
 
 test("the touches row shows a dash when nothing is touched", () => {
     const line = touchesRow({ touches: [] })
 
-    assert.equal(line, "  touches —")
+    assert.equal(line, "  touches    —")
 })
 
 test("an attachment line shows name, media type, and size", () => {
@@ -697,6 +917,25 @@ test("an attachment line shows name, media type, and size", () => {
     })
 
     assert.equal(line, "  pic.png · image/png · 1.5 KiB")
+})
+
+test("a selected attachment line gains a pointer marker", () => {
+    const line = attachmentLine(
+        {
+            id: "a-1",
+            task_id: "T-0001",
+            original_file_name: "pic.png",
+            display_name: "pic.png",
+            media_type: "image/png",
+            byte_size: 1536,
+            sha256: "abc",
+            created_at: "2026-01-01T00:00:00Z",
+            storage_path: "attachments/a-1",
+        },
+        true,
+    )
+
+    assert.equal(line, "  ▸ pic.png · image/png · 1.5 KiB")
 })
 
 test("a child line links to the open detail", () => {

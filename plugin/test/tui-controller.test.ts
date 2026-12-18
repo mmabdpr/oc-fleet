@@ -681,6 +681,7 @@ test("loadAllTasks pages, deduplicates, and stops at short or stale pages", asyn
 })
 
 test("routeFleetArgument maps every alias and unknown input", () => {
+    // Arrange
     const cases: Array<[string | undefined, unknown]> = [
         [undefined, { kind: "open" }],
         ["", { kind: "open" }],
@@ -709,17 +710,45 @@ test("routeFleetArgument maps every alias and unknown input", () => {
         ["panel", { kind: "view-mode", mode: "panel" }],
         ["close", { kind: "close" }],
         ["hide", { kind: "close" }],
-        ["sync", { kind: "refresh" }],
+        ["sync", { kind: "board-sync" }],
         ["boardsync", { kind: "board-sync" }],
+        ["refresh", { kind: "refresh" }],
         ["help", { kind: "help" }],
         ["?", { kind: "help" }],
         ["context", { kind: "context" }],
         ["status", { kind: "context" }],
         ["nope", { kind: "unknown", argument: "nope" }],
     ]
-    for (const [input, expected] of cases) {
-        assert.deepEqual(routeFleetArgument(input), expected)
-    }
+
+    // Act
+    const routes = cases.map(([input]) => routeFleetArgument(input))
+
+    // Assert
+    assert.deepEqual(
+        routes,
+        cases.map(([, expected]) => expected),
+    )
+})
+
+test("every documented /fleet command routes to an intent and sync means board sync", () => {
+    // Arrange
+    const documented = [...HELP_TEXT.matchAll(/\/fleet\s+([a-z?]+(?:\/[a-z?]+)*)/g)].flatMap((match) =>
+        match[1].split("/"),
+    )
+    const commands = [...new Set([...documented, "sync", "boardsync", "refresh"])]
+
+    // Act
+    const routed = commands.map((command) => ({ command, route: routeFleetArgument(command) }))
+    const byCommand = new Map(routed.map(({ command, route }) => [command, route]))
+
+    // Assert
+    assert.ok(documented.includes("sync"))
+    assert.ok(documented.includes("refresh"))
+    assert.ok(routed.every(({ route }) => route.kind !== "unknown"))
+    assert.deepEqual(byCommand.get("sync"), { kind: "board-sync" })
+    assert.deepEqual(byCommand.get("boardsync"), { kind: "board-sync" })
+    assert.deepEqual(byCommand.get("refresh"), { kind: "refresh" })
+    assert.match(HELP_TEXT, /\/fleet sync\s+board sync/)
 })
 
 test("runFleetArgument dispatches every intent", async () => {
@@ -763,13 +792,16 @@ test("runFleetArgument dispatches every intent", async () => {
         "close",
         "sync",
         "boardsync",
+        "refresh",
         "help",
         "context",
         "nope",
     ]
-    for (const input of inputs) {
-        await runFleetArgument(input, handlers)
-    }
+
+    // Act
+    await Promise.all(inputs.map((input) => runFleetArgument(input, handlers)))
+
+    // Assert
     assert.deepEqual(seen, [
         "open",
         "add",
@@ -786,8 +818,9 @@ test("runFleetArgument dispatches every intent", async () => {
         "view:popup",
         "view:panel",
         "close",
-        "refresh",
         "boardsync",
+        "boardsync",
+        "refresh",
         "help",
         "context",
         "unknown:nope",
@@ -1204,39 +1237,117 @@ test("fleet actions show help and repository context", async () => {
     assert.equal(failed.rec.toasts[0].message, "context down")
 })
 
-test("fleet actions handle arguments including refresh and unknown input", async () => {
+test("fleet actions select the popup view mode through handleArgument", async () => {
+    // Arrange
     const view = actionPorts()
+
+    // Act
     await createFleetActions(view.ports).handleArgument("popup")
+    await Promise.resolve()
+
+    // Assert
     assert.deepEqual(view.rec.views, ["popup"])
     assert.equal(view.rec.closed, 1)
-    await Promise.resolve()
     assert.deepEqual(view.rec.panels, ["popup"])
+})
 
+test("fleet actions show help through handleArgument", async () => {
+    // Arrange
     const help = fakeDialog()
+
+    // Act
     await createFleetActions(actionPorts({ dialog: help.port }).ports).handleArgument("help")
+
+    // Assert
     assert.equal(help.calls[0].kind, "alert")
+    assert.equal(help.calls[0].options.title, "Fleet: TUI help")
+})
 
+test("fleet actions warn about unknown commands through handleArgument", async () => {
+    // Arrange
     const unknown = actionPorts()
-    await createFleetActions(unknown.ports).handleArgument("nope")
-    assert.deepEqual(unknown.rec.toasts[0], { message: "Unknown fleet command: nope", variant: "warning" })
 
+    // Act
+    await createFleetActions(unknown.ports).handleArgument("nope")
+
+    // Assert
+    assert.deepEqual(unknown.rec.toasts[0], { message: "Unknown fleet command: nope", variant: "warning" })
+})
+
+test("fleet actions refresh the board through handleArgument", async () => {
+    // Arrange
     const refreshed = actionPorts({
         call: async (method) => {
             if (method === "status") return status()
             return {}
         },
     })
-    await createFleetActions(refreshed.ports).handleArgument("sync")
+
+    // Act
+    await createFleetActions(refreshed.ports).handleArgument("refresh")
+
+    // Assert
     assert.deepEqual(refreshed.rec.toasts[0], { message: "Board refreshed.", variant: undefined })
+})
 
+test("fleet actions report ensure failures on refresh", async () => {
+    // Arrange
     const ensureFailure = actionPorts({ ensure: async () => Promise.reject(new Error("ensure down")) })
-    await createFleetActions(ensureFailure.ports).handleArgument("sync")
-    assert.equal(ensureFailure.rec.toasts[0].message, "ensure down")
 
+    // Act
+    await createFleetActions(ensureFailure.ports).handleArgument("refresh")
+
+    // Assert
+    assert.equal(ensureFailure.rec.toasts[0].message, "ensure down")
+})
+
+test("fleet actions report status failures on refresh after a successful ensure", async () => {
+    // Arrange
     const statusFailure = actionPorts({ call: async () => Promise.reject(new Error("status down")) })
-    await createFleetActions(statusFailure.ports).handleArgument("sync")
+
+    // Act
+    await createFleetActions(statusFailure.ports).handleArgument("refresh")
+
+    // Assert
     assert.equal(statusFailure.rec.toasts[0].message, "status down")
     assert.deepEqual(statusFailure.rec.toasts[1], { message: "Board refreshed.", variant: undefined })
+})
+
+test("fleet actions route sync to the board sync menu", async () => {
+    // Arrange
+    const syncDialog = fakeDialog({ selects: [undefined] })
+    const sync = actionPorts({
+        dialog: syncDialog.port,
+        call: async (method) =>
+            method === "sync_status"
+                ? {
+                      config_exists: false,
+                      config: { provider: "github", mode: "plan", enabled: false, board: {}, mapping: {} },
+                      link_count: 0,
+                      by_status: {},
+                      state: { conflicts: 0 },
+                  }
+                : {},
+    })
+
+    // Act
+    await createFleetActions(sync.ports).handleArgument("sync")
+
+    // Assert
+    assert.equal(sync.rec.calls[0].method, "sync_status")
+    assert.equal(syncDialog.calls[0].options.title, "Board sync")
+})
+
+test("fleet actions report an ensure failure before opening board sync", async () => {
+    // Arrange
+    const ensureFailure = actionPorts({ ensure: async () => Promise.reject(new Error("ensure down")) })
+
+    // Act
+    await createFleetActions(ensureFailure.ports).handleArgument("sync")
+
+    // Assert
+    assert.equal(ensureFailure.rec.toasts[0].message, "ensure down")
+    assert.equal(ensureFailure.rec.calls.length, 0)
 })
 
 test("fleet actions select popup and panel presentations and reopen the board", async () => {
