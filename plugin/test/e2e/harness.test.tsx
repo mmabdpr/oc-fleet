@@ -2116,6 +2116,7 @@ type FixtureHostWindow = {
     fetch: (input: string, init?: RequestInit) => Promise<Response>
     eval: (source: string) => void
     document: Document
+    Event: typeof Event
     __fleetHost?: {
         ready: boolean
         error: string
@@ -2265,6 +2266,58 @@ describe("Desktop GUI browser fixture host adapter contract", () => {
         }
     })
 
+    it("resolves the typed prompt value after a re-render while the prompt is open", async () => {
+        // Arrange
+        const fixture = await bootFixtureHost(server)
+        try {
+            const dialog = fixture.browser.__fleetHost!.dialog
+            const pending = dialog.PromptAsync({ title: "Prompt title" })
+            const input = (await waitForFixtureElement(
+                fixture.browser,
+                '[data-key="host-prompt-input"]',
+            )) as HTMLInputElement
+            fixture.browser.__fleetHost!.toast.Show({ title: "Refresh" })
+            input.value = "typed value"
+            input.dispatchEvent(new fixture.browser.Event("input", { bubbles: true }))
+            const confirm = fixture.browser.document.querySelector(
+                '[data-key="host-prompt-confirm"]',
+            ) as HTMLButtonElement
+
+            // Act
+            confirm.click()
+
+            // Assert
+            expect(await pending).toBe("typed value")
+        } finally {
+            fixture.close()
+        }
+    })
+
+    it("keeps the typed prompt input value when another re-render occurs", async () => {
+        // Arrange
+        const fixture = await bootFixtureHost(server)
+        try {
+            const dialog = fixture.browser.__fleetHost!.dialog
+            dialog.PromptAsync({ title: "Prompt title" })
+            const input = (await waitForFixtureElement(
+                fixture.browser,
+                '[data-key="host-prompt-input"]',
+            )) as HTMLInputElement
+            fixture.browser.__fleetHost!.toast.Show({ title: "First refresh" })
+            input.value = "typed value"
+            input.dispatchEvent(new fixture.browser.Event("input", { bubbles: true }))
+
+            // Act
+            fixture.browser.__fleetHost!.toast.Show({ title: "Second refresh" })
+
+            // Assert
+            expect(fixture.browser.document.querySelector('[data-key="host-prompt-input"]')).toBe(input)
+            expect(input.value).toBe("typed value")
+        } finally {
+            fixture.close()
+        }
+    })
+
     it("resolves a cancelled prompt dialog with null", async () => {
         // Arrange
         const fixture = await bootFixtureHost(server)
@@ -2360,6 +2413,51 @@ describe("Desktop GUI browser fixture host adapter contract", () => {
 
             // Assert
             expect(fixture.browser.document.querySelector('[data-key="host-toast"]')?.textContent).toBe("Saved Detail")
+        } finally {
+            fixture.close()
+        }
+    })
+
+    it("preserves keyed fixture elements across re-renders", async () => {
+        // Arrange
+        const fixture = await bootFixtureHost(server)
+        try {
+            const command = await waitForFixtureElement(fixture.browser, '[data-key="host-command-open"]')
+
+            // Act
+            fixture.browser.__fleetHost!.toast.Show({ title: "Saved" })
+
+            // Assert
+            expect(fixture.browser.document.querySelector('[data-key="host-command-open"]')).toBe(command)
+            expect(fixture.browser.document.querySelector('[data-key="host-toast"]')?.textContent).toBe("Saved")
+        } finally {
+            fixture.close()
+        }
+    })
+
+    it("keeps reused fixture controls interactive after a re-render", async () => {
+        // Arrange
+        const fixture = await bootFixtureHost(server)
+        try {
+            const open = (await waitForFixtureElement(
+                fixture.browser,
+                '[data-key="host-command-open"]',
+            )) as HTMLButtonElement
+            open.click()
+            await waitForFixtureElement(fixture.browser, '[data-key="fleet-card-T-0101"]')
+            const toggle = (await waitForFixtureElement(
+                fixture.browser,
+                '[data-key="fleet-sort-link"]',
+            )) as HTMLButtonElement
+            const before = toggle.textContent
+            fixture.browser.__fleetHost!.toast.Show({ title: "Saved" })
+
+            // Act
+            toggle.click()
+
+            // Assert
+            expect(fixture.browser.document.querySelector('[data-key="fleet-sort-link"]')).toBe(toggle)
+            expect(toggle.textContent).not.toBe(before)
         } finally {
             fixture.close()
         }
