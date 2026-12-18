@@ -251,6 +251,15 @@ function modelFor(overrides: Partial<BoardState> = {}): BoardModel {
     return modelModule.boardModel({ ...baseState, ...overrides }, 3)
 }
 
+type LayoutGeometry = { columnsPerRow: number; columnWidth: number | string; gap: number; width: number }
+type LayoutModel = BoardModel & { layout: LayoutGeometry }
+type WidthState = BoardState & { width?: number }
+
+function modelAtWidth(width: number, overrides: Partial<WidthState> = {}): LayoutModel {
+    const state: WidthState = { ...baseState, ...overrides, width }
+    return modelModule.boardModel(state, 3) as LayoutModel
+}
+
 const fullModel = modelFor()
 
 function eventFor(key: string): { kind: string; key: string } {
@@ -672,6 +681,191 @@ const cases: ContractCase<BoardUiSubject>[] = [
             assert.equal(findUiNode(rendered.node, "fleet-detail-line-acceptance-1")?.text, "Line two")
             assert.equal(findUiNode(rendered.node, "fleet-detail-trail-0")?.props.text, "T-0000 · T-0000")
             assert.equal(findUiNode(rendered.node, "fleet-detail-trail-1")?.props.text, "T-0001 · Ready task")
+        },
+    },
+    {
+        name: "lays out columns in a responsive two-column grid at the reported side-panel breakpoint",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+            const model = modelAtWidth(623)
+
+            // Act
+            const rendered = subject.render(model, handlers)
+
+            // Assert
+            assert.equal(model.layout.columnsPerRow, 2)
+            assert.equal(model.layout.columnWidth, 287)
+            assert.equal(rendered.node.props.minW, 0)
+            assert.equal(rendered.node.props.shrink, true)
+            assert.equal(rendered.node.props.clip, true)
+            assert.equal(findUiNode(rendered.node, "fleet-header")?.props.wrap, true)
+            assert.equal(findUiNode(rendered.node, "fleet-header")?.props.minW, 0)
+            assert.equal(findUiNode(rendered.node, "fleet-actions")?.props.wrap, true)
+            assert.equal(findUiNode(rendered.node, "fleet-actions")?.props.minW, 0)
+            const columns = findUiNode(rendered.node, "fleet-columns")
+            assert.equal(columns?.props.wrap, true)
+            assert.equal(columns?.props.minW, 0)
+            assert.equal(columns?.props.shrink, true)
+            assert.equal(columns?.props.scrollX, undefined)
+            assert.equal(columns?.props.gap, 8)
+            for (const column of modelModule.BOARD_COLUMNS) {
+                const node = findUiNode(rendered.node, `fleet-column-${column.id}`)
+                assert.equal(node?.props.w, 287)
+                assert.equal(node?.props.minW, 0)
+                assert.equal(node?.props.shrink, true)
+                assert.equal(node?.props.clip, true)
+                assert.equal(findUiNode(rendered.node, `fleet-column-header-${column.id}`)?.props.wrap, true)
+                assert.equal(findUiNode(rendered.node, `fleet-column-header-${column.id}`)?.props.minW, 0)
+            }
+            assert.equal(findUiNode(rendered.node, "fleet-card-T-0001")?.props.w, "full")
+            assert.equal(findUiNode(rendered.node, "fleet-card-T-0001")?.props.minW, 0)
+            assert.equal(findUiNode(rendered.node, "fleet-card-T-0001")?.props.shrink, true)
+            assert.equal(findUiNode(rendered.node, "fleet-card-top-T-0001")?.props.wrap, true)
+            assert.equal(findUiNode(rendered.node, "fleet-card-top-T-0001")?.props.minW, 0)
+            const title = findUiNode(rendered.node, "fleet-card-title-T-0001")
+            assert.equal(title?.props.w, "full")
+            assert.equal(title?.props.wrap, true)
+            assert.equal(title?.props.shrink, true)
+            assert.equal(title?.props.minW, 0)
+        },
+    },
+    {
+        name: "wraps columns to a single numeric width on a narrow side panel",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+            const model = modelAtWidth(360)
+
+            // Act
+            const rendered = subject.render(model, handlers)
+
+            // Assert
+            assert.equal(model.layout.columnsPerRow, 1)
+            assert.equal(model.layout.columnWidth, 322)
+            assert.equal(findUiNode(rendered.node, "fleet-columns")?.props.wrap, true)
+            assert.equal(findUiNode(rendered.node, "fleet-columns")?.props.scrollX, undefined)
+            assert.equal(findUiNode(rendered.node, "fleet-column-backlog")?.props.w, 322)
+            assert.equal(findUiNode(rendered.node, "fleet-column-doing")?.props.w, 322)
+            assert.equal(rendered.node.props.pad, 12)
+        },
+    },
+    {
+        name: "wraps every column full-width on a mobile placement",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+            const model = modelAtWidth(623, { placement: "mobile" })
+
+            // Act
+            const rendered = subject.render(model, handlers)
+
+            // Assert
+            assert.equal(model.layout.columnsPerRow, 1)
+            assert.equal(model.layout.columnWidth, "full")
+            assert.equal(rendered.node.props.pad, 8)
+            assert.equal(findUiNode(rendered.node, "fleet-columns")?.props.wrap, true)
+            assert.equal(findUiNode(rendered.node, "fleet-columns")?.props.scrollX, undefined)
+            assert.equal(findUiNode(rendered.node, "fleet-column-backlog")?.props.w, "full")
+            assert.equal(findUiNode(rendered.node, "fleet-column-cancelled")?.props.w, "full")
+        },
+    },
+    {
+        name: "uses percentage column widths when no panel width is available for popup dialogs",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+
+            // Act
+            const rendered = subject.render(fullModel, handlers)
+
+            // Assert
+            assert.equal(findUiNode(rendered.node, "fleet-columns")?.props.wrap, true)
+            assert.equal(findUiNode(rendered.node, "fleet-columns")?.props.scrollX, undefined)
+            assert.equal(findUiNode(rendered.node, "fleet-column-backlog")?.props.w, "48%")
+            assert.equal(findUiNode(rendered.node, "fleet-column-cancelled")?.props.w, "48%")
+            assert.equal(findUiNode(rendered.node, "fleet-column-backlog")?.props.minW, 0)
+            assert.equal(findUiNode(rendered.node, "fleet-column-backlog")?.props.shrink, true)
+        },
+    },
+    {
+        name: "wraps status, rules, and detail content inside their containers",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+            const model = modelFor({
+                loaded: true,
+                refreshing: true,
+                error: "connection refused",
+                notice: "retrying",
+            })
+
+            // Act
+            const rendered = subject.render(model, handlers)
+
+            // Assert
+            const errorRow = findUiNode(rendered.node, "fleet-error")
+            assert.equal(errorRow?.props.w, "full")
+            assert.equal(errorRow?.props.wrap, true)
+            assert.equal(errorRow?.props.minW, 0)
+            assert.equal(findUiNode(rendered.node, "fleet-error-text")?.props.wrap, true)
+            assert.equal(findUiNode(rendered.node, "fleet-error-text")?.props.shrink, true)
+            assert.equal(findUiNode(rendered.node, "fleet-error-text")?.props.minW, 0)
+            assert.equal(findUiNode(rendered.node, "fleet-loading")?.props.w, "full")
+            assert.equal(findUiNode(rendered.node, "fleet-loading")?.props.minW, 0)
+            assert.equal(findUiNode(rendered.node, "fleet-load")?.props.w, "full")
+            assert.equal(findUiNode(rendered.node, "fleet-load")?.props.wrap, true)
+            assert.equal(findUiNode(rendered.node, "fleet-tick-line")?.props.w, "full")
+            assert.equal(findUiNode(rendered.node, "fleet-notice")?.props.w, "full")
+            assert.equal(findUiNode(rendered.node, "fleet-notice")?.props.wrap, true)
+            assert.equal(findUiNode(rendered.node, "fleet-rule-R-0001")?.props.minW, 0)
+            assert.equal(findUiNode(rendered.node, "fleet-rule-header-R-0001")?.props.wrap, true)
+            assert.equal(findUiNode(rendered.node, "fleet-rule-header-R-0001")?.props.minW, 0)
+            assert.equal(findUiNode(rendered.node, "fleet-rule-chips-R-0001")?.props.wrap, true)
+            assert.equal(findUiNode(rendered.node, "fleet-rule-text-R-0001")?.props.w, "full")
+            assert.equal(findUiNode(rendered.node, "fleet-rule-text-R-0001")?.props.wrap, true)
+            assert.equal(findUiNode(rendered.node, "fleet-rule-check-R-0001")?.props.w, "full")
+            assert.equal(findUiNode(rendered.node, "fleet-detail")?.props.minW, 0)
+            assert.equal(findUiNode(rendered.node, "fleet-detail")?.props.shrink, true)
+            assert.equal(findUiNode(rendered.node, "fleet-detail-header")?.props.wrap, true)
+            assert.equal(findUiNode(rendered.node, "fleet-detail-header")?.props.minW, 0)
+            assert.equal(findUiNode(rendered.node, "fleet-detail-title")?.props.wrap, true)
+            assert.equal(findUiNode(rendered.node, "fleet-detail-section-sync")?.props.w, "full")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-section-sync")?.props.wrap, true)
+            assert.equal(findUiNode(rendered.node, "fleet-attachment-att1")?.props.wrap, true)
+            assert.equal(findUiNode(rendered.node, "fleet-attachment-att1")?.props.minW, 0)
+            assert.equal(findUiNode(rendered.node, "fleet-attachment-path-att1")?.props.wrap, true)
+            assert.equal(findUiNode(rendered.node, "fleet-detail-trail")?.props.wrap, true)
+            assert.equal(findUiNode(rendered.node, "fleet-detail-trail")?.props.minW, 0)
+        },
+    },
+    {
+        name: "wraps missing-board text inside a full-width centered container",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+            const model = modelFor({
+                fleetMissing: true,
+                phase: "ready",
+                loaded: false,
+                tasks: [],
+                status: null,
+                detail: { ...modelModule.EMPTY_DETAIL, history: [] },
+                rules: { open: false, rules: [], loading: false, error: "" },
+            })
+
+            // Act
+            const rendered = subject.render(model, handlers)
+
+            // Assert
+            const missing = findUiNode(rendered.node, "fleet-missing")
+            assert.equal(missing?.props.w, "full")
+            assert.equal(missing?.props.minW, 0)
+            assert.equal(missing?.props.shrink, true)
+            assert.equal(findUiNode(rendered.node, "fleet-missing-title")?.props.w, "full")
+            assert.equal(findUiNode(rendered.node, "fleet-missing-title")?.props.wrap, true)
+            assert.equal(findUiNode(rendered.node, "fleet-missing-workspace")?.props.wrap, true)
+            assert.equal(findUiNode(rendered.node, "fleet-missing-detail")?.props.wrap, true)
         },
     },
 ]
