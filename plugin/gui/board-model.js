@@ -42,6 +42,15 @@ const DEFAULT_SORT = Object.freeze({ key: "updated", direction: "desc" })
 const EMPTY_DETAIL = Object.freeze({ id: "", task: null, history: Object.freeze([]), loading: false, error: "" })
 const EMPTY_RULES = Object.freeze({ open: false, rules: Object.freeze([]), loading: false, error: "" })
 
+const COLUMN_GAP = 8
+const COLUMN_MIN_WIDTH = 220
+const COLUMN_MAX_PER_ROW = 4
+const COLUMN_BORDER_ALLOWANCE = 2
+const LAYOUT_SLACK = 12
+const PANEL_PADDING = 12
+const FALLBACK_COLUMN_WIDTH = "48%"
+const FALLBACK_COLUMNS_PER_ROW = 2
+
 const TASK_ACTION_LABELS = Object.freeze({
     show: "Show detail",
     claim: "Claim task",
@@ -576,6 +585,27 @@ function initialBoardState() {
     }
 }
 
+function boardLayout(state, compact) {
+    const width = Number.isFinite(state.width) && state.width > 0 ? state.width : 0
+    if (compact) {
+        return { columnsPerRow: 1, columnWidth: "full", gap: COLUMN_GAP, width: 0 }
+    }
+    if (!width) {
+        return {
+            columnsPerRow: FALLBACK_COLUMNS_PER_ROW,
+            columnWidth: FALLBACK_COLUMN_WIDTH,
+            gap: COLUMN_GAP,
+            width: 0,
+        }
+    }
+    const available = Math.max(width - PANEL_PADDING * 2 - LAYOUT_SLACK, 1)
+    const fit = Math.floor((available + COLUMN_GAP) / (COLUMN_MIN_WIDTH + COLUMN_GAP))
+    const columnsPerRow = Math.max(1, Math.min(COLUMN_MAX_PER_ROW, fit))
+    const usable = Math.max(available - COLUMN_GAP * (columnsPerRow - 1) - COLUMN_BORDER_ALLOWANCE * columnsPerRow, 1)
+    const columnWidth = Math.max(1, Math.floor(usable / columnsPerRow))
+    return { columnsPerRow, columnWidth, gap: COLUMN_GAP, width }
+}
+
 function boardModel(state, signalVersion) {
     const status = state.status
     const loop = state.loop
@@ -599,11 +629,15 @@ function boardModel(state, signalVersion) {
         }
     })
     const placement = state.placement || "side"
+    const compact = placement === "mobile"
+    const layout = boardLayout(state, compact)
+    const layoutSuffix = layout.width > 0 ? `:${layout.width}` : ""
     const detail = state.detail && state.detail.id ? detailModel(state.detail, state.tasks || []) : null
     return {
-        version: `${state.version}:${signalVersion}`,
+        version: `${state.version}:${signalVersion}${layoutSuffix}`,
         placement,
-        compact: placement === "mobile",
+        compact,
+        layout,
         directory: state.directory || "",
         sessionId: state.sessionId || "",
         phase: state.phase || "idle",
