@@ -1,8 +1,24 @@
 import { isFleetMissingError, isFleetUninitialized } from "./fleet-state.ts"
-import { detailMeta, deliveryView } from "./ui-model.ts"
 import { chooseFleetCommand, chooseTaskAction, runTaskAction, type ActionApi, type SelectOption } from "./ui-actions.ts"
 
-export { parseMarkdown, riskTone as riskColor, verdictTone } from "./tui-format.ts"
+import { riskToneColor, type RiskTone } from "./tui-format.ts"
+export { parseMarkdown, verdictTone } from "./tui-format.ts"
+
+/**
+ * Map the shared semantic risk roles onto the legacy host theme tokens. The
+ * theme owns the concrete colors; the fallbacks keep the standalone bundle
+ * readable when a host omits a token.
+ */
+const GUI_RISK_COLORS: Readonly<Record<RiskTone, string>> = {
+    danger: "var(--text-danger, #e06c75)",
+    info: "var(--text-link, #4da3ff)",
+    success: "var(--text-success, #98c379)",
+    neutral: "var(--text-weak, #888)",
+}
+
+export function riskColor(risk: string | undefined): string {
+    return riskToneColor(risk, GUI_RISK_COLORS)
+}
 
 export type Status = {
     root: string
@@ -301,17 +317,6 @@ export function tickLine(status: Status, loop: LoopInfo | null): string {
         return `needs tick: suppressed (paused${pausedReason})${pausedReasons}${loopText}`
     }
     return `needs tick: ${status.needs_tick ? "yes" : "no"}${reasons}${loopText}`
-}
-
-export function detailMetaRows(task: TaskDetail): Array<[string, string]> {
-    const delivery = deliveryView(task.delivery)
-    return [
-        ...detailMeta(task),
-        ["PR/MR", delivery?.url || "—"],
-        ["CI", delivery?.checks ?? "—"],
-        ["PR review", delivery?.review ?? "—"],
-        ["Merged", delivery?.merged ? "merged" : "—"],
-    ]
 }
 
 export function taskLinkOf(tasks: readonly BoardTask[], id: string): TaskLink {

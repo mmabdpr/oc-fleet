@@ -11,10 +11,13 @@ import {
     attachmentCount,
     attachmentSize,
     columnSort,
+    detailMetaGroups,
     directionGlyph,
     flipColumnSort,
     sortChoiceOptions,
-    sortKeyShort,
+    sortDialogTitle,
+    sortKeyLabel,
+    sortLinkLabel,
     sortTasks,
     toggleSortSync,
 } from "./ui-model"
@@ -56,7 +59,6 @@ import {
     createSetupController,
     detailChildTasks,
     detailDependencyTasks,
-    detailMetaRows,
     detailTrail,
     loadLine,
     message,
@@ -474,7 +476,7 @@ export function Board(props: {
     const chooseSort = async (column: string) => {
         const current = columnSort(sortState().columns, column)
         const choice = await ctx.dialogs.select<SortChoice>({
-            title: `Sort ${column}`,
+            title: sortDialogTitle(column),
             options: sortChoiceOptions(column).map((item) => ({ title: item.label, value: item.id })),
             current: current?.key ?? "default",
         })
@@ -815,7 +817,7 @@ export function Board(props: {
                             {ctx.t("board.search")}
                         </ctx.ui.Button>
                         <ctx.ui.Button size="small" variant="ghost" onClick={toggleSync}>
-                            {sortState().sync ? "Sync: on" : "Sync: off"}
+                            {sortLinkLabel(sortState().sync)}
                         </ctx.ui.Button>
                         <Show when={filter().length > 0}>
                             <ctx.ui.Button size="small" variant="ghost" onClick={() => setFilter("")}>
@@ -898,7 +900,7 @@ export function Board(props: {
                                                 variant="ghost"
                                                 onClick={() => void chooseSort(column.id)}
                                             >
-                                                {sort() ? sortKeyShort(sort()!.key) : "Sort"}
+                                                {sort() ? sortKeyLabel(sort()!.key) : "Sort"}
                                             </ctx.ui.Button>
                                             <span style={s.muted}>{loaded() ? items().length : "…"}</span>
                                         </div>
@@ -1236,10 +1238,10 @@ export function TaskDetailPanel(props: {
     const ctx = props.ctx
     const task = () => props.task
     const attachments = () => task()?.attachments ?? []
-    const meta = () => {
+    const metaGroups = () => {
         const value = task()
         if (!value) return []
-        return detailMetaRows(value)
+        return detailMetaGroups(value, props.id)
     }
     const delivery = () => deliveryView(task()?.delivery)
 
@@ -1507,24 +1509,36 @@ export function TaskDetailPanel(props: {
                             >{`${task()!.status === "cancelled" ? "Cancelled" : "Blocked"}: ${task()!.blocked_reason}`}</div>
                         </Show>
 
-                        <div style={d.grid}>
-                            <For each={meta()}>
-                                {([label, value]) => {
-                                    const parent = label === "Parent" && value !== "—" && value !== props.id
-                                    return (
-                                        <div style={d.metaRow}>
-                                            <span style={d.label}>{label}</span>
-                                            <div
-                                                style={parent ? d.link : d.value}
-                                                onClick={parent ? () => props.onOpenTask(value) : undefined}
-                                            >
-                                                {value}
-                                            </div>
-                                        </div>
-                                    )
-                                }}
-                            </For>
-                        </div>
+                        <For each={metaGroups()}>
+                            {(group) => (
+                                <div style={d.section}>
+                                    <span style={d.sectionTitle}>{group.title}</span>
+                                    <div style={d.grid}>
+                                        <For each={group.rows}>
+                                            {(row) => (
+                                                <div style={d.metaRow}>
+                                                    <span style={d.label}>{row.label}</span>
+                                                    <div
+                                                        style={
+                                                            row.linkId
+                                                                ? d.link
+                                                                : row.id === "risk"
+                                                                  ? { ...d.value, color: riskColor(row.value) }
+                                                                  : d.value
+                                                        }
+                                                        onClick={
+                                                            row.linkId ? () => props.onOpenTask(row.linkId) : undefined
+                                                        }
+                                                    >
+                                                        {row.value}
+                                                    </div>
+                                                </div>
+                                            )}
+                                        </For>
+                                    </div>
+                                </div>
+                            )}
+                        </For>
 
                         <Show when={(task()!.acceptance ?? "").trim().length > 0}>
                             <div style={d.section}>
