@@ -261,7 +261,7 @@ export type BoardState = {
     rules: { open?: boolean; rules: BoardRule[]; loading: boolean; error: string }
     viewMode: "side" | "popup"
     sessionId: string
-    placement: "side" | "mobile"
+    placement: "side" | "mobile" | "popup"
     busy?: boolean
     notice?: string
     error?: string
@@ -291,7 +291,7 @@ export type BoardColumnModel = {
 
 export type BoardModel = {
     version: string
-    placement: "side" | "mobile"
+    placement: "side" | "mobile" | "popup"
     compact: boolean
     directory: string
     sessionId: string
@@ -593,12 +593,17 @@ export type HostModule = {
     createPsychoscriptHost(
         ctx: PsychoscriptHostContext,
         ui: FakeUi,
-        task: { spawn(callback: () => unknown): unknown },
+        task: {
+            spawn(callback: () => unknown): unknown
+            delay(seconds: number, callback: () => unknown): unknown
+            cancel(handle: unknown): void
+        },
     ): {
         transport: RpcTransport
         dialogs: BoardDialogsPort
         signal: { fire(): void; version(): number }
         spawn(callback: () => unknown): void
+        timers: { every(callback: () => void, ms: number): { clear(): void } }
         notify(text: string, variant?: BoardNotifyVariant): void
         routedSession(): RoutedSession | null
         togglePanel(): void
@@ -617,11 +622,15 @@ export type HostModule = {
 
 export type RoutedSession = { id: string; directory: string }
 
+// Mirrors the Desktop 2.6.1 PanelProps contract: width and height are
+// measured by the host and passed to the panel renderer.
 export type PsychoscriptPanelProps = {
     sessionId: string
     directory: string
-    active?: boolean
-    placement?: "side" | "mobile"
+    active: boolean
+    placement: "side" | "mobile"
+    width: number
+    height: number
 }
 
 export type FakeUiNode = {
@@ -736,17 +745,24 @@ export type PsychoscriptDialogProps = {
     data?: PsychoscriptDialogData
 }
 
+export type PsychoscriptDialogSize = "normal" | "tall" | "large" | "x-large" | "fullscreen" | "small" | "medium"
+
 export type PsychoscriptDialogSpec = {
     id: string
     title?: string
-    size?: string
+    size?: PsychoscriptDialogSize
     render(view: FakeView, props: PsychoscriptDialogProps): FakeUiNode | null | undefined
     onDismiss?: () => void
 }
 
+export type DisposeReason = "quit" | "reload" | "disable" | "window-close"
+
 export type PsychoscriptHostContext = {
     GetService(name: string): unknown
     CreateSignal(): { Fire(): void; Version(): number }
+    Disposing: {
+        Connect(listener: (reason: DisposeReason) => void): { Disconnect(): void }
+    }
     AddPanel(spec: PsychoscriptPanelSpec): { Withdraw(): void; Refresh(): void }
     AddCommand(spec: PsychoscriptCommandSpec): { Withdraw(): void; Refresh(): void }
     AddDialog(spec: PsychoscriptDialogSpec): { Withdraw(): void; Refresh(): void }
@@ -781,10 +797,12 @@ export type PsychoscriptHostFixture = {
     toastCalls: Array<Record<string, unknown>>
     tabOpenCalls: Array<{ sessionId?: string; focus?: boolean }>
     routedListeners: Array<(session: RoutedSession | null) => void>
+    disposeListeners: Array<(reason: DisposeReason) => void>
     contributions: Array<{ Withdraw(): void; Refresh(): void }>
     signalFires: () => number
     setRouted(session: RoutedSession | null): void
     emitRouted(session: RoutedSession | null): void
+    emitDisposing(reason?: DisposeReason): void
     setNarrow(narrow: boolean): void
     setTabs(tabs: TabRecord[]): void
 }
@@ -882,6 +900,7 @@ export function createPsychoscriptHostFixture(options: HostFixtureOptions = {}):
     const toastCalls: Array<Record<string, unknown>> = []
     const tabOpenCalls: Array<{ sessionId?: string; focus?: boolean }> = []
     const routedListeners: Array<(session: RoutedSession | null) => void> = []
+    const disposeListeners: Array<(reason: DisposeReason) => void> = []
     const contributions: Array<{ Withdraw(): void; Refresh(): void }> = []
     let routed: RoutedSession | null = options.routed ?? null
     let narrow = options.narrow ?? false
@@ -990,6 +1009,12 @@ export function createPsychoscriptHostFixture(options: HostFixtureOptions = {}):
                 },
             }
         },
+        Disposing: {
+            Connect(listener) {
+                disposeListeners.push(listener)
+                return { Disconnect() {} }
+            },
+        },
         AddPanel(spec) {
             panels.push(spec)
             const contribution = { Withdraw() {}, Refresh() {} }
@@ -1022,6 +1047,7 @@ export function createPsychoscriptHostFixture(options: HostFixtureOptions = {}):
         toastCalls,
         tabOpenCalls,
         routedListeners,
+        disposeListeners,
         contributions,
         signalFires: () => signalFires,
         setRouted(session) {
@@ -1030,6 +1056,9 @@ export function createPsychoscriptHostFixture(options: HostFixtureOptions = {}):
         emitRouted(session) {
             routed = session
             for (const listener of routedListeners) listener(session)
+        },
+        emitDisposing(reason = "reload") {
+            for (const listener of disposeListeners) listener(reason)
         },
         setNarrow(value) {
             narrow = value
@@ -1071,23 +1100,60 @@ export function createFailingLayoutHostFixture(): PsychoscriptHostFixture {
     })
 }
 
+export type FakeTaskHandle = { cancel(): void }
+
+export type FakeDelay = {
+    seconds: number
+    callback: () => unknown
+    cancelled: boolean
+    handle: FakeTaskHandle
+}
+
 export type FakeTask = {
-    task: { spawn(callback: () => unknown): { cancel(): void } }
+    task: {
+        spawn(callback: () => unknown): FakeTaskHandle
+        delay(seconds: number, callback: () => unknown): FakeTaskHandle
+        cancel(handle: FakeTaskHandle): void
+    }
     queue: Array<() => unknown>
+    delays: FakeDelay[]
     runNext(): Promise<unknown>
     runAll(): Promise<void>
+    fireDelay(index?: number): unknown
 }
 
 export function createFakeTask(): FakeTask {
     const queue: Array<() => unknown> = []
-    return {
-        task: {
-            spawn(callback) {
-                queue.push(callback)
-                return { cancel() {} }
-            },
+    const delays: FakeDelay[] = []
+    const task: FakeTask["task"] = {
+        spawn(callback) {
+            queue.push(callback)
+            return { cancel() {} }
         },
+        delay(seconds, callback) {
+            const record: FakeDelay = {
+                seconds,
+                callback,
+                cancelled: false,
+                handle: { cancel() {} },
+            }
+            const handle: FakeTaskHandle = {
+                cancel() {
+                    record.cancelled = true
+                },
+            }
+            record.handle = handle
+            delays.push(record)
+            return handle
+        },
+        cancel(handle) {
+            handle.cancel()
+        },
+    }
+    return {
+        task,
         queue,
+        delays,
         async runNext() {
             const callback = queue.shift()
             if (!callback) throw new Error("no queued task")
@@ -1098,6 +1164,12 @@ export function createFakeTask(): FakeTask {
                 const callback = queue.shift()
                 if (callback) await callback()
             }
+        },
+        fireDelay(index = delays.length - 1) {
+            const record = delays[index]
+            if (!record) throw new Error("no scheduled delay")
+            if (record.cancelled) throw new Error("scheduled delay was cancelled")
+            return record.callback()
         },
     }
 }

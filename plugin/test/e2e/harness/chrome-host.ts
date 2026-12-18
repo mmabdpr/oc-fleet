@@ -23,6 +23,8 @@ export type DesktopGuiHost = {
     waitForKey(key: string, timeoutMs?: number): Promise<void>
     exists(key: string): Promise<boolean>
     text(key: string): Promise<string>
+    attribute(key: string, name: string): Promise<string | null>
+    rect(key: string): Promise<DesktopGuiPoint & { width: number; height: number }>
     cardOrder(columnId: string): Promise<string[]>
     pressKey(key: string): Promise<void>
     releaseKey(key: string): Promise<void>
@@ -366,7 +368,7 @@ export async function launchChromeGuiHost(options: ChromeHostOptions = {}): Prom
             }
             throw new Error(`browser condition timed out: ${expression}`)
         }
-        const rect = async (key: string): Promise<DesktopGuiPoint & { width: number; height: number }> => {
+        const measureRect = async (key: string): Promise<DesktopGuiPoint & { width: number; height: number }> => {
             const value = await evaluate<{ x: number; y: number; width: number; height: number } | null>(
                 `(() => { const el = document.querySelector(${JSON.stringify(selectorFor(key))}); if (!el) return null; const r = el.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height }; })()`,
             )
@@ -374,7 +376,7 @@ export async function launchChromeGuiHost(options: ChromeHostOptions = {}): Prom
             return value
         }
         const center = async (key: string): Promise<DesktopGuiPoint> => {
-            const box = await rect(key)
+            const box = await measureRect(key)
             return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
         }
         const mouse = (type: string, point: DesktopGuiPoint, extra: Record<string, unknown> = {}) =>
@@ -410,6 +412,14 @@ export async function launchChromeGuiHost(options: ChromeHostOptions = {}): Prom
                 )
                 if (value === null) throw new Error(`browser element not found: ${key}`)
                 return value
+            },
+            async attribute(key, name) {
+                return evaluate<string | null>(
+                    `(() => { const el = document.querySelector(${JSON.stringify(selectorFor(key))}); return el ? el.getAttribute(${JSON.stringify(name)}) : null; })()`,
+                )
+            },
+            async rect(key) {
+                return measureRect(key)
             },
             async cardOrder(columnId) {
                 return evaluate<string[]>(
