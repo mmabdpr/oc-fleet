@@ -73,7 +73,7 @@ public sealed class BoardHostEntryTests
         Assert.True(startup.InitialView.HasFilter);
         Assert.Equal(1, startup.InitialView.Columns.Sum(column => column.Count));
         Assert.Equal("example-task-05", startup.InitialView.Detail!.Id);
-        Assert.Equal("Sort: Title ↑", startup.InitialView.SortSummary);
+        Assert.Equal("Sort: Title Asc ↑", startup.InitialView.SortSummary);
     }
 
     // Test kind: contract test.
@@ -93,14 +93,14 @@ public sealed class BoardHostEntryTests
         var startup = BoardHostStartup.Create(args, temp.Root);
 
         // Assert
-        Assert.Equal("Sort: Completed ↓", startup.InitialView.SortSummary);
+        Assert.Equal("Sort: Completed Desc ↓", startup.InitialView.SortSummary);
         Assert.True(startup.InitialView.SyncEnabled);
         Assert.All(
             startup.InitialView.Columns,
             column =>
             {
-                Assert.Equal("Done", column.SortShortLabel);
-                Assert.Equal("↓", column.SortGlyph);
+                Assert.Equal("Completed", column.SortLabel);
+                Assert.Equal("Desc ↓", column.SortDirectionHint);
             });
     }
 

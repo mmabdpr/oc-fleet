@@ -457,7 +457,7 @@ public sealed class BoardHostControllerTests
 
         // Assert
         Assert.Equal(2, harness.Surface.Views.Count);
-        Assert.Equal("Sort: Priority ↑", harness.Surface.Views[^1].SortSummary);
+        Assert.Equal("Sort: Priority Asc ↑", harness.Surface.Views[^1].SortSummary);
     }
 
     // Test kind: collaboration test.
@@ -473,7 +473,7 @@ public sealed class BoardHostControllerTests
 
         // Assert
         Assert.Equal(2, harness.Surface.Views.Count);
-        Assert.Equal("Sort: Last changed ↑", harness.Surface.Views[^1].SortSummary);
+        Assert.Equal("Sort: Last changed Asc ↑", harness.Surface.Views[^1].SortSummary);
     }
 
     // Test kind: collaboration test.
@@ -489,7 +489,7 @@ public sealed class BoardHostControllerTests
 
         // Assert
         Assert.Equal(2, harness.Surface.Views.Count);
-        Assert.Equal("Sync: off", harness.Surface.Views[^1].SyncLabel);
+        Assert.Equal("Link sorts: off", harness.Surface.Views[^1].SyncLabel);
     }
 
     // Test kind: collaboration test.
@@ -680,6 +680,8 @@ public sealed class BoardHostControllerTests
             null,
             null,
             null,
+            null,
+            [],
             0,
             null,
             string.Empty,
