@@ -43,7 +43,7 @@ export function createUiExecutionGuard(env: Record<string, string | undefined>):
     return {
         assertAllowed(surface) {
             const isolation = env[UI_ISOLATION_ENV]
-            if (isolation === "vm" || isolation === "ci") return
+            if (ISOLATED_UI_ENVIRONMENTS.some((allowed) => allowed === isolation)) return
             throw new HostUiExecutionError(surface)
         },
     }
