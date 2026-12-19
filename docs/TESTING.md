@@ -645,11 +645,17 @@ passes the same two roots as explicit `--coverage.include` patterns and the c8
 command passes them as `--src`/`--include`, and the merge rejects any file that
 appears outside them. Its expected-file completeness check fails when an
 expected product file is absent from the merged report. The hand-written
-harness modules under `plugin/test/e2e/harness/` (including the browser and
-terminal launch composition roots, the visual layout analyzer, and baseline
-comparison modules) and the isolation guard, channel, agent, probe, and runtime
-modules have their own complete source boundaries in `test:harness:coverage`
-and `test:guard:coverage`, each enforced at 100% on all four metrics. `c8`
+harness modules under `plugin/test/e2e/harness/` have two complete source
+boundaries enforced at 100% on all four metrics. `test:harness:coverage` runs
+the headless harness, terminal-host, visual-harness, adapter, and supervisor
+suites and measures `board-data.ts`, `chrome-host.ts`, `design-tokens.ts`,
+`input.ts`, `plugin-host-server.ts`, `pty.ts`, `pty-supervisor.ts`,
+`screen.ts`, `sync.ts`, `terminal-host.ts`, `visual-baseline.ts`,
+`visual-layout.ts`, and `visual-review.ts`. `test:guard:coverage` measures the
+isolation guard, channel, CLI, agent, probe, and runtime attestation modules.
+Neither boundary depends on which files a test run happened to import, so a
+module cannot drop out of the denominator when a suite stops loading it, and a
+state-based test fails when a harness module is assigned to neither gate. `c8`
 replaces its default exclusion list whenever any `--exclude` is supplied, and
 its defaults exclude `test/**`; the guard command therefore passes an explicit
 `--exclude "**/node_modules/**"` so the declared files under `test/` are
@@ -802,8 +808,9 @@ is `headless` and every sharing field reports the disabled state. The guest is
 started with plain `prlctl start` (the start command has no `--headless`
 option), so it never opens the base VM's window. The runner refuses to clone
 when a VM with the disposable run name already exists, and a failed clone is
-reconciled by backend UUID so cleanup cannot delete a pre-existing VM. `prlctl`
-must be on the host PATH.
+polled until a bounded visibility timeout and reconciled by backend UUID, so a
+slow allocation is either removed or left to the operator without deleting a
+pre-existing VM. `prlctl` must be on the host PATH.
 
 ```sh
 python3 scripts/run_ui_tests_vm.py --check --driver parallels --base oc-fleet-ui-template
@@ -970,8 +977,10 @@ binding. The jobs then run `npm run test:jsx` and `npm run test:coverage`, so
 the same real UI suites execute in an ephemeral machine, and they run the
 runner's headless fixtures with enforced 100% line and branch coverage plus
 `npm run test:guard:coverage` for the guard, channel, agent, probe, and runtime
-modules and `npm run test:harness:coverage` for the browser and terminal launch
-composition roots.
+modules and `npm run test:harness:coverage` for the remaining hand-written
+harness modules: the browser and terminal launch composition roots, visual
+analyzers and baselines, board fixtures, design tokens, input, screen, sync,
+and PTY adapters.
 
 ## End-to-end click-through UI workflow suite
 
