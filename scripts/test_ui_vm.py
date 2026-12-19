@@ -840,6 +840,10 @@ class QemuDriverTests(unittest.TestCase):
         driver.provision()
         pid_path = self.root / "run.pid"
         pid_path.write_text("4242", encoding="utf-8")
+        self.commands.when(
+            ["ps", "-p", "4242", "-o", "command="],
+            stdout=f"qemu-system-aarch64 -name run-vm -drive file={self.root / 'overlay.qcow2'}",
+        )
         self.commands.when(["kill", "-0", "4242"], returncode=1)
 
         # Act
@@ -848,6 +852,21 @@ class QemuDriverTests(unittest.TestCase):
         # Assert
         self.assertEqual(self.commands.commands_for(["kill", "-TERM"])[0].argv, ("kill", "-TERM", "4242"))
         self.assertFalse((self.root / "overlay.qcow2").exists())
+        self.assertFalse(pid_path.exists())
+
+    def test_destroy_leaves_a_reused_pid_alone(self) -> None:
+        # Arrange
+        driver = self.make_driver()
+        driver.provision()
+        pid_path = self.root / "run.pid"
+        pid_path.write_text("4242", encoding="utf-8")
+        self.commands.when(["ps", "-p", "4242", "-o", "command="], stdout="unrelated-host-process")
+
+        # Act
+        driver.destroy()
+
+        # Assert
+        self.assertEqual(self.commands.commands_for(["kill", "-TERM"]), [])
         self.assertFalse(pid_path.exists())
 
     def test_destroy_without_a_pid_file_still_removes_the_overlay(self) -> None:

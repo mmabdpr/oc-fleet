@@ -209,6 +209,8 @@ class QemuDriver:
             pid = int(self._pid_path.read_text().strip())
         except (OSError, ValueError):
             return
+        if not self._owns_process(pid):
+            return
         self._commands.run(["kill", "-TERM", str(pid)], timeout=30)
         deadline = self._clock() + 15
         while self._clock() < deadline:
@@ -217,6 +219,14 @@ class QemuDriver:
                 return
             self._sleep(self._poll_interval_seconds)
         self._commands.run(["kill", "-KILL", str(pid)], timeout=30)
+
+    def _owns_process(self, pid: int) -> bool:
+        """Only signal a process whose command line still names this run."""
+        probe = self._commands.run(["ps", "-p", str(pid), "-o", "command="], timeout=30)
+        if not probe.succeeded:
+            return False
+        command = probe.stdout_text
+        return str(self._overlay_path) in command or self._vm_name in command
 
     def _ssh(
         self,
