@@ -596,6 +596,21 @@ class SmokeIsolationTests(unittest.TestCase):
         self.assertEqual(surfaces, ["packaged smoke launch"])
 
 
+    def test_main_refuses_a_smoke_launch_before_packaging(self) -> None:
+        # Arrange
+        with tempfile.TemporaryDirectory() as temp:
+            output_dir = pathlib.Path(temp, "packages")
+
+            # Act
+            exit_code = board_package.main(
+                ["--smoke", "--version", "1.2.3", "--output-dir", str(output_dir)]
+            )
+
+            # Assert
+            self.assertEqual(exit_code, 1)
+            self.assertFalse(output_dir.exists())
+
+
 class CommitMetadataTests(unittest.TestCase):
     def _create_repo(self, root: pathlib.Path) -> tuple[pathlib.Path, str]:
         board_package.run_checked(["git", "init", "-q", str(root)])
