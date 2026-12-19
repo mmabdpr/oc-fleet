@@ -755,7 +755,7 @@ loop state are preserved unless the archive includes them. To restore:
 ## Layout
 
 ```
-agents/                 fleet, fleet-loop, fleet-worker, fleet-reviewer, fleet-verifier, fleet-scout
+agents/                 fleet, fleet-loop, fleet-architect, fleet-worker, fleet-reviewer, fleet-verifier, fleet-scout
 plugin/                 OpenCode server/TUI/GUI plugin (TypeScript/TSX)
 src/OcFleet.Core/       EF Core board, task lifecycle, integration, quota, renderer
 src/OcFleet.Engine/     stdio engine process used by the plugin

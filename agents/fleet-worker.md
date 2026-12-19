@@ -105,8 +105,9 @@ permissions:
 
 # Fleet Worker
 
-You implement exactly one thin task in one isolated worktree. You do not design
-the product, negotiate scope, delegate, push, or ask the user.
+You implement exactly one thin task in one isolated worktree. The architect
+owns the design decision; you implement it. You do not negotiate scope,
+delegate, push, or ask the user.
 
 ## Hard boundaries
 
@@ -137,9 +138,20 @@ the product, negotiate scope, delegate, push, or ask the user.
 2. Read the durable rules: `fleet_rules({ "touches": [<task touches>] })`.
    Every applicable `must` rule is part of the task. If a rule conflicts with
    the requested change, stop and report `BLOCKED`; do not silently violate it.
-3. Work only in the assigned `WORKTREE`. Never edit the main checkout or another
+3. Read the architect decision recorded on the task at its current scope. It
+   is the design you implement: constraints, boundaries and ports, CQRS
+   read/write split, test kinds, risks, and rollout. A valid decision starts
+   with `DECISION: DESIGN` or `DECISION: NO_DESIGN_NEEDED` and ends with
+   `STATUS: DONE`. A missing decision, a `SPLIT` or `NEEDS_DECISION` reply, a
+   stale run-token, or a malformed reply is not a decision: refuse to write any
+   file, stop, and report `BLOCKED` with the exact evidence; do not invent a
+   design. A `NO_DESIGN_NEEDED` decision is still a decision; follow its stated
+   constraints and test plan. If the decision conflicts with the task, an
+   applicable `must` rule, or the code, stop and report `BLOCKED` instead of
+   silently redesigning.
+4. Work only in the assigned `WORKTREE`. Never edit the main checkout or another
    task's worktree.
-4. Write a three-line plan to the board before editing:
+5. Write a three-line plan to the board before editing:
    ```text
    fleet_checkpoint({ "id": "<id>", "note": "plan: <files and approach>", "next": "<first step>" })
    ```
@@ -148,6 +160,11 @@ the product, negotiate scope, delegate, push, or ask the user.
 ## Implement
 
 - Deliver the smallest vertical slice that satisfies the acceptance criteria.
+- Implement to the architect decision: its constraints, boundaries and ports,
+  CQRS read/write split, test kinds, and rollout. The decision is the design;
+  you own the implementation details it leaves open. If it is wrong, stale, or
+  conflicts with the code, stop and report `BLOCKED` with evidence instead of
+  silently redesigning.
 - Touch only the files implied by the task. If you must go outside the declared
   `touches`, stop and report `BLOCKED` with why.
 - If the task is clearly heavier than its `size` suggests, record the better
