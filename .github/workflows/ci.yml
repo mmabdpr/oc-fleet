@@ -253,18 +253,15 @@ jobs:
 
       - name: Verify isolated UI VM runner fixtures
         working-directory: .
-        run: |
-          set -euo pipefail
-          python3 -m venv "${RUNNER_TEMP}/ui-vm-venv"
-          "${RUNNER_TEMP}/ui-vm-venv/bin/pip" install --quiet "coverage==7.18.0"
-          COVERAGE_FILE="${RUNNER_TEMP}/ui-vm.coverage" \
-            "${RUNNER_TEMP}/ui-vm-venv/bin/python" -m coverage run --branch \
-            --source=scripts/ui_vm -m unittest scripts/test_ui_vm.py
-          COVERAGE_FILE="${RUNNER_TEMP}/ui-vm.coverage" \
-            "${RUNNER_TEMP}/ui-vm-venv/bin/python" -m coverage report --fail-under=100 --show-missing
+        env:
+          OC_FLEET_UI_VM_VENV: ${{ runner.temp }}/ui-vm-venv
+          COVERAGE_FILE: ${{ runner.temp }}/ui-vm.coverage
+        run: scripts/check_ui_vm_coverage.sh
 
-      - name: Verify guard and attestation coverage
-        run: npm run test:guard:coverage
+      - name: Verify guard, attestation, and launch-harness coverage
+        run: |
+          npm run test:guard:coverage
+          npm run test:harness:coverage
 
       - name: Run JSX harness tests
         run: npm run test:jsx

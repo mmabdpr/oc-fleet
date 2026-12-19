@@ -122,9 +122,18 @@ jobs:
         working-directory: plugin
         run: npm test
 
-      - name: Verify guard and attestation coverage
+      - name: Verify isolated UI VM runner fixtures
+        working-directory: .
+        env:
+          OC_FLEET_UI_VM_VENV: ${{ runner.temp }}/ui-vm-venv
+          COVERAGE_FILE: ${{ runner.temp }}/ui-vm.coverage
+        run: scripts/check_ui_vm_coverage.sh
+
+      - name: Verify guard, attestation, and launch-harness coverage
         working-directory: plugin
-        run: npm run test:guard:coverage
+        run: |
+          npm run test:guard:coverage
+          npm run test:harness:coverage
 
       - name: Run plugin JSX harness tests
         working-directory: plugin
