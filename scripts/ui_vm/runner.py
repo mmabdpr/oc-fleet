@@ -113,9 +113,13 @@ class UiVmRunner:
                 raise UiVmError(
                     f"suite failed with exit code {exit_code}; teardown also failed: {destroy_error}"
                 ) from destroy_error
-            raise destroy_error
+            if isinstance(destroy_error, UiVmError):
+                raise destroy_error
+            raise UiVmError(f"teardown failed: {destroy_error}") from destroy_error
         if collect_error is not None and exit_code == 0:
-            raise collect_error
+            if isinstance(collect_error, UiVmError):
+                raise collect_error
+            raise UiVmError(f"artifact collection failed: {collect_error}") from collect_error
         return exit_code
 
     def _collect_artifacts(self, config: UiVmConfig, repo: str) -> None:

@@ -988,6 +988,20 @@ class RunnerTests(unittest.TestCase):
             run()
         self.assertIn("delete failed", str(raised.exception))
 
+    def test_a_teardown_failure_after_success_is_reported_as_a_runner_error(self) -> None:
+        # Arrange
+        driver = FakeVmDriver()
+        driver.destroy = lambda: (_ for _ in ()).throw(RuntimeError("stop failed"))  # type: ignore[method-assign]
+        runner = self.make_runner(driver)
+
+        # Act
+        run = lambda: runner.run(self.make_config())
+
+        # Assert
+        with self.assertRaises(UiVmError) as raised:
+            run()
+        self.assertIn("teardown failed: stop failed", str(raised.exception))
+
     def test_baseline_update_copies_reviewed_baselines_back_only_after_success(self) -> None:
         # Arrange
         driver = FakeVmDriver()
