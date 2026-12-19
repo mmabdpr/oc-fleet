@@ -229,17 +229,35 @@ class UiVmRunner:
         return Path(os.path.realpath(path))
 
     def _evidence_root(self, config: UiVmConfig, run_id: str) -> Path:
-        """Create a fresh per-run evidence directory below the configured root."""
-        root = self._canonical_path(config.artifacts) / run_id
-        root.mkdir(parents=True, exist_ok=True)
+        """Create a fresh per-run evidence directory below the configured root.
+
+        The configured root is canonicalized once, then the run directory is
+        created exclusively. An existing directory, a symlink, or any other
+        pre-existing entry is refused so stale evidence cannot be republished
+        and a symlink cannot redirect the run's output outside the approved
+        root.
+        """
+        if not run_id or run_id in (".", "..") or "/" in run_id or "\\" in run_id:
+            raise UiVmError(f"refusing an evidence run id that is not one path component: {run_id!r}")
+        approved = self._canonical_path(config.artifacts)
+        approved.mkdir(parents=True, exist_ok=True)
+        root = approved / run_id
+        try:
+            root.mkdir()
+        except FileExistsError as error:
+            raise UiVmError(
+                f"refusing to reuse the existing evidence directory: {root}; each run must write a fresh directory"
+            ) from error
         return root
 
     def _evidence_directory(self, root: Path, name: str) -> Path:
         """Create one evidence subdirectory, refusing a pre-existing symlink."""
         directory = root / name
-        if directory.is_symlink():
-            raise OSError(f"refusing to write evidence through a symlink: {directory}")
-        directory.mkdir(exist_ok=True)
+        try:
+            directory.mkdir()
+        except FileExistsError:
+            if directory.is_symlink() or not directory.is_dir():
+                raise OSError(f"refusing to write evidence through a symlink: {directory}") from None
         return directory
 
     def _write_evidence(self, path: Path, payload: bytes) -> None:

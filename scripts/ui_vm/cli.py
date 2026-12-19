@@ -40,7 +40,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--base",
         default=None,
-        help="Parallels template VM name or QEMU base qcow2 image (default: OC_FLEET_VM_BASE)",
+        help="Parallels base VM name or QEMU base qcow2 image (default: OC_FLEET_VM_BASE)",
     )
     parser.add_argument("--workspace", type=Path, default=None, help="worktree copied into the guest")
     parser.add_argument(
@@ -61,15 +61,20 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--check", action="store_true", help="report driver/base availability without provisioning")
     parser.add_argument("--skip-setup", action="store_true", help="skip npm ci inside the guest")
     parser.add_argument("--ready-timeout", type=float, default=DEFAULT_READY_TIMEOUT_SECONDS)
-    parser.add_argument("--vm-user", default=None, help="Parallels guest user (default: current user)")
-    parser.add_argument("--ssh-user", default="ocfleet", help="QEMU guest user")
+    parser.add_argument(
+        "--vm-user",
+        default=None,
+        help="Parallels guest user (default: the current host user via --current-user)",
+    )
+    parser.add_argument("--ssh-user", default="ocfleet", help="QEMU guest user (default: ocfleet)")
     parser.add_argument("--ssh-key", type=Path, default=None, help="QEMU SSH private key")
     parser.add_argument("--qemu-binary", default=None, help="qemu-system binary (default: host architecture)")
     parser.add_argument("--qemu-img", default="qemu-img")
     parser.add_argument(
         "--qemu-machine",
         default=None,
-        help="QEMU machine type; only this structured setting is forwarded (for example virt)",
+        help="QEMU machine type; only this structured setting is forwarded "
+        "(for example virt,accel=hvf)",
     )
     parser.add_argument(
         "--qemu-cpu",

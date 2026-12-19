@@ -275,17 +275,36 @@ class QemuDriver:
         The readiness probe must not reach an unrelated listener that grabbed
         the loopback port before QEMU bound it. The listener must belong to the
         owned child, and its host key is pinned into a run-scoped known-hosts
-        file before any guest command runs.
+        file before any guest command runs. Ownership is checked again after
+        the key scan: if the owned child exits while the scan runs, the scan
+        may have read another listener's key, so the key is not pinned and the
+        endpoint is retried on the next readiness poll.
         """
         handle = self._process
         if handle is None or self._port is None:
             raise UiVmError("the disposable QEMU guest has not been started")
+        self._assert_owned_process_running(handle)
+        self._assert_listener_owned(handle)
+        scan = self._commands.run(
+            ["ssh-keyscan", "-T", "5", "-p", str(self._port), "127.0.0.1"],
+            timeout=30,
+        )
+        if not scan.succeeded or not scan.stdout_text.strip():
+            raise UiVmError(f"could not read the disposable guest host key from 127.0.0.1:{self._port}")
+        self._assert_owned_process_running(handle)
+        self._assert_listener_owned(handle)
+        self._known_hosts_path.parent.mkdir(parents=True, exist_ok=True)
+        self._known_hosts_path.write_bytes(scan.stdout)
+
+    def _assert_owned_process_running(self, handle: ProcessHandle) -> None:
         exit_code = handle.poll()
         if exit_code is not None:
             raise UiVmError(
                 f"the owned QEMU process exited with code {exit_code} before the guest became ready; "
                 f"inspect the QEMU log at '{self._log_path}'"
             )
+
+    def _assert_listener_owned(self, handle: ProcessHandle) -> None:
         ownership = self._commands.run(
             ["lsof", "-nP", f"-iTCP:{self._port}", "-sTCP:LISTEN", "-a", "-p", str(handle.pid)],
             timeout=30,
@@ -295,14 +314,6 @@ class QemuDriver:
                 f"the SSH forward on 127.0.0.1:{self._port} is not owned by the started QEMU "
                 f"process {handle.pid}"
             )
-        scan = self._commands.run(
-            ["ssh-keyscan", "-T", "5", "-p", str(self._port), "127.0.0.1"],
-            timeout=30,
-        )
-        if not scan.succeeded or not scan.stdout_text.strip():
-            raise UiVmError(f"could not read the disposable guest host key from 127.0.0.1:{self._port}")
-        self._known_hosts_path.parent.mkdir(parents=True, exist_ok=True)
-        self._known_hosts_path.write_bytes(scan.stdout)
 
     def exec(
         self,
@@ -391,6 +402,19 @@ class QemuDriver:
     ) -> CommandResult:
         if self._port is None:
             raise UiVmError("QEMU driver must be provisioned before it can execute guest commands")
+        handle = self._process
+        if handle is None:
+            raise UiVmError("the disposable QEMU guest is not running")
+        # Every guest command is tied to the owned child and to the host key
+        # pinned from that child's listener. If the child exited after the
+        # endpoint was verified, a different listener on the same loopback port
+        # cannot satisfy the pinned host key, and this liveness check rejects
+        # the command before it is sent.
+        self._assert_owned_process_running(handle)
+        if not self._known_hosts_path.is_file():
+            raise UiVmError(
+                "refusing to run a guest command before the disposable guest host key is pinned"
+            )
         remote = (
             f"sudo -n sh -c {shlex.quote(remote_command)}" if root else remote_command
         )
