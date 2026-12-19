@@ -655,7 +655,8 @@ suites and measures `board-data.ts`, `chrome-host.ts`, `design-tokens.ts`,
 isolation guard, channel, CLI, agent, probe, and runtime attestation modules.
 Neither boundary depends on which files a test run happened to import, so a
 module cannot drop out of the denominator when a suite stops loading it, and a
-state-based test fails when a harness module is assigned to neither gate. `c8`
+state-based test fails when a harness module of any hand-written extension
+(`.ts`, `.tsx`, `.js`, `.mjs`, or `.cjs`) is assigned to neither gate. `c8`
 replaces its default exclusion list whenever any `--exclude` is supplied, and
 its defaults exclude `test/**`; the guard command therefore passes an explicit
 `--exclude "**/node_modules/**"` so the declared files under `test/` are
