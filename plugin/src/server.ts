@@ -195,10 +195,6 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         deps.console.error(`[oc-fleet] engine is not compatible: ${message(error)}`)
     }
     const loopSessions = new Map<string, string>()
-    // The all-role routing fingerprint actually applied by this instance. It is
-    // recorded with the loop placement so status can detect a later config
-    // change without treating an unapplied configuration as current.
-    const appliedRoutingByRoot = new Map<string, string>()
     const tickRunningByRoot = new Map<string, boolean>()
     const maintainingByRoot = new Set<string>()
     const maintenanceFailures = new Map<string, { failures: number; retryAt: number; lastError: string }>()
@@ -218,9 +214,8 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             applyAgentModels(editor, routing)
         })
         const fingerprint = routingFingerprint(routing)
-        appliedRoutingByRoot.set(root, fingerprint)
         // Seed the status fingerprint only when this root already has a tracked
-        // loop; a fresh root records it when the tick creates the loop.
+        // loop; a fresh root records it only after a recovery applies routing.
         const tracked = await ctx.storage.get(sessionKeyFor(root)).catch(() => undefined)
         if (typeof tracked === "string" && tracked.length > 0) {
             try {
@@ -409,15 +404,19 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     const readAppliedModel = async (projectRoot: string): Promise<SessionModel | undefined> =>
         parseAppliedModel(await getStorageString(loopModelMarkerKey(projectRoot)).catch(() => undefined))
 
-    const rememberAppliedModel = async (projectRoot: string, model: SessionModel): Promise<void> => {
+    // Callers pass the all-role fingerprint only when they actually applied it,
+    // so an unapplied configuration is never recorded as current.
+    const rememberAppliedModel = async (
+        projectRoot: string,
+        model: SessionModel,
+        appliedRouting?: string,
+    ): Promise<void> => {
         await ctx.storage.set(loopModelMarkerKey(projectRoot), serializeAppliedModel(model))
-        // The plugin root is seeded at startup. A workspace that first gets a
-        // loop here has no applied entry yet, so record the configuration this
-        // loop was created with; otherwise a worker, verifier, or scout change
-        // stays invisible to status until a recovery runs.
-        const fingerprint = appliedRoutingByRoot.get(projectRoot) ?? routingFingerprint(resolveRouting(projectRoot))
+        if (!appliedRouting) {
+            return
+        }
         try {
-            await ctx.storage.set(loopRoutingMarkerKey(projectRoot), fingerprint)
+            await ctx.storage.set(loopRoutingMarkerKey(projectRoot), appliedRouting)
         } catch (error) {
             deps.console.warn(`[oc-fleet] could not record the agent routing fingerprint: ${message(error)}`)
         }
@@ -431,10 +430,9 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     }
 
     const rememberRoutingFingerprint = async (projectRoot: string, fingerprint: string): Promise<void> => {
-        appliedRoutingByRoot.set(projectRoot, fingerprint)
-        // A fresh root records the fingerprint when the tick creates its loop;
-        // persisting here only matters once a loop is tracked, and keeping the
-        // query/command probes free of unrelated writes.
+        // Persisting here only matters once a loop is tracked; an untracked root
+        // keeps query/command probes free of unrelated writes and records the
+        // applied fingerprint with the loop placement instead.
         const stored = await getStorageString(sessionKeyFor(projectRoot)).catch(() => undefined)
         const legacy = await getStorageString(LOOP_SESSION_KEY).catch(() => undefined)
         if (stored === undefined && legacy === undefined) {
