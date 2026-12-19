@@ -711,7 +711,9 @@ Desktop GUI, visual-regression, and click-through suites. It provisions a
 disposable guest, copies the worktree, installs dependencies, runs the selected
 suite with `OC_FLEET_UI_ISOLATION=vm`, copies evidence back, and destroys the
 guest. The host process only drives the VM CLI; it never launches a browser,
-Desktop app, or terminal TUI.
+Desktop app, or terminal TUI, and the guest receives only the copied worktree
+rather than host home, OpenCode profile, layout, session, or `drafts.sqlite`
+state.
 
 Prerequisites for either driver:
 
@@ -756,8 +758,8 @@ Selection and evidence:
 - `--suite visual` runs `npm run test:visual`.
 - `--suite coverage` runs `npm run test:coverage` (includes the real UI suites).
 - `--suite all` runs e2e then coverage.
-- `--skip-setup` skips `npm ci` when the copied worktree already has
-  dependencies.
+- `--skip-setup` skips `npm ci` when the guest is prepared to resolve
+  dependencies another way (the default copy excludes `node_modules`).
 - Evidence is copied to `artifacts/ui-vm/`, including `run.log` and any
   available `artifacts/e2e`, `plugin/coverage`, and visual evidence.
 - `--keep` keeps the guest for inspection; otherwise the runner deletes the
