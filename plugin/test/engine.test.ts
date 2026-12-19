@@ -650,7 +650,10 @@ test("a timed-out read respawns the engine on the next call", async (t) => {
     const stalled = client.call("board_tasks")
     await waitFor(() => first.writes.length === 1, "board request write")
     t.mock.timers.tick(2_000)
-    await assert.rejects(stalled, /oc-fleet engine timed out on board_tasks/)
+    const firstFailure = await stalled.then(
+        () => undefined,
+        (error: unknown) => error,
+    )
 
     // Act
     const retried = client.call("status")
@@ -658,6 +661,8 @@ test("a timed-out read respawns the engine on the next call", async (t) => {
     respond(second, { id: "req-2", result: { ok: true } })
 
     // Assert
+    assert.ok(firstFailure instanceof Error)
+    assert.match(firstFailure.message, /oc-fleet engine timed out on board_tasks/)
     assert.deepEqual(await retried, { ok: true })
     assert.equal(spawner.calls.length, 2)
     client.stop()
