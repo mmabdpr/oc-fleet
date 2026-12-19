@@ -198,6 +198,9 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     // The all-role routing fingerprint this instance applied for each root. A
     // loop created after startup records this instead of resolving config, so
     // an unapplied configuration is never reported as the applied routing.
+    // The plugin's own project is seeded under both the canonical root and the
+    // session directory because the two can differ (a symlinked checkout or a
+    // worktree-backed session) while one agent transform serves both.
     const appliedRoutingByRoot = new Map<string, string>()
     const tickRunningByRoot = new Map<string, boolean>()
     const maintainingByRoot = new Set<string>()
@@ -219,6 +222,14 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         })
         const fingerprint = routingFingerprint(routing)
         appliedRoutingByRoot.set(root, fingerprint)
+        // Loop creation looks the applied routing up by the root it creates
+        // the loop for, and tool sessions report `location.directory`. Seed
+        // that spelling too so a canonical/session-root mismatch still finds
+        // the fingerprint this instance applied.
+        const directoryRoot = ctx.location.directory.trim()
+        if (directoryRoot.length > 0) {
+            appliedRoutingByRoot.set(directoryRoot, fingerprint)
+        }
         // Seed the status fingerprint only when this root already has a tracked
         // loop; a fresh root records it when the tick creates the loop.
         const tracked = await ctx.storage.get(sessionKeyFor(root)).catch(() => undefined)
