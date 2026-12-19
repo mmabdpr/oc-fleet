@@ -572,7 +572,8 @@ test("the background timer reloads board state through query ports without ensur
     const fixture = createPsychoscriptHostFixture({ routed, tabs: [{ sessionId: "ses_main" }] })
     const { task } = await startedPlugin(fixture)
     fixture.rpcCalls.length = 0
-    task.fireDelay()
+    const background = task.delays.findIndex((delay) => delay.seconds === 5 && !delay.cancelled)
+    task.fireDelay(background)
 
     // Act
     await task.runAll()
@@ -1916,6 +1917,25 @@ test("the host timer port schedules through task.delay and reschedules after eac
         task.delays.map((delay) => delay.seconds),
         [5, 5],
     )
+})
+
+// Boundary kind (R-0003): collaboration test of the owned host timer adapter;
+// the task handle is an injected fake that records delays.
+test("the host once timer fires its callback and clears itself", () => {
+    // Arrange
+    const { host, task } = createHost()
+    let fired = 0
+    const timer = host.timers.once(() => {
+        fired += 1
+    }, 30_000)
+
+    // Act
+    task.fireDelay(0)
+    timer.clear()
+
+    // Assert
+    assert.equal(fired, 1)
+    assert.equal(task.delays[0]?.cancelled, false)
 })
 
 test("clearing a host timer cancels its pending task handle", () => {

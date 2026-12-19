@@ -451,6 +451,22 @@ describe(
             expect(await waitForText(host, "fleet-sort-link", "Link sorts: off")).toBe("Link sorts: off")
         })
 
+        it("shows an actionable deadline instead of an opaque host timeout", async () => {
+            // Arrange
+            await host.navigate(`${server.url}/?state=timeout`)
+
+            // Act
+            await host.clickKey("host-command-open")
+
+            // Assert
+            await host.waitForKey("fleet-error-text")
+            const message = await host.text("fleet-error-text")
+            expect(message).toContain('Fleet request "ensure" did not finish within 30 seconds')
+            expect(message).toContain("Choose Retry")
+            expect(message).not.toContain("/api/rpc/")
+            expect(await host.exists("fleet-retry")).toBe(true)
+        })
+
         it("rejects navigation when the browser GUI host reports an error", async () => {
             // Arrange
             const url = `${server.url}/?mode=error`

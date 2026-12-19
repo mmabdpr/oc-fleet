@@ -48,6 +48,15 @@
     const disposingListeners = []
     const scheduledDelays = []
 
+    // Report only timers that are still scheduled. Completed request deadlines
+    // clear themselves, so the panel keeps exactly its recurring background
+    // delay instead of leaking one deadline per RPC call.
+    const activeDelays = () =>
+        scheduledDelays
+            .filter((record) => record.active)
+            .map((record) => record.seconds)
+            .join(",")
+
     function applyLayoutProps(el, props) {
         if (!props) return
         if (props.w !== undefined) el.dataset.w = String(props.w)
@@ -93,7 +102,14 @@
             if (p.scrollX) s.overflowX = "auto"
             if (p.wrap) s.flexWrap = "wrap"
             if (typeof p.align === "string") {
-                s.alignItems = p.align === "center" ? "center" : p.align === "start" ? "flex-start" : p.align === "end" ? "flex-end" : p.align
+                s.alignItems =
+                    p.align === "center"
+                        ? "center"
+                        : p.align === "start"
+                          ? "flex-start"
+                          : p.align === "end"
+                            ? "flex-end"
+                            : p.align
             }
         }
         if (kind === "text") {
@@ -272,20 +288,21 @@
 
     const task = {
         spawn(callback) {
-            Promise.resolve()
-                .then(callback)
-                .catch(recordError)
+            Promise.resolve().then(callback).catch(recordError)
             return { cancel() {} }
         },
         delay(seconds, callback) {
-            scheduledDelays.push(seconds)
+            const record = { seconds, active: true }
+            scheduledDelays.push(record)
             let cancelled = false
             const id = globalThis.setTimeout(() => {
+                record.active = false
                 if (!cancelled) callback()
             }, seconds * 1000)
             return {
                 cancel() {
                     cancelled = true
+                    record.active = false
                     globalThis.clearTimeout(id)
                 },
             }
@@ -391,7 +408,7 @@
                 const inlineDetail = dialogSpec.render(view, { data: state.dialog.data || {} })
                 if (inlineDetail) hostPanel.appendChild(inlineDetail)
             }
-            hostPanel.dataset.delays = scheduledDelays.join(",")
+            hostPanel.dataset.delays = activeDelays()
             shell.appendChild(hostPanel)
         }
         if (state.dialog && dialogSpec && !inlineTaskDetail) {
@@ -420,7 +437,7 @@
                 frame.style.boxSizing = "border-box"
                 const node = dialogSpec.render(view, { data: state.dialog.data || {} })
                 if (node) frame.appendChild(node)
-                frame.dataset.delays = scheduledDelays.join(",")
+                frame.dataset.delays = activeDelays()
                 overlay.appendChild(frame)
                 shell.appendChild(overlay)
             } else {
@@ -432,7 +449,7 @@
                 hostDialog.style.border = "0"
                 const node = dialogSpec.render(view, { data: state.dialog.data || {} })
                 if (node) hostDialog.appendChild(node)
-                hostDialog.dataset.delays = scheduledDelays.join(",")
+                hostDialog.dataset.delays = activeDelays()
                 shell.appendChild(hostDialog)
             }
         }
@@ -663,6 +680,11 @@
                 if (fixtureState === "loading") return new Promise(() => {})
                 if (fixtureState === "error") {
                     return { ok: false, status: 503, json: { error: "board unavailable" }, text: "", error: "" }
+                }
+                if (fixtureState === "timeout") {
+                    // The real host reports its request deadline as a bare
+                    // "timeout"; the panel must translate it into next steps.
+                    return { ok: false, status: 500, json: { error: "timeout" }, text: "", error: "" }
                 }
                 const res = await fetch(`/api/rpc/${encodeURIComponent(rpcId)}/${encodeURIComponent(method)}`, {
                     method: "POST",

@@ -156,7 +156,7 @@ function statusText(state) {
     }
     return state.initialized
         ? "Fleet board ready."
-        : "Fleet is not initialized in this workspace. Run /fleet init to create a board."
+        : "Fleet is not initialized in this project. Create a board with the fleet_init tool, then choose Check again."
 }
 
 function describeLoop(loop) {

@@ -402,6 +402,25 @@ test("refresh in an uninitialized workspace marks the board missing without boar
     assert.equal(harness.calls.query.length, 0)
 })
 
+// Boundary kind (R-0003): collaboration test through the owned bridge ports;
+// the shell and the host are replaced by recorded in-process doubles.
+test("refresh surfaces an engine timeout in the error state instead of an opaque host failure", async () => {
+    // Arrange
+    const message =
+        'Fleet request "ensure" did not finish within 30 seconds, so it was stopped. ' +
+        "Choose Retry. If this keeps happening, restart OpenCode so the Fleet engine can restart."
+    const harness = createBoardHarness({ ensureError: new Error(message) })
+
+    // Act
+    const state = await harness.controller.refresh("/repo")
+
+    // Assert
+    assert.equal(state.phase, "error")
+    assert.equal(state.error, message)
+    assert.equal(state.fleetMissing, false)
+    assert.equal(state.loaded, false)
+})
+
 test("refresh recognizes a missing-board RPC error as the uninitialized state", async () => {
     // Arrange
     const harness = createBoardHarness({ queryErrors: { board_tasks: new Error("board not found") } })
