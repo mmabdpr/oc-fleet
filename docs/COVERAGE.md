@@ -127,10 +127,17 @@ python3 scripts/check_dotnet_coverage.py artifacts/coverage
 
 ## Plugin coverage
 
+The plugin coverage gate includes the real UI suites, so run it through the
+disposable VM runner from the repository root:
+
 ```sh
-cd plugin
-npm run test:coverage
+python3 scripts/run_ui_tests_vm.py --suite coverage
 ```
+
+The runner installs dependencies in the guest, executes `npm run
+test:coverage` with an isolation attestation, copies the coverage report to
+`artifacts/ui-vm/`, and removes the guest. Running `npm run test:coverage`
+directly on the host is refused by the UI execution guard.
 
 The plugin gate runs the Vitest V8 report for the JSX/TUI surfaces and the c8
 all-source report for the `node:test` suite, then merges them in
@@ -143,7 +150,7 @@ The merged all-source report is enforced at 100% statements, branches,
 functions, and lines. The check compares covered counts to totals rather than
 rounded percentages, so a value that displays as 100% still fails when even one
 statement, branch, function, or line is uncovered. Every included file and the
-total must reach 100%; otherwise `npm run test:coverage` exits nonzero. The
+total must reach 100%; otherwise the coverage gate exits nonzero. The
 threshold logic has Arrange-Act-Assert regression tests in
 `plugin/test/coverage-merge.test.ts`: a below-100 report fails, an at-100 report
 passes, and a missing-file report fails.

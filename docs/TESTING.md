@@ -691,29 +691,31 @@ npm run lint
 npm run lint:boundaries
 npm run format:check
 npm run test
+npm run test:guard:coverage
 npm run build:gui
 ```
 
 The real UI gates (`test:e2e`, `test:jsx`, `test:visual`, and `test:coverage`,
 which includes the Vitest suite) launch a browser, a PTY-backed terminal UI, or
-both. The harness launch composition roots require `OC_FLEET_UI_ISOLATION=vm`
-or `ci`; without that marker they fail with `HostUiExecutionError` before
-spawning anything. Run those gates only through the disposable VM runner
-described below (or in the disposable CI environment). The plugin CI job sets
-`OC_FLEET_UI_ISOLATION=ci` and runs the same suites on a GitHub-hosted runner,
-which is a disposable isolated machine; it also runs the runner's headless
-fixtures with `python3 -m unittest scripts/test_ui_vm.py`.
+both. The harness launch composition roots require both an isolation marker
+(`OC_FLEET_UI_ISOLATION=vm` or `ci`) and a run-scoped runtime attestation file;
+a marker alone is refused, and the guard fails with `HostUiExecutionError` or
+`HostUiIsolationUnverifiedError` before resolving an executable or spawning
+anything. Run those gates only through the disposable VM runner described
+below (or in the disposable CI environment). The plugin CI job attests its
+GitHub-hosted runner and runs the same suites; it also runs the runner's
+headless fixtures with enforced branch coverage.
 
 ## Isolated VM runner for real UI and end-to-end tests
 
 `scripts/run_ui_tests_vm.py` is the reproducible local gate for the real TUI,
 Desktop GUI, visual-regression, and click-through suites. It provisions a
-disposable guest, copies the worktree, installs dependencies, runs the selected
-suite with `OC_FLEET_UI_ISOLATION=vm`, copies evidence back, and destroys the
-guest. The host process only drives the VM CLI; it never launches a browser,
-Desktop app, or terminal TUI, and the guest receives only the copied worktree
-rather than host home, OpenCode profile, layout, session, or `drafts.sqlite`
-state.
+disposable guest, copies the worktree, installs dependencies, writes a
+run-scoped isolation attestation inside the guest, runs the selected suite with
+`OC_FLEET_UI_ISOLATION=vm`, copies evidence back, and destroys the guest. The
+host process only drives the VM CLI; it never launches a browser, Desktop app,
+or terminal TUI, and the guest receives only the copied worktree rather than
+host home, OpenCode profile, layout, session, or `drafts.sqlite` state.
 
 Prerequisites for either driver:
 
@@ -727,8 +729,11 @@ Prerequisites for either driver:
 
 Parallels: create a clean template VM (for example `oc-fleet-ui-template`) with
 the prerequisites and no live OpenCode state; install Parallels Tools so
-`prlctl exec` can run commands in the guest, then let the runner clone it.
-`prlctl` must be on the host PATH.
+`prlctl exec` can run commands in the guest, then let the runner clone it. The
+runner disables and verifies every host-sharing channel on the clone before it
+boots (host-defined folders, shared profile, shared applications, clipboard,
+and smart mount), and fails closed if the driver cannot confirm that host
+sharing is off. `prlctl` must be on the host PATH.
 
 ```sh
 python3 scripts/run_ui_tests_vm.py --check --driver parallels --base oc-fleet-ui-template
@@ -760,8 +765,11 @@ Selection and evidence:
 - `--suite all` runs e2e then coverage.
 - `--skip-setup` skips `npm ci` when the guest is prepared to resolve
   dependencies another way (the default copy excludes `node_modules`).
-- Evidence is copied to `artifacts/ui-vm/`, including `run.log` and any
-  available `artifacts/e2e`, `plugin/coverage`, and visual evidence.
+- Evidence is copied to `artifacts/ui-vm/`, including `run.log`, one
+  `.stdout.txt`/`.stderr.txt` pair per setup or test command under
+  `commands/`, and any available `artifacts/e2e`, `plugin/coverage`, and visual
+  evidence. The guest runs with `OC_FLEET_E2E_KEEP_ARTIFACTS=1` so click-through
+  evidence survives a successful run.
 - `--keep` keeps the guest for inspection; otherwise the runner deletes the
   clone or overlay even when a suite fails.
 - Reviewed visual baseline updates run only inside the guest:
@@ -769,17 +777,22 @@ Selection and evidence:
   On success the reviewed baselines are copied back to the worktree; on failure
   they are not.
 
-The runner sets `OC_FLEET_UI_ISOLATION=vm` inside the guest. If a real suite is
-started on the host without an isolation marker, the guard throws
-`HostUiExecutionError` with the runner command before any process is spawned.
-Harness tests that inject fake process doubles use `permitUiExecutionGuard`
-explicitly; production composition roots default to the environment guard.
+The runner sets `OC_FLEET_UI_ISOLATION=vm`, `OC_FLEET_UI_ISOLATION_RUN`, and
+`OC_FLEET_UI_ISOLATION_PROOF` inside the guest, and writes the matching proof
+file before any suite runs. The guard accepts the marker only when that proof is
+a regular file, names the same run and guest repository, and the test process
+runs inside that repository. If a real suite is started on the host without a
+valid proof, the guard refuses before any process is spawned. Harness tests
+that inject fake process doubles use `permitUiExecutionGuard` explicitly;
+production composition roots default to the environment guard.
 
-CI equivalence: the plugin CI job sets `OC_FLEET_UI_ISOLATION=ci` because the
-GitHub-hosted runner is disposable and isolated. It runs `npm run test:jsx` and
-`npm run test:coverage`, so the same real UI suites execute in an ephemeral
-machine, and it runs `python3 -m unittest scripts/test_ui_vm.py` to keep the
-runner's configuration, driver, archive, and cleanup contracts green.
+CI equivalence: the plugin CI job attests its GitHub-hosted disposable runner
+under `RUNNER_TEMP` and verifies the provider facts (`GITHUB_ACTIONS`,
+`RUNNER_ENVIRONMENT=github-hosted`, the run id, and `GITHUB_WORKSPACE`). It then
+runs `npm run test:jsx` and `npm run test:coverage`, so the same real UI suites
+execute in an ephemeral machine, and it runs the runner's headless fixtures with
+enforced 100% line and branch coverage plus `npm run test:guard:coverage` for
+the guard and attestation modules.
 
 ## End-to-end click-through UI workflow suite
 
@@ -915,7 +928,8 @@ npx vitest run test/e2e/tui-workflow.test.tsx
 
 The plugin CI gate runs the same files through `npm run test:jsx` and
 `npm run test:coverage` (both include `test/e2e`) on a disposable hosted runner
-with `OC_FLEET_UI_ISOLATION=ci`, alongside `npm run typecheck`,
+with `OC_FLEET_UI_ISOLATION=ci` plus the runner-temp attestation, alongside
+`npm run typecheck`,
 `npm run lint`, `npm run lint:boundaries`, `npm run format:check`,
 `npm run test`, and `npm run build:gui`. Desktop workflows require Chrome or
 Chromium (or `OPENCODE_GUI_BROWSER`/`CHROME_PATH`) inside the guest; TUI
@@ -1302,9 +1316,10 @@ python3 scripts/run_ui_tests_vm.py --suite visual
 ```
 
 The runner executes the gate inside the guest with
-`OC_FLEET_UI_ISOLATION=vm`; the same tests run as part of `--suite e2e`,
-`--suite all`, and the CI job's `npm run test:jsx`/`npm run test:coverage` with
-`OC_FLEET_UI_ISOLATION=ci`. The Desktop GUI scenarios require a Chrome or
+`OC_FLEET_UI_ISOLATION=vm` and the run-scoped attestation; the same tests run as
+part of `--suite e2e`, `--suite all`, and the CI job's
+`npm run test:jsx`/`npm run test:coverage` with `OC_FLEET_UI_ISOLATION=ci` and
+the CI attestation. The Desktop GUI scenarios require a Chrome or
 Chromium executable (or `OPENCODE_GUI_BROWSER`/`CHROME_PATH`) inside the guest;
 the TUI scenarios require macOS or Linux via `supportsRealTerminalHost` and
 skip on unsupported platforms while the analyzer unit/contract tests still run.

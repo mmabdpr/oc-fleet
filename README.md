@@ -861,9 +861,18 @@ npm run lint
 npm run format:check
 npm run typecheck
 npm test
-npm run test:coverage
 npm run build:gui
 ```
+
+Real UI, end-to-end, visual, and coverage suites launch host UI processes, so
+they must run inside the disposable VM instead:
+
+```sh
+python3 scripts/run_ui_tests_vm.py --suite coverage
+```
+
+See [`docs/TESTING.md`](docs/TESTING.md) for the VM setup and evidence
+locations.
 
 CI runs the .NET job on Ubuntu and macOS and the plugin job on Ubuntu. It uses
 locked NuGet restores, rejects tracked-file changes produced by the build,
