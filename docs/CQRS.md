@@ -56,6 +56,24 @@ A query handler must not depend on a write port, a command handler, or a
 concrete store. The rule is enforced on constructor dependencies, so a query
 handler cannot acquire a write path by injection.
 
+### Logging write path
+
+Structured logging is a write-only command path, not a query path. Producers
+depend on the owned `ILogWrite` port: `TryEmit` filters, validates, redacts, and
+enqueues a bounded immutable record, and never performs sink I/O or waits on the
+queue lock. The collector side depends on the owned `ILogSink` port. Concrete
+queue, pipeline, and redaction adapters are wired only at the logging
+composition root in `OcFleet.Diagnostics`.
+
+`ILogQuery` is a separate read-only port that returns immutable `LogPage`
+records. It may not emit, start the collector, create or migrate storage, write
+health, prune, or touch the board store or EF context. The guardrail in
+`LoggingGuardrailTests` scans the query contract and its source, checks that the
+producer pipeline implements only the write path, and rejects constructor
+dependencies from a query implementation to any logging or board write
+dependency. Drop and filter decisions are counted by level and reason; logging
+delivery is never a correctness dependency.
+
 ### Ports and shared stores
 
 Some adapters expose both halves of one storage mechanism, so each handler sees

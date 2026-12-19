@@ -1,0 +1,27 @@
+namespace OcFleet.Core.Logging;
+
+/// <summary>
+/// Producer-side application write port. The command path filters, validates,
+/// redacts, and enqueues; it never performs sink I/O and never waits on a
+/// queue lock. Accepted means local admission only, never durable commit.
+/// </summary>
+public interface ILogWrite
+{
+    bool IsEnabled(LogLevel level);
+
+    LogAdmission TryEmit(LogEventSpec spec, OperationContext context, LogFields? fields = null);
+}
+
+/// <summary>
+/// Collector-side write port. A sink receives only schema-validated immutable
+/// records. Concrete storage adapters live at the collector composition root;
+/// this port is the only write path to persistent log state.
+/// </summary>
+public interface ILogSink
+{
+    ValueTask AppendBatchAsync(
+        ReadOnlyMemory<LogRecord> records,
+        CancellationToken cancellationToken);
+
+    ValueTask FlushAsync(CancellationToken cancellationToken);
+}

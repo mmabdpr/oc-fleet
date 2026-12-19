@@ -119,7 +119,14 @@ public sealed class ArchitectureTests
     public void ProductionProjectsDoNotReferenceTestsOrTestFrameworks()
     {
         // Arrange
-        var productionProjects = new[] { "OcFleet.Core", "OcFleet.Cli", "OcFleet.Daemon", "OcFleet.Engine" };
+        var productionProjects = new[]
+        {
+            "OcFleet.Core",
+            "OcFleet.Cli",
+            "OcFleet.Daemon",
+            "OcFleet.Diagnostics",
+            "OcFleet.Engine",
+        };
         var forbiddenProject = "OcFleet.Tests.csproj";
         var forbiddenPackagePrefixes = new[] { "xunit", "coverlet", "Microsoft.NET.Test", "Microsoft.Testing" };
 
