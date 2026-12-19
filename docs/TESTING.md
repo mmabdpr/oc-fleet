@@ -733,7 +733,9 @@ python3 scripts/run_ui_tests_vm.py --driver parallels --base oc-fleet-ui-templat
 
 QEMU: prepare a qcow2 base image with the prerequisites and an SSH server, and
 trust a dedicated test key. The runner creates an overlay, boots the guest
-headless with an SSH port forward, and tears the overlay down.
+headless with an SSH port forward, and tears the overlay down. Pass any
+firmware or machine arguments the base image needs with repeated `--qemu-arg`
+values.
 
 ```sh
 python3 scripts/run_ui_tests_vm.py --check --driver qemu --base path/to/base.qcow2 --ssh-key path/to/id_ed25519
