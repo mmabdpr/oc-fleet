@@ -1967,7 +1967,7 @@ test("recovery refreshes a stale marker when the host reports the configured mod
     assert.deepEqual(fixture.markers, [CONFIGURED_LOOP_MODEL])
 })
 
-test("recovery logs a marker write failure but keeps the matching loop", async () => {
+test("recovery reports marker_failed on the no-op path like the retarget path", async () => {
     // Arrange
     const fixture = modelRecoveryFixture({
         sessionInfo: async (sessionID) => ({
@@ -1987,7 +1987,35 @@ test("recovery logs a marker write failure but keeps the matching loop", async (
     // Assert
     assert.equal(result.ok, true)
     assert.equal(result.action, "noop")
+    assert.equal(result.marker_failed, true)
+    assert.match(result.error ?? "", /recording the applied model failed/)
     assert.ok(fixture.calls.some((call) => call.startsWith("error:") && call.includes("storage unavailable")))
+})
+
+// State-based unit test: a sparse marker without a variant cannot prove the
+// configured variant, so recovery keeps the host record and does not claim a
+// variant change it cannot observe.
+test("recovery is a no-op when the marker omits the configured variant", async () => {
+    // Arrange
+    const sparseMarker = { providerID: CONFIGURED_LOOP_MODEL.providerID, id: CONFIGURED_LOOP_MODEL.id }
+    const fixture = modelRecoveryFixture({
+        sessionInfo: async (sessionID) => ({
+            id: sessionID,
+            parentID: "ses_parent",
+            location: { directory: LOOP_ROOT },
+        }),
+        readAppliedModel: async () => sparseMarker,
+        retargetSupported: () => true,
+    })
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, fixture.deps)
+
+    // Assert
+    assert.equal(result.action, "noop")
+    assert.equal(result.state, "matches")
+    assert.deepEqual(fixture.markers, [])
+    assert.ok(!fixture.calls.some((call) => call.startsWith("retarget:")))
 })
 
 test("recovery leaves the loop unchanged when no replacement parent resolves", async () => {

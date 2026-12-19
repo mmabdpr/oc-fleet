@@ -414,11 +414,11 @@ export async function ensureLoopSession(
  * a permanent mismatch. When both sides carry a variant, the variants must
  * match.
  *
- * The same wildcard applies to the persisted applied-model marker. A marker
- * written while the host exposed no variant cannot prove the variant, so a
- * later variant-only configuration change is invisible to the marker; the
- * host-reported live model stays authoritative and the next recovery applies
- * the configured variant.
+ * The same wildcard applies to the persisted applied-model marker. A marker or
+ * host record without a variant cannot prove whether the configured variant
+ * was applied, so it stays compatible and recovery is a no-op instead of
+ * claiming to have changed a variant the host does not expose. Only a record
+ * that reports a conflicting variant triggers a retarget.
  */
 export function sameModel(first?: SessionModel | null, second?: SessionModel | null): boolean {
     if (!first || !second) {
@@ -795,10 +795,12 @@ export async function recoverLoopModel(
     }
 
     if (comparison.state === "matches") {
+        let markerFailed = false
         if (!appliedModel || !sameModel(appliedModel, configured)) {
             try {
                 await deps.rememberAppliedModel(projectRoot, configured)
             } catch (error) {
+                markerFailed = true
                 deps.logError(`[oc-fleet] could not record the loop model: ${describeError(error)}`)
             }
         }
@@ -809,6 +811,12 @@ export async function recoverLoopModel(
             matches: true,
             session: found.id,
             current_model: sessionModel ?? configured,
+            ...(markerFailed
+                ? {
+                      marker_failed: true,
+                      error: "The live loop session already used the configured model, but recording the applied model failed.",
+                  }
+                : {}),
             next_step: withReload("The loop session already uses the configured model; no recovery is needed."),
         }
     }

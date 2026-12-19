@@ -402,6 +402,8 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             .catch(() => undefined)
     }
 
+    const resolveRouting = (projectRoot: string): AgentModelRouting => resolveAgentModels(deps.config(projectRoot))
+
     // The persisted marker records the model the loop was last placed on when
     // the host does not report a live session model. It never replaces config.
     const readAppliedModel = async (projectRoot: string): Promise<SessionModel | undefined> =>
@@ -409,13 +411,15 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
 
     const rememberAppliedModel = async (projectRoot: string, model: SessionModel): Promise<void> => {
         await ctx.storage.set(loopModelMarkerKey(projectRoot), serializeAppliedModel(model))
-        const fingerprint = appliedRoutingByRoot.get(projectRoot)
-        if (fingerprint) {
-            try {
-                await ctx.storage.set(loopRoutingMarkerKey(projectRoot), fingerprint)
-            } catch (error) {
-                deps.console.warn(`[oc-fleet] could not record the agent routing fingerprint: ${message(error)}`)
-            }
+        // The plugin root is seeded at startup. A workspace that first gets a
+        // loop here has no applied entry yet, so record the configuration this
+        // loop was created with; otherwise a worker, verifier, or scout change
+        // stays invisible to status until a recovery runs.
+        const fingerprint = appliedRoutingByRoot.get(projectRoot) ?? routingFingerprint(resolveRouting(projectRoot))
+        try {
+            await ctx.storage.set(loopRoutingMarkerKey(projectRoot), fingerprint)
+        } catch (error) {
+            deps.console.warn(`[oc-fleet] could not record the agent routing fingerprint: ${message(error)}`)
         }
     }
 
@@ -438,8 +442,6 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         }
         await ctx.storage.set(loopRoutingMarkerKey(projectRoot), fingerprint)
     }
-
-    const resolveRouting = (projectRoot: string): AgentModelRouting => resolveAgentModels(deps.config(projectRoot))
 
     const applyRouting = async (routing: AgentModelRouting): Promise<void> => {
         await ctx.agent.transform((editor) => {
@@ -724,38 +726,41 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         agents_applied: false,
         reload_required: false,
         next_step:
-            "Another Fleet instance is already recovering this project; run fleet_models to check the result or retry fleet_model_recover.",
-        error: "model recovery is already in progress for this project",
+            "Another Fleet loop operation is already using this project; run fleet_models to check the result or retry fleet_model_recover.",
+        error: "a Fleet loop operation is already in progress for this project",
     })
-    const recoverModelsFor = async (
-        projectRoot: string,
-        parentSessionID?: string,
-    ): Promise<LoopModelRecoveryResult> => {
+    const recoverModelsFor = (projectRoot: string, parentSessionID?: string): Promise<LoopModelRecoveryResult> => {
         const running = modelRecoveryByRoot.get(projectRoot)
         if (running) {
             return running
         }
-        // A compaction in this instance holds the same file lease. Wait for it
-        // so recovery neither races compaction nor reports busy while no other
-        // recovery is running.
-        const localMaintenance = localMaintenanceDone.get(projectRoot)
-        if (localMaintenance) {
-            await localMaintenance
-        }
-        const owner = deps.ids.uuid()
-        if (!deps.maintenanceLease.tryAcquire(projectRoot, owner)) {
-            return modelRecoveryBusy()
-        }
-        const release = () => {
-            try {
-                deps.maintenanceLease.release(projectRoot, owner)
-            } catch (error) {
-                deps.console.warn(`[oc-fleet] cannot release the recovery lease: ${message(error)}`)
+        // Register the in-flight promise before any wait so duplicate calls
+        // share it instead of racing for the shared lease. A compaction in this
+        // instance holds that same lease, so wait for it rather than reporting a
+        // competing operation that does not exist.
+        const recovery = (async () => {
+            const localMaintenance = localMaintenanceDone.get(projectRoot)
+            if (localMaintenance) {
+                await localMaintenance
             }
-        }
-        const recovery = recoverLoopModel(projectRoot, parentSessionID, loopModelRecoveryDeps).finally(() => {
+            const owner = deps.ids.uuid()
+            if (!deps.maintenanceLease.tryAcquire(projectRoot, owner)) {
+                return modelRecoveryBusy()
+            }
+            const release = () => {
+                try {
+                    deps.maintenanceLease.release(projectRoot, owner)
+                } catch (error) {
+                    deps.console.warn(`[oc-fleet] cannot release the recovery lease: ${message(error)}`)
+                }
+            }
+            try {
+                return await recoverLoopModel(projectRoot, parentSessionID, loopModelRecoveryDeps)
+            } finally {
+                release()
+            }
+        })().finally(() => {
             modelRecoveryByRoot.delete(projectRoot)
-            release()
         })
         modelRecoveryByRoot.set(projectRoot, recovery)
         return recovery
