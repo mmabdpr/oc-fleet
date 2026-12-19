@@ -121,6 +121,12 @@ export type SessionRecord = {
     readonly parentID?: string | null
     readonly agent?: string | null
     readonly title?: string | null
+    /**
+     * The model the host reports for the session, when it exposes one. Older
+     * hosts may omit this field; the server then relies on the model recorded
+     * when the session was created.
+     */
+    readonly model?: SessionModel | null
     readonly location?: { readonly directory?: string | null } | null
     readonly time: {
         readonly busy?: number | null
@@ -173,6 +179,12 @@ export type SessionCommand = {
     create(input: { title: string; agent: string; parentID: string; model?: SessionModel }): Promise<SessionRecord>
     interrupt(sessionID: string): Promise<void>
     prompt(input: { sessionID: string; text: string; delivery: "queue" }): Promise<void>
+    /**
+     * Move a live session to another model in place. Returns `false` when the
+     * host exposes no model retarget capability, so the caller can fall back to
+     * a safe replacement instead of assuming the session changed.
+     */
+    retargetModel?(sessionID: string, model: SessionModel): Promise<boolean>
 }
 
 /**
@@ -204,6 +216,12 @@ export type SessionHost = {
     create(input: { title: string; agent: string; parentID: string; model?: SessionModel }): Promise<SessionRecord>
     interrupt(input: { sessionID: string }): Promise<unknown>
     prompt(input: { sessionID: string; text: string; delivery: "queue" }): Promise<unknown>
+    /**
+     * Optional host capability: retarget a live session's model. Hosts that do
+     * not expose it leave this member undefined, and the adapter reports that
+     * the operation is unsupported rather than silently keeping the old model.
+     */
+    setModel?(input: { sessionID: string; model: SessionModel }): Promise<unknown>
 }
 
 /** Collaborators the engine client needs from the host. */
@@ -281,6 +299,14 @@ export function createSessionClient(host: SessionHost): SessionClient {
         },
         prompt: async (input) => {
             await host.prompt(input)
+        },
+        retargetModel: async (sessionID, model) => {
+            const setModel = host.setModel
+            if (typeof setModel !== "function") {
+                return false
+            }
+            await setModel({ sessionID, model })
+            return true
         },
     }
     return { ...query, ...command }

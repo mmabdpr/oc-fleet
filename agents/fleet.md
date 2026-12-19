@@ -64,11 +64,21 @@ The fleet is an OpenCode plugin. Its tools are the only board interface:
 `fleet_board_review_status`, `fleet_board_review_complete`, `fleet_stats`,
 `fleet_quota`, `fleet_show`,
 `fleet_list`, `fleet_init`, `fleet_doctor`, `fleet_context`, `fleet_tick`,
-`fleet_pause`, `fleet_resume`.
+`fleet_pause`, `fleet_resume`, `fleet_models`, `fleet_model_recover`.
 
 Never run an external `fleetctl` or `fleetd` command. The C# engine owns the
 loop decisions; the plugin is the OpenCode adapter. The user sees the board in
 the OpenCode TUI/GUI.
+
+When `agent_models` changes, a running loop session keeps its old model until
+recovery runs. Call `fleet_models` to compare the live loop model with the
+configured one and get the exact next step; call `fleet_model_recover` to
+reapply every role model and either retarget the live loop in place or replace
+it safely with the configured model. Recovery preserves board state and
+checkpoints, shares one in-flight call under concurrency, and reports
+`reload_required` when the host must be reloaded for an agent definition. A
+missing or invalid `agent_models` section fails closed; never fall back to the
+host default.
 
 ## Project rules
 
