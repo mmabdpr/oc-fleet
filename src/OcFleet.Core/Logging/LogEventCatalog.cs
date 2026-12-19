@@ -1,10 +1,11 @@
 using System.Collections.Frozen;
+using System.Text.RegularExpressions;
 
 namespace OcFleet.Core.Logging;
 
 /// <summary>
 /// Producer-supplied event description. The catalog decides the subsystem and
-/// the allowlisted fields; the spec carries the explicit level and the
+/// the typed field schema; the spec carries the explicit level and the
 /// structured outcome data.
 /// </summary>
 public sealed record LogEventSpec
@@ -69,14 +70,174 @@ public sealed record LogEventSpec
     public LogFields Fields { get; }
 }
 
-/// <summary>Catalog entry for one stable event code.</summary>
+/// <summary>
+/// Typed rule for one catalog field: a bounded number, a boolean, a closed set
+/// of text values, or a lowercase token. There is deliberately no free-form
+/// text rule, so credentials, prompts, URLs, and other payloads cannot be
+/// admitted by the producer schema at all.
+/// </summary>
+public sealed record LogFieldDefinition
+{
+    private static readonly Regex NamePattern = new(
+        @"\A[a-z][a-z0-9_]{0,63}\z",
+        RegexOptions.CultureInvariant);
+
+    private static readonly Regex TokenPattern = new(
+        @"\A[a-z0-9][a-z0-9_.:-]*\z",
+        RegexOptions.CultureInvariant);
+
+    private LogFieldDefinition(
+        string name,
+        LogValueKind kind,
+        long minimum,
+        long maximum,
+        int maxLength,
+        IReadOnlySet<string> allowedValues)
+    {
+        Name = name;
+        Kind = kind;
+        Minimum = minimum;
+        Maximum = maximum;
+        MaxLength = maxLength;
+        AllowedValues = allowedValues;
+    }
+
+    public string Name { get; }
+
+    public LogValueKind Kind { get; }
+
+    public long Minimum { get; }
+
+    public long Maximum { get; }
+
+    public int MaxLength { get; }
+
+    public IReadOnlySet<string> AllowedValues { get; }
+
+    public static LogFieldDefinition Number(
+        string name,
+        long minimum = long.MinValue,
+        long maximum = long.MaxValue)
+    {
+        ValidateName(name);
+        if (minimum > maximum)
+        {
+            throw new ArgumentOutOfRangeException(nameof(minimum), "minimum must not exceed maximum");
+        }
+
+        return new LogFieldDefinition(
+            name,
+            LogValueKind.Number,
+            minimum,
+            maximum,
+            0,
+            FrozenSet<string>.Empty);
+    }
+
+    public static LogFieldDefinition Boolean(string name)
+    {
+        ValidateName(name);
+        return new LogFieldDefinition(
+            name,
+            LogValueKind.Boolean,
+            0,
+            0,
+            0,
+            FrozenSet<string>.Empty);
+    }
+
+    public static LogFieldDefinition Text(string name, params string[] allowedValues)
+    {
+        ValidateName(name);
+        ArgumentNullException.ThrowIfNull(allowedValues);
+        if (allowedValues.Length == 0)
+        {
+            throw new ArgumentException("a closed text field needs at least one value", nameof(allowedValues));
+        }
+
+        var set = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var value in allowedValues)
+        {
+            if (string.IsNullOrEmpty(value) || value.Length > LogLimits.TextMaxLength)
+            {
+                throw new ArgumentException("closed text values are bounded non-empty strings", nameof(allowedValues));
+            }
+
+            set.Add(value);
+        }
+
+        return new LogFieldDefinition(
+            name,
+            LogValueKind.Text,
+            0,
+            0,
+            LogLimits.TextMaxLength,
+            set.ToFrozenSet(StringComparer.Ordinal));
+    }
+
+    public static LogFieldDefinition Token(string name, int maxLength = 64)
+    {
+        ValidateName(name);
+        if (maxLength < 1 || maxLength > LogLimits.TextMaxLength)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxLength));
+        }
+
+        return new LogFieldDefinition(
+            name,
+            LogValueKind.Text,
+            0,
+            0,
+            maxLength,
+            FrozenSet<string>.Empty);
+    }
+
+    /// <summary>Catalog admission check. Never throws for a validated value.</summary>
+    public bool Accepts(LogValue value)
+    {
+        if (value.Kind != Kind)
+        {
+            return false;
+        }
+
+        if (Kind == LogValueKind.Number)
+        {
+            return value.IntegerValue >= Minimum && value.IntegerValue <= Maximum;
+        }
+
+        if (Kind == LogValueKind.Boolean)
+        {
+            return true;
+        }
+
+        var text = value.Text!;
+        if (text.Length > MaxLength)
+        {
+            return false;
+        }
+
+        return AllowedValues.Count > 0
+            ? AllowedValues.Contains(text)
+            : TokenPattern.IsMatch(text);
+    }
+
+    private static void ValidateName(string name)
+    {
+        if (string.IsNullOrEmpty(name) || !NamePattern.IsMatch(name))
+        {
+            throw new ArgumentException("log field names are lower snake case", nameof(name));
+        }
+    }
+}
+
+/// <summary>Catalog entry for one stable event code and its typed field schema.</summary>
 public sealed record LogEventDefinition
 {
     public LogEventDefinition(
         string code,
         LogLevel defaultLevel,
         LogSubsystem subsystem,
-        IEnumerable<string> allowedFields,
+        IEnumerable<LogFieldDefinition> fields,
         IEnumerable<string>? allowedErrors = null)
     {
         if (string.IsNullOrWhiteSpace(code) || code.Length > 120)
@@ -94,11 +255,21 @@ public sealed record LogEventDefinition
             throw new ArgumentOutOfRangeException(nameof(subsystem));
         }
 
-        ArgumentNullException.ThrowIfNull(allowedFields);
+        ArgumentNullException.ThrowIfNull(fields);
+        var map = new Dictionary<string, LogFieldDefinition>(StringComparer.Ordinal);
+        foreach (var field in fields)
+        {
+            if (!map.TryAdd(field.Name, field))
+            {
+                throw new ArgumentException($"duplicate log field '{field.Name}'", nameof(fields));
+            }
+        }
+
         Code = code;
         DefaultLevel = defaultLevel;
         Subsystem = subsystem;
-        AllowedFields = allowedFields.ToFrozenSet(StringComparer.Ordinal);
+        FieldRules = map.ToFrozenDictionary(StringComparer.Ordinal);
+        AllowedFields = map.Keys.ToFrozenSet(StringComparer.Ordinal);
         AllowedErrors = (allowedErrors ?? []).ToFrozenSet(StringComparer.Ordinal);
     }
 
@@ -108,14 +279,36 @@ public sealed record LogEventDefinition
 
     public LogSubsystem Subsystem { get; }
 
+    public IReadOnlyDictionary<string, LogFieldDefinition> FieldRules { get; }
+
     public IReadOnlySet<string> AllowedFields { get; }
 
     public IReadOnlySet<string> AllowedErrors { get; }
+
+    /// <summary>Name, type, and domain validation for one attribute map.</summary>
+    public bool AcceptsFields(LogFields fields)
+    {
+        if (fields is null)
+        {
+            return false;
+        }
+
+        foreach (var pair in fields.Values)
+        {
+            if (!FieldRules.TryGetValue(pair.Key, out var rule) || !rule.Accepts(pair.Value))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 }
 
 /// <summary>
-/// Immutable event catalog. Unknown events and fields fail closed at producer
-/// admission and are revalidated by the collector before persistence.
+/// Immutable event catalog. Unknown events, unknown fields, and values outside
+/// a field's type or domain fail closed at producer admission and are
+/// revalidated by the collector before persistence.
 /// </summary>
 public sealed class LogCatalog
 {
@@ -155,27 +348,53 @@ public sealed class LogCatalog
                 "logging.pipeline.start",
                 LogLevel.Info,
                 LogSubsystem.Logging,
-                ["process"]),
+                [LogFieldDefinition.Text("process", "plugin", "engine", "cli", "daemon", "tui", "gui", "collector")]),
             new LogEventDefinition(
                 "logging.pipeline.stop",
                 LogLevel.Info,
                 LogSubsystem.Logging,
-                ["process"]),
+                [LogFieldDefinition.Text("process", "plugin", "engine", "cli", "daemon", "tui", "gui", "collector")]),
             new LogEventDefinition(
                 "logging.pipeline.flush",
                 LogLevel.Debug,
                 LogSubsystem.Logging,
-                ["count"]),
+                [LogFieldDefinition.Number("count", 0)]),
             new LogEventDefinition(
                 "logging.pipeline.dropped",
                 LogLevel.Warn,
                 LogSubsystem.Logging,
-                ["count", "reason", "level"]),
+                [
+                    LogFieldDefinition.Number("count", 0),
+                    LogFieldDefinition.Text(
+                        "reason",
+                        "below_minimum_level",
+                        "invalid_event",
+                        "invalid_record",
+                        "queue_full",
+                        "queue_contention",
+                        "sink_failure",
+                        "stopped",
+                        "shutdown_abandoned"),
+                    LogFieldDefinition.Text("level", "trace", "debug", "info", "warn", "error", "fatal"),
+                ]),
             new LogEventDefinition(
                 "logging.pipeline.filtered",
                 LogLevel.Debug,
                 LogSubsystem.Logging,
-                ["count", "reason", "level"]),
+                [
+                    LogFieldDefinition.Number("count", 0),
+                    LogFieldDefinition.Text(
+                        "reason",
+                        "below_minimum_level",
+                        "invalid_event",
+                        "invalid_record",
+                        "queue_full",
+                        "queue_contention",
+                        "sink_failure",
+                        "stopped",
+                        "shutdown_abandoned"),
+                    LogFieldDefinition.Text("level", "trace", "debug", "info", "warn", "error", "fatal"),
+                ]),
         ]);
     }
 }

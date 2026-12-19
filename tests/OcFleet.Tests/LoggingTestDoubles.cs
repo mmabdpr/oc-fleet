@@ -1,3 +1,4 @@
+using System.Reflection;
 using OcFleet.Core.Logging;
 
 namespace OcFleet.Tests;
@@ -15,6 +16,8 @@ internal sealed class TestLogSink : ILogSink
     public int FailAppends;
 
     public int FailFlushes;
+
+    public bool IgnoreCancellation { get; set; }
 
     public TaskCompletionSource AppendEntered { get; } =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -42,7 +45,14 @@ internal sealed class TestLogSink : ILogSink
         AppendEntered.TrySetResult();
         if (AppendGate is not null)
         {
-            await AppendGate.Task.WaitAsync(cancellationToken);
+            if (IgnoreCancellation)
+            {
+                await AppendGate.Task;
+            }
+            else
+            {
+                await AppendGate.Task.WaitAsync(cancellationToken);
+            }
         }
 
         if (FailAppends > 0)
@@ -85,6 +95,18 @@ internal sealed class StubLogQueue : ILogQueue
 
     public LogBatch Batch { get; set; } = LogBatch.Empty;
 
+    public long NormalAdmitted { get; set; }
+
+    public long ReservedAdmitted { get; set; }
+
+    public bool Closed { get; private set; }
+
+    public bool IsSaturated { get; set; }
+
+    public List<LogBatch> Settled { get; } = [];
+
+    public LogQueueRemainder Remainder { get; set; } = LogQueueRemainder.Empty;
+
     public LogQueueAdmission TryEnqueue(LogEntry entry) => Admission;
 
     public LogBatch DequeueBatch(LogBatchLimits limits)
@@ -97,6 +119,8 @@ internal sealed class StubLogQueue : ILogQueue
         return Batch;
     }
 
+    public void Settle(LogBatch batch) => Settled.Add(batch);
+
     public LogQueueSnapshot Snapshot() => new(
         Count,
         0,
@@ -105,5 +129,56 @@ internal sealed class StubLogQueue : ILogQueue
         0,
         0,
         0,
-        0);
+        0,
+        0,
+        NormalAdmitted,
+        ReservedAdmitted,
+        Closed);
+
+    public void Close() => Closed = true;
+
+    public LogQueueRemainder DrainRemaining() => Remainder;
+}
+
+/// <summary>Test kind: owned redactor double that fails every sanitize call.</summary>
+internal sealed class ThrowingRedactor : ILogRedactor
+{
+    public int Calls { get; private set; }
+
+    public LogFields Sanitize(LogFields fields)
+    {
+        Calls++;
+        throw new InvalidOperationException("synthetic redaction failure");
+    }
+}
+
+/// <summary>Test kind: owned redactor double that counts calls and preserves fields.</summary>
+internal sealed class CountingRedactor : ILogRedactor
+{
+    public int Calls { get; private set; }
+
+    public LogFields Sanitize(LogFields fields)
+    {
+        Calls++;
+        return fields;
+    }
+}
+
+/// <summary>Test kind: owned redactor double that returns a runtime-invalid value.</summary>
+internal sealed class PoisonRedactor : ILogRedactor
+{
+    public LogFields Sanitize(LogFields fields) =>
+        LogFields.From(("count", InvalidLogValue.Value));
+}
+
+internal static class InvalidLogValue
+{
+    private static readonly ConstructorInfo Constructor = typeof(LogValue).GetConstructor(
+        BindingFlags.Instance | BindingFlags.NonPublic,
+        binder: null,
+        [typeof(LogValueKind), typeof(long), typeof(bool), typeof(string), typeof(IReadOnlyList<LogValue>)],
+        modifiers: null)!;
+
+    public static LogValue Value { get; } =
+        (LogValue)Constructor.Invoke([(LogValueKind)99, 0L, false, null, null]);
 }

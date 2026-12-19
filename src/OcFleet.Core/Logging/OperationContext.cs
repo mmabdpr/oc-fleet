@@ -10,8 +10,8 @@ namespace OcFleet.Core.Logging;
 /// </summary>
 public sealed record OperationContext
 {
-    private static readonly Regex TraceIdPattern = new("^[0-9a-f]{32}$", RegexOptions.CultureInvariant);
-    private static readonly Regex SpanIdPattern = new("^[0-9a-f]{16}$", RegexOptions.CultureInvariant);
+    private static readonly Regex TraceIdPattern = new(@"\A[0-9a-f]{32}\z", RegexOptions.CultureInvariant);
+    private static readonly Regex SpanIdPattern = new(@"\A[0-9a-f]{16}\z", RegexOptions.CultureInvariant);
 
     public OperationContext(
         string correlationId,

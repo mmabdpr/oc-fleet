@@ -86,4 +86,81 @@ public sealed class LoggingStressTests
         Assert.True(accepted <= LogLimits.ProducerQueueRecords + LogLimits.BatchMaxRecords);
         Assert.Equal(0, stats.Queue.Count);
     }
+
+    // Test kind: collaboration stress test. The producer path must not wait
+    // behind a stalled pump: if admission blocked on the sink, this act would
+    // time out instead of finishing.
+    [Fact]
+    public async Task ProducerAdmissionDoesNotWaitBehindAStalledPump()
+    {
+        // Arrange
+        var appendGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sink = new TestLogSink { AppendGate = appendGate };
+        await using var pipeline = LoggingPipelineTests.CreatePipeline(
+            sink,
+            LoggingPipelineTests.Options(drainTimeout: TimeSpan.FromSeconds(2)));
+        var spec = LoggingPipelineTests.FlushSpec();
+        var context = LoggingFixtures.Context();
+
+        // Act
+        var admissions = await Task.WhenAll(
+            Enumerable.Range(0, 16).Select(_ => Task.Run(() =>
+            {
+                var results = new LogAdmission[100];
+                for (var index = 0; index < results.Length; index++)
+                {
+                    results[index] = pipeline.TryEmit(spec, context);
+                }
+
+                return results;
+            }))).WaitAsync(TimeSpan.FromSeconds(2));
+
+        // Assert
+        var accepted = admissions.SelectMany(result => result).Count(result => result == LogAdmission.Accepted);
+        var dropped = admissions.SelectMany(result => result).Count(result => result == LogAdmission.Dropped);
+        Assert.Equal(1_600, accepted + dropped);
+        Assert.True(
+            accepted <= LogLimits.ProducerQueueRecords + LogLimits.BatchMaxRecords,
+            $"accepted {accepted} records while the pump was stalled");
+        appendGate.TrySetResult();
+        await pipeline.FlushAsync();
+    }
+
+    // Test kind: collaboration stress test. Sequence numbers are assigned by
+    // the pump in dispatch order, not by admission, so mixed-severity concurrent
+    // producers must still produce one contiguous monotonic wire sequence.
+    [Fact]
+    public async Task MixedSeverityConcurrentProducersDeliverAContiguousSequence()
+    {
+        // Arrange
+        var sink = new TestLogSink();
+        await using var pipeline = LoggingPipelineTests.CreatePipeline(sink);
+        var context = LoggingFixtures.Context();
+
+        // Act
+        var admissions = await Task.WhenAll(
+            Enumerable.Range(0, 4).Select(worker => Task.Run(() =>
+            {
+                var results = new LogAdmission[50];
+                for (var index = 0; index < results.Length; index++)
+                {
+                    var level = (index + worker) % 2 == 0 ? LogLevel.Info : LogLevel.Warn;
+                    results[index] = pipeline.TryEmit(
+                        LoggingPipelineTests.FlushSpec(level),
+                        context);
+                }
+
+                return results;
+            })));
+
+        await pipeline.FlushAsync();
+
+        // Assert
+        var accepted = admissions.SelectMany(result => result).Count(result => result == LogAdmission.Accepted);
+        var sequences = sink.Snapshot().Select(record => record.Sequence).ToArray();
+        Assert.Equal(accepted, sequences.Length);
+        Assert.Equal(
+            Enumerable.Range(1, accepted).Select(sequence => (long)sequence).ToArray(),
+            sequences);
+    }
 }

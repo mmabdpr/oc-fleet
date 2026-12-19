@@ -15,7 +15,7 @@ public static class LoggingComposition
         ILogSink sink,
         IClock clock,
         LogCatalog? catalog = null,
-        FleetRedactor? redactor = null)
+        ILogRedactor? redactor = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(sink);

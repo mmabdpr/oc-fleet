@@ -3,88 +3,287 @@ using OcFleet.Diagnostics;
 
 namespace OcFleet.Tests;
 
-/// <summary>State-based unit and collaboration tests for owned queue adapters.</summary>
+/// <summary>State-based unit tests for the bounded logging queue.</summary>
 public sealed class LoggingQueueTests
 {
     [Fact]
     public void QueueAdmitsNormalRecordsUntilNormalCapacity()
     {
         // Arrange
-        var gate = new TestQueueGate();
-        var queue = new BoundedLogQueue(new LogQueueLimits(3, 1_000, 1, 100), gate);
-        var first = Entry(LogLevel.Info, 10, 1);
-        var second = Entry(LogLevel.Debug, 10, 2);
+        var queue = CreateQueue(3, 1_000, 1, 100);
+        var first = Entry(LogLevel.Info, 1, 100);
+        var second = Entry(LogLevel.Info, 2, 100);
 
         // Act
-        var firstAdmission = queue.TryEnqueue(first);
-        var secondAdmission = queue.TryEnqueue(second);
+        var admissions = new[] { queue.TryEnqueue(first), queue.TryEnqueue(second) };
 
         // Assert
-        Assert.Equal(LogQueueAdmission.Accepted, firstAdmission);
-        Assert.Equal(LogQueueAdmission.Accepted, secondAdmission);
+        Assert.Equal([LogQueueAdmission.Accepted, LogQueueAdmission.Accepted], admissions);
         var snapshot = queue.Snapshot();
         Assert.Equal(2, snapshot.Count);
-        Assert.Equal(20, snapshot.Bytes);
+        Assert.Equal(200, snapshot.Bytes);
         Assert.Equal(2, snapshot.NormalCount);
         Assert.Equal(0, snapshot.ReservedCount);
         Assert.Equal(2, snapshot.Accepted);
-        Assert.Equal(2, gate.Tries);
+        Assert.Equal(2, snapshot.NormalAdmitted);
+        Assert.False(snapshot.Closed);
+        Assert.False(queue.IsSaturated);
     }
 
     [Fact]
-    public void QueueRejectsNormalRecordsWhenNormalCountOrBytesAreFull()
+    public void QueueRejectsNormalRecordWhenNormalCountIsFull()
     {
         // Arrange
-        var countQueue = new BoundedLogQueue(
-            new LogQueueLimits(2, 1_000, 1, 100),
-            new TestQueueGate());
-        var byteQueue = new BoundedLogQueue(
-            new LogQueueLimits(3, 200, 1, 100),
-            new TestQueueGate());
+        var queue = CreateQueue(3, 1_000, 1, 100);
+        queue.TryEnqueue(Entry(LogLevel.Info, 1, 100));
+        queue.TryEnqueue(Entry(LogLevel.Info, 2, 100));
 
         // Act
-        var countFirst = countQueue.TryEnqueue(Entry(LogLevel.Info, 10, 1));
-        var countSecond = countQueue.TryEnqueue(Entry(LogLevel.Info, 10, 2));
-        var byteFirst = byteQueue.TryEnqueue(Entry(LogLevel.Info, 60, 1));
-        var byteSecond = byteQueue.TryEnqueue(Entry(LogLevel.Info, 60, 2));
+        var admission = queue.TryEnqueue(Entry(LogLevel.Info, 3, 100));
 
         // Assert
-        Assert.Equal(LogQueueAdmission.Accepted, countFirst);
-        Assert.Equal(LogQueueAdmission.Full, countSecond);
-        Assert.Equal(LogQueueAdmission.Accepted, byteFirst);
-        Assert.Equal(LogQueueAdmission.Full, byteSecond);
-        Assert.Equal(1, countQueue.Snapshot().FullDrops);
-        Assert.Equal(1, byteQueue.Snapshot().FullDrops);
+        Assert.Equal(LogQueueAdmission.Full, admission);
+        Assert.Equal(1, queue.Snapshot().FullDrops);
+        Assert.Equal(2, queue.Snapshot().Count);
     }
 
     [Fact]
-    public void QueueAdmitsHighSeverityIntoReservedCapacityAndRejectsAtTotalLimits()
+    public void QueueRejectsNormalRecordWhenNormalBytesAreFull()
     {
         // Arrange
-        var countQueue = new BoundedLogQueue(
-            new LogQueueLimits(2, 1_000, 1, 100),
-            new TestQueueGate());
-        var byteQueue = new BoundedLogQueue(
-            new LogQueueLimits(4, 150, 1, 100),
-            new TestQueueGate());
+        var queue = CreateQueue(4, 1_000, 1, 100);
+        queue.TryEnqueue(Entry(LogLevel.Info, 1, 850));
 
         // Act
-        var countFirst = countQueue.TryEnqueue(Entry(LogLevel.Info, 10, 1));
-        var countSecond = countQueue.TryEnqueue(Entry(LogLevel.Warn, 10, 2));
-        var countThird = countQueue.TryEnqueue(Entry(LogLevel.Error, 10, 3));
-        var byteFirst = byteQueue.TryEnqueue(Entry(LogLevel.Info, 40, 1));
-        var byteSecond = byteQueue.TryEnqueue(Entry(LogLevel.Error, 80, 2));
-        var byteThird = byteQueue.TryEnqueue(Entry(LogLevel.Fatal, 40, 3));
+        var admission = queue.TryEnqueue(Entry(LogLevel.Info, 2, 60));
 
         // Assert
-        Assert.Equal(LogQueueAdmission.Accepted, countFirst);
-        Assert.Equal(LogQueueAdmission.Accepted, countSecond);
-        Assert.Equal(LogQueueAdmission.Full, countThird);
-        Assert.Equal(LogQueueAdmission.Accepted, byteFirst);
-        Assert.Equal(LogQueueAdmission.Accepted, byteSecond);
-        Assert.Equal(LogQueueAdmission.Full, byteThird);
-        Assert.Equal(1, countQueue.Snapshot().ReservedCount);
-        Assert.Equal(1, byteQueue.Snapshot().ReservedCount);
+        Assert.Equal(LogQueueAdmission.Full, admission);
+        Assert.Equal(850, queue.Snapshot().Bytes);
+        Assert.Equal(1, queue.Snapshot().FullDrops);
+    }
+
+    [Fact]
+    public void QueueRejectsNormalRecordWhenReservedRecordsFillTheTotal()
+    {
+        // Arrange
+        var queue = CreateQueue(2, 1_000, 1, 100);
+        queue.TryEnqueue(Entry(LogLevel.Info, 1, 10));
+        queue.TryEnqueue(Entry(LogLevel.Warn, 2, 10));
+
+        // Act
+        var admission = queue.TryEnqueue(Entry(LogLevel.Info, 3, 10));
+
+        // Assert
+        Assert.Equal(LogQueueAdmission.Full, admission);
+        var snapshot = queue.Snapshot();
+        Assert.Equal(1, snapshot.FullDrops);
+        Assert.Equal(1, snapshot.NormalCount);
+        Assert.Equal(1, snapshot.ReservedCount);
+    }
+
+    [Fact]
+    public void QueueRejectsNormalRecordWhenReservedBytesFillTheTotal()
+    {
+        // Arrange
+        var queue = CreateQueue(4, 100, 1, 20);
+        queue.TryEnqueue(Entry(LogLevel.Warn, 1, 45));
+        queue.TryEnqueue(Entry(LogLevel.Warn, 2, 45));
+
+        // Act
+        var admission = queue.TryEnqueue(Entry(LogLevel.Info, 3, 20));
+
+        // Assert
+        Assert.Equal(LogQueueAdmission.Full, admission);
+        Assert.Equal(90, queue.Snapshot().Bytes);
+        Assert.Equal(1, queue.Snapshot().FullDrops);
+    }
+
+    [Fact]
+    public void QueueAdmitsHighSeverityIntoReservedCapacity()
+    {
+        // Arrange
+        var queue = CreateQueue(2, 1_000, 1, 100);
+        queue.TryEnqueue(Entry(LogLevel.Info, 1, 10));
+
+        // Act
+        var admission = queue.TryEnqueue(Entry(LogLevel.Warn, 2, 10));
+
+        // Assert
+        Assert.Equal(LogQueueAdmission.Accepted, admission);
+        var snapshot = queue.Snapshot();
+        Assert.Equal(1, snapshot.NormalCount);
+        Assert.Equal(1, snapshot.ReservedCount);
+        Assert.Equal(2, snapshot.Accepted);
+        Assert.Equal(2, snapshot.ReservedAdmitted);
+    }
+
+    [Fact]
+    public void QueueRejectsHighSeverityAtTheTotalRecordLimit()
+    {
+        // Arrange
+        var queue = CreateQueue(2, 1_000, 1, 100);
+        queue.TryEnqueue(Entry(LogLevel.Info, 1, 10));
+        queue.TryEnqueue(Entry(LogLevel.Warn, 2, 10));
+
+        // Act
+        var admission = queue.TryEnqueue(Entry(LogLevel.Error, 3, 10));
+
+        // Assert
+        Assert.Equal(LogQueueAdmission.Full, admission);
+        Assert.Equal(1, queue.Snapshot().FullDrops);
+    }
+
+    [Fact]
+    public void QueueChargesRetainedBytesRatherThanWireBytes()
+    {
+        // Arrange
+        var queue = CreateQueue(10, 300, 2, 100);
+        queue.TryEnqueue(Entry(LogLevel.Warn, 1, wireBytes: 10, retainedBytes: 250));
+
+        // Act
+        var admission = queue.TryEnqueue(Entry(LogLevel.Warn, 2, wireBytes: 10, retainedBytes: 60));
+
+        // Assert
+        Assert.Equal(LogQueueAdmission.Full, admission);
+        Assert.Equal(250, queue.Snapshot().Bytes);
+    }
+
+    [Fact]
+    public void QueueRejectsAdmissionsAfterClose()
+    {
+        // Arrange
+        var queue = CreateQueue(4, 1_000, 1, 100);
+        queue.Close();
+
+        // Act
+        var admission = queue.TryEnqueue(Entry(LogLevel.Info, 1, 10));
+
+        // Assert
+        Assert.Equal(LogQueueAdmission.Closed, admission);
+        var snapshot = queue.Snapshot();
+        Assert.True(snapshot.Closed);
+        Assert.Equal(1, snapshot.ClosedDrops);
+        Assert.Equal(0, snapshot.Count);
+    }
+
+    [Fact]
+    public void QueueIsSaturatedWhenTheByteCapIsReached()
+    {
+        // Arrange
+        var queue = CreateQueue(4, 200, 1, 50);
+        queue.TryEnqueue(Entry(LogLevel.Warn, 1, 100));
+        queue.TryEnqueue(Entry(LogLevel.Warn, 2, 100));
+
+        // Act
+        var saturated = queue.IsSaturated;
+
+        // Assert
+        Assert.True(saturated);
+        Assert.Equal(LogQueueAdmission.Full, queue.TryEnqueue(Entry(LogLevel.Warn, 3, 100)));
+    }
+
+    [Fact]
+    public void QueueIsSaturatedWhenTheRecordCapIsReached()
+    {
+        // Arrange
+        var queue = CreateQueue(2, 1_000, 1, 100);
+        queue.TryEnqueue(Entry(LogLevel.Info, 1, 10));
+        queue.TryEnqueue(Entry(LogLevel.Warn, 2, 10));
+
+        // Act
+        var saturated = queue.IsSaturated;
+
+        // Assert
+        Assert.True(saturated);
+    }
+
+    [Fact]
+    public void QueueDrainsInGlobalAdmissionOrderAndReportsSettledOrdinals()
+    {
+        // Arrange
+        var queue = CreateQueue(10, 10_000, 2, 100);
+        queue.TryEnqueue(Entry(LogLevel.Info, 1, 100));
+        queue.TryEnqueue(Entry(LogLevel.Warn, 2, 100));
+        queue.TryEnqueue(Entry(LogLevel.Info, 3, 100));
+        queue.TryEnqueue(Entry(LogLevel.Info, 4, 100));
+        var limits = new LogBatchLimits(2, 250);
+
+        // Act
+        var batches = Drain(queue, limits, 3);
+
+        // Assert
+        Assert.Equal([1L, 2L], Sequences(batches[0]));
+        Assert.Equal(200, batches[0].PayloadBytes);
+        Assert.Equal(1L, batches[0].NormalSettledThrough);
+        Assert.Equal(2L, batches[0].ReservedSettledThrough);
+        Assert.Equal([3L, 4L], Sequences(batches[1]));
+        Assert.Equal(4L, batches[1].NormalSettledThrough);
+        Assert.Equal(0L, batches[1].ReservedSettledThrough);
+        Assert.True(batches[2].Records.IsEmpty);
+        Assert.Equal(4, queue.Snapshot().Dequeued);
+        Assert.Equal(4L, queue.Snapshot().NormalAdmitted);
+        Assert.Equal(2L, queue.Snapshot().ReservedAdmitted);
+    }
+
+    [Fact]
+    public void QueueDrainsAnOversizedFirstRecordAndThenTheRemainder()
+    {
+        // Arrange
+        var queue = CreateQueue(4, 10_000, 1, 100);
+        queue.TryEnqueue(Entry(LogLevel.Info, 1, 300));
+        queue.TryEnqueue(Entry(LogLevel.Info, 2, 100));
+        var limits = new LogBatchLimits(10, 250);
+
+        // Act
+        var batches = Drain(queue, limits, 3);
+
+        // Assert
+        Assert.Equal([1L], Sequences(batches[0]));
+        Assert.Equal(300, batches[0].PayloadBytes);
+        Assert.Equal([2L], Sequences(batches[1]));
+        Assert.True(batches[2].Records.IsEmpty);
+    }
+
+    [Fact]
+    public void QueueSettlesAllAccountedOrdinalsWhenABatchIsSettled()
+    {
+        // Arrange
+        var queue = CreateQueue(10, 10_000, 2, 100);
+        queue.TryEnqueue(Entry(LogLevel.Info, 1, 100));
+        queue.TryEnqueue(Entry(LogLevel.Warn, 2, 100));
+        var batch = queue.DequeueBatch(new LogBatchLimits(10, 1_000));
+
+        // Act
+        queue.Settle(batch);
+
+        // Assert
+        Assert.Equal(2, queue.Snapshot().Dequeued);
+        Assert.Equal(0, queue.Snapshot().Count);
+        Assert.False(queue.IsSaturated);
+    }
+
+    [Fact]
+    public void QueueDrainsRemainingQueuedAndInFlightRecords()
+    {
+        // Arrange
+        var queue = CreateQueue(10, 10_000, 2, 100);
+        queue.TryEnqueue(Entry(LogLevel.Info, 1, 100));
+        queue.TryEnqueue(Entry(LogLevel.Warn, 2, 100));
+        queue.TryEnqueue(Entry(LogLevel.Error, 3, 100));
+        var inFlight = queue.DequeueBatch(new LogBatchLimits(1, 1_000));
+
+        // Act
+        var remainder = queue.DrainRemaining();
+
+        // Assert
+        Assert.Equal([LogLevel.Warn, LogLevel.Error, LogLevel.Info], remainder.Levels);
+        var snapshot = queue.Snapshot();
+        Assert.Equal(0, snapshot.Count);
+        Assert.Equal(0, snapshot.Bytes);
+        queue.Settle(inFlight);
+        Assert.True(queue.DequeueBatch(new LogBatchLimits(10, 1_000)).Records.IsEmpty);
+        Assert.Empty(queue.DrainRemaining().Levels);
     }
 
     [Fact]
@@ -92,73 +291,69 @@ public sealed class LoggingQueueTests
     {
         // Arrange
         var gate = new TestQueueGate { AllowTryEnter = false };
-        var queue = new BoundedLogQueue(new LogQueueLimits(2, 100, 0, 0), gate);
+        var queue = new BoundedLogQueue(new LogQueueLimits(4, 1_000, 1, 100), gate);
 
         // Act
-        var admission = queue.TryEnqueue(Entry(LogLevel.Info, 10, 1));
+        var admission = queue.TryEnqueue(Entry(LogLevel.Info, 1, 10));
 
         // Assert
         Assert.Equal(LogQueueAdmission.Contention, admission);
         Assert.Equal(1, queue.Snapshot().ContentionDrops);
+        Assert.Equal(1, gate.Tries);
         Assert.Equal(1, gate.Enters);
         Assert.Equal(1, gate.Releases);
     }
 
     [Fact]
-    public void DequeueDrainsReservedFirstAndRespectsRecordAndPayloadCaps()
+    public void QueueConstructorRejectsNullLimits()
     {
         // Arrange
-        var queue = new BoundedLogQueue(new LogQueueLimits(10, 10_000, 2, 100), new TestQueueGate());
-        queue.TryEnqueue(Entry(LogLevel.Info, 100, 1));
-        queue.TryEnqueue(Entry(LogLevel.Warn, 100, 2));
-        queue.TryEnqueue(Entry(LogLevel.Info, 100, 3));
-        queue.TryEnqueue(Entry(LogLevel.Info, 100, 4));
-
-        // Act
-        var first = queue.DequeueBatch(new LogBatchLimits(2, 250));
-        var second = queue.DequeueBatch(new LogBatchLimits(10, 250));
-        var third = queue.DequeueBatch(new LogBatchLimits(10, 250));
-
-        // Assert
-        Assert.Equal([2L, 1L], first.Records.ToArray().Select(record => record.Sequence));
-        Assert.Equal(200, first.PayloadBytes);
-        Assert.Equal([3L, 4L], second.Records.ToArray().Select(record => record.Sequence));
-        Assert.Equal(200, second.PayloadBytes);
-        Assert.Same(LogBatch.Empty, third);
-        Assert.Equal(4, queue.Snapshot().Dequeued);
-    }
-
-    [Fact]
-    public void DequeueIncludesAnOversizedFirstRecordAndEmptyQueueReturnsEmpty()
-    {
-        // Arrange
-        var queue = new BoundedLogQueue(new LogQueueLimits(4, 10_000, 1, 100), new TestQueueGate());
-        queue.TryEnqueue(Entry(LogLevel.Info, 300, 1));
-        queue.TryEnqueue(Entry(LogLevel.Info, 100, 2));
-
-        // Act
-        var batch = queue.DequeueBatch(new LogBatchLimits(10, 250));
-        var second = queue.DequeueBatch(new LogBatchLimits(10, 250));
-        var empty = queue.DequeueBatch(new LogBatchLimits(10, 250));
-
-        // Assert
-        Assert.Single(batch.Records.ToArray());
-        Assert.Equal(300, batch.PayloadBytes);
-        Assert.Single(second.Records.ToArray());
-        Assert.Equal(2L, second.Records.Span[0].Sequence);
-        Assert.Same(LogBatch.Empty, empty);
-    }
-
-    [Fact]
-    public void QueueConstructorRejectsNullCollaborators()
-    {
-        // Arrange
-        var limits = new LogQueueLimits(2, 100, 0, 0);
         var gate = new TestQueueGate();
 
         // Act / Assert
         Assert.Throws<ArgumentNullException>(() => new BoundedLogQueue(null!, gate));
+    }
+
+    [Fact]
+    public void QueueConstructorRejectsNullGate()
+    {
+        // Arrange
+        var limits = new LogQueueLimits(4, 1_000, 1, 100);
+
+        // Act / Assert
         Assert.Throws<ArgumentNullException>(() => new BoundedLogQueue(limits, null!));
+    }
+
+    [Fact]
+    public void QueueRejectsNullRecord()
+    {
+        // Arrange
+        var queue = CreateQueue(4, 1_000, 1, 100);
+
+        // Act / Assert
+        Assert.Throws<ArgumentNullException>(() => queue.TryEnqueue(new LogEntry(null!, 1, 1)));
+    }
+
+    [Fact]
+    public void QueueRejectsNonPositiveWireBytes()
+    {
+        // Arrange
+        var queue = CreateQueue(4, 1_000, 1, 100);
+        var entry = Entry(LogLevel.Info, 1, 0);
+
+        // Act / Assert
+        Assert.Throws<ArgumentOutOfRangeException>(() => queue.TryEnqueue(entry));
+    }
+
+    [Fact]
+    public void QueueRejectsNonPositiveRetainedBytes()
+    {
+        // Arrange
+        var queue = CreateQueue(4, 1_000, 1, 100);
+        var entry = new LogEntry(LoggingFixtures.Record(), 10, 0);
+
+        // Act / Assert
+        Assert.Throws<ArgumentOutOfRangeException>(() => queue.TryEnqueue(entry));
     }
 
     [Fact]
@@ -166,45 +361,84 @@ public sealed class LoggingQueueTests
     {
         // Arrange
         var gate = new MonitorLogQueueGate();
-        using var entered = new ManualResetEventSlim();
-        using var release = new ManualResetEventSlim();
-        var holder = new Thread(() =>
+        var entered = new ManualResetEventSlim();
+        var release = new ManualResetEventSlim();
+        var thread = new Thread(() =>
         {
             gate.Enter();
-            entered.Set();
-            release.Wait();
-            gate.Release();
+            try
+            {
+                entered.Set();
+                release.Wait();
+            }
+            finally
+            {
+                gate.Release();
+            }
         });
-        holder.Start();
+        thread.Start();
         entered.Wait();
 
         // Act
-        var otherThreadEntered = gate.TryEnter();
-        release.Set();
-        holder.Join();
-        gate.Enter();
-        gate.Release();
+        var held = gate.TryEnter();
 
         // Assert
-        Assert.False(otherThreadEntered);
+        Assert.False(held);
+        release.Set();
+        thread.Join();
+        gate.Enter();
+        gate.Release();
     }
 
-    private static LogEntry Entry(LogLevel level, int size, long sequence)
+    private static BoundedLogQueue CreateQueue(
+        int maxRecords,
+        int maxBytes,
+        int reservedRecords,
+        int reservedBytes)
     {
-        return new LogEntry(
-            LoggingFixtures.Record() with { Level = level, Sequence = sequence },
-            size);
+        return new BoundedLogQueue(
+            new LogQueueLimits(maxRecords, maxBytes, reservedRecords, reservedBytes),
+            new TestQueueGate());
     }
+
+    private static LogEntry Entry(
+        LogLevel level,
+        long sequence,
+        int wireBytes = 100,
+        int? retainedBytes = null)
+    {
+        var record = LoggingFixtures.Record() with
+        {
+            Level = level,
+            Sequence = sequence,
+            Attributes = LogFields.Empty,
+        };
+        return new LogEntry(record, wireBytes, retainedBytes ?? wireBytes);
+    }
+
+    private static LogBatch[] Drain(BoundedLogQueue queue, LogBatchLimits limits, int count)
+    {
+        var batches = new LogBatch[count];
+        for (var index = 0; index < count; index++)
+        {
+            batches[index] = queue.DequeueBatch(limits);
+        }
+
+        return batches;
+    }
+
+    private static long[] Sequences(LogBatch batch) =>
+        [.. batch.Records.Span.ToArray().Select(record => record.Sequence)];
 
     private sealed class TestQueueGate : ILogQueueGate
     {
         public bool AllowTryEnter { get; init; } = true;
 
-        public int Tries { get; private set; }
+        public int Tries;
 
-        public int Enters { get; private set; }
+        public int Enters;
 
-        public int Releases { get; private set; }
+        public int Releases;
 
         public bool TryEnter()
         {

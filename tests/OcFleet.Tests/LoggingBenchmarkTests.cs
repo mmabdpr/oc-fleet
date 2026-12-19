@@ -31,7 +31,7 @@ public sealed class LoggingBenchmarkTests(ITestOutputHelper output)
         }
 
         var before = GC.GetAllocatedBytesForCurrentThread();
-        var stopwatch = Stopwatch.StartNew();
+        var start = Stopwatch.GetTimestamp();
 
         // Act
         for (var index = 0; index < 200_000; index++)
@@ -39,16 +39,17 @@ public sealed class LoggingBenchmarkTests(ITestOutputHelper output)
             pipeline.TryEmit(spec, context);
         }
 
-        stopwatch.Stop();
+        var elapsedTicks = Stopwatch.GetTimestamp() - start;
         var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        var elapsed = TimeSpan.FromSeconds((double)elapsedTicks / Stopwatch.Frequency);
 
         // Assert
         Assert.Equal(0, allocated);
         Assert.True(
-            stopwatch.Elapsed < TimeSpan.FromSeconds(2),
-            $"disabled admission took {stopwatch.Elapsed}");
+            elapsed < TimeSpan.FromSeconds(2),
+            $"disabled admission took {elapsed}");
         output.WriteLine(
-            $"disabled: {stopwatch.Elapsed.TotalMilliseconds * 1000 / 200_000:F3} us/call, {allocated} bytes");
+            $"disabled: {elapsed.TotalMilliseconds * 1000 / 200_000:F3} us/call, {allocated} bytes");
     }
 
     // Test kind: performance benchmark (not a behavioral unit test).
@@ -82,11 +83,19 @@ public sealed class LoggingBenchmarkTests(ITestOutputHelper output)
         var p99 = TimeSpan.FromSeconds((double)p99Ticks / Stopwatch.Frequency);
 
         // Assert
+        var strict = string.Equals(
+            Environment.GetEnvironmentVariable("OC_FLEET_STRICT_PERF"),
+            "1",
+            StringComparison.Ordinal);
+        var budget = strict
+            ? TimeSpan.FromMicroseconds(20)
+            : TimeSpan.FromMilliseconds(20);
         Assert.True(
-            p99 < TimeSpan.FromMilliseconds(20),
-            $"p99 admission was {p99}");
+            p99 < budget,
+            $"p99 admission was {p99}; strict={strict}, budget={budget}");
         Assert.True(sink.Snapshot().Count > 0);
-        output.WriteLine($"enabled: p99 {p99.TotalMicroseconds:F1} us over {samples.Length} calls");
+        output.WriteLine(
+            $"enabled: p99 {p99.TotalMicroseconds:F1} us over {samples.Length} calls, strict={strict}");
     }
 
     // Test kind: performance benchmark (not a behavioral unit test).

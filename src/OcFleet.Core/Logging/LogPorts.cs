@@ -25,3 +25,14 @@ public interface ILogSink
 
     ValueTask FlushAsync(CancellationToken cancellationToken);
 }
+
+/// <summary>
+/// Owned redaction port. The producer calls it before building a record and the
+/// collector reuses it before persistence. Implementations are fail-closed:
+/// sanitizing a schema-valid field set never throws and never returns a text
+/// value longer than <see cref="LogLimits.TextMaxLength"/>.
+/// </summary>
+public interface ILogRedactor
+{
+    LogFields Sanitize(LogFields fields);
+}

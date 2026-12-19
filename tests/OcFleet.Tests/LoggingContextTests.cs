@@ -14,25 +14,33 @@ public sealed class LoggingContextTests
         var accessor = new LogContextAccessor();
         var outer = LoggingFixtures.Context();
         var inner = LogCorrelation.Child(outer);
+        var observed = new List<OperationContext?>();
 
         // Act
         using (accessor.Begin(outer))
         {
-            var afterOuter = accessor.Current;
+            observed.Add(accessor.Current);
             using (accessor.Begin(inner))
             {
-                Assert.Same(inner, accessor.Current);
+                observed.Add(accessor.Current);
             }
 
-            var afterInner = accessor.Current;
-            Assert.Same(afterOuter, outer);
-            Assert.Same(afterInner, outer);
+            observed.Add(accessor.Current);
         }
 
-        var afterDispose = accessor.Current;
+        observed.Add(accessor.Current);
 
         // Assert
-        Assert.Null(afterDispose);
+        Assert.Equal([outer, inner, outer, null], observed);
+    }
+
+    [Fact]
+    public void BeginRejectsNullContext()
+    {
+        // Arrange
+        var accessor = new LogContextAccessor();
+
+        // Act / Assert
         Assert.Throws<ArgumentNullException>(() => accessor.Begin(null!));
     }
 
@@ -71,7 +79,19 @@ public sealed class LoggingContextTests
     }
 
     [Fact]
-    public void CorrelationMintsW3CShapedIdentifiersAndChildSpans()
+    public void CorrelationMintsW3CShapedIdentifiers()
+    {
+        // Act
+        var trace = LogCorrelation.NewTraceId();
+        var span = LogCorrelation.NewSpanId();
+
+        // Assert
+        Assert.Matches(new Regex(@"\A[0-9a-f]{32}\z"), trace);
+        Assert.Matches(new Regex(@"\A[0-9a-f]{16}\z"), span);
+    }
+
+    [Fact]
+    public void ChildSpansInheritCorrelationAndReferences()
     {
         // Arrange
         var parent = LogCorrelation.NewRoot(
@@ -80,19 +100,21 @@ public sealed class LoggingContextTests
             "00112233445566778899aabbccddeeff");
 
         // Act
-        var trace = LogCorrelation.NewTraceId();
-        var span = LogCorrelation.NewSpanId();
         var child = LogCorrelation.Child(parent);
 
         // Assert
-        Assert.Matches(new Regex("^[0-9a-f]{32}$"), trace);
-        Assert.Matches(new Regex("^[0-9a-f]{16}$"), span);
         Assert.Equal(parent.CorrelationId, child.CorrelationId);
         Assert.NotEqual(parent.SpanId, child.SpanId);
         Assert.Equal(parent.SpanId, child.ParentSpanId);
         Assert.Equal(parent.WorkspaceRef, child.WorkspaceRef);
         Assert.Equal(parent.TaskRef, child.TaskRef);
         Assert.Equal(parent.SessionRef, child.SessionRef);
+    }
+
+    [Fact]
+    public void CorrelationRejectsNullParent()
+    {
+        // Act / Assert
         Assert.Throws<ArgumentNullException>(() => LogCorrelation.Child(null!));
     }
 

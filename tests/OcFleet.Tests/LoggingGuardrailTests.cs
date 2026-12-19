@@ -94,6 +94,31 @@ public sealed class LoggingGuardrailTests
 
     // Test kind: architecture guardrail.
     [Fact]
+    public void PipelineDependsOnlyOnOwnedLoggingPorts()
+    {
+        // Act
+        var forbidden = ForbiddenPipelineDependencies(typeof(LogPipeline));
+
+        // Assert
+        Assert.Empty(forbidden);
+    }
+
+    // Test kind: architecture guardrail; negative probe proves the dependency
+    // scan rejects a board write port even when the type is otherwise a valid
+    // disposable command object.
+    [Fact]
+    public void PipelineDependencyGuardrailRejectsAForbiddenBoardDependency()
+    {
+        // Act
+        var forbidden = ForbiddenPipelineDependencies(typeof(ForbiddenPipelineProbe));
+
+        // Assert
+        Assert.Contains(typeof(IBoardWritePort), forbidden);
+        Assert.DoesNotContain(typeof(ILogSink), forbidden);
+    }
+
+    // Test kind: architecture guardrail.
+    [Fact]
     public void LoggingSourceContainsNoBoardOrQueryWritePath()
     {
         // Arrange
@@ -108,6 +133,8 @@ public sealed class LoggingGuardrailTests
             "FleetDbContext",
             "DbSet",
             "SaveChanges",
+            "IBoardWritePort",
+            "BoardCommandHandler",
             "ILogWrite",
             "ILogSink",
             "ILogQueue",
@@ -119,16 +146,18 @@ public sealed class LoggingGuardrailTests
         // Act
         var queryTokens = forbidden.Where(
             token => querySource.Contains(token, StringComparison.Ordinal)).ToArray();
-        var pipelineTokens = forbidden.Where(
-            token => pipelineSource.Contains(token, StringComparison.Ordinal)).ToArray();
+        var pipelineTokens = forbidden
+            .Where(token => token is not "ILogWrite" and not "ILogSink" and not "ILogQueue")
+            .Where(token => pipelineSource.Contains(token, StringComparison.Ordinal))
+            .ToArray();
 
         // Assert
         Assert.Empty(queryTokens);
-        Assert.DoesNotContain("FleetBoard", pipelineSource, StringComparison.Ordinal);
-        Assert.DoesNotContain("FleetDbContext", pipelineSource, StringComparison.Ordinal);
-        Assert.DoesNotContain("SaveChanges", pipelineSource, StringComparison.Ordinal);
+        Assert.Empty(pipelineTokens);
         Assert.Contains("ILogSink", pipelineSource, StringComparison.Ordinal);
+        Assert.Contains("ILogWrite", pipelineSource, StringComparison.Ordinal);
         Assert.DoesNotContain("ILogQuery", pipelineSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("IBoardWritePort", pipelineSource, StringComparison.Ordinal);
     }
 
     // Test kind: architecture guardrail.
@@ -139,25 +168,84 @@ public sealed class LoggingGuardrailTests
         var implementations = ProductionCode.Types()
             .Where(type => typeof(ILogQuery).IsAssignableFrom(type) && type != typeof(ILogQuery))
             .ToArray();
+
+        // Act
+        var violations = WriteDependencyViolations(implementations);
+
+        // Assert
+        Assert.Empty(violations);
+    }
+
+    // Test kind: architecture guardrail; negative probe proves the same scan
+    // rejects an implementation that takes a board write port.
+    [Fact]
+    public void QueryImplementationGuardrailRejectsAWritePortProbe()
+    {
+        // Act
+        var violations = WriteDependencyViolations([typeof(ForbiddenQueryProbe)]);
+
+        // Assert
+        Assert.Contains(typeof(IBoardWritePort), violations);
+    }
+
+    private static readonly Type[] AllowedPipelineDependencies =
+    [
+        typeof(ILogSink),
+        typeof(ILogQueue),
+        typeof(ILogRedactor),
+        typeof(LogCatalog),
+        typeof(IClock),
+        typeof(LogPipelineOptions),
+    ];
+
+    private static Type[] ForbiddenPipelineDependencies(Type type)
+    {
+        return type
+            .GetConstructors(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
+            .SelectMany(constructor => constructor.GetParameters())
+            .Select(parameter => parameter.ParameterType)
+            .Where(dependency => !AllowedPipelineDependencies.Contains(dependency))
+            .Distinct()
+            .ToArray();
+    }
+
+    private static Type[] WriteDependencyViolations(IEnumerable<Type> implementations)
+    {
         var writeTypes = new[]
         {
             typeof(ILogWrite),
             typeof(ILogSink),
             typeof(ILogQueue),
             typeof(LogPipeline),
+            typeof(IBoardWritePort),
             typeof(FleetBoard),
             typeof(FleetDbContext),
         };
 
-        // Act
-        var violations = implementations
-            .SelectMany(type => type.GetConstructors())
+        return implementations
+            .SelectMany(type => type.GetConstructors(
+                BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance))
             .SelectMany(constructor => constructor.GetParameters())
-            .Where(parameter => writeTypes.Contains(parameter.ParameterType))
+            .Select(parameter => parameter.ParameterType)
+            .Where(writeTypes.Contains)
+            .Distinct()
             .ToArray();
+    }
 
-        // Assert
-        Assert.Empty(violations);
+    private sealed class ForbiddenPipelineProbe(ILogSink sink, IBoardWritePort write)
+    {
+        public ValueTask AppendAsync(ReadOnlyMemory<LogRecord> records, CancellationToken token) =>
+            sink.AppendBatchAsync(records, token);
+
+        public FleetTask Add(AddTaskRequest request) => write.AddTask(request);
+    }
+
+    private sealed class ForbiddenQueryProbe(IBoardWritePort write) : ILogQuery
+    {
+        public LogPage ReadPage(LogFilter filter, LogCursor? cursor, int limit) =>
+            new(Array.Empty<LogRecord>(), null, LogPageStatus.Unavailable);
+
+        public FleetTask Add(AddTaskRequest request) => write.AddTask(request);
     }
 
     private static IEnumerable<Type> MemberTypes(MemberInfo member)

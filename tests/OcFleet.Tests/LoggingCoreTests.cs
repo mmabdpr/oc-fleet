@@ -269,6 +269,15 @@ public sealed class LoggingCoreTests
         Assert.Throws<ArgumentException>(() => new OperationContext(trace, span, workspaceRef: "short"));
         Assert.Throws<ArgumentException>(() => new OperationContext(trace, span, taskRef: zeros));
         Assert.Throws<ArgumentException>(() => new OperationContext(trace, span, sessionRef: "ABC"));
+        Assert.Throws<ArgumentException>(() => new OperationContext(trace + "\n", span));
+        Assert.Throws<ArgumentException>(() => new OperationContext(trace, span + "\n"));
+        Assert.Throws<ArgumentException>(() => new OperationContext(trace, span, "fedcba9876543210\n"));
+        Assert.Throws<ArgumentException>(
+            () => new OperationContext(trace, span, workspaceRef: trace + "\n"));
+        Assert.Throws<ArgumentException>(
+            () => new OperationContext(trace, span, taskRef: trace + "\n"));
+        Assert.Throws<ArgumentException>(
+            () => new OperationContext(trace, span, sessionRef: trace + "\n"));
     }
 
     [Fact]
@@ -319,7 +328,7 @@ public sealed class LoggingCoreTests
             "logging.pipeline.flush",
             LogLevel.Debug,
             LogSubsystem.Logging,
-            ["count"],
+            [LogFieldDefinition.Number("count", 0)],
             ["error_code"]);
         var duplicate = new LogEventDefinition(
             "logging.pipeline.flush",
@@ -347,10 +356,147 @@ public sealed class LoggingCoreTests
             () => new LogEventDefinition("event", LogLevel.Info, (LogSubsystem)99, []));
         Assert.Throws<ArgumentNullException>(
             () => new LogEventDefinition("event", LogLevel.Info, LogSubsystem.Logging, null!));
+        Assert.Throws<ArgumentException>(
+            () => new LogEventDefinition(
+                "event",
+                LogLevel.Info,
+                LogSubsystem.Logging,
+                [LogFieldDefinition.Number("count"), LogFieldDefinition.Boolean("count")]));
         Assert.Throws<ArgumentNullException>(() => new LogCatalog(null!));
         Assert.Throws<ArgumentException>(() => new LogCatalog([]));
         Assert.Throws<ArgumentException>(() => new LogCatalog([definition, duplicate]));
         Assert.True(LogCatalog.CreateCore().TryGet("logging.pipeline.stop", out _));
+    }
+
+    [Fact]
+    public void LogFieldDefinitionsEnforceNamesTypesAndDomains()
+    {
+        // Arrange
+        var number = LogFieldDefinition.Number("count", 1, 3);
+        var boolean = LogFieldDefinition.Boolean("enabled");
+        var closed = LogFieldDefinition.Text("process", "plugin", "engine");
+        var token = LogFieldDefinition.Token("name", 4);
+
+        // Act
+        var accepted = new[]
+        {
+            number.Accepts(LogValue.FromInteger(2)),
+            number.Accepts(LogValue.FromInteger(1)),
+            number.Accepts(LogValue.FromInteger(3)),
+            number.Accepts(LogValue.FromInteger(0)),
+            number.Accepts(LogValue.FromInteger(4)),
+            number.Accepts(LogValue.FromText("2")),
+            boolean.Accepts(LogValue.FromBoolean(false)),
+            boolean.Accepts(LogValue.FromInteger(0)),
+            closed.Accepts(LogValue.FromText("engine")),
+            closed.Accepts(LogValue.FromText("other")),
+            closed.Accepts(LogValue.FromInteger(1)),
+            token.Accepts(LogValue.FromText("a_b-c.d")),
+            token.Accepts(LogValue.FromText("a_b")),
+            token.Accepts(LogValue.FromText("UPPER")),
+            token.Accepts(LogValue.FromText("abcdefgh")),
+            token.Accepts(LogValue.FromBoolean(true)),
+        };
+
+        // Assert
+        Assert.Equal(
+            [true, true, true, false, false, false, true, false, true, false, false, false, true, false, false, false],
+            accepted);
+        Assert.Equal("count", number.Name);
+        Assert.Equal(LogValueKind.Number, number.Kind);
+        Assert.Equal(1, number.Minimum);
+        Assert.Equal(3, number.Maximum);
+        Assert.Equal(2, closed.AllowedValues.Count);
+        Assert.Equal(4, token.MaxLength);
+        Assert.Throws<ArgumentException>(() => LogFieldDefinition.Number("Bad"));
+        Assert.Throws<ArgumentException>(() => LogFieldDefinition.Number(string.Empty));
+        Assert.Throws<ArgumentOutOfRangeException>(() => LogFieldDefinition.Number("count", 2, 1));
+        Assert.Throws<ArgumentException>(() => LogFieldDefinition.Boolean("1bad"));
+        Assert.Throws<ArgumentNullException>(() => LogFieldDefinition.Text("text", null!));
+        Assert.Throws<ArgumentException>(() => LogFieldDefinition.Text("text"));
+        Assert.Throws<ArgumentException>(() => LogFieldDefinition.Text("text", string.Empty));
+        Assert.Throws<ArgumentException>(
+            () => LogFieldDefinition.Text("text", new string('a', 401)));
+        Assert.Throws<ArgumentOutOfRangeException>(() => LogFieldDefinition.Token("token", 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => LogFieldDefinition.Token("token", 401));
+    }
+
+    [Fact]
+    public void EventDefinitionValidatesTypedFieldsAndErrorCodes()
+    {
+        // Arrange
+        var definition = new LogEventDefinition(
+            "logging.pipeline.flush",
+            LogLevel.Debug,
+            LogSubsystem.Logging,
+            [LogFieldDefinition.Number("count", 0)],
+            ["error_code"]);
+        var valid = LoggingFixtures.Fields(("count", LogValue.FromInteger(2)));
+
+        // Act
+        var accepted = new[]
+        {
+            definition.AcceptsFields(valid),
+            definition.AcceptsFields(LogFields.Empty),
+            definition.AcceptsFields(LoggingFixtures.Fields(("count", LogValue.FromInteger(-1)))),
+            definition.AcceptsFields(LoggingFixtures.Fields(("count", LogValue.FromText("2")))),
+            definition.AcceptsFields(LoggingFixtures.Fields(("unknown", LogValue.FromInteger(2)))),
+            definition.AcceptsFields(null!),
+        };
+
+        // Assert
+        Assert.Equal([true, true, false, false, false, false], accepted);
+        Assert.Equal("logging.pipeline.flush", definition.Code);
+        Assert.Equal(LogSubsystem.Logging, definition.Subsystem);
+        Assert.Same(definition.FieldRules["count"], definition.FieldRules["count"]);
+    }
+
+    [Fact]
+    public void LogFieldsFromValidatesAndExposesReadOnlyValues()
+    {
+        // Arrange
+        var scalar = LogValue.FromInteger(1);
+        var depth4 = LogValue.FromArray(LogValue.FromArray(LogValue.FromArray(LogValue.FromInteger(1))));
+
+        // Act
+        var fields = LogFields.From(("z", scalar), ("a", scalar));
+        var dictionary = Assert.IsAssignableFrom<IDictionary<string, LogValue>>(fields.Values);
+
+        // Assert
+        Assert.Equal(["a", "z"], dictionary.Keys);
+        Assert.True(dictionary.IsReadOnly);
+        Assert.Throws<NotSupportedException>(() => dictionary.Add("b", scalar));
+        Assert.Throws<ArgumentException>(() => LogFields.From(("Bad", scalar)));
+        Assert.Throws<ArgumentException>(() => LogFields.From(("deep", depth4)));
+        Assert.Throws<ArgumentException>(() => LogFields.From(("count", null!)));
+        Assert.Empty(LogFields.From().Values);
+    }
+
+    [Fact]
+    public void RecordSizingChargesRetainedMemoryAndTheSequenceReserve()
+    {
+        // Arrange
+        var record = LoggingFixtures.Record();
+        var sparse = record with
+        {
+            ParentSpanId = null,
+            ErrorCode = null,
+            WorkspaceRef = null,
+            TaskRef = null,
+            SessionRef = null,
+        };
+
+        // Act
+        var wireBytes = LogRecordSizing.WireBytes(record);
+        var retainedBytes = LogRecordSizing.RetainedBytes(record);
+        var sparseRetainedBytes = LogRecordSizing.RetainedBytes(sparse);
+
+        // Assert
+        Assert.True(wireBytes >= LogRecordJson.Measure(record) + LogLimits.RecordSequenceReserveBytes);
+        Assert.True(retainedBytes > 0);
+        Assert.True(sparseRetainedBytes < retainedBytes);
+        Assert.Throws<ArgumentNullException>(() => LogRecordSizing.WireBytes(null!));
+        Assert.Throws<ArgumentNullException>(() => LogRecordSizing.RetainedBytes(null!));
     }
 
     [Fact]
@@ -520,5 +666,18 @@ public sealed class LoggingCoreTests
         Assert.Throws<ArgumentOutOfRangeException>(() => (valid with { SinkRetryAttempts = 0 }).Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => (valid with { SinkRetryDelay = TimeSpan.Zero }).Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => (valid with { DrainTimeout = TimeSpan.Zero }).Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(
+            () => (valid with
+            {
+                SinkRetryAttempts = 21,
+                SinkRetryDelay = TimeSpan.FromMilliseconds(50),
+            }).Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(
+            () => (valid with { SinkRetryDelay = TimeSpan.FromSeconds(2) }).Validate());
+        (valid with
+        {
+            SinkRetryAttempts = 20,
+            SinkRetryDelay = TimeSpan.FromMilliseconds(50),
+        }).Validate();
     }
 }

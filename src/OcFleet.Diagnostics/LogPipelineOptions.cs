@@ -66,6 +66,13 @@ public sealed record LogPipelineOptions
             throw new ArgumentOutOfRangeException(nameof(SinkRetryDelay));
         }
 
+        if (SinkRetryDelay * SinkRetryAttempts > TimeSpan.FromSeconds(1))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(SinkRetryAttempts),
+                "the total sink retry budget must not exceed one second");
+        }
+
         if (DrainTimeout <= TimeSpan.Zero)
         {
             throw new ArgumentOutOfRangeException(nameof(DrainTimeout));

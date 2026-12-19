@@ -1,5 +1,7 @@
 using System.Reflection;
 using OcFleet.Core;
+using OcFleet.Core.Logging;
+using OcFleet.Diagnostics;
 using CliTaskCommandPort = OcFleet.Cli.IBoardTaskCommandPort;
 using EngineTaskCommandPort = OcFleet.Engine.IBoardTaskCommandPort;
 
@@ -49,8 +51,20 @@ public sealed class ArchitectureGuardrailTests
         typeof(ISyncQueryStore),
         typeof(ISyncReaderFactory),
         typeof(ISyncBoardReader),
+        typeof(ILogQuery),
         typeof(OcFleet.Cli.IBoardMetricsReadPort),
         typeof(OcFleet.Engine.IBoardDetailReadPort),
+    ];
+
+    // Owned logging ports. They are command-side: a query handler or read model
+    // may not depend on them, and a logging producer may not reach the board,
+    // a query, or a concrete store through them.
+    private static readonly Type[] LoggingPorts =
+    [
+        typeof(ILogWrite),
+        typeof(ILogSink),
+        typeof(ILogQueue),
+        typeof(ILogRedactor),
     ];
 
     // Write-side ports. A command handler must depend on at least one of these.
@@ -64,6 +78,7 @@ public sealed class ArchitectureGuardrailTests
         typeof(ISyncCommandStore),
         typeof(ISyncWriterFactory),
         typeof(ISyncBoardWriter),
+        .. LoggingPorts,
     ];
 
     // Non-store ports a command handler may use to coordinate: the cross-process
@@ -80,11 +95,32 @@ public sealed class ArchitectureGuardrailTests
         typeof(IClock),
     ];
 
+    private static readonly Type[] LoggingProducerDependencies =
+    [
+        .. LoggingPorts,
+        typeof(LogCatalog),
+        typeof(LogPipelineOptions),
+        .. AmbientPorts,
+    ];
+
     private static readonly Type[] CatalogPorts =
     [
-        .. QueryPorts,
+        // ILogQuery is deliberately absent: the read port is declared here so
+        // handlers and probes cannot depend on a write path through it, but a
+        // concrete query implementation arrives with the persistent collector
+        // slice. Adding it now would make the implementation-completeness gate
+        // fail for a port that is intentionally declared without an adapter.
+        .. QueryPorts.Where(port => port != typeof(ILogQuery)),
         .. CommandPorts,
         .. CoordinationPorts,
+    ];
+
+    // Owned concrete logging producers pinned to the composition roots. A new
+    // producer cannot appear without being classified and dependency-checked.
+    private static readonly Type[] LoggingProducers =
+    [
+        typeof(LogPipeline),
+        typeof(NullLogSink),
     ];
 
     // Pinned to the composition-root wiring. Discovery below compares this set
@@ -168,6 +204,95 @@ public sealed class ArchitectureGuardrailTests
         Assert.Empty(violations);
     }
 
+    // Test kind: state-based unit test. The pinned logging producers must stay
+    // on owned logging ports, the catalog, options, and the ambient clock.
+    [Fact]
+    public void LoggingProducersDependOnlyOnOwnedLoggingPorts()
+    {
+        // Arrange
+        var producers = LoggingProducers;
+
+        // Act
+        var violations = producers
+            .SelectMany(LoggingProducerViolations)
+            .ToArray();
+
+        // Assert
+        Assert.Empty(violations);
+    }
+
+    // Test kind: state-based unit test. The deliberate probe runs through the
+    // same rule, proving a producer cannot reach the board write path.
+    [Fact]
+    public void GuardrailRejectsALoggingProducerThatDependsOnABoardPort()
+    {
+        // Arrange
+        var probe = typeof(DeliberateLoggingProducerWithBoardPort);
+
+        // Act
+        var violations = LoggingProducerViolations(probe);
+
+        // Assert
+        Assert.Equal(
+            [
+                "DeliberateLoggingProducerWithBoardPort logging producer depends on " +
+                "IBoardWritePort, which is not an owned logging port",
+            ],
+            violations);
+    }
+
+    // Test kind: state-based unit test. A logging producer must not depend on
+    // the read side either.
+    [Fact]
+    public void GuardrailRejectsALoggingProducerThatDependsOnAQueryPort()
+    {
+        // Arrange
+        var probe = typeof(DeliberateLoggingProducerWithQueryPort);
+
+        // Act
+        var violations = LoggingProducerViolations(probe);
+
+        // Assert
+        Assert.Equal(
+            [
+                "DeliberateLoggingProducerWithQueryPort logging producer depends on " +
+                "ILogQuery, which is not an owned logging port",
+            ],
+            violations);
+    }
+
+    // Test kind: state-based unit test. Negative control: a producer over owned
+    // logging ports is accepted.
+    [Fact]
+    public void GuardrailAcceptsAnOwnedLoggingProducer()
+    {
+        // Arrange
+        var probe = typeof(DeliberateLoggingProducerWithWritePort);
+
+        // Act
+        var violations = LoggingProducerViolations(probe);
+
+        // Assert
+        Assert.Empty(violations);
+    }
+
+    // Test kind: state-based unit test. Logging write ports are command-side,
+    // so a query handler may not depend on them.
+    [Fact]
+    public void GuardrailRejectsAQueryHandlerThatDependsOnALoggingWritePort()
+    {
+        // Arrange
+        var probe = typeof(DeliberateQueryWithLogWritePort);
+
+        // Act
+        var violations = QueryHandlerViolations(probe);
+
+        // Assert
+        Assert.Equal(
+            ["DeliberateQueryWithLogWritePort query handler depends on ILogWrite, which is not a query port"],
+            violations);
+    }
+
     // Test kind: state-based unit test. The deliberate probe runs
     // through the same rule that guards production, so it proves the guard
     // fails on a pinned coordination consumer that reaches a command port.
@@ -192,12 +317,13 @@ public sealed class ArchitectureGuardrailTests
     // Test kind: state-based unit test. The pinned set is the
     // review gate for new handlers; dependency inspection is the rule.
     [Fact]
-    public void CqrsHandlerAndCoordinationSetIsPinnedToTheCompositionRoots()
+    public void CqrsHandlerPortConsumerAndProducerSetIsPinnedToTheCompositionRoots()
     {
         // Arrange
         var expected = QueryHandlers
             .Concat(CommandHandlers)
             .Concat(CoordinationConsumers)
+            .Concat(LoggingProducers)
             .Select(type => type.FullName)
             .Order(StringComparer.Ordinal)
             .ToArray();
@@ -374,11 +500,22 @@ public sealed class ArchitectureGuardrailTests
             .ToArray();
     }
 
+    private static string[] LoggingProducerViolations(Type producer)
+    {
+        return ConstructorDependencies(producer)
+            .Where(dependency => !LoggingProducerDependencies.Contains(dependency))
+            .Select(dependency =>
+                $"{producer.Name} logging producer depends on {dependency.Name}, " +
+                "which is not an owned logging port")
+            .ToArray();
+    }
+
     private static string[] UnclassifiedGuardrailTypes(IEnumerable<Type> types)
     {
         var classified = QueryHandlers
             .Concat(CommandHandlers)
             .Concat(CoordinationConsumers)
+            .Concat(LoggingProducers)
             .ToHashSet();
 
         return types
@@ -393,7 +530,8 @@ public sealed class ArchitectureGuardrailTests
     // constructor takes a catalog port. Both shapes must be classified.
     private static bool IsGuardrailRelevant(Type type)
     {
-        return type.Name.EndsWith("CommandHandler", StringComparison.Ordinal)
+        return LoggingProducers.Contains(type)
+            || type.Name.EndsWith("CommandHandler", StringComparison.Ordinal)
             || type.Name.EndsWith("QueryHandler", StringComparison.Ordinal)
             || ConstructorDependencies(type).Any(CatalogPorts.Contains);
     }
@@ -451,6 +589,33 @@ public sealed class ArchitectureGuardrailTests
         public string Now() => FleetTime.Format(clock.UtcNow);
 
         public FleetTask Add(AddTaskRequest request) => write.AddTask(request);
+    }
+
+    private sealed class DeliberateLoggingProducerWithBoardPort(ILogSink sink, IBoardWritePort write)
+    {
+        public ValueTask AppendAsync(ReadOnlyMemory<LogRecord> records, CancellationToken token) =>
+            sink.AppendBatchAsync(records, token);
+
+        public FleetTask Add(AddTaskRequest request) => write.AddTask(request);
+    }
+
+    private sealed class DeliberateLoggingProducerWithQueryPort(ILogQueue queue, ILogQuery query)
+    {
+        public LogQueueSnapshot Snapshot() => queue.Snapshot();
+
+        public LogPage Page() => query.ReadPage(new LogFilter(), null, 10);
+    }
+
+    private sealed class DeliberateLoggingProducerWithWritePort(ILogSink sink)
+    {
+        public ValueTask AppendAsync(ReadOnlyMemory<LogRecord> records, CancellationToken token) =>
+            sink.AppendBatchAsync(records, token);
+    }
+
+    private sealed class DeliberateQueryWithLogWritePort(ILogWrite write)
+    {
+        public LogAdmission Emit(LogEventSpec spec, OperationContext context) =>
+            write.TryEmit(spec, context);
     }
 
     private interface IDeliberateUnimplementedPort

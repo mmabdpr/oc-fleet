@@ -66,6 +66,7 @@ public enum LogDropReason
     QueueContention,
     SinkFailure,
     Stopped,
+    ShutdownAbandoned,
 }
 
 /// <summary>Result of a bounded queue enqueue attempt.</summary>
@@ -74,6 +75,7 @@ public enum LogQueueAdmission
     Accepted,
     Full,
     Contention,
+    Closed,
 }
 
 /// <summary>Kinds supported by the typed attribute allowlist.</summary>
@@ -96,6 +98,16 @@ public static class LogLimits
 
     public const int RecordMaxBytes = 2_048;
 
+    /// <summary>
+    /// Reserved room for the dispatch-ordered sequence number. Producers encode
+    /// a placeholder sequence of zero; the pump rewrites it with a monotonic
+    /// value whose decimal form is at most 19 characters, so the measured size
+    /// plus this reserve upper-bounds the dispatched wire size.
+    /// </summary>
+    public const int RecordSequenceReserveBytes = 20;
+
+    public const int TextMaxLength = 400;
+
     public const int LengthPrefixBytes = 4;
 
     public const int FrameMaxBytes = 65_536;
@@ -104,6 +116,11 @@ public static class LogLimits
 
     public const int BatchMaxRecords = 64;
 
+    /// <summary>
+    /// Upper bound on how long a record may wait to join a batch. The local pump
+    /// drains immediately whenever work exists, so this is a latency ceiling
+    /// rather than a timer: a batch never waits for the delay to expire.
+    /// </summary>
     public const int BatchMaxDelayMilliseconds = 25;
 
     public const int ProducerQueueRecords = 512;

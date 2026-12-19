@@ -1,5 +1,3 @@
-using System.Collections.Concurrent;
-using System.Threading.Channels;
 using OcFleet.Core;
 using OcFleet.Core.Logging;
 
@@ -8,38 +6,46 @@ namespace OcFleet.Diagnostics;
 /// <summary>
 /// Bounded, non-blocking producer pipeline. <see cref="TryEmit"/> validates,
 /// redacts, sizes, and enqueues without waiting on the queue or the sink. One
-/// pump drains batches to the configured sink and keeps at most one batch in
-/// flight. Sink failures are retried with a fixed budget, then the batch is
-/// dropped and counted; the caller never observes sink I/O.
+/// pump drains batches, assigns the wire sequence in dispatch order, and keeps
+/// at most one batch in flight. Sink failures are retried with a fixed budget,
+/// then the batch is dropped and counted; the caller never observes sink I/O.
 /// </summary>
 public sealed class LogPipeline : ILogWrite, IAsyncDisposable
 {
     private readonly ILogSink sink;
     private readonly ILogQueue queue;
     private readonly LogCatalog catalog;
-    private readonly FleetRedactor redactor;
+    private readonly ILogRedactor redactor;
     private readonly IClock clock;
     private readonly LogPipelineOptions options;
     private readonly LogDropCounters drops = new();
-    private readonly ConcurrentQueue<TaskCompletionSource> flushWaiters = new();
-    private readonly PumpSignal signal = new();
+    private readonly CoalescedSignal signal = new();
     private readonly CancellationTokenSource abort = new();
     private readonly object flushGate = new();
+    private readonly TaskCompletionSource disposeCompletion =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Task pump;
+    private TaskCompletionSource? flushWaiter;
+    private long flushNormalBoundary;
+    private long flushReservedBoundary;
+    private long flushedNormal;
+    private long flushedReserved;
+    private long settledNormal;
+    private long settledReserved;
     private long sequence;
     private long accepted;
     private long batches;
     private long sinkFailures;
     private int minimumLevel;
     private int stopping;
-    private int disposed;
-    private bool pumpCompleted;
+    private int disposing;
+    private int pumpCompleted;
 
     public LogPipeline(
         ILogSink sink,
         ILogQueue queue,
         LogCatalog catalog,
-        FleetRedactor redactor,
+        ILogRedactor redactor,
         IClock clock,
         LogPipelineOptions options)
     {
@@ -68,6 +74,9 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
             Volatile.Write(ref minimumLevel, (int)value);
         }
     }
+
+    /// <summary>Coalesced flush waiters are never more than one object.</summary>
+    public int PendingFlushWaiters => Volatile.Read(ref flushWaiter) is null ? 0 : 1;
 
     public LogPipelineStats Stats()
     {
@@ -107,6 +116,12 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
             return LogAdmission.Dropped;
         }
 
+        if (queue.IsSaturated)
+        {
+            drops.Dropped(spec.Level, LogDropReason.QueueFull);
+            return LogAdmission.Dropped;
+        }
+
         if (!catalog.TryGet(spec.EventCode, out var definition))
         {
             drops.Filtered(spec.Level, LogDropReason.InvalidEvent);
@@ -114,18 +129,48 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
         }
 
         var candidateFields = fields ?? spec.Fields;
-        if (!FieldsAllowed(definition, candidateFields)
+        if (!definition.AcceptsFields(candidateFields)
             || !ErrorAllowed(definition, spec.ErrorCode))
         {
             drops.Filtered(spec.Level, LogDropReason.InvalidEvent);
             return LogAdmission.Filtered;
         }
 
-        var safeFields = redactor.Sanitize(candidateFields);
-        var record = new LogRecord
+        try
+        {
+            var safeFields = redactor.Sanitize(candidateFields);
+            var record = BuildRecord(spec, definition, context, safeFields);
+            var wireBytes = LogRecordSizing.WireBytes(record);
+            if (wireBytes > LogLimits.RecordMaxBytes
+                && LogRecordJson.Measure(record) + LogLimits.RecordSequenceReserveBytes
+                    > LogLimits.RecordMaxBytes)
+            {
+                drops.Filtered(spec.Level, LogDropReason.InvalidRecord);
+                return LogAdmission.Filtered;
+            }
+
+            return Enqueue(record, wireBytes, LogRecordSizing.RetainedBytes(record));
+        }
+        catch (Exception)
+        {
+            // A producer emission is never allowed to affect the caller. A
+            // redaction or serialization failure fails closed as a filtered,
+            // schema-invalid record instead of escaping ILogWrite.TryEmit.
+            drops.Filtered(spec.Level, LogDropReason.InvalidRecord);
+            return LogAdmission.Filtered;
+        }
+    }
+
+    private LogRecord BuildRecord(
+        LogEventSpec spec,
+        LogEventDefinition definition,
+        OperationContext context,
+        LogFields safeFields)
+    {
+        return new LogRecord
         {
             Timestamp = clock.UtcNow,
-            Sequence = Interlocked.Increment(ref sequence),
+            Sequence = 0,
             Instance = options.Instance,
             Process = options.Process,
             Build = options.Build,
@@ -144,68 +189,98 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
             SessionRef = context.SessionRef,
             Attributes = safeFields,
         };
-        var size = LogRecordJson.Measure(record);
-        if (size > LogLimits.RecordMaxBytes)
-        {
-            drops.Filtered(spec.Level, LogDropReason.InvalidRecord);
-            return LogAdmission.Filtered;
-        }
-
-        return Enqueue(record, size);
     }
 
     /// <summary>
-    /// Waits until every record accepted before the call is drained and the
-    /// sink flush completes. A stopped pipeline waits for the pump instead.
+    /// Waits until every record admitted before the call has been handed to the
+    /// sink (or permanently dropped by the sink-failure budget) and a sink
+    /// flush completed after that point. Concurrent callers coalesce onto one
+    /// waiter and the pump flushes as soon as the captured admission boundaries
+    /// are settled, so continuous traffic cannot starve a flush.
     /// </summary>
     public async Task FlushAsync(CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        var snapshot = queue.Snapshot();
         TaskCompletionSource? waiter = null;
+        var waitForPump = false;
         lock (flushGate)
         {
-            if (!pumpCompleted)
+            if (Volatile.Read(ref pumpCompleted) != 0)
             {
-                waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                flushWaiters.Enqueue(waiter);
+                waitForPump = true;
+            }
+            else if (!IsFlushed(snapshot.NormalAdmitted, snapshot.ReservedAdmitted))
+            {
+                flushNormalBoundary = Math.Max(flushNormalBoundary, snapshot.NormalAdmitted);
+                flushReservedBoundary = Math.Max(flushReservedBoundary, snapshot.ReservedAdmitted);
+                waiter = flushWaiter ??= new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously);
             }
         }
 
-        signal.Pulse();
-        if (waiter is null)
+        if (waitForPump)
         {
             await pump.WaitAsync(cancellationToken).ConfigureAwait(false);
             return;
         }
 
+        if (waiter is null)
+        {
+            return;
+        }
+
+        signal.Pulse();
         await waiter.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     public async ValueTask DisposeAsync()
     {
-        if (Interlocked.Exchange(ref disposed, 1) != 0)
+        if (Interlocked.Exchange(ref disposing, 1) != 0)
         {
+            await disposeCompletion.Task.ConfigureAwait(false);
             return;
         }
 
-        Volatile.Write(ref stopping, 1);
-        signal.Pulse();
-        using var timeout = new CancellationTokenSource(options.DrainTimeout);
         try
         {
-            await pump.WaitAsync(timeout.Token).ConfigureAwait(false);
+            await DisposeCoreAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            disposeCompletion.TrySetResult();
+        }
+    }
+
+    private async Task DisposeCoreAsync()
+    {
+        Volatile.Write(ref stopping, 1);
+        queue.Close();
+        signal.Pulse();
+        using var deadline = new CancellationTokenSource(options.DrainTimeout);
+        var drained = false;
+        try
+        {
+            await pump.WaitAsync(deadline.Token).ConfigureAwait(false);
+            drained = true;
         }
         catch (OperationCanceledException)
         {
+            // The one shutdown deadline elapsed; the pump may still be inside a
+            // sink call that ignores cancellation, so never await it again.
+        }
+
+        if (!drained)
+        {
             abort.Cancel();
-            await pump.ConfigureAwait(false);
+            AbandonRemaining();
         }
 
         try
         {
-            using var flushTimeout = new CancellationTokenSource(options.DrainTimeout);
-            await sink.FlushAsync(flushTimeout.Token)
+            await sink.FlushAsync(deadline.Token)
                 .AsTask()
-                .WaitAsync(flushTimeout.Token)
+                .WaitAsync(deadline.Token)
                 .ConfigureAwait(false);
         }
         catch (Exception)
@@ -213,12 +288,16 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
             Interlocked.Increment(ref sinkFailures);
         }
 
-        abort.Dispose();
+        CompleteFlushWaiters();
+        if (drained)
+        {
+            abort.Dispose();
+        }
     }
 
-    private LogAdmission Enqueue(LogRecord record, int size)
+    private LogAdmission Enqueue(LogRecord record, int wireBytes, int retainedBytes)
     {
-        var admission = queue.TryEnqueue(new LogEntry(record, size));
+        var admission = queue.TryEnqueue(new LogEntry(record, wireBytes, retainedBytes));
         switch (admission)
         {
             case LogQueueAdmission.Accepted:
@@ -231,23 +310,13 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
             case LogQueueAdmission.Contention:
                 drops.Dropped(record.Level, LogDropReason.QueueContention);
                 return LogAdmission.Dropped;
+            case LogQueueAdmission.Closed:
+                drops.Dropped(record.Level, LogDropReason.Stopped);
+                return LogAdmission.Dropped;
             default:
                 drops.Dropped(record.Level, LogDropReason.QueueFull);
                 return LogAdmission.Dropped;
         }
-    }
-
-    private static bool FieldsAllowed(LogEventDefinition definition, LogFields fields)
-    {
-        foreach (var key in fields.Values.Keys)
-        {
-            if (!definition.AllowedFields.Contains(key))
-            {
-                return false;
-            }
-        }
-
-        return true;
     }
 
     private static bool ErrorAllowed(LogEventDefinition definition, string? errorCode)
@@ -261,27 +330,32 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
         {
             while (true)
             {
-                await FlushIdleAsync().ConfigureAwait(false);
-                if (queue.Snapshot().Count == 0)
+                if (await FlushIfDueAsync(abort.Token).ConfigureAwait(false))
                 {
-                    if (Volatile.Read(ref stopping) != 0)
+                    continue;
+                }
+
+                var snapshot = queue.Snapshot();
+                if (snapshot.Count > 0)
+                {
+                    var batch = queue.DequeueBatch(
+                        new LogBatchLimits(options.BatchMaxRecords, options.BatchMaxPayloadBytes));
+                    if (!batch.Records.IsEmpty)
                     {
-                        break;
+                        await ProcessBatchAsync(batch).ConfigureAwait(false);
+                        Interlocked.Increment(ref batches);
                     }
 
-                    await signal.WaitAsync(abort.Token).ConfigureAwait(false);
+                    await FlushIfDueAsync(abort.Token).ConfigureAwait(false);
                     continue;
                 }
 
-                var batch = queue.DequeueBatch(
-                    new LogBatchLimits(options.BatchMaxRecords, options.BatchMaxPayloadBytes));
-                if (batch.Records.IsEmpty)
+                if (Volatile.Read(ref stopping) != 0 && snapshot.Closed)
                 {
-                    continue;
+                    break;
                 }
 
-                await WriteBatchAsync(batch).ConfigureAwait(false);
-                Interlocked.Increment(ref batches);
+                await signal.WaitAsync(abort.Token).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException)
@@ -290,41 +364,20 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
         }
         finally
         {
-            lock (flushGate)
-            {
-                pumpCompleted = true;
-            }
-
+            Volatile.Write(ref pumpCompleted, 1);
             CompleteFlushWaiters();
         }
     }
 
-    private async Task FlushIdleAsync()
+    private async Task ProcessBatchAsync(LogBatch batch)
     {
-        if (queue.Snapshot().Count != 0 || flushWaiters.IsEmpty)
-        {
-            return;
-        }
-
-        try
-        {
-            await sink.FlushAsync(abort.Token).ConfigureAwait(false);
-        }
-        catch (Exception)
-        {
-            Interlocked.Increment(ref sinkFailures);
-        }
-
-        CompleteFlushWaiters();
-    }
-
-    private async Task WriteBatchAsync(LogBatch batch)
-    {
+        var assigned = AssignSequence(batch);
         for (var attempt = 1; ; attempt++)
         {
             try
             {
-                await sink.AppendBatchAsync(batch.Records, abort.Token).ConfigureAwait(false);
+                await sink.AppendBatchAsync(assigned.Records, abort.Token).ConfigureAwait(false);
+                Settle(assigned);
                 return;
             }
             catch (Exception)
@@ -337,13 +390,37 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
 
                 if (attempt >= options.SinkRetryAttempts)
                 {
-                    DropBatch(batch);
+                    DropBatch(assigned);
+                    Settle(assigned);
                     return;
                 }
 
                 await Task.Delay(options.SinkRetryDelay, abort.Token).ConfigureAwait(false);
             }
         }
+    }
+
+    private LogBatch AssignSequence(LogBatch batch)
+    {
+        var records = new LogRecord[batch.Records.Length];
+        for (var index = 0; index < records.Length; index++)
+        {
+            records[index] = batch.Records.Span[index] with
+            {
+                Sequence = Interlocked.Increment(ref sequence),
+            };
+        }
+
+        return batch with { Records = records };
+    }
+
+    private void Settle(LogBatch batch)
+    {
+        queue.Settle(batch);
+        var normal = Math.Max(Volatile.Read(ref settledNormal), batch.NormalSettledThrough);
+        var reserved = Math.Max(Volatile.Read(ref settledReserved), batch.ReservedSettledThrough);
+        Volatile.Write(ref settledNormal, normal);
+        Volatile.Write(ref settledReserved, reserved);
     }
 
     private void DropBatch(LogBatch batch)
@@ -354,34 +431,66 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
         }
     }
 
+    private async Task<bool> FlushIfDueAsync(CancellationToken cancellationToken)
+    {
+        lock (flushGate)
+        {
+            if (flushWaiter is null || !IsSettled(flushNormalBoundary, flushReservedBoundary))
+            {
+                return false;
+            }
+        }
+
+        try
+        {
+            await sink.FlushAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            Interlocked.Increment(ref sinkFailures);
+        }
+
+        lock (flushGate)
+        {
+            flushedNormal = Volatile.Read(ref settledNormal);
+            flushedReserved = Volatile.Read(ref settledReserved);
+            if (IsFlushed(flushNormalBoundary, flushReservedBoundary))
+            {
+                var completed = flushWaiter;
+                flushWaiter = null;
+                Complete(completed);
+            }
+        }
+
+        return true;
+    }
+
+    private bool IsSettled(long normalBoundary, long reservedBoundary) =>
+        Volatile.Read(ref settledNormal) >= normalBoundary
+        && Volatile.Read(ref settledReserved) >= reservedBoundary;
+
+    private bool IsFlushed(long normalBoundary, long reservedBoundary) =>
+        Volatile.Read(ref flushedNormal) >= normalBoundary
+        && Volatile.Read(ref flushedReserved) >= reservedBoundary;
+
+    private void AbandonRemaining()
+    {
+        var remainder = queue.DrainRemaining();
+        foreach (var level in remainder.Levels)
+        {
+            drops.Dropped(level, LogDropReason.ShutdownAbandoned);
+        }
+    }
+
     private void CompleteFlushWaiters()
     {
         lock (flushGate)
         {
-            while (flushWaiters.TryDequeue(out var waiter))
-            {
-                waiter.TrySetResult();
-            }
+            var waiter = flushWaiter;
+            flushWaiter = null;
+            Complete(waiter);
         }
     }
 
-    private sealed class PumpSignal
-    {
-        private readonly Channel<bool> channel = Channel.CreateBounded<bool>(
-            new BoundedChannelOptions(1)
-            {
-                FullMode = BoundedChannelFullMode.DropWrite,
-            });
-
-        public void Pulse() => channel.Writer.TryWrite(true);
-
-        public async ValueTask WaitAsync(CancellationToken cancellationToken)
-        {
-            await channel.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false);
-            while (channel.Reader.TryRead(out _))
-            {
-                // Drain coalesced pulses; the queue itself holds the records.
-            }
-        }
-    }
+    private static void Complete(TaskCompletionSource? waiter) => waiter?.TrySetResult();
 }

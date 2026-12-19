@@ -102,13 +102,13 @@ public sealed record LogFields
     public static LogFields From(params (string Key, LogValue Value)[] fields)
     {
         ArgumentNullException.ThrowIfNull(fields);
-        var map = new SortedDictionary<string, LogValue>(StringComparer.Ordinal);
-        foreach (var (key, value) in fields)
+        var pairs = new KeyValuePair<string, LogValue>[fields.Length];
+        for (var index = 0; index < fields.Length; index++)
         {
-            map.Add(key, value);
+            pairs[index] = new KeyValuePair<string, LogValue>(fields[index].Key, fields[index].Value);
         }
 
-        return new LogFields(map);
+        return new LogFields(pairs);
     }
 
     private static ReadOnlyDictionary<string, LogValue> Validate(
