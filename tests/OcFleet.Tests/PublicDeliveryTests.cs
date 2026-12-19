@@ -92,6 +92,65 @@ public sealed class PublicDeliveryTests
         Assert.Empty(PublicDelivery.Matches(text.Title));
     }
 
+    // Test kind: state-based unit test. The deferred-details placeholder is
+    // removed from generated public text instead of being published as a
+    // commit or request body.
+    [Theory]
+    [InlineData("See pull request for details.")]
+    [InlineData("see the pull request for details")]
+    [InlineData("See PR for details.")]
+    public void ComposeRemovesDeferredDetailsPlaceholderFromTheTitle(string placeholder)
+    {
+        // Arrange
+        var task = MakeTask(title: "fix(delivery): add guard " + placeholder);
+
+        // Act
+        var text = PublicDelivery.Compose(task);
+
+        // Assert
+        Assert.Equal("fix(delivery): add guard", text.Title);
+        Assert.DoesNotContain("pull request for details", text.Body, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(PublicDelivery.Matches(text.Title));
+    }
+
+    // Test kind: state-based unit test. A preserved title still gets a body
+    // generated from structured task fields, never from existing request text.
+    [Fact]
+    public void ComposeBodyUsesStructuredTaskFieldsWithTheSuppliedTitle()
+    {
+        // Arrange
+        var task = MakeTask(title: "original title", touches: ["src/feature.cs"]);
+        const string title = "fix(delivery): preserved maintainer title";
+
+        // Act
+        var body = PublicDelivery.ComposeBody(task, title);
+
+        // Assert
+        Assert.Contains("## Summary\n\n" + title, body, StringComparison.Ordinal);
+        Assert.Contains("- src/feature.cs", body, StringComparison.Ordinal);
+        Assert.Contains("## Verification", body, StringComparison.Ordinal);
+        Assert.Contains("## Risk", body, StringComparison.Ordinal);
+        Assert.Empty(PublicDelivery.Matches(body));
+    }
+
+    // Test kind: state-based unit test. A title that still carries internal
+    // metadata fails closed before it can reach a commit message.
+    [Fact]
+    public void ComposeBodyRejectsInternalMetadataInTheSuppliedTitle()
+    {
+        // Arrange
+        var task = MakeTask();
+        const string title = "fix(delivery): mention T-0042";
+
+        // Act
+        var exception = Xunit.Record.Exception(
+            () => PublicDelivery.ComposeBody(task, title));
+
+        // Assert
+        var error = Assert.IsType<FleetException>(exception);
+        Assert.Equal("delivery_unsafe", error.Code);
+    }
+
     // Test kind: state-based unit test. The clean-text check decides whether
     // an existing request field may be preserved across delivery operations.
     [Theory]
@@ -109,6 +168,10 @@ public sealed class PublicDeliveryTests
     [InlineData("## Changes\nIntended touches (not a final diff; the delivered diff may include different files):", false)]
     [InlineData("## Changes\nintended touches (NOT A FINAL DIFF; the delivered diff may include different files):", false)]
     [InlineData("title with T-0042", false)]
+    [InlineData("See pull request for details.", false)]
+    [InlineData("see the pull request for details", false)]
+    [InlineData("See PR for details.", false)]
+    [InlineData("## Summary\n\nSee pull request for details.", false)]
     public void IsCleanPublicTextRejectsMissingPlaceholdersTemplateTextAndInternalValues(
         string? text,
         bool expected)

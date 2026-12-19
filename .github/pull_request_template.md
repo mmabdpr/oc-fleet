@@ -3,6 +3,7 @@ Keep pull request bodies to Summary, Changes, Verification, and Risk.
 Use a Conventional Commits title that describes the product change, for example: ci: add plugin checks
 Ordinary product words such as board, fleet, worktree, and kanban are allowed when they describe the change; never replace descriptive words with placeholders such as `[redacted]`.
 Do not include task IDs, `fleet/` branch names, `.fleet` or worktree paths, internal process metadata, private paths, or secrets.
+Keep commit messages self-contained: describe the product change; never defer the description to the pull request.
 -->
 
 ## Summary

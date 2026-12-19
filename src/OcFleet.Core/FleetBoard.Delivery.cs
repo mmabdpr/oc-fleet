@@ -465,11 +465,19 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         var reconciled = ReconcileExistingDelivery(record.Provider, record, publicText, targetBase);
         record = reconciled.Record;
         publicText = reconciled.Text;
+        // The squash commit message must describe the change itself, so the
+        // body is composed from structured task metadata rather than reused
+        // from the request body, and the resolved title becomes its Summary.
+        var mergeBody = PublicDelivery.ComposeBody(
+            task,
+            publicText.Title,
+            _config,
+            DeliveryConfigText());
         // The provider now serves the reconciled base, so persist it before the
         // merge and the post-merge refresh read the same target.
         record = DeliveryStateCommands.Save(
             record with { UpdatedAt = FleetTime.Format(_clock.UtcNow) });
-        var mergePlan = DeliveryMergePolicy.PlanMerge(record.Provider, number, publicText.Title);
+        var mergePlan = DeliveryMergePolicy.PlanMerge(record.Provider, number, publicText.Title, mergeBody);
         var merge = Provider(mergePlan.Command, Root, mergePlan.Arguments);
         if (merge.ExitCode != 0)
         {
@@ -1718,18 +1726,27 @@ internal static class DeliveryMergePolicy
             ? record.BaseBranch
             : record.BaseBranchOverride;
 
-    public static MergeRequestPlan PlanMerge(string provider, int number, string subject)
+    public static MergeRequestPlan PlanMerge(
+        string provider,
+        int number,
+        string subject,
+        string body)
     {
         var id = number.ToString(CultureInfo.InvariantCulture);
         return provider == "gitlab"
             ? new MergeRequestPlan(
                 "glab",
-                ["mr", "merge", id, "--yes", "--squash", "--squash-message", subject, "--remove-source-branch"])
+                [
+                    "mr", "merge", id, "--yes", "--squash", "--squash-message",
+                    FullCommitMessage(subject, body), "--remove-source-branch",
+                ])
             : new MergeRequestPlan(
                 "gh",
-                ["pr", "merge", id, "--squash", "--delete-branch", "--subject", subject,
-                 "--body", "See pull request for details."]);
+                ["pr", "merge", id, "--squash", "--delete-branch", "--subject", subject, "--body", body]);
     }
+
+    private static string FullCommitMessage(string subject, string body) =>
+        string.IsNullOrWhiteSpace(body) ? subject : subject + "\n\n" + body;
 
     public static void RequireMerged(string taskId, DeliveryRecord record)
     {

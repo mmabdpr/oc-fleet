@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
@@ -2302,6 +2303,88 @@ public sealed class DeliveryCoverageTests
     }
 
     // Test kind: collaboration test through the owned delivery process port.
+    // The squash commit message must describe the product change itself; the
+    // pull request may add detail but must never replace the commit body.
+    [Fact]
+    public void MergeDeliveryBuildsASelfContainedGithubSquashCommitBody()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var id = harness.NewTask(
+            harness.Worktree,
+            headSha: null,
+            title: "fix(delivery): keep squash commit messages self-contained",
+            touches: ["src/OcFleet.Core/FleetBoard.Delivery.cs"]);
+        _ = harness.Store.Save(Delivery(id, review: "fleet_approved"));
+        Script(
+            harness.Process,
+            Ok(GithubView(
+                statusCheckRollup: new object[] { Check("SUCCESS") },
+                reviewDecision: "APPROVED")),
+            Ok(),
+            Ok(),
+            Ok(GithubView(state: "MERGED")));
+
+        // Act
+        var task = harness.Board.MergeDelivery(id);
+
+        // Assert
+        Assert.Equal(TaskStatus.Done, task.Status);
+        var merge = Assert.Single(
+            harness.Process.ProviderCalls,
+            call => call.Contains("gh pr merge 7", StringComparison.Ordinal));
+        Assert.Contains(
+            "--subject fix(delivery): keep squash commit messages self-contained",
+            merge,
+            StringComparison.Ordinal);
+        Assert.Contains("## Summary", merge, StringComparison.Ordinal);
+        Assert.Contains("## Changes", merge, StringComparison.Ordinal);
+        Assert.Contains("- src/OcFleet.Core/FleetBoard.Delivery.cs", merge, StringComparison.Ordinal);
+        Assert.Contains("## Verification", merge, StringComparison.Ordinal);
+        Assert.Contains("## Risk", merge, StringComparison.Ordinal);
+        Assert.DoesNotContain("See pull request for details", merge, StringComparison.OrdinalIgnoreCase);
+    }
+
+    // Test kind: collaboration test through the owned delivery process port.
+    // Request text that only defers to the pull request for details is dirty:
+    // it is rewritten from generated public text before the merge.
+    [Fact]
+    public void MergeDeliveryRewritesDeferredDetailsPlaceholderRequestText()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree, headSha: null);
+        _ = harness.Store.Save(Delivery(id, review: "fleet_approved"));
+        Script(
+            harness.Process,
+            Ok(GithubView(
+                statusCheckRollup: new object[] { Check("SUCCESS") },
+                reviewDecision: "APPROVED",
+                title: "See pull request for details.",
+                body: "See pull request for details.")),
+            Ok(),
+            Ok(),
+            Ok(GithubView(state: "MERGED")));
+
+        // Act
+        var task = harness.Board.MergeDelivery(id);
+
+        // Assert
+        Assert.Equal(TaskStatus.Done, task.Status);
+        var edit = Assert.Single(
+            harness.Process.ProviderCalls,
+            call => call.Contains("gh pr edit 7", StringComparison.Ordinal));
+        Assert.Contains("--title", edit, StringComparison.Ordinal);
+        Assert.Contains("--body", edit, StringComparison.Ordinal);
+        Assert.DoesNotContain("See pull request for details", edit, StringComparison.OrdinalIgnoreCase);
+        var merge = Assert.Single(
+            harness.Process.ProviderCalls,
+            call => call.Contains("gh pr merge 7", StringComparison.Ordinal));
+        Assert.DoesNotContain("See pull request for details", merge, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("## Changes", merge, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test through the owned delivery process port.
     // A clean maintainer-edited title and body survive merge and the merge
     // uses the preserved clean title as its squash subject.
     [Fact]
@@ -2336,6 +2419,8 @@ public sealed class DeliveryCoverageTests
             harness.Process.ProviderCalls,
             call => call.Contains("gh pr merge 7", StringComparison.Ordinal));
         Assert.Contains("--subject " + title, merge, StringComparison.Ordinal);
+        Assert.Contains("## Summary\n\n" + title, merge, StringComparison.Ordinal);
+        Assert.DoesNotContain("Clean maintainer-edited body", merge, StringComparison.Ordinal);
         Assert.DoesNotContain("chore: delivery coverage", merge, StringComparison.Ordinal);
         Assert.DoesNotContain("[redacted]", merge, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("Intended touches", merge, StringComparison.Ordinal);
@@ -2499,6 +2584,9 @@ public sealed class DeliveryCoverageTests
             harness.Process.ProviderCalls,
             call => call.Contains("glab mr merge 7", StringComparison.Ordinal));
         Assert.Contains("--squash-message " + title, merge, StringComparison.Ordinal);
+        Assert.Contains("## Summary\n\n" + title, merge, StringComparison.Ordinal);
+        Assert.Contains("## Changes", merge, StringComparison.Ordinal);
+        Assert.DoesNotContain("Clean maintainer-edited body", merge, StringComparison.Ordinal);
         Assert.DoesNotContain("chore: delivery coverage", merge, StringComparison.Ordinal);
         Assert.DoesNotContain("[redacted]", merge, StringComparison.OrdinalIgnoreCase);
     }
@@ -4599,24 +4687,63 @@ public sealed class DeliveryMergePolicyTests
     }
 
     [Theory]
-    [InlineData("github", 7, "Fix delivery", "gh", new[] { "pr", "merge", "7", "--squash", "--delete-branch", "--subject", "Fix delivery", "--body", "See pull request for details." })]
-    [InlineData("gitlab", 8, "Fix delivery", "glab", new[] { "mr", "merge", "8", "--yes", "--squash", "--squash-message", "Fix delivery", "--remove-source-branch" })]
-    [InlineData("other", 9, "Fix delivery", "gh", new[] { "pr", "merge", "9", "--squash", "--delete-branch", "--subject", "Fix delivery", "--body", "See pull request for details." })]
-    public void PlanMergeMapsProviderCommands(
-        string provider,
-        int number,
-        string subject,
-        string expectedCommand,
-        string[] expectedArguments)
+    [InlineData("github", 7)]
+    [InlineData("gitlab", 8)]
+    [InlineData("other", 9)]
+    public void PlanMergeBuildsSelfContainedProviderCommands(string provider, int number)
     {
-        // Arrange - inputs above describe one merged request.
+        // Arrange
+        const string subject = "fix(delivery): keep squash commit messages self-contained";
+        const string body = "## Summary\n\nSelf-contained commit body.";
 
         // Act
-        var plan = DeliveryMergePolicy.PlanMerge(provider, number, subject);
+        var plan = DeliveryMergePolicy.PlanMerge(provider, number, subject, body);
 
         // Assert
-        Assert.Equal(expectedCommand, plan.Command);
-        Assert.Equal(expectedArguments, plan.Arguments);
+        Assert.DoesNotContain(
+            plan.Arguments,
+            argument => argument.Contains("See pull request for details", StringComparison.OrdinalIgnoreCase));
+        var id = number.ToString(CultureInfo.InvariantCulture);
+        if (provider == "gitlab")
+        {
+            Assert.Equal("glab", plan.Command);
+            Assert.Equal(
+                [
+                    "mr", "merge", id, "--yes", "--squash", "--squash-message",
+                    subject + "\n\n" + body, "--remove-source-branch",
+                ],
+                plan.Arguments);
+        }
+        else
+        {
+            Assert.Equal("gh", plan.Command);
+            Assert.Equal(
+                [
+                    "pr", "merge", id, "--squash", "--delete-branch",
+                    "--subject", subject, "--body", body,
+                ],
+                plan.Arguments);
+        }
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void PlanMergeUsesTheSubjectAloneWhenNoBodyIsAvailable(string body)
+    {
+        // Arrange
+        const string subject = "fix(delivery): keep squash commit messages self-contained";
+
+        // Act
+        var plan = DeliveryMergePolicy.PlanMerge("gitlab", 8, subject, body);
+
+        // Assert
+        Assert.Equal(
+            [
+                "mr", "merge", "8", "--yes", "--squash", "--squash-message",
+                subject, "--remove-source-branch",
+            ],
+            plan.Arguments);
     }
 
     [Theory]
