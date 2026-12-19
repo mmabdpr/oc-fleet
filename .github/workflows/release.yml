@@ -14,6 +14,12 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: write
+    env:
+      # The tag validation runs the real UI JSX and coverage suites on this
+      # disposable hosted runner, so the guard needs the CI marker and a
+      # run-scoped attestation created below.
+      OC_FLEET_UI_ISOLATION: ci
+      OC_FLEET_UI_ISOLATION_RUN: ${{ github.run_id }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -41,6 +47,25 @@ jobs:
           node-version: 25
           cache: npm
           cache-dependency-path: plugin/package-lock.json
+
+      - name: Attest disposable CI isolation
+        run: |
+          node --input-type=module -e '
+          import { appendFileSync, mkdirSync, writeFileSync } from "node:fs"
+          import path from "node:path"
+          const directory = path.join(process.env.RUNNER_TEMP, "oc-fleet-ui-isolation")
+          const proof = path.join(directory, "proof.json")
+          mkdirSync(directory, { recursive: true })
+          writeFileSync(
+            proof,
+            JSON.stringify({
+              marker: "ci",
+              run: process.env.GITHUB_RUN_ID,
+              repo: process.env.GITHUB_WORKSPACE,
+            }),
+          )
+          appendFileSync(process.env.GITHUB_ENV, `OC_FLEET_UI_ISOLATION_PROOF=${proof}\n`)
+          '
 
       - name: Restore locked dependencies
         run: |
@@ -96,6 +121,10 @@ jobs:
       - name: Run plugin tests
         working-directory: plugin
         run: npm test
+
+      - name: Verify guard and attestation coverage
+        working-directory: plugin
+        run: npm run test:guard:coverage
 
       - name: Run plugin JSX harness tests
         working-directory: plugin

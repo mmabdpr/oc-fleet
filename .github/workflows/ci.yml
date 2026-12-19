@@ -153,8 +153,10 @@ jobs:
     env:
       # A GitHub-hosted runner is a disposable isolated machine, so it is the
       # CI equivalent of the local Parallels/QEMU guest. The real UI suites'
-      # host-execution guard refuses to launch without this explicit marker.
+      # host-execution guard also verifies a run-scoped attestation file and
+      # the provider facts before it launches anything.
       OC_FLEET_UI_ISOLATION: ci
+      OC_FLEET_UI_ISOLATION_RUN: ${{ github.run_id }}
     defaults:
       run:
         working-directory: plugin
@@ -171,6 +173,25 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Attest disposable CI isolation
+        run: |
+          node --input-type=module -e '
+          import { appendFileSync, mkdirSync, writeFileSync } from "node:fs"
+          import path from "node:path"
+          const directory = path.join(process.env.RUNNER_TEMP, "oc-fleet-ui-isolation")
+          const proof = path.join(directory, "proof.json")
+          mkdirSync(directory, { recursive: true })
+          writeFileSync(
+            proof,
+            JSON.stringify({
+              marker: "ci",
+              run: process.env.GITHUB_RUN_ID,
+              repo: process.env.GITHUB_WORKSPACE,
+            }),
+          )
+          appendFileSync(process.env.GITHUB_ENV, `OC_FLEET_UI_ISOLATION_PROOF=${proof}\n`)
+          '
 
       - name: Assert boundary guard file lists
         run: |
@@ -232,7 +253,18 @@ jobs:
 
       - name: Verify isolated UI VM runner fixtures
         working-directory: .
-        run: python3 -m unittest scripts/test_ui_vm.py
+        run: |
+          set -euo pipefail
+          python3 -m venv "${RUNNER_TEMP}/ui-vm-venv"
+          "${RUNNER_TEMP}/ui-vm-venv/bin/pip" install --quiet "coverage==7.18.0"
+          COVERAGE_FILE="${RUNNER_TEMP}/ui-vm.coverage" \
+            "${RUNNER_TEMP}/ui-vm-venv/bin/python" -m coverage run --branch \
+            --source=scripts/ui_vm -m unittest scripts/test_ui_vm.py
+          COVERAGE_FILE="${RUNNER_TEMP}/ui-vm.coverage" \
+            "${RUNNER_TEMP}/ui-vm-venv/bin/python" -m coverage report --fail-under=100 --show-missing
+
+      - name: Verify guard and attestation coverage
+        run: npm run test:guard:coverage
 
       - name: Run JSX harness tests
         run: npm run test:jsx
