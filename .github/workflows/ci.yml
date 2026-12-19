@@ -48,14 +48,23 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # GitHub-hosted macOS arm64 runners (macos-latest/macos-15/macos-26)
-        # can fail job acquisition after 15 minutes of capacity queueing
-        # ("The job was not acquired by Runner of type hosted even after
-        # multiple attempts"). Use the explicit Intel x64 standard runner so
-        # required macOS coverage runs on the same macOS 26 image without
-        # depending on the constrained arm64 pool.
-        os: [ubuntu-latest, macos-26-intel]
+        # The second leg previously ran on macOS, but the hosted macOS arm64
+        # pool queued this job for 5-10 minutes and the Intel fallback image
+        # needed another 4-5 minutes to run it. Windows is the second supported
+        # platform instead; keep the workload identical across both legs.
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        # Git Bash on Windows runs the POSIX commands below unchanged.
+        # PowerShell would reject the quoting and pipeline syntax used here.
+        shell: bash
     steps:
+      - name: Disable line-ending conversion
+        if: runner.os == 'Windows'
+        # .editorconfig requires LF and the formatting gate verifies it. Git
+        # for Windows would otherwise check text files out with CRLF.
+        run: git config --global core.autocrlf false
+
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -88,7 +97,14 @@ jobs:
             --filter "FullyQualifiedName~OcFleet.Tests.ArchitectureTests" \
             --logger "trx;LogFileName=architecture.trx" \
             --results-directory artifacts/architecture
-          count=$(python3 -c 'import glob, xml.etree.ElementTree as ET; ns={"t":"http://microsoft.com/schemas/VisualStudio/TeamTest/2010"}; print(sum(int(ET.parse(p).getroot().find(".//t:Counters", ns).get("total", "0")) for p in glob.glob("artifacts/architecture/**/*.trx", recursive=True)))')
+          # Git Bash on Windows exposes the installed tool cache as "python";
+          # the Linux image provides "python3".
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            python=python
+          else
+            python=python3
+          fi
+          count=$("$python" -c 'import glob, xml.etree.ElementTree as ET; ns={"t":"http://microsoft.com/schemas/VisualStudio/TeamTest/2010"}; print(sum(int(ET.parse(p).getroot().find(".//t:Counters", ns).get("total", "0")) for p in glob.glob("artifacts/architecture/**/*.trx", recursive=True)))')
           echo "Architecture guardrails executed $count test(s)."
           if [ "$count" -eq 0 ]; then
             echo "::error::The architecture guardrail filter matched zero tests; the guard is not running."
