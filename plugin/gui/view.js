@@ -305,7 +305,7 @@ function missingNode(ui, view, model, handlers) {
         blockTxt(
             ui,
             "fleet-missing-detail",
-            "Fleet is not initialized in this project. Create a board with the fleet_init tool, then choose Check again.",
+            "Fleet is not initialized in this workspace. Create a board with the fleet_init tool, then choose Check again.",
             13,
             "text-weak",
             { textAlign: "center" },
