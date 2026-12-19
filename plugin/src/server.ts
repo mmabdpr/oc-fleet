@@ -195,6 +195,10 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         deps.console.error(`[oc-fleet] engine is not compatible: ${message(error)}`)
     }
     const loopSessions = new Map<string, string>()
+    // The all-role routing fingerprint this instance applied for each root. A
+    // loop created after startup records this instead of resolving config, so
+    // an unapplied configuration is never reported as the applied routing.
+    const appliedRoutingByRoot = new Map<string, string>()
     const tickRunningByRoot = new Map<string, boolean>()
     const maintainingByRoot = new Set<string>()
     const maintenanceFailures = new Map<string, { failures: number; retryAt: number; lastError: string }>()
@@ -214,8 +218,9 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             applyAgentModels(editor, routing)
         })
         const fingerprint = routingFingerprint(routing)
+        appliedRoutingByRoot.set(root, fingerprint)
         // Seed the status fingerprint only when this root already has a tracked
-        // loop; a fresh root records it only after a recovery applies routing.
+        // loop; a fresh root records it when the tick creates the loop.
         const tracked = await ctx.storage.get(sessionKeyFor(root)).catch(() => undefined)
         if (typeof tracked === "string" && tracked.length > 0) {
             try {
@@ -430,6 +435,9 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     }
 
     const rememberRoutingFingerprint = async (projectRoot: string, fingerprint: string): Promise<void> => {
+        // The recovery applied this fingerprint, so a loop created later for
+        // this root records it with the loop placement.
+        appliedRoutingByRoot.set(projectRoot, fingerprint)
         // Persisting here only matters once a loop is tracked; an untracked root
         // keeps query/command probes free of unrelated writes and records the
         // applied fingerprint with the loop placement instead.
@@ -671,7 +679,10 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         },
         resolveModel: (projectRoot) => resolveRouting(projectRoot)["fleet-loop"],
         createSession: (input) => session.create(input),
-        rememberAppliedModel: rememberAppliedModel,
+        // Loop creation never resolves or applies routing itself; it records
+        // only the fingerprint this instance actually applied for the root.
+        rememberAppliedModel: (projectRoot, model) =>
+            rememberAppliedModel(projectRoot, model, appliedRoutingByRoot.get(projectRoot)),
         logError: (message) => {
             deps.console.error(message)
         },

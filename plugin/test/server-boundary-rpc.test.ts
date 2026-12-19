@@ -1556,6 +1556,66 @@ test("fleet_model_recover logs a lease release failure without failing the recov
     }
 })
 
+// Collaboration test: the routing fingerprint applied at startup is recorded
+// with a loop the tick creates afterwards, so a later role change stays visible
+// without restarting the plugin or running a recovery.
+test("tick records the startup-applied routing fingerprint for a primary loop", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as { started: boolean }
+
+        // Assert
+        assert.equal(result.started, true)
+        assert.equal(
+            h.storage.values.get(loopRoutingMarkerKey(ROOT)),
+            routingFingerprint(resolveAgentModels(ROUTED_CONFIG)),
+        )
+        assert.equal(h.storage.values.get(loopModelMarkerKey(ROOT)), serializeAppliedModel(CONFIGURED_LOOP_MODEL))
+    } finally {
+        h.runCleanup()
+        await h.flush()
+    }
+})
+
+// Collaboration test: a loop created by the tick carries the applied routing
+// fingerprint, so changing only a non-loop role is reported as config drift by
+// the read-only status query without running a recovery.
+test("fleet_models reports a non-loop role change after a tick-created loop", async () => {
+    // Arrange
+    const options = { config: ROUTED_CONFIG }
+    const h = await harness(options)
+    try {
+        await h.handlers().tick({ root: ROOT })
+        h.behavior.get = async (sessionID) =>
+            sessionID === "ses_created"
+                ? loopInfo("ses_created", { model: CONFIGURED_LOOP_MODEL })
+                : sessionInfo(sessionID)
+        options.config = JSON.stringify({
+            agent_models: { ...ROUTED_AGENT_MODELS, worker: "provider-x/worker-model-v2" },
+        })
+        const setsBefore = h.storage.sets.length
+
+        // Act
+        const result = await h.tool("fleet_models").execute({}, { sessionID: PARENT })
+
+        // Assert
+        const status = JSON.parse(result.content) as Record<string, unknown>
+        assert.equal(status.ok, true)
+        assert.equal(status.state, "config-changed")
+        assert.equal(status.source, "routing")
+        assert.equal(status.routing_matches, false)
+        assert.equal(status.session, "ses_created")
+        assert.deepEqual(status.current_model, CONFIGURED_LOOP_MODEL)
+        assert.match(String(status.next_step), /fleet_model_recover/)
+        assert.equal(h.storage.sets.length, setsBefore)
+    } finally {
+        h.runCleanup()
+        await h.flush()
+    }
+})
+
 // Collaboration test: a workspace that first gets a loop after startup has no
 // applied routing entry, so loop creation records only the applied model and
 // never a configuration this instance did not apply.
