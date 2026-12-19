@@ -12,6 +12,9 @@ const vitestReport = path.join(pluginRoot, "coverage/vitest/coverage-final.json"
 const nodeReport = path.join(pluginRoot, "coverage/node/coverage-final.json")
 const outputDir = path.join(pluginRoot, "coverage")
 const sourceRoots = [path.join(pluginRoot, "src"), path.join(pluginRoot, "gui")]
+// Test-harness tooling (the UI execution guard and its runtime attestation
+// module) lives under test/ and is enforced by `npm run test:guard:coverage`,
+// which applies the same 100% statement, branch, function, and line floor.
 const REQUIRED_COVERAGE = 100
 const COVERAGE_METRICS = ["statements", "branches", "functions", "lines"]
 
