@@ -718,12 +718,15 @@ Prerequisites for either driver:
 - Node.js and npm in the guest (the runner runs `npm ci` by default).
 - A Chrome/Chromium-family browser reachable by the Desktop harness (or
   `OPENCODE_GUI_BROWSER`/`CHROME_PATH` inside the guest).
-- A macOS or Linux guest for the real TUI suites; other guests skip those
-  suites while the headless harness tests still run.
+- A macOS or Linux guest. The runner copies and runs commands through POSIX
+  `sh` and `tar`; the real TUI suites also require macOS or Linux via
+  `supportsRealTerminalHost`, while other guests skip those suites but keep the
+  headless harness tests.
 
 Parallels: create a clean template VM (for example `oc-fleet-ui-template`) with
-the prerequisites and no live OpenCode state; the runner clones it. `prlctl`
-must be on the host PATH.
+the prerequisites and no live OpenCode state; install Parallels Tools so
+`prlctl exec` can run commands in the guest, then let the runner clone it.
+`prlctl` must be on the host PATH.
 
 ```sh
 python3 scripts/run_ui_tests_vm.py --check --driver parallels --base oc-fleet-ui-template
