@@ -35,11 +35,12 @@ public sealed class LogStorageReaderTests
         try
         {
             // Act
-            var meta = reader.ReadMeta(new LogSegmentInfo("missing.ndjson", Sealed: true));
+            var metaFailure = Record.Exception(
+                () => reader.ReadMeta(new LogSegmentInfo("missing.ndjson", Sealed: true)));
             var state = reader.ReadState(new LogStoreDescriptor(root));
 
             // Assert
-            Assert.Null(meta);
+            Assert.IsType<FileNotFoundException>(metaFailure);
             Assert.Null(state);
         }
         finally
@@ -655,5 +656,101 @@ public sealed class LogStorageReaderTests
             JsonlSegmentPlanner.BuildBloom(records.Select(record => record.CorrelationId)),
             Sha256: null,
             PruningIntact: true);
+    }
+}
+
+/// <summary>Test kind: collaboration test for the seal/query listing window.</summary>
+public sealed class LogStorageSealWindowQueryTests
+{
+    // Test kind: collaboration test. A stale listing whose sidecar disappears
+    // feeds the retry path and then reports Busy.
+    [Fact]
+    public void QueryFeedsBusyWhenAListedSegmentDisappears()
+    {
+        // Arrange
+        var reader = new WindowReader();
+        var query = new JsonlLogQuery(
+            new LogStoreDescriptor("fake"),
+            reader,
+            LogStorageFixtures.Catalog(),
+            TestClocks.Fixed(LogStorageFixtures.Start));
+
+        // Act
+        var page = query.ReadPage(new LogFilter(), null, 10);
+
+        // Assert
+        Assert.Equal(LogPageStatus.Busy, page.Status);
+        Assert.True(reader.ListCalls >= 4);
+    }
+
+    private sealed class WindowReader : ILogSegmentReader
+    {
+        private readonly LogSegmentInfo info = new("engine-x.ndjson.open", Sealed: false);
+
+        public int ListCalls { get; private set; }
+
+        public IReadOnlyList<LogSegmentInfo> List(LogStoreDescriptor store)
+        {
+            ListCalls++;
+            return ListCalls is 1 or 3 ? [info] : [];
+        }
+
+        public Stream OpenRead(LogSegmentInfo segment) => throw new FileNotFoundException();
+
+        public LogSegmentMeta? ReadMeta(LogSegmentInfo segment) => null;
+
+        public LogPositionState? ReadState(LogStoreDescriptor store) =>
+            new(3, 0, "0123456789abcdef0123456789abcdef", Retired: false);
+    }
+}
+
+/// <summary>Test kind: state-based unit tests for the metadata listing window.</summary>
+public sealed class LogStorageReaderWindowTests
+{
+    // Test kind: state-based unit test.
+    [Fact]
+    public void MissingSidecarForExistingDataIsAbsent()
+    {
+        // Arrange
+        var root = LogStorageFixtures.NewRoot();
+        var segments = Path.Combine(root, "segments");
+        Directory.CreateDirectory(segments);
+        File.WriteAllText(Path.Combine(segments, "a.ndjson"), "line\n");
+        var reader = new FileLogSegmentReader(new LogStoreLayout(root), new LogStoreLeases());
+        try
+        {
+            // Act
+            var meta = reader.ReadMeta(new LogSegmentInfo("a.ndjson", Sealed: true));
+
+            // Assert
+            Assert.Null(meta);
+        }
+        finally
+        {
+            LogStorageFixtures.DeleteQuietly(root);
+        }
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void MissingDataAndSidecarThrowsFileNotFound()
+    {
+        // Arrange
+        var root = LogStorageFixtures.NewRoot();
+        Directory.CreateDirectory(Path.Combine(root, "segments"));
+        var reader = new FileLogSegmentReader(new LogStoreLayout(root), new LogStoreLeases());
+        try
+        {
+            // Act
+            var failure = Record.Exception(
+                () => reader.ReadMeta(new LogSegmentInfo("gone.ndjson", Sealed: true)));
+
+            // Assert
+            Assert.IsType<FileNotFoundException>(failure);
+        }
+        finally
+        {
+            LogStorageFixtures.DeleteQuietly(root);
+        }
     }
 }

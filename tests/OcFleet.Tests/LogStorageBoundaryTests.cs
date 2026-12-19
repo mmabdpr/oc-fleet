@@ -475,3 +475,81 @@ internal sealed class RetentionLeaseSession : IDisposable
         LogStorageFixtures.DeleteQuietly(root);
     }
 }
+
+/// <summary>Test kind: real boundary for the seal/query listing window.</summary>
+public sealed class LogStorageSealWindowBoundaryTests
+{
+    // Test kind: true external-boundary integration test.
+    [Fact]
+    public async Task QueryRetriesWhenASealRenamesAListedSegment()
+    {
+        // Arrange
+        var root = LogStorageFixtures.NewRoot();
+        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        var layout = new LogStoreLayout(root);
+        var sink = new JsonlSegmentSink(
+            clock,
+            layout,
+            LogStorageFixtures.Catalog(),
+            new FleetRedactor(),
+            policy: LogStorageFixtures.Policy());
+        try
+        {
+            await sink.AppendBatchAsync(
+                new[] { LogStorageFixtures.Record(1) },
+                CancellationToken.None);
+            var realReader = new FileLogSegmentReader(layout, new LogStoreLeases());
+            var staleList = realReader.List(new LogStoreDescriptor(root));
+            clock.Advance(TimeSpan.FromMinutes(6));
+            await sink.SealStaleAsync(CancellationToken.None);
+            var reader = new StaleOnceReader(realReader, staleList);
+            var query = new JsonlLogQuery(
+                new LogStoreDescriptor(root),
+                reader,
+                LogStorageFixtures.Catalog(),
+                clock);
+
+            // Act
+            var page = query.ReadPage(new LogFilter(), null, 10);
+
+            // Assert
+            Assert.Single(page.Records);
+            Assert.Equal(LogPageStatus.Available, page.Status);
+        }
+        finally
+        {
+            sink.Dispose();
+            LogStorageFixtures.DeleteQuietly(root);
+        }
+    }
+
+    private sealed class StaleOnceReader(
+        FileLogSegmentReader inner,
+        IReadOnlyList<LogSegmentInfo> stale) : ILogSegmentReader
+    {
+        private int listCalls;
+        private bool nulledMeta;
+
+        public IReadOnlyList<LogSegmentInfo> List(LogStoreDescriptor store)
+        {
+            listCalls++;
+            return listCalls == 1 ? stale : inner.List(store);
+        }
+
+        public Stream OpenRead(LogSegmentInfo segment) => inner.OpenRead(segment);
+
+        public LogSegmentMeta? ReadMeta(LogSegmentInfo segment)
+        {
+            if (!nulledMeta
+                && stale.Any(candidate => candidate.FileName == segment.FileName))
+            {
+                nulledMeta = true;
+                return null;
+            }
+
+            return inner.ReadMeta(segment);
+        }
+
+        public LogPositionState? ReadState(LogStoreDescriptor store) => inner.ReadState(store);
+    }
+}

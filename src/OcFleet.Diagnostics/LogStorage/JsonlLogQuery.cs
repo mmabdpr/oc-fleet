@@ -114,7 +114,23 @@ public sealed class JsonlLogQuery : ILogQuery
             foreach (var info in segments)
             {
                 var meta = reader.ReadMeta(info);
-                if (meta is null || !meta.HasIntactPositionMap || meta.Records == 0)
+                if (meta is null)
+                {
+                    // A seal can rename X.ndjson.open to X.ndjson and remove the
+                    // active sidecar after List captured the open name. If the
+                    // listed data file no longer exists, feed the page retry
+                    // path instead of silently dropping published positions.
+                    if (!reader.List(store).Any(candidate =>
+                        string.Equals(candidate.FileName, info.FileName, StringComparison.Ordinal)))
+                    {
+                        throw new FileNotFoundException(
+                            "the listed log segment was renamed during the page read");
+                    }
+
+                    continue;
+                }
+
+                if (!meta.HasIntactPositionMap || meta.Records == 0)
                 {
                     continue;
                 }

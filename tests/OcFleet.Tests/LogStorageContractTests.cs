@@ -901,8 +901,6 @@ public sealed class LogStorageContractTests
             sink.AppendBatchAsync(
                 new[] { LogStorageFixtures.Record(1) },
                 CancellationToken.None).AsTask().GetAwaiter().GetResult();
-            _ = new FileLogSegmentReader(layout, new LogStoreLeases())
-                .ReadMeta(new LogSegmentInfo("older-view.ndjson", Sealed: true));
             sink.AppendBatchAsync(
                 new[] { LogStorageFixtures.Record(2) },
                 CancellationToken.None).AsTask().GetAwaiter().GetResult();

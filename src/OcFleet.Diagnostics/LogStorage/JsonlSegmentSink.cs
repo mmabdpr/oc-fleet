@@ -1042,6 +1042,7 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
             WriteState(publishedThrough, retentionFloor);
         }
 
+        PruneDedupeHighWater();
         var after = MeasureAccountedBytes();
         if (throwOnPressure && after + incomingBytes > policy.MaxAccountedBytes)
         {
@@ -1518,13 +1519,57 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
     /// </summary>
     private void SweepOrphanMetaFiles()
     {
-        foreach (var metaPath in Directory.GetFiles(layout.SegmentsDirectory, "*.meta.json"))
+        foreach (var metaPath in Directory.GetFiles(layout.SegmentsDirectory, "*.meta.json*"))
         {
             var name = Path.GetFileName(metaPath);
+            if (name.EndsWith(".meta.json.tmp", StringComparison.Ordinal))
+            {
+                // A publication temp is never authoritative after a crash.
+                TryDelete(metaPath);
+                continue;
+            }
+
+            if (!name.EndsWith(".meta.json", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
             var dataName = name[..^".meta.json".Length];
             if (!File.Exists(Path.Combine(layout.SegmentsDirectory, dataName)))
             {
                 TryDelete(metaPath);
+            }
+        }
+    }
+
+    /// <summary>
+    /// The duplicate high-water is bounded to instances with a retained active
+    /// or sealed segment. Once retention removes every proof, a replay may be
+    /// accepted again after a restart; logging delivery is best-effort.
+    /// </summary>
+    private void PruneDedupeHighWater()
+    {
+        var retained = new HashSet<string>(active.Keys, StringComparer.Ordinal);
+        foreach (var path in SegmentFiles())
+        {
+            var name = Path.GetFileName(path);
+            if (!name.EndsWith(".ndjson", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var meta = ReadMetaFile(path + ".meta.json", name);
+            if (meta is not null && meta.HasIntactPositionMap)
+            {
+                retained.Add(meta.Instance);
+            }
+        }
+
+        foreach (var instance in dedupeHighWater.Keys.ToArray())
+        {
+            if (!retained.Contains(instance))
+            {
+                dedupeHighWater.Remove(instance);
             }
         }
     }

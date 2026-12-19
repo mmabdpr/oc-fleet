@@ -55,13 +55,20 @@ public sealed class FileLogSegmentReader : ILogSegmentReader
     {
         ArgumentNullException.ThrowIfNull(segment);
         var path = Path.Combine(layout.SegmentsDirectory, segment.MetaFileName);
-        try
+        if (!File.Exists(path))
         {
-            if (!File.Exists(path))
+            var dataPath = Path.Combine(layout.SegmentsDirectory, segment.FileName);
+            if (!File.Exists(dataPath))
             {
-                return null;
+                throw new FileNotFoundException(
+                    "the listed log segment was renamed during the page read");
             }
 
+            return null;
+        }
+
+        try
+        {
             return JsonlSegmentMeta.TryParse(File.ReadAllText(path), segment.FileName);
         }
         catch (Exception exception) when (

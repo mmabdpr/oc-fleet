@@ -110,8 +110,11 @@ produced it; the next page starts above the position. A non-null cursor below
 the retention floor, above the published watermark, or carrying a different
 store epoch returns `Expired`, so an old cursor can never be reinterpreted in a
 retired or re-created epoch. A missing store is an empty `Available` page. A transient rename race is retried once and reported as
-`Busy`; a permission or IO failure is `Unavailable`. Queries never emit, create
-storage, repair, prune, migrate, or touch the board store.
+`Busy`; a permission or IO failure is `Unavailable`. If a listed segment's
+sidecar disappears because a seal renamed it after the listing, the query
+re-checks the data listing and feeds the same retry/Busy path instead of
+dropping published positions. Queries never emit, create storage, repair,
+prune, migrate, or touch the board store.
 
 The writer acquires the exclusive store lock before preparing any store
 directory, so a second writer fails without changing the layout.

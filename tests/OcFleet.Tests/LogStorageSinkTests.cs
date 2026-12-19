@@ -3073,6 +3073,8 @@ public sealed class LogStorageConstructionFailureTests
         sink.Dispose();
         var orphan = Path.Combine(layout.SegmentsDirectory, "orphan.ndjson.meta.json");
         File.WriteAllText(orphan, "not-json");
+        var orphanTemp = Path.Combine(layout.SegmentsDirectory, "orphan.ndjson.meta.json.tmp");
+        File.WriteAllText(orphanTemp, "not-json");
 
         // Act
         using var reopened = new JsonlSegmentSink(
@@ -3084,6 +3086,7 @@ public sealed class LogStorageConstructionFailureTests
 
         // Assert
         Assert.False(File.Exists(orphan));
+        Assert.False(File.Exists(orphanTemp));
     }
 
     private sealed class FixedLayout(string root) : ILogStoreLayout
@@ -3200,6 +3203,46 @@ public sealed class LogStorageSealedGhostRetryTests
             // Assert
             Assert.NotNull(failure);
             Assert.Equal([1L, 2, 3], page.Records.Select(record => record.Sequence));
+        }
+        finally
+        {
+            sink.Dispose();
+            LogStorageFixtures.DeleteQuietly(root);
+        }
+    }
+}
+
+
+/// <summary>Test kind: bounded dedupe high-water after retention.</summary>
+public sealed class LogStorageDedupeBoundTests
+{
+    // Test kind: state-based unit test.
+    [Fact]
+    public async Task RetentionRemovesTheDedupeHighWaterForDeletedInstances()
+    {
+        // Arrange
+        var root = LogStorageFixtures.NewRoot();
+        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        var sink = new JsonlSegmentSink(
+            clock,
+            new LogStoreLayout(root),
+            LogStorageFixtures.Catalog(),
+            new FleetRedactor(),
+            policy: LogStorageFixtures.Policy());
+        try
+        {
+            await sink.AppendBatchAsync(
+                new[] { LogStorageFixtures.Record(1) },
+                CancellationToken.None);
+            clock.Advance(TimeSpan.FromMinutes(6));
+            await sink.SealStaleAsync(CancellationToken.None);
+            clock.Advance(TimeSpan.FromHours(2));
+
+            // Act
+            await sink.ApplyRetentionAsync(CancellationToken.None);
+
+            // Assert
+            Assert.Equal(0, sink.CommittedSequence(LogStorageFixtures.InstanceA));
         }
         finally
         {

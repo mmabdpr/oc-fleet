@@ -56,8 +56,9 @@ public sealed class LogStoreLock : ILogStoreLock
                 exception);
         }
 
-        concrete?.RestrictFile(layout.LockPath);
-
+        // The lock file lives inside the owner-only root, which is restricted
+        // before this file is created. No post-open mode call can fail and leak
+        // the open stream.
         return new LogStoreLock(layout.LockPath, opened);
     }
 
