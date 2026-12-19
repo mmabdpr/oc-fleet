@@ -1,8 +1,10 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using OcFleet.Core;
+using OcFleet.Core.Logging;
 using TaskStatus = OcFleet.Core.TaskStatus;
 
 [assembly: InternalsVisibleTo("OcFleet.Tests")]
@@ -23,7 +25,8 @@ internal sealed class EngineHost(
     IEngineConsole console,
     IEngineEnvironment environment,
     IEnginePaths paths,
-    IEngineFactory engines)
+    IEngineFactory engines,
+    IEngineLogging logging)
 {
     private static readonly JsonSerializerOptions JsonOptions = new(FleetJson.Options)
     {
@@ -52,63 +55,132 @@ internal sealed class EngineHost(
             }
         }
 
-        var defaultRoot = paths.Resolve(root ?? environment.CurrentDirectory);
-        var enginesByRoot = new Dictionary<string, IEngine>(
-            environment.IsWindows ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-        var output = console.OpenOutput();
-        string? line;
-        while ((line = console.ReadLine()) is not null)
+        var started = Stopwatch.GetTimestamp();
+        await logging.StartAsync(FleetEngine.EngineProtocol).ConfigureAwait(false);
+        try
         {
-            if (string.IsNullOrWhiteSpace(line))
+            var defaultRoot = paths.Resolve(root ?? environment.CurrentDirectory);
+            var enginesByRoot = new Dictionary<string, IEngine>(
+                environment.IsWindows ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+            var output = console.OpenOutput();
+            string? line;
+            while ((line = console.ReadLine()) is not null)
             {
-                continue;
+                if (string.IsNullOrWhiteSpace(line))
+                {
+                    continue;
+                }
+
+                JsonDocument request;
+                try
+                {
+                    request = Parse(line);
+                }
+                catch (FleetException exception)
+                {
+                    logging.Log.RequestRejected(null, EngineLog.RejectionReason(exception.Code));
+                    throw;
+                }
+
+                using (request)
+                {
+                    var id = ReadId(request.RootElement);
+                    string? method = null;
+                    var dispatchStarted = Stopwatch.GetTimestamp();
+                    try
+                    {
+                        method = RequiredString(request.RootElement, "method");
+                        var parameters = request.RootElement.TryGetProperty("params", out var value)
+                            ? value
+                            : default;
+                        var requestRoot = ResolveRequestRoot(paths, request.RootElement, parameters, defaultRoot);
+                        var engine = EngineFor(enginesByRoot, engines, requestRoot);
+                        var kind = EngineMethods.Classify(method);
+                        var result = engine.Dispatch(method, parameters);
+                        RecordDispatch(logging, kind, method, LogOutcome.Ok, null, dispatchStarted);
+                        await WriteAsync(output, new { id, result }).ConfigureAwait(false);
+                    }
+                    catch (FleetException exception)
+                    {
+                        RecordFailure(logging, method, exception.Code, dispatchStarted);
+                        await WriteAsync(
+                            output,
+                            new { id, error = new { message = exception.Message, code = exception.Code } })
+                            .ConfigureAwait(false);
+                    }
+                    catch (JsonException exception)
+                    {
+                        RecordFailure(logging, method, "invalid_request", dispatchStarted);
+                        await WriteAsync(
+                            output,
+                            new
+                            {
+                                id,
+                                error = new
+                                {
+                                    message = $"invalid request: {exception.Message}",
+                                    code = "invalid_request",
+                                },
+                            })
+                            .ConfigureAwait(false);
+                    }
+                    catch (Exception exception)
+                    {
+                        RecordFailure(logging, method, "internal_error", dispatchStarted);
+                        await WriteAsync(
+                            output,
+                            new { id, error = new { message = exception.Message, code = "engine_error" } })
+                            .ConfigureAwait(false);
+                    }
+                }
             }
 
-            using var request = Parse(line);
-            var id = ReadId(request.RootElement);
-            try
-            {
-                var method = RequiredString(request.RootElement, "method");
-                var parameters = request.RootElement.TryGetProperty("params", out var value)
-                    ? value
-                    : default;
-                var requestRoot = ResolveRequestRoot(paths, request.RootElement, parameters, defaultRoot);
-                var engine = EngineFor(enginesByRoot, engines, requestRoot);
-                var result = engine.Dispatch(method, parameters);
-                await WriteAsync(output, new { id, result }).ConfigureAwait(false);
-            }
-            catch (FleetException exception)
-            {
-                await WriteAsync(
-                    output,
-                    new { id, error = new { message = exception.Message, code = exception.Code } })
-                    .ConfigureAwait(false);
-            }
-            catch (JsonException exception)
-            {
-                await WriteAsync(
-                    output,
-                    new
-                    {
-                        id,
-                        error = new
-                        {
-                            message = $"invalid request: {exception.Message}",
-                            code = "invalid_request",
-                        },
-                    })
-                    .ConfigureAwait(false);
-            }
-            catch (Exception exception)
-            {
-                await WriteAsync(
-                    output,
-                    new { id, error = new { message = exception.Message, code = "engine_error" } })
-                    .ConfigureAwait(false);
-            }
+            return 0;
+        }
+        finally
+        {
+            await logging.StopAsync(
+                    FleetEngine.EngineProtocol,
+                    Stopwatch.GetElapsedTime(started))
+                .ConfigureAwait(false);
+        }
+    }
+
+    private static void RecordFailure(
+        IEngineLogging logging,
+        string? method,
+        string errorCode,
+        long dispatchStarted)
+    {
+        if (method is null)
+        {
+            logging.Log.RequestRejected(null, EngineLog.RejectionReason(errorCode));
+            return;
         }
 
-        return 0;
+        var kind = EngineMethods.Classify(method);
+        RecordDispatch(logging, kind, method, LogOutcome.Error, errorCode, dispatchStarted);
+        logging.Log.RequestRejected(method, EngineLog.RejectionReason(errorCode));
+    }
+
+    private static void RecordDispatch(
+        IEngineLogging logging,
+        EngineDispatchKind kind,
+        string method,
+        LogOutcome outcome,
+        string? errorCode,
+        long dispatchStarted)
+    {
+        logging.Log.Dispatch(
+            kind,
+            method,
+            outcome,
+            (long)Stopwatch.GetElapsedTime(dispatchStarted).TotalMicroseconds,
+            errorCode);
+        if (kind == EngineDispatchKind.Command)
+        {
+            logging.Log.UserAction(method, outcome);
+        }
     }
 
     private static string ResolveRequestRoot(
@@ -372,8 +444,8 @@ internal sealed record EnginePorts(
 
 internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
 {
-    private const string EngineVersion = "0.8.1";
-    private const int EngineProtocol = 12;
+    internal const string EngineVersion = "0.8.1";
+    internal const int EngineProtocol = 12;
 
     private static readonly JsonSerializerOptions EngineJsonOptions = new(FleetJson.Options)
     {

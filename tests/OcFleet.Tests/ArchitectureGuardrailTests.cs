@@ -67,6 +67,7 @@ public sealed class ArchitectureGuardrailTests
         typeof(ILogMaintenance),
         typeof(ILogQueue),
         typeof(ILogRedactor),
+        typeof(OcFleet.Engine.IEngineLog),
     ];
 
     // Owned read ports that only the read-only query adapter may take. They are
@@ -106,6 +107,21 @@ public sealed class ArchitectureGuardrailTests
         typeof(IClock),
     ];
 
+    // Terminal logging write ports that a composition root must not accept
+    // directly. The engine host takes the engine-owned IEngineLogging facade,
+    // which the composition root builds; it never takes the sink or the write
+    // port itself.
+    private static readonly Type[] TerminalLoggingPorts =
+    [
+        typeof(ILogWrite),
+        typeof(ILogSink),
+        typeof(ILogMaintenance),
+        typeof(ILogQueue),
+        typeof(ILogSegmentReader),
+        typeof(ILogQuery),
+        typeof(OcFleet.Engine.IEngineLog),
+    ];
+
     // ILogTimeSource is an owned ambient port used only by the retry budget;
     // the pipeline may not reach a real clock or timer through any other type.
     private static readonly Type[] LoggingProducerDependencies =
@@ -137,6 +153,7 @@ public sealed class ArchitectureGuardrailTests
         typeof(LogPipeline),
         typeof(NullLogSink),
         typeof(JsonlSegmentSink),
+        typeof(OcFleet.Engine.EngineLog),
     ];
 
     // Concrete read-only query adapters pinned to the query-adapter allowlist.
@@ -410,6 +427,75 @@ public sealed class ArchitectureGuardrailTests
             violations);
     }
 
+    // Test kind: state-based unit test. The engine logging facade is a logging
+    // write path, so a query handler may not depend on it.
+    [Fact]
+    public void GuardrailRejectsAQueryHandlerThatDependsOnTheEngineLogFacade()
+    {
+        // Arrange
+        var probe = typeof(DeliberateQueryWithEngineLog);
+
+        // Act
+        var violations = QueryHandlerViolations(probe);
+
+        // Assert
+        Assert.Equal(
+            ["DeliberateQueryWithEngineLog query handler depends on IEngineLog, which is not a query port"],
+            violations);
+    }
+
+    // Test kind: state-based unit test. A command handler must not take the
+    // engine logging facade either; logging belongs to the producer pipeline.
+    [Fact]
+    public void GuardrailRejectsACommandHandlerThatDependsOnTheEngineLogFacade()
+    {
+        // Arrange
+        var probe = typeof(DeliberateCommandWithEngineLog);
+
+        // Act
+        var violations = CommandHandlerViolations(probe);
+
+        // Assert
+        Assert.Contains(
+            "DeliberateCommandWithEngineLog command handler depends on IEngineLog, " +
+            "which is a logging port reserved for the logging producer pipeline",
+            violations);
+    }
+
+    // Test kind: state-based unit test. The engine host is the composition-root
+    // observer: it may hold the engine logging facade but never a terminal
+    // logging write port.
+    [Fact]
+    public void GuardrailAcceptsTheEngineHostCompositionRoot()
+    {
+        // Arrange
+        var host = typeof(OcFleet.Engine.EngineHost);
+
+        // Act
+        var violations = CompositionRootLoggingViolations(host);
+
+        // Assert
+        Assert.Empty(violations);
+        Assert.Contains(typeof(OcFleet.Engine.IEngineLogging), ConstructorDependencies(host));
+    }
+
+    // Test kind: state-based unit test. A composition root that takes a
+    // terminal logging write port instead of the facade is rejected.
+    [Fact]
+    public void GuardrailRejectsACompositionRootThatTakesATerminalLoggingPort()
+    {
+        // Arrange
+        var probe = typeof(DeliberateCompositionRootWithLogWrite);
+
+        // Act
+        var violations = CompositionRootLoggingViolations(probe);
+
+        // Assert
+        Assert.Equal(
+            ["DeliberateCompositionRootWithLogWrite composition root depends on ILogWrite"],
+            violations);
+    }
+
     // Test kind: state-based unit test. The deliberate probe runs
     // through the same rule that guards production, so it proves the guard
     // fails on a pinned coordination consumer that reaches a command port.
@@ -675,6 +761,15 @@ public sealed class ArchitectureGuardrailTests
             .ToArray();
     }
 
+    private static string[] CompositionRootLoggingViolations(Type compositionRoot)
+    {
+        return ConstructorDependencies(compositionRoot)
+            .Where(TerminalLoggingPorts.Contains)
+            .Select(dependency =>
+                $"{compositionRoot.Name} composition root depends on {dependency.Name}")
+            .ToArray();
+    }
+
     private static string[] UnclassifiedGuardrailTypes(IEnumerable<Type> types)
     {
         var classified = QueryHandlers
@@ -856,5 +951,25 @@ public sealed class ArchitectureGuardrailTests
 
         public IReadOnlyList<LogSegmentInfo> Segments() =>
             reader.List(new LogStoreDescriptor("root"));
+    }
+
+    private sealed class DeliberateQueryWithEngineLog(OcFleet.Engine.IEngineLog log)
+    {
+        public void Started() => log.HostStarted(1);
+    }
+
+    private sealed class DeliberateCommandWithEngineLog(
+        IBoardWritePort write,
+        OcFleet.Engine.IEngineLog log)
+    {
+        public FleetTask Add(AddTaskRequest request) => write.AddTask(request);
+
+        public void Started() => log.HostStarted(1);
+    }
+
+    private sealed class DeliberateCompositionRootWithLogWrite(ILogWrite log)
+    {
+        public LogAdmission Emit(LogEventSpec spec, OperationContext context) =>
+            log.TryEmit(spec, context);
     }
 }

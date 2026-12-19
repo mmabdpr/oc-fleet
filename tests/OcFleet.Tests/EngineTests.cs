@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Text;
 using System.Text.Json;
 using OcFleet.Core;
+using OcFleet.Core.Logging;
 using OcFleet.Engine;
 using TaskStatus = OcFleet.Core.TaskStatus;
 
@@ -296,6 +297,206 @@ public sealed class EngineTests
         var error = harness.Console.Responses().Single().GetProperty("error");
         Assert.Equal("kaput", error.GetProperty("message").GetString());
         Assert.Equal("engine_error", error.GetProperty("code").GetString());
+    }
+
+    [Fact]
+    public async Task Host_StartAndStop_ReportLifecycle()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        var logging = new RecordingEngineLogging();
+        harness.Logging = logging;
+
+        // Act
+        var code = await harness.Run();
+
+        // Assert
+        Assert.Equal(0, code);
+        Assert.Equal([12], logging.StartProtocols);
+        var stop = Assert.Single(logging.Stops);
+        Assert.Equal(12, stop.Protocol);
+        Assert.True(stop.Uptime >= TimeSpan.Zero);
+        Assert.Equal(
+            ["pipeline.start", "host.start", "host.stop", "pipeline.stop"],
+            logging.Events.Events.Select(call => call.Event).ToArray());
+    }
+
+    [Fact]
+    public async Task Host_CommandRequest_ReportsCommandDispatchAndUserAction()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        var logging = new RecordingEngineLogging();
+        harness.Logging = logging;
+        harness.Console.Enqueue("{\"id\":\"x\",\"method\":\"add\"}");
+
+        // Act
+        var code = await harness.Run();
+
+        // Assert
+        Assert.Equal(0, code);
+        var dispatch = Assert.Single(logging.Events.Events, call => call.Event == "command");
+        Assert.Equal("add", dispatch.Method);
+        Assert.Equal(LogOutcome.Ok, dispatch.Outcome);
+        var action = Assert.Single(logging.Events.Events, call => call.Event == "user");
+        Assert.Equal("add", action.Method);
+        Assert.Equal(LogOutcome.Ok, action.Outcome);
+        Assert.DoesNotContain(logging.Events.Events, call => call.Event == "query");
+    }
+
+    [Fact]
+    public async Task Host_QueryRequest_ReportsOnlyQueryDispatch()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        var logging = new RecordingEngineLogging();
+        harness.Logging = logging;
+        harness.Console.Enqueue("{\"id\":\"x\",\"method\":\"list\"}");
+
+        // Act
+        var code = await harness.Run();
+
+        // Assert
+        Assert.Equal(0, code);
+        var dispatch = Assert.Single(logging.Events.Events, call => call.Event == "query");
+        Assert.Equal("list", dispatch.Method);
+        Assert.Equal(LogOutcome.Ok, dispatch.Outcome);
+        Assert.DoesNotContain(logging.Events.Events, call => call.Event is "command" or "user");
+    }
+
+    [Fact]
+    public async Task Host_FailedCommand_ReportsErrorRejectionAndUserAction()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        var logging = new RecordingEngineLogging();
+        harness.Logging = logging;
+        harness.Console.Enqueue("{\"id\":\"x\",\"method\":\"add\"}");
+        harness.Factory.EngineFor("/cwd").Handler = (_, _) =>
+            throw new FleetException("broken", "invalid_task");
+
+        // Act
+        var code = await harness.Run();
+
+        // Assert
+        Assert.Equal(0, code);
+        var dispatch = Assert.Single(logging.Events.Events, call => call.Event == "command");
+        Assert.Equal(LogOutcome.Error, dispatch.Outcome);
+        Assert.Equal("invalid_task", dispatch.Detail);
+        var action = Assert.Single(logging.Events.Events, call => call.Event == "user");
+        Assert.Equal(LogOutcome.Error, action.Outcome);
+        var rejected = Assert.Single(logging.Events.Events, call => call.Event == "rejected");
+        Assert.Equal("add", rejected.Method);
+        Assert.Equal("engine_error", rejected.Detail);
+    }
+
+    [Fact]
+    public async Task Host_FailedQuery_ReportsQueryDispatchAndRejection()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        var logging = new RecordingEngineLogging();
+        harness.Logging = logging;
+        harness.Console.Enqueue("{\"id\":\"x\",\"method\":\"list\"}");
+        harness.Factory.EngineFor("/cwd").Handler = (_, _) =>
+            throw new FleetException("broken", "invalid_params");
+
+        // Act
+        var code = await harness.Run();
+
+        // Assert
+        Assert.Equal(0, code);
+        var dispatch = Assert.Single(logging.Events.Events, call => call.Event == "query");
+        Assert.Equal(LogOutcome.Error, dispatch.Outcome);
+        Assert.Equal("invalid_params", dispatch.Detail);
+        Assert.DoesNotContain(logging.Events.Events, call => call.Event == "user");
+        var rejected = Assert.Single(logging.Events.Events, call => call.Event == "rejected");
+        Assert.Equal("invalid_params", rejected.Detail);
+    }
+
+    [Fact]
+    public async Task Host_InvalidJson_ReportsRejectionBeforeThrowing()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        var logging = new RecordingEngineLogging();
+        harness.Logging = logging;
+        harness.Console.Enqueue("not json");
+
+        // Act
+        var exception = await Record.ExceptionAsync(() => harness.Run());
+
+        // Assert
+        Assert.IsType<FleetException>(exception);
+        var rejected = Assert.Single(logging.Events.Events, call => call.Event == "rejected");
+        Assert.Null(rejected.Method);
+        Assert.Equal("invalid_request", rejected.Detail);
+        Assert.Single(logging.Stops);
+    }
+
+    [Fact]
+    public async Task Host_MissingMethod_ReportsRejectionWithoutADispatch()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        var logging = new RecordingEngineLogging();
+        harness.Logging = logging;
+        harness.Console.Enqueue("{\"id\":\"x\"}");
+
+        // Act
+        var code = await harness.Run();
+
+        // Assert
+        Assert.Equal(0, code);
+        var rejected = Assert.Single(logging.Events.Events, call => call.Event == "rejected");
+        Assert.Null(rejected.Method);
+        Assert.Equal("invalid_request", rejected.Detail);
+        Assert.DoesNotContain(
+            logging.Events.Events,
+            call => call.Event is "command" or "query" or "user");
+    }
+
+    [Fact]
+    public async Task Host_UnexpectedException_ReportsInternalError()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        var logging = new RecordingEngineLogging();
+        harness.Logging = logging;
+        harness.Console.Enqueue("{\"id\":\"x\",\"method\":\"ping\"}");
+        harness.Factory.EngineFor("/cwd").Handler = (_, _) =>
+            throw new InvalidOperationException("kaput");
+
+        // Act
+        var code = await harness.Run();
+
+        // Assert
+        Assert.Equal(0, code);
+        var dispatch = Assert.Single(logging.Events.Events, call => call.Event == "query");
+        Assert.Equal("internal_error", dispatch.Detail);
+        var rejected = Assert.Single(logging.Events.Events, call => call.Event == "rejected");
+        Assert.Equal("engine_error", rejected.Detail);
+    }
+
+    [Fact]
+    public async Task Host_JsonExceptionFromDispatch_ReportsInvalidRequest()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        var logging = new RecordingEngineLogging();
+        harness.Logging = logging;
+        harness.Console.Enqueue("{\"id\":\"x\",\"method\":\"add\"}");
+        harness.Factory.EngineFor("/cwd").Handler = (_, _) => throw new JsonException("bad payload");
+
+        // Act
+        var code = await harness.Run();
+
+        // Assert
+        Assert.Equal(0, code);
+        var dispatch = Assert.Single(logging.Events.Events, call => call.Event == "command");
+        Assert.Equal("invalid_request", dispatch.Detail);
+        var rejected = Assert.Single(logging.Events.Events, call => call.Event == "rejected");
+        Assert.Equal("invalid_request", rejected.Detail);
     }
 
     [Fact]
@@ -5991,7 +6192,9 @@ public sealed class EngineTests
 
         public FakeEngineFactory Factory { get; } = new();
 
-        public EngineHost Host => new(Console, Environment, Paths, Factory);
+        public EngineHost Host => new(Console, Environment, Paths, Factory, Logging);
+
+        public IEngineLogging Logging { get; set; } = new NullEngineLogging();
 
         public Task<int> Run(params string[] args) => Host.RunAsync(args);
     }
@@ -7216,5 +7419,73 @@ public sealed class EngineTests
                 // A leftover temporary repository is harmless.
             }
         }
+    }
+
+    private sealed class RecordingEngineLogging : IEngineLogging
+    {
+        public RecordingEngineLog Events { get; } = new();
+
+        public List<int> StartProtocols { get; } = [];
+
+        public List<(int Protocol, TimeSpan Uptime)> Stops { get; } = [];
+
+        public IEngineLog Log => Events;
+
+        public ValueTask StartAsync(int protocol)
+        {
+            StartProtocols.Add(protocol);
+            Events.PipelineStarted();
+            Events.HostStarted(protocol);
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask StopAsync(int protocol, TimeSpan uptime)
+        {
+            Stops.Add((protocol, uptime));
+            Events.HostStopped(protocol, uptime);
+            Events.PipelineStopped();
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed record EngineLogCall(
+        string Event,
+        string? Method,
+        LogOutcome? Outcome,
+        string? Detail);
+
+    private sealed class RecordingEngineLog : IEngineLog
+    {
+        public List<EngineLogCall> Events { get; } = [];
+
+        public void PipelineStarted() => Events.Add(new EngineLogCall("pipeline.start", null, null, null));
+
+        public void PipelineStopped() => Events.Add(new EngineLogCall("pipeline.stop", null, null, null));
+
+        public void HostStarted(int protocol) => Events.Add(new EngineLogCall("host.start", null, null, null));
+
+        public void HostStopped(int protocol, TimeSpan uptime) =>
+            Events.Add(new EngineLogCall("host.stop", null, null, null));
+
+        public void RequestRejected(string? method, string reason) =>
+            Events.Add(new EngineLogCall("rejected", method, null, reason));
+
+        public void Dispatch(
+            EngineDispatchKind kind,
+            string method,
+            LogOutcome outcome,
+            long durationMicroseconds,
+            string? errorCode) =>
+            Events.Add(new EngineLogCall(
+                kind == EngineDispatchKind.Command ? "command" : "query",
+                method,
+                outcome,
+                errorCode));
+
+        public void UserAction(string method, LogOutcome outcome) =>
+            Events.Add(new EngineLogCall("user", method, outcome, null));
+
+        public void LoggingFallback(string reason) =>
+            Events.Add(new EngineLogCall("fallback", null, null, reason));
     }
 }

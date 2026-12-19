@@ -418,6 +418,79 @@ public sealed class LogCatalog
                         "shutdown_in_flight"),
                     LogFieldDefinition.Text("level", "trace", "debug", "info", "warn", "error", "fatal"),
                 ]),
+            new LogEventDefinition(
+                "engine.host.start",
+                LogLevel.Info,
+                LogSubsystem.Logging,
+                [LogFieldDefinition.Number("protocol", 1, 1000)]),
+            new LogEventDefinition(
+                "engine.host.stop",
+                LogLevel.Info,
+                LogSubsystem.Logging,
+                [
+                    LogFieldDefinition.Number("protocol", 1, 1000),
+                    LogFieldDefinition.Number("uptime_ms", 0),
+                ]),
+            new LogEventDefinition(
+                "engine.command.dispatch",
+                LogLevel.Info,
+                LogSubsystem.Method,
+                [LogFieldDefinition.Token("method")],
+                ["invalid_request", "invalid_params", "unknown_method", "fleet_error", "internal_error"],
+                [
+                    LogOutcome.Ok,
+                    LogOutcome.Denied,
+                    LogOutcome.Error,
+                    LogOutcome.Timeout,
+                    LogOutcome.Cancelled,
+                    LogOutcome.Degraded,
+                ]),
+            new LogEventDefinition(
+                "engine.query.dispatch",
+                LogLevel.Debug,
+                LogSubsystem.Method,
+                [LogFieldDefinition.Token("method")],
+                ["invalid_request", "invalid_params", "unknown_method", "fleet_error", "internal_error"],
+                [
+                    LogOutcome.Ok,
+                    LogOutcome.Denied,
+                    LogOutcome.Error,
+                    LogOutcome.Timeout,
+                    LogOutcome.Cancelled,
+                    LogOutcome.Degraded,
+                ]),
+            new LogEventDefinition(
+                "engine.user.action",
+                LogLevel.Info,
+                LogSubsystem.Method,
+                [LogFieldDefinition.Token("method")],
+                allowedOutcomes:
+                [
+                    LogOutcome.Ok,
+                    LogOutcome.Denied,
+                    LogOutcome.Error,
+                    LogOutcome.Timeout,
+                    LogOutcome.Cancelled,
+                    LogOutcome.Degraded,
+                ]),
+            new LogEventDefinition(
+                "engine.request.rejected",
+                LogLevel.Warn,
+                LogSubsystem.Method,
+                [
+                    LogFieldDefinition.Token("method"),
+                    LogFieldDefinition.Text(
+                        "reason",
+                        "invalid_request",
+                        "invalid_params",
+                        "unknown_method",
+                        "engine_error"),
+                ]),
+            new LogEventDefinition(
+                "engine.logging.fallback",
+                LogLevel.Warn,
+                LogSubsystem.Logging,
+                [LogFieldDefinition.Text("reason", "store_busy", "store_unavailable")]),
         ]);
     }
 }

@@ -1,0 +1,868 @@
+using OcFleet.Core.Logging;
+using OcFleet.Diagnostics;
+using OcFleet.Diagnostics.LogStorage;
+using OcFleet.Engine;
+
+namespace OcFleet.Tests;
+
+/// <summary>
+/// State-based unit, collaboration, and contract tests for the engine logging
+/// facade and its composition-root runtime. True file-system and lock
+/// boundaries live in <see cref="EngineLoggingBoundaryTests"/>.
+/// </summary>
+public sealed class EngineLoggingTests
+{
+    // Test kind: state-based unit test.
+    [Fact]
+    public void EngineLogRequiresAWritePort()
+    {
+        // Act
+        var exception = Assert.Throws<ArgumentNullException>(() => new EngineLog(null!));
+
+        // Assert
+        Assert.Equal("write", exception.ParamName);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void HostStartedEmitsTheCatalogedLifecycleEvent()
+    {
+        // Arrange
+        var write = new RecordingLogWrite();
+        var log = new EngineLog(write);
+
+        // Act
+        log.HostStarted(12);
+
+        // Assert
+        var spec = Assert.Single(write.Specs);
+        Assert.Equal("engine.host.start", spec.EventCode);
+        Assert.Equal(LogLevel.Info, spec.Level);
+        Assert.Equal(12, spec.Fields.Values["protocol"].IntegerValue);
+        Assert.Equal(32, write.LastContext!.CorrelationId.Length);
+    }
+
+    // Test kind: state-based unit test. A lifecycle event retries a transient
+    // admission rejection once and then succeeds.
+    [Fact]
+    public void HostStartedRetriesATransientAdmissionRejection()
+    {
+        // Arrange
+        var write = new RecordingLogWrite();
+        write.Admissions.Enqueue(LogAdmission.Dropped);
+        var log = new EngineLog(write);
+
+        // Act
+        log.HostStarted(12);
+
+        // Assert
+        Assert.Equal(2, write.Specs.Count);
+        Assert.All(write.Specs, spec => Assert.Equal("engine.host.start", spec.EventCode));
+    }
+
+    // Test kind: state-based unit test. Lifecycle emission is bounded: three
+    // rejected admissions stop the retry loop instead of spinning.
+    [Fact]
+    public void HostStartedStopsAfterThreeRejectedAdmissions()
+    {
+        // Arrange
+        var write = new RecordingLogWrite();
+        write.Admissions.Enqueue(LogAdmission.Dropped);
+        write.Admissions.Enqueue(LogAdmission.Filtered);
+        write.Admissions.Enqueue(LogAdmission.Dropped);
+        var log = new EngineLog(write);
+
+        // Act
+        log.HostStarted(12);
+
+        // Assert
+        Assert.Equal(3, write.Specs.Count);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void HostStoppedEmitsTheProtocolAndUptime()
+    {
+        // Arrange
+        var write = new RecordingLogWrite();
+        var log = new EngineLog(write);
+
+        // Act
+        log.HostStopped(12, TimeSpan.FromMilliseconds(2_500));
+
+        // Assert
+        var spec = Assert.Single(write.Specs);
+        Assert.Equal("engine.host.stop", spec.EventCode);
+        Assert.Equal(12, spec.Fields.Values["protocol"].IntegerValue);
+        Assert.Equal(2_500, spec.Fields.Values["uptime_ms"].IntegerValue);
+    }
+
+    // Test kind: state-based unit test.
+    [Theory]
+    [InlineData("logging.pipeline.start")]
+    [InlineData("logging.pipeline.stop")]
+    public void PipelineLifecycleEventsCarryTheEngineProcess(string expected)
+    {
+        // Arrange
+        var write = new RecordingLogWrite();
+        var log = new EngineLog(write);
+
+        // Act
+        if (expected == "logging.pipeline.start")
+        {
+            log.PipelineStarted();
+        }
+        else
+        {
+            log.PipelineStopped();
+        }
+
+        // Assert
+        var spec = Assert.Single(write.Specs);
+        Assert.Equal(expected, spec.EventCode);
+        Assert.Equal("engine", spec.Fields.Values["process"].Text);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void RequestRejectedIncludesTheMethodWhenKnown()
+    {
+        // Arrange
+        var write = new RecordingLogWrite();
+        var log = new EngineLog(write);
+
+        // Act
+        log.RequestRejected("add", "invalid_params");
+
+        // Assert
+        var spec = Assert.Single(write.Specs);
+        Assert.Equal("engine.request.rejected", spec.EventCode);
+        Assert.Equal(LogLevel.Warn, spec.Level);
+        Assert.Equal("add", spec.Fields.Values["method"].Text);
+        Assert.Equal("invalid_params", spec.Fields.Values["reason"].Text);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void RequestRejectedOmitsTheMethodWhenUnknown()
+    {
+        // Arrange
+        var write = new RecordingLogWrite();
+        var log = new EngineLog(write);
+
+        // Act
+        log.RequestRejected(null, "invalid_request");
+
+        // Assert
+        var spec = Assert.Single(write.Specs);
+        Assert.False(spec.Fields.Values.ContainsKey("method"));
+        Assert.Equal("invalid_request", spec.Fields.Values["reason"].Text);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void CommandDispatchEmitsTheCommandEvent()
+    {
+        // Arrange
+        var write = new RecordingLogWrite();
+        var log = new EngineLog(write);
+
+        // Act
+        log.Dispatch(EngineDispatchKind.Command, "add", LogOutcome.Ok, 42, errorCode: null);
+
+        // Assert
+        var spec = Assert.Single(write.Specs);
+        Assert.Equal("engine.command.dispatch", spec.EventCode);
+        Assert.Equal(LogLevel.Info, spec.Level);
+        Assert.Equal(LogOutcome.Ok, spec.Outcome);
+        Assert.Equal(42, spec.DurationMicroseconds);
+        Assert.Equal("add", spec.Fields.Values["method"].Text);
+        Assert.Null(spec.ErrorCode);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void QueryDispatchEmitsTheDebugQueryEvent()
+    {
+        // Arrange
+        var write = new RecordingLogWrite();
+        var log = new EngineLog(write);
+
+        // Act
+        log.Dispatch(EngineDispatchKind.Query, "list", LogOutcome.Error, 7, "fleet_error");
+
+        // Assert
+        var spec = Assert.Single(write.Specs);
+        Assert.Equal("engine.query.dispatch", spec.EventCode);
+        Assert.Equal(LogLevel.Debug, spec.Level);
+        Assert.Equal(LogOutcome.Error, spec.Outcome);
+        Assert.Equal("list", spec.Fields.Values["method"].Text);
+        Assert.Equal("fleet_error", spec.ErrorCode);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void UserActionEmitsTheCatalogedActionEvent()
+    {
+        // Arrange
+        var write = new RecordingLogWrite();
+        var log = new EngineLog(write);
+
+        // Act
+        log.UserAction("submit", LogOutcome.Error);
+
+        // Assert
+        var spec = Assert.Single(write.Specs);
+        Assert.Equal("engine.user.action", spec.EventCode);
+        Assert.Equal(LogOutcome.Error, spec.Outcome);
+        Assert.Equal("submit", spec.Fields.Values["method"].Text);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void LoggingFallbackEmitsTheFallbackReason()
+    {
+        // Arrange
+        var write = new RecordingLogWrite();
+        var log = new EngineLog(write);
+
+        // Act
+        log.LoggingFallback("store_busy");
+
+        // Assert
+        var spec = Assert.Single(write.Specs);
+        Assert.Equal("engine.logging.fallback", spec.EventCode);
+        Assert.Equal("store_busy", spec.Fields.Values["reason"].Text);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void ReportDropsEmitsOneWarningPerNonZeroReason()
+    {
+        // Arrange
+        var write = new RecordingLogWrite();
+        var log = new EngineLog(write);
+        var drops = new LogDropTelemetry(
+            new long[Enum.GetValues<LogLevel>().Length],
+            new long[Enum.GetValues<LogDropReason>().Length],
+            new long[Enum.GetValues<LogLevel>().Length],
+            DropCounts(LogDropReason.QueueFull, 3L, LogDropReason.SinkFailure, 2L));
+
+        // Act
+        log.ReportDrops(drops);
+
+        // Assert
+        Assert.Equal(2, write.Specs.Count);
+        Assert.All(write.Specs, spec => Assert.Equal("logging.pipeline.dropped", spec.EventCode));
+        Assert.Equal(
+            ["queue_full", "sink_failure"],
+            write.Specs.Select(spec => spec.Fields.Values["reason"].Text!).ToArray());
+        Assert.Equal(
+            [3L, 2L],
+            write.Specs.Select(spec => spec.Fields.Values["count"].IntegerValue).ToArray());
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void ReportDropsEmitsNothingWhenEveryReasonIsZero()
+    {
+        // Arrange
+        var write = new RecordingLogWrite();
+        var log = new EngineLog(write);
+        var drops = new LogDropTelemetry(
+            new long[Enum.GetValues<LogLevel>().Length],
+            new long[Enum.GetValues<LogDropReason>().Length],
+            new long[Enum.GetValues<LogLevel>().Length],
+            new long[Enum.GetValues<LogDropReason>().Length]);
+
+        // Act
+        log.ReportDrops(drops);
+
+        // Assert
+        Assert.Empty(write.Specs);
+    }
+
+    // Test kind: state-based unit test.
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData("invalid_request", "invalid_request")]
+    [InlineData("invalid_params", "invalid_params")]
+    [InlineData("unknown_method", "unknown_method")]
+    [InlineData("fleet_error", "fleet_error")]
+    [InlineData("internal_error", "internal_error")]
+    [InlineData("invalid_task", "fleet_error")]
+    public void NormalizeDispatchErrorClosesTheErrorDomain(string? input, string? expected)
+    {
+        // Act
+        var actual = EngineLog.NormalizeDispatchError(input);
+
+        // Assert
+        Assert.Equal(expected, actual);
+    }
+
+    // Test kind: state-based unit test.
+    [Theory]
+    [InlineData(null, "engine_error")]
+    [InlineData("invalid_request", "invalid_request")]
+    [InlineData("invalid_params", "invalid_params")]
+    [InlineData("unknown_method", "unknown_method")]
+    [InlineData("backup_locked", "engine_error")]
+    public void RejectionReasonClosesTheRejectionDomain(string? input, string expected)
+    {
+        // Act
+        var actual = EngineLog.RejectionReason(input);
+
+        // Assert
+        Assert.Equal(expected, actual);
+    }
+
+    // Test kind: contract test. Every event the engine emits must be admitted
+    // by the shipped catalog with the emitted fields, outcomes, and errors.
+    [Fact]
+    public void EngineEventsAreAdmittedByTheShippedCatalog()
+    {
+        // Arrange
+        var catalog = LogCatalog.CreateCore();
+        var specs = new[]
+        {
+            new LogEventSpec("engine.host.start", LogLevel.Info, fields: ProtocolFields()),
+            new LogEventSpec("engine.host.stop", LogLevel.Info, fields: UptimeFields()),
+            new LogEventSpec(
+                "engine.command.dispatch",
+                LogLevel.Info,
+                LogOutcome.Ok,
+                10,
+                fields: MethodFields("add")),
+            new LogEventSpec(
+                "engine.command.dispatch",
+                LogLevel.Info,
+                LogOutcome.Error,
+                10,
+                errorCode: "fleet_error",
+                fields: MethodFields("add")),
+            new LogEventSpec(
+                "engine.query.dispatch",
+                LogLevel.Debug,
+                LogOutcome.Error,
+                10,
+                errorCode: "invalid_request",
+                fields: MethodFields("list")),
+            new LogEventSpec("engine.user.action", LogLevel.Info, LogOutcome.Ok, fields: MethodFields("submit")),
+            new LogEventSpec("engine.request.rejected", LogLevel.Warn, fields: MethodFields("add")),
+            new LogEventSpec("engine.logging.fallback", LogLevel.Warn, fields: FallbackFields()),
+        };
+
+        // Act
+        var admitted = specs
+            .Select(spec => catalog.TryGet(spec.EventCode, out var definition)
+                && definition.AcceptsFields(spec.Fields)
+                && (spec.ErrorCode is null || definition.AllowedErrors.Contains(spec.ErrorCode))
+                && definition.AllowsOutcome(spec.Outcome))
+            .ToArray();
+
+        // Assert
+        Assert.All(admitted, Assert.True);
+    }
+
+    // Test kind: state-based unit test.
+    [Theory]
+    [InlineData("ping")]
+    [InlineData("status")]
+    [InlineData("loop_status")]
+    [InlineData("sync_plan")]
+    [InlineData("show")]
+    [InlineData("open_attachment")]
+    [InlineData("doctor")]
+    public void ReadMethodsClassifyAsQueries(string method)
+    {
+        // Act
+        var kind = EngineMethods.Classify(method);
+
+        // Assert
+        Assert.Equal(EngineDispatchKind.Query, kind);
+    }
+
+    // Test kind: state-based unit test.
+    [Theory]
+    [InlineData("init")]
+    [InlineData("add")]
+    [InlineData("submit")]
+    [InlineData("refine")]
+    [InlineData("delivery")]
+    [InlineData("export")]
+    [InlineData("unknown")]
+    public void WriteMethodsClassifyAsCommands(string method)
+    {
+        // Act
+        var kind = EngineMethods.Classify(method);
+
+        // Assert
+        Assert.Equal(EngineDispatchKind.Command, kind);
+    }
+
+    // Test kind: state-based unit test. Every name in the query catalog is
+    // classified as a query.
+    [Fact]
+    public void QueryCatalogContainsOnlyQueryClassifications()
+    {
+        // Act
+        var classified = EngineMethods.QueryNames
+            .Select(EngineMethods.Classify)
+            .Distinct()
+            .ToArray();
+
+        // Assert
+        Assert.Equal([EngineDispatchKind.Query], classified);
+    }
+
+    // Test kind: collaboration test. Start opens the backend lazily through the
+    // injected factory and marks the runtime started.
+    [Fact]
+    public async Task StartOpensTheBackendWithTheStoreLayout()
+    {
+        // Arrange
+        var layout = new LogStoreLayout("engine-runtime-start");
+        var sink = new TestLogSink();
+        ILogStoreLayout? captured = null;
+        var runtime = new EngineLoggingRuntime(
+            layout,
+            value =>
+            {
+                captured = value;
+                return Backend(sink, new TrackingDisposable());
+            });
+
+        try
+        {
+            // Act
+            await runtime.StartAsync(12);
+
+            // Assert
+            Assert.Same(layout, captured);
+            Assert.NotNull(runtime.Log);
+            Assert.True(runtime.UsesPersistentStore);
+        }
+        finally
+        {
+            await runtime.StopAsync(12, TimeSpan.Zero);
+        }
+    }
+
+    // Test kind: collaboration test. Shutdown flushes the lifecycle events in
+    // order, disposes the store, and releases the started state.
+    [Fact]
+    public async Task StopFlushesLifecycleEventsAndDisposesTheStore()
+    {
+        // Arrange
+        var sink = new TestLogSink();
+        var store = new TrackingDisposable();
+        var runtime = new EngineLoggingRuntime(
+            new LogStoreLayout("engine-runtime-stop"),
+            _ => Backend(sink, store));
+        await runtime.StartAsync(12);
+
+        // Act
+        await runtime.StopAsync(12, TimeSpan.FromSeconds(3));
+
+        // Assert
+        Assert.Equal(
+            [
+                "logging.pipeline.start",
+                "engine.host.start",
+                "engine.host.stop",
+                "logging.pipeline.stop",
+            ],
+            sink.Snapshot()
+                .Select(record => record.Event)
+                .Where(evt => evt != "logging.pipeline.dropped")
+                .ToArray());
+        Assert.True(store.Disposed);
+        Assert.False(runtime.UsesPersistentStore);
+        Assert.Throws<InvalidOperationException>(() => runtime.Log);
+    }
+
+    // Test kind: collaboration test. A persistently failing sink flush is
+    // bounded by the pipeline retry budget and never aborts host shutdown.
+    [Fact]
+    public async Task StopSurvivesABoundedSinkFlushFailure()
+    {
+        // Arrange
+        var sink = new TestLogSink { FailFlushes = int.MaxValue };
+        var options = new LogPipelineOptions
+        {
+            Instance = LogPipelineOptions.NewInstanceId(),
+            Build = "0.8.1",
+            Process = LogProcess.Engine,
+            SinkRetryAttempts = 1,
+            SinkRetryDelay = TimeSpan.FromMilliseconds(1),
+            SinkRetryBudget = TimeSpan.FromMilliseconds(10),
+        };
+        var store = new TrackingDisposable();
+        var runtime = new EngineLoggingRuntime(
+            new LogStoreLayout("engine-runtime-flush-failure"),
+            _ => Backend(sink, store, options: options));
+        await runtime.StartAsync(12);
+
+        // Act
+        await runtime.StopAsync(12, TimeSpan.Zero);
+
+        // Assert
+        Assert.True(store.Disposed);
+        Assert.False(runtime.UsesPersistentStore);
+    }
+
+    // Test kind: state-based unit test. The no-op engine log accepts every
+    // event shape without side effects; each theory case performs one call.
+    [Theory]
+    [InlineData("pipeline-start")]
+    [InlineData("host-start")]
+    [InlineData("dispatch")]
+    [InlineData("user-action")]
+    [InlineData("rejected")]
+    [InlineData("fallback")]
+    [InlineData("host-stop")]
+    [InlineData("pipeline-stop")]
+    public void NullEngineLogAcceptsEveryEvent(string eventName)
+    {
+        // Arrange
+        var log = new NullEngineLog();
+
+        // Act
+        switch (eventName)
+        {
+            case "pipeline-start":
+                log.PipelineStarted();
+                break;
+            case "host-start":
+                log.HostStarted(12);
+                break;
+            case "dispatch":
+                log.Dispatch(EngineDispatchKind.Command, "add", LogOutcome.Ok, 1, null);
+                break;
+            case "user-action":
+                log.UserAction("add", LogOutcome.Ok);
+                break;
+            case "rejected":
+                log.RequestRejected("add", "invalid_params");
+                break;
+            case "fallback":
+                log.LoggingFallback("store_busy");
+                break;
+            case "host-stop":
+                log.HostStopped(12, TimeSpan.Zero);
+                break;
+            case "pipeline-stop":
+                log.PipelineStopped();
+                break;
+        }
+
+        // Assert
+        Assert.True(true);
+    }
+
+    // Test kind: collaboration test. A fallback backend still emits the
+    // cataloged fallback event during the lifecycle.
+    [Theory]
+    [InlineData(null)]
+    [InlineData("store_busy")]
+    [InlineData("store_unavailable")]
+    public async Task StopEmitsTheFallbackEventOnlyWhenConfigured(string? fallback)
+    {
+        // Arrange
+        var sink = new TestLogSink();
+        var runtime = new EngineLoggingRuntime(
+            new LogStoreLayout("engine-runtime-fallback"),
+            _ => Backend(sink, store: null, fallback));
+        await runtime.StartAsync(12);
+
+        // Act
+        await runtime.StopAsync(12, TimeSpan.Zero);
+
+        // Assert
+        var events = sink.Snapshot().Select(record => record.Event).ToArray();
+        Assert.Equal(fallback is not null, events.Contains("engine.logging.fallback"));
+    }
+
+    // Test kind: collaboration test. Shutdown emits the host stop before the
+    // pipeline stop and reports any drop accounting in between.
+    [Fact]
+    public async Task StopEmitsTheStopEventAfterHostStop()
+    {
+        // Arrange
+        var sink = new TestLogSink();
+        var runtime = new EngineLoggingRuntime(
+            new LogStoreLayout("engine-runtime-drops"),
+            _ => Backend(sink));
+        await runtime.StartAsync(12);
+
+        // Act
+        await runtime.StopAsync(12, TimeSpan.Zero);
+
+        // Assert
+        var events = sink.Snapshot().Select(record => record.Event).ToArray();
+        Assert.Equal("logging.pipeline.stop", events[^1]);
+        Assert.Contains("engine.host.stop", events);
+        Assert.True(
+            Array.IndexOf(events, "engine.host.stop") < Array.IndexOf(events, "logging.pipeline.stop"));
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public async Task StartRejectsASecondStart()
+    {
+        // Arrange
+        var runtime = new EngineLoggingRuntime(
+            new LogStoreLayout("engine-runtime-double-start"),
+            _ => Backend(new TestLogSink()));
+        await runtime.StartAsync(12);
+
+        try
+        {
+            // Act
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(
+                async () => await runtime.StartAsync(12));
+
+            // Assert
+            Assert.Equal("engine logging is already started", exception.Message);
+        }
+        finally
+        {
+            await runtime.StopAsync(12, TimeSpan.Zero);
+        }
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public async Task StopRejectsAnUnstartedRuntime()
+    {
+        // Arrange
+        var runtime = new EngineLoggingRuntime(
+            new LogStoreLayout("engine-runtime-stop-before-start"),
+            _ => Backend(new TestLogSink()));
+
+        // Act
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(
+            async () => await runtime.StopAsync(12, TimeSpan.Zero));
+
+        // Assert
+        Assert.Equal("engine logging has not started", exception.Message);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void RuntimeRequiresALayout()
+    {
+        // Act
+        var exception = Assert.Throws<ArgumentNullException>(
+            () => new EngineLoggingRuntime(null!, _ => Backend(new TestLogSink())));
+
+        // Assert
+        Assert.Equal("layout", exception.ParamName);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void RuntimeRequiresAnOpenFactory()
+    {
+        // Act
+        var exception = Assert.Throws<ArgumentNullException>(
+            () => new EngineLoggingRuntime(new LogStoreLayout("engine-runtime-null"), null!));
+
+        // Assert
+        Assert.Equal("open", exception.ParamName);
+    }
+
+    // Test kind: state-based unit test.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void StoreAvailabilityClassifiesOwnedOpenFailures(bool expected)
+    {
+        // Arrange
+        Exception exception = expected
+            ? new LogStoreBusyException()
+            : new InvalidOperationException("unexpected");
+
+        // Act
+        var actual = EngineLoggingComposition.IsStoreUnavailable(exception);
+
+        // Assert
+        Assert.Equal(expected, actual);
+    }
+
+    // Test kind: state-based unit test.
+    [Theory]
+    [InlineData(typeof(IOException), true)]
+    [InlineData(typeof(UnauthorizedAccessException), true)]
+    [InlineData(typeof(LogStoreBusyException), true)]
+    [InlineData(typeof(InvalidOperationException), false)]
+    public void StoreAvailabilityCoversEveryOwnedFailureType(Type exceptionType, bool expected)
+    {
+        // Arrange
+        var exception = (Exception)Activator.CreateInstance(exceptionType)!;
+
+        // Act
+        var actual = EngineLoggingComposition.IsStoreUnavailable(exception);
+
+        // Assert
+        Assert.Equal(expected, actual);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void FallbackReasonMarksABusyStore()
+    {
+        // Act
+        var reason = EngineLoggingComposition.FallbackReason(new LogStoreBusyException());
+
+        // Assert
+        Assert.Equal("store_busy", reason);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void FallbackReasonMarksEveryOtherOpenFailureUnavailable()
+    {
+        // Act
+        var reason = EngineLoggingComposition.FallbackReason(new IOException("disk"));
+
+        // Assert
+        Assert.Equal("store_unavailable", reason);
+    }
+
+    // Test kind: collaboration test. An owned layout that denies access makes
+    // the composition root fall back instead of failing engine startup.
+    [Fact]
+    public async Task OpenFallsBackOnUnauthorizedAccess()
+    {
+        // Arrange
+        var layout = new ThrowingLayout(new UnauthorizedAccessException("denied"));
+
+        // Act
+        var backend = EngineLoggingComposition.Open(layout);
+
+        try
+        {
+            // Assert
+            Assert.Equal("store_unavailable", backend.FallbackReason);
+            Assert.Null(backend.Store);
+        }
+        finally
+        {
+            await backend.Pipeline.DisposeAsync();
+        }
+    }
+
+    // Test kind: collaboration test. A failure that is not an owned store-open
+    // failure is a programming error and must not be hidden by the fallback.
+    [Fact]
+    public void OpenPropagatesAnUnexpectedStoreFailure()
+    {
+        // Arrange
+        var layout = new ThrowingLayout(new InvalidOperationException("unexpected"));
+
+        // Act
+        var exception = Assert.Throws<InvalidOperationException>(
+            () => EngineLoggingComposition.Open(layout));
+
+        // Assert
+        Assert.Equal("unexpected", exception.Message);
+    }
+
+    // Test kind: collaboration test. The composition root rejects an empty
+    // layout before touching the file system.
+    [Fact]
+    public void OpenRequiresALayout()
+    {
+        // Act
+        var exception = Assert.Throws<ArgumentNullException>(
+            () => EngineLoggingComposition.Open(null!));
+
+        // Assert
+        Assert.Equal("layout", exception.ParamName);
+    }
+
+    private static EngineLoggingBackend Backend(
+        TestLogSink sink,
+        IDisposable? store = null,
+        string? fallbackReason = null,
+        LogPipelineOptions? options = null)
+    {
+        var pipeline = LoggingComposition.CreatePipeline(
+            options ?? new LogPipelineOptions
+            {
+                Instance = LogPipelineOptions.NewInstanceId(),
+                Build = "0.8.1",
+                Process = LogProcess.Engine,
+            },
+            sink,
+            TestClocks.Fixed(LoggingFixtures.Timestamp));
+        return new EngineLoggingBackend(pipeline, store, fallbackReason);
+    }
+
+    private static LogFields ProtocolFields() =>
+        LogFields.From(("protocol", LogValue.FromInteger(12)));
+
+    private static LogFields UptimeFields() =>
+        LogFields.From(
+            ("protocol", LogValue.FromInteger(12)),
+            ("uptime_ms", LogValue.FromInteger(2_500)));
+
+    private static LogFields MethodFields(string method) =>
+        LogFields.From(("method", LogValue.FromText(method)));
+
+    private static LogFields FallbackFields() =>
+        LogFields.From(("reason", LogValue.FromText("store_busy")));
+
+    private static long[] DropCounts(params object[] pairs)
+    {
+        var counts = new long[Enum.GetValues<LogDropReason>().Length];
+        for (var index = 0; index < pairs.Length; index += 2)
+        {
+            counts[(int)(LogDropReason)pairs[index]] = (long)pairs[index + 1];
+        }
+
+        return counts;
+    }
+
+    private sealed class RecordingLogWrite : ILogWrite
+    {
+        public List<LogEventSpec> Specs { get; } = [];
+
+        public Queue<LogAdmission> Admissions { get; } = new();
+
+        public OperationContext? LastContext { get; private set; }
+
+        public bool IsEnabled(LogLevel level) => true;
+
+        public LogAdmission TryEmit(
+            LogEventSpec spec,
+            OperationContext context,
+            LogFields? fields = null)
+        {
+            Specs.Add(spec);
+            LastContext = context;
+            return Admissions.Count > 0 ? Admissions.Dequeue() : LogAdmission.Accepted;
+        }
+    }
+
+    private sealed class TrackingDisposable : IDisposable
+    {
+        public bool Disposed { get; private set; }
+
+        public void Dispose() => Disposed = true;
+    }
+
+    private sealed class ThrowingLayout(Exception exception) : ILogStoreLayout
+    {
+        public string Root => throw exception;
+
+        public string SegmentsDirectory => throw exception;
+
+        public string PositionsStatePath => throw exception;
+
+        public string LockPath => throw exception;
+
+        public string RetiredPath => throw exception;
+    }
+}
