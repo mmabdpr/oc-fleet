@@ -1559,6 +1559,18 @@ describe("Desktop GUI plugin host server", () => {
         // Assert
         expect(status).toBe(404)
     })
+
+    it("serves an unrecognized route as not found", async () => {
+        // Arrange
+        const unknownUrl = `${server.url}/unrecognized`
+
+        // Act
+        const response = await fetch(unknownUrl)
+
+        // Assert
+        expect(response.status).toBe(404)
+        expect(await response.text()).toBe("not found")
+    })
 })
 
 describe("Desktop GUI browser executable resolution", () => {
