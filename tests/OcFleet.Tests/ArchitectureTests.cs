@@ -76,6 +76,9 @@ public sealed class ArchitectureTests
         "src/OcFleet.Core/FleetFileSystem.cs",
         "src/OcFleet.Core/FleetBackupArchive.cs",
         "src/OcFleet.Daemon/Program.cs",
+        "src/OcFleet.Diagnostics/LogStorage/JsonlSegmentSink.cs",
+        "src/OcFleet.Diagnostics/LogStorage/FileLogSegmentReader.cs",
+        "src/OcFleet.Diagnostics/LogStorage/LogStoreLock.cs",
     ];
 
     private static readonly string[] DirectFilesystemMutationTokens =

@@ -67,9 +67,14 @@ public sealed class JsonlLogQuery : ILogQuery
         var segments = reader.List(store);
         if (state is null)
         {
-            return segments.Count == 0
+            if (segments.Count > 0)
+            {
+                return new LogPage([], null, LogPageStatus.Unavailable);
+            }
+
+            return cursor is null || cursor.Value.Position == 0
                 ? new LogPage([], null, LogPageStatus.Available)
-                : new LogPage([], null, LogPageStatus.Unavailable);
+                : new LogPage([], null, LogPageStatus.Expired);
         }
 
         if (state.Retired)
@@ -239,35 +244,30 @@ public sealed class JsonlLogQuery : ILogQuery
 
         private long LocateAfter(long after)
         {
+            var index = 0;
             var lineIndex = 0L;
-            for (var index = 0; index < meta.PositionRuns.Count; index++)
+            while (meta.PositionRuns[index].LastPosition <= after)
             {
-                var run = meta.PositionRuns[index];
-                if (run.LastPosition <= after)
-                {
-                    lineIndex += run.Count;
-                    continue;
-                }
-
-                var skip = after < run.FirstPosition ? 0 : after - run.FirstPosition + 1;
-                var position = after < run.FirstPosition ? run.FirstPosition : after + 1;
-                for (var line = 0L; line < lineIndex + skip; line++)
-                {
-                    if (text.ReadLine() is null)
-                    {
-                        exhausted = true;
-                        return position;
-                    }
-                }
-
-                runIndex = index;
-                withinRun = skip;
-                linesRead = lineIndex + skip;
-                return position;
+                lineIndex += meta.PositionRuns[index].Count;
+                index++;
             }
 
-            exhausted = true;
-            return after + 1;
+            var run = meta.PositionRuns[index];
+            var skip = after < run.FirstPosition ? 0 : after - run.FirstPosition + 1;
+            var position = after < run.FirstPosition ? run.FirstPosition : after + 1;
+            for (var line = 0L; line < lineIndex + skip; line++)
+            {
+                if (text.ReadLine() is null)
+                {
+                    exhausted = true;
+                    return position;
+                }
+            }
+
+            runIndex = index;
+            withinRun = skip;
+            linesRead = lineIndex + skip;
+            return position;
         }
 
         public bool TryLoadNext()

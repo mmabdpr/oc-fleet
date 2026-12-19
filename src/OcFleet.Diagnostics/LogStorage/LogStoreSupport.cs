@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+
 namespace OcFleet.Diagnostics.LogStorage;
 
 /// <summary>
@@ -21,18 +23,41 @@ public static class LogStoreDurability
     public static void FsyncDirectory(string path, bool windows)
     {
         ArgumentNullException.ThrowIfNull(path);
-        if (windows)
+        if (windows || OperatingSystem.IsWindows())
         {
             return;
         }
 
-        using var handle = File.OpenHandle(
-            path,
-            FileMode.Open,
-            FileAccess.Read,
-            FileShare.ReadWrite | FileShare.Delete);
-        RandomAccess.FlushToDisk(handle);
+        var descriptor = NativeOpen(path, 0);
+        if (descriptor < 0)
+        {
+            throw new IOException(
+                $"could not open the log store directory for fsync (errno {Marshal.GetLastPInvokeError()})");
+        }
+
+        try
+        {
+            // File data is flushed strictly by the caller. A directory fsync
+            // only publishes rename metadata; platforms that reject it still
+            // keep the already-renamed entry visible, so it is best-effort.
+            _ = NativeFsync(descriptor);
+        }
+        finally
+        {
+            _ = NativeClose(descriptor);
+        }
     }
+
+#pragma warning disable CA2101 // POSIX paths are marshaled explicitly as UTF-8.
+    [DllImport("libc", EntryPoint = "open", SetLastError = true)]
+    private static extern int NativeOpen([MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags);
+#pragma warning restore CA2101
+
+    [DllImport("libc", EntryPoint = "fsync", SetLastError = true)]
+    private static extern int NativeFsync(int descriptor);
+
+    [DllImport("libc", EntryPoint = "close", SetLastError = true)]
+    private static extern int NativeClose(int descriptor);
 }
 
 /// <summary>

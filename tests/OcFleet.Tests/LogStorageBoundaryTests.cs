@@ -1,0 +1,445 @@
+using OcFleet.Core.Logging;
+using OcFleet.Diagnostics;
+using OcFleet.Diagnostics.LogStorage;
+
+namespace OcFleet.Tests;
+
+/// <summary>
+/// True external-boundary tests over a real temporary directory and real
+/// files. They cover only OS/filesystem/process-death behavior: torn tails,
+/// one-sided seal pairs, retirement markers, writer exclusion, permissions,
+/// reader leases, and reopen. Readback, pagination, and floor arithmetic stay
+/// in the contract suite.
+/// </summary>
+public sealed class LogStorageBoundaryTests
+{
+    // Test kind: true external-boundary integration test. A torn partial line
+    // is truncated to the durable metadata prefix on reopen.
+    [Fact]
+    public async Task TornTailIsTruncatedToTheDurableMetaPrefix()
+    {
+        // Arrange
+        var root = LogStorageFixtures.NewRoot();
+        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        var layout = new LogStoreLayout(root);
+        try
+        {
+            var sink = CreateSink(clock, layout);
+            await sink.AppendBatchAsync(
+                new[] { LogStorageFixtures.Record(1), LogStorageFixtures.Record(2) },
+                CancellationToken.None);
+            sink.Dispose();
+            var openFile = Directory.GetFiles(layout.SegmentsDirectory, "*.ndjson.open").Single();
+            var metaPath = openFile + ".meta.json";
+            var meta = JsonlSegmentMeta.TryParse(File.ReadAllText(metaPath), Path.GetFileName(openFile));
+            Assert.NotNull(meta);
+            using (var stream = new FileStream(openFile, FileMode.Append, FileAccess.Write, FileShare.Read))
+            {
+                stream.Write("{\"v\":1,\"ts\":"u8);
+            }
+
+            // Act
+            using var reopened = CreateSink(clock, layout);
+            var truncated = new FileInfo(openFile).Length;
+
+            // Assert
+            Assert.Equal(meta.Bytes, truncated);
+            Assert.Equal(2, reopened.PublishedThrough);
+        }
+        finally
+        {
+            LogStorageFixtures.DeleteQuietly(root);
+        }
+    }
+
+    // Test kind: true external-boundary integration test. A double crash leaves
+    // a narrowed durable meta and a longer file; reopen completes the truncate
+    // and never exposes file < meta.bytes for a published segment.
+    [Fact]
+    public async Task DoubleCrashWithNarrowedMetaAndLongerFileCompletesTheTruncate()
+    {
+        // Arrange
+        var root = LogStorageFixtures.NewRoot();
+        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        var layout = new LogStoreLayout(root);
+        try
+        {
+            var sink = CreateSink(clock, layout);
+            await sink.AppendBatchAsync(
+                new[] { LogStorageFixtures.Record(1), LogStorageFixtures.Record(2) },
+                CancellationToken.None);
+            sink.Dispose();
+            var openFile = Directory.GetFiles(layout.SegmentsDirectory, "*.ndjson.open").Single();
+            var metaPath = openFile + ".meta.json";
+            var meta = JsonlSegmentMeta.TryParse(File.ReadAllText(metaPath), Path.GetFileName(openFile));
+            Assert.NotNull(meta);
+            var pending = LogStorageFixtures.Record(3, LogStorageFixtures.Start.AddMinutes(1));
+            using (var stream = new FileStream(openFile, FileMode.Append, FileAccess.Write, FileShare.Read))
+            {
+                stream.Write(LogRecordJson.Serialize(pending));
+                stream.WriteByte((byte)'\n');
+            }
+
+            var pendingBytes = new FileInfo(openFile).Length;
+            var pendingMeta = meta with
+            {
+                Bytes = pendingBytes,
+                Records = 3,
+                PositionRuns = [new LogPositionRun(1, 3)],
+                LastSequence = 3,
+                LastTimestamp = pending.Timestamp,
+                LastReceiptTimestamp = pending.Timestamp,
+                LastPosition = 3,
+            };
+            File.WriteAllBytes(metaPath, JsonlSegmentMeta.Serialize(pendingMeta));
+            var narrowedBytes = LogStorageFixtures.LineOffset(openFile, 2);
+            var narrowed = meta with { Bytes = narrowedBytes };
+            File.WriteAllBytes(metaPath, JsonlSegmentMeta.Serialize(narrowed));
+            Assert.True(new FileInfo(openFile).Length > narrowedBytes);
+
+            // Act
+            using var reopened = CreateSink(clock, layout);
+            var after = new FileInfo(openFile).Length;
+
+            // Assert
+            Assert.Equal(narrowedBytes, after);
+            Assert.Equal(2, reopened.PublishedThrough);
+        }
+        finally
+        {
+            LogStorageFixtures.DeleteQuietly(root);
+        }
+    }
+
+    // Test kind: true external-boundary integration test. A crash between the
+    // open -> sealed rename and the sealed meta rename is completed from either
+    // the sealed meta temp or the intact active meta.
+    [Fact]
+    public async Task OneSidedSealPairIsCompletedOnReopen()
+    {
+        // Arrange
+        var root = LogStorageFixtures.NewRoot();
+        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        var layout = new LogStoreLayout(root);
+        try
+        {
+            var sink = CreateSink(clock, layout);
+            await sink.AppendBatchAsync(
+                new[] { LogStorageFixtures.Record(1), LogStorageFixtures.Record(2) },
+                CancellationToken.None);
+            sink.Dispose();
+            var openFile = Directory.GetFiles(layout.SegmentsDirectory, "*.ndjson.open").Single();
+            var openMeta = openFile + ".meta.json";
+            var sealedFile = openFile[..^".open".Length];
+            var sealedMeta = sealedFile + ".meta.json";
+            var tempMeta = sealedMeta + ".tmp";
+            var parsed = JsonlSegmentMeta.TryParse(File.ReadAllText(openMeta), Path.GetFileName(openFile));
+            Assert.NotNull(parsed);
+            File.Move(openFile, sealedFile);
+            var completed = parsed with
+            {
+                File = Path.GetFileName(sealedFile),
+                State = LogSegmentStates.Sealed,
+                Complete = true,
+            };
+            File.WriteAllBytes(tempMeta, JsonlSegmentMeta.Serialize(completed));
+
+            // Act
+            using var reopened = CreateSink(clock, layout);
+
+            // Assert
+            Assert.True(File.Exists(sealedMeta));
+            Assert.False(File.Exists(openMeta));
+            Assert.False(File.Exists(tempMeta));
+            Assert.Equal(2, reopened.PublishedThrough);
+        }
+        finally
+        {
+            LogStorageFixtures.DeleteQuietly(root);
+        }
+    }
+
+    // Test kind: true external-boundary integration test. A failed seal leaves
+    // only the uncommitted suffix unavailable; reopening completes the pair and
+    // keeps the published prefix readable.
+    [Fact]
+    public async Task FailedSealAfterTheRenameIsCompletedOnReopen()
+    {
+        // Arrange
+        var root = LogStorageFixtures.NewRoot();
+        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        var layout = new LogStoreLayout(root);
+        try
+        {
+            var sink = CreateSink(clock, layout);
+            await sink.AppendBatchAsync(
+                new[] { LogStorageFixtures.Record(1) },
+                CancellationToken.None);
+            var openFile = Directory.GetFiles(layout.SegmentsDirectory, "*.ndjson.open").Single();
+            var openMeta = openFile + ".meta.json";
+            var sealedFile = openFile[..^".open".Length];
+            var sealedMeta = sealedFile + ".meta.json";
+            Directory.CreateDirectory(sealedMeta);
+            clock.Advance(TimeSpan.FromMinutes(6));
+            var failure = await Record.ExceptionAsync(
+                () => sink.SealStaleAsync(CancellationToken.None).AsTask());
+            Directory.Delete(sealedMeta);
+            sink.Dispose();
+            Assert.NotNull(failure);
+            Assert.True(File.Exists(sealedFile));
+            Assert.False(File.Exists(openFile));
+
+            // Act
+            using var reopened = CreateSink(clock, layout);
+            var reader = new FileLogSegmentReader(layout, new LogStoreLeases());
+            var query = new JsonlLogQuery(
+                new LogStoreDescriptor(root),
+                reader,
+                LogStorageFixtures.Catalog(),
+                clock);
+            var page = query.ReadPage(new LogFilter(), null, 10);
+
+            // Assert
+            Assert.True(File.Exists(sealedMeta));
+            Assert.Single(page.Records);
+            Assert.Equal(1, page.Records[0].Sequence);
+            Assert.Equal(1, reopened.PublishedThrough);
+            Assert.False(File.Exists(openMeta));
+        }
+        finally
+        {
+            LogStorageFixtures.DeleteQuietly(root);
+        }
+    }
+
+    // Test kind: true external-boundary integration test. The retired marker is
+    // durable on a real directory and a fresh reader observes the retired flag.
+    [Fact]
+    public async Task CorruptStatePublishesTheRetirementMarker()
+    {
+        // Arrange
+        var root = LogStorageFixtures.NewRoot();
+        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        var layout = new LogStoreLayout(root);
+        try
+        {
+            var sink = CreateSink(clock, layout);
+            await sink.AppendBatchAsync(
+                new[] { LogStorageFixtures.Record(1) },
+                CancellationToken.None);
+            sink.Dispose();
+            File.Delete(layout.PositionsStatePath);
+
+            // Act
+            using var reopened = CreateSink(clock, layout);
+            var reader = new FileLogSegmentReader(layout, new LogStoreLeases());
+            var state = reader.ReadState(new LogStoreDescriptor(root));
+
+            // Assert
+            Assert.True(File.Exists(layout.RetiredPath));
+            Assert.NotNull(state);
+            Assert.True(state.Retired);
+            Assert.True(reopened.IsRetired);
+        }
+        finally
+        {
+            LogStorageFixtures.DeleteQuietly(root);
+        }
+    }
+
+    // Test kind: true external-boundary integration test.
+    [Fact]
+    public void TwoWritersCannotOpenTheSameStore()
+    {
+        // Arrange
+        var root = LogStorageFixtures.NewRoot();
+        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        var layout = new LogStoreLayout(root);
+        var first = CreateSink(clock, layout);
+        try
+        {
+            // Act
+            var busy = Record.Exception(() => CreateSink(clock, layout));
+
+            // Assert
+            Assert.IsType<LogStoreBusyException>(busy);
+        }
+        finally
+        {
+            first.Dispose();
+        }
+
+        using var second = CreateSink(clock, layout);
+        LogStorageFixtures.DeleteQuietly(root);
+    }
+
+    // Test kind: true external-boundary integration test. A read-only segment
+    // directory blocks the writer while queries keep working read-only.
+    [Fact]
+    public async Task ReadOnlySegmentsBlockTheWriterButNotTheReader()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        var root = LogStorageFixtures.NewRoot();
+        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        var layout = new LogStoreLayout(root);
+        JsonlSegmentSink? sink = null;
+        try
+        {
+            sink = CreateSink(clock, layout);
+            await sink.AppendBatchAsync(
+                new[] { LogStorageFixtures.Record(1) },
+                CancellationToken.None);
+            File.SetUnixFileMode(
+                layout.SegmentsDirectory,
+                UnixFileMode.UserRead | UnixFileMode.UserExecute);
+
+            // Act
+            var failure = await Record.ExceptionAsync(() => sink.AppendBatchAsync(
+                new[] { LogStorageFixtures.Record(2) },
+                CancellationToken.None).AsTask());
+            var reader = new FileLogSegmentReader(layout, new LogStoreLeases());
+            var query = new JsonlLogQuery(
+                new LogStoreDescriptor(root),
+                reader,
+                LogStorageFixtures.Catalog(),
+                clock);
+            var page = query.ReadPage(new LogFilter(), null, 10);
+
+            // Assert
+            Assert.NotNull(failure);
+            Assert.Single(page.Records);
+            Assert.Equal(LogPageStatus.Available, page.Status);
+        }
+        finally
+        {
+            File.SetUnixFileMode(
+                layout.SegmentsDirectory,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            sink?.Dispose();
+            LogStorageFixtures.DeleteQuietly(root);
+        }
+    }
+
+    // Test kind: true external-boundary integration test. Retention skips a
+    // segment while an open reader leases it and deletes it after release.
+    [Fact]
+    public async Task RetentionSkipsAPinnedSegmentUntilTheReaderReleasesIt()
+    {
+        // Arrange
+        var root = LogStorageFixtures.NewRoot();
+        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        var layout = new LogStoreLayout(root);
+        var leases = new LogStoreLeases();
+        var policy = LogStorageFixtures.Policy();
+        var sink = new JsonlSegmentSink(
+            clock,
+            layout,
+            LogStorageFixtures.Catalog(),
+            new FleetRedactor(),
+            policy: policy,
+            leases: leases);
+        try
+        {
+            await sink.AppendBatchAsync(
+                new[] { LogStorageFixtures.Record(1, LogStorageFixtures.Start) },
+                CancellationToken.None);
+            clock.Advance(TimeSpan.FromMinutes(10));
+            await sink.AppendBatchAsync(
+                new[]
+                {
+                    LogStorageFixtures.Record(
+                        2,
+                        LogStorageFixtures.Start.AddMinutes(10),
+                        instance: LogStorageFixtures.InstanceB),
+                },
+                CancellationToken.None);
+            clock.Advance(TimeSpan.FromMinutes(6));
+            await sink.SealStaleAsync(CancellationToken.None);
+            clock.Advance(TimeSpan.FromMinutes(50));
+            var reader = new FileLogSegmentReader(layout, leases);
+            var first = reader.List(new LogStoreDescriptor(root))
+                .OrderBy(info => info.FileName, StringComparer.Ordinal)
+                .First();
+            var pinned = reader.OpenRead(first);
+
+            // Act
+            await sink.ApplyRetentionAsync(CancellationToken.None);
+            var whilePinned = File.Exists(Path.Combine(layout.SegmentsDirectory, first.FileName));
+            pinned.Dispose();
+            await sink.ApplyRetentionAsync(CancellationToken.None);
+            var afterRelease = File.Exists(Path.Combine(layout.SegmentsDirectory, first.FileName));
+
+            // Assert
+            Assert.True(whilePinned);
+            Assert.False(afterRelease);
+            Assert.Equal(1, sink.RetentionFloor);
+        }
+        finally
+        {
+            sink.Dispose();
+            LogStorageFixtures.DeleteQuietly(root);
+        }
+    }
+
+    // Test kind: true external-boundary integration test. Reopen never reuses a
+    // published position and never duplicates a line in a segment.
+    [Fact]
+    public async Task ReopenDoesNotReuseAPositionOrDuplicateALine()
+    {
+        // Arrange
+        var root = LogStorageFixtures.NewRoot();
+        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        var layout = new LogStoreLayout(root);
+        try
+        {
+            var first = CreateSink(clock, layout);
+            await first.AppendBatchAsync(
+                new[] { LogStorageFixtures.Record(1), LogStorageFixtures.Record(2) },
+                CancellationToken.None);
+            first.Dispose();
+            var reopened = CreateSink(clock, layout);
+            await reopened.AppendBatchAsync(
+                new[] { LogStorageFixtures.Record(3) },
+                CancellationToken.None);
+            reopened.Dispose();
+            using var last = CreateSink(clock, layout);
+
+            // Act
+            var reader = new FileLogSegmentReader(layout, new LogStoreLeases());
+            var query = new JsonlLogQuery(
+                new LogStoreDescriptor(root),
+                reader,
+                LogStorageFixtures.Catalog(),
+                clock);
+            var page = query.ReadPage(new LogFilter(), null, 10);
+            var lines = Directory.GetFiles(layout.SegmentsDirectory, "*.ndjson*")
+                .Where(path => !path.EndsWith(".json", StringComparison.Ordinal))
+                .Sum(path => File.ReadAllLines(path).Length);
+
+            // Assert
+            Assert.Equal([1L, 2, 3], page.Records.Select(record => record.Sequence));
+            Assert.Equal(3, lines);
+            Assert.Equal(3, last.PublishedThrough);
+        }
+        finally
+        {
+            LogStorageFixtures.DeleteQuietly(root);
+        }
+    }
+
+    private static JsonlSegmentSink CreateSink(
+        TestClock clock,
+        LogStoreLayout layout,
+        LogStoreLeases? leases = null) => new(
+        clock,
+        layout,
+        LogStorageFixtures.Catalog(),
+        new FleetRedactor(),
+        policy: LogStorageFixtures.Policy(),
+        leases: leases);
+}

@@ -2,6 +2,7 @@ using System.Reflection;
 using OcFleet.Core;
 using OcFleet.Core.Logging;
 using OcFleet.Diagnostics;
+using OcFleet.Diagnostics.LogStorage;
 using CliTaskCommandPort = OcFleet.Cli.IBoardTaskCommandPort;
 using EngineTaskCommandPort = OcFleet.Engine.IBoardTaskCommandPort;
 
@@ -63,8 +64,19 @@ public sealed class ArchitectureGuardrailTests
     [
         typeof(ILogWrite),
         typeof(ILogSink),
+        typeof(ILogMaintenance),
         typeof(ILogQueue),
         typeof(ILogRedactor),
+    ];
+
+    // Owned read ports that only the read-only query adapter may take. They are
+    // deliberately not handler query ports: a query handler never receives
+    // direct segment access.
+    private static readonly Type[] QueryAdapterPorts =
+    [
+        typeof(ILogSegmentReader),
+        typeof(LogCatalog),
+        typeof(IClock),
     ];
 
     // Write-side ports. A command handler must depend on at least one of these.
@@ -100,6 +112,11 @@ public sealed class ArchitectureGuardrailTests
     [
         .. LoggingPorts,
         typeof(ILogTimeSource),
+        typeof(ILogStoreLayout),
+        typeof(ILogStoreLock),
+        typeof(LogRetentionPolicy),
+        typeof(LogStorageCounters),
+        typeof(LogStoreLeases),
         typeof(LogCatalog),
         typeof(LogPipelineOptions),
         .. AmbientPorts,
@@ -107,12 +124,7 @@ public sealed class ArchitectureGuardrailTests
 
     private static readonly Type[] CatalogPorts =
     [
-        // ILogQuery is deliberately absent: the read port is declared here so
-        // handlers and probes cannot depend on a write path through it, but a
-        // concrete query implementation arrives with the persistent collector
-        // slice. Adding it now would make the implementation-completeness gate
-        // fail for a port that is intentionally declared without an adapter.
-        .. QueryPorts.Where(port => port != typeof(ILogQuery)),
+        .. QueryPorts,
         .. CommandPorts,
         .. LoggingPorts,
         .. CoordinationPorts,
@@ -124,6 +136,13 @@ public sealed class ArchitectureGuardrailTests
     [
         typeof(LogPipeline),
         typeof(NullLogSink),
+        typeof(JsonlSegmentSink),
+    ];
+
+    // Concrete read-only query adapters pinned to the query-adapter allowlist.
+    private static readonly Type[] QueryAdapters =
+    [
+        typeof(JsonlLogQuery),
     ];
 
     // Pinned to the composition-root wiring. Discovery below compares this set
@@ -222,6 +241,101 @@ public sealed class ArchitectureGuardrailTests
 
         // Assert
         Assert.Empty(violations);
+    }
+
+    // Test kind: state-based unit test. The read-only query adapter may take
+    // owned segment, catalog, and ambient clock dependencies, and those are not
+    // handler query ports.
+    [Fact]
+    public void QueryAdaptersDependOnlyOnTheQueryAdapterAllowlist()
+    {
+        // Arrange
+        var adapters = QueryAdapters;
+
+        // Act
+        var violations = adapters
+            .SelectMany(QueryAdapterViolations)
+            .ToArray();
+
+        // Assert
+        Assert.Empty(violations);
+        Assert.DoesNotContain(typeof(ILogSegmentReader), QueryPorts);
+        Assert.Contains(typeof(ILogQuery), QueryPorts);
+    }
+
+    // Test kind: state-based unit test. A read-only adapter probe that takes a
+    // sink is rejected by the same query-adapter rule.
+    [Fact]
+    public void GuardrailRejectsAQueryAdapterThatTakesAWritePort()
+    {
+        // Arrange
+        var probe = typeof(DeliberateQueryAdapterWithSink);
+
+        // Act
+        var violations = QueryAdapterViolations(probe);
+
+        // Assert
+        Assert.Equal(
+            [
+                "DeliberateQueryAdapterWithSink query adapter depends on ILogSink, " +
+                "which is not a query-adapter port",
+            ],
+            violations);
+    }
+
+    // Test kind: state-based unit test. A query handler must not take direct
+    // segment read access or collector maintenance.
+    [Theory]
+    [InlineData(typeof(DeliberateQueryWithSegmentReader), "ILogSegmentReader")]
+    [InlineData(typeof(DeliberateQueryWithLogMaintenance), "ILogMaintenance")]
+    public void GuardrailRejectsAQueryHandlerThatTakesAStoragePort(Type probe, string port)
+    {
+        // Arrange
+        var handler = probe;
+
+        // Act
+        var violations = QueryHandlerViolations(handler);
+
+        // Assert
+        Assert.Contains(
+            $"{probe.Name} query handler depends on {port}, which is not a query port",
+            violations);
+    }
+
+    // Test kind: state-based unit test. A command handler must not take the
+    // collector maintenance port.
+    [Fact]
+    public void GuardrailRejectsACommandHandlerThatTakesLogMaintenance()
+    {
+        // Arrange
+        var probe = typeof(DeliberateCommandWithLogMaintenance);
+
+        // Act
+        var violations = CommandHandlerViolations(probe);
+
+        // Assert
+        Assert.Contains(
+            "DeliberateCommandWithLogMaintenance command handler depends on ILogMaintenance, " +
+            "which is a logging port reserved for the logging producer pipeline",
+            violations);
+    }
+
+    // Test kind: state-based unit test. A command handler must not take direct
+    // segment read access either.
+    [Fact]
+    public void GuardrailRejectsACommandHandlerThatTakesSegmentReader()
+    {
+        // Arrange
+        var probe = typeof(DeliberateCommandWithSegmentReader);
+
+        // Act
+        var violations = CommandHandlerViolations(probe);
+
+        // Assert
+        Assert.Contains(
+            "DeliberateCommandWithSegmentReader command handler depends on ILogSegmentReader, " +
+            "which is not a command or coordination port",
+            violations);
     }
 
     // Test kind: state-based unit test. The deliberate probe runs through the
@@ -540,6 +654,17 @@ public sealed class ArchitectureGuardrailTests
             .ToArray();
     }
 
+    private static string[] QueryAdapterViolations(Type adapter)
+    {
+        return ConstructorDependencies(adapter)
+            .Where(dependency => !QueryAdapterPorts.Contains(dependency)
+                && dependency != typeof(LogStoreDescriptor))
+            .Select(dependency =>
+                $"{adapter.Name} query adapter depends on {dependency.Name}, " +
+                "which is not a query-adapter port")
+            .ToArray();
+    }
+
     private static string[] LoggingProducerViolations(Type producer)
     {
         return ConstructorDependencies(producer)
@@ -556,6 +681,7 @@ public sealed class ArchitectureGuardrailTests
             .Concat(CommandHandlers)
             .Concat(CoordinationConsumers)
             .Concat(LoggingProducers)
+            .Concat(QueryAdapters)
             .ToHashSet();
 
         return types
@@ -692,5 +818,43 @@ public sealed class ArchitectureGuardrailTests
     private sealed class DeliberateUndiscoveredCommandHandler(FleetBoard board)
     {
         public FleetTask Add(AddTaskRequest request) => board.AddTask(request);
+    }
+
+    private sealed class DeliberateQueryAdapterWithSink(ILogSegmentReader reader, ILogSink sink)
+    {
+        public Stream Open(LogSegmentInfo segment) => reader.OpenRead(segment);
+
+        public ValueTask AppendAsync(ReadOnlyMemory<LogRecord> records, CancellationToken token) =>
+            sink.AppendBatchAsync(records, token);
+    }
+
+    private sealed class DeliberateQueryWithSegmentReader(ILogSegmentReader reader)
+    {
+        public IReadOnlyList<LogSegmentInfo> Segments() =>
+            reader.List(new LogStoreDescriptor("root"));
+    }
+
+    private sealed class DeliberateQueryWithLogMaintenance(ILogMaintenance maintenance)
+    {
+        public ValueTask Run(CancellationToken token) => maintenance.RunOnceAsync(token);
+    }
+
+    private sealed class DeliberateCommandWithLogMaintenance(
+        IBoardWritePort write,
+        ILogMaintenance maintenance)
+    {
+        public FleetTask Add(AddTaskRequest request) => write.AddTask(request);
+
+        public ValueTask Run(CancellationToken token) => maintenance.RunOnceAsync(token);
+    }
+
+    private sealed class DeliberateCommandWithSegmentReader(
+        IBoardWritePort write,
+        ILogSegmentReader reader)
+    {
+        public FleetTask Add(AddTaskRequest request) => write.AddTask(request);
+
+        public IReadOnlyList<LogSegmentInfo> Segments() =>
+            reader.List(new LogStoreDescriptor("root"));
     }
 }
