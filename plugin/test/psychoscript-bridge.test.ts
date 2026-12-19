@@ -789,6 +789,24 @@ test("an engine timeout keeps its already actionable message", async () => {
     assert.equal(failure.message, message)
 })
 
+test("a backend message that mentions a deadline keeps its own failure", async () => {
+    // Arrange
+    const message = "deadline exceeded while reading the board"
+    const transport: RpcTransport = {
+        async send() {
+            throw new Error(message)
+        },
+    }
+    const bridge = bridgeModule.createRpcBridge({ transport, timers: PASSIVE_TIMERS })
+
+    // Act
+    const failure = await bridge.query.loop("/repo").catch((error: unknown) => error)
+
+    // Assert
+    assert.ok(failure instanceof Error)
+    assert.equal(failure.message, message)
+})
+
 test("unknown query methods are rejected by name", () => {
     // Arrange
     const { bridge, calls } = bridgeWith(success("unused"))
