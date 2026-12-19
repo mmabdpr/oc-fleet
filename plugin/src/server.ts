@@ -1,3 +1,4 @@
+import { resolve } from "node:path"
 import { Plugin } from "@opencode/plugin"
 import { captureAttachment } from "./attachment-capture.ts"
 import type { BoardAttachmentCommand } from "./attachment-capture.ts"
@@ -178,6 +179,14 @@ const POLL_MS = 15_000
 const MAINTENANCE_LEASE_MS = 10 * 60_000
 const MAINTENANCE_BACKOFF_MAX_MS = 5 * 60_000
 
+/**
+ * Key the in-memory applied-routing map by a resolved root spelling so a
+ * trailing separator or dot segment still matches the root this instance
+ * applied routing for. Persisted storage keys keep the host's spelling; only
+ * this map is normalized.
+ */
+const routingRootKey = (projectRoot: string): string => resolve(projectRoot.trim())
+
 export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDeps): Promise<() => void> {
     const root = ctx.location.project?.canonical || ctx.location.directory
     const session = createSessionClient(ctx.session)
@@ -221,14 +230,15 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             applyAgentModels(editor, routing)
         })
         const fingerprint = routingFingerprint(routing)
-        appliedRoutingByRoot.set(root, fingerprint)
+        appliedRoutingByRoot.set(routingRootKey(root), fingerprint)
         // Loop creation looks the applied routing up by the root it creates
         // the loop for, and tool sessions report `location.directory`. Seed
         // that spelling too so a canonical/session-root mismatch still finds
-        // the fingerprint this instance applied.
+        // the fingerprint this instance applied. A genuinely different root
+        // that this instance did not apply routing for stays unseeded.
         const directoryRoot = ctx.location.directory.trim()
         if (directoryRoot.length > 0) {
-            appliedRoutingByRoot.set(directoryRoot, fingerprint)
+            appliedRoutingByRoot.set(routingRootKey(directoryRoot), fingerprint)
         }
         // Seed the status fingerprint only when this root already has a tracked
         // loop; a fresh root records it when the tick creates the loop.
@@ -448,7 +458,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     const rememberRoutingFingerprint = async (projectRoot: string, fingerprint: string): Promise<void> => {
         // The recovery applied this fingerprint, so a loop created later for
         // this root records it with the loop placement.
-        appliedRoutingByRoot.set(projectRoot, fingerprint)
+        appliedRoutingByRoot.set(routingRootKey(projectRoot), fingerprint)
         // Persisting here only matters once a loop is tracked; an untracked root
         // keeps query/command probes free of unrelated writes and records the
         // applied fingerprint with the loop placement instead.
@@ -693,7 +703,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         // Loop creation never resolves or applies routing itself; it records
         // only the fingerprint this instance actually applied for the root.
         rememberAppliedModel: (projectRoot, model) =>
-            rememberAppliedModel(projectRoot, model, appliedRoutingByRoot.get(projectRoot)),
+            rememberAppliedModel(projectRoot, model, appliedRoutingByRoot.get(routingRootKey(projectRoot))),
         logError: (message) => {
             deps.console.error(message)
         },
