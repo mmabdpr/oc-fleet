@@ -816,6 +816,9 @@ python3 scripts/run_ui_tests_vm.py --check --driver qemu --base path/to/base.qco
 python3 scripts/run_ui_tests_vm.py --driver qemu --base path/to/base.qcow2 --ssh-key path/to/id_ed25519
 ```
 
+The QEMU driver also needs `lsof` and OpenSSH's `ssh-keyscan` on the host PATH
+to verify the forwarded endpoint and pin the guest host key.
+
 Set `OC_FLEET_VM_DRIVER`, `OC_FLEET_VM_BASE`, and optionally `--ssh-key` to
 avoid repeating options. `--driver auto` (the default) uses the first driver
 whose CLI and base are usable; `--check` reports availability and exits
