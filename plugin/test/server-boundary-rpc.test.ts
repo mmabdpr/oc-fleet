@@ -1149,15 +1149,26 @@ test("loop rejects with the actionable engine timeout instead of empty defaults"
     }
 })
 
-test("loop returns status defaults without a live session and degrades on inspection errors", async () => {
+test("loop returns status defaults when no live session is tracked", async () => {
+    // Arrange
     const h = await harness()
     try {
         h.setEngine("loop_status", () => ({ paused: true, paused_reason: "maintenance", ticks: 3 }))
-        const idle = (await h.handlers().loop({ root: ROOT })) as Record<string, unknown>
-        assert.deepEqual(idle, { paused: true, paused_reason: "maintenance", running: false, ticks: 3 })
 
-        // A tracked session that disappears between the two session reads hits
-        // the inspection catch and returns the safe defaults.
+        // Act
+        const result = (await h.handlers().loop({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.deepEqual(result, { paused: true, paused_reason: "maintenance", running: false, ticks: 3 })
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("loop degrades to status defaults when a tracked session vanishes during inspection", async () => {
+    // Arrange
+    const h = await harness()
+    try {
         h.storage.values.set(loopSessionKey(ROOT), "ses_vanishing")
         h.setEngine("loop_status", () => ({ paused: false, ticks: 1 }))
         let reads = 0
@@ -1166,15 +1177,32 @@ test("loop returns status defaults without a live session and degrades on inspec
             if (reads > 1) throw new Error("session vanished")
             return sessionInfo(sessionID)
         }
-        const vanished = (await h.handlers().loop({ root: ROOT })) as Record<string, unknown>
-        assert.equal(vanished.session, undefined)
-        assert.equal(vanished.ticks, 1)
 
-        // A session owned by another project is ignored and forgotten.
+        // Act
+        const result = (await h.handlers().loop({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.session, undefined)
+        assert.equal(result.ticks, 1)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("loop ignores a tracked session owned by another project", async () => {
+    // Arrange
+    const h = await harness()
+    try {
         h.storage.values.set(loopSessionKey(ROOT), "ses_other")
+        h.setEngine("loop_status", () => ({ paused: false, ticks: 2 }))
         h.behavior.get = async (sessionID) => sessionInfo(sessionID, { location: { directory: "/other" } })
-        const other = (await h.handlers().loop({ root: ROOT })) as Record<string, unknown>
-        assert.equal(other.session, undefined)
+
+        // Act
+        const result = (await h.handlers().loop({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.session, undefined)
+        assert.deepEqual(result, { paused: false, running: false, ticks: 2 })
     } finally {
         h.runCleanup()
     }

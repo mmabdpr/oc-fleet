@@ -200,7 +200,7 @@ test("the ready panel reports an uninitialized workspace and a running loop", ()
     assert.deepEqual(model.lines, [
         {
             key: "status",
-            text: "Fleet is not initialized in this project. Create a board with the fleet_init tool, then choose Check again.",
+            text: "Fleet is not initialized in this workspace. Create a board with the fleet_init tool, then choose Check again.",
             color: "text-weak",
         },
         { key: "loop", text: "Loop: running, 0 ticks", color: "text-weak" },

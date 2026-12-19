@@ -742,7 +742,7 @@ const cases: ContractCase<BoardUiSubject>[] = [
             assert.equal(findUiNode(rendered.node, "fleet-missing-workspace")?.text, "Workspace: /repo")
             assert.equal(
                 findUiNode(rendered.node, "fleet-missing-detail")?.text,
-                "Fleet is not initialized in this project. Create a board with the fleet_init tool, then choose Check again.",
+                "Fleet is not initialized in this workspace. Create a board with the fleet_init tool, then choose Check again.",
             )
             assert.ok(findUiNode(rendered.node, "fleet-missing-check"))
             assert.equal(findUiNode(rendered.node, "fleet-columns"), undefined)
