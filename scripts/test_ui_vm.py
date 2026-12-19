@@ -57,6 +57,7 @@ from ui_vm.runner import (  # noqa: E402
     UiVmRunner,
     default_run_id,
     guest_ui_env,
+    isolation_channel_launch,
 )
 
 
@@ -1312,6 +1313,44 @@ class GuestCommandTests(unittest.TestCase):
         self.assertTrue(command.startswith("nohup node agent.ts --run 'a b' >"))
         self.assertIn("'/tmp/agent log.txt'", command)
         self.assertTrue(command.endswith(" 2>&1 &"))
+
+
+class IsolationChannelLaunchTests(unittest.TestCase):
+    """The rendered guest launch must parse as valid POSIX shell.
+
+    Both adapters run this string through ``sh -c``, so a syntax error here
+    aborts every real VM suite before any test starts. The cases below are
+    state-based unit tests of the rendered script, not of a VM run.
+    """
+
+    AGENT = (
+        "/usr/local/bin/node",
+        "--experimental-strip-types",
+        "agent.ts",
+        "--run",
+        "run-1",
+    )
+    LOG_PATH = "/tmp/oc-fleet-ui-attest-run-1.log"
+
+    def test_rendered_launch_is_valid_posix_shell(self) -> None:
+        # Arrange / Act
+        launch = isolation_channel_launch(self.AGENT, self.LOG_PATH)
+
+        # Assert
+        parsed = subprocess.run(["sh", "-n", "-c", launch], capture_output=True, text=True)
+        self.assertEqual(parsed.returncode, 0, parsed.stderr)
+        self.assertNotIn("&;", launch)
+
+    def test_setup_runs_synchronously_before_the_detached_agent(self) -> None:
+        # Arrange / Act
+        launch = isolation_channel_launch(self.AGENT, self.LOG_PATH)
+
+        # Assert
+        detached_at = launch.index("nohup /usr/local/bin/node")
+        self.assertEqual(launch[detached_at - 2 : detached_at], "; ")
+        self.assertLess(launch.index("rm -f /var/run/oc-fleet-ui-isolation/attest.sock"), detached_at)
+        self.assertIn("2>&1 & i=0; while", launch)
+        self.assertTrue(launch.endswith("done; exit 4"))
 
 
 # ---------------------------------------------------------------------------
@@ -3211,6 +3250,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
         # cannot observe a stale base-image socket or ready file.
         self.assertIn("; nohup /usr/local/bin/node", launch)
         self.assertNotIn("&& nohup", launch)
+        self.assertNotIn("&;", launch)
         self.assertTrue((artifacts / "run-1" / "run.log").exists())
         self.assertIn("destroyed disposable guest", logger_lines)
         self.assertIn("/tmp/oc-fleet-ui/run-1/repo", logger_lines[1])

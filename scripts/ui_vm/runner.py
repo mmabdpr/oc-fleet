@@ -16,7 +16,7 @@ import os
 import re
 import time
 from pathlib import Path, PurePosixPath
-from typing import Callable
+from typing import Callable, Sequence
 
 from .guest import background_shell_command
 from .model import CommandFailure, DriverUnavailableError, Suite, UiVmConfig, UiVmError
@@ -66,6 +66,29 @@ def guest_ui_env(run_id: str) -> dict[str, str]:
 
 def default_run_id() -> str:
     return f"run-{os.getpid()}-{int(time.time())}"
+
+
+def isolation_channel_launch(agent: Sequence[str], log_path: str) -> str:
+    """Render the guest shell that starts the root-owned isolation channel.
+
+    The channel-directory setup runs synchronously before the agent is
+    detached so a readiness poll cannot accept a stale socket and ready file
+    left in the base image. ``background_shell_command`` already ends with the
+    ``&`` async-list terminator, so the readiness loop must follow it directly
+    as a new list: appending ``;`` would render the invalid ``&;`` sequence and
+    every ``sh -c`` launch would fail with a syntax error before any suite.
+    """
+    setup = (
+        f"mkdir -p {CHANNEL_DIRECTORY} && chmod 0755 {CHANNEL_DIRECTORY} && "
+        f"rm -f {CHANNEL_SOCKET} {CHANNEL_READY}"
+    )
+    return (
+        f"{setup}; "
+        f"{background_shell_command(agent, log_path)} "
+        "i=0; while [ \"$i\" -lt 60 ]; do "
+        f"if [ -S {CHANNEL_SOCKET} ] && [ -f {CHANNEL_READY} ]; then exit 0; fi; "
+        "sleep 1; i=$((i+1)); done; exit 4"
+    )
 
 
 class UiVmRunner:
@@ -212,17 +235,7 @@ class UiVmRunner:
         # agent: if setup were part of the backgrounded `&&` list, the
         # readiness poll could accept a stale socket and ready file from the
         # base image before the new run's files are removed and recreated.
-        setup = (
-            f"mkdir -p {CHANNEL_DIRECTORY} && chmod 0755 {CHANNEL_DIRECTORY} && "
-            f"rm -f {CHANNEL_SOCKET} {CHANNEL_READY}"
-        )
-        launch = (
-            f"{setup}; "
-            f"{background_shell_command(agent, log_path)}; "
-            "i=0; while [ \"$i\" -lt 60 ]; do "
-            f"if [ -S {CHANNEL_SOCKET} ] && [ -f {CHANNEL_READY} ]; then exit 0; fi; "
-            "sleep 1; i=$((i+1)); done; exit 4"
-        )
+        launch = isolation_channel_launch(agent, log_path)
         result = self._driver.exec_root(["sh", "-c", launch], timeout=120)
         if not result.succeeded:
             detail = result.stderr_text.strip() or result.stdout_text.strip()
