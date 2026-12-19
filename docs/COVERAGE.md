@@ -134,8 +134,8 @@ disposable VM runner from the repository root:
 python3 scripts/run_ui_tests_vm.py --suite coverage
 ```
 
-The runner installs dependencies in the guest, executes `npm run
-test:coverage` with an isolation attestation, copies the coverage report to
+The runner installs dependencies in the guest, starts the root-owned isolation
+channel, executes `npm run test:coverage`, copies the coverage report to
 `artifacts/ui-vm/`, and removes the guest. Running `npm run test:coverage`
 directly on the host is refused by the UI execution guard.
 

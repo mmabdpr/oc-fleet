@@ -708,52 +708,68 @@ script uses an interpreter named by `OC_FLEET_UI_VM_PYTHON` when it already has
 the pinned tool, and otherwise creates an isolated environment from
 `scripts/requirements-ui-vm-test.txt` in `artifacts/ui-vm-venv` (or the
 directory named by `OC_FLEET_UI_VM_VENV`) without touching the system Python.
-The gate measures `scripts/ui_vm/*.py` and `scripts/run_ui_tests_vm.py` and
-fails below 100% on statements or branches.
+A reused environment is trusted only after the pinned `coverage` version is
+imported successfully; a partially installed environment is repaired on the
+next run. The gate declares every measured source file explicitly, fails when
+a declared file is missing, and fails when the report does not contain every
+declared file, so a module that no test imports cannot silently disappear from
+the denominator. It fails below 100% on statements or branches.
 
 The real UI gates (`test:e2e`, `test:jsx`, `test:visual`, and `test:coverage`,
 which includes the Vitest suite) launch a browser, a PTY-backed terminal UI, or
 both. The harness launch composition roots require both an isolation marker
-(`OC_FLEET_UI_ISOLATION=vm` or `ci`) and a run-scoped runtime attestation file;
-a marker alone is refused, and the guard fails with `HostUiExecutionError` or
-`HostUiIsolationUnverifiedError` before resolving an executable or spawning
-anything. Run those gates only through the disposable VM runner described
-below (or in the disposable CI environment). The plugin CI job attests its
-GitHub-hosted runner and runs the same suites; it also runs the runner's
-headless fixtures with enforced branch coverage.
+(`OC_FLEET_UI_ISOLATION=vm` or `ci`) and a live runner-owned isolation channel;
+a marker, environment variable, or self-issued proof file alone is refused, and
+the guard fails with `HostUiExecutionError` or
+`HostUiIsolationUnverifiedError` asynchronously before resolving any executable
+or spawning anything. Run those gates only through the disposable VM runner
+described below (or in the disposable CI environment). The plugin CI job starts
+the same root-owned channel on its GitHub-hosted runner and runs the suites; it
+also runs the runner's headless fixtures with enforced branch coverage.
 
 ## Isolated VM runner for real UI and end-to-end tests
 
 `scripts/run_ui_tests_vm.py` is the reproducible local gate for the real TUI,
 Desktop GUI, visual-regression, and click-through suites. It provisions a
-disposable guest, copies the worktree, installs dependencies, writes a
-run-scoped isolation attestation inside the guest, runs the selected suite with
-`OC_FLEET_UI_ISOLATION=vm`, copies evidence back, and destroys the guest. The
-host process only drives the VM CLI; it never launches a browser, Desktop app,
-or terminal TUI, and the guest receives only the copied worktree rather than
-host home, OpenCode profile, layout, session, or `drafts.sqlite` state.
+disposable guest, copies the worktree, starts a root-owned live isolation
+channel inside the guest, installs dependencies, runs the selected suite as a
+non-root user with `OC_FLEET_UI_ISOLATION=vm`, copies evidence back, and
+destroys the guest. The host process only drives the VM CLI; it never launches
+a browser, Desktop app, or terminal TUI, and the guest receives only the copied
+worktree rather than host home, OpenCode profile, layout, session, or
+`drafts.sqlite` state.
 
 Prerequisites for either driver:
 
-- Node.js and npm in the guest (the runner runs `npm ci` by default).
+- Node.js 22.6 or newer and npm in the guest (the runner runs `npm ci` by
+  default and the guest-side channel uses `--experimental-strip-types`).
 - A Chrome/Chromium-family browser reachable by the Desktop harness (or
   `OPENCODE_GUI_BROWSER`/`CHROME_PATH` inside the guest).
 - A macOS or Linux guest. The runner copies and runs commands through POSIX
-  `sh` and `tar`; the real TUI suites also require macOS or Linux via
-  `supportsRealTerminalHost`, while other guests skip those suites but keep the
-  headless harness tests.
+  `sh` and `tar`; the real TUI and Desktop suites also require macOS or Linux.
+  Windows guests are not supported by the real UI gates: they cannot satisfy
+  the kernel virtualization check and the POSIX copy protocol. Headless unit,
+  component, and harness tests remain host tests and are not run on a Windows
+  guest.
+- A non-root guest test user with passwordless sudo (`sudo -n true` succeeds)
+  so the runner can start the channel agent as root. Both Parallels and QEMU
+  use the same documented mechanism. The runner fails closed with setup
+  guidance when root access or the non-root user is missing, or when the test
+  user itself is root.
 
 Parallels: create a clean template VM (for example `oc-fleet-ui-template`) with
 the prerequisites and no live OpenCode state; install Parallels Tools so
 `prlctl exec` can run commands in the guest, then let the runner clone it. The
-runner disables and verifies every host-sharing channel on the clone before it
-boots (`--shf-host off` for user-defined host folders, plus host-defined
-sharing, guest folders, shared profile, shared applications, clipboard, and
-smart mount), and fails closed if the driver cannot confirm that each verified
-`prlctl list --info` field reports the disabled state. The clone also starts
-with `prlctl start --headless` so it never opens the template's window, and a
-failed start is reported rather than silently ignored. `prlctl` must be on the
-host PATH.
+runner disables every sharing channel and selects headless startup with one
+documented `prlctl set` call (`--shf-host off`, host-defined sharing, guest
+folders, shared profile, both application-sharing directions, clipboard, smart
+mount, cloud, keystroke forwarding, share-host-location, and
+`--startup-view headless`). It then re-reads structured
+`prlctl list --info --json` output and refuses to boot unless the startup view
+is `headless` and every sharing field reports the disabled state. The guest is
+started with plain `prlctl start` (the start command has no `--headless`
+option), so it never opens the template's window. `prlctl` must be on the host
+PATH.
 
 ```sh
 python3 scripts/run_ui_tests_vm.py --check --driver parallels --base oc-fleet-ui-template
@@ -763,9 +779,13 @@ python3 scripts/run_ui_tests_vm.py --driver parallels --base oc-fleet-ui-templat
 
 QEMU: prepare a qcow2 base image with the prerequisites and an SSH server, and
 trust a dedicated test key. The runner creates an overlay, boots the guest
-headless with an SSH port forward, and tears the overlay down. Pass any
-firmware or machine arguments the base image needs with repeated `--qemu-arg`
-values.
+headless in the foreground with an SSH port forward, and tears the overlay down
+by waiting for exactly the QEMU process it started; a numeric PID is never
+rediscovered or signalled, and recovery files are kept when exit cannot be
+confirmed. Only structured `--qemu-machine`, `--qemu-cpu`, and
+`--qemu-firmware` settings are exposed; arbitrary QEMU arguments, and therefore
+host directory sharing or a display device, cannot be added to a guest the
+guard accepted.
 
 ```sh
 python3 scripts/run_ui_tests_vm.py --check --driver qemu --base path/to/base.qcow2 --ssh-key path/to/id_ed25519
@@ -815,37 +835,55 @@ OC_FLEET_VM_SSH_KEY=path/to/id_ed25519 \
 python3 -m unittest scripts.test_ui_vm.RealVmLifecycleTests -v
 ```
 
-The gate copies a tiny workspace, runs a guest command, asserts the per-command
-evidence and collected file, and verifies that teardown removed the Parallels
-clone or the QEMU overlay and PID file. It is intentionally not part of the
-offline suite because it requires a provisioned VM; a checkout without a
-backend reports the case as skipped rather than pretending it ran.
+The gate creates a workspace with a `plugin` working directory, runs a suite
+that writes generated evidence into that directory, collects the evidence
+directory from the guest, asserts the per-command output and the generated
+file, and then verifies that the guest itself is gone by confirming that a new
+guest command fails. It is intentionally not part of the offline suite because
+it requires a provisioned VM; a checkout without a backend reports the case as
+skipped rather than pretending it ran.
+
+Environment limitation: a development host may have the Parallels or QEMU
+binaries but no prepared macOS/Linux base VM, and the hosted CI runners in this
+repository do not boot a nested VM. In that case the offline suite still proves
+the driver contract, the guard rejection paths, and the evidence policy, but it
+does not prove an in-guest UI run. The opt-in lifecycle gate above is the only
+evidence for a real guest; do not claim a successful VM UI run unless that gate
+and a real suite have both run.
 
 The runner sets `OC_FLEET_UI_ISOLATION=vm`, `OC_FLEET_UI_ISOLATION_RUN`, and
-`OC_FLEET_UI_ISOLATION_PROOF` inside the guest, and writes the matching proof
-file before any suite runs. The guard accepts the marker only when the
-operating system reports a virtualized kernel (on macOS `kern.hv_vmm_present`,
-on Linux the DMI vendor, hypervisor type, or the CPU hypervisor flag), when the
-proof is a regular file, names the same run and guest repository, and when the
-test process runs inside that repository. Paths are compared in their physical
-canonical form, so a macOS `/tmp` -> `/private/tmp` alias does not make a valid
-guest directory look foreign, while a non-virtualized host cannot authorize a
-launch with an exported marker and a hand-written proof. The proof file is
-caller-writable, so this is an accidental-execution guard rather than a
-cryptographic boundary against a determined local attacker. If a real suite is
-started on the host without verified isolation, the guard refuses before any
-executable is resolved or process is spawned. Harness tests that inject fake
-process doubles use `permitUiExecutionGuard` explicitly; production composition
-roots default to the environment guard.
+`OC_FLEET_UI_ISOLATION_CHANNEL` inside the guest, and starts the root-owned
+channel on `/var/run/oc-fleet-ui-isolation/attest.sock` before any suite runs.
+The guard accepts the marker only when the operating system reports a
+virtualized kernel (on macOS `kern.hv_vmm_present`, on Linux the DMI vendor,
+hypervisor type, or the CPU hypervisor flag), the channel socket is owned by
+root in a directory the non-root test user cannot write, the channel answers a
+fresh random nonce, the run id matches, and the test process runs inside the
+repository the channel names. Paths are compared in their physical canonical
+form, so a macOS `/tmp` -> `/private/tmp` alias does not make a valid guest
+directory look foreign. A virtualized workstation with a self-issued marker and
+hand-written proof file fails the channel check. Deliberate root-level forgery
+is outside this accidental-execution guard; the channel removes the ordinary
+manual-invocation path. If a real suite is started on the host without verified
+isolation, the guard refuses before any executable is resolved or process is
+spawned. Harness tests that inject fake process doubles use
+`permitUiExecutionGuard` explicitly; production composition roots default to
+the environment guard. The guard is asynchronous because it performs a live
+socket handshake, and both launch composition roots await it before resolving
+an executable.
 
-CI equivalence: the plugin CI job attests its GitHub-hosted disposable runner
-under `RUNNER_TEMP` and verifies the provider facts (`GITHUB_ACTIONS`,
-`RUNNER_ENVIRONMENT=github-hosted`, the run id, and `GITHUB_WORKSPACE`). It then
-runs `npm run test:jsx` and `npm run test:coverage`, so the same real UI suites
-execute in an ephemeral machine, and it runs the runner's headless fixtures with
-enforced 100% line and branch coverage plus `npm run test:guard:coverage` for
-the guard and attestation modules and `npm run test:harness:coverage` for the
-browser and terminal launch composition roots.
+CI equivalence: the plugin CI and release jobs run
+`scripts/start_ci_isolation_channel.sh`, which starts the same isolation agent
+as root on the GitHub-hosted disposable runner and exports
+`OC_FLEET_UI_ISOLATION_CHANNEL`. The guard still verifies the provider facts
+(`GITHUB_ACTIONS`, `RUNNER_ENVIRONMENT=github-hosted`, the run id, and
+`GITHUB_WORKSPACE`) as defense in depth, but the live root-owned channel is the
+binding. The jobs then run `npm run test:jsx` and `npm run test:coverage`, so
+the same real UI suites execute in an ephemeral machine, and they run the
+runner's headless fixtures with enforced 100% line and branch coverage plus
+`npm run test:guard:coverage` for the guard, channel, agent, probe, and runtime
+modules and `npm run test:harness:coverage` for the browser and terminal launch
+composition roots.
 
 ## End-to-end click-through UI workflow suite
 
@@ -981,7 +1019,8 @@ npx vitest run test/e2e/tui-workflow.test.tsx
 
 The plugin CI gate runs the same files through `npm run test:jsx` and
 `npm run test:coverage` (both include `test/e2e`) on a disposable hosted runner
-with `OC_FLEET_UI_ISOLATION=ci` plus the runner-temp attestation, alongside
+with `OC_FLEET_UI_ISOLATION=ci` plus the root-owned isolation channel started
+by `scripts/start_ci_isolation_channel.sh`, alongside
 `npm run typecheck`,
 `npm run lint`, `npm run lint:boundaries`, `npm run format:check`,
 `npm run test`, `npm run test:guard:coverage`,
@@ -1371,10 +1410,10 @@ python3 scripts/run_ui_tests_vm.py --suite visual
 ```
 
 The runner executes the gate inside the guest with
-`OC_FLEET_UI_ISOLATION=vm` and the run-scoped attestation; the same tests run as
+`OC_FLEET_UI_ISOLATION=vm` and the root-owned run channel; the same tests run as
 part of `--suite e2e`, `--suite all`, and the CI job's
 `npm run test:jsx`/`npm run test:coverage` with `OC_FLEET_UI_ISOLATION=ci` and
-the CI attestation. The Desktop GUI scenarios require a Chrome or
+the CI isolation channel. The Desktop GUI scenarios require a Chrome or
 Chromium executable (or `OPENCODE_GUI_BROWSER`/`CHROME_PATH`) inside the guest;
 the TUI scenarios require macOS or Linux via `supportsRealTerminalHost` and
 skip on unsupported platforms while the analyzer unit/contract tests still run.
