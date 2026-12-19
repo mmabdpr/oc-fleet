@@ -280,6 +280,8 @@ public sealed class LogStorageBoundaryTests
     {
         if (OperatingSystem.IsWindows())
         {
+            // POSIX sharing and mode-bit semantics do not exist on Windows;
+            // the platform-neutral path and lock tests cover that host.
             return;
         }
 

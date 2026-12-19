@@ -54,8 +54,8 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
         this.counters = counters ?? new LogStorageCounters();
         this.leases = leases ?? new LogStoreLeases();
         windows = layout is LogStoreLayout concrete && concrete.Windows;
-        PrepareDirectories();
         this.lockLease = lockLease ?? LogStoreLock.Acquire(layout);
+        PrepareDirectories();
         Recover();
     }
 
@@ -72,6 +72,17 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
     public int ActiveIdentityCount => active.Count;
 
     public IReadOnlyCollection<string> ActiveIdentities => active.Keys.ToArray();
+
+    /// <summary>
+    /// Last producer sequence committed for one instance. This is the bounded
+    /// dedupe high-water: positions beyond the committed watermark never
+    /// advance it.
+    /// </summary>
+    public long CommittedSequence(string instance)
+    {
+        ArgumentNullException.ThrowIfNull(instance);
+        return dedupeHighWater.TryGetValue(instance, out var sequence) ? sequence : 0;
+    }
 
     public ValueTask AppendBatchAsync(
         ReadOnlyMemory<LogRecord> records,
@@ -94,6 +105,7 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
 
     public ValueTask FlushAsync(CancellationToken cancellationToken)
     {
+        ObjectDisposedException.ThrowIf(disposed, this);
         cancellationToken.ThrowIfCancellationRequested();
         gate.Wait(cancellationToken);
         try
@@ -113,12 +125,13 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
 
     public ValueTask RunOnceAsync(CancellationToken cancellationToken)
     {
+        ObjectDisposedException.ThrowIf(disposed, this);
         cancellationToken.ThrowIfCancellationRequested();
         gate.Wait(cancellationToken);
         try
         {
             SealStaleCore();
-            if (!retired)
+            if (!retired && !corrupt)
             {
                 ApplyRetentionCore(throwOnPressure: false);
             }
@@ -138,6 +151,7 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
 
     public ValueTask SealStaleAsync(CancellationToken cancellationToken)
     {
+        ObjectDisposedException.ThrowIf(disposed, this);
         cancellationToken.ThrowIfCancellationRequested();
         gate.Wait(cancellationToken);
         try
@@ -154,11 +168,12 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
 
     public ValueTask ApplyRetentionAsync(CancellationToken cancellationToken)
     {
+        ObjectDisposedException.ThrowIf(disposed, this);
         cancellationToken.ThrowIfCancellationRequested();
         gate.Wait(cancellationToken);
         try
         {
-            if (!retired)
+            if (!retired && !corrupt)
             {
                 ApplyRetentionCore(throwOnPressure: true);
             }
@@ -600,6 +615,10 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
 
     private void CommitState(long lastPosition)
     {
+        // The floor is always a prefix no greater than the committed watermark.
+        // Retention can advance it between allocation and this commit, so clamp
+        // under the writer lock before the single state write becomes visible.
+        retentionFloor = Math.Min(retentionFloor, lastPosition);
         var path = layout.PositionsStatePath;
         var temp = path + ".tmp";
         var bytes = StateBytes(lastPosition, retentionFloor);
@@ -645,6 +664,19 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
                 counters.RecordCorruptSegment();
                 TrySealIncomplete(segment);
             }
+        }
+
+        try
+        {
+            NarrowSealedSegmentsToWatermark();
+        }
+        catch (Exception)
+        {
+            // A ghost sealed segment could not be narrowed. Refuse further
+            // allocation so its positions can never be committed over; the
+            // next reopen retries the narrowing before serving queries.
+            counters.RecordCorruptSegment();
+            corrupt = true;
         }
 
         nextPosition = publishedThrough + 1;
@@ -909,7 +941,7 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
 
     private void SealStaleCore()
     {
-        if (retired)
+        if (retired || corrupt)
         {
             return;
         }
@@ -1157,6 +1189,11 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
             throw new LogStoreCorruptException("the log store epoch is retired");
         }
 
+        if (corrupt)
+        {
+            throw new LogStoreCorruptException("the log store state is corrupt");
+        }
+
     }
 
     private void Recover()
@@ -1191,7 +1228,7 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
         retentionFloor = state.RetentionFloor;
         RecoverSealPairs();
         RecoverActiveSegments();
-        RecoverSealedTruncation();
+        NarrowSealedSegmentsToWatermark();
         RecoverDedupe();
         var metas = new List<LogSegmentMeta?>();
         foreach (var path in SegmentFiles())
@@ -1222,12 +1259,12 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
             var published = root.GetProperty("published_through").GetInt64();
             var floor = root.GetProperty("retention_floor").GetInt64();
             var epochValue = root.GetProperty("epoch").GetString();
-            if (published < 0 || floor < 0 || string.IsNullOrEmpty(epochValue))
+            if (published < 0 || floor < 0 || !LogPositionState.IsValidEpoch(epochValue))
             {
                 return null;
             }
 
-            return new LogPositionState(published, floor, epochValue, Retired: false);
+            return new LogPositionState(published, floor, epochValue!, Retired: false);
         }
         catch (Exception exception) when (
             exception is System.Text.Json.JsonException
@@ -1309,6 +1346,10 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
                 }
             }
 
+            // An unparseable sealed sidecar is replaced with an explicit
+            // complete=false marker. This never reconstructs positions or
+            // payloads; it records that the segment is unavailable so repeated
+            // starts are idempotent and the segment is never scanned.
             var minimal = MinimalMeta(name, new FileInfo(path).Length);
             WriteFileDurable(sealedMetaPath, JsonlSegmentMeta.Serialize(minimal));
             TryDelete(openMetaPath);
@@ -1371,7 +1412,13 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
         }
     }
 
-    private void RecoverSealedTruncation()
+    /// <summary>
+    /// A rotation inside a failed batch can publish a complete sealed map that
+    /// includes positions above the committed watermark. Narrow such a segment
+    /// to its committed prefix (meta first, then truncate); a ghost-only
+    /// segment is removed so a retry can allocate its positions again.
+    /// </summary>
+    private void NarrowSealedSegmentsToWatermark()
     {
         foreach (var path in SegmentFiles())
         {
@@ -1381,17 +1428,59 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
                 continue;
             }
 
-            var meta = ReadMetaFile(path + ".meta.json", name);
+            var metaPath = path + ".meta.json";
+            var meta = ReadMetaFile(metaPath, name);
             if (meta is null || !meta.HasIntactPositionMap || !meta.Sealed || !meta.Complete)
             {
                 continue;
             }
 
             var length = new FileInfo(path).Length;
-            if (length > meta.Bytes)
+            if (meta.LastPosition <= publishedThrough)
             {
-                TruncateFile(path, meta.Bytes);
+                if (length > meta.Bytes)
+                {
+                    TruncateFile(path, meta.Bytes);
+                }
+
+                continue;
             }
+
+            var scanned = ScanPrefix(path, meta, publishedThrough, meta.Bytes);
+            if (scanned is null)
+            {
+                // No trustworthy committed prefix can be derived. Mark the
+                // segment unavailable rather than let a ghost position surface
+                // after the watermark advances.
+                WriteFileDurable(
+                    metaPath,
+                    JsonlSegmentMeta.Serialize(meta with
+                    {
+                        Complete = false,
+                        Bytes = length,
+                        Sha256 = null,
+                    }));
+                continue;
+            }
+
+            if (scanned.Runs.Count == 0)
+            {
+                TryDelete(path);
+                TryDelete(metaPath);
+                LogStoreDurability.FsyncDirectory(layout.SegmentsDirectory, windows);
+                continue;
+            }
+
+            var narrowed = MetaFromPrefix(
+                path,
+                meta,
+                scanned,
+                isSealed: true,
+                complete: true,
+                sha256: ComputeDigestPrefix(path, scanned.Bytes));
+            WriteFileDurable(metaPath, JsonlSegmentMeta.Serialize(narrowed));
+            TruncateFile(path, scanned.Bytes);
+            LogStoreDurability.FsyncDirectory(layout.SegmentsDirectory, windows);
         }
     }
 

@@ -224,6 +224,8 @@ internal sealed class FakeLogSegmentReader : ILogSegmentReader
 
     public bool FailState { get; set; }
 
+    public Func<LogSegmentInfo, Stream>? OpenFactory { get; set; }
+
     public IReadOnlyList<LogSegmentInfo> List(LogStoreDescriptor store)
     {
         Calls.Add("list");
@@ -238,6 +240,11 @@ internal sealed class FakeLogSegmentReader : ILogSegmentReader
     public Stream OpenRead(LogSegmentInfo segment)
     {
         Calls.Add("open:" + segment.FileName);
+        if (OpenFactory is not null)
+        {
+            return OpenFactory(segment);
+        }
+
         if (FailOpenCount > 0)
         {
             FailOpenCount--;
@@ -295,6 +302,7 @@ internal sealed class FakeLogStoreLock : ILogStoreLock
 /// </summary>
 internal sealed class InMemoryLogStore : ILogSink, ILogMaintenance, ILogQuery, IDisposable
 {
+    public const string Epoch = "memory-epoch";
     private readonly LogRetentionPolicy policy;
     private readonly List<Segment> segments = [];
     private long nextPosition = 1;
@@ -403,9 +411,18 @@ internal sealed class InMemoryLogStore : ILogSink, ILogMaintenance, ILogQuery, I
         }
 
         var after = cursor?.Position ?? 0;
-        if (cursor is not null && (after < floor || after > PublishedThrough))
+        if (cursor is { } supplied)
         {
-            return new LogPage([], null, LogPageStatus.Expired);
+            if (supplied.StoreEpoch is { Length: > 0 } epoch
+                && !string.Equals(epoch, Epoch, StringComparison.Ordinal))
+            {
+                return new LogPage([], null, LogPageStatus.Expired);
+            }
+
+            if (after < floor || after > PublishedThrough)
+            {
+                return new LogPage([], null, LogPageStatus.Expired);
+            }
         }
 
         var matched = segments
@@ -417,7 +434,7 @@ internal sealed class InMemoryLogStore : ILogSink, ILogMaintenance, ILogQuery, I
             .ToArray();
         return new LogPage(
             matched.Select(entry => entry.Record).ToArray(),
-            matched.Length == 0 ? null : new LogCursor(matched[^1].Position),
+            matched.Length == 0 ? null : new LogCursor(matched[^1].Position, Epoch),
             LogPageStatus.Available);
     }
 
@@ -554,6 +571,8 @@ internal sealed class JsonlStorageContract : IStorageContract
     public long PublishedThrough => sink.PublishedThrough;
 
     public long RetentionFloor => sink.RetentionFloor;
+
+    public string Root => root;
 
     public DateTimeOffset Now => clock.UtcNow;
 

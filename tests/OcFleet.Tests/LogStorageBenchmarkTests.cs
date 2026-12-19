@@ -37,7 +37,7 @@ public sealed class LogStorageBenchmarkTests(ITestOutputHelper output)
         var root = LogStorageFixtures.NewRoot();
         var clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
-        var catalog = BenchmarkCatalog();
+        var catalog = LogStorageFixtures.Catalog();
         var sink = new JsonlSegmentSink(
             clock,
             layout,
@@ -45,15 +45,18 @@ public sealed class LogStorageBenchmarkTests(ITestOutputHelper output)
             new FleetRedactor(),
             policy: LogRetentionPolicy.Default);
         var records = Enumerable.Range(1, 4_096)
-            .Select(sequence => BenchmarkRecord(catalog, sequence))
+            .Select(sequence => LogStorageFixtures.Record(sequence))
             .ToArray();
+        var batchRecords = LogLimits.BatchMaxRecords;
         try
         {
             // Act
             var start = Stopwatch.GetTimestamp();
-            for (var offset = 0; offset < records.Length; offset += 64)
+            for (var offset = 0; offset < records.Length; offset += batchRecords)
             {
-                var batch = records.AsMemory(offset, Math.Min(64, records.Length - offset));
+                var batch = records.AsMemory(
+                    offset,
+                    Math.Min(batchRecords, records.Length - offset));
                 await sink.AppendBatchAsync(batch, CancellationToken.None);
             }
 
@@ -92,8 +95,10 @@ public sealed class LogStorageBenchmarkTests(ITestOutputHelper output)
             catalog,
             clock);
         var samples = new List<double>();
+        var visible = new List<bool>();
         try
         {
+            // Act
             for (var sequence = 1; sequence <= 20; sequence++)
             {
                 var started = Stopwatch.GetTimestamp();
@@ -101,15 +106,15 @@ public sealed class LogStorageBenchmarkTests(ITestOutputHelper output)
                     new[] { BenchmarkRecord(catalog, sequence) },
                     CancellationToken.None);
                 var page = query.ReadPage(new LogFilter(), null, 500);
-                var elapsed = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-                Assert.Contains(page.Records, record => record.Sequence == sequence);
-                samples.Add(elapsed);
+                visible.Add(page.Records.Any(record => record.Sequence == sequence));
+                samples.Add(Stopwatch.GetElapsedTime(started).TotalMilliseconds);
             }
 
             var p95 = Percentile(samples, 0.95);
             var budget = Strict ? 250 : 5_000;
 
             // Assert
+            Assert.All(visible, Assert.True);
             output.WriteLine($"commit visibility p95: {p95:F1} ms, strict={Strict}");
             Assert.True(p95 <= budget, $"commit visibility p95 {p95:F1} ms");
         }

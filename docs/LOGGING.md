@@ -105,22 +105,35 @@ segment files, publish the sidecar maps, then atomically replace
 failure after it is post-commit and is counted rather than thrown.
 
 A query reads `positions.state` before any metadata and returns only published
-positions. A cursor is the last position consumed; the next page starts above
-it. A non-null cursor below the retention floor, above the published watermark,
-or belonging to a retired epoch returns `Expired`. A missing store is an empty
-`Available` page. A transient rename race is retried once and reported as
+positions. A cursor is the last position consumed plus the store epoch that
+produced it; the next page starts above the position. A non-null cursor below
+the retention floor, above the published watermark, or carrying a different
+store epoch returns `Expired`, so an old cursor can never be reinterpreted in a
+retired or re-created epoch. A missing store is an empty `Available` page. A transient rename race is retried once and reported as
 `Busy`; a permission or IO failure is `Unavailable`. Queries never emit, create
 storage, repair, prune, migrate, or touch the board store.
 
-On startup the writer validates `positions.state` first. If it is missing while
-segments exist, or corrupt, the writer seals active segments `complete=false`,
-records the `retired` marker, allocates nothing, and refuses appends until the
-host chooses a new empty store root. Torn tails are handled meta-first: the
-writer narrows the sidecar map to the largest complete published prefix,
-publishes it durably, and only then truncates the file. A crash between an
-`.open` to sealed rename and the sealed metadata rename is completed on the
-next start. Recovery allocates above the maximum of the committed watermark and
-every intact sealed or active position; a published position is never reused.
+The writer acquires the exclusive store lock before preparing any store
+directory, so a second writer fails without changing the layout.
+
+On startup the writer validates `positions.state` first. The store epoch must
+be a generated 32-character lowercase hexadecimal token; anything else counts
+as corrupt state. If the state is missing while segments exist, or corrupt, the
+writer seals active segments `complete=false`, records the `retired` marker,
+allocates nothing, and refuses appends until the host chooses a new empty store
+root. Torn tails are handled meta-first: the writer narrows the sidecar map to
+the largest complete published prefix, publishes it durably, and only then
+truncates the file. A crash between an `.open` to sealed rename and the sealed
+metadata rename is completed on the next start.
+
+Rotation can seal a segment in the middle of a batch. If that batch later fails
+before the state commit, the sealed segment may contain positions above the
+committed watermark; rollback and reopen narrow it back to its committed
+prefix, or delete a ghost-only segment, before any position is reused. If the
+narrowing itself cannot be written, the writer refuses further allocation until
+a reopen retries recovery, so a ghost record can never be served. Recovery
+allocates above the maximum of the committed watermark and every intact sealed
+or active position; a published position is never reused.
 
 ### Rotation and retention budgets
 
@@ -165,4 +178,20 @@ store bytes. CI runs a smaller fixture; the dedicated performance runner sets
 
 ```sh
 OC_FLEET_STRICT_STORAGE_PERF=1 dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-build --filter "FullyQualifiedName~LogStorageBenchmark"
+```
+
+The full coverage gate for the storage slice uses the core test project and the
+board app test project, because the coverage checker pins the complete assembly
+set. Build both solutions, collect both reports into one directory, then run the
+checker:
+
+```sh
+dotnet restore OcFleet.slnx --locked-mode
+dotnet restore apps/board-prototype/BoardPrototype.slnx --locked-mode
+dotnet build OcFleet.slnx -c Release --no-restore
+dotnet build apps/board-prototype/BoardPrototype.slnx -c Release --no-restore
+rm -rf artifacts/coverage
+dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-build   --collect:"XPlat Code Coverage" --results-directory artifacts/coverage
+dotnet test apps/board-prototype/BoardPrototype.Tests/BoardPrototype.Tests.csproj   -c Release --no-build --collect:"XPlat Code Coverage"   --settings apps/board-prototype/coverlet.runsettings   --results-directory artifacts/coverage
+python3 scripts/check_dotnet_coverage.py artifacts/coverage
 ```

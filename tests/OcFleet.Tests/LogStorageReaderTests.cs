@@ -82,6 +82,7 @@ public sealed class LogStorageReaderTests
     [InlineData("version", true)]
     [InlineData("negative", false)]
     [InlineData("negative", true)]
+    [InlineData("bad-epoch", false)]
     [InlineData("valid", false)]
     [InlineData("valid", true)]
     public void ReaderStateMapsEveryCommittedOrRetiredShape(string shape, bool retired)
@@ -115,6 +116,12 @@ public sealed class LogStorageReaderTests
         {
             File.WriteAllText(
                 layout.PositionsStatePath,
+                "{\"v\":1,\"published_through\":7,\"retention_floor\":2,\"epoch\":\"0123456789abcdef0123456789abcdef\"}");
+        }
+        else if (shape == "bad-epoch")
+        {
+            File.WriteAllText(
+                layout.PositionsStatePath,
                 "{\"v\":1,\"published_through\":7,\"retention_floor\":2,\"epoch\":\"epoch\"}");
         }
 
@@ -130,7 +137,7 @@ public sealed class LogStorageReaderTests
                 Assert.NotNull(state);
                 Assert.Equal(7, state.PublishedThrough);
                 Assert.Equal(2, state.RetentionFloor);
-                Assert.Equal("epoch", state.Epoch);
+                Assert.Equal("0123456789abcdef0123456789abcdef", state.Epoch);
                 Assert.Equal(retired, state.Retired);
             }
             else if (retired)
@@ -156,6 +163,8 @@ public sealed class LogStorageReaderTests
     {
         if (OperatingSystem.IsWindows())
         {
+            // POSIX sharing and mode-bit semantics do not exist on Windows;
+            // the platform-neutral path and lock tests cover that host.
             return;
         }
 
@@ -315,7 +324,7 @@ public sealed class LogStorageReaderTests
 
         // Assert
         Assert.Equal([2L, 3, 5, 6], page.Records.Select(record => record.Sequence));
-        Assert.Equal(new LogCursor(6), page.Next);
+        Assert.Equal(6, page.Next!.Value.Position);
     }
 
     // Test kind: state-based unit test.
@@ -500,6 +509,8 @@ public sealed class LogStorageReaderTests
     {
         if (OperatingSystem.IsWindows())
         {
+            // POSIX sharing and mode-bit semantics do not exist on Windows;
+            // the platform-neutral path and lock tests cover that host.
             return;
         }
 
@@ -555,7 +566,7 @@ public sealed class LogStorageReaderTests
 
         // Assert
         Assert.Single(page.Records);
-        Assert.Equal(new LogCursor(1), page.Next);
+        Assert.Equal(1, page.Next!.Value.Position);
     }
 
     private static JsonlLogQuery Query(FakeLogSegmentReader reader) => new(

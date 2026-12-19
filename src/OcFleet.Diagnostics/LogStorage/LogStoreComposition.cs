@@ -11,6 +11,8 @@ namespace OcFleet.Diagnostics.LogStorage;
 /// </summary>
 public sealed class LogStoreComponents : IDisposable
 {
+    private readonly JsonlSegmentSink sink;
+
     internal LogStoreComponents(
         ILogStoreLayout layout,
         JsonlSegmentSink sink,
@@ -18,22 +20,26 @@ public sealed class LogStoreComponents : IDisposable
         JsonlLogQuery query)
     {
         Layout = layout;
-        Sink = sink;
+        this.sink = sink;
         Reader = reader;
         Query = query;
     }
 
+    /// <summary>
+    /// The composition root exposes only owned ports; concrete adapters stay
+    /// private so consumers cannot bypass the write or read contract.
+    /// </summary>
     public ILogStoreLayout Layout { get; }
 
-    public JsonlSegmentSink Sink { get; }
+    public ILogSink Sink => sink;
 
-    public ILogMaintenance Maintenance => Sink;
+    public ILogMaintenance Maintenance => sink;
 
-    public FileLogSegmentReader Reader { get; }
+    public ILogSegmentReader Reader { get; }
 
     public ILogQuery Query { get; }
 
-    public void Dispose() => Sink.Dispose();
+    public void Dispose() => sink.Dispose();
 }
 
 /// <summary>Factory for the JSONL storage slice.</summary>

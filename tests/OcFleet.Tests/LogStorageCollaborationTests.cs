@@ -79,7 +79,7 @@ public sealed class LogStorageCollaborationTests
 
         // Assert
         Assert.Equal([1L, 2, 3, 4], page.Records.Select(record => record.Sequence));
-        Assert.Equal(new LogCursor(4), page.Next);
+        Assert.Equal(4, page.Next!.Value.Position);
         Assert.Equal(LogPageStatus.Available, page.Status);
     }
 

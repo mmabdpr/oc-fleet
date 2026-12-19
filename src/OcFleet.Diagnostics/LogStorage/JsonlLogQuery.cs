@@ -85,10 +85,18 @@ public sealed class JsonlLogQuery : ILogQuery
         }
 
         var after = cursor?.Position ?? 0;
-        if (cursor is not null
-            && (after < state.RetentionFloor || after > state.PublishedThrough))
+        if (cursor is { } supplied)
         {
-            return new LogPage([], null, LogPageStatus.Expired);
+            if (supplied.StoreEpoch is { Length: > 0 } cursorEpoch
+                && !string.Equals(cursorEpoch, state.Epoch, StringComparison.Ordinal))
+            {
+                return new LogPage([], null, LogPageStatus.Expired);
+            }
+
+            if (after < state.RetentionFloor || after > state.PublishedThrough)
+            {
+                return new LogPage([], null, LogPageStatus.Expired);
+            }
         }
 
         if (state.PublishedThrough == 0)
@@ -96,73 +104,82 @@ public sealed class JsonlLogQuery : ILogQuery
             return new LogPage([], null, LogPageStatus.Available);
         }
 
-        var queue = new PriorityQueue<SegmentCursor, long>();
-        foreach (var info in segments)
+        var cursors = new List<SegmentCursor>();
+        try
         {
-            var meta = reader.ReadMeta(info);
-            if (meta is null || !meta.HasIntactPositionMap || meta.Records == 0)
+            var queue = new PriorityQueue<SegmentCursor, long>();
+            foreach (var info in segments)
             {
-                continue;
+                var meta = reader.ReadMeta(info);
+                if (meta is null || !meta.HasIntactPositionMap || meta.Records == 0)
+                {
+                    continue;
+                }
+
+                if (meta.Sealed && !meta.Complete)
+                {
+                    continue;
+                }
+
+                if (meta.LastPosition <= after)
+                {
+                    continue;
+                }
+
+                if (!JsonlSegmentPlanner.MayContain(meta, filter))
+                {
+                    continue;
+                }
+
+                var stream = reader.OpenRead(info);
+                SegmentCursor segmentCursor;
+                try
+                {
+                    segmentCursor = new SegmentCursor(
+                        stream,
+                        meta,
+                        after,
+                        state.PublishedThrough,
+                        filter,
+                        catalog);
+                }
+                catch (Exception)
+                {
+                    stream.Dispose();
+                    throw;
+                }
+
+                cursors.Add(segmentCursor);
+                if (segmentCursor.TryLoadNext())
+                {
+                    queue.Enqueue(segmentCursor, segmentCursor.CurrentPosition);
+                }
             }
 
-            if (meta.Sealed && !meta.Complete)
+            var results = new List<LogRecord>(Math.Min(pageLimit, 64));
+            long lastReturned = 0;
+            while (results.Count < pageLimit && queue.TryDequeue(out var current, out _))
             {
-                continue;
+                results.Add(current.Current);
+                lastReturned = current.CurrentPosition;
+                if (current.TryLoadNext())
+                {
+                    queue.Enqueue(current, current.CurrentPosition);
+                }
             }
 
-            if (meta.LastPosition <= after)
+            return new LogPage(
+                results,
+                results.Count == 0 ? null : new LogCursor(lastReturned, state.Epoch),
+                LogPageStatus.Available);
+        }
+        finally
+        {
+            foreach (var openCursor in cursors)
             {
-                continue;
-            }
-
-            if (!JsonlSegmentPlanner.MayContain(meta, filter))
-            {
-                continue;
-            }
-
-            var stream = reader.OpenRead(info);
-            var segmentCursor = new SegmentCursor(
-                stream,
-                meta,
-                after,
-                state.PublishedThrough,
-                filter,
-                catalog);
-            if (segmentCursor.TryLoadNext())
-            {
-                queue.Enqueue(segmentCursor, segmentCursor.CurrentPosition);
-            }
-            else
-            {
-                segmentCursor.Dispose();
+                openCursor.Dispose();
             }
         }
-
-        var results = new List<LogRecord>(Math.Min(pageLimit, 64));
-        long lastReturned = 0;
-        while (results.Count < pageLimit && queue.TryDequeue(out var current, out _))
-        {
-            results.Add(current.Current);
-            lastReturned = current.CurrentPosition;
-            if (current.TryLoadNext())
-            {
-                queue.Enqueue(current, current.CurrentPosition);
-            }
-            else
-            {
-                current.Dispose();
-            }
-        }
-
-        while (queue.TryDequeue(out var leftover, out _))
-        {
-            leftover.Dispose();
-        }
-
-        return new LogPage(
-            results,
-            results.Count == 0 ? null : new LogCursor(lastReturned),
-            LogPageStatus.Available);
     }
 
     private static bool Matches(LogRecord record, LogFilter filter)
@@ -233,7 +250,15 @@ public sealed class JsonlLogQuery : ILogQuery
             this.watermark = watermark;
             this.filter = filter;
             this.catalog = catalog;
-            Position = LocateAfter(after);
+            try
+            {
+                Position = LocateAfter(after);
+            }
+            catch (Exception)
+            {
+                text.Dispose();
+                throw;
+            }
         }
 
         public long Position { get; private set; }

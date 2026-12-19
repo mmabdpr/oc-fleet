@@ -85,6 +85,29 @@ public sealed record LogPositionState(
     bool Retired)
 {
     public static LogPositionState New(string epoch) => new(0, 0, epoch, false);
+
+    /// <summary>
+    /// A store epoch is a generated 32-character lowercase hexadecimal token.
+    /// Rejecting anything else keeps a corrupt state file from being trusted or
+    /// interpolated into a fresh allocation state.
+    /// </summary>
+    public static bool IsValidEpoch(string? epoch)
+    {
+        if (epoch is not { Length: 32 })
+        {
+            return false;
+        }
+
+        foreach (var character in epoch)
+        {
+            if (character is not (>= '0' and <= '9') and not (>= 'a' and <= 'f'))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 }
 
 /// <summary>Segment state values written to the sidecar metadata.</summary>

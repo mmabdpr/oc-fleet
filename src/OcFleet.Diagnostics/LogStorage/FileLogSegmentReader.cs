@@ -106,12 +106,12 @@ public sealed class FileLogSegmentReader : ILogSegmentReader
             var published = root.GetProperty("published_through").GetInt64();
             var floor = root.GetProperty("retention_floor").GetInt64();
             var epoch = root.GetProperty("epoch").GetString();
-            if (published < 0 || floor < 0 || string.IsNullOrEmpty(epoch))
+            if (published < 0 || floor < 0 || !LogPositionState.IsValidEpoch(epoch))
             {
                 return retired ? new LogPositionState(0, 0, string.Empty, Retired: true) : null;
             }
 
-            return new LogPositionState(published, floor, epoch, retired);
+            return new LogPositionState(published, floor, epoch!, retired);
         }
         catch (Exception exception) when (
             exception is System.Text.Json.JsonException

@@ -32,7 +32,7 @@ public sealed class LogStorageContractTests
 
         // Assert
         Assert.Equal([1L, 2, 3], page.Records.Select(record => record.Sequence));
-        Assert.Equal(new LogCursor(3), page.Next);
+        Assert.Equal(3, page.Next!.Value.Position);
         Assert.Equal(LogPageStatus.Available, page.Status);
         Assert.Equal(3, store.PublishedThrough);
     }
@@ -108,10 +108,10 @@ public sealed class LogStorageContractTests
 
         // Assert
         Assert.Equal([1L, 2], first.Records.Select(record => record.Sequence));
-        Assert.Equal(new LogCursor(2), first.Next);
+        Assert.Equal(2, first.Next!.Value.Position);
         Assert.Equal([3L, 4], second.Records.Select(record => record.Sequence));
         Assert.Equal([5L], third.Records.Select(record => record.Sequence));
-        Assert.Equal(new LogCursor(5), third.Next);
+        Assert.Equal(5, third.Next!.Value.Position);
         Assert.Empty(caughtUp.Records);
         Assert.Null(caughtUp.Next);
         Assert.Equal(LogPageStatus.Available, caughtUp.Status);
@@ -357,6 +357,7 @@ public sealed class LogStorageContractTests
             policy: LogStorageFixtures.Policy());
         try
         {
+            var beforeRetry = reopened.CommittedSequence(LogStorageFixtures.InstanceA);
             await reopened.AppendBatchAsync(
                 new[] { pending },
                 CancellationToken.None);
@@ -369,6 +370,8 @@ public sealed class LogStorageContractTests
             var page = query.ReadPage(new LogFilter(), null, 10);
 
             // Assert
+            Assert.Equal(1, beforeRetry);
+            Assert.Equal(2, reopened.CommittedSequence(LogStorageFixtures.InstanceA));
             Assert.Equal(2, reopened.PublishedThrough);
             Assert.Equal([1L, 2], page.Records.Select(record => record.Sequence));
         }
@@ -573,5 +576,176 @@ public sealed class LogStorageContractTests
         Assert.Equal(2, harness.PublishedThrough);
         Assert.Equal([1L, 2], noCursor.Records.Select(record => record.Sequence));
         Assert.Equal([2L], page.Records.Select(record => record.Sequence));
+    }
+}
+
+/// <summary>Test kind: contract tests for epoch-bound cursors and dedupe.</summary>
+public sealed class LogStorageEpochContractTests
+{
+    // Test kind: contract test for the JSONL adapter only. A cursor from a
+    // retired root must never be reinterpreted in the new root's position
+    // space.
+    [Fact]
+    public async Task CursorFromARetiredRootIsExpiredInANewEpoch()
+    {
+        // Arrange
+        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        var firstRoot = LogStorageFixtures.NewRoot();
+        var secondRoot = LogStorageFixtures.NewRoot();
+        var firstLayout = new LogStoreLayout(firstRoot);
+        var firstSink = new JsonlSegmentSink(
+            clock,
+            firstLayout,
+            LogStorageFixtures.Catalog(),
+            new FleetRedactor(),
+            policy: LogStorageFixtures.Policy());
+        await firstSink.AppendBatchAsync(
+            new[]
+            {
+                LogStorageFixtures.Record(1),
+                LogStorageFixtures.Record(2),
+                LogStorageFixtures.Record(3),
+            },
+            CancellationToken.None);
+        var firstQuery = new JsonlLogQuery(
+            new LogStoreDescriptor(firstRoot),
+            new FileLogSegmentReader(firstLayout, new LogStoreLeases()),
+            LogStorageFixtures.Catalog(),
+            clock);
+        var oldCursor = firstQuery.ReadPage(new LogFilter(), null, 2).Next;
+        firstSink.Dispose();
+        File.Delete(firstLayout.PositionsStatePath);
+        using (var retired = new JsonlSegmentSink(
+            clock,
+            firstLayout,
+            LogStorageFixtures.Catalog(),
+            new FleetRedactor(),
+            policy: LogStorageFixtures.Policy()))
+        {
+        }
+
+        var secondLayout = new LogStoreLayout(secondRoot);
+        var secondSink = new JsonlSegmentSink(
+            clock,
+            secondLayout,
+            LogStorageFixtures.Catalog(),
+            new FleetRedactor(),
+            policy: LogStorageFixtures.Policy());
+        try
+        {
+            await secondSink.AppendBatchAsync(
+                new[]
+                {
+                    LogStorageFixtures.Record(1),
+                    LogStorageFixtures.Record(2),
+                    LogStorageFixtures.Record(3),
+                },
+                CancellationToken.None);
+            var secondQuery = new JsonlLogQuery(
+                new LogStoreDescriptor(secondRoot),
+                new FileLogSegmentReader(secondLayout, new LogStoreLeases()),
+                LogStorageFixtures.Catalog(),
+                clock);
+
+            // Act
+            var stale = secondQuery.ReadPage(new LogFilter(), oldCursor, 10);
+            var fresh = secondQuery.ReadPage(new LogFilter(), null, 10);
+
+            // Assert
+            Assert.NotNull(oldCursor);
+            Assert.Equal(LogPageStatus.Expired, stale.Status);
+            Assert.Empty(stale.Records);
+            Assert.Equal(LogPageStatus.Available, fresh.Status);
+            Assert.Equal(3, fresh.Records.Count);
+        }
+        finally
+        {
+            secondSink.Dispose();
+            LogStorageFixtures.DeleteQuietly(firstRoot);
+            LogStorageFixtures.DeleteQuietly(secondRoot);
+        }
+    }
+
+    // Test kind: contract test. A cursor exactly at the retention floor
+    // paginates normally and returns every retained record above it.
+    [Theory]
+    [InlineData("jsonl")]
+    [InlineData("memory")]
+    public void CursorAtTheRetentionFloorReturnsRetainedRecords(string kind)
+    {
+        // Arrange
+        using var store = StorageContracts.Create(kind);
+        var start = LogStorageFixtures.Start;
+        store.Append([LogStorageFixtures.Record(1, start)]);
+        store.Advance(TimeSpan.FromMinutes(10));
+        store.Append([LogStorageFixtures.Record(2, start.AddMinutes(10), instance: LogStorageFixtures.InstanceB)]);
+        store.Advance(TimeSpan.FromMinutes(10));
+        store.Append([LogStorageFixtures.Record(3, start.AddMinutes(20))]);
+        store.Advance(TimeSpan.FromMinutes(10));
+        store.Append([LogStorageFixtures.Record(4, start.AddMinutes(30), instance: LogStorageFixtures.InstanceB)]);
+        store.SealAll();
+        store.Advance(TimeSpan.FromMinutes(30));
+        store.ApplyRetention();
+
+        // Act
+        var page = store.Query(new LogFilter(), new LogCursor(store.RetentionFloor), 10);
+
+        // Assert
+        Assert.Equal(1, store.RetentionFloor);
+        Assert.Equal([2L, 4], page.Records.Select(record => record.Sequence));
+        Assert.Equal(LogPageStatus.Available, page.Status);
+    }
+
+    // Test kind: contract test for the JSONL adapter only. A pre-commit failed
+    // batch neither advances the committed sequence nor leaks an allocated
+    // position; the retry is accepted exactly once.
+    [Fact]
+    public async Task PreCommitFailureKeepsTheCommittedSequenceAndAcceptsTheRetry()
+    {
+        // Arrange
+        var root = LogStorageFixtures.NewRoot();
+        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        var layout = new LogStoreLayout(root);
+        var counters = new LogStorageCounters();
+        var sink = new JsonlSegmentSink(
+            clock,
+            layout,
+            LogStorageFixtures.Catalog(),
+            new FleetRedactor(),
+            policy: LogStorageFixtures.Policy(),
+            counters: counters);
+        try
+        {
+            await sink.AppendBatchAsync(
+                new[] { LogStorageFixtures.Record(1) },
+                CancellationToken.None);
+            var obstacle = layout.PositionsStatePath + ".tmp";
+            Directory.CreateDirectory(obstacle);
+            var failure = await Record.ExceptionAsync(() => sink.AppendBatchAsync(
+                new[] { LogStorageFixtures.Record(2) },
+                CancellationToken.None).AsTask());
+            Directory.Delete(obstacle);
+            var afterFailure = sink.CommittedSequence(LogStorageFixtures.InstanceA);
+
+            // Act
+            await sink.AppendBatchAsync(
+                new[] { LogStorageFixtures.Record(2) },
+                CancellationToken.None);
+            await sink.AppendBatchAsync(
+                new[] { LogStorageFixtures.Record(2) },
+                CancellationToken.None);
+
+            // Assert
+            Assert.NotNull(failure);
+            Assert.Equal(1, afterFailure);
+            Assert.Equal(2, sink.CommittedSequence(LogStorageFixtures.InstanceA));
+            Assert.Equal(2, sink.PublishedThrough);
+            Assert.Equal(1, counters.Duplicate);
+        }
+        finally
+        {
+            sink.Dispose();
+            LogStorageFixtures.DeleteQuietly(root);
+        }
     }
 }
