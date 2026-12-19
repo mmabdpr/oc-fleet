@@ -238,7 +238,7 @@ function createRpcBridge(options) {
             if (settings.parent !== undefined) {
                 input.parent = settings.parent
             }
-            return send("tick", input, directory, queryTimeoutMs)
+            return send("tick", input, directory, commandTimeoutMs)
         },
         pause: rootMethod("pause", queryTimeoutMs),
         resume: rootMethod("resume", queryTimeoutMs),
