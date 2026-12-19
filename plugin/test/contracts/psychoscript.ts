@@ -33,6 +33,11 @@ type RpcContractCall = {
     directory: string
 }
 
+const PASSIVE_TIMERS = {
+    setTimer: () => ({}),
+    clearTimer: () => {},
+}
+
 export type MemoryRpcTransportFixture = {
     transport: RpcTransport
     calls: RpcContractCall[]
@@ -70,7 +75,7 @@ const implementations: readonly ContractImplementation<RpcContractSubject>[] = [
         create() {
             const fixture = createMemoryRpcTransport()
             return {
-                bridge: bridgeModule.createRpcBridge({ transport: fixture.transport }),
+                bridge: bridgeModule.createRpcBridge({ transport: fixture.transport, timers: PASSIVE_TIMERS }),
                 calls: () => fixture.calls,
             }
         },
@@ -81,7 +86,7 @@ const implementations: readonly ContractImplementation<RpcContractSubject>[] = [
             const fixture = createPsychoscriptHostFixture()
             const host = hostModule.createPsychoscriptHost(fixture.ctx, createFakeUi(), createFakeTask().task)
             return {
-                bridge: bridgeModule.createRpcBridge({ transport: host.transport }),
+                bridge: bridgeModule.createRpcBridge({ transport: host.transport, timers: PASSIVE_TIMERS }),
                 calls: () =>
                     fixture.rpcCalls.map((call) => ({
                         rpcId: call.rpcId,

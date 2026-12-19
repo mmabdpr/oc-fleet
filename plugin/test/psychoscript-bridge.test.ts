@@ -39,12 +39,22 @@ function success(output: unknown): OwnedRpcResponse {
     return { ok: true, status: 200, json: { output }, text: "" }
 }
 
+// Immediate responses never fire the deadline; the timer port still has to be
+// present because the bridge never reaches for ambient global timers.
+const PASSIVE_TIMERS = {
+    setTimer: () => ({}),
+    clearTimer: () => {},
+}
+
 function bridgeWith(response: OwnedRpcResponse | undefined): {
     bridge: ReturnType<BridgeModule["createRpcBridge"]>
     calls: RpcTransportRequest[]
 } {
     const fixture = recordingTransport(() => response as OwnedRpcResponse)
-    return { bridge: bridgeModule.createRpcBridge({ transport: fixture.transport }), calls: fixture.calls }
+    return {
+        bridge: bridgeModule.createRpcBridge({ transport: fixture.transport, timers: PASSIVE_TIMERS }),
+        calls: fixture.calls,
+    }
 }
 
 // Boundary kind (R-0003): contract guardrail for the CQRS split (R-0011). The
@@ -572,7 +582,7 @@ test("transport rejections propagate through the bridge unchanged", async () => 
             throw new Error("transport offline")
         },
     }
-    const bridge = bridgeModule.createRpcBridge({ transport })
+    const bridge = bridgeModule.createRpcBridge({ transport, timers: PASSIVE_TIMERS })
 
     // Act
     const failure = await bridge.query.loop("/repo").catch((error: unknown) => error)
@@ -580,6 +590,215 @@ test("transport rejections propagate through the bridge unchanged", async () => 
     // Assert
     assert.ok(failure instanceof Error)
     assert.equal(failure.message, "transport offline")
+})
+
+test("the bridge rejects options without a timer port", () => {
+    // Arrange
+    const { transport } = recordingTransport(() => success(undefined))
+    const options = { transport }
+
+    // Act
+    const failure = bridgeFailure(options)
+
+    // Assert
+    assert.equal(failure, "fleet RPC bridge requires timers with setTimer() and clearTimer()")
+})
+
+test("the bridge rejects an incomplete timer port", () => {
+    // Arrange
+    const { transport } = recordingTransport(() => success(undefined))
+    const options = { transport, timers: { setTimer: () => undefined } }
+
+    // Act
+    const failure = bridgeFailure(options)
+
+    // Assert
+    assert.equal(failure, "fleet RPC bridge requires timers with setTimer() and clearTimer()")
+})
+
+// Boundary kind (R-0003): collaboration tests for the owned transport port.
+// They pin that a stopped engine always ends in one actionable message instead
+// of leaving the panel to the host's opaque request timeout.
+function manualTimers() {
+    const scheduled: Array<{ run: () => void; ms: number; cleared: boolean }> = []
+    return {
+        scheduled,
+        timers: {
+            setTimer(run: () => void, ms: number) {
+                const entry = { run, ms, cleared: false }
+                scheduled.push(entry)
+                return entry
+            },
+            clearTimer(handle: unknown) {
+                ;(handle as { cleared: boolean }).cleared = true
+            },
+        },
+    }
+}
+
+function hangingTransport(): RpcTransport {
+    return {
+        send() {
+            return new Promise<OwnedRpcResponse>(() => {})
+        },
+    }
+}
+
+test("a query deadline stops a hanging transport with an actionable message", async () => {
+    // Arrange
+    const { scheduled, timers } = manualTimers()
+    const bridge = bridgeModule.createRpcBridge({
+        transport: hangingTransport(),
+        timeoutMs: 2_000,
+        timers,
+    })
+    const pending = bridge.query.call("/repo", "board_tasks", {})
+
+    // Act
+    assert.equal(scheduled.length, 1)
+    scheduled[0]?.run()
+    const failure = await pending.catch((error: unknown) => error)
+
+    // Assert
+    assert.ok(failure instanceof Error)
+    assert.equal(
+        failure.message,
+        'Fleet request "call board_tasks" did not finish within 2 seconds, so it was stopped. ' +
+            "Choose Retry. If this keeps happening, restart OpenCode so the Fleet engine can restart.",
+    )
+    assert.equal(scheduled[0]?.ms, 2_000)
+    assert.equal(scheduled[0]?.cleared, true)
+})
+
+test("queries use the short bounded deadline by default", async () => {
+    // Arrange
+    const { scheduled, timers } = manualTimers()
+    const bridge = bridgeModule.createRpcBridge({ transport: hangingTransport(), timers })
+    const pending = bridge.query.ping("/repo")
+
+    // Act
+    scheduled[0]?.run()
+    const failure = await pending.catch((error: unknown) => error)
+
+    // Assert
+    assert.equal(scheduled[0]?.ms, 30_000)
+    assert.match(String((failure as Error).message), /within 30 seconds/)
+})
+
+test("commands use the long bounded deadline for git and network work", async () => {
+    // Arrange
+    const { scheduled, timers } = manualTimers()
+    const bridge = bridgeModule.createRpcBridge({ transport: hangingTransport(), timers })
+    const pending = bridge.command.call("/repo", "integrate", {})
+
+    // Act
+    scheduled[0]?.run()
+    const failure = await pending.catch((error: unknown) => error)
+
+    // Assert
+    assert.equal(scheduled[0]?.ms, 620_000)
+    assert.match(String((failure as Error).message), /within 620 seconds/)
+})
+
+test("lifecycle commands use the short deadline so opening the panel never waits for a stalled startup", async () => {
+    // Arrange
+    const { scheduled, timers } = manualTimers()
+    const bridge = bridgeModule.createRpcBridge({ transport: hangingTransport(), timers })
+    const pending = bridge.command.ensure("/repo")
+
+    // Act
+    scheduled[0]?.run()
+    const failure = await pending.catch((error: unknown) => error)
+
+    // Assert
+    assert.equal(scheduled[0]?.ms, 30_000)
+    assert.match(String((failure as Error).message), /within 30 seconds/)
+})
+
+test("a timeout error body is translated instead of surfaced verbatim", async () => {
+    // Arrange
+    const { bridge } = bridgeWith({ ok: false, status: 500, json: { error: "timeout" }, text: "" })
+
+    // Act
+    const failure = await bridge.query.loop("/repo").catch((error: unknown) => error)
+
+    // Assert
+    assert.ok(failure instanceof Error)
+    assert.equal(
+        failure.message,
+        'Fleet request "loop" did not finish within 30 seconds, so it was stopped. ' +
+            "Choose Retry. If this keeps happening, restart OpenCode so the Fleet engine can restart.",
+    )
+})
+
+test("a host timeout response is translated instead of shown verbatim", async () => {
+    // Arrange
+    const transport: RpcTransport = {
+        async send() {
+            throw new Error("POST /api/rpc/oc-fleet/call?location%5Bdirectory%5D=%2Frepo: timeout")
+        },
+    }
+    const bridge = bridgeModule.createRpcBridge({ transport, timeoutMs: 2_000, timers: PASSIVE_TIMERS })
+
+    // Act
+    const failure = await bridge.query.loop("/repo").catch((error: unknown) => error)
+
+    // Assert
+    assert.ok(failure instanceof Error)
+    assert.match(failure.message, /^Fleet request "loop" did not finish within 2 seconds/)
+    assert.equal(failure.message.includes("/api/rpc/"), false)
+})
+
+test("a non-error host timeout is translated into an actionable error", async () => {
+    // Arrange
+    const transport: RpcTransport = {
+        async send() {
+            throw "timeout"
+        },
+    }
+    const bridge = bridgeModule.createRpcBridge({ transport, timeoutMs: 2_000, timers: PASSIVE_TIMERS })
+
+    // Act
+    const failure = await bridge.query.loop("/repo").catch((error: unknown) => error)
+
+    // Assert
+    assert.ok(failure instanceof Error)
+    assert.match(failure.message, /^Fleet request "loop" did not finish within 2 seconds/)
+})
+
+test("a non-error transport failure that is not a timeout keeps its text", async () => {
+    // Arrange
+    const transport: RpcTransport = {
+        async send() {
+            throw "transport offline"
+        },
+    }
+    const bridge = bridgeModule.createRpcBridge({ transport, timers: PASSIVE_TIMERS })
+
+    // Act
+    const failure = await bridge.query.loop("/repo").catch((error: unknown) => error)
+
+    // Assert
+    assert.ok(failure instanceof Error)
+    assert.equal(failure.message, "transport offline")
+})
+
+test("an engine timeout keeps its already actionable message", async () => {
+    // Arrange
+    const message = "oc-fleet engine timed out on status after 10s; the engine was restarted, retry"
+    const transport: RpcTransport = {
+        async send() {
+            throw new Error(message)
+        },
+    }
+    const bridge = bridgeModule.createRpcBridge({ transport, timers: PASSIVE_TIMERS })
+
+    // Act
+    const failure = await bridge.query.loop("/repo").catch((error: unknown) => error)
+
+    // Assert
+    assert.ok(failure instanceof Error)
+    assert.equal(failure.message, message)
 })
 
 test("unknown query methods are rejected by name", () => {

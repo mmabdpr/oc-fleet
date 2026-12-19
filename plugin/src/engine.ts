@@ -11,6 +11,7 @@ type EngineResponse =
     { id: string | null; result: unknown } | { id: string | null; error: { message: string; code?: string } }
 
 type Pending = {
+    method: string
     resolve: (value: unknown) => void
     reject: (error: Error) => void
     timer: ReturnType<typeof setTimeout>
@@ -35,7 +36,10 @@ export type EngineClientOptions = {
     ports: EnginePorts
     engineCommand?: () => EngineCommand | null
     statMtime?: EngineStat
+    /** Overrides every method budget; intended for tests and unusual deployments. */
     requestTimeoutMs?: number
+    readTimeoutMs?: number
+    longTimeoutMs?: number
     idleStopMs?: number
 }
 
@@ -97,6 +101,64 @@ const IDLE_STOP_MS = 10 * 60_000
 export const ENGINE_INGEST_TIMEOUT_MS = 1_000
 export const ENGINE_PROTOCOL = 12
 export const ENGINE_VERSION = "0.8.1"
+/** Deadline for ordinary engine reads; normal board calls answer in milliseconds. */
+export const ENGINE_READ_TIMEOUT_MS = 10_000
+/** Ceiling for methods that do real git, network, or process work. */
+export const ENGINE_LONG_TIMEOUT_MS = 10 * 60_000
+
+// Methods that can legitimately run for a long time. Everything else is a
+// short read whose deadline keeps a stalled engine from hanging the GUI for
+// ten minutes. Both budgets remain bounded; neither relies on the host request
+// timeout.
+const LONG_METHODS = new Set([
+    "claim",
+    "claim_next",
+    "deliver",
+    "delivery",
+    "delivery_review",
+    "export",
+    "finish",
+    "gc",
+    "import",
+    "integrate",
+    "merge_pr",
+    "quota",
+    "sync_now",
+    "sync_plan",
+    "tool",
+])
+
+/** A bounded engine request that expired; the child is stopped so a retry respawns it. */
+export class EngineTimeoutError extends Error {
+    readonly code = "engine_timeout"
+    readonly method: string
+    readonly timeoutMs: number
+
+    constructor(method: string, timeoutMs: number, restarted: boolean) {
+        const action = restarted
+            ? "the engine was stopped and will restart on retry"
+            : "a long request is still running, retry when it finishes"
+        super(`oc-fleet engine timed out on ${method} after ${formatDeadline(timeoutMs)}; ${action}`)
+        this.name = "EngineTimeoutError"
+        this.method = method
+        this.timeoutMs = timeoutMs
+    }
+}
+
+export function isEngineTimeout(error: unknown): error is EngineTimeoutError {
+    if (typeof error !== "object" || error === null) {
+        return false
+    }
+    const value = error as { code?: unknown; message?: unknown }
+    return (
+        value.code === "engine_timeout" ||
+        (typeof value.message === "string" && value.message.includes("oc-fleet engine timed out on"))
+    )
+}
+
+function formatDeadline(timeoutMs: number): string {
+    return timeoutMs >= 1_000 ? `${Math.round(timeoutMs / 1_000)}s` : `${timeoutMs}ms`
+}
 
 export type EnginePing = {
     ok: boolean
@@ -128,7 +190,9 @@ export class EngineClient {
     private readonly spawnProcess: EngineSpawn
     private readonly engineCommand: () => EngineCommand | null
     private readonly statMtime: EngineStat
-    private readonly requestTimeoutMs: number
+    private readonly requestTimeoutMs: number | null
+    private readonly readTimeoutMs: number
+    private readonly longTimeoutMs: number
     private readonly idleStopMs: number
     private lastRoot: string
     private child: EngineProcess | null = null
@@ -154,7 +218,9 @@ export class EngineClient {
         this.engineCommand = options.engineCommand ?? (() => resolveEngine({ environment: this.environment }))
         this.statMtime = options.statMtime ?? this.environment.statMtime
         this.buildId = engineBuildId(this.engineCommand(), this.statMtime)
-        this.requestTimeoutMs = options.requestTimeoutMs ?? 600_000
+        this.requestTimeoutMs = options.requestTimeoutMs ?? null
+        this.readTimeoutMs = options.readTimeoutMs ?? ENGINE_READ_TIMEOUT_MS
+        this.longTimeoutMs = options.longTimeoutMs ?? ENGINE_LONG_TIMEOUT_MS
         this.idleStopMs = options.idleStopMs ?? IDLE_STOP_MS
     }
 
@@ -197,13 +263,32 @@ export class EngineClient {
 
         const id = `req-${++this.sequence}`
         const payload = `${JSON.stringify({ id, method, params: { ...params, root } })}\n`
+        const timeoutMs = this.deadlineFor(method)
         return await new Promise<T>((resolve, reject) => {
             const timer = setTimeout(() => {
+                const item = this.pending.get(id) as Pending
+                // A long request already in flight explains the wait; keep it
+                // alive instead of killing work that may be about to finish.
+                const busyWithLong = [...this.pending.values()].some(
+                    (entry) => entry !== item && LONG_METHODS.has(entry.method),
+                )
+                this.log("engine_timeout", {
+                    method,
+                    timeout_ms: timeoutMs,
+                    pending: this.pending.size,
+                    restart: !busyWithLong,
+                })
                 this.pending.delete(id)
-                reject(new Error(`oc-fleet engine timed out on ${method}`))
-            }, this.requestTimeoutMs)
+                if (!busyWithLong) {
+                    // A stuck short request means the child is not making
+                    // progress; stop it so the next request spawns a fresh one.
+                    this.stop("timeout")
+                }
+                reject(new EngineTimeoutError(method, timeoutMs, !busyWithLong))
+            }, timeoutMs)
 
             this.pending.set(id, {
+                method,
                 resolve: (value) => resolve(value as T),
                 reject,
                 timer,
@@ -220,6 +305,13 @@ export class EngineClient {
                 }
             })
         })
+    }
+
+    private deadlineFor(method: string): number {
+        if (this.requestTimeoutMs !== null) {
+            return this.requestTimeoutMs
+        }
+        return LONG_METHODS.has(method) ? this.longTimeoutMs : this.readTimeoutMs
     }
 
     async ping(root: string = this.root): Promise<EnginePing> {
