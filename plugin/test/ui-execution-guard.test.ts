@@ -4,6 +4,7 @@ import test from "node:test"
 import { fileURLToPath } from "node:url"
 import { launchChromeGuiHost } from "./e2e/harness/chrome-host.ts"
 import {
+    createRuntimeIsolationVerifier,
     UI_ISOLATION_PROOF_ENV,
     UI_ISOLATION_RUN_ENV,
     type IsolationVerifier,
@@ -102,6 +103,40 @@ test("the permit guard is an explicit no-op for an injected terminal double", ()
 
     // Assert
     assert.equal(decision, undefined)
+})
+
+test("the browser composition root refuses a self-issued vm proof on a bare-metal host before resolving an executable", async () => {
+    // Arrange
+    const env = {
+        [UI_ISOLATION_ENV]: "vm",
+        [UI_ISOLATION_PROOF_ENV]: "/guest/run-1/isolation/proof.json",
+        [UI_ISOLATION_RUN_ENV]: "run-1",
+    }
+    const guard = createUiExecutionGuard(
+        env,
+        createRuntimeIsolationVerifier({
+            env,
+            cwd: "/guest/run-1/repo/plugin",
+            readProof: { read: () => JSON.stringify({ marker: "vm", run: "run-1", repo: "/guest/run-1/repo" }) },
+            probe: { virtualization: () => null },
+        }),
+    )
+    let resolved = false
+
+    // Act
+    const launch = launchChromeGuiHost({
+        uiExecutionGuard: guard,
+        platform: "win32",
+        env: {},
+        exists: () => {
+            resolved = true
+            return false
+        },
+    })
+
+    // Assert
+    await assert.rejects(launch, HostUiIsolationUnverifiedError)
+    assert.equal(resolved, false)
 })
 
 test("the browser composition root refuses an unverified vm marker before resolving an executable", async () => {
@@ -212,7 +247,10 @@ test("the default terminal adapters keep the environment guard, not the permit d
     const resolved = resolveTerminalAdapters(adapters)
 
     // Assert
+    assert.ok(resolved.uiExecutionGuard)
+    assert.equal(typeof resolved.uiExecutionGuard.assertAllowed, "function")
     assert.notEqual(resolved.uiExecutionGuard, permitUiExecutionGuard)
+    assert.notEqual(resolved.uiExecutionGuard.assertAllowed, permitUiExecutionGuard.assertAllowed)
 })
 
 test("the runtime verifier runs before the composition root resolves an executable", async () => {

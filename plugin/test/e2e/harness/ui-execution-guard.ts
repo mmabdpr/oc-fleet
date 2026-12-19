@@ -17,6 +17,7 @@ import {
     createRuntimeIsolationVerifier,
     ISOLATION_MARKERS,
     readIsolationProofFile,
+    systemVirtualizationProbe,
     type IsolationMarker,
     type IsolationVerifier,
 } from "./runtime-isolation.ts"
@@ -92,7 +93,12 @@ export function createEnvironmentUiExecutionGuard(
 ): UiExecutionGuard {
     return createUiExecutionGuard(
         env,
-        createRuntimeIsolationVerifier({ env, cwd: process.cwd(), readProof: { read: readIsolationProofFile } }),
+        createRuntimeIsolationVerifier({
+            env,
+            cwd: process.cwd(),
+            readProof: { read: readIsolationProofFile },
+            probe: systemVirtualizationProbe,
+        }),
     )
 }
 

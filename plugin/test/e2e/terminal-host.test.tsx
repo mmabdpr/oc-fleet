@@ -155,7 +155,10 @@ describe("terminal host orchestration (collaboration tests)", () => {
         // Assert
         expect(resolved.spawnProcess).toBe(spawnNodePtyProcess)
         expect(resolved.createScreen).toBe(createTerminalScreen)
+        expect(resolved.uiExecutionGuard).toBeDefined()
+        expect(typeof resolved.uiExecutionGuard.assertAllowed).toBe("function")
         expect(resolved.uiExecutionGuard).not.toBe(permitUiExecutionGuard)
+        expect(resolved.uiExecutionGuard.assertAllowed).not.toBe(permitUiExecutionGuard.assertAllowed)
     })
 
     it("launches the Bun fixture with terminal environment and viewport size", async () => {
