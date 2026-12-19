@@ -202,6 +202,22 @@ def make_config(tmp_path: Path, **overrides) -> UiVmConfig:
     return UiVmConfig(**values)
 
 
+def exercise_driver_lifecycle(driver: object) -> CommandResult:
+    """Run the provision-to-teardown contract as one scenario act."""
+    driver.provision()
+    driver.start()
+    driver.wait_until_ready()
+    result = driver.exec(["true"])
+    driver.destroy()
+    driver.destroy()
+    return result
+
+
+def copy_tree(source: Path, target: Path) -> None:
+    """Copy a directory through the tar boundary as one scenario act."""
+    extract_tar(tar_directory(source), target)
+
+
 class DriverContract:
     """Semantic contract every VmDriver implementation must satisfy."""
 
@@ -236,12 +252,7 @@ class DriverContract:
         driver = self.make_driver()
 
         # Act
-        driver.provision()
-        driver.start()
-        driver.wait_until_ready()
-        result = driver.exec(["true"])
-        driver.destroy()
-        driver.destroy()
+        result = exercise_driver_lifecycle(driver)
 
         # Assert
         self.assertTrue(result.succeeded)
@@ -343,8 +354,7 @@ class ArchiveTests(unittest.TestCase):
             (source / "file.txt").write_text("content", encoding="utf-8")
 
             # Act
-            payload = tar_directory(source)
-            extract_tar(payload, target)
+            copy_tree(source, target)
 
             # Assert
             self.assertEqual((target / "file.txt").read_text(encoding="utf-8"), "content")
@@ -444,12 +454,7 @@ class ParallelsDriverContractTests(DriverContract, unittest.TestCase):
         driver = ParallelsDriver(commands, base_vm="base", vm_name="run-vm")
 
         # Act
-        driver.provision()
-        driver.start()
-        driver.wait_until_ready()
-        result = driver.exec(["true"])
-        driver.destroy()
-        driver.destroy()
+        result = exercise_driver_lifecycle(driver)
 
         # Assert
         self.assertTrue(result.succeeded)
@@ -508,20 +513,30 @@ class ParallelsDriverTests(unittest.TestCase):
         self.assertFalse(status.available)
         self.assertIn("prlctl", status.detail)
 
-    def test_provisions_and_starts_a_named_clone(self) -> None:
+    def test_provisions_a_named_clone(self) -> None:
         # Arrange
         commands = ScriptedCommandRunner()
         driver = self.make_driver(commands)
 
         # Act
         driver.provision()
-        driver.start()
 
         # Assert
         self.assertEqual(
             commands.commands_for(["prlctl", "clone"])[0].argv,
             ("prlctl", "clone", "base", "--name", "run-vm"),
         )
+
+    def test_starts_the_disposable_clone(self) -> None:
+        # Arrange
+        commands = ScriptedCommandRunner()
+        driver = self.make_driver(commands)
+        driver.provision()
+
+        # Act
+        driver.start()
+
+        # Assert
         self.assertEqual(commands.commands_for(["prlctl", "start"])[0].argv, ("prlctl", "start", "run-vm"))
 
     def test_exec_wraps_cwd_and_environment_for_the_current_guest_user(self) -> None:
@@ -738,17 +753,26 @@ class QemuDriverTests(unittest.TestCase):
         self.assertFalse(status.available)
         self.assertIn("SSH key", status.detail)
 
-    def test_provisions_an_overlay_and_boots_a_headless_ssh_forward(self) -> None:
+    def test_provisions_an_overlay(self) -> None:
         # Arrange
         driver = self.make_driver()
 
         # Act
         driver.provision()
-        driver.start()
 
         # Assert
         create = self.commands.commands_for(["qemu-img", "create"])[0].argv
         self.assertEqual(create[-1], str(self.root / "overlay.qcow2"))
+
+    def test_boots_a_headless_ssh_forward(self) -> None:
+        # Arrange
+        driver = self.make_driver()
+        driver.provision()
+
+        # Act
+        driver.start()
+
+        # Assert
         boot = self.commands.commands_for(["qemu-system-aarch64", "-name"])[0].argv
         self.assertIn("hostfwd=tcp:127.0.0.1:2222-:22", " ".join(boot))
         self.assertIn("-daemonize", boot)
@@ -781,24 +805,33 @@ class QemuDriverTests(unittest.TestCase):
             "sh -c 'cd /repo/plugin && exec \"$@\"' oc-fleet-ui env OC_FLEET_UI_ISOLATION=vm npm run test:e2e",
         )
 
-    def test_copy_in_and_out_use_tar_over_ssh(self) -> None:
+    def test_copy_in_streams_a_tar_archive_over_ssh(self) -> None:
         # Arrange
         driver = self.make_driver()
         driver.provision()
         source = self.root / "source"
         source.mkdir()
         (source / "file.txt").write_text("payload", encoding="utf-8")
-        target = self.root / "evidence"
 
         # Act
         driver.copy_in(source, "/tmp/repo")
+
+        # Assert
+        copy_in = self.commands.commands_for(["ssh"])[-1]
+        self.assertIn("tar -C /tmp/repo -x -f -", copy_in.argv[-1])
+        self.assertIn(b"file.txt", copy_in.stdin or b"")
+
+    def test_copy_out_extracts_the_guest_tree(self) -> None:
+        # Arrange
+        driver = self.make_driver()
+        driver.provision()
+        target = self.root / "evidence"
         self.commands.when(["ssh"], stdout=_tar_with_file("evidence.txt", "captured"))
+
+        # Act
         driver.copy_out("/tmp/repo/evidence", target)
 
         # Assert
-        copy_in = self.commands.commands_for(["ssh"])[-2]
-        self.assertIn("tar -C /tmp/repo -x -f -", copy_in.argv[-1])
-        self.assertIn(b"file.txt", copy_in.stdin or b"")
         self.assertEqual((target / "evidence.txt").read_text(encoding="utf-8"), "captured")
 
     def test_destroy_stops_the_pid_and_removes_the_overlay(self) -> None:
