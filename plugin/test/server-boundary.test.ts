@@ -2,8 +2,9 @@
 // separation. The RPC surface classifies each method as a query, a command, or
 // the generic engine bridge. Tool tests use the boundary harness (fake host and
 // injected engine/session/storage ports) to prove query tools mutate neither the
-// board, sessions, nor host storage and command tools route through the engine's
-// command dispatch. Engine-internal query effects (for example the quota cache
+// board, sessions, nor host storage and command tools reach their command path:
+// the engine's command dispatch or, for the host-session model tools, owned
+// plugin ports. Engine-internal query effects (for example the quota cache
 // that `fleet_quota` asks the engine to write) are not observable through the
 // plugin's ports and are therefore outside this contract.
 import assert from "node:assert/strict"
@@ -32,9 +33,12 @@ const RPC_KINDS = {
 // write is engine-internal and not observable through the plugin's ports.
 // `fleet_tick` is a read despite its name: the tool asks the engine for a tick
 // decision through `loop_preflight`; the tick command itself is the `tick` RPC.
+// `fleet_models` reads the host loop session and the persisted model marker
+// through owned plugin ports, never through the engine dispatcher.
 const QUERY_TOOLS = [
     "fleet_board",
     "fleet_status",
+    "fleet_models",
     "fleet_tick",
     "fleet_context",
     "fleet_list",
@@ -56,12 +60,14 @@ const QUERY_TOOLS = [
 ] as const
 
 // Tools that can mutate. `fleet_pause` and `fleet_resume` use the engine loop
-// commands; every other command tool goes through the engine tool dispatcher.
+// commands; `fleet_model_recover` mutates host sessions through owned plugin
+// ports; every other command tool goes through the engine tool dispatcher.
 // `fleet_assume` is mixed: list mode reads, the default mode records.
 const COMMAND_TOOLS = [
     "fleet_init",
     "fleet_pause",
     "fleet_resume",
+    "fleet_model_recover",
     "fleet_add",
     "fleet_claim_next",
     "fleet_claim",
@@ -193,13 +199,15 @@ function engineMethod(tool: string): string {
 }
 
 // Tools reached through the generic tool dispatcher, whose engine method must
-// belong to the expected independent set. `fleet_tick`, `fleet_pause`, and
-// `fleet_resume` call dedicated loop methods instead and are covered by their
-// own engineCalls assertions.
+// belong to the expected independent set. The loop tools and the host-session
+// model tools call dedicated plugin ports instead and are covered by their own
+// engineCalls assertions.
+const PLUGIN_PATH_TOOLS = new Set(["fleet_tick", "fleet_pause", "fleet_resume", "fleet_models", "fleet_model_recover"])
+
 function mismatchedEngineMethods(tools: readonly string[], expected: "query" | "command"): string[] {
     const expectedMethods = expected === "query" ? ENGINE_QUERY_METHODS : ENGINE_COMMAND_METHODS
     return tools
-        .filter((name) => name !== "fleet_tick" && name !== "fleet_pause" && name !== "fleet_resume")
+        .filter((name) => !PLUGIN_PATH_TOOLS.has(name))
         .map(engineMethod)
         .filter((method) => !expectedMethods.has(method))
 }
@@ -427,7 +435,7 @@ test("a tool moved into the wrong table is rejected by the independent engine cl
 // ---------------------------------------------------------------------------
 
 for (const name of QUERY_TOOLS) {
-    test(`query tool ${name} touches only the engine query path`, async () => {
+    test(`query tool ${name} touches only the query path`, async () => {
         // Arrange
         const h = await harness()
         const board = createEngineBoard()
@@ -447,6 +455,12 @@ for (const name of QUERY_TOOLS) {
                     ["loop_preflight"],
                 )
                 assert.deepEqual(JSON.parse(result.content), { action: "proceed", paused: false })
+            } else if (name === "fleet_models") {
+                const status = JSON.parse(result.content) as Record<string, unknown>
+                assert.deepEqual(h.engineCalls, [])
+                assert.equal(status.state, "unknown")
+                assert.equal(status.matches, false)
+                assert.match(String(status.next_step), /run fleet_tick/)
             } else {
                 const method = name.slice("fleet_".length)
                 assert.deepEqual(
@@ -491,7 +505,7 @@ test("fleet_assume list mode reads assumptions without mutating", async () => {
 // ---------------------------------------------------------------------------
 
 for (const name of COMMAND_TOOLS) {
-    test(`command tool ${name} routes through the engine command path`, async () => {
+    test(`command tool ${name} routes through a command path`, async () => {
         // Arrange
         const h = await harness()
         const board = createEngineBoard()
@@ -561,6 +575,12 @@ for (const name of COMMAND_TOOLS) {
                     },
                 ])
                 assert.deepEqual(JSON.parse(result.content), { command: "attach_file" })
+            } else if (name === "fleet_model_recover") {
+                const recovery = JSON.parse(result.content) as Record<string, unknown>
+                assert.deepEqual(h.engineCalls, [])
+                assert.equal(recovery.action, "no-live-session")
+                assert.equal(recovery.agents_applied, true)
+                assert.equal(h.agentModels.size, 5)
             } else {
                 const method = name.slice("fleet_".length)
                 assert.deepEqual(
