@@ -61,6 +61,31 @@ agent prompts stay model-free, and a missing or invalid `agent_models` entry
 fails the next tick with a clear configuration error instead of falling back to
 the host default.
 
+#### Model changes and recovery
+
+Editing `agent_models` takes effect for newly placed sessions. An already
+running loop session keeps the model it was created with until recovery runs.
+Two built-in tools handle the change without reinstalling the plugin or
+restarting OpenCode:
+
+- `fleet_models` reports the live loop model, the configured loop model,
+  whether they match, and the exact next step. It is read-only.
+- `fleet_model_recover` reapplies the configured `fleet`, `worker`, `verifier`,
+  and `scout` agent models and moves the live loop onto the configured
+  `fleet-loop` model.
+
+When the host exposes a session model API, recovery retargets the running loop
+session in place. Otherwise it creates one replacement with the configured loop
+model, moves loop tracking to it, and archives the previous session. The board,
+checkpoints, rules, and configuration live in the project's `.fleet` data and
+are not touched. Recovery is idempotent and safe under concurrent calls:
+concurrent invocations share one in-flight recovery, a matching loop is a no-op,
+and a retirement failure is reported with the replacement session still
+tracked. If the host cannot reapply an agent definition without a reload, the
+result reports `reload_required` with the reload step instead of silently
+keeping the old model. A missing or invalid `agent_models` entry fails closed
+before any session change; the fleet never falls back to the host default.
+
 After installing, confirm that the active local installation matches the
 checkout you built from:
 

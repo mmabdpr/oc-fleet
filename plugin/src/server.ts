@@ -13,7 +13,15 @@ import {
 } from "./loop-policy.ts"
 import type { LoopDecision } from "./loop-policy.ts"
 import { createSessionAttachmentSource, createSessionClient, nodeClock, nodeEnginePorts, nodeIds } from "./ports.ts"
-import type { EngineClock, PluginFilesystem, PluginIds, SessionForm, SessionHost, SessionRecord } from "./ports.ts"
+import type {
+    EngineClock,
+    PluginFilesystem,
+    PluginIds,
+    SessionForm,
+    SessionHost,
+    SessionModel,
+    SessionRecord,
+} from "./ports.ts"
 import {
     LOOP_AGENT,
     LOOP_PARENT_KEY,
@@ -22,18 +30,30 @@ import {
     FORCE_TICK_PROMPT,
     TICK_PROMPT,
     applyAgentModels,
+    describeLoopModel,
     ensureLoopSession,
     isLoopParentEligible,
+    loopModelMarkerKey,
     loopParentKey,
     loopSessionArchiveFailure,
     loopSessionKey,
     migrateLoopSession,
+    parseAppliedModel,
     pickLoopParent,
+    recoverLoopModel,
     resolveAgentModels,
     selectLoopParent,
+    serializeAppliedModel,
 } from "./loop-session.ts"
 import { FleetRpc } from "./rpc.ts"
-import type { AgentModelEditor, LoopSessionDeps } from "./loop-session.ts"
+import type {
+    AgentModelEditor,
+    AgentModelRouting,
+    LoopModelRecoveryDeps,
+    LoopModelRecoveryResult,
+    LoopModelStatusDeps,
+    LoopSessionDeps,
+} from "./loop-session.ts"
 import { loadPluginVersion, withPluginVersion } from "./version.ts"
 
 type JsonObject = Record<string, unknown>
@@ -344,8 +364,16 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         } else {
             await session.remove(sessionID).catch(() => undefined)
         }
-        loopSessions.delete(projectRoot)
-        await ctx.storage.remove(sessionKeyFor(projectRoot)).catch(() => undefined)
+        // Only disconnect tracking that still points at the retired session. A
+        // replacement created before the old session is retired keeps its own
+        // tracking entry instead of being forgotten here.
+        if (loopSessions.get(projectRoot) === sessionID) {
+            loopSessions.delete(projectRoot)
+        }
+        const stored = await getStorageString(sessionKeyFor(projectRoot)).catch(() => undefined)
+        if (stored === sessionID) {
+            await ctx.storage.remove(sessionKeyFor(projectRoot)).catch(() => undefined)
+        }
         const legacy = await ctx.storage.get(LOOP_SESSION_KEY).catch(() => undefined)
         if (legacy === sessionID) {
             await ctx.storage.remove(LOOP_SESSION_KEY).catch(() => undefined)
@@ -354,6 +382,23 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             .engine(projectRoot)
             .call("loop_reset", {}, projectRoot)
             .catch(() => undefined)
+    }
+
+    // The persisted marker records the model the loop was last placed on when
+    // the host does not report a live session model. It never replaces config.
+    const readAppliedModel = async (projectRoot: string): Promise<SessionModel | undefined> =>
+        parseAppliedModel(await getStorageString(loopModelMarkerKey(projectRoot)).catch(() => undefined))
+
+    const rememberAppliedModel = async (projectRoot: string, model: SessionModel): Promise<void> => {
+        await ctx.storage.set(loopModelMarkerKey(projectRoot), serializeAppliedModel(model))
+    }
+
+    const resolveRouting = (projectRoot: string): AgentModelRouting => resolveAgentModels(deps.config(projectRoot))
+
+    const applyRouting = async (routing: AgentModelRouting): Promise<void> => {
+        await ctx.agent.transform((editor) => {
+            applyAgentModels(editor, routing)
+        })
     }
 
     const contextTokens = async (sessionID: string): Promise<number | null> => {
@@ -562,12 +607,62 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         archiveSession: async (sessionID) => {
             await session.update(sessionID, { archived: true })
         },
-        resolveModel: (projectRoot) => resolveAgentModels(deps.config(projectRoot))["fleet-loop"],
+        resolveModel: (projectRoot) => resolveRouting(projectRoot)["fleet-loop"],
+        createSession: (input) => session.create(input),
+        rememberAppliedModel: rememberAppliedModel,
+        logError: (message) => {
+            deps.console.error(message)
+        },
+    }
+
+    // Status reads only these ports. Recovery adds the write ports below, so a
+    // status query has no way to retarget, create, archive, or rewrite tracking.
+    const loopModelStatusDeps: LoopModelStatusDeps = {
+        resolveRouting: resolveRouting,
+        liveSession: (projectRoot) => loopSessions.get(projectRoot),
+        readSessionKey: (projectRoot) => getStorageString(sessionKeyFor(projectRoot)),
+        readLegacySessionKey: () => getStorageString(LOOP_SESSION_KEY),
+        sessionInfo: getSessionInfo,
+        readAppliedModel: readAppliedModel,
+        retargetSupported: () => typeof ctx.session.setModel === "function",
+    }
+
+    const loopModelRecoveryDeps: LoopModelRecoveryDeps = {
+        ...loopModelStatusDeps,
+        retargetModel: (sessionID, model) => session.retargetModel!(sessionID, model),
+        applyAgentModels: applyRouting,
+        resolveParent: resolveLoopParent,
+        rememberSession: rememberSession,
+        prepareSession: prepareLoopSession,
+        retireSession: async (projectRoot, sessionID) => {
+            await retireSession(projectRoot, sessionID, true)
+        },
+        archiveSession: async (sessionID) => {
+            await session.update(sessionID, { archived: true })
+        },
+        rememberAppliedModel: rememberAppliedModel,
         createSession: (input) => session.create(input),
         logError: (message) => {
             deps.console.error(message)
         },
     }
+
+    // One recovery per project root at a time. Concurrent tool calls share the
+    // in-flight promise, so a second call cannot create a duplicate session.
+    const modelRecoveryByRoot = new Map<string, Promise<LoopModelRecoveryResult>>()
+    const recoverModelsFor = (projectRoot: string, parentSessionID?: string): Promise<LoopModelRecoveryResult> => {
+        const running = modelRecoveryByRoot.get(projectRoot)
+        if (running) {
+            return running
+        }
+        const recovery = recoverLoopModel(projectRoot, parentSessionID, loopModelRecoveryDeps).finally(() => {
+            modelRecoveryByRoot.delete(projectRoot)
+        })
+        modelRecoveryByRoot.set(projectRoot, recovery)
+        return recovery
+    }
+
+    const loopModelStatusFor = (projectRoot: string) => describeLoopModel(projectRoot, loopModelStatusDeps)
 
     const ensureLoopSessionFor = (projectRoot: string, parentSessionID?: string): Promise<string> =>
         ensureLoopSession(projectRoot, parentSessionID, loopSessionDeps)
@@ -1210,6 +1305,30 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 })
                 return { content }
             }
+            if (name === "fleet_models") {
+                const content = JSON.stringify(await loopModelStatusFor(projectRoot))
+                loading(projectRoot, "tool_end", {
+                    method: name,
+                    session: requestSession,
+                    ok: true,
+                    duration_ms: deps.clock.now() - started,
+                    content_chars: content.length,
+                })
+                return { content }
+            }
+            if (name === "fleet_model_recover") {
+                const result = await recoverModelsFor(projectRoot, requestSession)
+                const content = JSON.stringify(result)
+                loading(projectRoot, "tool_end", {
+                    method: name,
+                    session: requestSession,
+                    ok: result.ok,
+                    duration_ms: deps.clock.now() - started,
+                    content_chars: content.length,
+                    ...(result.ok ? {} : { error: result.error ?? result.action }),
+                })
+                return { content }
+            }
             if (name === "fleet_capture_attachment") {
                 const taskId = typeof params.id === "string" ? params.id : ""
                 const reference = typeof params.reference === "string" ? params.reference : undefined
@@ -1315,6 +1434,22 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             description: "Read fleet counts, capacity, in-flight work, reviews, and whether a tick is needed.",
             input: schema({}),
             execute: runTool("fleet_status"),
+        })
+
+        editor.add({
+            name: "fleet_models",
+            description:
+                "Report the live loop session model, whether it matches the configured agent models, and the exact recovery step.",
+            input: schema({}),
+            execute: runTool("fleet_models"),
+        })
+
+        editor.add({
+            name: "fleet_model_recover",
+            description:
+                "Apply the configured agent models and retarget or safely replace the live loop session without restarting the host.",
+            input: schema({}),
+            execute: runTool("fleet_model_recover"),
         })
 
         editor.add({

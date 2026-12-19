@@ -8,19 +8,38 @@ import {
     LOOP_SESSION_KEY,
     LOOP_TITLE,
     applyAgentModels,
+    compareLoopModel,
+    describeLoopModel,
     ensureLoopSession,
+    findLoopSession,
     isLoopParentEligible,
+    loopModelMarkerKey,
     loopParentKey,
     loopSessionArchiveFailure,
     loopSessionKey,
     migrateLoopSession,
     parseAgentModel,
+    parseAppliedModel,
     pickLoopParent,
+    recoverLoopModel,
     refuseParentlessLoopSession,
     resolveAgentModels,
+    sameModel,
     selectLoopParent,
+    serializeAppliedModel,
 } from "../src/loop-session.ts"
-import type { AgentModelTarget, LoopSessionCreateInput, LoopSessionDeps, LoopSessionInfo } from "../src/loop-session.ts"
+import type {
+    AgentModelTarget,
+    LoopModelRecoveryDeps,
+    LoopModelStatusDeps,
+    LoopSessionCreateInput,
+    LoopSessionDeps,
+    LoopSessionInfo,
+    LoopSessionLookupDeps,
+} from "../src/loop-session.ts"
+import { createSessionClient } from "../src/ports.ts"
+import type { SessionModel } from "../src/ports.ts"
+import { sessionHostFixture } from "./contracts/session-client.ts"
 
 function recorder() {
     const calls: string[] = []
@@ -607,6 +626,9 @@ function loopSessionFixture(
             created.push(input)
             return createResult(input)
         },
+        rememberAppliedModel: async (_projectRoot, model) => {
+            calls.push(`model:${serializeAppliedModel(model)}`)
+        },
         logError: (message) => {
             calls.push(`error:${message}`)
         },
@@ -935,4 +957,974 @@ test("reports a non-error object message from a session create failure", async (
     assert.ok(error instanceof Error)
     assert.match(error.message, /require agent fleet-loop and a parent fleet session: agent is unavailable/)
     assert.equal(error.cause, cause)
+})
+
+// State-based unit tests: model identity, comparison, and marker serialization
+// are pure functions with no ports or host state.
+const CONFIGURED_LOOP_MODEL: SessionModel = {
+    providerID: "provider-x",
+    id: "loop-model",
+    variant: "fast",
+}
+const STALE_MODEL: SessionModel = { providerID: "provider-x", id: "stale-model" }
+
+test("compares provider, model id, and variant for model identity", () => {
+    // Arrange
+    const same = { providerID: "provider-x", id: "loop-model", variant: "fast" }
+
+    // Act
+    const equal = sameModel(CONFIGURED_LOOP_MODEL, same)
+
+    // Assert
+    assert.equal(equal, true)
+})
+
+test("distinguishes models by provider, id, and variant", () => {
+    // Arrange
+    const differentProvider = { providerID: "provider-y", id: "loop-model", variant: "fast" }
+    const differentID = { providerID: "provider-x", id: "other-model", variant: "fast" }
+    const differentVariant = { providerID: "provider-x", id: "loop-model", variant: "slow" }
+    const noVariant = { providerID: "provider-x", id: "loop-model" }
+
+    // Act
+    const comparisons = [
+        sameModel(CONFIGURED_LOOP_MODEL, differentProvider),
+        sameModel(CONFIGURED_LOOP_MODEL, differentID),
+        sameModel(CONFIGURED_LOOP_MODEL, differentVariant),
+        sameModel(CONFIGURED_LOOP_MODEL, noVariant),
+    ]
+
+    // Assert
+    assert.deepEqual(comparisons, [false, false, false, false])
+})
+
+test("treats absent or null model references as different", () => {
+    // Arrange / Act
+    const comparisons = [
+        sameModel(undefined, CONFIGURED_LOOP_MODEL),
+        sameModel(null, CONFIGURED_LOOP_MODEL),
+        sameModel(CONFIGURED_LOOP_MODEL, undefined),
+        sameModel(CONFIGURED_LOOP_MODEL, null),
+    ]
+
+    // Assert
+    assert.deepEqual(comparisons, [false, false, false, false])
+})
+
+test("reports a mismatch from the live session model", () => {
+    // Arrange / Act
+    const comparison = compareLoopModel({
+        sessionModel: STALE_MODEL,
+        configuredModel: CONFIGURED_LOOP_MODEL,
+    })
+
+    // Assert
+    assert.deepEqual(comparison, { state: "mismatch", source: "session", current: STALE_MODEL })
+})
+
+test("reports a match from the live session model even when the marker is stale", () => {
+    // Arrange / Act
+    const comparison = compareLoopModel({
+        sessionModel: CONFIGURED_LOOP_MODEL,
+        appliedModel: STALE_MODEL,
+        configuredModel: CONFIGURED_LOOP_MODEL,
+    })
+
+    // Assert
+    assert.deepEqual(comparison, {
+        state: "matches",
+        source: "session",
+        current: CONFIGURED_LOOP_MODEL,
+    })
+})
+
+test("reports a config change from the persisted marker when the host reports no model", () => {
+    // Arrange / Act
+    const comparison = compareLoopModel({
+        appliedModel: STALE_MODEL,
+        configuredModel: CONFIGURED_LOOP_MODEL,
+    })
+
+    // Assert
+    assert.deepEqual(comparison, {
+        state: "config-changed",
+        source: "marker",
+        current: STALE_MODEL,
+    })
+})
+
+test("reports a match from the persisted marker", () => {
+    // Arrange / Act
+    const comparison = compareLoopModel({
+        appliedModel: CONFIGURED_LOOP_MODEL,
+        configuredModel: CONFIGURED_LOOP_MODEL,
+    })
+
+    // Assert
+    assert.deepEqual(comparison, {
+        state: "matches",
+        source: "marker",
+        current: CONFIGURED_LOOP_MODEL,
+    })
+})
+
+test("reports unknown when neither the session nor the marker names a model", () => {
+    // Arrange / Act
+    const comparison = compareLoopModel({ configuredModel: CONFIGURED_LOOP_MODEL })
+
+    // Assert
+    assert.deepEqual(comparison, { state: "unknown", source: "none" })
+})
+
+test("treats an absent marker as unknown", () => {
+    // Arrange / Act
+    const model = parseAppliedModel(undefined)
+
+    // Assert
+    assert.equal(model, undefined)
+})
+
+test("treats malformed marker JSON as unknown", () => {
+    // Arrange / Act
+    const model = parseAppliedModel("{ not json")
+
+    // Assert
+    assert.equal(model, undefined)
+})
+
+test("rejects non-object marker documents", () => {
+    // Arrange / Act
+    const models = [parseAppliedModel("null"), parseAppliedModel("[]"), parseAppliedModel('"model"')]
+
+    // Assert
+    assert.deepEqual(models, [undefined, undefined, undefined])
+})
+
+test("rejects marker documents without a provider or model id", () => {
+    // Arrange / Act
+    const models = [
+        parseAppliedModel('{"id":"loop-model"}'),
+        parseAppliedModel('{"providerID":"provider-x"}'),
+        parseAppliedModel('{"providerID":"","id":"loop-model"}'),
+        parseAppliedModel('{"providerID":"provider-x","id":""}'),
+        parseAppliedModel('{"providerID":42,"id":"loop-model"}'),
+    ]
+
+    // Assert
+    assert.deepEqual(models, [undefined, undefined, undefined, undefined, undefined])
+})
+
+test("rejects a marker variant that is not a string", () => {
+    // Arrange / Act
+    const model = parseAppliedModel('{"providerID":"provider-x","id":"loop-model","variant":7}')
+
+    // Assert
+    assert.equal(model, undefined)
+})
+
+test("parses a marker with and without a variant", () => {
+    // Arrange / Act
+    const models = [
+        parseAppliedModel('{"providerID":"provider-x","id":"loop-model"}'),
+        parseAppliedModel('{"providerID":"provider-x","id":"loop-model","variant":"fast"}'),
+    ]
+
+    // Assert
+    assert.deepEqual(models, [{ providerID: "provider-x", id: "loop-model" }, CONFIGURED_LOOP_MODEL])
+})
+
+test("serializes a marker with and without a variant", () => {
+    // Arrange / Act
+    const serialized = [serializeAppliedModel(STALE_MODEL), serializeAppliedModel(CONFIGURED_LOOP_MODEL)]
+
+    // Assert
+    assert.deepEqual(serialized, [
+        '{"providerID":"provider-x","id":"stale-model"}',
+        '{"providerID":"provider-x","id":"loop-model","variant":"fast"}',
+    ])
+})
+
+test("builds the model marker key for a project root", () => {
+    // Arrange / Act
+    const key = loopModelMarkerKey(LOOP_ROOT)
+
+    // Assert
+    assert.equal(key, "fleet-loop-model:/repo")
+})
+
+// Collaboration tests: model status and recovery call the narrow lookup,
+// marker, agent-editor, and session ports. Every session mutation is asserted
+// on the recorded port calls; no OpenCode host type is mocked.
+function modelStatusFixture(overrides: Partial<LoopModelStatusDeps> = {}) {
+    const lookups: string[] = []
+    const deps: LoopModelStatusDeps = {
+        resolveRouting: () => resolveAgentModels(MODEL_CONFIG),
+        liveSession: () => "ses_loop",
+        readSessionKey: async () => undefined,
+        readLegacySessionKey: async () => undefined,
+        sessionInfo: async (sessionID) => {
+            lookups.push(sessionID)
+            return {
+                id: sessionID,
+                parentID: "ses_parent",
+                location: { directory: LOOP_ROOT },
+                model: STALE_MODEL,
+            }
+        },
+        readAppliedModel: async () => undefined,
+        retargetSupported: () => false,
+        ...overrides,
+    }
+    return { deps, lookups }
+}
+
+test("finds the tracked live loop session among owned sessions", async () => {
+    // Arrange
+    const fixture = modelStatusFixture()
+
+    // Act
+    const found = await findLoopSession(LOOP_ROOT, fixture.deps)
+
+    // Assert
+    assert.equal(found?.id, "ses_loop")
+    assert.deepEqual(fixture.lookups, ["ses_loop"])
+})
+
+test("falls back to the persisted loop key after skipping another project's session", async () => {
+    // Arrange
+    const lookups: string[] = []
+    const deps: LoopSessionLookupDeps = {
+        liveSession: () => "ses_other",
+        readSessionKey: async () => "ses_stored",
+        readLegacySessionKey: async () => undefined,
+        sessionInfo: async (sessionID) => {
+            lookups.push(sessionID)
+            return sessionID === "ses_stored"
+                ? { id: sessionID, location: { directory: LOOP_ROOT } }
+                : { id: sessionID, location: { directory: "/other" } }
+        },
+    }
+
+    // Act
+    const found = await findLoopSession(LOOP_ROOT, deps)
+
+    // Assert
+    assert.equal(found?.id, "ses_stored")
+    assert.deepEqual(lookups, ["ses_other", "ses_stored"])
+})
+
+test("continues past a failed session lookup and a failed tracking read", async () => {
+    // Arrange
+    const deps: LoopSessionLookupDeps = {
+        liveSession: () => "ses_missing",
+        readSessionKey: async () => {
+            throw new Error("storage unavailable")
+        },
+        readLegacySessionKey: async () => {
+            throw new Error("storage unavailable")
+        },
+        sessionInfo: async () => {
+            throw new Error("session unavailable")
+        },
+    }
+
+    // Act
+    const found = await findLoopSession(LOOP_ROOT, deps)
+
+    // Assert
+    assert.equal(found, undefined)
+})
+
+test("returns no session when every candidate is empty or unowned", async () => {
+    // Arrange
+    const deps: LoopSessionLookupDeps = {
+        liveSession: () => "",
+        readSessionKey: async () => undefined,
+        readLegacySessionKey: async () => "ses_vanished",
+        sessionInfo: async () => undefined,
+    }
+
+    // Act
+    const found = await findLoopSession(LOOP_ROOT, deps)
+
+    // Assert
+    assert.equal(found, undefined)
+})
+
+test("deduplicates the live, persisted, and legacy loop ids", async () => {
+    // Arrange
+    const lookups: string[] = []
+    const deps: LoopSessionLookupDeps = {
+        liveSession: () => "ses_loop",
+        readSessionKey: async () => "ses_loop",
+        readLegacySessionKey: async () => "ses_loop",
+        sessionInfo: async (sessionID) => {
+            lookups.push(sessionID)
+            return { id: sessionID, location: { directory: LOOP_ROOT } }
+        },
+    }
+
+    // Act
+    const found = await findLoopSession(LOOP_ROOT, deps)
+
+    // Assert
+    assert.equal(found?.id, "ses_loop")
+    assert.deepEqual(lookups, ["ses_loop"])
+})
+
+test("status reports a mismatch and the replace step when retargeting is unsupported", async () => {
+    // Arrange
+    const fixture = modelStatusFixture()
+
+    // Act
+    const status = await describeLoopModel(LOOP_ROOT, fixture.deps)
+
+    // Assert
+    assert.equal(status.ok, true)
+    assert.equal(status.state, "mismatch")
+    assert.equal(status.source, "session")
+    assert.equal(status.matches, false)
+    assert.equal(status.session, "ses_loop")
+    assert.deepEqual(status.current_model, STALE_MODEL)
+    assert.deepEqual(status.configured_model, CONFIGURED_LOOP_MODEL)
+    assert.equal(status.retarget_supported, false)
+    assert.match(status.next_step, /replace the live loop session/)
+})
+
+test("status prefers the live session model over a stale marker", async () => {
+    // Arrange
+    const fixture = modelStatusFixture({
+        sessionInfo: async (sessionID) => ({
+            id: sessionID,
+            parentID: "ses_parent",
+            location: { directory: LOOP_ROOT },
+            model: CONFIGURED_LOOP_MODEL,
+        }),
+        readAppliedModel: async () => STALE_MODEL,
+    })
+
+    // Act
+    const status = await describeLoopModel(LOOP_ROOT, fixture.deps)
+
+    // Assert
+    assert.equal(status.state, "matches")
+    assert.equal(status.source, "session")
+    assert.equal(status.matches, true)
+    assert.match(status.next_step, /already uses the configured model/)
+})
+
+test("status reports a config change and the retarget step when the host reports no model", async () => {
+    // Arrange
+    const fixture = modelStatusFixture({
+        sessionInfo: async (sessionID) => ({
+            id: sessionID,
+            parentID: "ses_parent",
+            location: { directory: LOOP_ROOT },
+            model: null,
+        }),
+        readAppliedModel: async () => STALE_MODEL,
+        retargetSupported: () => true,
+    })
+
+    // Act
+    const status = await describeLoopModel(LOOP_ROOT, fixture.deps)
+
+    // Assert
+    assert.equal(status.state, "config-changed")
+    assert.equal(status.source, "marker")
+    assert.equal(status.matches, false)
+    assert.deepEqual(status.current_model, STALE_MODEL)
+    assert.match(status.next_step, /retarget the live loop session in place/)
+})
+
+test("status reports a marker match when the host reports no model", async () => {
+    // Arrange
+    const fixture = modelStatusFixture({
+        sessionInfo: async (sessionID) => ({
+            id: sessionID,
+            parentID: "ses_parent",
+            location: { directory: LOOP_ROOT },
+        }),
+        readAppliedModel: async () => CONFIGURED_LOOP_MODEL,
+    })
+
+    // Act
+    const status = await describeLoopModel(LOOP_ROOT, fixture.deps)
+
+    // Assert
+    assert.equal(status.state, "matches")
+    assert.equal(status.source, "marker")
+    assert.deepEqual(status.current_model, CONFIGURED_LOOP_MODEL)
+})
+
+test("status reports unknown when no model is known and asks for recovery", async () => {
+    // Arrange
+    const fixture = modelStatusFixture({
+        sessionInfo: async (sessionID) => ({
+            id: sessionID,
+            parentID: "ses_parent",
+            location: { directory: LOOP_ROOT },
+        }),
+    })
+
+    // Act
+    const status = await describeLoopModel(LOOP_ROOT, fixture.deps)
+
+    // Assert
+    assert.equal(status.state, "unknown")
+    assert.equal(status.source, "none")
+    assert.equal(status.current_model, undefined)
+    assert.match(status.next_step, /apply the configured model/)
+})
+
+test("status tolerates an unreadable marker and still uses the live model", async () => {
+    // Arrange
+    const fixture = modelStatusFixture({
+        readAppliedModel: async () => {
+            throw new Error("storage unavailable")
+        },
+    })
+
+    // Act
+    const status = await describeLoopModel(LOOP_ROOT, fixture.deps)
+
+    // Assert
+    assert.equal(status.state, "mismatch")
+    assert.deepEqual(status.current_model, STALE_MODEL)
+})
+
+test("status fails closed on invalid config before reading session state", async () => {
+    // Arrange
+    const fixture = modelStatusFixture({
+        resolveRouting: () => {
+            throw new Error('Fleet config .fleet/config.json is missing agent_models["fleet-loop"].')
+        },
+    })
+
+    // Act
+    const status = await describeLoopModel(LOOP_ROOT, fixture.deps)
+
+    // Assert
+    assert.equal(status.ok, false)
+    assert.equal(status.error?.includes("missing agent_models"), true)
+    assert.match(status.next_step, /run fleet_model_recover/)
+    assert.deepEqual(fixture.lookups, [])
+})
+
+test("status reports no live loop session without inventing a model", async () => {
+    // Arrange
+    const fixture = modelStatusFixture({
+        liveSession: () => undefined,
+        readSessionKey: async () => undefined,
+        readLegacySessionKey: async () => undefined,
+    })
+
+    // Act
+    const status = await describeLoopModel(LOOP_ROOT, fixture.deps)
+
+    // Assert
+    assert.equal(status.ok, true)
+    assert.equal(status.state, "unknown")
+    assert.equal(status.matches, false)
+    assert.equal(status.current_model, undefined)
+    assert.deepEqual(status.configured_model, CONFIGURED_LOOP_MODEL)
+    assert.match(status.next_step, /run fleet_tick/)
+})
+
+function modelRecoveryFixture(overrides: Partial<LoopModelRecoveryDeps> = {}) {
+    const calls: string[] = []
+    const created: LoopSessionCreateInput[] = []
+    const markers: SessionModel[] = []
+    const status = modelStatusFixture()
+    const deps: LoopModelRecoveryDeps = {
+        ...status.deps,
+        retargetModel: async (sessionID, model) => {
+            calls.push(`retarget:${sessionID}:${serializeAppliedModel(model)}`)
+            return true
+        },
+        applyAgentModels: async (routing) => {
+            calls.push(
+                `agents:${AGENT_MODEL_ROLES.map(
+                    (role) => `${AGENT_MODEL_IDS[role]}=${routing[role].providerID}/${routing[role].id}`,
+                ).join(",")}`,
+            )
+        },
+        resolveParent: async () => "ses_parent",
+        rememberSession: async (_projectRoot, sessionID) => {
+            calls.push(`remember:${sessionID}`)
+        },
+        prepareSession: async (_projectRoot, session, parentSessionID) => {
+            calls.push(`prepare:${session.id}:${parentSessionID ?? ""}`)
+        },
+        retireSession: async (_projectRoot, sessionID) => {
+            calls.push(`retire:${sessionID}`)
+        },
+        archiveSession: async (sessionID) => {
+            calls.push(`archive:${sessionID}`)
+        },
+        rememberAppliedModel: async (_projectRoot, model) => {
+            markers.push(model)
+            calls.push(`marker:${serializeAppliedModel(model)}`)
+        },
+        createSession: async (input) => {
+            created.push(input)
+            calls.push(`create:${input.parentID}`)
+            return { id: "ses_new", parentID: input.parentID, agent: input.agent, title: input.title }
+        },
+        logError: (message) => {
+            calls.push(`error:${message}`)
+        },
+        ...overrides,
+    }
+    return { deps, calls, created, markers }
+}
+
+test("recovery fails closed on invalid config without touching sessions or agents", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture({
+        resolveRouting: () => {
+            throw new Error("Fleet config .fleet/config.json is missing; create it.")
+        },
+    })
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, fixture.deps)
+
+    // Assert
+    assert.equal(result.ok, false)
+    assert.equal(result.action, "config-error")
+    assert.match(result.error ?? "", /is missing/)
+    assert.match(result.next_step, /run fleet_model_recover/)
+    assert.deepEqual(fixture.calls, [])
+})
+
+test("recovery applies every agent model and retargets the live loop in place", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture({
+        readAppliedModel: async () => STALE_MODEL,
+        retargetSupported: () => true,
+    })
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, fixture.deps)
+
+    // Assert
+    assert.equal(result.ok, true)
+    assert.equal(result.action, "retargeted")
+    assert.equal(result.session, "ses_loop")
+    assert.deepEqual(result.previous_model, STALE_MODEL)
+    assert.deepEqual(result.current_model, CONFIGURED_LOOP_MODEL)
+    assert.deepEqual(result.configured_model, CONFIGURED_LOOP_MODEL)
+    assert.equal(result.matches, true)
+    assert.equal(result.agents_applied, true)
+    assert.equal(result.reload_required, false)
+    assert.deepEqual(fixture.markers, [CONFIGURED_LOOP_MODEL])
+    assert.deepEqual(fixture.created, [])
+    assert.ok(fixture.calls.some((call) => call.startsWith("agents:")))
+    assert.ok(fixture.calls.includes("retarget:ses_loop:" + serializeAppliedModel(CONFIGURED_LOOP_MODEL)))
+})
+
+test("recovery detects a config change from the marker and retargets in place", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture({
+        sessionInfo: async (sessionID) => ({
+            id: sessionID,
+            parentID: "ses_parent",
+            location: { directory: LOOP_ROOT },
+            model: null,
+        }),
+        readAppliedModel: async () => STALE_MODEL,
+        retargetSupported: () => true,
+    })
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, fixture.deps)
+
+    // Assert
+    assert.equal(result.state, "config-changed")
+    assert.equal(result.action, "retargeted")
+    assert.deepEqual(result.previous_model, STALE_MODEL)
+    assert.equal(result.matches, true)
+})
+
+test("recovery recreates the loop with the configured model when retargeting is unsupported", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, fixture.deps)
+
+    // Assert
+    assert.equal(result.ok, true)
+    assert.equal(result.action, "recreated")
+    assert.equal(result.session, "ses_new")
+    assert.equal(result.matches, true)
+    assert.deepEqual(result.previous_model, STALE_MODEL)
+    assert.deepEqual(result.current_model, CONFIGURED_LOOP_MODEL)
+    assert.deepEqual(fixture.created, [
+        {
+            title: LOOP_TITLE,
+            agent: LOOP_AGENT,
+            parentID: "ses_parent",
+            model: CONFIGURED_LOOP_MODEL,
+        },
+    ])
+    assert.ok(fixture.calls.indexOf("remember:ses_new") < fixture.calls.indexOf("retire:ses_loop"))
+    assert.ok(fixture.calls.indexOf("retire:ses_loop") < fixture.calls.indexOf("prepare:ses_new:ses_parent"))
+    assert.deepEqual(fixture.markers, [CONFIGURED_LOOP_MODEL])
+})
+
+test("recovery replaces the loop after an in-place retarget failure", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture({
+        retargetSupported: () => true,
+        retargetModel: async () => {
+            throw new Error("host refused the model change")
+        },
+    })
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, fixture.deps)
+
+    // Assert
+    assert.equal(result.action, "recreated")
+    assert.equal(result.session, "ses_new")
+    assert.ok(fixture.calls.some((call) => call.startsWith("error:") && call.includes("host refused the model change")))
+})
+
+test("recovery replaces the loop when the host declines an in-place retarget", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture({
+        retargetSupported: () => true,
+        retargetModel: async () => false,
+    })
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, fixture.deps)
+
+    // Assert
+    assert.equal(result.action, "recreated")
+    assert.equal(result.session, "ses_new")
+    assert.equal(fixture.created.length, 1)
+})
+
+test("recovery recreates an unknown live model instead of assuming the host default", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture({
+        sessionInfo: async (sessionID) => ({
+            id: sessionID,
+            parentID: "ses_parent",
+            location: { directory: LOOP_ROOT },
+        }),
+    })
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, fixture.deps)
+
+    // Assert
+    assert.equal(result.state, "unknown")
+    assert.equal(result.action, "recreated")
+    assert.equal(result.previous_model, undefined)
+    assert.deepEqual(fixture.created[0]?.model, CONFIGURED_LOOP_MODEL)
+})
+
+test("recovery reports reload_required when agent models cannot be applied", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture({
+        readAppliedModel: async () => STALE_MODEL,
+        retargetSupported: () => true,
+        applyAgentModels: async () => {
+            throw new Error("agent editor unavailable")
+        },
+    })
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, fixture.deps)
+
+    // Assert
+    assert.equal(result.action, "retargeted")
+    assert.equal(result.agents_applied, false)
+    assert.equal(result.reload_required, true)
+    assert.equal(result.ok, false)
+    assert.match(result.next_step, /Reload the host/)
+    assert.ok(fixture.calls.some((call) => call.startsWith("error:") && call.includes("agent editor unavailable")))
+})
+
+test("recovery reports no live session and leaves creation to the next tick", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture({
+        liveSession: () => undefined,
+        readSessionKey: async () => undefined,
+        readLegacySessionKey: async () => undefined,
+    })
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, fixture.deps)
+
+    // Assert
+    assert.equal(result.ok, true)
+    assert.equal(result.action, "no-live-session")
+    assert.equal(result.matches, false)
+    assert.deepEqual(result.configured_model, CONFIGURED_LOOP_MODEL)
+    assert.match(result.next_step, /Run fleet_tick/)
+    assert.deepEqual(fixture.created, [])
+})
+
+test("recovery is a no-op when the live session already matches", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture({
+        sessionInfo: async (sessionID) => ({
+            id: sessionID,
+            parentID: "ses_parent",
+            location: { directory: LOOP_ROOT },
+            model: CONFIGURED_LOOP_MODEL,
+        }),
+        readAppliedModel: async () => CONFIGURED_LOOP_MODEL,
+        retargetSupported: () => true,
+    })
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, fixture.deps)
+
+    // Assert
+    assert.equal(result.ok, true)
+    assert.equal(result.action, "noop")
+    assert.equal(result.matches, true)
+    assert.deepEqual(result.current_model, CONFIGURED_LOOP_MODEL)
+    assert.deepEqual(fixture.markers, [])
+    assert.deepEqual(fixture.created, [])
+    assert.ok(!fixture.calls.some((call) => call.startsWith("retarget:")))
+})
+
+test("recovery records the applied model when the live session matches without a marker", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture({
+        sessionInfo: async (sessionID) => ({
+            id: sessionID,
+            parentID: "ses_parent",
+            location: { directory: LOOP_ROOT },
+            model: CONFIGURED_LOOP_MODEL,
+        }),
+    })
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, fixture.deps)
+
+    // Assert
+    assert.equal(result.action, "noop")
+    assert.deepEqual(fixture.markers, [CONFIGURED_LOOP_MODEL])
+})
+
+test("recovery is a no-op when the persisted marker already matches without a host model", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture({
+        sessionInfo: async (sessionID) => ({
+            id: sessionID,
+            parentID: "ses_parent",
+            location: { directory: LOOP_ROOT },
+        }),
+        readAppliedModel: async () => CONFIGURED_LOOP_MODEL,
+    })
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, fixture.deps)
+
+    // Assert
+    assert.equal(result.action, "noop")
+    assert.equal(result.state, "matches")
+    assert.deepEqual(result.current_model, CONFIGURED_LOOP_MODEL)
+    assert.deepEqual(fixture.markers, [])
+})
+
+test("recovery refreshes a stale marker when the host reports the configured model", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture({
+        sessionInfo: async (sessionID) => ({
+            id: sessionID,
+            parentID: "ses_parent",
+            location: { directory: LOOP_ROOT },
+            model: CONFIGURED_LOOP_MODEL,
+        }),
+        readAppliedModel: async () => STALE_MODEL,
+    })
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, fixture.deps)
+
+    // Assert
+    assert.equal(result.action, "noop")
+    assert.deepEqual(fixture.markers, [CONFIGURED_LOOP_MODEL])
+})
+
+test("recovery logs a marker write failure but keeps the matching loop", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture({
+        sessionInfo: async (sessionID) => ({
+            id: sessionID,
+            parentID: "ses_parent",
+            location: { directory: LOOP_ROOT },
+            model: CONFIGURED_LOOP_MODEL,
+        }),
+        rememberAppliedModel: async () => {
+            throw new Error("storage unavailable")
+        },
+    })
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, fixture.deps)
+
+    // Assert
+    assert.equal(result.ok, true)
+    assert.equal(result.action, "noop")
+    assert.ok(fixture.calls.some((call) => call.startsWith("error:") && call.includes("storage unavailable")))
+})
+
+test("recovery leaves the loop unchanged when no replacement parent resolves", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture({
+        sessionInfo: async (sessionID) => ({
+            id: sessionID,
+            location: { directory: LOOP_ROOT },
+            model: STALE_MODEL,
+        }),
+        resolveParent: async () => undefined,
+    })
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, fixture.deps)
+
+    // Assert
+    assert.equal(result.ok, false)
+    assert.equal(result.action, "failed")
+    assert.match(result.error ?? "", /no parent fleet session/)
+    assert.deepEqual(fixture.created, [])
+})
+
+test("recovery uses the resolved parent when the live loop has none", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture({
+        sessionInfo: async (sessionID) => ({
+            id: sessionID,
+            location: { directory: LOOP_ROOT },
+            model: STALE_MODEL,
+        }),
+    })
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, "ses_explicit", fixture.deps)
+
+    // Assert
+    assert.equal(result.action, "recreated")
+    assert.equal(fixture.created[0]?.parentID, "ses_parent")
+})
+
+test("recovery reports a replacement create failure and keeps the old loop", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture({
+        createSession: async () => {
+            throw new Error("agent is unavailable")
+        },
+    })
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, fixture.deps)
+
+    // Assert
+    assert.equal(result.ok, false)
+    assert.equal(result.action, "failed")
+    assert.equal(result.error, "agent is unavailable")
+    assert.match(result.next_step, /left unchanged/)
+    assert.ok(!fixture.calls.includes("remember:ses_new"))
+})
+
+test("recovery archives a parentless replacement and keeps the old loop", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture({
+        createSession: async (input) => ({ id: "ses_new", agent: input.agent, title: input.title }),
+    })
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, fixture.deps)
+
+    // Assert
+    assert.equal(result.ok, false)
+    assert.equal(result.action, "failed")
+    assert.equal(result.session, "ses_loop")
+    assert.match(result.error ?? "", /without a parent/)
+    assert.ok(fixture.calls.includes("archive:ses_new"))
+    assert.ok(!fixture.calls.includes("remember:ses_new"))
+    assert.ok(fixture.calls.some((call) => call.startsWith("error:")))
+})
+
+test("recovery reports a retirement failure with the replacement still tracked", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture({
+        retireSession: async () => {
+            throw new Error("archive denied")
+        },
+    })
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, fixture.deps)
+
+    // Assert
+    assert.equal(result.ok, false)
+    assert.equal(result.action, "recreated")
+    assert.equal(result.retirement_failed, true)
+    assert.equal(result.session, "ses_new")
+    assert.equal(result.matches, true)
+    assert.match(result.error ?? "", /archive denied/)
+    assert.match(result.next_step, /ses_new/)
+    assert.match(result.next_step, /ses_loop/)
+    assert.ok(fixture.calls.includes("remember:ses_new"))
+    assert.ok(!fixture.calls.includes("prepare:ses_new:ses_parent"))
+})
+
+// Contract tests: the optional host session model capability behind the owned
+// session-client port. The supported, unsupported, and refusal cases below are
+// the contract cases that collaboration and server stubs rely on.
+test("session model contract [supported host]: forwards the exact model change", async () => {
+    // Arrange
+    const fixture = sessionHostFixture()
+    const calls = fixture.calls
+    fixture.host.setModel = async (input) => {
+        calls.push({ method: "setModel", input })
+    }
+    const client = createSessionClient(fixture.host)
+    const model = { providerID: "provider-x", id: "loop-model" }
+
+    // Act
+    const retargeted = await client.retargetModel!("ses_loop", model)
+
+    // Assert
+    assert.equal(retargeted, true)
+    assert.deepEqual(calls, [{ method: "setModel", input: { sessionID: "ses_loop", model } }])
+})
+
+test("session model contract [host without support]: reports unsupported without a host call", async () => {
+    // Arrange
+    const fixture = sessionHostFixture()
+    const client = createSessionClient(fixture.host)
+
+    // Act
+    const retargeted = await client.retargetModel!("ses_loop", CONFIGURED_LOOP_MODEL)
+
+    // Assert
+    assert.equal(retargeted, false)
+    assert.deepEqual(fixture.calls, [])
+})
+
+test("session model contract [host refusal]: propagates the model change failure", async () => {
+    // Arrange
+    const fixture = sessionHostFixture()
+    fixture.host.setModel = async () => {
+        throw new Error("host denied the model change")
+    }
+    const client = createSessionClient(fixture.host)
+
+    // Act
+    const attempt = client.retargetModel!("ses_loop", CONFIGURED_LOOP_MODEL)
+
+    // Assert
+    await assert.rejects(attempt, /host denied the model change/)
 })
