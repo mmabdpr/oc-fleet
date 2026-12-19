@@ -538,12 +538,28 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
 
     // Cross-instance lease for loop compaction. The owner token travels with
     // the acquisition so a release can never remove another instance's lease.
+    // Local holds are also published: recovery uses the same file lease, so it
+    // waits for this instance's compaction instead of reporting a competing
+    // recovery that does not exist.
+    const localMaintenanceDone = new Map<string, Promise<void>>()
     const acquireMaintenanceLease = (projectRoot: string): (() => void) | undefined => {
         const owner = deps.ids.uuid()
         if (!deps.maintenanceLease.tryAcquire(projectRoot, owner)) {
             return undefined
         }
-        return () => deps.maintenanceLease.release(projectRoot, owner)
+        let settle: (() => void) | undefined
+        const done = new Promise<void>((resolve) => {
+            settle = resolve
+        })
+        localMaintenanceDone.set(projectRoot, done)
+        return () => {
+            try {
+                deps.maintenanceLease.release(projectRoot, owner)
+            } finally {
+                localMaintenanceDone.delete(projectRoot)
+                settle?.()
+            }
+        }
     }
 
     // Context maintenance is not tick admission. While paused the engine denies
@@ -711,14 +727,24 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             "Another Fleet instance is already recovering this project; run fleet_models to check the result or retry fleet_model_recover.",
         error: "model recovery is already in progress for this project",
     })
-    const recoverModelsFor = (projectRoot: string, parentSessionID?: string): Promise<LoopModelRecoveryResult> => {
+    const recoverModelsFor = async (
+        projectRoot: string,
+        parentSessionID?: string,
+    ): Promise<LoopModelRecoveryResult> => {
         const running = modelRecoveryByRoot.get(projectRoot)
         if (running) {
             return running
         }
+        // A compaction in this instance holds the same file lease. Wait for it
+        // so recovery neither races compaction nor reports busy while no other
+        // recovery is running.
+        const localMaintenance = localMaintenanceDone.get(projectRoot)
+        if (localMaintenance) {
+            await localMaintenance
+        }
         const owner = deps.ids.uuid()
         if (!deps.maintenanceLease.tryAcquire(projectRoot, owner)) {
-            return Promise.resolve(modelRecoveryBusy())
+            return modelRecoveryBusy()
         }
         const release = () => {
             try {

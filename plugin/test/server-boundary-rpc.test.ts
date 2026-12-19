@@ -663,6 +663,24 @@ function loopModelHarness(options: { lease?: MaintenanceLease } = {}) {
     return harness({ config: ROUTED_CONFIG, ...options })
 }
 
+type LoopModelHarness = Awaited<ReturnType<typeof loopModelHarness>>
+
+// Two plugin instances attached to the same project root share one host storage
+// backing, so tracking written by one is visible to the other.
+function shareProjectStorage(...instances: LoopModelHarness[]): Map<string, unknown> {
+    const values = new Map<string, unknown>()
+    for (const instance of instances) {
+        instance.behavior.storageGet = async (key) => values.get(key)
+        instance.behavior.storageSet = async (key, value) => {
+            values.set(key, value)
+        }
+        instance.behavior.storageRemove = async (key) => {
+            values.delete(key)
+        }
+    }
+    return values
+}
+
 // Collaboration test: the status tool reads the live host session and the
 // persisted marker through read-only ports. The negative probe for wrong-port
 // access is the recorded set of session commands, storage writes, engine calls,
@@ -1040,6 +1058,9 @@ test("tick never recovers a mismatched live loop on its own", async () => {
     }
 })
 
+// Collaboration test: status combines the read-only session lookup and the
+// persisted routing fingerprint; a role-only change reports config-changed
+// without writing project state.
 test("fleet_models reports config-changed when only a non-loop role changed", async () => {
     // Arrange
     const h = await loopModelHarness()
@@ -1075,6 +1096,8 @@ test("fleet_models reports config-changed when only a non-loop role changed", as
     }
 })
 
+// Collaboration test: tool logging reflects the real status result when the
+// configuration cannot be resolved.
 test("fleet_models logs ok false when the status cannot be resolved", async () => {
     // Arrange
     const h = await harness({ config: JSON.stringify({ agent_models: { fleet: "provider-x/fleet-model" } }) })
@@ -1096,17 +1119,19 @@ test("fleet_models logs ok false when the status cannot be resolved", async () =
     }
 })
 
+// Collaboration test: two plugin instances attached to one project root share a
+// single file lease and storage backing. While the first recovery runs, the
+// second reports busy and creates no session.
 test("fleet_model_recover is single-flight across plugin instances sharing a project root", async () => {
     // Arrange
     const lease = memoryMaintenanceLease()
     const first = await loopModelHarness({ lease })
     const second = await loopModelHarness({ lease })
+    const storage = shareProjectStorage(first, second)
     try {
-        for (const instance of [first, second]) {
-            instance.storage.values.set(loopSessionKey(ROOT), "ses_live")
-            instance.behavior.get = async (sessionID) =>
-                sessionID === "ses_live" ? loopInfo("ses_live", { model: null }) : sessionInfo(sessionID)
-        }
+        storage.set(loopSessionKey(ROOT), "ses_live")
+        first.behavior.get = async (sessionID) =>
+            sessionID === "ses_live" ? loopInfo("ses_live", { model: null }) : sessionInfo(sessionID)
         const gate = deferred<void>()
         const creating = deferred<void>()
         first.behavior.create = async (input) => {
@@ -1131,18 +1156,90 @@ test("fleet_model_recover is single-flight across plugin instances sharing a pro
         assert.equal(recovered.action, "recreated")
         assert.equal(first.sessionCalls.create.length, 1)
         assert.deepEqual(second.sessionCalls.create, [])
-
-        // The lease is released after the first recovery, so the second
-        // instance can run a later recovery instead of staying blocked.
-        const followUp = await second.tool("fleet_model_recover").execute({}, { sessionID: PARENT })
-        const followUpResult = JSON.parse(followUp.content) as Record<string, unknown>
-        assert.notEqual(followUpResult.action, "busy")
+        assert.equal(storage.get(loopSessionKey(ROOT)), "ses_created")
     } finally {
         first.runCleanup()
         second.runCleanup()
     }
 })
 
+// Collaboration test: after the first recovery releases the shared lease, a
+// second plugin instance reads the shared tracking, finds the replacement, and
+// creates no duplicate.
+test("a second plugin instance recovers after the first releases the shared lease", async () => {
+    // Arrange
+    const lease = memoryMaintenanceLease()
+    const first = await loopModelHarness({ lease })
+    const second = await loopModelHarness({ lease })
+    const storage = shareProjectStorage(first, second)
+    try {
+        storage.set(loopSessionKey(ROOT), "ses_live")
+        first.behavior.get = async (sessionID) =>
+            sessionID === "ses_live" ? loopInfo("ses_live", { model: null }) : sessionInfo(sessionID)
+        second.behavior.get = async (sessionID) =>
+            sessionID === "ses_created"
+                ? loopInfo("ses_created", { model: CONFIGURED_LOOP_MODEL })
+                : sessionInfo(sessionID)
+        await first.tool("fleet_model_recover").execute({}, { sessionID: PARENT })
+
+        // Act
+        const result = await second.tool("fleet_model_recover").execute({}, { sessionID: PARENT })
+
+        // Assert
+        const recovery = JSON.parse(result.content) as Record<string, unknown>
+        assert.equal(recovery.action, "noop")
+        assert.equal(recovery.ok, true)
+        assert.equal(recovery.session, "ses_created")
+        assert.equal(recovery.matches, true)
+        assert.equal(first.sessionCalls.create.length, 1)
+        assert.deepEqual(second.sessionCalls.create, [])
+        assert.equal(storage.get(loopSessionKey(ROOT)), "ses_created")
+    } finally {
+        first.runCleanup()
+        second.runCleanup()
+    }
+})
+
+// Collaboration test: a compaction in this instance holds the same file lease,
+// so recovery waits for it instead of reporting a competing recovery.
+test("fleet_model_recover waits for this instance's compaction instead of reporting busy", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        h.setEngine("loop_ticker", (params) => (params.action === "claim" ? false : undefined))
+        h.setEngine("loop_status", () => ({ paused: true, context_limit: 350_000 }))
+        h.setEngine("loop_decision", () => ({ action: "compact", reason: "context is full" }))
+        h.storage.values.set(loopSessionKey(ROOT), "ses_live")
+        h.behavior.get = async (sessionID) =>
+            sessionID === "ses_live" ? loopInfo("ses_live", { model: CONFIGURED_LOOP_MODEL }) : sessionInfo(sessionID)
+        h.behavior.context = async () => [{ type: "assistant", text: "", tokens: { input: 350_000 } }]
+        const compacting = deferred<void>()
+        const releaseCompaction = deferred<void>()
+        h.behavior.compact = async () => {
+            compacting.resolve()
+            await releaseCompaction.promise
+        }
+        h.interval()
+        await compacting.promise
+
+        // Act
+        const recovering = h.tool("fleet_model_recover").execute({}, { sessionID: PARENT })
+        releaseCompaction.resolve()
+        const result = await recovering
+
+        // Assert
+        const recovery = JSON.parse(result.content) as Record<string, unknown>
+        assert.equal(recovery.action, "noop")
+        assert.notEqual(recovery.action, "busy")
+        assert.deepEqual(h.sessionCalls.compact, ["ses_live"])
+    } finally {
+        h.runCleanup()
+        await h.flush()
+    }
+})
+
+// Collaboration test: startup seeds the persisted routing fingerprint through
+// the host storage port when a loop is already tracked.
 test("startup records the routing fingerprint for an already tracked loop", async () => {
     // Arrange
     const pending = createHarness({ config: ROUTED_CONFIG })
@@ -1162,6 +1259,8 @@ test("startup records the routing fingerprint for an already tracked loop", asyn
     }
 })
 
+// Collaboration test: an invalid tracked key is skipped instead of recording
+// routing for a loop that does not exist.
 test("startup skips the routing fingerprint when the tracked loop key is empty", async () => {
     // Arrange
     const pending = createHarness({ config: ROUTED_CONFIG })
@@ -1179,6 +1278,8 @@ test("startup skips the routing fingerprint when the tracked loop key is empty",
     }
 })
 
+// Collaboration test: a fingerprint storage failure is logged through the
+// console port without failing plugin setup.
 test("startup logs a routing fingerprint write failure without failing setup", async () => {
     // Arrange
     const pending = createHarness({ config: ROUTED_CONFIG })
@@ -1202,6 +1303,8 @@ test("startup logs a routing fingerprint write failure without failing setup", a
     }
 })
 
+// Collaboration test: recovery records the all-role fingerprint through the
+// storage port and keeps a successful retarget when that write fails.
 test("fleet_model_recover logs a fingerprint write failure during tracking and still succeeds", async () => {
     // Arrange
     const h = await loopModelHarness()
@@ -1232,6 +1335,8 @@ test("fleet_model_recover logs a fingerprint write failure during tracking and s
     }
 })
 
+// Collaboration test: a lease release failure is reported through the console
+// port and never changes a successful recovery result.
 test("fleet_model_recover logs a lease release failure without failing the recovery", async () => {
     // Arrange
     const lease = memoryMaintenanceLease()
