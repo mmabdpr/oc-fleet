@@ -30,6 +30,8 @@ import {
     supervisorConfigFromEnv,
 } from "./harness/pty-supervisor.ts"
 import { supportsRealTerminalHost } from "./harness/terminal-host.ts"
+import { UI_ISOLATION_CHANNEL_ENV, UI_ISOLATION_RUN_ENV } from "./harness/runtime-isolation.ts"
+import { permitUiExecutionGuard, UI_ISOLATION_ENV } from "./harness/ui-execution-guard.ts"
 import {
     cleanupBrowserHost,
     desktopGuiTimeouts,
@@ -1557,6 +1559,18 @@ describe("Desktop GUI plugin host server", () => {
         // Assert
         expect(status).toBe(404)
     })
+
+    it("serves an unrecognized route as not found", async () => {
+        // Arrange
+        const unknownUrl = `${server.url}/unrecognized`
+
+        // Act
+        const response = await fetch(unknownUrl)
+
+        // Assert
+        expect(response.status).toBe(404)
+        expect(await response.text()).toBe("not found")
+    })
 })
 
 describe("Desktop GUI browser executable resolution", () => {
@@ -2546,7 +2560,7 @@ const launchHookTimeout = 45000
 function launchWithMode(mode: string, options: ChromeHostOptions = {}): Promise<DesktopGuiHost> {
     const previous = process.env.FAKE_BROWSER_MODE
     process.env.FAKE_BROWSER_MODE = mode
-    return launchChromeGuiHost(options).finally(() => {
+    return launchChromeGuiHost({ uiExecutionGuard: permitUiExecutionGuard, ...options }).finally(() => {
         if (previous === undefined) delete process.env.FAKE_BROWSER_MODE
         else process.env.FAKE_BROWSER_MODE = previous
     })
@@ -2653,6 +2667,28 @@ describe("Desktop GUI browser adapter contract (fake CDP host)", () => {
 
         // Assert
         expect(text).toBe("Fleet board")
+    })
+
+    it("reads an attribute from a rendered key", async () => {
+        // Arrange
+        const key = "fleet-title"
+
+        // Act
+        const value = await host.attribute(key, "data-state")
+
+        // Assert
+        expect(value).toBe("attribute:fleet-title")
+    })
+
+    it("measures the rectangle of a rendered key", async () => {
+        // Arrange
+        const key = "fleet-title"
+
+        // Act
+        const value = await host.rect(key)
+
+        // Assert
+        expect(value).toEqual({ x: 10, y: 20, width: 100, height: 40 })
     })
 
     it("rejects reading text from a missing key", async () => {
@@ -2792,6 +2828,48 @@ describe("Desktop GUI browser screenshot failure contract", () => {
 
 describe("Desktop GUI browser adapter failure classes", () => {
     it(
+        "refuses to launch through the default environment guard when no isolation marker is set",
+        async () => {
+            // Arrange
+            const previous = {
+                marker: process.env[UI_ISOLATION_ENV],
+                channel: process.env[UI_ISOLATION_CHANNEL_ENV],
+                run: process.env[UI_ISOLATION_RUN_ENV],
+            }
+            delete process.env[UI_ISOLATION_ENV]
+            delete process.env[UI_ISOLATION_CHANNEL_ENV]
+            delete process.env[UI_ISOLATION_RUN_ENV]
+            let resolved = false
+
+            try {
+                // Act
+                const launch = launchChromeGuiHost({
+                    platform: "win32",
+                    env: {},
+                    exists: () => {
+                        resolved = true
+                        return false
+                    },
+                })
+
+                // Assert
+                await expect(launch).rejects.toThrow(/refusing to launch a host browser UI process/)
+                expect(resolved).toBe(false)
+            } finally {
+                for (const [name, value] of [
+                    [UI_ISOLATION_ENV, previous.marker],
+                    [UI_ISOLATION_CHANNEL_ENV, previous.channel],
+                    [UI_ISOLATION_RUN_ENV, previous.run],
+                ] as const) {
+                    if (value === undefined) delete process.env[name]
+                    else process.env[name] = value
+                }
+            }
+        },
+        launchTestTimeout,
+    )
+
+    it(
         "launches with the default timeout when no override is supplied",
         async () => {
             // Arrange
@@ -2811,7 +2889,12 @@ describe("Desktop GUI browser adapter failure classes", () => {
         "reports unavailability before spawning when no browser executable exists",
         async () => {
             // Arrange
-            const options = { platform: "win32" as const, env: {}, exists: () => false }
+            const options = {
+                platform: "win32" as const,
+                env: {},
+                exists: () => false,
+                uiExecutionGuard: permitUiExecutionGuard,
+            }
 
             // Act
             const launch = launchChromeGuiHost(options)
@@ -2834,7 +2917,7 @@ describe("Desktop GUI browser adapter failure classes", () => {
 
             try {
                 // Act
-                await launchChromeGuiHost({ executable, timeoutMs: 1000 })
+                await launchChromeGuiHost({ executable, timeoutMs: 1000, uiExecutionGuard: permitUiExecutionGuard })
             } catch (error) {
                 launchError = error
             } finally {

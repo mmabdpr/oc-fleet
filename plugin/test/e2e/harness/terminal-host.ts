@@ -10,6 +10,7 @@ import {
 } from "./pty.ts"
 import { createTerminalScreen, type ScreenPoint, type TerminalScreen } from "./screen.ts"
 import { SYNC_REQUEST, scanSyncOutput } from "./sync.ts"
+import { createEnvironmentUiExecutionGuard, type UiExecutionGuard } from "./ui-execution-guard.ts"
 
 export type TuiTerminalHost = {
     screen: TerminalScreen
@@ -41,12 +42,14 @@ export type TuiTerminalHostOptions = {
 export type TuiTerminalHostAdapters = {
     spawnProcess?: SpawnTerminalProcess
     createScreen?: (size: { cols: number; rows: number }, writeResponse: (data: string) => void) => TerminalScreen
+    uiExecutionGuard?: UiExecutionGuard
 }
 
 export function resolveTerminalAdapters(adapters: TuiTerminalHostAdapters): Required<TuiTerminalHostAdapters> {
     return {
         spawnProcess: adapters.spawnProcess ?? spawnNodePtyProcess,
         createScreen: adapters.createScreen ?? createTerminalScreen,
+        uiExecutionGuard: adapters.uiExecutionGuard ?? createEnvironmentUiExecutionGuard(),
     }
 }
 
@@ -108,7 +111,8 @@ export async function launchTuiHost(
     const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
     const gracefulExitMs = options.gracefulExitMs ?? DEFAULT_GRACEFUL_EXIT_MS
     const forceKillMs = options.forceKillMs ?? DEFAULT_FORCE_KILL_MS
-    const { spawnProcess, createScreen } = resolveTerminalAdapters(adapters)
+    const { spawnProcess, createScreen, uiExecutionGuard } = resolveTerminalAdapters(adapters)
+    await uiExecutionGuard.assertAllowed("terminal")
     const root = pluginRoot()
     // The bun package installs the native executable at bin/bun.exe on every
     // platform, including Windows; the node_modules/.bin entry is a batch shim

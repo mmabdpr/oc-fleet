@@ -14,6 +14,12 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: write
+    env:
+      # The tag validation runs the real UI JSX and coverage suites on this
+      # disposable hosted runner, so the guard needs the CI marker and the
+      # live root-owned isolation channel started below.
+      OC_FLEET_UI_ISOLATION: ci
+      OC_FLEET_UI_ISOLATION_RUN: ${{ github.run_id }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -41,6 +47,10 @@ jobs:
           node-version: 25
           cache: npm
           cache-dependency-path: plugin/package-lock.json
+
+      - name: Start root-owned isolation channel
+        working-directory: .
+        run: bash scripts/start_ci_isolation_channel.sh
 
       - name: Restore locked dependencies
         run: |
@@ -96,6 +106,19 @@ jobs:
       - name: Run plugin tests
         working-directory: plugin
         run: npm test
+
+      - name: Verify isolated UI VM runner fixtures
+        working-directory: .
+        env:
+          OC_FLEET_UI_VM_VENV: ${{ runner.temp }}/ui-vm-venv
+          COVERAGE_FILE: ${{ runner.temp }}/ui-vm.coverage
+        run: scripts/check_ui_vm_coverage.sh
+
+      - name: Verify guard, attestation, and launch-harness coverage
+        working-directory: plugin
+        run: |
+          npm run test:guard:coverage
+          npm run test:harness:coverage
 
       - name: Run plugin JSX harness tests
         working-directory: plugin
