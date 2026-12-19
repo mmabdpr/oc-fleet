@@ -17,6 +17,7 @@ public sealed class AgentPromptTests
     private const string ArchitectDispatchStart = "<!-- architect-dispatch:start -->";
     private const string ArchitectDispatchEnd = "<!-- architect-dispatch:end -->";
     private static readonly string[] RootAgentPromptPaths = ["agents/fleet.md", "agents/fleet-loop.md"];
+    private static readonly string[] AppliedAgentModelRoles = ["fleet", "fleet-loop", "scout", "verifier", "worker"];
     private const string OrdinaryWordsGuidance =
         "ordinary product words such as board, fleet, worktree, and kanban are allowed when they describe the change; "
         + "never replace descriptive words with placeholders such as `[redacted]`";
@@ -400,6 +401,7 @@ public sealed class AgentPromptTests
     [Theory]
     [InlineData("agents/fleet.md")]
     [InlineData("agents/fleet-loop.md")]
+    [InlineData("agents/fleet-architect.md")]
     [InlineData("agents/fleet-worker.md")]
     [InlineData("agents/fleet-reviewer.md")]
     [InlineData("agents/fleet-verifier.md")]
@@ -488,6 +490,10 @@ public sealed class AgentPromptTests
         Assert.Contains("explicit no-design-needed decision with a reason", prompt, StringComparison.Ordinal);
         Assert.Contains("Boundaries/ports: not applicable", prompt, StringComparison.Ordinal);
         Assert.Contains("CQRS: not applicable", prompt, StringComparison.Ordinal);
+        Assert.Contains("`WHY` is always required", prompt, StringComparison.Ordinal);
+        Assert.Contains("`BOUNDARIES/PORTS` and both `CQRS` Read and Write lines are also required and must contain text", prompt, StringComparison.Ordinal);
+        Assert.Contains("use a `not applicable — <reason>` line instead of leaving a field blank", prompt, StringComparison.Ordinal);
+        Assert.Contains("blocks the task if the retry is still invalid", prompt, StringComparison.Ordinal);
         Assert.Contains("primary, secondary, and fallback hierarchy", prompt, StringComparison.Ordinal);
     }
 
@@ -509,6 +515,9 @@ public sealed class AgentPromptTests
         Assert.Contains("ARCHITECT DECIDED <run-token>", prompt, StringComparison.Ordinal);
         Assert.Contains("Reuse an existing `ARCHITECT DECIDED <run-token>` decision when the task's acceptance criteria and `touches` are unchanged", prompt, StringComparison.Ordinal);
         Assert.Contains("a retry of the same scope keeps its decision", prompt, StringComparison.Ordinal);
+        Assert.Contains("review `BLOCK` that changes the scope", prompt, StringComparison.Ordinal);
+        Assert.Contains("A `BLOCK` that leaves the acceptance criteria and `touches` unchanged reuses the recorded decision", prompt, StringComparison.Ordinal);
+        Assert.Contains("do not rerun the architect just because a review returned `BLOCK`", prompt, StringComparison.Ordinal);
         Assert.Contains("scope makes the old token stale", prompt, StringComparison.Ordinal);
         Assert.Contains("`fleet-architect`", prompt, StringComparison.Ordinal);
         Assert.Contains("`NO_DESIGN_NEEDED` decision with a reason", prompt, StringComparison.Ordinal);
@@ -518,6 +527,9 @@ public sealed class AgentPromptTests
         Assert.Contains("fail closed", prompt, StringComparison.Ordinal);
         Assert.Contains("never use the host default", prompt, StringComparison.Ordinal);
         Assert.Contains("first line starts with `DECISION:`", prompt, StringComparison.Ordinal);
+        Assert.Contains("`WHY:` has non-empty text", prompt, StringComparison.Ordinal);
+        Assert.Contains("a `DESIGN` reply has a non-empty `BOUNDARIES/PORTS:` section", prompt, StringComparison.Ordinal);
+        Assert.Contains("`CQRS:` section with non-empty `Read:` and `Write:` lines", prompt, StringComparison.Ordinal);
         Assert.Contains("the last line is `STATUS: DONE`", prompt, StringComparison.Ordinal);
         Assert.Contains("at most 25 lines and 1800 characters", prompt, StringComparison.Ordinal);
         Assert.Contains("Retry once on malformed output", prompt, StringComparison.Ordinal);
@@ -619,7 +631,10 @@ public sealed class AgentPromptTests
             reviewModels.GetProperty("secondary").GetString(),
             reviewModels.GetProperty("fallback").GetString(),
         };
-        var architectChecklist = root.GetProperty("agent_models").GetProperty("architect").GetString();
+        var agentRoles = root.GetProperty("agent_models").EnumerateObject()
+            .Select(property => property.Name)
+            .OrderBy(name => name, StringComparer.Ordinal)
+            .ToArray();
 
         // Assert
         foreach (var placeholder in rolePlaceholders)
@@ -630,10 +645,10 @@ public sealed class AgentPromptTests
             Assert.EndsWith(">", placeholder, StringComparison.Ordinal);
         }
 
-        Assert.NotNull(architectChecklist);
-        Assert.Contains("architect", architectChecklist, StringComparison.OrdinalIgnoreCase);
-        Assert.StartsWith("<", architectChecklist, StringComparison.Ordinal);
-        Assert.EndsWith(">", architectChecklist, StringComparison.Ordinal);
+        Assert.Equal(AppliedAgentModelRoles, agentRoles);
+        Assert.False(
+            root.GetProperty("agent_models").TryGetProperty("architect", out _),
+            "agent_models must not carry an architect key: the plugin applies it only to the fleet, fleet-loop, worker, verifier, and scout roles, so a stale architect entry would silently route the architect on the orchestrator model");
     }
 
     [Fact]
@@ -719,7 +734,10 @@ public sealed class AgentPromptTests
         // Assert
         Assert.Contains("`review_models` primary, secondary, and fallback roles", docs, StringComparison.Ordinal);
         Assert.Contains("fallback role when the smart roles are exhausted", docs, StringComparison.Ordinal);
-        Assert.Contains("agent_models.architect", docs, StringComparison.Ordinal);
+        Assert.Contains("`agent_models` routes only the fleet, fleet-loop, worker, verifier, and scout roles", docs, StringComparison.Ordinal);
+        Assert.Contains("the plugin does not apply an architect entry there", docs, StringComparison.Ordinal);
+        Assert.Contains("fails closed and blocks the task", docs, StringComparison.Ordinal);
+        Assert.DoesNotContain("agent_models.architect", docs, StringComparison.Ordinal);
         Assert.Contains("gitignored local config", docs, StringComparison.Ordinal);
         Assert.Contains("worker and reviewer briefs", docs, StringComparison.Ordinal);
     }

@@ -157,10 +157,12 @@ Architect model routing reuses the reviewer hierarchy from the local
 `.fleet/config.json`: the configured `review_models` primary, secondary, and
 fallback roles. The coordinator selects a healthy primary role first, then the
 secondary role, and uses the fallback role when the smart roles are exhausted
-or unavailable, exactly as it does for reviewers. `agent_models.architect` in
-the same file is a local checklist and optional OpenCode agent override, not a
-separate routing hierarchy. Keep every provider and model identifier in the
-gitignored local config; the repository templates use role placeholders only.
+or unavailable, exactly as it does for reviewers. `agent_models` routes only
+the fleet, fleet-loop, worker, verifier, and scout roles; the plugin does not
+apply an architect entry there. If no reviewer-grade model is available, the
+coordinator fails closed and blocks the task instead of using a host default.
+Keep every provider and model identifier in the gitignored local config; the
+repository templates use role placeholders only.
 
 ## Global OpenCode configuration
 

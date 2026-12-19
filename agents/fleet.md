@@ -441,9 +441,12 @@ bypass:
    retry of the same scope keeps its decision. Otherwise record
    `ARCHITECT RUNNING <run-token>` in the checkpoint with a fresh token before
    you launch the architect.
-2. A refine, a review `BLOCK`, or new evidence that changes the scope makes the
-   old token stale: record a fresh `ARCHITECT RUNNING <run-token>` and run the
-   architect again. Never reuse a decision for a different scope.
+2. A refine, a review `BLOCK` that changes the scope, or new evidence that
+   changes the scope makes the old token stale: record a fresh
+   `ARCHITECT RUNNING <run-token>` and run the architect again. A `BLOCK` that
+   leaves the acceptance criteria and `touches` unchanged reuses the recorded
+   decision; do not rerun the architect just because a review returned `BLOCK`.
+   Never reuse a decision for a different scope.
 3. Otherwise call `fleet_quota({ "for_review": 1 })` and launch
    `fleet-architect` on the first selected model. If that model is missing, out
    of quota, or its launch fails, immediately try the next selected model, then
@@ -460,7 +463,10 @@ bypass:
    contract.
 5. Validate the reply before recording it: the first line starts with
    `DECISION:` and contains `DESIGN`, `NO_DESIGN_NEEDED`, `SPLIT`, or
-   `NEEDS_DECISION`; the last line is `STATUS: DONE`; and the whole reply is at
+   `NEEDS_DECISION`; `WHY:` has non-empty text; a `DESIGN` reply has a
+   non-empty `BOUNDARIES/PORTS:` section and a `CQRS:` section with non-empty
+   `Read:` and `Write:` lines (use a `not applicable — <reason>` line rather
+   than a blank); the last line is `STATUS: DONE`; and the whole reply is at
    most 25 lines and 1800 characters. Retry once on malformed output. On a
    second failure, a timeout, missing config, no available model, or a
    completion for a stale or already-consumed run-token, do not dispatch that

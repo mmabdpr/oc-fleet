@@ -207,6 +207,12 @@ CHECKED: <files and inputs you read>
 STATUS: DONE
 ```
 
+`WHY` is always required. For `DECISION: DESIGN`, `BOUNDARIES/PORTS` and both
+`CQRS` Read and Write lines are also required and must contain text; use a
+`not applicable — <reason>` line instead of leaving a field blank. The
+orchestrator rejects a reply with a blank required field, retries once, and
+blocks the task if the retry is still invalid.
+
 Keep the whole reply to at most 25 lines and 1800 characters. Keep the decision
 self-contained: the worker receives it without the task conversation. Do not
 include task ids, worktree or branch paths, session ids, model identifiers, or
