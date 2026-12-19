@@ -331,6 +331,12 @@ if [ -d "$repo/artifacts/engine" ]; then
   cp -R "$repo/artifacts/engine/." "$release_dir/engine/"
 fi
 cp "$repo"/agents/*.md "$release_dir/agents/"
+for agent in fleet.md fleet-loop.md fleet-architect.md fleet-worker.md fleet-reviewer.md fleet-verifier.md fleet-scout.md; do
+  if [ ! -f "$release_dir/agents/$agent" ]; then
+    echo "install: missing required agent prompt: $agent" >&2
+    exit 1
+  fi
+done
 cat > "$release_dir/RELEASE.json" <<EOF
 {
   "name": "oc-fleet",
