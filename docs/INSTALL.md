@@ -47,6 +47,20 @@ The script is repeatable and performs the full local release/install:
 `install.sh` never edits `opencode.json(c)`, changes the default agent, or
 touches an existing board. It requires .NET SDK 11 and Node.js 25+/npm 11+.
 
+### Model routing
+
+The installed plugin reads agent models from the project's ignored
+`.fleet/config.json`, copied from `config/fleet.example.json`. The
+`agent_models` section is the single source of truth for the `fleet`,
+`fleet-loop`, `worker`, `verifier`, and `scout` agents: the plugin passes the
+configured `fleet-loop` model into the background loop session and applies the
+other role models to the installed agent definitions. Values use
+`provider/model` with an optional `#variant` suffix. `review_models` continues
+to supply the `primary`, `secondary`, and `fallback` reviewer roles. Public
+agent prompts stay model-free, and a missing or invalid `agent_models` entry
+fails the next tick with a clear configuration error instead of falling back to
+the host default.
+
 After installing, confirm that the active local installation matches the
 checkout you built from:
 

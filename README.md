@@ -109,9 +109,9 @@ and root-cause analysis to workers and scouts.
 ### Model configuration
 
 Model selection is local. Public agents intentionally omit `model:` frontmatter
-so they inherit the OpenCode session model, and the repository contains no
-provider or model identifiers. Copy the public template into the ignored local
-config and replace its placeholders:
+so the plugin routes them from local configuration, and the repository contains
+no provider or model identifiers. Copy the public template into the ignored
+local config and replace its placeholders:
 
 ```sh
 mkdir -p .fleet
@@ -120,17 +120,14 @@ cp config/fleet.example.json .fleet/config.json
 
 `review_models` supplies the `primary`, `secondary`, and `fallback` reviewer
 roles. `quota_status_keys` maps those roles to the keys emitted by your local
-quota probe. `agent_models` is a local checklist of the model to use for each
-installed agent. To pin a model per agent, add an override in your global
-`opencode.json(c)` using the same values:
-
-```jsonc
-{
-  "agent": {
-    "fleet-worker": { "model": "<your local worker model>" }
-  }
-}
-```
+quota probe. `agent_models` is the single source of truth for the `fleet`,
+`fleet-loop`, `worker`, `verifier`, and `scout` agents: the plugin passes the
+configured `fleet-loop` model into the background loop session creation and
+applies the other role models to the installed agent definitions. Public agent
+prompts stay model-free. All five roles are required; a missing or invalid
+`agent_models` entry fails the tick with a clear configuration error instead of
+falling back to the host default. Configure each value as
+`provider/model` with an optional `#variant` suffix.
 
 Never commit `.fleet/config.json`; the Fleet directory is ignored on purpose.
 

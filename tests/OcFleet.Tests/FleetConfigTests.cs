@@ -41,12 +41,12 @@ public sealed class FleetConfigTests : IDisposable
             },
             AgentModels = new AgentModels
             {
-                Fleet = "agent-fleet",
-                FleetLoop = "agent-loop",
-                Worker = "agent-worker",
-                Reviewer = "agent-reviewer",
-                Verifier = "agent-verifier",
-                Scout = "agent-scout",
+                Fleet = "provider-a/fleet-agent",
+                FleetLoop = "provider-a/loop-agent",
+                Worker = "provider-a/worker-agent",
+                Reviewer = "provider-a/reviewer-agent",
+                Verifier = "provider-a/verifier-agent",
+                Scout = "provider-a/scout-agent",
             },
         };
 
@@ -59,12 +59,53 @@ public sealed class FleetConfigTests : IDisposable
         Assert.Equal("review-primary", loaded.ReviewModels.Primary);
         Assert.Equal("review-secondary", loaded.ReviewModels.Secondary);
         Assert.Equal("review-fallback", loaded.ReviewModels.Fallback);
-        Assert.Equal("agent-fleet", loaded.AgentModels.Fleet);
-        Assert.Equal("agent-loop", loaded.AgentModels.FleetLoop);
-        Assert.Equal("agent-worker", loaded.AgentModels.Worker);
-        Assert.Equal("agent-reviewer", loaded.AgentModels.Reviewer);
-        Assert.Equal("agent-verifier", loaded.AgentModels.Verifier);
-        Assert.Equal("agent-scout", loaded.AgentModels.Scout);
+        Assert.Equal("provider-a/fleet-agent", loaded.AgentModels.Fleet);
+        Assert.Equal("provider-a/loop-agent", loaded.AgentModels.FleetLoop);
+        Assert.Equal("provider-a/worker-agent", loaded.AgentModels.Worker);
+        Assert.Equal("provider-a/reviewer-agent", loaded.AgentModels.Reviewer);
+        Assert.Equal("provider-a/verifier-agent", loaded.AgentModels.Verifier);
+        Assert.Equal("provider-a/scout-agent", loaded.AgentModels.Scout);
+    }
+
+    [Fact]
+    public void AgentModelValidationAcceptsProviderModelVariants()
+    {
+        // Arrange
+        var config = new FleetConfig
+        {
+            AgentModels = new AgentModels { FleetLoop = "provider-a/group/loop-agent#fast" },
+        };
+
+        // Act
+        config.Save(_root, TestFiles.FileSystem);
+        var loaded = FleetConfig.Load(_root, TestFiles.FileSystem);
+
+        // Assert
+        Assert.Equal("provider-a/group/loop-agent#fast", loaded.AgentModels.FleetLoop);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("provider-a/model b")]
+    [InlineData("provider-a/model#")]
+    [InlineData("model-without-provider")]
+    [InlineData("/model")]
+    [InlineData("provider-a/")]
+    public void ConfigRejectsMalformedAgentModelReferences(string value)
+    {
+        // Arrange
+        var config = new FleetConfig
+        {
+            AgentModels = new AgentModels { Worker = value },
+        };
+        config.Save(_root, TestFiles.FileSystem);
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => FleetConfig.Load(_root, TestFiles.FileSystem));
+
+        // Assert
+        Assert.Equal("invalid_config", error.Code);
+        Assert.Contains("agent_models.worker", error.Message, StringComparison.Ordinal);
     }
 
     public void Dispose()

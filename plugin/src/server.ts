@@ -21,6 +21,7 @@ import {
     LOOP_TITLE,
     FORCE_TICK_PROMPT,
     TICK_PROMPT,
+    applyAgentModels,
     ensureLoopSession,
     isLoopParentEligible,
     loopParentKey,
@@ -28,10 +29,11 @@ import {
     loopSessionKey,
     migrateLoopSession,
     pickLoopParent,
+    resolveAgentModels,
     selectLoopParent,
 } from "./loop-session.ts"
 import { FleetRpc } from "./rpc.ts"
-import type { LoopSessionDeps } from "./loop-session.ts"
+import type { AgentModelEditor, LoopSessionDeps } from "./loop-session.ts"
 import { loadPluginVersion, withPluginVersion } from "./version.ts"
 
 type JsonObject = Record<string, unknown>
@@ -77,6 +79,9 @@ export type FleetServerHost = {
         remove(key: string): Promise<void>
     }
     session: SessionHost
+    agent: {
+        transform(editor: (editor: AgentModelEditor) => void): Promise<unknown>
+    }
     rpc: {
         register(definition: unknown, handlers: FleetServerRpcHandlers): Promise<unknown>
     }
@@ -135,6 +140,8 @@ export type FleetServerDeps = {
     engine(projectRoot: string): FleetEnginePort
     loading(projectRoot: string, event: string, data?: JsonObject): void
     loadingLogPath(projectRoot: string): string
+    /** Raw `.fleet/config.json` text, or undefined when the file does not exist. */
+    config(projectRoot: string): string | undefined
     maintenanceLease: MaintenanceLease
     ids: PluginIds
     clock: EngineClock
@@ -175,6 +182,18 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         return projectRoot
     }
     let disposed = false
+
+    // Model routing comes from the project's local configuration, never from
+    // public agent frontmatter. A missing or invalid section is reported here
+    // and fails each loop session creation with the same clear config error.
+    try {
+        const routing = resolveAgentModels(deps.config(root))
+        await ctx.agent.transform((editor) => {
+            applyAgentModels(editor, routing)
+        })
+    } catch (error) {
+        deps.console.warn(`[oc-fleet] agent models are not configured: ${message(error)}`)
+    }
 
     // The engine child is shared by every project root in this server. Each
     // request carries its own root so one process can serve all workspaces.
@@ -543,6 +562,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         archiveSession: async (sessionID) => {
             await session.update(sessionID, { archived: true })
         },
+        resolveModel: (projectRoot) => resolveAgentModels(deps.config(projectRoot))["fleet-loop"],
         createSession: (input) => session.create(input),
         logError: (message) => {
             deps.console.error(message)
@@ -2028,6 +2048,7 @@ const serverDeps: FleetServerDeps = {
     engine: (projectRoot) => engineFor(projectRoot, { ports: nodeEnginePorts }),
     loading: loadingLog.append,
     loadingLogPath: loadingLog.path,
+    config: (projectRoot) => readProjectConfig(nodeEnginePorts.filesystem, projectRoot),
     maintenanceLease: createFileMaintenanceLease(nodeEnginePorts.filesystem, nodeClock, (line) => console.warn(line)),
     ids: nodeIds,
     clock: nodeClock,
@@ -2036,6 +2057,12 @@ const serverDeps: FleetServerDeps = {
     clearInterval,
     defer: setTimeout,
     console,
+}
+
+/** Read the optional project fleet config through the narrow filesystem port. */
+export function readProjectConfig(filesystem: PluginFilesystem, projectRoot: string): string | undefined {
+    const path = filesystem.join(projectRoot, ".fleet", "config.json")
+    return filesystem.exists(path) ? filesystem.read(path) : undefined
 }
 
 export default Plugin.define({

@@ -1,3 +1,5 @@
+import type { SessionModel } from "./ports.ts"
+
 /** The prompt text that represents an automatic fleet tick. */
 export const TICK_PROMPT = "fleet tick"
 /** The prompt text for an explicit operator-forced tick. */
@@ -6,6 +8,23 @@ export const LOOP_AGENT = "fleet-loop"
 export const LOOP_TITLE = "Fleet loop · background"
 export const LOOP_SESSION_KEY = "fleet-loop-session"
 export const LOOP_PARENT_KEY = "fleet-loop-parent"
+
+/** The project-relative configuration file that owns agent model routing. */
+export const FLEET_CONFIG_PATH = ".fleet/config.json"
+
+/** Roles the plugin routes from `agent_models`; reviewers use `review_models`. */
+export const AGENT_MODEL_ROLES = ["fleet", "fleet-loop", "worker", "verifier", "scout"] as const
+export type AgentModelRole = (typeof AGENT_MODEL_ROLES)[number]
+export type AgentModelRouting = Readonly<Record<AgentModelRole, SessionModel>>
+
+/** Installed agent ids that receive each configured role model. */
+export const AGENT_MODEL_IDS: Readonly<Record<AgentModelRole, string>> = {
+    fleet: "fleet",
+    "fleet-loop": "fleet-loop",
+    worker: "fleet-worker",
+    verifier: "fleet-verifier",
+    scout: "fleet-scout",
+}
 
 export const loopSessionKey = (projectRoot: string) => `${LOOP_SESSION_KEY}:${projectRoot}`
 export const loopParentKey = (projectRoot: string) => `${LOOP_PARENT_KEY}:${projectRoot}`
@@ -116,6 +135,90 @@ const describeError = (error: unknown): string => {
     return String(error)
 }
 
+/** A clear, user-actionable configuration failure instead of a silent host default. */
+function configError(detail: string): Error {
+    return new Error(`Fleet config ${FLEET_CONFIG_PATH} ${detail}`)
+}
+
+/**
+ * Parse one configured model reference. Local configuration uses
+ * `provider/model` with an optional `#variant` suffix; the model id may itself
+ * contain slashes, so only the first slash separates the provider.
+ */
+export function parseAgentModel(role: AgentModelRole, value: unknown): SessionModel {
+    const field = `agent_models["${role}"]`
+    if (typeof value !== "string" || value.trim().length === 0) {
+        throw configError(`is missing ${field}; set it to a provider/model reference.`)
+    }
+    const raw = value.trim()
+    if (/\s/.test(raw)) {
+        throw configError(`${field} must not contain whitespace; use provider/model.`)
+    }
+    const hash = raw.indexOf("#")
+    const spec = hash === -1 ? raw : raw.slice(0, hash)
+    const variant = hash === -1 ? undefined : raw.slice(hash + 1)
+    if (variant !== undefined && variant.length === 0) {
+        throw configError(`${field} has an empty variant; use provider/model#variant.`)
+    }
+    const slash = spec.indexOf("/")
+    if (slash <= 0 || slash === spec.length - 1) {
+        throw configError(`${field} must be a provider/model reference.`)
+    }
+    const model = { providerID: spec.slice(0, slash), id: spec.slice(slash + 1) }
+    return variant === undefined ? model : { ...model, variant }
+}
+
+/**
+ * Resolve every fleet agent model from the raw `.fleet/config.json` text. All
+ * five agent roles are required: silently falling back to the host default
+ * would route the fleet onto an unconfigured model.
+ */
+export function resolveAgentModels(configText: string | undefined): AgentModelRouting {
+    if (configText === undefined) {
+        throw configError(
+            "is missing; create it from config/fleet.example.json and set agent_models for " +
+                "fleet, fleet-loop, worker, verifier, and scout.",
+        )
+    }
+    let parsed: unknown
+    try {
+        parsed = JSON.parse(configText)
+    } catch (error) {
+        throw configError(`is not valid JSON: ${describeError(error)}`)
+    }
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+        throw configError("must contain a JSON object with an agent_models section.")
+    }
+    const section = (parsed as { agent_models?: unknown }).agent_models
+    if (typeof section !== "object" || section === null || Array.isArray(section)) {
+        throw configError("is missing the agent_models section; set fleet, fleet-loop, worker, verifier, and scout.")
+    }
+    const values = section as Record<string, unknown>
+    const routing = {} as Record<AgentModelRole, SessionModel>
+    for (const role of AGENT_MODEL_ROLES) {
+        routing[role] = parseAgentModel(role, values[role])
+    }
+    return routing
+}
+
+/** The narrow agent editor the server uses to apply configured models. */
+export type AgentModelTarget = {
+    model?: SessionModel | null
+}
+
+export type AgentModelEditor = {
+    update(id: string, update: (agent: AgentModelTarget) => void): void
+}
+
+/** Apply each configured role model to its installed agent definition. */
+export function applyAgentModels(editor: AgentModelEditor, routing: AgentModelRouting): void {
+    for (const role of AGENT_MODEL_ROLES) {
+        editor.update(AGENT_MODEL_IDS[role], (agent) => {
+            agent.model = routing[role]
+        })
+    }
+}
+
 /**
  * A freshly created loop session must come back as a child session. Archive
  * the accidental top-level session and return the error the caller must throw.
@@ -162,6 +265,7 @@ export type LoopSessionCreateInput = {
     readonly title: string
     readonly agent: string
     readonly parentID: string
+    readonly model: SessionModel
 }
 
 export type LoopSessionCreated = LoopSessionInfo
@@ -186,6 +290,8 @@ export type LoopSessionDeps = {
     retireSession(projectRoot: string, sessionID: string): Promise<void>
     /** Archive a created session that OpenCode returned without a parent. */
     archiveSession(sessionID: string): Promise<void>
+    /** The configured loop model; throws a clear config error when unset or invalid. */
+    resolveModel(projectRoot: string): SessionModel
     createSession(input: LoopSessionCreateInput): Promise<LoopSessionCreated>
     logError(message: string): void
 }
@@ -254,9 +360,10 @@ export async function ensureLoopSession(
     }
 
     if (!parent) requireLoopParent()
+    const model = deps.resolveModel(projectRoot)
     let created: LoopSessionCreated
     try {
-        created = await deps.createSession({ title: LOOP_TITLE, agent: LOOP_AGENT, parentID: parent })
+        created = await deps.createSession({ title: LOOP_TITLE, agent: LOOP_AGENT, parentID: parent, model })
     } catch (error) {
         throw new Error(
             `Fleet loop sessions require agent ${LOOP_AGENT} and a parent fleet session: ${describeError(error)}. ` +

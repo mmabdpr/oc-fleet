@@ -8,6 +8,8 @@ import { LOOP_PARENT_KEY, LOOP_TITLE, loopParentKey, loopSessionKey } from "../s
 import { nodeFilesystem } from "../src/ports.ts"
 import { loadPluginVersion } from "../src/version.ts"
 import { ROOT, engineMethods, harness, sessionInfo } from "./support/server-boundary.ts"
+import { readProjectConfig } from "../src/server.ts"
+import { memoryFilesystem } from "./contracts/filesystem.ts"
 
 const PLUGIN_VERSION = loadPluginVersion(nodeFilesystem)
 
@@ -528,4 +530,101 @@ test("loop rejects through the RPC failure path when inspection itself throws", 
     } finally {
         h.runCleanup()
     }
+})
+
+const ROUTED_AGENT_MODELS = {
+    fleet: "provider-x/fleet-model",
+    "fleet-loop": "provider-loop/loop-model#fast",
+    worker: "provider-x/worker-model",
+    verifier: "provider-x/verifier-model",
+    scout: "provider-x/scout-model",
+}
+
+// Collaboration test: setupFleetServer applies the configuration through the
+// narrow host agent port, which is the only writer of agent model state.
+test("applies each configured agent model through the host agent transform", async () => {
+    // Arrange
+    const config = JSON.stringify({ agent_models: ROUTED_AGENT_MODELS })
+
+    // Act
+    const h = await harness({ config })
+    try {
+        // Assert
+        assert.deepEqual(Object.fromEntries(h.agentModels), {
+            fleet: { providerID: "provider-x", id: "fleet-model" },
+            "fleet-loop": { providerID: "provider-loop", id: "loop-model", variant: "fast" },
+            "fleet-worker": { providerID: "provider-x", id: "worker-model" },
+            "fleet-verifier": { providerID: "provider-x", id: "verifier-model" },
+            "fleet-scout": { providerID: "provider-x", id: "scout-model" },
+        })
+    } finally {
+        h.runCleanup()
+    }
+})
+
+// Collaboration test: the tick handler is the server boundary that creates the
+// loop session through the narrow session host port.
+test("tick creates the loop session with the exact configured loop model", async () => {
+    // Arrange
+    const h = await harness({ config: JSON.stringify({ agent_models: ROUTED_AGENT_MODELS }) })
+    try {
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.started, true)
+        assert.deepEqual(h.sessionCalls.create[0]?.model, {
+            providerID: "provider-loop",
+            id: "loop-model",
+            variant: "fast",
+        })
+    } finally {
+        h.runCleanup()
+        await h.flush()
+    }
+})
+
+// Collaboration test: a missing role must fail the tick before any session is
+// created, instead of silently falling back to the host default.
+test("tick fails with a clear config error when the loop model is missing", async () => {
+    // Arrange
+    const h = await harness({
+        config: JSON.stringify({ agent_models: { fleet: "provider-x/fleet-model" } }),
+    })
+    try {
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.started, false)
+        assert.match(String(result.reason), /agent_models\["fleet-loop"\]/)
+        assert.deepEqual(h.sessionCalls.create, [])
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("reads the project fleet config through the filesystem port", () => {
+    // Arrange
+    const files = memoryFilesystem().filesystem
+    const path = files.join("/repo", ".fleet", "config.json")
+    files.mkdir(files.dirname(path))
+    files.writeNew(path, '{"schema":1}')
+
+    // Act
+    const text = readProjectConfig(files, "/repo")
+
+    // Assert
+    assert.equal(text, '{"schema":1}')
+})
+
+test("returns undefined when the project fleet config is absent", () => {
+    // Arrange
+    const files = memoryFilesystem().filesystem
+
+    // Act
+    const text = readProjectConfig(files, "/repo")
+
+    // Assert
+    assert.equal(text, undefined)
 })
