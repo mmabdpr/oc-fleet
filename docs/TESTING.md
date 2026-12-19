@@ -337,12 +337,16 @@ integrated test used for our own basic correctness.
 ## Real TUI interaction harness
 
 The TUI interaction harness drives the actual plugin TUI through a real
-pseudoterminal and terminal emulator. It exists for interaction behavior that a
-jsdom render test cannot observe: mouse press and release routing, host dialog
-dismissal, keyboard dispatch through the OpenTUI key handler, focus changes, and
-layout-dependent clicks. Mouse, keyboard, focus, popover, panel, and sorting
-changes need interaction-level coverage here; unit and component tests remain
-the first place for state and collaboration coverage.
+pseudoterminal and terminal emulator. It launches a real terminal process, so
+run it only inside the dedicated disposable VM described under
+[Running the harness](#running-the-harness); never run it against a live
+terminal, OpenCode session, config, or drafts.sqlite. It exists for interaction
+behavior that a jsdom render test cannot observe: mouse press and release
+routing, host dialog dismissal, keyboard dispatch through the OpenTUI key
+handler, focus changes, and layout-dependent clicks. Mouse, keyboard, focus,
+popover, panel, and sorting changes need interaction-level coverage here; unit
+and component tests remain the first place for state and collaboration
+coverage.
 
 The harness lives under `plugin/test/e2e/`:
 
@@ -556,9 +560,13 @@ terminal path.
 
 The Desktop GUI interaction harness drives the actual packaged Psychoscript GUI
 modules inside a real Chromium-family browser through the Chrome DevTools
-Protocol. It complements the jsdom component tests for interactions that depend
-on real browser event ordering: opening the board panel through the command
-palette, and mouse press/release sorting and dialog interactions.
+Protocol. This is a real browser process: run it only inside the dedicated
+disposable VM described under
+[Running the harness](#running-the-harness), never against a live desktop,
+browser, OpenCode session, config, layout, or drafts.sqlite. It complements
+the jsdom component tests for interactions that depend on real browser event
+ordering: opening the board panel through the command palette, and mouse
+press/release sorting and dialog interactions.
 
 - `plugin/test/e2e/harness/chrome-host.ts` defines the owned `DesktopGuiHost`
   port and its CDP browser adapter. It launches an isolated browser profile in
@@ -623,41 +631,33 @@ palette, and mouse press/release sorting and dialog interactions.
 ### Installed-panel operator verification
 
 The fixture suite proves the packaged GUI modules, but the installed plugin is
-what users load. After reinstalling the packaged plugin and reloading OpenCode,
-verify the following in a disposable workspace, without changing the Interface
-layout or editing drafts.sqlite:
+what users load. This click-through launches a live Desktop host, so it must run
+only inside a dedicated disposable VM or equivalent isolated environment. It
+must never run against a user's live Desktop, OpenCode session, config, layout,
+or drafts.sqlite.
+
+Inside the isolated VM, after reinstalling the packaged plugin and reloading
+OpenCode, verify the following in a disposable workspace without changing the
+Interface layout or editing drafts.sqlite:
 
 1. Open the Fleet panel in a project with no fleet board. The panel should show
    the missing-board guidance, name the `fleet_init` tool, and offer Check again
    instead of an opaque host timeout.
 2. Initialize a board, choose Check again, and confirm the columns load.
-3. Open the panel in a normally initialized project and confirm cards load.
-4. Record the plugin version and the reload time in the change or release notes.
+3. Open the panel in a normally initialized project and confirm cards load and
+   the board scrolls horizontally and vertically.
+4. Record the plugin version, the reload time, and the captured panel evidence
+   in the release notes.
 
 A stalled engine should now produce a bounded message within seconds and let
 Retry start a fresh engine.
 
-Verification record (2026-12-19, plugin 0.8.23 installed from this release):
-`install.sh --verify` reported that the installed plugin matched the checkout,
-and the running OpenCode server loaded the installed plugin on the next
-request. The real `/api/rpc/oc-fleet/*` endpoint that the panel calls was then
-exercised without changing the Interface layout or editing drafts.sqlite:
-
-- A fresh git workspace with no `.fleet` board answered `ensure` with
-  `initialized: false` in under 10 ms and `loop` with idle defaults in under
-  5 ms. The response was bounded and immediate instead of an opaque timeout.
-  The corresponding missing-board guidance and Check again recovery are
-  rendered through the real Chromium Desktop harness.
-- The reported board-backed workspace and this repository each answered a
-  `board` call with a populated board in under 50 ms.
-
-The timeout state was not forced against the shared live engine, because
-stalling it could interrupt fleet loops running in other workspaces. The exact
-host `timeout` failure is replayed by the real Chromium Desktop harness
-(`?state=timeout`), which asserts the actionable retry message, and that
-scenario must stay green before release. A full click-through in the installed
-Desktop panel remains the operator step above and is the remaining manual
-gate for this change.
+Verification boundary: the installed-panel click-through requires the isolated
+VM above and is not part of the host gate. Headless fixture and contract tests
+cover the packaged modules and the missing/timeout branches, but they do not
+replace this click-through. Run the procedure in the isolated VM before release
+and attach the captured panel evidence; a host-local run does not satisfy this
+verification.
 
 Set `OPENCODE_GUI_BROWSER` (or `CHROME_PATH`, with `OPENCODE_GUI_BROWSER` taking
 precedence) to a Chrome or Chromium executable on Windows or when the browser
@@ -1425,8 +1425,10 @@ plugin and browser. The remaining coverage gap is that the plugin test suite
 cannot launch the real OpenCode Desktop host: it loads the actual packaged GUI
 modules in a real Chromium browser through the isolated fixture host adapter,
 and screenshots are explicitly identified as browser-fixture renders rather
-than Desktop application captures. Direct Desktop host verification remains
-manual until a launchable host harness exists.
+than Desktop application captures. Direct Desktop host verification must run
+inside the isolated VM described under
+[Installed-panel operator verification](#installed-panel-operator-verification);
+it is not a host-local step.
 
 Geometry thresholds are deterministic and platform tolerant:
 
@@ -1487,9 +1489,11 @@ Reviewed baselines live under `plugin/test/e2e/visual/baselines/`:
   Chromium-family browser through the isolated fixture host adapter. These are
   browser-fixture renders, not screenshots of an OpenCode Desktop application
   session; the Desktop host cannot be launched by the plugin test suite, so
-  direct Desktop verification remains a manual, out-of-band check. The browser
-  fixture uses an isolated temporary profile and loopback server, so it never
-  edits the user's layout or `drafts.sqlite`.
+  direct Desktop verification is a separate check that must also run in the
+  isolated VM. The browser fixture uses an isolated temporary profile and
+  loopback server, so it never edits the user's layout or `drafts.sqlite`.
+  Because it is still a real browser process, run it only inside the isolated
+  VM described above.
 - `screenshots/tui/<scenario>.svg` holds the reviewed monochrome SVG rendering
   of the captured terminal frame.
 
