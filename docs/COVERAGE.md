@@ -142,10 +142,17 @@ execution guard.
 
 The plugin gate runs the Vitest V8 report for the JSX/TUI surfaces and the c8
 all-source report for the `node:test` suite, then merges them in
-`plugin/scripts/coverage-merge.mjs`. Each file is taken from the runner that
-exercised it; ties fall back to c8 because it carries the complete
-`src/**/*.ts(x)` denominator. The merge fails closed when any source file is
-absent from both authoritative reports.
+`plugin/scripts/coverage-merge.mjs`. Both runners are restricted to the
+hand-written product roots `plugin/src` and `plugin/gui` with explicit include
+patterns, so the merged report has a complete, closed source boundary rather
+than admitting whichever tooling files a runner happened to load. The merge
+fails when a product source file is absent from both authoritative reports and
+when any file outside the two product roots leaks into the merged report. Each
+file is taken from the runner that exercised it; ties fall back to c8 because
+it carries the complete `src/**/*.ts(x)` denominator. Harness and isolation
+tooling under `plugin/test/e2e/harness` has separate complete boundaries in
+`npm run test:harness:coverage` and `npm run test:guard:coverage`, each
+enforced at 100% on all four metrics.
 
 The merged all-source report is enforced at 100% statements, branches,
 functions, and lines. The check compares covered counts to totals rather than

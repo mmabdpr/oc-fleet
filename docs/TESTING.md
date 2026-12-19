@@ -638,15 +638,23 @@ bundle records its upstream revision and regeneration command in
 
 Coverage boundary: `npm run test:coverage` merges the Vitest V8 report and the
 `node:test` c8 report, then enforces 100% statements, branches, functions, and
-lines for every file in the merged report and for the total. Its expected-file
-completeness check (which fails when an expected file is absent from the merged
-report) covers the hand-written product code under `plugin/src` and `plugin/gui`,
-which are the source roots listed in `plugin/scripts/coverage-merge.mjs`. The
-Vitest suite also executes the hand-written harness modules under
-`plugin/test/e2e/harness/` (including the visual layout analyzer and baseline
-comparison modules) and the owned `plugin/test/e2e/fixtures/socket-peer.ts`
-adapter, so those files appear in the merged report and must reach 100% on every
-metric under the same per-file check. The subprocess fixture
+lines for every file in the merged report and for the total. Both runners are
+restricted to the hand-written product roots `plugin/src` and `plugin/gui` (the
+source roots listed in `plugin/scripts/coverage-merge.mjs`): the Vitest command
+passes the same two roots as explicit `--coverage.include` patterns and the c8
+command passes them as `--src`/`--include`, and the merge rejects any file that
+appears outside them. Its expected-file completeness check fails when an
+expected product file is absent from the merged report. The hand-written
+harness modules under `plugin/test/e2e/harness/` (including the browser and
+terminal launch composition roots, the visual layout analyzer, and baseline
+comparison modules) and the isolation guard, channel, agent, probe, and runtime
+modules have their own complete source boundaries in `test:harness:coverage`
+and `test:guard:coverage`, each enforced at 100% on all four metrics. `c8`
+replaces its default exclusion list whenever any `--exclude` is supplied, and
+its defaults exclude `test/**`; the guard command therefore passes an explicit
+`--exclude "**/node_modules/**"` so the declared files under `test/` are
+measured while the `--src`/`--include` boundary still limits the report to
+exactly those files. The subprocess fixture
 `plugin/test/e2e/fixtures/tui-host.tsx` runs inside a spawned Bun process; Bun
 does not emit V8 coverage for a spawned script, and the fixture is test-only
 rather than product code, so it is outside the metric coverage report. Its
@@ -691,10 +699,21 @@ npm run lint
 npm run lint:boundaries
 npm run format:check
 npm run test
+npm run test:jsx:headless
 npm run test:guard:coverage
 npm run test:harness:coverage
 npm run build:gui
 ```
+
+`npm test` runs the `node:test` suite, and `test:jsx:headless` runs every
+headless JSX suite: the component, GUI, and harness tests plus the adapter,
+supervisor, terminal-host, fake-browser adapter, and visual-harness tests that
+inject fake processes or fixtures. It excludes only the suites that launch a
+real browser or real TUI (`desktop-interaction`, `desktop-workflow`,
+`gui-presentation-regression`, `tui-interaction`, `tui-workflow`, and
+`visual-regression`). The complete `npm run test:jsx` selection includes those
+real UI suites and must run through the isolated VM runner or the disposable CI
+environment.
 
 The isolated VM runner's Python fixtures have their own enforced branch
 coverage gate at the repository root:
@@ -759,11 +778,21 @@ Prerequisites for either driver:
   use the same documented mechanism. The runner fails closed with setup
   guidance when root access or the non-root user is missing, or when the test
   user itself is root.
+- A guest account that matches the driver's login. The Parallels driver runs
+  commands as the current host user (`prlctl exec --current-user`) unless
+  `--vm-user` names another account. The QEMU driver connects over SSH as the
+  guest user `ocfleet` unless `--ssh-user` names another account. Create that
+  user in the base VM or pass the matching flag; both drivers still require the
+  passwordless `sudo` described above.
 
-Parallels: create a clean template VM (for example `oc-fleet-ui-template`) with
+Parallels: create a clean base VM (for example `oc-fleet-ui-template`) with
 the prerequisites and no live OpenCode state; install Parallels Tools so
 `prlctl exec` can run commands in the guest, then let the runner clone it. The
-runner disables every sharing channel and selects headless startup with one
+runner renders every guest command as one shell-quoted line because
+`prlctl exec` forwards the command text for the guest shell to reparse; this
+preserves argument boundaries for `sh -c` payloads, paths with spaces, and
+environment assignments, and tar copies still stream over binary standard
+input. The runner disables every sharing channel and selects headless startup with one
 documented `prlctl set` call (`--shf-host off`, host-defined sharing, guest
 folders, shared profile, both application-sharing directions, clipboard, smart
 mount, cloud, keystroke forwarding, share-host-location, and
@@ -771,8 +800,10 @@ mount, cloud, keystroke forwarding, share-host-location, and
 `prlctl list --info --json` output and refuses to boot unless the startup view
 is `headless` and every sharing field reports the disabled state. The guest is
 started with plain `prlctl start` (the start command has no `--headless`
-option), so it never opens the template's window. `prlctl` must be on the host
-PATH.
+option), so it never opens the base VM's window. The runner refuses to clone
+when a VM with the disposable run name already exists, and a failed clone is
+reconciled by backend UUID so cleanup cannot delete a pre-existing VM. `prlctl`
+must be on the host PATH.
 
 ```sh
 python3 scripts/run_ui_tests_vm.py --check --driver parallels --base oc-fleet-ui-template
@@ -787,29 +818,44 @@ by waiting for exactly the QEMU process it started; a numeric PID is never
 rediscovered or signalled, and recovery files are kept when exit cannot be
 confirmed. Before the first guest command, the runner verifies that the
 listening socket on the forwarded loopback port belongs to that exact QEMU
-process, reads the guest host key once, pins it in a run-scoped known-hosts
-file, and then uses only that pinned identity. Every SSH invocation disables
-system and per-user configuration, agent multiplexing, and host-key updates, so
-ambient routing cannot redirect a guest command. Only structured
-`--qemu-machine`, `--qemu-cpu`, and `--qemu-firmware` settings are exposed;
-arbitrary QEMU arguments, and therefore host directory sharing or a display
-device, cannot be added to a guest the guard accepted.
+process, reads the guest host key once, and checks ownership again after the
+key scan so a listener that exited during the scan cannot have its key pinned.
+Only then is the key written to a run-scoped known-hosts file, and every later
+SSH invocation requires the owned process to still be alive and uses only that
+pinned identity. Every SSH invocation disables system and per-user
+configuration, agent multiplexing, and host-key updates, so ambient routing
+cannot redirect a guest command. Only structured `--qemu-machine`,
+`--qemu-cpu`, and `--qemu-firmware` settings are exposed; arbitrary QEMU
+arguments, and therefore host directory sharing or a display device, cannot be
+added to a guest the guard accepted.
 
 On Intel hosts the default binary is `qemu-system-x86_64` and the firmware
 usually comes from the base image's bootloader setup. On Apple Silicon the
-runner defaults to `qemu-system-aarch64`, so pass the ARM machine settings the
-base image expects, for example:
+runner defaults to `qemu-system-aarch64`. A `-cpu host` model requires hardware
+acceleration, so select it through the machine setting as `accel=hvf`; without
+acceleration QEMU falls back to TCG and refuses the host CPU model. For
+example:
 
 ```sh
 python3 scripts/run_ui_tests_vm.py --driver qemu \
   --base path/to/base-arm64.qcow2 \
   --ssh-key path/to/id_ed25519 \
-  --qemu-machine virt --qemu-cpu host \
+  --qemu-machine virt,accel=hvf --qemu-cpu host \
   --qemu-firmware /opt/homebrew/share/qemu/edk2-aarch64-code.fd
 ```
 
-Adjust the firmware path to the edk2 package installed on the host; the runner
-checks that the firmware file exists and refuses to boot when it does not.
+On a host without HVF, omit `accel=hvf` and pass a TCG-compatible ARM CPU model
+(for example `--qemu-cpu cortex-a72`). Adjust the firmware path to the edk2
+package installed on the host; the runner checks that the firmware file exists
+and refuses to boot when it does not.
+
+The guest-side guard is satisfied only by kernel-reported virtualization: a
+macOS guest must report `kern.hv_vmm_present=1`, and a Linux guest must report
+a hypervisor through its DMI product name (QEMU guests report `QEMU`),
+`/sys/hypervisor/type`, or the CPU hypervisor flag. The adapter never fakes
+these facts, and the offline suite does not boot a guest; run the opt-in
+lifecycle gate on the target base image to confirm that its kernel exposes
+them.
 
 ```sh
 python3 scripts/run_ui_tests_vm.py --check --driver qemu --base path/to/base.qcow2 --ssh-key path/to/id_ed25519
@@ -874,9 +920,15 @@ into the fixture workspace, creates a `plugin` working directory, runs a suite
 that writes generated evidence and performs a live nonce handshake with the
 root-owned channel, collects the evidence directory from the guest, asserts the
 per-command output, the generated file, and the channel attestation, and then
-verifies that the guest itself is gone by confirming that a new guest command
-fails and that the driver reports no active guest. It is intentionally not part
-of the offline suite because it requires a provisioned VM; a checkout without a
+verifies teardown on the backend itself: a Parallels run confirms that no
+clone with the disposable run name is listed, and a QEMU run confirms that the
+owned process handle is clear and that the overlay, PID, pinned known-hosts,
+and QEMU log files are removed. The QEMU fixture accepts
+`OC_FLEET_VM_QEMU_MACHINE`, `OC_FLEET_VM_QEMU_CPU`,
+`OC_FLEET_VM_QEMU_FIRMWARE`, `OC_FLEET_VM_QEMU_BINARY`,
+`OC_FLEET_VM_SSH_USER`, and `OC_FLEET_VM_PARALLELS_USER` so it can boot the
+same configurations the CLI documents. It is intentionally not part of the
+offline suite because it requires a provisioned VM; a checkout without a
 backend reports the case as skipped rather than pretending it ran.
 
 Environment limitation: a development host may have the Parallels or QEMU
