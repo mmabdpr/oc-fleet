@@ -54,9 +54,10 @@ permissions:
     resource: "*"
     effect: deny
 
-  # Host enforcement of the worktree-only read scope: path access outside the
-  # assigned directory stays denied even though read, glob, and grep are
-  # allowed inside it.
+  # The host's external_directory guard denies paths outside the session
+  # project directory; the role instruction below restricts reads to the
+  # assigned worktree. Read, glob, and grep remain allowed inside the session
+  # project directory.
   - action: external_directory
     resource: "*"
     effect: deny
