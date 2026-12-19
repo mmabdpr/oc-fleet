@@ -148,14 +148,14 @@ The architect runs before a task's first worker dispatch. A retry or
 re-dispatch with unchanged acceptance criteria and `touches` reuses the
 recorded decision; a refine, a review `BLOCK` that changes the scope, or new
 evidence that changes the scope makes it stale and runs the architect again.
-For each task it returns either a short
-design decision covering constraints, boundaries and ports, the CQRS read/write
-split, test kinds, risks, rollout, and open questions, or an explicit
-no-design-needed decision with a reason. The coordinator records that decision
-on the task and passes it to the worker and reviewer briefs. The worker
-implements against it and refuses to implement without a valid decision; the
-reviewer checks the diff against it. The architect never edits product code or
-tests, runs tests, writes the board, or delegates.
+For each task it returns either a short design decision covering constraints,
+boundaries and ports, the CQRS read/write split, test kinds, risks, rollout,
+and open questions, or an explicit no-design-needed decision with a reason.
+The coordinator records that decision on the task and passes it to the worker
+and reviewer briefs. The worker implements against it and refuses to implement
+without a valid decision; the reviewer checks the diff against it. The
+architect never edits product code or tests, runs tests, writes the board, or
+delegates.
 
 Architect model routing reuses the reviewer hierarchy from the local
 `.fleet/config.json`: the configured `review_models` primary, secondary, and
