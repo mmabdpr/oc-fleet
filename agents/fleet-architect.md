@@ -53,6 +53,14 @@ permissions:
   - action: websearch
     resource: "*"
     effect: deny
+
+  # Host enforcement of the worktree-only read scope: path access outside the
+  # assigned directory stays denied even though read, glob, and grep are
+  # allowed inside it.
+  - action: external_directory
+    resource: "*"
+    effect: deny
+
   - action: subagent
     resource: "*"
     effect: deny
@@ -207,13 +215,20 @@ CHECKED: <files and inputs you read>
 STATUS: DONE
 ```
 
-`WHY` is always required. For `DECISION: DESIGN`, `BOUNDARIES/PORTS` and both
-`CQRS` Read and Write lines are also required and must contain text; use a
-`not applicable — <reason>` line instead of leaving a field blank. The
-orchestrator rejects a reply with a blank required field, retries once, and
-blocks the task if the retry is still invalid.
+`WHY` is always required and must be a concrete sentence. For
+`DECISION: NO_DESIGN_NEEDED`, `WHY` is the reason the task needs no design;
+"not applicable" or the template text is not a reason. For `DECISION: DESIGN`,
+`BOUNDARIES/PORTS` and both `CQRS` Read and Write lines are also required and
+must contain text; use a `not applicable — <reason>` line instead of leaving a
+field blank. Every field must hold one concrete value: the orchestrator rejects
+a reply that still contains the template alternation
+`DESIGN | NO_DESIGN_NEEDED`, a pipe-separated field choice, or an unresolved
+`<...>` placeholder. The orchestrator retries once and blocks the task if the
+retry is still invalid.
 
-Keep the whole reply to at most 25 lines and 1800 characters. Keep the decision
+Keep the whole reply to at most 30 lines and 2400 characters. That bound fits
+the full field set with one or two short entries per section; a longer reply is
+not a decision the orchestrator will record. Keep the decision
 self-contained: the worker receives it without the task conversation. Do not
 include task ids, worktree or branch paths, session ids, model identifiers, or
 other local process metadata.

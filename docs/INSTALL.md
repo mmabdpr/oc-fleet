@@ -144,7 +144,11 @@ prompt is missing from the packaged release. The installed prompts are:
 | `fleet-verifier.md` | Runs acceptance commands and reports PASS or FAIL. |
 | `fleet-scout.md` | Read-only investigation and evidence gathering. |
 
-The architect runs before every worker. For each task it returns either a short
+The architect runs before a task's first worker dispatch. A retry or
+re-dispatch with unchanged acceptance criteria and `touches` reuses the
+recorded decision; a refine, a review `BLOCK` that changes the scope, or new
+evidence that changes the scope makes it stale and runs the architect again.
+For each task it returns either a short
 design decision covering constraints, boundaries and ports, the CQRS read/write
 split, test kinds, risks, rollout, and open questions, or an explicit
 no-design-needed decision with a reason. The coordinator records that decision
