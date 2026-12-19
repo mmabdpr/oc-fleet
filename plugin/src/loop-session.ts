@@ -9,6 +9,7 @@ export const LOOP_TITLE = "Fleet loop · background"
 export const LOOP_SESSION_KEY = "fleet-loop-session"
 export const LOOP_PARENT_KEY = "fleet-loop-parent"
 export const LOOP_MODEL_MARKER_KEY = "fleet-loop-model"
+export const LOOP_ROUTING_MARKER_KEY = "fleet-agent-routing"
 
 /** The project-relative configuration file that owns agent model routing. */
 export const FLEET_CONFIG_PATH = ".fleet/config.json"
@@ -30,6 +31,7 @@ export const AGENT_MODEL_IDS: Readonly<Record<AgentModelRole, string>> = {
 export const loopSessionKey = (projectRoot: string) => `${LOOP_SESSION_KEY}:${projectRoot}`
 export const loopParentKey = (projectRoot: string) => `${LOOP_PARENT_KEY}:${projectRoot}`
 export const loopModelMarkerKey = (projectRoot: string) => `${LOOP_MODEL_MARKER_KEY}:${projectRoot}`
+export const loopRoutingMarkerKey = (projectRoot: string) => `${LOOP_ROUTING_MARKER_KEY}:${projectRoot}`
 
 export type LoopSessionIdentity = {
     readonly id: string
@@ -222,6 +224,20 @@ export function applyAgentModels(editor: AgentModelEditor, routing: AgentModelRo
 }
 
 /**
+ * Stable fingerprint of every configured agent role. The loop model alone is
+ * not enough: a worker, verifier, or scout change leaves those transforms
+ * stale even while the live loop already runs the configured model.
+ */
+export function routingFingerprint(routing: AgentModelRouting): string {
+    return JSON.stringify(
+        AGENT_MODEL_ROLES.map((role) => {
+            const model = routing[role]
+            return [role, model.providerID, model.id, model.variant ?? null]
+        }),
+    )
+}
+
+/**
  * A freshly created loop session must come back as a child session. Archive
  * the accidental top-level session and return the error the caller must throw.
  * An archive failure is reported with the session id alongside the original
@@ -391,16 +407,28 @@ export async function ensureLoopSession(
     return created.id
 }
 
-/** True when both references name the same provider, model, and variant. */
+/**
+ * True when both references name the same provider and model. A host that does
+ * not report a variant returns it absent or null; that is treated as
+ * compatible with any configured variant so a sparse host record cannot cause
+ * a permanent mismatch. When both sides carry a variant, the variants must
+ * match.
+ */
 export function sameModel(first?: SessionModel | null, second?: SessionModel | null): boolean {
     if (!first || !second) {
         return false
     }
-    return first.providerID === second.providerID && first.id === second.id && first.variant === second.variant
+    if (first.providerID !== second.providerID || first.id !== second.id) {
+        return false
+    }
+    if (first.variant == null || second.variant == null) {
+        return true
+    }
+    return first.variant === second.variant
 }
 
 export type LoopModelState = "matches" | "mismatch" | "config-changed" | "unknown"
-export type LoopModelSource = "session" | "marker" | "none"
+export type LoopModelSource = "session" | "marker" | "routing" | "none"
 
 export type LoopModelComparison = {
     readonly state: LoopModelState
@@ -517,6 +545,8 @@ export type LoopModelStatus = {
     readonly session?: string
     readonly configured_model?: SessionModel
     readonly current_model?: SessionModel
+    /** Whether the persisted all-role routing fingerprint matches config. */
+    readonly routing_matches?: boolean
     readonly next_step: string
     readonly error?: string
 }
@@ -529,6 +559,7 @@ export type LoopModelStatus = {
 export type LoopModelStatusDeps = LoopSessionLookupDeps & {
     resolveRouting(projectRoot: string): AgentModelRouting
     readAppliedModel(projectRoot: string): Promise<SessionModel | undefined>
+    readRoutingFingerprint(projectRoot: string): Promise<string | undefined>
     retargetSupported(): boolean
 }
 
@@ -551,9 +582,14 @@ function loopModelNextStep(state: LoopModelState, retargetSupported: boolean): s
         : "Run fleet_model_recover to replace the live loop session with the configured model."
 }
 
+function routingNextStep(): string {
+    return `Run fleet_model_recover to reapply every configured agent model from ${FLEET_CONFIG_PATH}.`
+}
+
 /**
- * Report the live loop model against `agent_models["fleet-loop"]`. This path is
- * read-only: status must never retarget, create, archive, or rewrite tracking.
+ * Report the live loop model against `agent_models["fleet-loop"]` and the
+ * persisted all-role routing fingerprint. This path is read-only: status must
+ * never retarget, create, archive, or rewrite tracking.
  */
 export async function describeLoopModel(projectRoot: string, deps: LoopModelStatusDeps): Promise<LoopModelStatus> {
     let routing: AgentModelRouting
@@ -572,8 +608,24 @@ export async function describeLoopModel(projectRoot: string, deps: LoopModelStat
     }
     const configured = routing["fleet-loop"]
     const retargetSupported = deps.retargetSupported()
+    const appliedFingerprint = await deps.readRoutingFingerprint(projectRoot).catch(() => undefined)
+    const routingMatches =
+        appliedFingerprint === undefined ? undefined : appliedFingerprint === routingFingerprint(routing)
+    const withRouting = routingMatches === undefined ? {} : { routing_matches: routingMatches }
     const found = await findLoopSession(projectRoot, deps)
     if (!found) {
+        if (routingMatches === false) {
+            return {
+                ok: true,
+                state: "config-changed",
+                source: "routing",
+                matches: false,
+                retarget_supported: retargetSupported,
+                configured_model: configured,
+                routing_matches: false,
+                next_step: routingNextStep(),
+            }
+        }
         return {
             ok: true,
             state: "unknown",
@@ -581,6 +633,7 @@ export async function describeLoopModel(projectRoot: string, deps: LoopModelStat
             matches: false,
             retarget_supported: retargetSupported,
             configured_model: configured,
+            ...withRouting,
             next_step: "No live loop session is tracked; run fleet_tick to start one with the configured model.",
         }
     }
@@ -590,6 +643,20 @@ export async function describeLoopModel(projectRoot: string, deps: LoopModelStat
         appliedModel: applied,
         configuredModel: configured,
     })
+    if (routingMatches === false) {
+        return {
+            ok: true,
+            state: "config-changed",
+            source: "routing",
+            session: found.id,
+            configured_model: configured,
+            ...(comparison.current ? { current_model: comparison.current } : {}),
+            matches: false,
+            retarget_supported: retargetSupported,
+            routing_matches: false,
+            next_step: routingNextStep(),
+        }
+    }
     return {
         ok: true,
         state: comparison.state,
@@ -599,12 +666,13 @@ export async function describeLoopModel(projectRoot: string, deps: LoopModelStat
         ...(comparison.current ? { current_model: comparison.current } : {}),
         matches: comparison.state === "matches",
         retarget_supported: retargetSupported,
+        ...withRouting,
         next_step: loopModelNextStep(comparison.state, retargetSupported),
     }
 }
 
 export type LoopModelRecoveryAction =
-    "noop" | "retargeted" | "recreated" | "no-live-session" | "config-error" | "failed"
+    "noop" | "retargeted" | "recreated" | "no-live-session" | "config-error" | "busy" | "failed"
 
 export type LoopModelRecoveryResult = {
     readonly ok: boolean
@@ -619,6 +687,10 @@ export type LoopModelRecoveryResult = {
     readonly current_model?: SessionModel
     readonly configured_model?: SessionModel
     readonly retirement_failed?: boolean
+    /** A replacement tracking write failed and the recovery was rolled back or adopted. */
+    readonly tracking_failed?: boolean
+    /** The live loop is correct but recording its applied model failed. */
+    readonly marker_failed?: boolean
     readonly error?: string
 }
 
@@ -632,6 +704,7 @@ export type LoopModelRecoveryDeps = LoopModelStatusDeps & {
     retireSession(projectRoot: string, sessionID: string): Promise<void>
     archiveSession(sessionID: string): Promise<void>
     rememberAppliedModel(projectRoot: string, model: SessionModel): Promise<void>
+    rememberRoutingFingerprint(projectRoot: string, fingerprint: string): Promise<void>
     createSession(input: LoopSessionCreateInput): Promise<LoopSessionCreated>
     logError(message: string): void
 }
@@ -668,6 +741,11 @@ export async function recoverLoopModel(
     let agentsApplied = true
     try {
         await deps.applyAgentModels(routing)
+        try {
+            await deps.rememberRoutingFingerprint(projectRoot, routingFingerprint(routing))
+        } catch (error) {
+            deps.logError(`[oc-fleet] could not record the agent routing fingerprint: ${describeError(error)}`)
+        }
     } catch (error) {
         agentsApplied = false
         deps.logError(`[oc-fleet] could not apply agent models: ${describeError(error)}`)
@@ -734,7 +812,15 @@ export async function recoverLoopModel(
             )
         }
         if (retargeted) {
-            await deps.rememberAppliedModel(projectRoot, configured)
+            let markerFailed = false
+            try {
+                await deps.rememberAppliedModel(projectRoot, configured)
+            } catch (error) {
+                markerFailed = true
+                deps.logError(
+                    `[oc-fleet] loop session ${found.id} was retargeted but the applied model could not be recorded: ${describeError(error)}`,
+                )
+            }
             return {
                 ...base,
                 ok: agentsApplied,
@@ -742,6 +828,12 @@ export async function recoverLoopModel(
                 matches: true,
                 session: found.id,
                 current_model: configured,
+                ...(markerFailed
+                    ? {
+                          marker_failed: true,
+                          error: "The live loop session was retargeted, but recording the applied model failed.",
+                      }
+                    : {}),
                 next_step: withReload("The live loop session now uses the configured model."),
             }
         }
@@ -805,11 +897,138 @@ export async function recoverLoopModel(
         }
     }
 
-    await deps.rememberSession(projectRoot, created.id)
-    await deps.rememberAppliedModel(projectRoot, configured)
+    // Track the replacement before retiring the old loop. A storage failure
+    // here must never leave the new session live and untracked: roll it back by
+    // archiving it and restore the old tracking when that write had landed.
+    // When the rollback archive fails, adopt the replacement (keep it tracked,
+    // retire the old loop) so a retry finds one tracked session instead of
+    // creating another duplicate.
+    let tracked = false
+    try {
+        await deps.rememberSession(projectRoot, created.id)
+        tracked = true
+        await deps.rememberAppliedModel(projectRoot, configured)
+    } catch (error) {
+        const trackingError = describeError(error)
+        let archived = false
+        let archiveError: unknown
+        try {
+            await deps.archiveSession(created.id)
+            archived = true
+        } catch (failure) {
+            archiveError = failure
+        }
+        if (archived) {
+            let restoreError: unknown
+            try {
+                await deps.rememberSession(projectRoot, found.id)
+            } catch (failure) {
+                restoreError = failure
+            }
+            const details = [
+                `The replacement session ${created.id} was archived after its tracking write failed: ${trackingError}.`,
+                `The live loop session ${found.id} was left unchanged.`,
+                ...(restoreError ? [`Restoring tracking to ${found.id} failed: ${describeError(restoreError)}.`] : []),
+            ]
+            return {
+                ...base,
+                ok: false,
+                action: "failed",
+                matches: false,
+                session: found.id,
+                tracking_failed: true,
+                error: details.join(" "),
+                next_step: withReload("Fix the session storage failure, then run fleet_model_recover again."),
+            }
+        }
+        let adopted = tracked
+        let adoptError: unknown
+        if (!adopted) {
+            try {
+                await deps.rememberSession(projectRoot, created.id)
+                adopted = true
+            } catch (failure) {
+                adoptError = failure
+            }
+        }
+        if (!adopted) {
+            return {
+                ...base,
+                ok: false,
+                action: "failed",
+                matches: false,
+                session: created.id,
+                tracking_failed: true,
+                error:
+                    `The replacement session ${created.id} is live but its tracking write failed: ${trackingError}. ` +
+                    `Archiving it failed (${describeError(archiveError)}), and retrying tracking failed ` +
+                    `(${describeError(adoptError)}). The previous loop session ${found.id} was left unchanged.`,
+                next_step: withReload(
+                    `Archive session ${created.id} manually or run fleet_model_recover after storage recovers.`,
+                ),
+            }
+        }
+        let retireError: unknown
+        try {
+            await deps.retireSession(projectRoot, found.id)
+        } catch (failure) {
+            retireError = failure
+        }
+        let markerError: unknown
+        try {
+            await deps.rememberAppliedModel(projectRoot, configured)
+        } catch (failure) {
+            markerError = failure
+        }
+        let prepareError: unknown
+        try {
+            await deps.prepareSession(projectRoot, created, parent)
+        } catch (failure) {
+            prepareError = failure
+        }
+        if (prepareError) {
+            deps.logError(
+                `[oc-fleet] could not prepare replacement session ${created.id}: ${describeError(prepareError)}`,
+            )
+        }
+        const details = [
+            `The replacement session ${created.id} could not be archived after its tracking write failed: ` +
+                `${trackingError} (${describeError(archiveError)}). It is now tracked.`,
+            retireError
+                ? `Archiving the previous loop session ${found.id} failed: ${describeError(retireError)}.`
+                : `The previous loop session ${found.id} was retired.`,
+            ...(markerError ? [`Recording the applied model failed: ${describeError(markerError)}.`] : []),
+            ...(prepareError ? [`Preparing the replacement session failed: ${describeError(prepareError)}.`] : []),
+        ]
+        return {
+            ...base,
+            ok: false,
+            action: "recreated",
+            matches: true,
+            session: created.id,
+            current_model: configured,
+            tracking_failed: true,
+            ...(retireError ? { retirement_failed: true } : {}),
+            ...(markerError ? { marker_failed: true } : {}),
+            error: details.join(" "),
+            next_step: withReload(
+                retireError
+                    ? `The loop now uses session ${created.id}; retire the previous session ${found.id} ` +
+                          "manually before it runs another tick."
+                    : `The loop now uses session ${created.id}; run fleet_models to confirm the recovery status.`,
+            ),
+        }
+    }
     try {
         await deps.retireSession(projectRoot, found.id)
     } catch (error) {
+        let prepareError: unknown
+        try {
+            await deps.prepareSession(projectRoot, created, parent)
+        } catch (failure) {
+            prepareError = failure
+            deps.logError(`[oc-fleet] could not prepare replacement session ${created.id}: ${describeError(failure)}`)
+        }
         return {
             ...base,
             ok: false,
@@ -818,7 +1037,9 @@ export async function recoverLoopModel(
             session: created.id,
             current_model: configured,
             retirement_failed: true,
-            error: describeError(error),
+            error: prepareError
+                ? `${describeError(error)} Preparing session ${created.id} failed: ${describeError(prepareError)}.`
+                : describeError(error),
             next_step: withReload(
                 `The loop now uses session ${created.id}; retire the previous session ${found.id} ` +
                     "manually before it runs another tick.",

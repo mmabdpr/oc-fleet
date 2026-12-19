@@ -35,6 +35,7 @@ import {
     isLoopParentEligible,
     loopModelMarkerKey,
     loopParentKey,
+    loopRoutingMarkerKey,
     loopSessionArchiveFailure,
     loopSessionKey,
     migrateLoopSession,
@@ -42,6 +43,7 @@ import {
     pickLoopParent,
     recoverLoopModel,
     resolveAgentModels,
+    routingFingerprint,
     selectLoopParent,
     serializeAppliedModel,
 } from "./loop-session.ts"
@@ -193,6 +195,10 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         deps.console.error(`[oc-fleet] engine is not compatible: ${message(error)}`)
     }
     const loopSessions = new Map<string, string>()
+    // The all-role routing fingerprint actually applied by this instance. It is
+    // recorded with the loop placement so status can detect a later config
+    // change without treating an unapplied configuration as current.
+    const appliedRoutingByRoot = new Map<string, string>()
     const tickRunningByRoot = new Map<string, boolean>()
     const maintainingByRoot = new Set<string>()
     const maintenanceFailures = new Map<string, { failures: number; retryAt: number; lastError: string }>()
@@ -211,6 +217,18 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         await ctx.agent.transform((editor) => {
             applyAgentModels(editor, routing)
         })
+        const fingerprint = routingFingerprint(routing)
+        appliedRoutingByRoot.set(root, fingerprint)
+        // Seed the status fingerprint only when this root already has a tracked
+        // loop; a fresh root records it when the tick creates the loop.
+        const tracked = await ctx.storage.get(sessionKeyFor(root)).catch(() => undefined)
+        if (typeof tracked === "string" && tracked.length > 0) {
+            try {
+                await ctx.storage.set(loopRoutingMarkerKey(root), fingerprint)
+            } catch (error) {
+                deps.console.warn(`[oc-fleet] could not record the agent routing fingerprint: ${message(error)}`)
+            }
+        }
     } catch (error) {
         deps.console.warn(`[oc-fleet] agent models are not configured: ${message(error)}`)
     }
@@ -391,6 +409,34 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
 
     const rememberAppliedModel = async (projectRoot: string, model: SessionModel): Promise<void> => {
         await ctx.storage.set(loopModelMarkerKey(projectRoot), serializeAppliedModel(model))
+        const fingerprint = appliedRoutingByRoot.get(projectRoot)
+        if (fingerprint) {
+            try {
+                await ctx.storage.set(loopRoutingMarkerKey(projectRoot), fingerprint)
+            } catch (error) {
+                deps.console.warn(`[oc-fleet] could not record the agent routing fingerprint: ${message(error)}`)
+            }
+        }
+    }
+
+    // The routing fingerprint covers every configured role, so a worker,
+    // verifier, or scout change is visible even when the loop model matches.
+    const readRoutingFingerprint = async (projectRoot: string): Promise<string | undefined> => {
+        const stored = await ctx.storage.get(loopRoutingMarkerKey(projectRoot)).catch(() => undefined)
+        return typeof stored === "string" ? stored : undefined
+    }
+
+    const rememberRoutingFingerprint = async (projectRoot: string, fingerprint: string): Promise<void> => {
+        appliedRoutingByRoot.set(projectRoot, fingerprint)
+        // A fresh root records the fingerprint when the tick creates its loop;
+        // persisting here only matters once a loop is tracked, and keeping the
+        // query/command probes free of unrelated writes.
+        const stored = await getStorageString(sessionKeyFor(projectRoot)).catch(() => undefined)
+        const legacy = await getStorageString(LOOP_SESSION_KEY).catch(() => undefined)
+        if (stored === undefined && legacy === undefined) {
+            return
+        }
+        await ctx.storage.set(loopRoutingMarkerKey(projectRoot), fingerprint)
     }
 
     const resolveRouting = (projectRoot: string): AgentModelRouting => resolveAgentModels(deps.config(projectRoot))
@@ -624,6 +670,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         readLegacySessionKey: () => getStorageString(LOOP_SESSION_KEY),
         sessionInfo: getSessionInfo,
         readAppliedModel: readAppliedModel,
+        readRoutingFingerprint: readRoutingFingerprint,
         retargetSupported: () => typeof ctx.session.setModel === "function",
     }
 
@@ -641,22 +688,48 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             await session.update(sessionID, { archived: true })
         },
         rememberAppliedModel: rememberAppliedModel,
+        rememberRoutingFingerprint: rememberRoutingFingerprint,
         createSession: (input) => session.create(input),
         logError: (message) => {
             deps.console.error(message)
         },
     }
 
-    // One recovery per project root at a time. Concurrent tool calls share the
-    // in-flight promise, so a second call cannot create a duplicate session.
+    // One recovery per project root at a time. Within this instance concurrent
+    // tool calls share the in-flight promise; the file-backed maintenance lease
+    // serializes separate plugin instances that serve the same project root, so
+    // they cannot both create a replacement when the host lacks model retarget.
     const modelRecoveryByRoot = new Map<string, Promise<LoopModelRecoveryResult>>()
+    const modelRecoveryBusy = (): LoopModelRecoveryResult => ({
+        ok: false,
+        action: "busy",
+        state: "unknown",
+        matches: false,
+        agents_applied: false,
+        reload_required: false,
+        next_step:
+            "Another Fleet instance is already recovering this project; run fleet_models to check the result or retry fleet_model_recover.",
+        error: "model recovery is already in progress for this project",
+    })
     const recoverModelsFor = (projectRoot: string, parentSessionID?: string): Promise<LoopModelRecoveryResult> => {
         const running = modelRecoveryByRoot.get(projectRoot)
         if (running) {
             return running
         }
+        const owner = deps.ids.uuid()
+        if (!deps.maintenanceLease.tryAcquire(projectRoot, owner)) {
+            return Promise.resolve(modelRecoveryBusy())
+        }
+        const release = () => {
+            try {
+                deps.maintenanceLease.release(projectRoot, owner)
+            } catch (error) {
+                deps.console.warn(`[oc-fleet] cannot release the recovery lease: ${message(error)}`)
+            }
+        }
         const recovery = recoverLoopModel(projectRoot, parentSessionID, loopModelRecoveryDeps).finally(() => {
             modelRecoveryByRoot.delete(projectRoot)
+            release()
         })
         modelRecoveryByRoot.set(projectRoot, recovery)
         return recovery
@@ -1306,19 +1379,31 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 return { content }
             }
             if (name === "fleet_models") {
-                const content = JSON.stringify(await loopModelStatusFor(projectRoot))
+                const status = await loopModelStatusFor(projectRoot)
+                const content = JSON.stringify(status)
                 loading(projectRoot, "tool_end", {
                     method: name,
                     session: requestSession,
-                    ok: true,
+                    ok: status.ok,
                     duration_ms: deps.clock.now() - started,
                     content_chars: content.length,
+                    ...(status.ok ? {} : { error: status.error }),
                 })
                 return { content }
             }
             if (name === "fleet_model_recover") {
                 const result = await recoverModelsFor(projectRoot, requestSession)
                 const content = JSON.stringify(result)
+                loading(projectRoot, "model_recovery", {
+                    method: name,
+                    session: result.session ?? null,
+                    action: result.action,
+                    ok: result.ok,
+                    previous_model: result.previous_model ?? null,
+                    current_model: result.current_model ?? null,
+                    configured_model: result.configured_model ?? null,
+                    ...(result.error ? { error: result.error } : {}),
+                })
                 loading(projectRoot, "tool_end", {
                     method: name,
                     session: requestSession,
