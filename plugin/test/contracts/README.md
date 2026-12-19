@@ -88,8 +88,10 @@ write the case or record the risk. Do not let doubles drift.
 
 ## What runs in CI
 
-The plugin CI job runs `npm ci`, `npm run lint:boundaries`, `npm run lint`,
-`npm run format:check`, `npm run typecheck`, `npm test`, `npm run test:jsx`,
+The plugin CI job starts the root-owned isolation channel with
+`scripts/start_ci_isolation_channel.sh`, then runs `npm ci`,
+`npm run lint:boundaries`, `npm run lint`, `npm run format:check`,
+`npm run typecheck`, `npm test`, `npm run test:jsx`,
 `npm run test:coverage`, and `npm run build:gui`. These contract modules are
 `.ts` node test sources, not JSX or GUI sources: `npm test` and the node half of
 `npm run test:coverage` execute them through the collaboration test files that
@@ -100,7 +102,10 @@ typecheck step also enforces the compile-time OpenCode SDK conformance in
 these files. `npm run test:coverage` measures production code only, including
 the `gui/**/*.js` CommonJS modules executed through the test loader, so these
 suites raise behavior coverage without changing the 100% production metric
-floor.
+floor. Because `npm run test:coverage` launches the real UI suites and is
+guarded against host execution, run it locally through
+`python3 scripts/run_ui_tests_vm.py --suite coverage`; CI uses the disposable
+runner described above.
 
 ## Known gaps
 

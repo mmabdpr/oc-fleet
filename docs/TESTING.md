@@ -638,15 +638,30 @@ bundle records its upstream revision and regeneration command in
 
 Coverage boundary: `npm run test:coverage` merges the Vitest V8 report and the
 `node:test` c8 report, then enforces 100% statements, branches, functions, and
-lines for every file in the merged report and for the total. Its expected-file
-completeness check (which fails when an expected file is absent from the merged
-report) covers the hand-written product code under `plugin/src` and `plugin/gui`,
-which are the source roots listed in `plugin/scripts/coverage-merge.mjs`. The
-Vitest suite also executes the hand-written harness modules under
-`plugin/test/e2e/harness/` (including the visual layout analyzer and baseline
-comparison modules) and the owned `plugin/test/e2e/fixtures/socket-peer.ts`
-adapter, so those files appear in the merged report and must reach 100% on every
-metric under the same per-file check. The subprocess fixture
+lines for every file in the merged report and for the total. Both runners are
+restricted to the hand-written product roots `plugin/src` and `plugin/gui` (the
+source roots listed in `plugin/scripts/coverage-merge.mjs`): the Vitest command
+passes the same two roots as explicit `--coverage.include` patterns and the c8
+command passes them as `--src`/`--include`, and the merge rejects any file that
+appears outside them. Its expected-file completeness check fails when an
+expected product file is absent from the merged report. The hand-written
+harness modules under `plugin/test/e2e/harness/` have two complete source
+boundaries enforced at 100% on all four metrics. `test:harness:coverage` runs
+the headless harness, terminal-host, visual-harness, adapter, and supervisor
+suites and measures `board-data.ts`, `chrome-host.ts`, `design-tokens.ts`,
+`input.ts`, `plugin-host-server.ts`, `pty.ts`, `pty-supervisor.ts`,
+`screen.ts`, `sync.ts`, `terminal-host.ts`, `visual-baseline.ts`,
+`visual-layout.ts`, and `visual-review.ts`. `test:guard:coverage` measures the
+isolation guard, channel, CLI, agent, probe, and runtime attestation modules.
+Neither boundary depends on which files a test run happened to import, so a
+module cannot drop out of the denominator when a suite stops loading it, and a
+state-based test fails when a harness module of any hand-written extension
+(`.ts`, `.tsx`, `.js`, `.mjs`, or `.cjs`) is assigned to neither gate. `c8`
+replaces its default exclusion list whenever any `--exclude` is supplied, and
+its defaults exclude `test/**`; the guard command therefore passes an explicit
+`--exclude "**/node_modules/**"` so the declared files under `test/` are
+measured while the `--src`/`--include` boundary still limits the report to
+exactly those files. The subprocess fixture
 `plugin/test/e2e/fixtures/tui-host.tsx` runs inside a spawned Bun process; Bun
 does not emit V8 coverage for a spawned script, and the fixture is test-only
 rather than product code, so it is outside the metric coverage report. Its
@@ -681,7 +696,7 @@ ConPTY path and routes termination through the supervisor's handle-based child
 termination, while on POSIX it routes termination through the supervisor's
 Unix-domain control socket.
 
-Run the interaction harness and plugin gates from the plugin directory:
+Headless plugin gates (safe to run on the host):
 
 ```sh
 cd plugin
@@ -691,25 +706,282 @@ npm run lint
 npm run lint:boundaries
 npm run format:check
 npm run test
-npm run test:e2e
-npm run test:jsx
-npm run test:visual
-npm run test:coverage
+npm run test:jsx:headless
+npm run test:guard:coverage
+npm run test:harness:coverage
 npm run build:gui
 ```
 
-`npm run test:e2e` runs the harness unit, collaboration, adapter contract, and
-real-terminal and real Desktop GUI integration tests, including the
-end-to-end click-through workflow suite. `npm run test:jsx` also runs every
-`test/**/*.test.tsx` file, including `test/e2e`, and `npm run test:coverage`
-runs the same Vitest suite as part of the coverage gate. `npm run test:visual`
-runs the visual/layout regression gate described below and the same visual
-tests also run under `npm run test:e2e`, `npm run test:jsx`, and
-`npm run test:coverage`. The plugin CI job invokes both `npm run test:jsx` and
-`npm run test:coverage`, so the real-terminal, Desktop GUI interaction,
-workflow, and visual/layout regression tests run automatically in CI without a
-separate workflow; the Desktop GUI suites need a Chrome or Chromium executable
-(or `OPENCODE_GUI_BROWSER`/`CHROME_PATH`).
+`npm test` runs the `node:test` suite, and `test:jsx:headless` runs every
+headless JSX suite: the component, GUI, and harness tests plus the adapter,
+supervisor, terminal-host, fake-browser adapter, and visual-harness tests that
+inject fake processes or fixtures. It excludes only the suites that launch a
+real browser or real TUI (`desktop-interaction`, `desktop-workflow`,
+`gui-presentation-regression`, `tui-interaction`, `tui-workflow`, and
+`visual-regression`). The complete `npm run test:jsx` selection includes those
+real UI suites and must run through the isolated VM runner or the disposable CI
+environment.
+
+The isolated VM runner's Python fixtures have their own enforced branch
+coverage gate at the repository root:
+
+```sh
+scripts/check_ui_vm_coverage.sh
+```
+
+The base Python installation does not include the `coverage` package. The
+script uses an interpreter named by `OC_FLEET_UI_VM_PYTHON` when it already has
+the pinned tool, and otherwise creates an isolated environment from
+`scripts/requirements-ui-vm-test.txt` in `artifacts/ui-vm-venv` (or the
+directory named by `OC_FLEET_UI_VM_VENV`) without touching the system Python.
+A reused environment is trusted only after the pinned `coverage` version is
+imported successfully; a partially installed environment is repaired on the
+next run. The gate declares every measured source file explicitly, fails when
+a declared file is missing, and fails when the report does not contain every
+declared file, so a module that no test imports cannot silently disappear from
+the denominator. It fails below 100% on statements or branches. Python's
+`coverage.py` has no function metric, so this gate enforces the two metrics the
+tool measures; the TypeScript guard and harness gates enforce all four
+(statements, branches, functions, lines).
+
+The real UI gates (`test:e2e`, `test:jsx`, `test:visual`, and `test:coverage`,
+which includes the Vitest suite) launch a browser, a PTY-backed terminal UI, or
+both. The harness launch composition roots require both an isolation marker
+(`OC_FLEET_UI_ISOLATION=vm` or `ci`) and a live runner-owned isolation channel;
+a marker, environment variable, or self-issued proof file alone is refused, and
+the guard fails with `HostUiExecutionError` or
+`HostUiIsolationUnverifiedError` asynchronously before resolving any executable
+or spawning anything. Run those gates only through the disposable VM runner
+described below (or in the disposable CI environment). The plugin CI job starts
+the same root-owned channel on its GitHub-hosted runner and runs the suites; it
+also runs the runner's headless fixtures with enforced branch coverage.
+
+## Isolated VM runner for real UI and end-to-end tests
+
+`scripts/run_ui_tests_vm.py` is the reproducible local gate for the real TUI,
+Desktop GUI, visual-regression, and click-through suites. It provisions a
+disposable guest, copies the worktree, starts a root-owned live isolation
+channel inside the guest, installs dependencies, runs the selected suite as a
+non-root user with `OC_FLEET_UI_ISOLATION=vm`, copies evidence back, and
+destroys the guest. The host process only drives the VM CLI; it never launches
+a browser, Desktop app, or terminal TUI, and the guest receives only the copied
+worktree rather than host home, OpenCode profile, layout, session, or
+`drafts.sqlite` state.
+
+Prerequisites for either driver:
+
+- Node.js 22.6 or newer and npm in the guest (the runner runs `npm ci` by
+  default and the guest-side channel uses `--experimental-strip-types`).
+- A Chrome/Chromium-family browser reachable by the Desktop harness (or
+  `OPENCODE_GUI_BROWSER`/`CHROME_PATH` inside the guest).
+- A macOS or Linux guest. The runner copies and runs commands through POSIX
+  `sh` and `tar`; the real TUI and Desktop suites also require macOS or Linux.
+  Windows guests are not supported by the real UI gates: they cannot satisfy
+  the kernel virtualization check and the POSIX copy protocol. Headless unit,
+  component, and harness tests remain host tests and are not run on a Windows
+  guest.
+- A non-root guest test user with passwordless sudo (`sudo -n true` succeeds)
+  so the runner can start the channel agent as root. Both Parallels and QEMU
+  use the same documented mechanism. The runner fails closed with setup
+  guidance when root access or the non-root user is missing, or when the test
+  user itself is root.
+- A guest account that matches the driver's login. The Parallels driver runs
+  commands as the current host user (`prlctl exec --current-user`) unless
+  `--vm-user` names another account. The QEMU driver connects over SSH as the
+  guest user `ocfleet` unless `--ssh-user` names another account. Create that
+  user in the base VM or pass the matching flag; both drivers still require the
+  passwordless `sudo` described above.
+
+Parallels: create a clean base VM (for example `oc-fleet-ui-template`) with
+the prerequisites and no live OpenCode state; install Parallels Tools so
+`prlctl exec` can run commands in the guest, then let the runner clone it. The
+runner renders every guest command as one shell-quoted line because
+`prlctl exec` forwards the command text for the guest shell to reparse; this
+preserves argument boundaries for `sh -c` payloads, paths with spaces, and
+environment assignments, and tar copies still stream over binary standard
+input. The runner disables every sharing channel and selects headless startup with one
+documented `prlctl set` call (`--shf-host off`, host-defined sharing, guest
+folders, shared profile, both application-sharing directions, clipboard, smart
+mount, cloud, keystroke forwarding, share-host-location, and
+`--startup-view headless`). It then re-reads structured
+`prlctl list --info --json` output and refuses to boot unless the startup view
+is `headless` and every sharing field reports the disabled state. The guest is
+started with plain `prlctl start` (the start command has no `--headless`
+option), so it never opens the base VM's window. The runner refuses to clone
+when a VM with the disposable run name already exists, and a failed clone is
+polled until a bounded visibility timeout and reconciled by backend UUID, so a
+slow allocation is either removed or left to the operator without deleting a
+pre-existing VM. `prlctl` must be on the host PATH.
+
+```sh
+python3 scripts/run_ui_tests_vm.py --check --driver parallels --base oc-fleet-ui-template
+python3 scripts/run_ui_tests_vm.py --driver parallels --base oc-fleet-ui-template
+python3 scripts/run_ui_tests_vm.py --driver parallels --base oc-fleet-ui-template --suite all
+```
+
+QEMU: prepare a qcow2 base image with the prerequisites and an SSH server, and
+trust a dedicated test key. The runner creates an overlay, boots the guest
+headless in the foreground with an SSH port forward, and tears the overlay down
+by waiting for exactly the QEMU process it started; a numeric PID is never
+rediscovered or signalled, and recovery files are kept when exit cannot be
+confirmed. Before the first guest command, the runner verifies that the
+listening socket on the forwarded loopback port belongs to that exact QEMU
+process, reads the guest host key once, and checks ownership again after the
+key scan so a listener that exited during the scan cannot have its key pinned.
+Only then is the key written to a run-scoped known-hosts file, and every later
+SSH invocation requires the owned process to still be alive and uses only that
+pinned identity. Every SSH invocation disables system and per-user
+configuration, agent multiplexing, and host-key updates, so ambient routing
+cannot redirect a guest command. Only structured `--qemu-machine`,
+`--qemu-cpu`, and `--qemu-firmware` settings are exposed; arbitrary QEMU
+arguments, and therefore host directory sharing or a display device, cannot be
+added to a guest the guard accepted.
+
+On Intel hosts the default binary is `qemu-system-x86_64` and the firmware
+usually comes from the base image's bootloader setup. On Apple Silicon the
+runner defaults to `qemu-system-aarch64`. A `-cpu host` model requires hardware
+acceleration, so select it through the machine setting as `accel=hvf`; without
+acceleration QEMU falls back to TCG and refuses the host CPU model. For
+example:
+
+```sh
+python3 scripts/run_ui_tests_vm.py --driver qemu \
+  --base path/to/base-arm64.qcow2 \
+  --ssh-key path/to/id_ed25519 \
+  --qemu-machine virt,accel=hvf --qemu-cpu host \
+  --qemu-firmware /opt/homebrew/share/qemu/edk2-aarch64-code.fd
+```
+
+On a host without HVF, omit `accel=hvf` and pass a TCG-compatible ARM CPU model
+(for example `--qemu-cpu cortex-a72`). Adjust the firmware path to the edk2
+package installed on the host; the runner checks that the firmware file exists
+and refuses to boot when it does not.
+
+The guest-side guard is satisfied only by kernel-reported virtualization: a
+macOS guest must report `kern.hv_vmm_present=1`, and a Linux guest must report
+a hypervisor through its DMI product name (QEMU guests report `QEMU`),
+`/sys/hypervisor/type`, or the CPU hypervisor flag. The adapter never fakes
+these facts, and the offline suite does not boot a guest; run the opt-in
+lifecycle gate on the target base image to confirm that its kernel exposes
+them.
+
+```sh
+python3 scripts/run_ui_tests_vm.py --check --driver qemu --base path/to/base.qcow2 --ssh-key path/to/id_ed25519
+python3 scripts/run_ui_tests_vm.py --driver qemu --base path/to/base.qcow2 --ssh-key path/to/id_ed25519
+```
+
+The QEMU driver also needs `lsof` and OpenSSH's `ssh-keyscan` on the host PATH
+to verify the forwarded endpoint and pin the guest host key.
+
+Set `OC_FLEET_VM_DRIVER`, `OC_FLEET_VM_BASE`, and optionally `--ssh-key` to
+avoid repeating options. `--driver auto` (the default) uses the first driver
+whose CLI and base are usable; `--check` reports availability and exits
+nonzero when none are usable.
+
+Selection and evidence:
+
+- `--suite e2e` (default) runs `npm run test:e2e`.
+- `--suite visual` runs `npm run test:visual`.
+- `--suite coverage` runs `npm run test:coverage` (includes the real UI suites).
+- `--suite all` runs e2e then coverage.
+- `--skip-setup` skips `npm ci` when the guest is prepared to resolve
+  dependencies another way (the default copy excludes `node_modules`).
+- Evidence is written to a fresh `artifacts/ui-vm/<run-id>/` directory for each
+  run, including `run.log`, one `.stdout.txt`/`.stderr.txt` pair per setup or
+  test command under `commands/`, and any available `artifacts/e2e`,
+  `plugin/coverage`, and visual evidence. A command log or run log that cannot
+  be published fails the run even when the suite itself passed, while teardown
+  still completes. The guest runs with `OC_FLEET_E2E_KEEP_ARTIFACTS=1` so
+  click-through evidence survives a successful run.
+- `--keep` keeps the guest for inspection; otherwise the runner deletes the
+  clone or overlay even when a suite fails.
+- Reviewed visual baseline updates run only inside the guest:
+  `python3 scripts/run_ui_tests_vm.py --update-baselines --review-note "..."`.
+  On success the reviewed baselines are copied back to the worktree; on failure
+  they are not.
+
+Real backend lifecycle gate: the offline suite never provisions a guest. Every
+owned port is backed by a shared contract suite: the same `VmDriver` cases run
+against the in-memory driver and both production adapters, and the
+`CommandRunner` and `ProcessRunner` contracts run against their scripted doubles
+and the real subprocess adapters. Per-adapter collaboration tests additionally
+cover the exact CLI argument contracts, hardening verification, and fail-closed
+launch behavior. To verify the real provision/copy/run/collect/teardown
+lifecycle on a host with a disposable backend, point the test at a prepared base
+and run the opt-in integration case:
+
+```sh
+OC_FLEET_VM_INTEGRATION=1 \
+OC_FLEET_VM_DRIVER=parallels \
+OC_FLEET_VM_BASE=oc-fleet-ui-template \
+python3 -m unittest scripts.test_ui_vm.RealVmLifecycleTests -v
+
+OC_FLEET_VM_INTEGRATION=1 \
+OC_FLEET_VM_DRIVER=qemu \
+OC_FLEET_VM_BASE=path/to/base.qcow2 \
+OC_FLEET_VM_SSH_KEY=path/to/id_ed25519 \
+python3 -m unittest scripts.test_ui_vm.RealVmLifecycleTests -v
+```
+
+The gate copies the real isolation agent, its CLI helper, and the probe program
+into the fixture workspace, creates a `plugin` working directory, runs a suite
+that writes generated evidence and performs a live nonce handshake with the
+root-owned channel, collects the evidence directory from the guest, asserts the
+per-command output, the generated file, and the channel attestation, and then
+verifies teardown on the backend itself: a Parallels run confirms that no
+clone with the disposable run name is listed, and a QEMU run confirms that the
+owned process handle is clear and that the overlay, PID, pinned known-hosts,
+and QEMU log files are removed. The QEMU fixture accepts
+`OC_FLEET_VM_QEMU_MACHINE`, `OC_FLEET_VM_QEMU_CPU`,
+`OC_FLEET_VM_QEMU_FIRMWARE`, `OC_FLEET_VM_QEMU_BINARY`,
+`OC_FLEET_VM_SSH_USER`, and `OC_FLEET_VM_PARALLELS_USER` so it can boot the
+same configurations the CLI documents. It is intentionally not part of the
+offline suite because it requires a provisioned VM; a checkout without a
+backend reports the case as skipped rather than pretending it ran.
+
+Environment limitation: a development host may have the Parallels or QEMU
+binaries but no prepared macOS/Linux base VM, and the hosted CI runners in this
+repository do not boot a nested VM. In that case the offline suite still proves
+the driver contract, the guard rejection paths, and the evidence policy, but it
+does not prove an in-guest UI run. The opt-in lifecycle gate above is the only
+evidence for a real guest; do not claim a successful VM UI run unless that gate
+and a real suite have both run.
+
+The runner sets `OC_FLEET_UI_ISOLATION=vm`, `OC_FLEET_UI_ISOLATION_RUN`, and
+`OC_FLEET_UI_ISOLATION_CHANNEL` inside the guest, and starts the root-owned
+channel on `/var/run/oc-fleet-ui-isolation/attest.sock` before any suite runs.
+The guard accepts the marker only when the operating system reports a
+virtualized kernel (on macOS `kern.hv_vmm_present`, on Linux the DMI vendor,
+hypervisor type, or the CPU hypervisor flag), the channel socket is owned by
+root in a directory the non-root test user cannot write, the channel answers a
+fresh random nonce, the run id matches, and the test process runs inside the
+repository the channel names. Paths are compared in their physical canonical
+form, so a macOS `/tmp` -> `/private/tmp` alias does not make a valid guest
+directory look foreign. A virtualized workstation with a self-issued marker and
+hand-written proof file fails the channel check. Deliberate root-level forgery
+is outside this accidental-execution guard; the channel removes the ordinary
+manual-invocation path. If a real suite is started on the host without verified
+isolation, the guard refuses before any executable is resolved or process is
+spawned. Harness tests that inject fake process doubles use
+`permitUiExecutionGuard` explicitly; production composition roots default to
+the environment guard. The guard is asynchronous because it performs a live
+socket handshake, and both launch composition roots await it before resolving
+an executable.
+
+CI equivalence: the plugin CI and release jobs run
+`scripts/start_ci_isolation_channel.sh`, which starts the same isolation agent
+as root on the GitHub-hosted disposable runner and exports
+`OC_FLEET_UI_ISOLATION_CHANNEL`. The guard still verifies the provider facts
+(`GITHUB_ACTIONS`, `RUNNER_ENVIRONMENT=github-hosted`, the run id, and
+`GITHUB_WORKSPACE`) as defense in depth, but the live root-owned channel is the
+binding. The jobs then run `npm run test:jsx` and `npm run test:coverage`, so
+the same real UI suites execute in an ephemeral machine, and they run the
+runner's headless fixtures with enforced 100% line and branch coverage plus
+`npm run test:guard:coverage` for the guard, channel, agent, probe, and runtime
+modules and `npm run test:harness:coverage` for the remaining hand-written
+harness modules: the browser and terminal launch composition roots, visual
+analyzers and baselines, board fixtures, design tokens, input, screen, sync,
+and PTY adapters.
 
 ## End-to-end click-through UI workflow suite
 
@@ -826,15 +1098,17 @@ with `OC_FLEET_E2E_KEEP_ARTIFACTS=1` to keep passing screenshots/logs).
 
 ### Running the workflow suite
 
-From the plugin directory:
+From the repository root, run the suite through the disposable VM runner:
 
 ```sh
-npm ci
-npm run test:e2e
+python3 scripts/run_ui_tests_vm.py --suite e2e
 ```
 
-`npm run test:e2e` runs the complete end-to-end suite, including both workflow
-files. To run one surface while iterating:
+The runner provisions the guest, runs `npm ci`, executes
+`npm run test:e2e` with `OC_FLEET_UI_ISOLATION=vm`, copies evidence to
+`artifacts/ui-vm/<run-id>/`, and destroys the guest. To run one surface while
+iterating, start the runner with `--keep` and use the guest shell; the following
+commands are guest-only because they launch a browser or terminal UI:
 
 ```sh
 npx vitest run test/e2e/desktop-workflow.test.tsx
@@ -842,14 +1116,20 @@ npx vitest run test/e2e/tui-workflow.test.tsx
 ```
 
 The plugin CI gate runs the same files through `npm run test:jsx` and
-`npm run test:coverage` (both include `test/e2e`), alongside `npm run typecheck`,
-`npm run lint`, `npm run lint:boundaries`, `npm run format:check`, `npm run test`,
-and `npm run build:gui`. Desktop workflows require Chrome or Chromium (or
-`OPENCODE_GUI_BROWSER`/`CHROME_PATH`); TUI workflows skip on platforms where
-`supportsRealTerminalHost` is false, while the harness contract and
-collaboration tests still run. Workflow tests are classified as true
-external-boundary integration tests; their deterministic fixture ports and
-contract cases back the assertions without mocking unowned host APIs.
+`npm run test:coverage` (both include `test/e2e`) on a disposable hosted runner
+with `OC_FLEET_UI_ISOLATION=ci` plus the root-owned isolation channel started
+by `scripts/start_ci_isolation_channel.sh`, alongside
+`npm run typecheck`,
+`npm run lint`, `npm run lint:boundaries`, `npm run format:check`,
+`npm run test`, `npm run test:guard:coverage`,
+`npm run test:harness:coverage`, `scripts/check_ui_vm_coverage.sh`, and
+`npm run build:gui`. Desktop workflows require Chrome or
+Chromium (or `OPENCODE_GUI_BROWSER`/`CHROME_PATH`) inside the guest; TUI
+workflows skip on platforms where `supportsRealTerminalHost` is false, while
+the harness contract and collaboration tests still run. Workflow tests are
+classified as true external-boundary integration tests; their deterministic
+fixture ports and contract cases back the assertions without mocking unowned
+host APIs.
 
 ## Automated visual and layout regression checks
 
@@ -1220,43 +1500,47 @@ The gate is proven against seeded regression fixtures:
 
 ### Running the visual gate and updating baselines
 
-Run the visual/layout regression gate from `plugin/`:
+Run the visual/layout regression gate from the repository root through the
+disposable VM runner:
 
 ```sh
-cd plugin
-npm run test:visual
+python3 scripts/run_ui_tests_vm.py --suite visual
 ```
 
-The same tests run as part of `npm run test:e2e`, `npm run test:jsx`, and
-`npm run test:coverage`, and therefore run in the plugin CI job. The Desktop GUI
-scenarios require a Chrome or Chromium executable (or
-`OPENCODE_GUI_BROWSER`/`CHROME_PATH`); the TUI scenarios require macOS or Linux
-via `supportsRealTerminalHost` and skip on unsupported platforms while the
-analyzer unit/contract tests still run.
+The runner executes the gate inside the guest with
+`OC_FLEET_UI_ISOLATION=vm` and the root-owned run channel; the same tests run as
+part of `--suite e2e`, `--suite all`, and the CI job's
+`npm run test:jsx`/`npm run test:coverage` with `OC_FLEET_UI_ISOLATION=ci` and
+the CI isolation channel. The Desktop GUI scenarios require a Chrome or
+Chromium executable (or `OPENCODE_GUI_BROWSER`/`CHROME_PATH`) inside the guest;
+the TUI scenarios require macOS or Linux via `supportsRealTerminalHost` and
+skip on unsupported platforms while the analyzer unit/contract tests still run.
 
 When a layout, design, or visual change is intentional, update and review the
-baselines from `plugin/` with an explicit review note:
+baselines from the repository root with an explicit review note:
 
 ```sh
-cd plugin
-npm run test:visual:update -- --review-note "Reviewed refreshed GUI/TUI screenshots and card badge tokens"
+python3 scripts/run_ui_tests_vm.py \
+  --update-baselines \
+  --review-note "Reviewed refreshed GUI/TUI screenshots and card badge tokens"
 ```
 
-The command runs `plugin/test/e2e/run-visual-regression.mjs --update` with the
-`--review-note` argument. The runner accepts only `--update` and
-`--review-note <text>`, requires a non-empty note of at least 12 trimmed
-characters when updating, rejects unknown arguments with a nonzero exit, and
-sets `VISUAL_UPDATE=1` plus the trimmed `VISUAL_REVIEW_NOTE` for the same
-visual test files. Update mode rewrites the reviewed GUI layout fingerprints,
-token snapshots, TUI text snapshots, and PNG/SVG screenshot artifacts under
-`plugin/test/e2e/visual/baselines/`; the final manifest test writes
-`plugin/test/e2e/visual/baselines/review.json` with the review note and SHA-256
-hashes for every baseline file. If any deterministic layout assertion or test
-fails, the command exits nonzero; fix the regression first and do not commit
-baselines from a failing run.
+The runner executes `plugin/test/e2e/run-visual-regression.mjs --update` with
+the `--review-note` argument inside the guest, then copies the reviewed
+baselines back to the worktree only when the whole update run succeeds. The
+script accepts only `--update` and `--review-note <text>`, requires a non-empty
+note of at least 12 trimmed characters when updating, rejects unknown arguments
+with a nonzero exit, and sets `VISUAL_UPDATE=1` plus the trimmed
+`VISUAL_REVIEW_NOTE` for the same visual test files. Update mode rewrites the
+reviewed GUI layout fingerprints, token snapshots, TUI text snapshots, and
+PNG/SVG screenshot artifacts under `plugin/test/e2e/visual/baselines/`; the
+final manifest test writes `plugin/test/e2e/visual/baselines/review.json` with
+the review note and SHA-256 hashes for every baseline file. If any deterministic
+layout assertion or test fails, the command exits nonzero; fix the regression
+first and do not commit baselines from a failing run.
 
-Direct invocation is also possible in a POSIX shell, but it must provide both
-update variables explicitly, for example:
+Inside a kept guest (for example after `--keep`), direct invocation is also
+possible in a POSIX shell, but it must provide both update variables explicitly:
 
 ```sh
 VISUAL_UPDATE=1 VISUAL_REVIEW_NOTE="Reviewed refreshed screenshots and tokens" npx vitest run test/e2e/visual-regression.test.tsx
@@ -1264,10 +1548,10 @@ VISUAL_UPDATE=1 VISUAL_REVIEW_NOTE="Reviewed refreshed screenshots and tokens" n
 
 The visual test module requires a valid `VISUAL_REVIEW_NOTE` whenever
 `VISUAL_UPDATE=1` and fails rather than overwriting baselines without one. A
-normal `npm run test:visual` deletes both `VISUAL_UPDATE` and
-`VISUAL_REVIEW_NOTE`, so stale shell values cannot overwrite baselines, and its
-manifest test fails if any baseline file was changed, removed, or added without
-a matching reviewed `review.json`.
+normal visual run deletes both `VISUAL_UPDATE` and `VISUAL_REVIEW_NOTE`, so
+stale shell values cannot overwrite baselines, and its manifest test fails if
+any baseline file was changed, removed, or added without a matching reviewed
+`review.json`.
 
 Update mode is allowed only for reviewed intentional changes. Before
 committing, inspect the refreshed PNG and SVG screenshots and the
@@ -1279,8 +1563,8 @@ reviewed baseline files, and the updated manifest together.
 
 Never update baselines to hide a layout violation: if the deterministic layout
 assertions fail, fix the layout first, then update the reviewed baselines. After
-committing, run `npm run test:visual` without the update trigger and confirm it
-passes without modifying tracked files.
+committing, run `python3 scripts/run_ui_tests_vm.py --suite visual` without the
+update trigger and confirm it passes without modifying tracked files.
 
 ## Primary sources
 

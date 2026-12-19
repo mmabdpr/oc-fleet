@@ -38,9 +38,18 @@ npm run lint
 npm run format:check
 npm run typecheck
 npm test
-npm run test:coverage
 npm run build:gui
 ```
+
+Real UI, end-to-end, visual, and coverage suites launch a browser or terminal
+UI, so they must run inside the disposable VM instead of on the host:
+
+```sh
+python3 scripts/run_ui_tests_vm.py --suite coverage
+```
+
+See [`docs/TESTING.md`](docs/TESTING.md) for the driver setup and evidence
+locations.
 
 CI also verifies that the build leaves tracked files unchanged. If a build
 generates `plugin/dist/gui-experimental.cjs`, commit the regenerated file.

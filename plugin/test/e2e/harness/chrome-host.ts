@@ -5,6 +5,7 @@ import { createServer, type AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type WebSocket from "ws"
+import { createEnvironmentUiExecutionGuard, type UiExecutionGuard } from "./ui-execution-guard.ts"
 
 const require = createRequire(import.meta.url)
 const NodeWebSocket = require("ws") as typeof WebSocket
@@ -68,6 +69,7 @@ export type ChromeHostOptions = {
     env?: Record<string, string | undefined>
     platform?: NodeJS.Platform
     exists?: (path: string) => boolean
+    uiExecutionGuard?: UiExecutionGuard
 }
 
 const CHROME_CANDIDATES: Record<string, string[]> = {
@@ -279,6 +281,8 @@ function failureMessage(message: string, stderrOutput: string): string {
 
 /** Launches a real Chromium-family browser over the Chrome DevTools Protocol. */
 export async function launchChromeGuiHost(options: ChromeHostOptions = {}): Promise<DesktopGuiHost> {
+    const guard = options.uiExecutionGuard ?? createEnvironmentUiExecutionGuard()
+    await guard.assertAllowed("browser")
     const platform = options.platform ?? process.platform
     const env = options.env ?? process.env
     const executable = options.executable ?? findChromeExecutable(platform, env, options.exists)

@@ -89,6 +89,10 @@ if (mode === "silent" || mode === "stderr-silent") {
                 if (!knownKey(key)) return { result: { value: null } }
                 return { result: { value: { x: 10, y: 20, width: 100, height: 40 } } }
             }
+            if (expression.includes("el.getAttribute")) {
+                if (!knownKey(key)) return { result: { value: null } }
+                return { result: { value: `attribute:${key}` } }
+            }
             if (expression.includes("el.textContent")) {
                 if (!knownKey(key)) return { result: { value: null } }
                 return { result: { value: texts[key] ?? `text:${key}` } }
@@ -132,6 +136,9 @@ if (mode === "silent" || mode === "stderr-silent") {
                 socket.once("message", () => socket.close())
                 return
             }
+            // Unsolicited CDP events carry no request id; the adapter must
+            // ignore them without disturbing pending request waiters.
+            socket.send(JSON.stringify({ method: "Fake.event" }))
             socket.on("message", (raw) => {
                 const message = JSON.parse(raw.toString())
                 if (typeof message.id !== "number") return

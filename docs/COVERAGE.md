@@ -127,23 +127,38 @@ python3 scripts/check_dotnet_coverage.py artifacts/coverage
 
 ## Plugin coverage
 
+The plugin coverage gate includes the real UI suites, so run it through the
+disposable VM runner from the repository root:
+
 ```sh
-cd plugin
-npm run test:coverage
+python3 scripts/run_ui_tests_vm.py --suite coverage
 ```
+
+The runner installs dependencies in the guest, starts the root-owned isolation
+channel, executes `npm run test:coverage`, copies the coverage report to the
+run's evidence directory under `artifacts/ui-vm/<run-id>/`, and removes the
+guest. Running `npm run test:coverage` directly on the host is refused by the UI
+execution guard.
 
 The plugin gate runs the Vitest V8 report for the JSX/TUI surfaces and the c8
 all-source report for the `node:test` suite, then merges them in
-`plugin/scripts/coverage-merge.mjs`. Each file is taken from the runner that
-exercised it; ties fall back to c8 because it carries the complete
-`src/**/*.ts(x)` denominator. The merge fails closed when any source file is
-absent from both authoritative reports.
+`plugin/scripts/coverage-merge.mjs`. Both runners are restricted to the
+hand-written product roots `plugin/src` and `plugin/gui` with explicit include
+patterns, so the merged report has a complete, closed source boundary rather
+than admitting whichever tooling files a runner happened to load. The merge
+fails when a product source file is absent from both authoritative reports and
+when any file outside the two product roots leaks into the merged report. Each
+file is taken from the runner that exercised it; ties fall back to c8 because
+it carries the complete `src/**/*.ts(x)` denominator. Harness and isolation
+tooling under `plugin/test/e2e/harness` has separate complete boundaries in
+`npm run test:harness:coverage` and `npm run test:guard:coverage`, each
+enforced at 100% on all four metrics.
 
 The merged all-source report is enforced at 100% statements, branches,
 functions, and lines. The check compares covered counts to totals rather than
 rounded percentages, so a value that displays as 100% still fails when even one
 statement, branch, function, or line is uncovered. Every included file and the
-total must reach 100%; otherwise `npm run test:coverage` exits nonzero. The
+total must reach 100%; otherwise the coverage gate exits nonzero. The
 threshold logic has Arrange-Act-Assert regression tests in
 `plugin/test/coverage-merge.test.ts`: a below-100 report fails, an at-100 report
 passes, and a missing-file report fails.
