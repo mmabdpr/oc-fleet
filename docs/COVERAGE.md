@@ -42,8 +42,8 @@ exclude only the app test assembly.
 On ubuntu CI, `scripts/check_dotnet_coverage.py` is the authoritative gate. It
 recursively reads every `*.cobertura.xml` under the results directory and fails
 when no report exists, when the reports parse to no packages or classes, when
-any expected assembly (`OcFleet.Core`, `fleetctl`, `fleetd`, `oc-fleet-engine`,
-`BoardPrototype.Core`, `BoardPrototype`, or `BoardFixture`) is absent from the
+any expected assembly (`OcFleet.Core`, `OcFleet.Diagnostics`, `fleetctl`, `fleetd`,
+`oc-fleet-engine`, `BoardPrototype.Core`, `BoardPrototype`, or `BoardFixture`) is absent from the
 reports, or when any included package, class, or method is below 100% line or
 branch coverage. The expected assembly set is defined explicitly in the
 checker, so a collector that omits an assembly fails the gate instead of
@@ -55,11 +55,12 @@ branches.
 ### Results
 
 Verified with the collector and checker commands above. Every hand-written
-file in the seven assemblies is at 100% line, branch, and method coverage.
+file in the eight assemblies is at 100% line, branch, and method coverage.
 
 | Assembly | Line | Branch | Method |
 | --- | --- | --- | --- |
 | `OcFleet.Core` | 100% | 100% | 100% |
+| `OcFleet.Diagnostics` | 100% | 100% | 100% |
 | `fleetctl` | 100% | 100% | 100% |
 | `fleetd` | 100% | 100% | 100% |
 | `oc-fleet-engine` | 100% | 100% | 100% |
@@ -101,7 +102,7 @@ python3 -m unittest scripts/test_check_dotnet_coverage.py
 They cover a below-100 line rate, a below-100 branch rate, a method with an
 unhit line, an empty report with no packages, an ignored generated
 `CompiledModels` class, a hand-written path containing `CompiledModels` in its
-directory name, a report missing one of the seven expected assemblies, a report
+directory name, a report missing one of the eight expected assemblies, a report
 missing an app assembly, and a missing report. CI runs the same command on the
 .NET ubuntu job next to the coverage gate, so a checker regression cannot
 silently weaken the gate.

@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>OcFleet.Diagnostics</RootNamespace>
+    <AssemblyName>OcFleet.Diagnostics</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../OcFleet.Core/OcFleet.Core.csproj" />
+  </ItemGroup>
+
+</Project>

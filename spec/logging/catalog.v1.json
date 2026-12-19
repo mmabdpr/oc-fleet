@@ -1,0 +1,147 @@
+{
+  "schema_version": 1,
+  "events": [
+    {
+      "code": "logging.pipeline.start",
+      "default_level": "info",
+      "subsystem": "logging",
+      "allowed_errors": [],
+      "outcomes": [],
+      "fields": [
+        {
+          "name": "process",
+          "kind": "text",
+          "allowed_values": [
+            "plugin",
+            "engine",
+            "cli",
+            "daemon",
+            "tui",
+            "gui",
+            "collector"
+          ]
+        }
+      ]
+    },
+    {
+      "code": "logging.pipeline.stop",
+      "default_level": "info",
+      "subsystem": "logging",
+      "allowed_errors": [],
+      "outcomes": [],
+      "fields": [
+        {
+          "name": "process",
+          "kind": "text",
+          "allowed_values": [
+            "plugin",
+            "engine",
+            "cli",
+            "daemon",
+            "tui",
+            "gui",
+            "collector"
+          ]
+        }
+      ]
+    },
+    {
+      "code": "logging.pipeline.flush",
+      "default_level": "debug",
+      "subsystem": "logging",
+      "allowed_errors": [],
+      "outcomes": [],
+      "fields": [
+        {
+          "name": "count",
+          "kind": "number",
+          "minimum": 0
+        }
+      ]
+    },
+    {
+      "code": "logging.pipeline.dropped",
+      "default_level": "warn",
+      "subsystem": "logging",
+      "allowed_errors": [],
+      "outcomes": [],
+      "fields": [
+        {
+          "name": "count",
+          "kind": "number",
+          "minimum": 0
+        },
+        {
+          "name": "reason",
+          "kind": "text",
+          "allowed_values": [
+            "below_minimum_level",
+            "invalid_event",
+            "invalid_record",
+            "queue_full",
+            "queue_contention",
+            "sink_failure",
+            "sink_timeout",
+            "stopped",
+            "shutdown_abandoned",
+            "shutdown_in_flight"
+          ]
+        },
+        {
+          "name": "level",
+          "kind": "text",
+          "allowed_values": [
+            "trace",
+            "debug",
+            "info",
+            "warn",
+            "error",
+            "fatal"
+          ]
+        }
+      ]
+    },
+    {
+      "code": "logging.pipeline.filtered",
+      "default_level": "debug",
+      "subsystem": "logging",
+      "allowed_errors": [],
+      "outcomes": [],
+      "fields": [
+        {
+          "name": "count",
+          "kind": "number",
+          "minimum": 0
+        },
+        {
+          "name": "reason",
+          "kind": "text",
+          "allowed_values": [
+            "below_minimum_level",
+            "invalid_event",
+            "invalid_record",
+            "queue_full",
+            "queue_contention",
+            "sink_failure",
+            "sink_timeout",
+            "stopped",
+            "shutdown_abandoned",
+            "shutdown_in_flight"
+          ]
+        },
+        {
+          "name": "level",
+          "kind": "text",
+          "allowed_values": [
+            "trace",
+            "debug",
+            "info",
+            "warn",
+            "error",
+            "fatal"
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -28,6 +28,7 @@ _CONDITION_PATTERN = re.compile(r"^\s*(\d+)%\s*\((\d+)\s*/\s*(\d+)\)\s*$")
 # assembly must fail the gate instead of producing a partial 100% report.
 EXPECTED_PACKAGES = (
     "OcFleet.Core",
+    "OcFleet.Diagnostics",
     "fleetctl",
     "fleetd",
     "oc-fleet-engine",

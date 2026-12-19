@@ -56,6 +56,32 @@ A query handler must not depend on a write port, a command handler, or a
 concrete store. The rule is enforced on constructor dependencies, so a query
 handler cannot acquire a write path by injection.
 
+### Logging write path
+
+Structured logging is a write-only command path, not a query path. Producers
+depend on the owned `ILogWrite` port: `TryEmit` filters, validates, redacts, and
+enqueues a bounded immutable record, and never performs sink I/O or waits on the
+queue lock. The collector side depends on the owned `ILogSink` port. Concrete
+queue, pipeline, and redaction adapters are wired only at the logging
+composition root in `OcFleet.Diagnostics`.
+
+A command or query handler must not take `ILogWrite`, `ILogSink`, or
+`ILogQueue`. Logging records are emitted by the producer pipeline through the
+owned `ILogWrite` port; a handler is not a logging producer, and handing it a
+logging port would let it emit outside its own command or query path. The
+collector ports `ILogSink` and `ILogQueue` remain owner-only as well. The
+architecture guardrail rejects any handler that depends on a logging port and
+pins `LogPipeline` and `NullLogSink` to the separate logging-producer rule.
+
+`ILogQuery` is a separate read-only port that returns immutable `LogPage`
+records. It may not emit, start the collector, create or migrate storage, write
+health, prune, or touch the board store or EF context. The guardrail in
+`LoggingGuardrailTests` scans the query contract and its source, checks that the
+producer pipeline implements only the write path, and rejects constructor
+dependencies from a query implementation to any logging or board write
+dependency. Drop and filter decisions are counted by level and reason; logging
+delivery is never a correctness dependency.
+
 ### Ports and shared stores
 
 Some adapters expose both halves of one storage mechanism, so each handler sees
@@ -139,7 +165,7 @@ production assemblies:
 
 1. Every query handler's constructor dependencies must be query ports.
 2. Every command handler must have at least one command port and may add only
-   command or coordination ports.
+   command or coordination ports; a logging port fails the handler rule.
 3. The handler set and the coordination-port consumers are pinned. A production
    type is guardrail-relevant when its name ends in `CommandHandler` or
    `QueryHandler`, or when its constructor takes a query, command, or
@@ -161,7 +187,8 @@ actual constructor dependency graph, and the deliberate probe types run through
 the same rule functions: a query handler that depends on `IBoardWritePort`
 fails, a command handler that depends on `FleetBoard` instead of a write port
 fails, a pinned coordination consumer that depends on a query or command port
-fails, a catalog port with no concrete implementer fails, and a type named
+fails, a handler that depends on `ILogWrite`, `ILogSink`, or `ILogQueue` fails,
+a catalog port with no concrete implementer fails, and a type named
 `*CommandHandler` whose constructor takes only a concrete store fails the
 pinned-set check. Negative controls show that a query handler over a read port
 and a command handler over a write port pass. Names are used only to recognize a
