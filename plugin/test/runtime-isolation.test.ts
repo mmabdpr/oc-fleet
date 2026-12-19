@@ -558,10 +558,26 @@ test("detectVirtualization treats missing Linux facts as bare metal", () => {
     assert.equal(result, null)
 })
 
-test("the production virtualization probe reports a signal or bare metal", () => {
+test("the production virtualization probe reports the macOS kernel signal", () => {
     // Act
-    const result = currentSystemVirtualization()
+    const result = currentSystemVirtualization(
+        "darwin",
+        () => undefined,
+        () => "hypervisor",
+    )
 
     // Assert
-    assert.ok(result === null || typeof result === "string")
+    assert.equal(result, "hypervisor")
+})
+
+test("the production virtualization probe reports bare metal without a kernel signal", () => {
+    // Act
+    const result = currentSystemVirtualization(
+        "linux",
+        () => undefined,
+        () => null,
+    )
+
+    // Assert
+    assert.equal(result, null)
 })

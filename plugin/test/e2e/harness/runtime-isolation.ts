@@ -116,8 +116,12 @@ export function detectVirtualization(
 }
 
 /** The production probe wired by the launch composition roots. */
-export function currentSystemVirtualization(): string | null {
-    return detectVirtualization(process.platform, readSystemFile, readMacVirtualization)
+export function currentSystemVirtualization(
+    platform: NodeJS.Platform = process.platform,
+    readFile: (path: string) => string | undefined = readSystemFile,
+    readMac: () => string | null = readMacVirtualization,
+): string | null {
+    return detectVirtualization(platform, readFile, readMac)
 }
 
 export const systemVirtualizationProbe: IsolationRuntimeProbe = {
