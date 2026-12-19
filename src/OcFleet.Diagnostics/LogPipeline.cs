@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using OcFleet.Core;
 using OcFleet.Core.Logging;
 
@@ -15,21 +14,23 @@ namespace OcFleet.Diagnostics;
 /// </summary>
 public sealed class LogPipeline : ILogWrite, IAsyncDisposable
 {
+    private const int MaxPendingFlushGenerations = 4;
+
     private readonly ILogSink sink;
     private readonly ILogQueue queue;
     private readonly LogCatalog catalog;
     private readonly ILogRedactor redactor;
     private readonly IClock clock;
+    private readonly ILogTimeSource timeSource;
     private readonly LogPipelineOptions options;
     private readonly LogDropCounters drops = new();
     private readonly CoalescedSignal signal = new();
     private readonly CancellationTokenSource abort = new();
     private readonly object flushGate = new();
+    private readonly List<FlushGeneration> flushGenerations = new();
     private readonly TaskCompletionSource disposeCompletion =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Task pump;
-    private FlushGeneration? activeFlush;
-    private FlushGeneration? nextFlush;
     private long flushedNormal;
     private long flushedReserved;
     private long settledNormal;
@@ -43,6 +44,8 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
     private int disposing;
     private int pumpCompleted;
     private int shutdownTimedOut;
+    private int shutdownClosed;
+    private Exception? terminalFailure;
 
     public LogPipeline(
         ILogSink sink,
@@ -50,6 +53,7 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
         LogCatalog catalog,
         ILogRedactor redactor,
         IClock clock,
+        ILogTimeSource timeSource,
         LogPipelineOptions options)
     {
         this.sink = sink ?? throw new ArgumentNullException(nameof(sink));
@@ -57,6 +61,7 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
         this.catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
         this.redactor = redactor ?? throw new ArgumentNullException(nameof(redactor));
         this.clock = clock ?? throw new ArgumentNullException(nameof(clock));
+        this.timeSource = timeSource ?? throw new ArgumentNullException(nameof(timeSource));
         this.options = options ?? throw new ArgumentNullException(nameof(options));
         options.Validate();
         minimumLevel = (int)options.MinimumLevel;
@@ -79,9 +84,11 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
     }
 
     /// <summary>
-    /// Flush generations are bounded: one active generation and at most one
-    /// queued successor, so later callers can never extend an earlier boundary
-    /// or attach an unbounded set of continuations.
+    /// Number of frozen flush generations still waiting for a sink flush. Flush
+    /// requests are bounded: a caller covered by an existing generation shares
+    /// its task directly, and at most <see cref="MaxPendingFlushGenerations"/>
+    /// distinct boundaries can be pending, so a stalled sink cannot retain an
+    /// unbounded number of waiters or continuations.
     /// </summary>
     public int PendingFlushWaiters
     {
@@ -89,7 +96,7 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
         {
             lock (flushGate)
             {
-                return (activeFlush is null ? 0 : 1) + (nextFlush is null ? 0 : 1);
+                return flushGenerations.Count;
             }
         }
     }
@@ -220,67 +227,68 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
     /// <summary>
     /// Waits until every record admitted before the call has been handed to the
     /// sink (or permanently dropped by the sink-failure or retry-timeout
-    /// budget). The captured boundaries are frozen on first use; later callers
-    /// join the active generation or the single bounded successor and never
-    /// extend an earlier caller's boundary.
+    /// budget). Each distinct boundary creates one frozen generation; callers
+    /// whose boundary an existing generation covers share that generation's task
+    /// directly, so a stalled sink does not create one async state machine per
+    /// caller. At most <see cref="MaxPendingFlushGenerations"/> boundaries are
+    /// pending; a further distinct boundary fails fast instead of growing an
+    /// unbounded continuation set.
     /// </summary>
-    public async Task FlushAsync(CancellationToken cancellationToken = default)
+    public Task FlushAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var snapshot = queue.Snapshot();
-        var normalBoundary = snapshot.NormalAdmitted;
-        var reservedBoundary = snapshot.ReservedAdmitted;
-        while (true)
+        return PlanFlush(snapshot.NormalAdmitted, snapshot.ReservedAdmitted, cancellationToken);
+    }
+
+    private Task PlanFlush(long normalBoundary, long reservedBoundary, CancellationToken cancellationToken)
+    {
+        Task waitTask;
+        lock (flushGate)
         {
-            Task waitTask;
-            var waitForPump = false;
-            lock (flushGate)
+            if (IsFlushed(normalBoundary, reservedBoundary))
             {
-                if (Volatile.Read(ref pumpCompleted) != 0)
+                return Task.CompletedTask;
+            }
+
+            if (Volatile.Read(ref shutdownTimedOut) != 0)
+            {
+                return Task.FromException(ShutdownFlushException());
+            }
+
+            if (Volatile.Read(ref pumpCompleted) != 0)
+            {
+                return Task.FromException(TerminalFlushException());
+            }
+
+            FlushGeneration? generation = null;
+            foreach (var candidate in flushGenerations)
+            {
+                if (normalBoundary <= candidate.NormalBoundary
+                    && reservedBoundary <= candidate.ReservedBoundary)
                 {
-                    waitTask = pump;
-                    waitForPump = true;
-                }
-                else if (IsFlushed(normalBoundary, reservedBoundary))
-                {
-                    return;
-                }
-                else if (Volatile.Read(ref shutdownTimedOut) != 0)
-                {
-                    throw new LogFlushException(
-                        "the logging pipeline shut down before the flush boundary was reached");
-                }
-                else if (activeFlush is null)
-                {
-                    activeFlush = new FlushGeneration(normalBoundary, reservedBoundary);
-                    signal.Pulse();
-                    waitTask = activeFlush.Completion.Task;
-                }
-                else if (normalBoundary <= activeFlush.NormalBoundary
-                    && reservedBoundary <= activeFlush.ReservedBoundary)
-                {
-                    waitTask = activeFlush.Completion.Task;
-                }
-                else if (nextFlush is null)
-                {
-                    nextFlush = new FlushGeneration(normalBoundary, reservedBoundary);
-                    signal.Pulse();
-                    waitTask = nextFlush.Completion.Task;
-                }
-                else
-                {
-                    waitTask = nextFlush.Completion.Task;
+                    generation = candidate;
+                    break;
                 }
             }
 
-            if (waitForPump)
+            if (generation is null)
             {
-                await pump.WaitAsync(cancellationToken).ConfigureAwait(false);
-                return;
+                if (flushGenerations.Count >= MaxPendingFlushGenerations)
+                {
+                    return Task.FromException(new LogFlushException(
+                        "too many pending flush requests; the logging pipeline cannot freeze another boundary"));
+                }
+
+                generation = new FlushGeneration(normalBoundary, reservedBoundary);
+                flushGenerations.Add(generation);
+                signal.Pulse();
             }
 
-            await waitTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+            waitTask = generation.Completion.Task;
         }
+
+        return cancellationToken.CanBeCanceled ? waitTask.WaitAsync(cancellationToken) : waitTask;
     }
 
     public async ValueTask DisposeAsync()
@@ -315,7 +323,14 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
         }
         catch (OperationCanceledException)
         {
-            Volatile.Write(ref shutdownTimedOut, 1);
+            drained = pump.IsCompletedSuccessfully;
+        }
+        catch (Exception)
+        {
+            // The pump failed before the drain deadline. It is no longer using
+            // the token source, so dispose it before surfacing the failure.
+            abort.Dispose();
+            throw;
         }
 
         if (drained)
@@ -325,12 +340,15 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
         }
 
         // The one shutdown deadline elapsed. The pump may still be inside a sink
-        // call that ignores cancellation, so it is never awaited again. Queued
-        // records are abandoned; the in-flight batch stays owned by the pump and
-        // may still be delivered, so it is never also counted as abandoned.
+        // call that ignores cancellation, so it is never awaited again. Closing
+        // the sink path first prevents the pump, once a late append returns, from
+        // starting a new flush or append after the cutoff. Queued records are
+        // abandoned; the in-flight batch's final disposition is unknown at the
+        // cutoff and is counted exactly once as shutdown_in_flight.
+        Volatile.Write(ref shutdownClosed, 1);
+        Volatile.Write(ref shutdownTimedOut, 1);
         Interlocked.Increment(ref sinkFailures);
-        FailFlushWaiters(new LogFlushException(
-            "the logging pipeline shut down before the flush boundary was reached"));
+        FailFlushWaiters(ShutdownFlushException());
         AbandonRemaining();
         RequestAbort();
     }
@@ -338,20 +356,23 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
     /// <summary>
     /// Requests cancellation without synchronously waiting for callbacks a sink
     /// may have registered on the token. The source is disposed only after the
-    /// asynchronous cancellation completes.
+    /// asynchronous cancellation and the pump both finish, so a late append that
+    /// ignored cancellation can never observe a disposed token source.
     /// </summary>
     private void RequestAbort()
     {
-        _ = abort.CancelAsync().ContinueWith(
-            static (completed, state) =>
-            {
-                _ = completed.Exception;
-                ((CancellationTokenSource)state!).Dispose();
-            },
-            abort,
-            CancellationToken.None,
-            TaskContinuationOptions.None,
-            TaskScheduler.Default);
+        _ = FinishAbortAsync();
+    }
+
+    private async Task FinishAbortAsync()
+    {
+        // A sink callback failure or a pump fault must not fault the
+        // fire-and-forget cleanup. Both are suppressed; the source is disposed
+        // only after every cancellation callback and the pump have finished, so
+        // a late append can never observe a disposed token source.
+        await abort.CancelAsync().ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        await pump.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        abort.Dispose();
     }
 
     private LogAdmission Enqueue(LogRecord record, int wireBytes, int retainedBytes)
@@ -389,6 +410,7 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
         {
             while (true)
             {
+                ThrowIfShutdownClosed();
                 if (await FlushDueAsync(abort.Token).ConfigureAwait(false))
                 {
                     continue;
@@ -398,7 +420,8 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
                 if (snapshot.Count > 0)
                 {
                     var batch = queue.DequeueBatch(
-                        new LogBatchLimits(options.BatchMaxRecords, options.BatchMaxPayloadBytes));
+                        new LogBatchLimits(options.BatchMaxRecords, options.BatchMaxPayloadBytes),
+                        CurrentFlushBoundary());
                     if (!batch.Records.IsEmpty)
                     {
                         await ProcessBatchAsync(batch).ConfigureAwait(false);
@@ -424,47 +447,102 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
         finally
         {
             Volatile.Write(ref pumpCompleted, 1);
-            FailFlushWaiters(new LogFlushException(
-                "the logging pipeline stopped before the flush boundary was reached"));
+            FailFlushWaiters(TerminalFlushException());
+        }
+    }
+
+    private LogFlushBoundary CurrentFlushBoundary()
+    {
+        lock (flushGate)
+        {
+            return flushGenerations.Count == 0
+                ? LogFlushBoundary.None
+                : new LogFlushBoundary(
+                    flushGenerations[0].NormalBoundary,
+                    flushGenerations[0].ReservedBoundary);
         }
     }
 
     private async Task ProcessBatchAsync(LogBatch batch)
     {
+        ThrowIfShutdownClosed();
         var assigned = AssignSequence(batch);
-        var started = Stopwatch.GetTimestamp();
+        var started = timeSource.GetTimestamp();
         for (var attempt = 1; ; attempt++)
         {
+            ThrowIfShutdownClosed();
+            var elapsed = timeSource.GetElapsedTime(started);
+            if (elapsed >= options.SinkRetryBudget)
+            {
+                // Classify elapsed exhaustion before the attempt cap: a retry
+                // that resumes after the monotonic deadline must never start
+                // another append or be reported as a plain sink failure.
+                DropIfSettled(batch, assigned, LogDropReason.SinkTimeout);
+                return;
+            }
+
+            var remaining = options.SinkRetryBudget - elapsed;
+            using var deadline = new CancellationTokenSource();
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(abort.Token, deadline.Token);
+            deadline.CancelAfter(remaining);
+
             try
             {
-                await sink.AppendBatchAsync(assigned.Records, abort.Token).ConfigureAwait(false);
-                Settle(assigned);
+                await sink.AppendBatchAsync(assigned.Records, linked.Token).ConfigureAwait(false);
+                Settle(batch);
                 return;
             }
             catch (OperationCanceledException) when (abort.IsCancellationRequested)
             {
                 throw;
             }
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+            {
+                DropIfSettled(batch, assigned, LogDropReason.SinkTimeout);
+                return;
+            }
             catch (Exception)
             {
+                if (Volatile.Read(ref shutdownClosed) != 0)
+                {
+                    throw new OperationCanceledException(
+                        "the logging pipeline shut down while an append was in flight");
+                }
+
                 Interlocked.Increment(ref sinkFailures);
+                elapsed = timeSource.GetElapsedTime(started);
+                if (elapsed >= options.SinkRetryBudget)
+                {
+                    DropIfSettled(batch, assigned, LogDropReason.SinkTimeout);
+                    return;
+                }
+
                 if (attempt >= options.SinkRetryAttempts)
                 {
-                    DropIfSettled(assigned, LogDropReason.SinkFailure);
+                    DropIfSettled(batch, assigned, LogDropReason.SinkFailure);
                     return;
                 }
 
-                // The budget covers the whole batch: time spent inside the sink
-                // call counts, not just the configured delays, and a second write
-                // never starts while the first one is still active.
-                var elapsed = Stopwatch.GetElapsedTime(started);
-                if (elapsed + options.SinkRetryDelay >= options.SinkRetryBudget)
+                var delay = options.SinkRetryDelay;
+                var budgetRemaining = options.SinkRetryBudget - elapsed;
+                if (delay > budgetRemaining)
                 {
-                    DropIfSettled(assigned, LogDropReason.SinkTimeout);
-                    return;
+                    delay = budgetRemaining;
                 }
 
-                await Task.Delay(options.SinkRetryDelay, abort.Token).ConfigureAwait(false);
+                try
+                {
+                    await timeSource.DelayAsync(delay, linked.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (abort.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (OperationCanceledException)
+                {
+                    DropIfSettled(batch, assigned, LogDropReason.SinkTimeout);
+                    return;
+                }
             }
         }
     }
@@ -497,14 +575,14 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
         return true;
     }
 
-    private void DropIfSettled(LogBatch batch, LogDropReason reason)
+    private void DropIfSettled(LogBatch claim, LogBatch assigned, LogDropReason reason)
     {
-        if (!Settle(batch))
+        if (!Settle(claim))
         {
             return;
         }
 
-        foreach (var record in batch.Records.Span)
+        foreach (var record in assigned.Records.Span)
         {
             drops.Dropped(record.Level, reason);
         }
@@ -515,15 +593,18 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
         FlushGeneration due;
         lock (flushGate)
         {
-            if (activeFlush is null
-                || !IsSettled(activeFlush.NormalBoundary, activeFlush.ReservedBoundary))
+            if (flushGenerations.Count == 0
+                || !IsSettled(
+                    flushGenerations[0].NormalBoundary,
+                    flushGenerations[0].ReservedBoundary))
             {
                 return false;
             }
 
-            due = activeFlush;
+            due = flushGenerations[0];
         }
 
+        ThrowIfShutdownClosed();
         Exception? failure = null;
         try
         {
@@ -541,22 +622,28 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
 
         lock (flushGate)
         {
-            if (ReferenceEquals(activeFlush, due))
+            if (!flushGenerations.Remove(due))
             {
-                activeFlush = null;
+                // Shutdown abandoned the generation while the sink call ran; its
+                // waiters were already failed and the boundary is closed.
+                return true;
             }
 
             if (failure is null)
             {
                 // Only a successful flush advances the durable watermark. A failed
-                // flush leaves the same boundary pending, so a later caller
-                // retries the sink instead of silently skipping it.
+                // flush leaves the same boundary pending, so a later caller retries
+                // the sink instead of silently skipping it.
                 flushedNormal = Volatile.Read(ref settledNormal);
                 flushedReserved = Volatile.Read(ref settledReserved);
+                due.Completion.TrySetResult();
             }
-
-            SettleGeneration(due, failure);
-            PromoteNext();
+            else
+            {
+                due.Completion.TrySetException(new LogFlushException(
+                    "the log sink flush failed",
+                    failure));
+            }
         }
 
         return true;
@@ -564,6 +651,7 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
 
     private async Task FinalFlushAsync(CancellationToken cancellationToken)
     {
+        ThrowIfShutdownClosed();
         Exception? failure = null;
         try
         {
@@ -585,42 +673,26 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
             {
                 flushedNormal = Volatile.Read(ref settledNormal);
                 flushedReserved = Volatile.Read(ref settledReserved);
+                foreach (var generation in flushGenerations)
+                {
+                    generation.Completion.TrySetResult();
+                }
+            }
+            else
+            {
+                // Preserve the terminal sink failure so a later FlushAsync for an
+                // uncovered boundary reports the real failure, even when no flush
+                // waiter was alive to observe this final attempt.
+                Volatile.Write(ref terminalFailure, failure);
+                foreach (var generation in flushGenerations)
+                {
+                    generation.Completion.TrySetException(new LogFlushException(
+                        "the log sink flush failed",
+                        failure));
+                }
             }
 
-            SettleGeneration(activeFlush, failure);
-            activeFlush = null;
-            SettleGeneration(nextFlush, failure);
-            nextFlush = null;
-        }
-    }
-
-    private void PromoteNext()
-    {
-        if (nextFlush is null)
-        {
-            return;
-        }
-
-        activeFlush = nextFlush;
-        nextFlush = null;
-    }
-
-    private static void SettleGeneration(FlushGeneration? generation, Exception? failure)
-    {
-        if (generation is null)
-        {
-            return;
-        }
-
-        if (failure is null)
-        {
-            generation.Completion.TrySetResult();
-        }
-        else
-        {
-            generation.Completion.TrySetException(new LogFlushException(
-                "the log sink flush failed",
-                failure));
+            flushGenerations.Clear();
         }
     }
 
@@ -628,13 +700,26 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
     {
         lock (flushGate)
         {
-            var active = activeFlush;
-            activeFlush = null;
-            var next = nextFlush;
-            nextFlush = null;
-            active?.Completion.TrySetException(exception);
-            next?.Completion.TrySetException(exception);
+            foreach (var generation in flushGenerations)
+            {
+                generation.Completion.TrySetException(exception);
+            }
+
+            flushGenerations.Clear();
         }
+    }
+
+    private static LogFlushException ShutdownFlushException() =>
+        new("the logging pipeline shut down before the flush boundary was reached");
+
+    private LogFlushException TerminalFlushException()
+    {
+        var failure = Volatile.Read(ref terminalFailure);
+        return failure is null
+            ? new LogFlushException("the logging pipeline stopped before the flush boundary was reached")
+            : new LogFlushException(
+                "the logging pipeline stopped before the flush boundary was reached",
+                failure);
     }
 
     private bool IsSettled(long normalBoundary, long reservedBoundary) =>
@@ -645,12 +730,26 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
         Volatile.Read(ref flushedNormal) >= normalBoundary
         && Volatile.Read(ref flushedReserved) >= reservedBoundary;
 
+    private void ThrowIfShutdownClosed()
+    {
+        if (Volatile.Read(ref shutdownClosed) != 0)
+        {
+            throw new OperationCanceledException(
+                "the logging pipeline stopped before the next sink call");
+        }
+    }
+
     private void AbandonRemaining()
     {
         var remainder = queue.DrainRemaining();
-        foreach (var level in remainder.Levels)
+        foreach (var level in remainder.Queued)
         {
             drops.Dropped(level, LogDropReason.ShutdownAbandoned);
+        }
+
+        foreach (var level in remainder.InFlight)
+        {
+            drops.Dropped(level, LogDropReason.ShutdownInFlight);
         }
     }
 

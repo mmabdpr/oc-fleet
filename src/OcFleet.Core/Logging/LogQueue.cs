@@ -24,6 +24,18 @@ public sealed record LogBatch(
     public static LogBatch Empty { get; } = new(ReadOnlyMemory<LogRecord>.Empty, 0, 0, 0);
 }
 
+/// <summary>
+/// Frozen per-lane admission ordinals for one flush request. A drain that
+/// serves a flush takes only records at or below the boundary from each lane,
+/// so reserved warn-through-fatal traffic admitted after the request cannot
+/// starve a normal record that was already inside the boundary. A boundary of
+/// <see cref="long.MaxValue"/> in a lane means no flush is active.
+/// </summary>
+public readonly record struct LogFlushBoundary(long NormalOrdinal, long ReservedOrdinal)
+{
+    public static LogFlushBoundary None { get; } = new(long.MaxValue, long.MaxValue);
+}
+
 /// <summary>Record and byte caps applied while one batch is drained.</summary>
 public readonly record struct LogBatchLimits(int MaxRecords, int MaxPayloadBytes)
 {
@@ -99,14 +111,18 @@ public sealed record LogQueueSnapshot(
     bool Closed);
 
 /// <summary>
-/// Records still queued at the shutdown cutoff. A batch a consumer already
-/// drained stays owned by that consumer: it is delivered or accounted by the
-/// sink path, never permanently dropped by the queue, so a batch cannot be
-/// counted as both abandoned and delivered.
+/// Records still owned by the queue at the shutdown cutoff. <see cref="Queued"/>
+/// lists records that never left the queue and <see cref="InFlight"/> lists the
+/// one batch a consumer already drained but had not settled, whose final
+/// disposition is unknown at the cutoff. Each level is counted exactly once:
+/// a later settlement of an in-flight batch loses its claim.
 /// </summary>
-public sealed record LogQueueRemainder(IReadOnlyList<LogLevel> Levels)
+public sealed record LogQueueRemainder(
+    IReadOnlyList<LogLevel> Queued,
+    IReadOnlyList<LogLevel> InFlight)
 {
-    public static LogQueueRemainder Empty { get; } = new(Array.Empty<LogLevel>());
+    public static LogQueueRemainder Empty { get; } =
+        new(Array.Empty<LogLevel>(), Array.Empty<LogLevel>());
 }
 
 /// <summary>Non-blocking admission into a bounded queue.</summary>
@@ -123,7 +139,12 @@ public interface ILogQueue
 
     LogQueueAdmission TryEnqueue(LogEntry entry);
 
-    LogBatch DequeueBatch(LogBatchLimits limits);
+    /// <summary>
+    /// Drains one batch. When a flush boundary is supplied, queue records at or
+    /// below that boundary are preferred, reserved lane first, so a frozen
+    /// boundary settles even while new reserved traffic keeps arriving.
+    /// </summary>
+    LogBatch DequeueBatch(LogBatchLimits limits, LogFlushBoundary boundary);
 
     /// <summary>
     /// Claims a batch whose append succeeded or was permanently dropped,
@@ -139,9 +160,10 @@ public interface ILogQueue
     void Close();
 
     /// <summary>
-    /// Abandons every still-queued record after the shutdown cutoff. In-flight
-    /// batches are left to their consumer and any later settlement loses the
-    /// claim. The queue remains closed.
+    /// Abandons every still-queued record and resolves the in-flight claim as
+    /// unknown at the shutdown cutoff. A later settlement of the in-flight batch
+    /// loses its claim, so every drained record is counted exactly once.
+    /// The queue remains closed.
     /// </summary>
     LogQueueRemainder DrainRemaining();
 }

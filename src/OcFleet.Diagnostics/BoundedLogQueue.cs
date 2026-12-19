@@ -12,10 +12,14 @@ namespace OcFleet.Diagnostics;
 /// accounted memory.
 ///
 /// Queued records live in two lanes: warn through fatal in the reserved lane and
-/// the rest in the normal lane. A drain takes the reserved lane first so a fatal
-/// record admitted under saturation never waits behind an info backlog, while
-/// the wire sequence is still assigned by the pump in dispatch order and stays
-/// strictly increasing within and across batches.
+/// the rest in the normal lane. A drain normally takes the reserved lane first so
+/// a fatal record admitted under saturation never waits behind an info backlog.
+/// While a flush boundary is frozen, the drain only takes records admitted at or
+/// below that boundary from each lane, still reserved lane first. New
+/// high-severity traffic admitted after the flush request therefore cannot starve
+/// a normal record that was already inside the boundary, while the wire sequence
+/// is still assigned by the pump in dispatch order and stays strictly increasing
+/// within and across batches.
 /// </summary>
 #pragma warning disable CA1711 // Queue is the domain term fixed by the logging contract.
 public sealed class BoundedLogQueue : ILogQueue
@@ -25,7 +29,7 @@ public sealed class BoundedLogQueue : ILogQueue
     private readonly ILogQueueGate gate;
     private readonly Queue<QueueEntry> normalEntries = new();
     private readonly Queue<QueueEntry> reservedEntries = new();
-    private readonly long[] inFlightByLevel = new long[Enum.GetValues<LogLevel>().Length];
+    private readonly HashSet<LogBatch> inFlight = new(ReferenceEqualityComparer.Instance);
     private int normalCount;
     private int reservedCount;
     private int normalBytes;
@@ -146,7 +150,7 @@ public sealed class BoundedLogQueue : ILogQueue
         }
     }
 
-    public LogBatch DequeueBatch(LogBatchLimits limits)
+    public LogBatch DequeueBatch(LogBatchLimits limits, LogFlushBoundary boundary)
     {
         gate.Enter();
         try
@@ -162,10 +166,10 @@ public sealed class BoundedLogQueue : ILogQueue
             long reservedSettledThrough = 0;
             var payloadBlocked = false;
 
-            DrainLane(reservedEntries, reserved: true);
+            DrainLane(reservedEntries, reserved: true, boundary.ReservedOrdinal);
             if (!payloadBlocked)
             {
-                DrainLane(normalEntries, reserved: false);
+                DrainLane(normalEntries, reserved: false, boundary.NormalOrdinal);
             }
 
             if (records.Count == 0)
@@ -173,25 +177,27 @@ public sealed class BoundedLogQueue : ILogQueue
                 return LogBatch.Empty;
             }
 
-            foreach (var record in records)
-            {
-                inFlightByLevel[(int)record.Level]++;
-            }
-
             dequeued += records.Count;
             Volatile.Write(ref volatileCount, QueuedCount);
             Volatile.Write(ref volatileBytes, normalBytes + reservedBytes);
-            return new LogBatch(
+            var batch = new LogBatch(
                 records.ToArray(),
                 payloadBytes,
                 normalSettledThrough,
                 reservedSettledThrough);
+            inFlight.Add(batch);
+            return batch;
 
-            void DrainLane(Queue<QueueEntry> lane, bool reserved)
+            void DrainLane(Queue<QueueEntry> lane, bool reserved, long boundaryOrdinal)
             {
                 while (lane.Count > 0 && records.Count < limits.MaxRecords)
                 {
                     var entry = lane.Peek();
+                    if (entry.Ordinal > boundaryOrdinal)
+                    {
+                        return;
+                    }
+
                     if (records.Count > 0 && payloadBytes + entry.WireBytes > limits.MaxPayloadBytes)
                     {
                         payloadBlocked = true;
@@ -225,17 +231,7 @@ public sealed class BoundedLogQueue : ILogQueue
         gate.Enter();
         try
         {
-            if (drained || batch.Records.IsEmpty)
-            {
-                return false;
-            }
-
-            foreach (var record in batch.Records.Span)
-            {
-                inFlightByLevel[(int)record.Level]--;
-            }
-
-            return true;
+            return !batch.Records.IsEmpty && inFlight.Remove(batch);
         }
         finally
         {
@@ -288,15 +284,24 @@ public sealed class BoundedLogQueue : ILogQueue
         {
             closed = true;
             drained = true;
-            var levels = new List<LogLevel>(QueuedCount);
+            var queuedLevels = new List<LogLevel>(QueuedCount);
             foreach (var entry in reservedEntries)
             {
-                levels.Add(entry.Record.Level);
+                queuedLevels.Add(entry.Record.Level);
             }
 
             foreach (var entry in normalEntries)
             {
-                levels.Add(entry.Record.Level);
+                queuedLevels.Add(entry.Record.Level);
+            }
+
+            var inFlightLevels = new List<LogLevel>();
+            foreach (var batch in inFlight)
+            {
+                foreach (var record in batch.Records.Span)
+                {
+                    inFlightLevels.Add(record.Level);
+                }
             }
 
             reservedEntries.Clear();
@@ -305,10 +310,10 @@ public sealed class BoundedLogQueue : ILogQueue
             reservedCount = 0;
             normalBytes = 0;
             reservedBytes = 0;
-            Array.Clear(inFlightByLevel);
+            inFlight.Clear();
             Volatile.Write(ref volatileCount, 0);
             Volatile.Write(ref volatileBytes, 0);
-            return new LogQueueRemainder(levels);
+            return new LogQueueRemainder(queuedLevels, inFlightLevels);
         }
         finally
         {

@@ -6,7 +6,7 @@ namespace OcFleet.Tests;
 
 /// <summary>
 /// Performance benchmarks for the logging hot path. Design budgets are
-/// documented in the logging design: disabled admission is at most 5 ns and
+/// documented in docs/LOGGING.md: disabled admission is at most 5 ns and
 /// zero allocations, enabled admission p99 is at most 20 microseconds, and the
 /// sink sustains at least 2,000 records per second. The assertions here use a
 /// wider CI-safe ceiling while printing the measured values for the dedicated

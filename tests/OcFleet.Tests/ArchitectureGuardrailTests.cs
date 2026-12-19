@@ -94,9 +94,12 @@ public sealed class ArchitectureGuardrailTests
         typeof(IClock),
     ];
 
+    // ILogTimeSource is an owned ambient port used only by the retry budget;
+    // the pipeline may not reach a real clock or timer through any other type.
     private static readonly Type[] LoggingProducerDependencies =
     [
         .. LoggingPorts,
+        typeof(ILogTimeSource),
         typeof(LogCatalog),
         typeof(LogPipelineOptions),
         .. AmbientPorts,
@@ -424,14 +427,28 @@ public sealed class ArchitectureGuardrailTests
         Assert.Empty(violations);
     }
 
-    // Test kind: state-based unit test. Mutation-style probe: a command
-    // handler that takes a logging write port must fail, because logging is a
-    // separate command path and not a board command dependency.
+    // Test kind: state-based unit test. A command handler may emit through the
+    // narrow ILogWrite port; command handlers are part of the write path and
+    // the logging pipeline is a separate sink behind that port.
+    [Fact]
+    public void GuardrailAcceptsACommandHandlerThatEmitsThroughTheLogWritePort()
+    {
+        // Arrange
+        var probe = typeof(DeliberateCommandWithWritePortAndLogWrite);
+
+        // Act
+        var violations = CommandHandlerViolations(probe);
+
+        // Assert
+        Assert.Empty(violations);
+    }
+
+    // Test kind: state-based unit test. Mutation-style probe: the collector
+    // ports stay owner-only; a command handler must not take the sink or queue.
     [Theory]
-    [InlineData(typeof(DeliberateCommandWithLogWritePort), "ILogWrite")]
     [InlineData(typeof(DeliberateCommandWithLogSink), "ILogSink")]
     [InlineData(typeof(DeliberateCommandWithLogQueue), "ILogQueue")]
-    public void GuardrailRejectsACommandHandlerThatDependsOnALoggingWritePort(
+    public void GuardrailRejectsACommandHandlerThatDependsOnACollectorPort(
         Type probe,
         string port)
     {
@@ -443,7 +460,7 @@ public sealed class ArchitectureGuardrailTests
 
         // Assert
         Assert.Contains(
-            $"{probe.Name} command handler depends on {port}, which is a logging write port",
+            $"{probe.Name} command handler depends on {port}, which is a collector-only logging port",
             violations);
         Assert.DoesNotContain(
             $"{probe.Name} command handler depends on {port}, " +
@@ -497,17 +514,24 @@ public sealed class ArchitectureGuardrailTests
     private static string[] CommandHandlerViolations(Type handler)
     {
         var dependencies = ConstructorDependencies(handler);
+        var collectorOnly = new[] { typeof(ILogSink), typeof(ILogQueue) };
         var violations = dependencies
-            .Where(LoggingPorts.Contains)
+            .Where(collectorOnly.Contains)
             .Select(dependency =>
                 $"{handler.Name} command handler depends on {dependency.Name}, " +
-                "which is a logging write port")
+                "which is a collector-only logging port")
+            .Concat(dependencies
+                .Where(dependency => dependency == typeof(ILogRedactor))
+                .Select(dependency =>
+                    $"{handler.Name} command handler depends on {dependency.Name}, " +
+                    "which is a logging producer dependency"))
             .Concat(dependencies
                 .Where(dependency =>
                     !CommandPorts.Contains(dependency)
                     && !CoordinationPorts.Contains(dependency)
                     && !AmbientPorts.Contains(dependency)
-                    && !LoggingPorts.Contains(dependency))
+                    && !LoggingPorts.Contains(dependency)
+                    && dependency != typeof(ILogWrite))
                 .Select(dependency =>
                     $"{handler.Name} command handler depends on {dependency.Name}, " +
                     "which is not a command or coordination port"))
@@ -666,6 +690,16 @@ public sealed class ArchitectureGuardrailTests
     private sealed class DeliberateCommandWithLogQueue(ILogQueue queue)
     {
         public LogQueueSnapshot Snapshot() => queue.Snapshot();
+    }
+
+    private sealed class DeliberateCommandWithWritePortAndLogWrite(
+        IBoardWritePort write,
+        ILogWrite log)
+    {
+        public IBoardWritePort Port => write;
+
+        public LogAdmission Emit(LogEventSpec spec, OperationContext context) =>
+            log.TryEmit(spec, context);
     }
 
     private interface IDeliberateUnimplementedPort

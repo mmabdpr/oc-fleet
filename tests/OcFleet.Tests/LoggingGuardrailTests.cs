@@ -196,6 +196,7 @@ public sealed class LoggingGuardrailTests
         typeof(ILogSink),
         typeof(ILogQueue),
         typeof(ILogRedactor),
+        typeof(ILogTimeSource),
         typeof(LogCatalog),
         typeof(IClock),
         typeof(LogPipelineOptions),

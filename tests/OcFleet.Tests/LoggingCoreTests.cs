@@ -61,6 +61,28 @@ internal static class LoggingFixtures
                     LogValue.FromArray(LogValue.FromInteger(3))))),
         };
     }
+
+    public static LogRecord CatalogRecord()
+    {
+        return new LogRecord
+        {
+            Timestamp = Timestamp,
+            ReceiptTimestamp = Timestamp.AddMilliseconds(1),
+            Sequence = 7,
+            Instance = "9f2c1d7a4b6e8c019f2c1d7a4b6e8c01",
+            Process = LogProcess.Engine,
+            Build = "0.8.23",
+            Level = LogLevel.Warn,
+            Subsystem = LogSubsystem.Logging,
+            Event = "logging.pipeline.dropped",
+            CorrelationId = "0123456789abcdef0123456789abcdef",
+            SpanId = "0123456789abcdef",
+            Attributes = LogFields.From(
+                ("count", LogValue.FromInteger(3)),
+                ("reason", LogValue.FromText("queue_full")),
+                ("level", LogValue.FromText("warn"))),
+        };
+    }
 }
 
 /// <summary>State-based unit and contract tests for the Core logging schema.</summary>
@@ -256,25 +278,59 @@ public sealed class LoggingCoreTests
     }
 
     [Fact]
-    public void LogFieldsJsonRequiresAnObjectAndValidNames()
+    public void LogFieldsJsonDeserializesAValidObject()
     {
         // Arrange
-        var options = new JsonSerializerOptions
-        {
-            Converters = { new LogFieldsJsonConverter(), new LogValueJsonConverter() },
-        };
+        var options = FieldsJsonOptions();
 
         // Act
         var parsed = JsonSerializer.Deserialize<LogFields>("{\"count\":3}", options)!;
 
         // Assert
         Assert.Equal(3, parsed.Values["count"].IntegerValue);
-        Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<LogFields>("[]", options));
-        Assert.Throws<ArgumentException>(
-            () => JsonSerializer.Deserialize<LogFields>("{\"Bad\":3}", options));
-        Assert.Throws<ArgumentException>(
-            () => JsonSerializer.Deserialize<LogFields>("{\"count\":3,\"count\":4}", options));
-        Assert.Equal("{}", JsonSerializer.Serialize(LogFields.Empty, options));
+    }
+
+    [Fact]
+    public void LogFieldsJsonRejectsANonObjectPayload()
+    {
+        // Arrange
+        var options = FieldsJsonOptions();
+
+        // Act
+        var exception = Assert.Throws<JsonException>(
+            () => JsonSerializer.Deserialize<LogFields>("[]", options));
+
+        // Assert
+        Assert.Contains("object", exception.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("{\"Bad\":3}")]
+    [InlineData("{\"count\":3,\"count\":4}")]
+    public void LogFieldsJsonRejectsInvalidFieldNames(string json)
+    {
+        // Arrange
+        var options = FieldsJsonOptions();
+
+        // Act
+        var exception = Assert.Throws<ArgumentException>(
+            () => JsonSerializer.Deserialize<LogFields>(json, options));
+
+        // Assert
+        Assert.NotNull(exception);
+    }
+
+    [Fact]
+    public void LogFieldsJsonSerializesAnEmptyFieldSetAsAnObject()
+    {
+        // Arrange
+        var options = FieldsJsonOptions();
+
+        // Act
+        var json = JsonSerializer.Serialize(LogFields.Empty, options);
+
+        // Assert
+        Assert.Equal("{}", json);
     }
 
     [Fact]
@@ -598,7 +654,7 @@ public sealed class LoggingCoreTests
 
         // Act
         var fields = LogFields.From(("z", scalar), ("a", scalar));
-        var dictionary = Assert.IsAssignableFrom<IDictionary<string, LogValue>>(fields.Values);
+        var dictionary = (IDictionary<string, LogValue>)fields.Values;
 
         // Assert
         Assert.Equal(["a", "z"], dictionary.Keys);
@@ -694,24 +750,73 @@ public sealed class LoggingCoreTests
     }
 
     [Fact]
-    public void RecordJsonRoundTripsAndOmitsReceiptWhenNotStamped()
+    public void RecordJsonRoundTripsAStampedRecord()
     {
         // Arrange
         var record = LoggingFixtures.Record();
-        var noReceipt = record with { ReceiptTimestamp = null };
+        var json = LogRecordJson.SerializeToString(record);
 
         // Act
-        var json = LogRecordJson.SerializeToString(record);
-        var roundTrip = LogRecordJson.Deserialize(json);
+        var roundTripJson = LogRecordJson.SerializeToString(LogRecordJson.Deserialize(json));
+
+        // Assert
+        Assert.Equal(json, roundTripJson);
+    }
+
+    [Fact]
+    public void RecordJsonOmitsReceiptWhenNotStamped()
+    {
+        // Arrange
+        var noReceipt = LoggingFixtures.Record() with { ReceiptTimestamp = null };
+
+        // Act
         var noReceiptJson = LogRecordJson.SerializeToString(noReceipt);
 
         // Assert
-        Assert.Equal(json, LogRecordJson.SerializeToString(roundTrip));
         Assert.DoesNotContain("\"rt\"", noReceiptJson, StringComparison.Ordinal);
-        Assert.True(LogRecordJson.Measure(record) > 0);
-        Assert.Throws<ArgumentNullException>(() => LogRecordJson.Serialize(null!));
-        Assert.Throws<ArgumentNullException>(() => LogRecordJson.Deserialize(null!));
-        Assert.Throws<JsonException>(() => LogRecordJson.Deserialize("null"));
+    }
+
+    [Fact]
+    public void RecordJsonMeasureReturnsPositiveBytesForAValidRecord()
+    {
+        // Arrange
+        var record = LoggingFixtures.Record();
+
+        // Act
+        var measured = LogRecordJson.Measure(record);
+
+        // Assert
+        Assert.True(measured > 0);
+    }
+
+    [Fact]
+    public void RecordJsonSerializeRejectsNull()
+    {
+        // Act
+        var exception = Assert.Throws<ArgumentNullException>(() => LogRecordJson.Serialize(null!));
+
+        // Assert
+        Assert.Equal("record", exception.ParamName);
+    }
+
+    [Fact]
+    public void RecordJsonDeserializeRejectsNullText()
+    {
+        // Act
+        var exception = Assert.Throws<ArgumentNullException>(() => LogRecordJson.Deserialize(null!));
+
+        // Assert
+        Assert.Equal("json", exception.ParamName);
+    }
+
+    [Fact]
+    public void RecordJsonDeserializeRejectsAJsonNullRecord()
+    {
+        // Act
+        var exception = Assert.Throws<JsonException>(() => LogRecordJson.Deserialize("null"));
+
+        // Assert
+        Assert.NotNull(exception);
     }
 
     [Fact]
@@ -801,6 +906,24 @@ public sealed class LoggingCoreTests
         Assert.Equal("0.8.23", options.Build);
     }
 
+    [Theory]
+    [InlineData("1.4.0")]
+    [InlineData("1.4.0-alpha.1")]
+    [InlineData("1.4.0-beta.12")]
+    [InlineData("1.4.0-rc.1")]
+    [InlineData("0.8.23+abcdef1")]
+    public void PipelineOptionsAcceptsKnownVersionQualifiers(string build)
+    {
+        // Arrange
+        var options = ValidPipelineOptions() with { Build = build };
+
+        // Act
+        options.Validate();
+
+        // Assert
+        Assert.Equal(build, options.Build);
+    }
+
     [Fact]
     public void PipelineOptionsGenerateOpaqueInstanceIdentifiers()
     {
@@ -826,6 +949,10 @@ public sealed class LoggingCoreTests
     [InlineData(OptionsCase.TruncatedVersion)]
     [InlineData(OptionsCase.LeadingZeroVersion)]
     [InlineData(OptionsCase.EmptyPrerelease)]
+    [InlineData(OptionsCase.CredentialPrerelease)]
+    [InlineData(OptionsCase.UnknownPrerelease)]
+    [InlineData(OptionsCase.UppercaseBuildMetadata)]
+    [InlineData(OptionsCase.ShortBuildMetadata)]
     [InlineData(OptionsCase.UnknownProcess)]
     [InlineData(OptionsCase.UnknownMinimumLevel)]
     [InlineData(OptionsCase.ZeroBatchRecords)]
@@ -959,6 +1086,10 @@ public sealed class LoggingCoreTests
         TruncatedVersion,
         LeadingZeroVersion,
         EmptyPrerelease,
+        CredentialPrerelease,
+        UnknownPrerelease,
+        UppercaseBuildMetadata,
+        ShortBuildMetadata,
         UnknownProcess,
         UnknownMinimumLevel,
         ZeroBatchRecords,
@@ -1155,6 +1286,11 @@ public sealed class LoggingCoreTests
         };
     }
 
+    private static JsonSerializerOptions FieldsJsonOptions() => new()
+    {
+        Converters = { new LogFieldsJsonConverter(), new LogValueJsonConverter() },
+    };
+
     private static LogPipelineOptions ValidPipelineOptions() => new()
     {
         Instance = "9f2c1d7a4b6e8c019f2c1d7a4b6e8c01",
@@ -1191,6 +1327,13 @@ public sealed class LoggingCoreTests
             OptionsCase.TruncatedVersion => valid with { Build = "1.2" },
             OptionsCase.LeadingZeroVersion => valid with { Build = "01.2.3" },
             OptionsCase.EmptyPrerelease => valid with { Build = "1.2.3-" },
+            OptionsCase.CredentialPrerelease => valid with
+            {
+                Build = "1.2.3-sk-abcdefghijklmnopqrst",
+            },
+            OptionsCase.UnknownPrerelease => valid with { Build = "1.2.3-preview.1" },
+            OptionsCase.UppercaseBuildMetadata => valid with { Build = "1.2.3+ABCDEF1" },
+            OptionsCase.ShortBuildMetadata => valid with { Build = "1.2.3+abc" },
             OptionsCase.UnknownProcess => valid with { Process = (LogProcess)99 },
             OptionsCase.UnknownMinimumLevel => valid with { MinimumLevel = (LogLevel)99 },
             OptionsCase.ZeroBatchRecords => valid with { BatchMaxRecords = 0 },

@@ -27,6 +27,20 @@ public interface ILogSink
 }
 
 /// <summary>
+/// Owned monotonic time and delay port for the sink retry budget. The real
+/// adapter wraps <c>Stopwatch</c> and <c>Task.Delay</c>; tests inject a
+/// deterministic source so retry-budget boundaries never race wall time.
+/// </summary>
+public interface ILogTimeSource
+{
+    long GetTimestamp();
+
+    TimeSpan GetElapsedTime(long startTimestamp);
+
+    Task DelayAsync(TimeSpan delay, CancellationToken cancellationToken);
+}
+
+/// <summary>
 /// Owned redaction port. The producer calls it before building a record and the
 /// collector reuses it before persistence. Implementations are fail-closed:
 /// sanitizing a schema-valid field set never throws and never returns a text

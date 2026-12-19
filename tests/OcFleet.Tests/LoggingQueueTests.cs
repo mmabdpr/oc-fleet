@@ -266,7 +266,7 @@ public sealed class LoggingQueueTests
         var queue = CreateQueue(10, 10_000, 2, 100);
         queue.TryEnqueue(Entry(LogLevel.Info, 1, 100));
         queue.TryEnqueue(Entry(LogLevel.Warn, 2, 100));
-        var batch = queue.DequeueBatch(new LogBatchLimits(10, 1_000));
+        var batch = queue.DequeueBatch(new LogBatchLimits(10, 1_000), LogFlushBoundary.None);
 
         // Act
         var settled = queue.Settle(batch);
@@ -292,20 +292,84 @@ public sealed class LoggingQueueTests
     }
 
     [Fact]
-    public void QueueDrainsRemainingQueuedRecordsOnly()
+    public void QueueDrainsRemainingSeparatesQueuedAndInFlightRecords()
     {
         // Arrange
         var queue = CreateQueue(10, 10_000, 2, 100);
         queue.TryEnqueue(Entry(LogLevel.Info, 1, 100));
         queue.TryEnqueue(Entry(LogLevel.Warn, 2, 100));
         queue.TryEnqueue(Entry(LogLevel.Error, 3, 100));
-        _ = queue.DequeueBatch(new LogBatchLimits(1, 1_000));
+        _ = queue.DequeueBatch(new LogBatchLimits(1, 1_000), LogFlushBoundary.None);
 
         // Act
         var remainder = queue.DrainRemaining();
 
         // Assert
-        Assert.Equal([LogLevel.Error, LogLevel.Info], remainder.Levels);
+        Assert.Equal([LogLevel.Error, LogLevel.Info], remainder.Queued);
+        Assert.Equal([LogLevel.Warn], remainder.InFlight);
+    }
+
+    [Fact]
+    public void QueueSettleIsClaimedOnlyOnce()
+    {
+        // Arrange
+        var queue = CreateQueue(10, 10_000, 2, 100);
+        queue.TryEnqueue(Entry(LogLevel.Info, 1, 100));
+        var batch = queue.DequeueBatch(new LogBatchLimits(1, 1_000), LogFlushBoundary.None);
+        _ = queue.Settle(batch);
+
+        // Act
+        var secondSettlement = queue.Settle(batch);
+
+        // Assert
+        Assert.False(secondSettlement);
+    }
+
+    [Fact]
+    public void QueueRespectsAFrozenFlushBoundaryUnderContinuingReservedTraffic()
+    {
+        // Arrange
+        var queue = CreateQueue(16, 10_000, 4, 100);
+        queue.TryEnqueue(Entry(LogLevel.Info, 1, 100));
+        queue.TryEnqueue(Entry(LogLevel.Warn, 2, 100));
+        var snapshot = queue.Snapshot();
+        var boundary = new LogFlushBoundary(snapshot.NormalAdmitted, snapshot.ReservedAdmitted);
+        for (var index = 3; index <= 8; index++)
+        {
+            queue.TryEnqueue(Entry(LogLevel.Fatal, index, 100));
+        }
+
+        var limits = new LogBatchLimits(2, 1_000);
+
+        // Act
+        var batches = Drain(queue, limits, 3, boundary);
+
+        // Assert
+        Assert.Equal([2L, 1L], Sequences(batches[0]));
+        Assert.True(batches[1].Records.IsEmpty);
+        Assert.True(batches[2].Records.IsEmpty);
+        Assert.Equal(6, queue.Snapshot().Count);
+        Assert.Equal(1L, batches[0].NormalSettledThrough);
+        Assert.Equal(2L, batches[0].ReservedSettledThrough);
+    }
+
+    [Fact]
+    public void QueueDrainsPostBoundaryReservedRecordsAfterTheFrozenBoundary()
+    {
+        // Arrange
+        var queue = CreateQueue(16, 10_000, 4, 100);
+        queue.TryEnqueue(Entry(LogLevel.Warn, 1, 100));
+        var snapshot = queue.Snapshot();
+        var boundary = new LogFlushBoundary(snapshot.NormalAdmitted, snapshot.ReservedAdmitted);
+        queue.TryEnqueue(Entry(LogLevel.Fatal, 2, 100));
+        queue.TryEnqueue(Entry(LogLevel.Info, 3, 100));
+        _ = queue.DequeueBatch(new LogBatchLimits(10, 1_000), boundary);
+
+        // Act
+        var batch = queue.DequeueBatch(new LogBatchLimits(10, 1_000), LogFlushBoundary.None);
+
+        // Assert
+        Assert.Equal([2L, 3L], Sequences(batch));
     }
 
     [Fact]
@@ -335,7 +399,7 @@ public sealed class LoggingQueueTests
         _ = queue.DrainRemaining();
 
         // Act
-        var batch = queue.DequeueBatch(new LogBatchLimits(10, 1_000));
+        var batch = queue.DequeueBatch(new LogBatchLimits(10, 1_000), LogFlushBoundary.None);
 
         // Assert
         Assert.True(batch.Records.IsEmpty);
@@ -347,7 +411,7 @@ public sealed class LoggingQueueTests
         // Arrange
         var queue = CreateQueue(10, 10_000, 2, 100);
         queue.TryEnqueue(Entry(LogLevel.Info, 1, 100));
-        var inFlight = queue.DequeueBatch(new LogBatchLimits(1, 1_000));
+        var inFlight = queue.DequeueBatch(new LogBatchLimits(1, 1_000), LogFlushBoundary.None);
         _ = queue.DrainRemaining();
 
         // Act
@@ -370,7 +434,7 @@ public sealed class LoggingQueueTests
         queue.TryEnqueue(Entry(LogLevel.Fatal, 5, 100));
 
         // Act
-        var batch = queue.DequeueBatch(new LogBatchLimits(10, 1_000));
+        var batch = queue.DequeueBatch(new LogBatchLimits(10, 1_000), LogFlushBoundary.None);
 
         // Assert
         Assert.Equal([5L, 1L, 2L, 3L, 4L], Sequences(batch));
@@ -506,12 +570,16 @@ public sealed class LoggingQueueTests
         return new LogEntry(record, wireBytes, retainedBytes ?? wireBytes);
     }
 
-    private static LogBatch[] Drain(BoundedLogQueue queue, LogBatchLimits limits, int count)
+    private static LogBatch[] Drain(
+        BoundedLogQueue queue,
+        LogBatchLimits limits,
+        int count,
+        LogFlushBoundary? boundary = null)
     {
         var batches = new LogBatch[count];
         for (var index = 0; index < count; index++)
         {
-            batches[index] = queue.DequeueBatch(limits);
+            batches[index] = queue.DequeueBatch(limits, boundary ?? LogFlushBoundary.None);
         }
 
         return batches;

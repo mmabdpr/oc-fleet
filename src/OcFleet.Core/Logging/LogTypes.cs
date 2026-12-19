@@ -68,6 +68,7 @@ public enum LogDropReason
     SinkTimeout,
     Stopped,
     ShutdownAbandoned,
+    ShutdownInFlight,
 }
 
 /// <summary>Result of a bounded queue enqueue attempt.</summary>
@@ -131,8 +132,6 @@ public static class LogLimits
     public const int ProducerReservedRecords = 64;
 
     public const int ProducerReservedBytes = 131_072;
-
-    public const int ProducerAccountedMaxBytes = 1_572_864;
 
     public const int CollectorQueueRecords = 2_048;
 

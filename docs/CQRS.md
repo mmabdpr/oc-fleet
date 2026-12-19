@@ -65,6 +65,13 @@ queue lock. The collector side depends on the owned `ILogSink` port. Concrete
 queue, pipeline, and redaction adapters are wired only at the logging
 composition root in `OcFleet.Diagnostics`.
 
+A command handler may take `ILogWrite` to emit structured events about the
+command it is executing. That is instrumentation of the write path, not a
+second state mutation, and it does not bypass the handler's command port. The
+collector ports `ILogSink` and `ILogQueue` remain owner-only and never appear in
+a handler; the architecture guardrail accepts `ILogWrite` alongside a required
+command port and rejects the sink and queue.
+
 `ILogQuery` is a separate read-only port that returns immutable `LogPage`
 records. It may not emit, start the collector, create or migrate storage, write
 health, prune, or touch the board store or EF context. The guardrail in

@@ -8,30 +8,49 @@ namespace OcFleet.Tests;
 public sealed class LoggingContextTests
 {
     [Fact]
-    public void BeginInstallsAndRestoresContextScopes()
+    public void BeginInstallsTheContextScope()
+    {
+        // Arrange
+        var accessor = new LogContextAccessor();
+        var outer = LoggingFixtures.Context();
+        using var scope = accessor.Begin(outer);
+
+        // Act
+        var observed = accessor.Current;
+
+        // Assert
+        Assert.Same(outer, observed);
+    }
+
+    [Fact]
+    public void BeginRestoresThePreviousContext()
     {
         // Arrange
         var accessor = new LogContextAccessor();
         var outer = LoggingFixtures.Context();
         var inner = LogCorrelation.Child(outer);
-        var observed = new List<OperationContext?>();
+        using var outerScope = accessor.Begin(outer);
+        var innerScope = accessor.Begin(inner);
 
         // Act
-        using (accessor.Begin(outer))
-        {
-            observed.Add(accessor.Current);
-            using (accessor.Begin(inner))
-            {
-                observed.Add(accessor.Current);
-            }
-
-            observed.Add(accessor.Current);
-        }
-
-        observed.Add(accessor.Current);
+        innerScope.Dispose();
 
         // Assert
-        Assert.Equal([outer, inner, outer, null], observed);
+        Assert.Same(outer, accessor.Current);
+    }
+
+    [Fact]
+    public void BeginRestoresNullAfterTheOutermostScopeDisposes()
+    {
+        // Arrange
+        var accessor = new LogContextAccessor();
+        var scope = accessor.Begin(LoggingFixtures.Context());
+
+        // Act
+        scope.Dispose();
+
+        // Assert
+        Assert.Null(accessor.Current);
     }
 
     [Fact]
@@ -52,10 +71,14 @@ public sealed class LoggingContextTests
         var scope = accessor.Begin(LoggingFixtures.Context());
 
         // Act
-        scope.Dispose();
-        scope.Dispose();
+        var exception = Record.Exception(() =>
+        {
+            scope.Dispose();
+            scope.Dispose();
+        });
 
         // Assert
+        Assert.Null(exception);
         Assert.Null(accessor.Current);
     }
 

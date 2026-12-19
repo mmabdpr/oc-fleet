@@ -17,7 +17,7 @@ public sealed record LogPipelineOptions
         RegexOptions.CultureInvariant);
 
     private static readonly Regex BuildPattern = new(
-        @"\A(?:0|[1-9][0-9]{0,3})\.(?:0|[1-9][0-9]{0,3})\.(?:0|[1-9][0-9]{0,3})(?:-[0-9A-Za-z][0-9A-Za-z.-]{0,31})?(?:\+[0-9A-Za-z][0-9A-Za-z.-]{0,31})?\z",
+        @"\A(?:0|[1-9][0-9]{0,3})\.(?:0|[1-9][0-9]{0,3})\.(?:0|[1-9][0-9]{0,3})(?:-(?:alpha|beta|rc)(?:\.[0-9]{1,4})?)?(?:\+[0-9a-f]{7,40})?\z",
         RegexOptions.CultureInvariant);
 
     /// <summary>Opaque installation instance identifier.</summary>
@@ -64,7 +64,7 @@ public sealed record LogPipelineOptions
             || !BuildPattern.IsMatch(Build))
         {
             throw new ArgumentException(
-                "build must be a semantic version such as 1.4.0 or 1.4.0-rc.1",
+                "build must be a semantic version with an optional alpha, beta, or rc prerelease and an optional lowercase hexadecimal build stamp",
                 nameof(Build));
         }
 

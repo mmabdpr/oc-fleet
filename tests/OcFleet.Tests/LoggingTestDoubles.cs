@@ -1,5 +1,6 @@
 using System.Reflection;
 using OcFleet.Core.Logging;
+using OcFleet.Diagnostics;
 
 namespace OcFleet.Tests;
 
@@ -8,6 +9,8 @@ internal sealed class TestLogSink : ILogSink
 {
     private readonly object sync = new();
     private readonly List<LogRecord> records = [];
+    private int concurrentAppends;
+    private int maxConcurrentAppends;
 
     public int AppendCalls;
 
@@ -19,12 +22,21 @@ internal sealed class TestLogSink : ILogSink
 
     public bool IgnoreCancellation { get; set; }
 
+    public Action? OnAppend { get; set; }
+
+    public CancellationToken LastAppendToken { get; private set; }
+
+    public int MaxConcurrentAppends => Volatile.Read(ref maxConcurrentAppends);
+
     public TaskCompletionSource AppendEntered { get; } =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public TaskCompletionSource? AppendGate { get; set; }
 
     public TaskCompletionSource FlushEntered { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public TaskCompletionSource FlushExited { get; } =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public TaskCompletionSource? FlushGate { get; set; }
@@ -41,29 +53,40 @@ internal sealed class TestLogSink : ILogSink
         ReadOnlyMemory<LogRecord> batch,
         CancellationToken cancellationToken)
     {
-        Interlocked.Increment(ref AppendCalls);
-        AppendEntered.TrySetResult();
-        if (AppendGate is not null)
+        var concurrent = Interlocked.Increment(ref concurrentAppends);
+        UpdateMaxConcurrent(concurrent);
+        try
         {
-            if (IgnoreCancellation)
+            Interlocked.Increment(ref AppendCalls);
+            LastAppendToken = cancellationToken;
+            OnAppend?.Invoke();
+            AppendEntered.TrySetResult();
+            if (AppendGate is not null)
             {
-                await AppendGate.Task;
+                if (IgnoreCancellation)
+                {
+                    await AppendGate.Task;
+                }
+                else
+                {
+                    await AppendGate.Task.WaitAsync(cancellationToken);
+                }
             }
-            else
+
+            if (FailAppends > 0)
             {
-                await AppendGate.Task.WaitAsync(cancellationToken);
+                FailAppends--;
+                throw new IOException("synthetic sink failure");
+            }
+
+            lock (sync)
+            {
+                records.AddRange(batch.ToArray());
             }
         }
-
-        if (FailAppends > 0)
+        finally
         {
-            FailAppends--;
-            throw new IOException("synthetic sink failure");
-        }
-
-        lock (sync)
-        {
-            records.AddRange(batch.ToArray());
+            Interlocked.Decrement(ref concurrentAppends);
         }
     }
 
@@ -76,12 +99,57 @@ internal sealed class TestLogSink : ILogSink
             await FlushGate.Task;
         }
 
-        if (FailFlushes > 0)
+        try
         {
-            FailFlushes--;
-            throw new IOException("synthetic flush failure");
+            if (FailFlushes > 0)
+            {
+                FailFlushes--;
+                throw new IOException("synthetic flush failure");
+            }
+        }
+        finally
+        {
+            FlushExited.TrySetResult();
         }
     }
+
+    private void UpdateMaxConcurrent(int concurrent)
+    {
+        var current = Volatile.Read(ref maxConcurrentAppends);
+        while (concurrent > current)
+        {
+            var observed = Interlocked.CompareExchange(
+                ref maxConcurrentAppends,
+                concurrent,
+                current);
+            if (observed == current)
+            {
+                return;
+            }
+
+            current = observed;
+        }
+    }
+}
+
+/// <summary>
+/// Test kind: owned gate adapter. Pipeline behavior tests serialize admission
+/// with the pump so a valid emission never races the production gate's
+/// non-blocking contention drop; queue tests cover the real Monitor gate.
+/// </summary>
+internal sealed class SerializedLogQueueGate : ILogQueueGate
+{
+    private readonly object gate = new();
+
+    public bool TryEnter()
+    {
+        Monitor.Enter(gate);
+        return true;
+    }
+
+    public void Enter() => Monitor.Enter(gate);
+
+    public void Release() => Monitor.Exit(gate);
 }
 
 /// <summary>Test kind: owned queue double for deterministic admission and empty-batch paths.</summary>
@@ -94,6 +162,10 @@ internal sealed class StubLogQueue : ILogQueue
     public bool ClearCountOnDequeue { get; set; }
 
     public LogBatch Batch { get; set; } = LogBatch.Empty;
+
+    public bool SettlementAccepted { get; set; } = true;
+
+    public Exception? SnapshotException { get; set; }
 
     public long NormalAdmitted { get; set; }
 
@@ -109,7 +181,7 @@ internal sealed class StubLogQueue : ILogQueue
 
     public LogQueueAdmission TryEnqueue(LogEntry entry) => Admission;
 
-    public LogBatch DequeueBatch(LogBatchLimits limits)
+    public LogBatch DequeueBatch(LogBatchLimits limits, LogFlushBoundary boundary)
     {
         if (ClearCountOnDequeue)
         {
@@ -122,11 +194,18 @@ internal sealed class StubLogQueue : ILogQueue
     public bool Settle(LogBatch batch)
     {
         Settled.Add(batch);
-        return true;
+        return SettlementAccepted;
     }
 
-    public LogQueueSnapshot Snapshot() => new(
-        Count,
+    public LogQueueSnapshot Snapshot()
+    {
+        if (SnapshotException is not null)
+        {
+            throw SnapshotException;
+        }
+
+        return new LogQueueSnapshot(
+            Count,
         0,
         Count,
         0,
@@ -134,10 +213,11 @@ internal sealed class StubLogQueue : ILogQueue
         0,
         0,
         0,
-        0,
-        NormalAdmitted,
-        ReservedAdmitted,
-        Closed);
+            0,
+            NormalAdmitted,
+            ReservedAdmitted,
+            Closed);
+    }
 
     public void Close() => Closed = true;
 
@@ -271,6 +351,41 @@ internal sealed class CancellationAwareFlushSink : ILogSink
     }
 }
 
+/// <summary>
+/// Test kind: owned sink double whose append waits for the caller's deadline
+/// token, proving the pipeline passes a cancellable per-batch deadline to a
+/// cooperative sink instead of only cancelling on shutdown.
+/// </summary>
+internal sealed class CancellationAwareAppendSink : ILogSink
+{
+    public TaskCompletionSource AppendEntered { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public TaskCompletionSource AppendCancelled { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public int AppendCalls { get; private set; }
+
+    public async ValueTask AppendBatchAsync(
+        ReadOnlyMemory<LogRecord> records,
+        CancellationToken cancellationToken)
+    {
+        AppendCalls++;
+        AppendEntered.TrySetResult();
+        try
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            AppendCancelled.TrySetResult();
+            throw;
+        }
+    }
+
+    public ValueTask FlushAsync(CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+
 internal static class InvalidLogValue
 {
     private static readonly ConstructorInfo Constructor = typeof(LogValue).GetConstructor(
@@ -281,4 +396,74 @@ internal static class InvalidLogValue
 
     public static LogValue Value { get; } =
         (LogValue)Constructor.Invoke([(LogValueKind)99, 0L, false, null, null]);
+}
+
+/// <summary>
+/// Test kind: owned deterministic time-source double. It advances only by the
+/// requested retry delay, so elapsed-budget and attempt-cap tests never race a
+/// wall clock. All members are safe to call from the pump and the test thread.
+/// </summary>
+internal sealed class ManualLogTimeSource : ILogTimeSource
+{
+    private long timestamp;
+
+    public ManualLogTimeSource(long? startTimestamp = null)
+    {
+        timestamp = startTimestamp ?? 0;
+    }
+
+    public List<TimeSpan> Delays { get; } = [];
+
+    public bool AdvanceOnDelay { get; set; } = true;
+
+    public long GetTimestamp() => Interlocked.Read(ref timestamp);
+
+    public TimeSpan GetElapsedTime(long startTimestamp) =>
+        TimeSpan.FromTicks(GetTimestamp() - startTimestamp);
+
+    public Task DelayAsync(TimeSpan delay, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Delays.Add(delay);
+        if (AdvanceOnDelay)
+        {
+            Interlocked.Add(ref timestamp, delay.Ticks);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    public void Advance(TimeSpan duration) => Interlocked.Add(ref timestamp, duration.Ticks);
+}
+
+/// <summary>
+/// Test kind: owned time-source double. The pipeline enters a retry delay that
+/// never advances unless the linked token cancels, so deadline and shutdown
+/// cancellation paths are deterministic and never race wall time.
+/// </summary>
+internal sealed class StalledLogTimeSource : ILogTimeSource
+{
+    public TaskCompletionSource DelayEntered { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public TaskCompletionSource DelayCancelled { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public long GetTimestamp() => 0;
+
+    public TimeSpan GetElapsedTime(long startTimestamp) => TimeSpan.Zero;
+
+    public async Task DelayAsync(TimeSpan delay, CancellationToken cancellationToken)
+    {
+        DelayEntered.TrySetResult();
+        try
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            DelayCancelled.TrySetResult();
+            throw;
+        }
+    }
 }

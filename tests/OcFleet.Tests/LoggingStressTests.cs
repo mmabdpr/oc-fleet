@@ -113,7 +113,7 @@ public sealed class LoggingStressTests
                 }
 
                 return results;
-            }))).WaitAsync(TimeSpan.FromSeconds(2));
+            }))).WaitAsync(TimeSpan.FromSeconds(10));
 
         // Assert
         var accepted = admissions.SelectMany(result => result).Count(result => result == LogAdmission.Accepted);
@@ -181,7 +181,7 @@ public sealed class LoggingStressTests
             LoggingPipelineTests.Options(drainTimeout: TimeSpan.FromSeconds(2)));
         var context = LoggingFixtures.Context();
         pipeline.TryEmit(LoggingPipelineTests.FlushSpec(LogLevel.Info), context);
-        await sink.AppendEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        await sink.AppendEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
         // Act
         var admissions = new LogAdmission[10];

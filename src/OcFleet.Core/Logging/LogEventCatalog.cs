@@ -394,7 +394,8 @@ public sealed class LogCatalog
                         "sink_failure",
                         "sink_timeout",
                         "stopped",
-                        "shutdown_abandoned"),
+                        "shutdown_abandoned",
+                        "shutdown_in_flight"),
                     LogFieldDefinition.Text("level", "trace", "debug", "info", "warn", "error", "fatal"),
                 ]),
             new LogEventDefinition(
@@ -413,7 +414,8 @@ public sealed class LogCatalog
                         "sink_failure",
                         "sink_timeout",
                         "stopped",
-                        "shutdown_abandoned"),
+                        "shutdown_abandoned",
+                        "shutdown_in_flight"),
                     LogFieldDefinition.Text("level", "trace", "debug", "info", "warn", "error", "fatal"),
                 ]),
         ]);

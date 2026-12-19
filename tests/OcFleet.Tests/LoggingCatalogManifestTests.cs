@@ -7,27 +7,36 @@ namespace OcFleet.Tests;
 public sealed class LoggingCatalogManifestTests
 {
     [Fact]
-    public void CatalogManifestMatchesTheCompiledCoreCatalog()
+    public void CatalogManifestStreamLoadMatchesTheCompiledCoreCatalog()
     {
         // Arrange
-        var root = RepositoryRoot();
-        var path = Path.Combine(root, LogCatalogJson.ManifestPath);
-        LogCatalog manifest;
-        using (var stream = File.OpenRead(path))
-        {
-            manifest = LogCatalogJson.Load(stream);
-        }
-
+        var path = Path.Combine(RepositoryRoot(), LogCatalogJson.ManifestPath);
         var compiled = LogCatalog.CreateCore();
-        var text = File.ReadAllText(path);
-        var fromText = LogCatalogJson.Load(text);
 
         // Act
-        var equivalent = CatalogsAreEquivalent(manifest, compiled)
-            && CatalogsAreEquivalent(fromText, compiled);
+        var manifest = LoadManifestFromStream(path);
 
         // Assert
-        Assert.True(equivalent, "the compiled catalog and the shared manifest drifted");
+        Assert.True(
+            CatalogsAreEquivalent(manifest, compiled),
+            "the compiled catalog and the shared manifest drifted");
+        Assert.Equal(compiled.Definitions.Count, manifest.Definitions.Count);
+    }
+
+    [Fact]
+    public void CatalogManifestTextLoadMatchesTheCompiledCoreCatalog()
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), LogCatalogJson.ManifestPath);
+        var compiled = LogCatalog.CreateCore();
+
+        // Act
+        var manifest = LogCatalogJson.Load(File.ReadAllText(path));
+
+        // Assert
+        Assert.True(
+            CatalogsAreEquivalent(manifest, compiled),
+            "the compiled catalog and the shared manifest drifted");
         Assert.Equal(compiled.Definitions.Count, manifest.Definitions.Count);
     }
 
@@ -169,9 +178,28 @@ public sealed class LoggingCatalogManifestTests
         var expected = File.ReadAllText(path).Trim();
 
         // Act
-        var actual = LogRecordJson.SerializeToString(LoggingFixtures.Record());
+        var actual = LogRecordJson.SerializeToString(LoggingFixtures.CatalogRecord());
+
         // Assert
         Assert.Equal(expected, actual);
+    }
+
+    [Fact]
+    public void GoldenWireFixtureIsAdmittedByTheShippedCatalog()
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), "spec/logging/golden-record.v1.json");
+        var record = LogRecordJson.Deserialize(File.ReadAllText(path));
+        var catalog = LogCatalog.CreateCore();
+
+        // Act
+        var admitted = catalog.TryGet(record.Event, out var definition)
+            && definition.AcceptsFields(record.Attributes)
+            && (record.ErrorCode is null || definition.AllowedErrors.Contains(record.ErrorCode))
+            && definition.AllowsOutcome(record.Outcome);
+
+        // Assert
+        Assert.True(admitted, "the golden wire fixture is not admissible by the shipped catalog");
     }
 
     public enum ManifestCase
@@ -288,6 +316,12 @@ public sealed class LoggingCatalogManifestTests
                 """,
             _ => throw new ArgumentOutOfRangeException(nameof(manifestCase)),
         };
+    }
+
+    private static LogCatalog LoadManifestFromStream(string path)
+    {
+        using var stream = File.OpenRead(path);
+        return LogCatalogJson.Load(stream);
     }
 
     private static bool CatalogsAreEquivalent(LogCatalog left, LogCatalog right)

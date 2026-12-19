@@ -26,6 +26,7 @@ public static class LoggingComposition
             catalog ?? LogCatalog.CreateCore(),
             redactor ?? new FleetRedactor(),
             clock,
+            new SystemLogTimeSource(),
             options);
     }
 

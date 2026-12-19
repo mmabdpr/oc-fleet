@@ -83,7 +83,8 @@
             "sink_failure",
             "sink_timeout",
             "stopped",
-            "shutdown_abandoned"
+            "shutdown_abandoned",
+            "shutdown_in_flight"
           ]
         },
         {
@@ -124,7 +125,8 @@
             "sink_failure",
             "sink_timeout",
             "stopped",
-            "shutdown_abandoned"
+            "shutdown_abandoned",
+            "shutdown_in_flight"
           ]
         },
         {
