@@ -2,6 +2,7 @@ using System.Reflection;
 using OcFleet.Core;
 using OcFleet.Core.Logging;
 using OcFleet.Diagnostics;
+using OcFleet.Diagnostics.LogStorage;
 
 namespace OcFleet.Tests;
 
@@ -192,6 +193,94 @@ public sealed class LoggingGuardrailTests
         Assert.Contains(typeof(IBoardWritePort), violations);
     }
 
+    // Test kind: architecture guardrail. The read-only adapters contain no
+    // storage write call and no write port or board dependency.
+    [Fact]
+    public void QueryAdapterSourcesContainNoWriteTokens()
+    {
+        // Arrange
+        var root = FindRepositoryRoot();
+        var sources = new[]
+        {
+            File.ReadAllText(Path.Combine(
+                root, "src", "OcFleet.Diagnostics", "LogStorage", "JsonlLogQuery.cs")),
+            File.ReadAllText(Path.Combine(
+                root, "src", "OcFleet.Diagnostics", "LogStorage", "FileLogSegmentReader.cs")),
+        };
+        // Act
+        var tokens = QueryAdapterWriteTokenViolations(sources);
+
+        // Assert
+        Assert.Empty(tokens);
+    }
+
+    // Test kind: architecture guardrail; negative probe proves the source scan
+    // rejects every extended write token, including overloads that create,
+    // append, copy, replace, truncate, or delete storage.
+    [Fact]
+    public void QueryAdapterTokenGuardrailRejectsWriteProbes()
+    {
+        // Arrange
+        string[] probes =
+        [
+            "FileMode.Create",
+            "FileMode.OpenOrCreate",
+            "File.Create(path)",
+            "File.WriteAllText(path, text)",
+            "File.Replace(source, destination, backup)",
+            "SetLength(0)",
+            "FileAccess.Write",
+            "Directory.Delete(path)",
+            "File.Copy(source, destination)",
+        ];
+
+        // Act
+        var violations = QueryAdapterWriteTokenViolations(probes);
+
+        // Assert
+        Assert.Equal(probes.Length, violations.Length);
+    }
+
+    // Test kind: architecture guardrail. The query adapter may depend only on
+    // its owned read port, the catalog, the ambient clock, and the store handle.
+    [Fact]
+    public void QueryAdapterDependsOnlyOnReadDependencies()
+    {
+        // Arrange
+        var adapter = typeof(JsonlLogQuery);
+        var allowed = new[]
+        {
+            typeof(LogStoreDescriptor),
+            typeof(ILogSegmentReader),
+            typeof(LogCatalog),
+            typeof(IClock),
+        };
+
+        // Act
+        var violations = ConstructorDependencies(adapter)
+            .Where(dependency => !allowed.Contains(dependency))
+            .ToArray();
+
+        // Assert
+        Assert.Empty(violations);
+        Assert.False(typeof(ILogSink).IsAssignableFrom(adapter));
+        Assert.False(typeof(ILogMaintenance).IsAssignableFrom(adapter));
+        Assert.False(typeof(ILogWrite).IsAssignableFrom(adapter));
+    }
+
+    // Test kind: architecture guardrail; negative probe proves the same rule
+    // rejects an adapter that tries to take a write port.
+    [Fact]
+    public void QueryAdapterDependencyGuardrailRejectsAWritePortProbe()
+    {
+        // Act
+        var violations = QueryAdapterDependencyViolations(
+            typeof(ForbiddenQueryAdapterProbe));
+
+        // Assert
+        Assert.Contains(typeof(ILogSink), violations);
+    }
+
     private static readonly Type[] AllowedPipelineDependencies =
     [
         typeof(ILogSink),
@@ -202,6 +291,63 @@ public sealed class LoggingGuardrailTests
         typeof(IClock),
         typeof(LogPipelineOptions),
     ];
+
+    private static Type[] ConstructorDependencies(Type type)
+    {
+        return type
+            .GetConstructors(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
+            .SelectMany(constructor => constructor.GetParameters())
+            .Select(parameter => parameter.ParameterType)
+            .Distinct()
+            .ToArray();
+    }
+
+    private static Type[] QueryAdapterDependencyViolations(Type adapter)
+    {
+        var allowed = new[]
+        {
+            typeof(LogStoreDescriptor),
+            typeof(ILogSegmentReader),
+            typeof(LogCatalog),
+            typeof(IClock),
+        };
+        return ConstructorDependencies(adapter)
+            .Where(dependency => !allowed.Contains(dependency))
+            .ToArray();
+    }
+
+    private static string[] QueryAdapterWriteTokenViolations(IEnumerable<string> sources)
+    {
+        string[] forbidden =
+        [
+            "FileMode.Create",
+            "FileMode.OpenOrCreate",
+            "FileMode.Append",
+            "File.Delete",
+            "File.Move",
+            "File.Create(",
+            "File.WriteAll",
+            "File.Replace",
+            "SetLength(",
+            "FileAccess.Write",
+            "Directory.Create",
+            "Directory.Delete",
+            "File.Copy",
+            "Sqlite",
+            "FleetBoard",
+            "FleetDbContext",
+            "ILogSink",
+            "ILogMaintenance",
+            "ILogWrite",
+        ];
+        return sources
+            .SelectMany(source => source
+                .Split('\n')
+                .Where(line => !line.Contains("NotSupportedException", StringComparison.Ordinal))
+                .SelectMany(line => forbidden.Where(
+                    token => line.Contains(token, StringComparison.Ordinal))))
+            .ToArray();
+    }
 
     private static Type[] ForbiddenPipelineDependencies(Type type)
     {
@@ -251,6 +397,19 @@ public sealed class LoggingGuardrailTests
             new(Array.Empty<LogRecord>(), null, LogPageStatus.Unavailable);
 
         public FleetTask Add(AddTaskRequest request) => write.AddTask(request);
+    }
+
+    private sealed class ForbiddenQueryAdapterProbe(
+        ILogSegmentReader reader,
+        ILogSink sink) : ILogQuery
+    {
+        public LogPage ReadPage(LogFilter filter, LogCursor? cursor, int limit) =>
+            new(Array.Empty<LogRecord>(), null, LogPageStatus.Unavailable);
+
+        public Stream Open(LogSegmentInfo segment) => reader.OpenRead(segment);
+
+        public ValueTask AppendAsync(ReadOnlyMemory<LogRecord> records, CancellationToken token) =>
+            sink.AppendBatchAsync(records, token);
     }
 
     private static IEnumerable<Type> MemberTypes(MemberInfo member)

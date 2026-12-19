@@ -9,8 +9,12 @@ public sealed record LogFilter(
     DateTimeOffset? Since = null,
     DateTimeOffset? Until = null);
 
-/// <summary>Opaque logical cursor over storage order.</summary>
-public readonly record struct LogCursor(long Position);
+/// <summary>
+/// Opaque logical cursor over storage order. The optional store epoch binds a
+/// cursor to the store root that produced it; a cursor from another epoch is
+/// expired rather than silently reinterpreted in a new store.
+/// </summary>
+public readonly record struct LogCursor(long Position, string? StoreEpoch = null);
 
 /// <summary>Explicit read status; a missing store is an empty page, not an error.</summary>
 public enum LogPageStatus

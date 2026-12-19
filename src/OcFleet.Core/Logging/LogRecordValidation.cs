@@ -1,0 +1,92 @@
+using System.Text.RegularExpressions;
+
+namespace OcFleet.Core.Logging;
+
+/// <summary>
+/// Structural validation shared by the collector sink and the read-only query
+/// adapter. It rechecks the immutable schema, catalog membership, field and
+/// outcome domains, correlation/span size, and pseudonymous reference shape.
+/// It never redacts and never measures the serialized record; the sink applies
+/// those additional storage checks before persistence.
+/// </summary>
+public static class LogRecordValidator
+{
+    private static readonly Regex InstancePattern = new(
+        @"\A[0-9a-f]{32}\z",
+        RegexOptions.CultureInvariant);
+
+    private static readonly Regex BuildPattern = new(
+        @"\A(?:0|[1-9][0-9]{0,3})\.(?:0|[1-9][0-9]{0,3})\.(?:0|[1-9][0-9]{0,3})(?:-(?:alpha|beta|rc)(?:\.[0-9]{1,4})?)?(?:\+[0-9a-f]{7,40})?\z",
+        RegexOptions.CultureInvariant);
+
+    public static bool IsValid(LogRecord? record, LogCatalog catalog)
+    {
+        return IsValid(record, catalog, out _);
+    }
+
+    public static bool IsValid(LogRecord? record, LogCatalog catalog, out LogEventDefinition? definition)
+    {
+        ArgumentNullException.ThrowIfNull(catalog);
+        definition = null;
+        if (record is null
+            || record.Version != LogLimits.SchemaVersion
+            || record.Sequence < 1
+            || record.Instance is null
+            || !IsHex(record.Instance, 32)
+            || record.Build is null
+            || record.Build.Length == 0
+            || record.Build.Length > 64
+            || !BuildPattern.IsMatch(record.Build)
+            || !Enum.IsDefined(record.Level)
+            || !Enum.IsDefined(record.Process)
+            || !Enum.IsDefined(record.Subsystem)
+            || record.Event is null
+            || !catalog.TryGet(record.Event, out definition)
+            || definition.Subsystem != record.Subsystem
+            || record.Attributes is null
+            || !definition.AcceptsFields(record.Attributes)
+            || !definition.AllowsOutcome(record.Outcome)
+            || (record.ErrorCode is not null && !definition.AllowedErrors.Contains(record.ErrorCode))
+            || !IsHex(record.CorrelationId, 32)
+            || !IsHex(record.SpanId, 16)
+            || (record.ParentSpanId is not null && !IsHex(record.ParentSpanId, 16))
+            || !IsOptionalPseudonym(record.WorkspaceRef)
+            || !IsOptionalPseudonym(record.TaskRef)
+            || !IsOptionalPseudonym(record.SessionRef))
+        {
+            return false;
+        }
+
+        return true;
+    }
+
+    private static bool IsOptionalPseudonym(string? value) => value is null || IsHex(value, 32);
+
+    private static bool IsHex(string? value, int length)
+    {
+        if (value is null || value.Length != length)
+        {
+            return false;
+        }
+
+        var nonzero = false;
+        foreach (var character in value)
+        {
+            if (character is >= '0' and <= '9')
+            {
+                nonzero |= character != '0';
+                continue;
+            }
+
+            if (character is >= 'a' and <= 'f')
+            {
+                nonzero = true;
+                continue;
+            }
+
+            return false;
+        }
+
+        return nonzero;
+    }
+}
