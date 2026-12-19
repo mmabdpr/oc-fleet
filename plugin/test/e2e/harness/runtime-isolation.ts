@@ -2,46 +2,42 @@
  * Runtime attestation for the real UI test suites.
  *
  * The isolation marker in `OC_FLEET_UI_ISOLATION` only names the intended
- * environment; it is not proof that the current process really runs there. A
- * developer shell can export the same variable by accident, so the guard also
- * requires a kernel-reported virtualization signal (the operating system says
- * this process runs inside a hypervisor), verifies a run-scoped attestation
- * file that the disposable VM runner writes inside the guest, and, for the CI
- * equivalent, the provider facts of a GitHub-hosted ephemeral runner.
+ * environment; it is not proof that the current process really runs there. The
+ * guard therefore requires a live, runner-owned isolation channel whose Unix
+ * socket is owned by root in a directory the non-root test user cannot write,
+ * plus a run-scoped nonce handshake and a kernel-reported virtualization
+ * signal. The disposable VM runner starts that channel as root inside the
+ * guest; it passes a fresh nonce only in the handshake, so a marker file,
+ * environment variable, or self-issued proof cannot authorize a launch on a
+ * persistent virtualized workstation.
  *
- * The kernel signal is deliberately independent of the caller's environment
- * and files: an exported marker, a hand-written proof file, and even a copied
- * GitHub environment alone never authorize a launch. A proof remains
- * caller-writable, so this is an accidental-execution guard rather than a
- * cryptographic trust boundary against a determined local attacker.
+ * The CI path additionally checks the provider facts of a GitHub-hosted
+ * disposable runner. Those environment variables are caller-writable, so they
+ * are defense in depth, not the binding: the live channel is required for both
+ * markers.
  *
  * Paths are compared by their physical canonical form so macOS aliases such as
  * `/tmp` -> `/private/tmp` do not make a real guest working directory look
- * outside its own attested repository. The file and the runtime facts are read
- * through owned ports so the verifier can be unit tested without touching the
- * host filesystem.
+ * outside its own attested repository.
  */
 
 import { execFileSync } from "node:child_process"
-import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs"
+import { randomBytes } from "node:crypto"
+import { existsSync, readFileSync, realpathSync } from "node:fs"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
+
+import { type IsolationChannel } from "./isolation-channel.ts"
 
 export type IsolationMarker = "vm" | "ci"
 
 /** The only runtime environments the guard trusts after verification. */
 export const ISOLATION_MARKERS: readonly IsolationMarker[] = ["vm", "ci"]
 
-/** Names the runner-written attestation file for the current run. */
-export const UI_ISOLATION_PROOF_ENV = "OC_FLEET_UI_ISOLATION_PROOF"
+/** Names the runner-owned Unix socket for the current run. */
+export const UI_ISOLATION_CHANNEL_ENV = "OC_FLEET_UI_ISOLATION_CHANNEL"
 
-/** Names the run id that the attestation file and the verifier must agree on. */
+/** Names the run id that the channel and the verifier must agree on. */
 export const UI_ISOLATION_RUN_ENV = "OC_FLEET_UI_ISOLATION_RUN"
-
-/** Owned port over reading the runner's attestation file. */
-export type IsolationProofReader = {
-    /** Returns the file text for a regular file, or undefined otherwise. */
-    read(path: string): string | undefined
-}
 
 /**
  * Owned port over the kernel's virtualization report. Production reads it
@@ -53,40 +49,20 @@ export type IsolationRuntimeProbe = {
     virtualization(): string | null
 }
 
-/** Runtime facts the verifier checks against the attestation. */
+/** Runtime facts the verifier checks against the live channel. */
 export type IsolationRuntime = {
     env: Record<string, string | undefined>
     cwd: string
-    readProof: IsolationProofReader
+    channel: IsolationChannel
     probe: IsolationRuntimeProbe
 }
 
 /**
- * The owned verifier port the launch guard depends on. It returns null when
- * the runtime is isolated and a short reason otherwise.
+ * The owned verifier port the launch guard depends on. It resolves to null
+ * when the runtime is isolated and a short reason otherwise.
  */
 export type IsolationVerifier = {
-    verify(marker: IsolationMarker): string | null
-}
-
-type IsolationProof = {
-    marker?: unknown
-    run?: unknown
-    repo?: unknown
-}
-
-/**
- * Production adapter for the attestation file port. A regular file is
- * required so a symlink cannot redirect verification to another file.
- */
-export function readIsolationProofFile(path: string): string | undefined {
-    try {
-        const info = lstatSync(path)
-        if (!info.isFile()) return undefined
-        return readFileSync(path, "utf8")
-    } catch {
-        return undefined
-    }
+    verify(marker: IsolationMarker): Promise<string | null>
 }
 
 /**
@@ -118,7 +94,8 @@ export function readMacVirtualization(sysctl: string = "/usr/sbin/sysctl"): stri
 /**
  * Detects a virtualized kernel from operating-system facts. No caller-owned
  * environment variable or file participates, so a self-issued marker cannot
- * satisfy this check.
+ * satisfy this check. Windows guests are unsupported because the runner's
+ * disposable integration gate covers macOS and Linux guests only.
  */
 export function detectVirtualization(
     platform: NodeJS.Platform,
@@ -166,62 +143,47 @@ export function canonicalPath(path: string): string {
     return suffix.length === 0 ? physical : join(physical, ...suffix)
 }
 
-function parseProof(text: string): IsolationProof | undefined {
-    let value: unknown
-    try {
-        value = JSON.parse(text)
-    } catch {
-        return undefined
-    }
-    if (typeof value !== "object" || value === null) return undefined
-    return value
-}
-
 function isInside(child: string, parent: string): boolean {
     const nested = relative(canonicalPath(parent), canonicalPath(child))
     return nested === "" || (!nested.startsWith(`..${sep}`) && nested !== ".." && !isAbsolute(nested))
 }
 
 /**
- * Builds the verifier at a composition root. The marker selects the runtime
- * facts: every marker requires the kernel virtualization signal, `vm` also
- * requires the guest attestation and a working directory under the attested
- * guest copy, while `ci` additionally requires the provider facts of a
- * disposable GitHub-hosted runner and a proof stored under its temp root.
+ * Builds the verifier at a composition root. Every marker requires the kernel
+ * virtualization signal, a root-owned live channel, and a matching nonce, run,
+ * and repository. `ci` additionally requires the provider facts of a
+ * disposable GitHub-hosted runner.
  */
 export function createRuntimeIsolationVerifier(runtime: IsolationRuntime): IsolationVerifier {
     return {
-        verify(marker) {
-            const { env, cwd, probe } = runtime
+        async verify(marker) {
+            const { env, cwd, probe, channel } = runtime
             const virtualization = probe.virtualization()
             if (!virtualization) {
                 return "the operating system does not report a virtualized kernel; a self-issued isolation marker is not proof"
             }
-            const proofPath = env[UI_ISOLATION_PROOF_ENV]
-            if (!proofPath) return `runtime isolation proof is missing (${UI_ISOLATION_PROOF_ENV})`
-            if (!isAbsolute(proofPath)) return "runtime isolation proof path is not absolute"
-            const proofText = runtime.readProof.read(proofPath)
-            if (proofText === undefined) return "runtime isolation proof is missing or not a regular file"
-            const proof = parseProof(proofText)
-            if (!proof) return "runtime isolation proof is not valid JSON"
-            if (proof.marker !== marker) return "runtime isolation proof names a different marker"
+            const channelPath = env[UI_ISOLATION_CHANNEL_ENV]
+            if (!channelPath) return `runtime isolation channel is missing (${UI_ISOLATION_CHANNEL_ENV})`
+            if (!isAbsolute(channelPath)) return "runtime isolation channel path is not absolute"
+            const nonce = randomBytes(16).toString("hex")
+            const attestation = await channel.attest(channelPath, nonce)
+            if (attestation === undefined) return "the runner-owned isolation channel did not attest this run"
+            if (attestation.nonce !== nonce) return "the isolation channel answered a different challenge"
             const run = env[UI_ISOLATION_RUN_ENV]
-            if (!run) return `runtime isolation proof has no expected run (${UI_ISOLATION_RUN_ENV})`
-            if (proof.run !== run) return "runtime isolation proof names a different run"
-            if (typeof proof.repo !== "string" || !isAbsolute(proof.repo)) {
-                return "runtime isolation proof does not name an absolute repository"
+            if (!run) return `runtime isolation channel has no expected run (${UI_ISOLATION_RUN_ENV})`
+            if (attestation.run !== run) return "the isolation channel names a different run"
+            if (typeof attestation.repo !== "string" || !isAbsolute(attestation.repo)) {
+                return "the isolation channel does not name an absolute repository"
             }
-            if (!isInside(cwd, proof.repo)) return "the test process is not running inside the attested repository"
+            if (!isInside(cwd, attestation.repo))
+                return "the test process is not running inside the attested repository"
             if (marker === "ci") {
                 if (env.CI !== "true" || env.GITHUB_ACTIONS !== "true" || env.RUNNER_ENVIRONMENT !== "github-hosted") {
                     return "the runtime is not a GitHub-hosted disposable runner"
                 }
-                if (env.GITHUB_RUN_ID !== run) return "runtime isolation proof does not match the GitHub run id"
-                if (!env.GITHUB_WORKSPACE || canonicalPath(env.GITHUB_WORKSPACE) !== canonicalPath(proof.repo)) {
-                    return "runtime isolation proof does not match GITHUB_WORKSPACE"
-                }
-                if (!env.RUNNER_TEMP || !isInside(proofPath, env.RUNNER_TEMP)) {
-                    return "runtime isolation proof is not stored under RUNNER_TEMP"
+                if (env.GITHUB_RUN_ID !== run) return "the isolation channel does not match the GitHub run id"
+                if (!env.GITHUB_WORKSPACE || canonicalPath(env.GITHUB_WORKSPACE) !== canonicalPath(attestation.repo)) {
+                    return "the isolation channel does not match GITHUB_WORKSPACE"
                 }
             }
             return null

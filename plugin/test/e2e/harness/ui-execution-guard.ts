@@ -4,19 +4,18 @@
  * The real TUI, Desktop GUI, visual-regression, and click-through suites launch
  * browser and terminal UI processes. Running them on a developer machine can
  * steal focus, change the visible desktop, or attach to a live session, so the
- * launch composition roots require both an explicit isolation marker and
- * runtime isolation verification before they spawn anything. The isolated VM
- * runner writes a run-scoped attestation file inside the guest and sets
- * `OC_FLEET_UI_ISOLATION=vm`; the disposable CI runner proves its
- * GitHub-hosted ephemeral environment and sets `OC_FLEET_UI_ISOLATION=ci`.
- * Every other environment fails with a clear error instead of launching a
- * host UI process.
+ * launch composition roots require both an explicit isolation marker and a
+ * verified live isolation channel before they resolve or spawn anything. The
+ * disposable VM runner starts a root-owned channel inside the guest and sets
+ * `OC_FLEET_UI_ISOLATION=vm`; the disposable CI runner starts the same channel
+ * and sets `OC_FLEET_UI_ISOLATION=ci`. Every other environment fails with a
+ * clear error instead of launching a host UI process.
  */
 
+import { unixIsolationChannel } from "./isolation-channel.ts"
 import {
     createRuntimeIsolationVerifier,
     ISOLATION_MARKERS,
-    readIsolationProofFile,
     systemVirtualizationProbe,
     type IsolationMarker,
     type IsolationVerifier,
@@ -59,7 +58,7 @@ export class HostUiIsolationUnverifiedError extends HostUiExecutionError {
  * fake process adapter may pass the permit guard; real suites never do.
  */
 export type UiExecutionGuard = {
-    assertAllowed(surface: UiSurface): void
+    assertAllowed(surface: UiSurface): Promise<void>
 }
 
 function isIsolationMarker(value: string | undefined): value is IsolationMarker {
@@ -75,18 +74,18 @@ export function createUiExecutionGuard(
     verifier: IsolationVerifier,
 ): UiExecutionGuard {
     return {
-        assertAllowed(surface) {
+        async assertAllowed(surface) {
             const isolation = env[UI_ISOLATION_ENV]
             if (!isIsolationMarker(isolation)) throw new HostUiExecutionError(surface)
-            const reason = verifier.verify(isolation)
+            const reason = await verifier.verify(isolation)
             if (reason !== null) throw new HostUiIsolationUnverifiedError(surface, reason)
         },
     }
 }
 
 /**
- * Composition-root convenience that wires the production attestation reader
- * and the process environment into the guard.
+ * Composition-root convenience that wires the production channel adapter and
+ * kernel probe into the guard.
  */
 export function createEnvironmentUiExecutionGuard(
     env: Record<string, string | undefined> = process.env,
@@ -96,7 +95,7 @@ export function createEnvironmentUiExecutionGuard(
         createRuntimeIsolationVerifier({
             env,
             cwd: process.cwd(),
-            readProof: { read: readIsolationProofFile },
+            channel: unixIsolationChannel,
             probe: systemVirtualizationProbe,
         }),
     )
@@ -108,5 +107,5 @@ export function createEnvironmentUiExecutionGuard(
  * can be spawned through the port under test.
  */
 export const permitUiExecutionGuard: UiExecutionGuard = {
-    assertAllowed() {},
+    async assertAllowed() {},
 }

@@ -282,7 +282,7 @@ function failureMessage(message: string, stderrOutput: string): string {
 /** Launches a real Chromium-family browser over the Chrome DevTools Protocol. */
 export async function launchChromeGuiHost(options: ChromeHostOptions = {}): Promise<DesktopGuiHost> {
     const guard = options.uiExecutionGuard ?? createEnvironmentUiExecutionGuard()
-    guard.assertAllowed("browser")
+    await guard.assertAllowed("browser")
     const platform = options.platform ?? process.platform
     const env = options.env ?? process.env
     const executable = options.executable ?? findChromeExecutable(platform, env, options.exists)

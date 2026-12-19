@@ -112,7 +112,7 @@ export async function launchTuiHost(
     const gracefulExitMs = options.gracefulExitMs ?? DEFAULT_GRACEFUL_EXIT_MS
     const forceKillMs = options.forceKillMs ?? DEFAULT_FORCE_KILL_MS
     const { spawnProcess, createScreen, uiExecutionGuard } = resolveTerminalAdapters(adapters)
-    uiExecutionGuard.assertAllowed("terminal")
+    await uiExecutionGuard.assertAllowed("terminal")
     const root = pluginRoot()
     // The bun package installs the native executable at bin/bun.exe on every
     // platform, including Windows; the node_modules/.bin entry is a batch shim

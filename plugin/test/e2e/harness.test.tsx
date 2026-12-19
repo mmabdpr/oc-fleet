@@ -30,7 +30,7 @@ import {
     supervisorConfigFromEnv,
 } from "./harness/pty-supervisor.ts"
 import { supportsRealTerminalHost } from "./harness/terminal-host.ts"
-import { UI_ISOLATION_PROOF_ENV, UI_ISOLATION_RUN_ENV } from "./harness/runtime-isolation.ts"
+import { UI_ISOLATION_CHANNEL_ENV, UI_ISOLATION_RUN_ENV } from "./harness/runtime-isolation.ts"
 import { permitUiExecutionGuard, UI_ISOLATION_ENV } from "./harness/ui-execution-guard.ts"
 import {
     cleanupBrowserHost,
@@ -2821,11 +2821,11 @@ describe("Desktop GUI browser adapter failure classes", () => {
             // Arrange
             const previous = {
                 marker: process.env[UI_ISOLATION_ENV],
-                proof: process.env[UI_ISOLATION_PROOF_ENV],
+                channel: process.env[UI_ISOLATION_CHANNEL_ENV],
                 run: process.env[UI_ISOLATION_RUN_ENV],
             }
             delete process.env[UI_ISOLATION_ENV]
-            delete process.env[UI_ISOLATION_PROOF_ENV]
+            delete process.env[UI_ISOLATION_CHANNEL_ENV]
             delete process.env[UI_ISOLATION_RUN_ENV]
             let resolved = false
 
@@ -2846,7 +2846,7 @@ describe("Desktop GUI browser adapter failure classes", () => {
             } finally {
                 for (const [name, value] of [
                     [UI_ISOLATION_ENV, previous.marker],
-                    [UI_ISOLATION_PROOF_ENV, previous.proof],
+                    [UI_ISOLATION_CHANNEL_ENV, previous.channel],
                     [UI_ISOLATION_RUN_ENV, previous.run],
                 ] as const) {
                     if (value === undefined) delete process.env[name]
