@@ -690,6 +690,75 @@ test("call gives long-running methods their own bounded deadline", async (t) => 
     client.stop()
 })
 
+test("file-backed mutations use the long deadline instead of the read deadline", async (t) => {
+    // Arrange
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const child = new FakeChild()
+    const { client } = makeClient({
+        children: [child],
+        readTimeoutMs: 50,
+        longTimeoutMs: 500,
+        idleStopMs: 1_000_000,
+    })
+    const write = client.call("attach_file")
+    await waitFor(() => child.writes.length === 1, "attach_file request write")
+
+    // Act
+    t.mock.timers.tick(500)
+
+    // Assert
+    await assert.rejects(write, /oc-fleet engine timed out on attach_file after 500ms/)
+    assert.deepEqual(child.killSignals, ["SIGTERM"])
+    client.stop()
+})
+
+test("open_attachment uses the long deadline for large file content", async (t) => {
+    // Arrange
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const child = new FakeChild()
+    const { client } = makeClient({
+        children: [child],
+        readTimeoutMs: 50,
+        longTimeoutMs: 500,
+        idleStopMs: 1_000_000,
+    })
+    const read = client.call("open_attachment")
+    await waitFor(() => child.writes.length === 1, "open_attachment request write")
+
+    // Act
+    t.mock.timers.tick(500)
+
+    // Assert
+    await assert.rejects(read, /oc-fleet engine timed out on open_attachment after 500ms/)
+    assert.deepEqual(child.killSignals, ["SIGTERM"])
+    client.stop()
+})
+
+test("a timed-out read keeps a pending file write alive instead of killing it", async (t) => {
+    // Arrange
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const child = new FakeChild()
+    const { client } = makeClient({
+        children: [child],
+        readTimeoutMs: 50,
+        longTimeoutMs: 5_000,
+        idleStopMs: 1_000_000,
+    })
+    const write = client.call("attach_file")
+    const read = client.call("board_tasks")
+    await waitFor(() => child.writes.length === 2, "file write and read writes")
+
+    // Act
+    t.mock.timers.tick(50)
+    await assert.rejects(read, /oc-fleet engine timed out on board_tasks/)
+
+    // Assert
+    assert.deepEqual(child.killSignals, [])
+    respond(child, { id: "req-1", result: { attached: true } })
+    assert.deepEqual(await write, { attached: true })
+    client.stop()
+})
+
 test("a timed-out read keeps a long request in flight instead of killing it", async (t) => {
     // Arrange
     t.mock.timers.enable({ apis: ["setTimeout"] })
