@@ -195,9 +195,9 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         deps.console.error(`[oc-fleet] engine is not compatible: ${message(error)}`)
     }
     const loopSessions = new Map<string, string>()
-    // The all-role routing fingerprint actually applied by this instance. It is
-    // recorded with the loop placement so status can detect a later config
-    // change without treating an unapplied configuration as current.
+    // The all-role routing fingerprint this instance applied for each root. A
+    // loop created after startup records this instead of resolving config, so
+    // an unapplied configuration is never reported as the applied routing.
     const appliedRoutingByRoot = new Map<string, string>()
     const tickRunningByRoot = new Map<string, boolean>()
     const maintainingByRoot = new Set<string>()
@@ -409,15 +409,19 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     const readAppliedModel = async (projectRoot: string): Promise<SessionModel | undefined> =>
         parseAppliedModel(await getStorageString(loopModelMarkerKey(projectRoot)).catch(() => undefined))
 
-    const rememberAppliedModel = async (projectRoot: string, model: SessionModel): Promise<void> => {
+    // Callers pass the all-role fingerprint only when they actually applied it,
+    // so an unapplied configuration is never recorded as current.
+    const rememberAppliedModel = async (
+        projectRoot: string,
+        model: SessionModel,
+        appliedRouting?: string,
+    ): Promise<void> => {
         await ctx.storage.set(loopModelMarkerKey(projectRoot), serializeAppliedModel(model))
-        // The plugin root is seeded at startup. A workspace that first gets a
-        // loop here has no applied entry yet, so record the configuration this
-        // loop was created with; otherwise a worker, verifier, or scout change
-        // stays invisible to status until a recovery runs.
-        const fingerprint = appliedRoutingByRoot.get(projectRoot) ?? routingFingerprint(resolveRouting(projectRoot))
+        if (!appliedRouting) {
+            return
+        }
         try {
-            await ctx.storage.set(loopRoutingMarkerKey(projectRoot), fingerprint)
+            await ctx.storage.set(loopRoutingMarkerKey(projectRoot), appliedRouting)
         } catch (error) {
             deps.console.warn(`[oc-fleet] could not record the agent routing fingerprint: ${message(error)}`)
         }
@@ -431,10 +435,12 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     }
 
     const rememberRoutingFingerprint = async (projectRoot: string, fingerprint: string): Promise<void> => {
+        // The recovery applied this fingerprint, so a loop created later for
+        // this root records it with the loop placement.
         appliedRoutingByRoot.set(projectRoot, fingerprint)
-        // A fresh root records the fingerprint when the tick creates its loop;
-        // persisting here only matters once a loop is tracked, and keeping the
-        // query/command probes free of unrelated writes.
+        // Persisting here only matters once a loop is tracked; an untracked root
+        // keeps query/command probes free of unrelated writes and records the
+        // applied fingerprint with the loop placement instead.
         const stored = await getStorageString(sessionKeyFor(projectRoot)).catch(() => undefined)
         const legacy = await getStorageString(LOOP_SESSION_KEY).catch(() => undefined)
         if (stored === undefined && legacy === undefined) {
@@ -673,7 +679,10 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         },
         resolveModel: (projectRoot) => resolveRouting(projectRoot)["fleet-loop"],
         createSession: (input) => session.create(input),
-        rememberAppliedModel: rememberAppliedModel,
+        // Loop creation never resolves or applies routing itself; it records
+        // only the fingerprint this instance actually applied for the root.
+        rememberAppliedModel: (projectRoot, model) =>
+            rememberAppliedModel(projectRoot, model, appliedRoutingByRoot.get(projectRoot)),
         logError: (message) => {
             deps.console.error(message)
         },

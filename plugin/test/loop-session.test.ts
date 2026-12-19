@@ -1967,6 +1967,9 @@ test("recovery refreshes a stale marker when the host reports the configured mod
     assert.deepEqual(fixture.markers, [CONFIGURED_LOOP_MODEL])
 })
 
+// Collaboration test: recovery reports a failed applied-model write through the
+// narrow marker port as a structured marker_failed result on the no-op path,
+// matching the retarget path.
 test("recovery reports marker_failed on the no-op path like the retarget path", async () => {
     // Arrange
     const fixture = modelRecoveryFixture({
@@ -1989,6 +1992,15 @@ test("recovery reports marker_failed on the no-op path like the retarget path", 
     assert.equal(result.action, "noop")
     assert.equal(result.marker_failed, true)
     assert.match(result.error ?? "", /recording the applied model failed/)
+    assert.ok(
+        fixture.calls.some(
+            (call) =>
+                call.startsWith("error:") &&
+                call.includes(
+                    "loop session ses_loop already used the configured model but the applied model could not be recorded",
+                ),
+        ),
+    )
     assert.ok(fixture.calls.some((call) => call.startsWith("error:") && call.includes("storage unavailable")))
 })
 
