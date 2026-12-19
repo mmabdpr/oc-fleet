@@ -394,6 +394,25 @@ public sealed class AgentPromptTests
         Assert.Contains("sign-off", guidance, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Theory]
+    [InlineData("agents/fleet.md")]
+    [InlineData("agents/fleet-loop.md")]
+    [InlineData("agents/fleet-worker.md")]
+    [InlineData("agents/fleet-reviewer.md")]
+    [InlineData("agents/fleet-verifier.md")]
+    [InlineData("agents/fleet-scout.md")]
+    public void PublicAgentPromptsStayModelFree(string relativePath)
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), relativePath);
+
+        // Act
+        var prompt = File.ReadAllText(path);
+
+        // Assert
+        Assert.DoesNotContain("model:", prompt, StringComparison.Ordinal);
+    }
+
     private static string RepositoryRoot()
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);

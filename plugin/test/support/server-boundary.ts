@@ -7,6 +7,7 @@ import type {
     FleetServerRpcHandlers,
     MaintenanceLease,
 } from "../../src/server.ts"
+import type { SessionModel } from "../../src/ports.ts"
 import { ENGINE_PROTOCOL, ENGINE_VERSION } from "../../src/engine.ts"
 import { LOOP_AGENT, LOOP_TITLE } from "../../src/loop-session.ts"
 
@@ -30,6 +31,14 @@ export type EngineHandler = (params: Record<string, unknown>, root: string | und
 
 export const ROOT = "/repo"
 export const PARENT = "ses_parent"
+export const AGENT_MODELS = {
+    fleet: "provider-x/fleet-model",
+    "fleet-loop": "provider-x/loop-model",
+    worker: "provider-x/worker-model",
+    verifier: "provider-x/verifier-model",
+    scout: "provider-x/scout-model",
+} as const
+export const AGENT_MODEL_CONFIG = JSON.stringify({ agent_models: AGENT_MODELS })
 
 export function sessionInfo(id: string, overrides: Partial<HostSessionInfo> = {}): HostSessionInfo {
     return {
@@ -76,6 +85,8 @@ export type HarnessOptions = {
     hook?: HookMode
     ensureCompatible?: () => Promise<void>
     lease?: MaintenanceLease
+    /** Raw `.fleet/config.json`; defaults to a complete synthetic routing. */
+    config?: string
 }
 
 export function memoryMaintenanceLease(): MaintenanceLease {
@@ -113,7 +124,7 @@ export function createHarness(options: HarnessOptions = {}) {
         forms: [] as string[],
         compact: [] as string[],
         wait: [] as string[],
-        create: [] as Array<{ title: string; agent: string; parentID: string }>,
+        create: [] as Array<{ title: string; agent: string; parentID: string; model?: SessionModel }>,
         interrupt: [] as string[],
         prompt: [] as Array<{ sessionID: string; text: string; delivery: "queue" }>,
     }
@@ -169,7 +180,12 @@ export function createHarness(options: HarnessOptions = {}) {
         forms: async (_sessionID: string): Promise<HostSessionForm[]> => [],
         compact: async (_sessionID: string): Promise<void> => undefined,
         wait: async (_sessionID: string): Promise<unknown> => undefined,
-        create: async (input: { title: string; agent: string; parentID: string }): Promise<HostSessionInfo> =>
+        create: async (input: {
+            title: string
+            agent: string
+            parentID: string
+            model?: SessionModel
+        }): Promise<HostSessionInfo> =>
             loopInfo("ses_created", { parentID: input.parentID, agent: input.agent, title: input.title }),
         interrupt: async (_sessionID: string): Promise<void> => undefined,
         prompt: async (_input: { sessionID: string; text: string; delivery: "queue" }): Promise<unknown> => undefined,
@@ -209,6 +225,7 @@ export function createHarness(options: HarnessOptions = {}) {
         hook: undefined as HookHandler | undefined,
         namespace: undefined as { name: string; description: string } | undefined,
     }
+    const agentModels = new Map<string, SessionModel | null | undefined>()
     let intervalCallback: (() => void) | undefined
     const intervalHandle = 1 as unknown as ReturnType<typeof setInterval>
     const clearIntervalCalls: Array<ReturnType<typeof setInterval>> = []
@@ -226,6 +243,18 @@ export function createHarness(options: HarnessOptions = {}) {
             },
             remove: async (key) => {
                 await behavior.storageRemove(key)
+            },
+        },
+        agent: {
+            transform: async (callback) => {
+                callback({
+                    update: (id, update) => {
+                        const agent: { model?: SessionModel | null } = {}
+                        update(agent)
+                        agentModels.set(id, agent.model)
+                    },
+                })
+                return undefined
             },
         },
         session: {
@@ -325,6 +354,7 @@ export function createHarness(options: HarnessOptions = {}) {
             loading.push({ root: projectRoot, event, data })
         },
         loadingLogPath: (projectRoot) => `${projectRoot}/.fleet/logs/loading.jsonl`,
+        config: () => options.config ?? AGENT_MODEL_CONFIG,
         maintenanceLease: options.lease ?? memoryMaintenanceLease(),
         ids: { uuid: () => "ticker-owner" },
         clock: { now: () => 1234 },
@@ -379,6 +409,7 @@ export function createHarness(options: HarnessOptions = {}) {
         loading,
         storage: { values: storageValues, sets: storageSets, removes: storageRemoves },
         sessionCalls,
+        agentModels,
         registrations,
         handlers,
         tool,
