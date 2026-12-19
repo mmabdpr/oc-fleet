@@ -376,7 +376,7 @@ class SubprocessCommandRunnerTests(unittest.TestCase):
         with self.assertRaises(CommandFailure) as caught:
             runner.run(
                 [sys.executable, "-c", "import sys,time; sys.stdout.write('partial'); sys.stdout.flush(); time.sleep(5)"],
-                timeout=0.2,
+                timeout=1.0,
             )
 
         # Assert
@@ -529,6 +529,8 @@ class ArchiveTests(TempMixin, unittest.TestCase):
 
     def test_tar_directory_reports_an_unreadable_file(self) -> None:
         # Arrange
+        if os.geteuid() == 0:
+            self.skipTest("file permissions do not block the root user")
         directory = self.make_temp()
         unreadable = directory / "secret.txt"
         unreadable.write_text("secret", encoding="utf-8")
