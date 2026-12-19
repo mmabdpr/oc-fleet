@@ -1580,10 +1580,11 @@ test("tick records the startup-applied routing fingerprint for a primary loop", 
 })
 
 // Collaboration test: a session directory can differ from the canonical project
-// root, as in a symlinked checkout or a worktree-backed session. The startup
-// map has no entry for the session directory in that case, so loop creation
-// must reuse the fingerprint this instance applied instead of recording
-// nothing.
+// root, as in a symlinked checkout or a worktree-backed session. The earlier
+// startup seed covered only the canonical root, so loop creation found no
+// applied fingerprint for the session directory and recorded no routing
+// marker; this regression fails while that seed is missing and passes once the
+// session-directory key carries the fingerprint this instance applied.
 test("tick records the startup-applied routing fingerprint when the session directory differs from the canonical root", async () => {
     // Arrange
     const canonicalRoot = "/canonical-repo"
@@ -1599,6 +1600,33 @@ test("tick records the startup-applied routing fingerprint when the session dire
             routingFingerprint(resolveAgentModels(ROUTED_CONFIG)),
         )
         assert.equal(h.storage.values.get(loopModelMarkerKey(ROOT)), serializeAppliedModel(CONFIGURED_LOOP_MODEL))
+    } finally {
+        h.runCleanup()
+        await h.flush()
+    }
+})
+
+// Collaboration test: a tick request can spell the project root with a
+// trailing separator. The applied-routing lookup normalizes the root, so it
+// still finds the fingerprint this instance recorded at startup.
+test("tick records the startup-applied routing fingerprint for a trailing-slash root", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    const spelledRoot = `${ROOT}/`
+    try {
+        // Act
+        const result = (await h.handlers().tick({ root: spelledRoot, parent: PARENT })) as { started: boolean }
+
+        // Assert
+        assert.equal(result.started, true)
+        assert.equal(
+            h.storage.values.get(loopRoutingMarkerKey(spelledRoot)),
+            routingFingerprint(resolveAgentModels(ROUTED_CONFIG)),
+        )
+        assert.equal(
+            h.storage.values.get(loopModelMarkerKey(spelledRoot)),
+            serializeAppliedModel(CONFIGURED_LOOP_MODEL),
+        )
     } finally {
         h.runCleanup()
         await h.flush()
