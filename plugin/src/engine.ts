@@ -115,11 +115,62 @@ const LONG_METHODS = new Set([
     "import",
     "integrate",
     "merge_pr",
+    "open_attachment",
     "quota",
     "sync_now",
     "sync_plan",
     "tool",
 ])
+
+// File-backed mutations can take longer than a read on a slow disk and must
+// not be interrupted by the short read deadline. They share the long ceiling
+// with git, network, and process work so the engine never kills an in-flight
+// write halfway through updating board or attachment state.
+const FILE_WRITE_METHODS = new Set([
+    "add",
+    "archive",
+    "assume",
+    "attach",
+    "attach_file",
+    "block",
+    "board_review",
+    "board_review_complete",
+    "cancel",
+    "checkpoint",
+    "dep",
+    "handoff",
+    "heartbeat",
+    "init",
+    "loop_decision",
+    "loop_pause",
+    "loop_reset",
+    "loop_resume",
+    "loop_tick",
+    "loop_ticker",
+    "postmortem_add",
+    "postmortem_close",
+    "postmortem_update",
+    "recover",
+    "refine",
+    "remove_attachment",
+    "restore",
+    "retry",
+    "review",
+    "rule_add",
+    "rule_archive",
+    "rule_update",
+    "rules_review",
+    "rules_review_complete",
+    "submit",
+    "sync_disable",
+    "sync_enable",
+    "unblock",
+    "verify",
+])
+
+function isLongMethod(method: string): boolean {
+    return LONG_METHODS.has(method) || FILE_WRITE_METHODS.has(method)
+}
 
 /** A bounded engine request that expired; the child is stopped so a retry respawns it. */
 export class EngineTimeoutError extends Error {
@@ -296,12 +347,12 @@ export class EngineClient {
         if (this.requestTimeoutMs !== null) {
             return this.requestTimeoutMs
         }
-        return LONG_METHODS.has(method) ? this.longTimeoutMs : this.readTimeoutMs
+        return isLongMethod(method) ? this.longTimeoutMs : this.readTimeoutMs
     }
 
-    /** True while a long git, network, or tool request is still in flight. */
+    /** True while a long git, network, tool, or file-write request is in flight. */
     private hasPendingLong(exclude?: Pending): boolean {
-        return [...this.pending.values()].some((entry) => entry !== exclude && LONG_METHODS.has(entry.method))
+        return [...this.pending.values()].some((entry) => entry !== exclude && isLongMethod(entry.method))
     }
 
     async ping(root: string = this.root): Promise<EnginePing> {
