@@ -104,6 +104,17 @@ export type PluginFilesystem = {
     remove(path: string): void
 }
 
+/**
+ * A model reference the OpenCode host accepts on session commands. The
+ * provider and model identifiers are supplied by local configuration; this
+ * module only carries the resolved reference.
+ */
+export type SessionModel = {
+    readonly id: string
+    readonly providerID: string
+    readonly variant?: string
+}
+
 /** Structural session record the server reads from the OpenCode host. */
 export type SessionRecord = {
     readonly id: string
@@ -159,7 +170,7 @@ export type SessionCommand = {
     remove(sessionID: string): Promise<void>
     compact(sessionID: string): Promise<void>
     wait(sessionID: string): Promise<void>
-    create(input: { title: string; agent: string; parentID: string }): Promise<SessionRecord>
+    create(input: { title: string; agent: string; parentID: string; model?: SessionModel }): Promise<SessionRecord>
     interrupt(sessionID: string): Promise<void>
     prompt(input: { sessionID: string; text: string; delivery: "queue" }): Promise<void>
 }
@@ -190,7 +201,7 @@ export type SessionHost = {
     form: { list(input: { sessionID: string }): Promise<SessionForm[]> }
     compact(input: { sessionID: string }): Promise<unknown>
     wait(input: { sessionID: string }): Promise<unknown>
-    create(input: { title: string; agent: string; parentID: string }): Promise<SessionRecord>
+    create(input: { title: string; agent: string; parentID: string; model?: SessionModel }): Promise<SessionRecord>
     interrupt(input: { sessionID: string }): Promise<unknown>
     prompt(input: { sessionID: string; text: string; delivery: "queue" }): Promise<unknown>
 }

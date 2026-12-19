@@ -47,6 +47,7 @@ public sealed class FleetConfig
             config.QuotaStatusKeys ??= new QuotaStatusKeys();
             config.ReviewModels ??= new ReviewModels();
             config.AgentModels ??= new AgentModels();
+            config.AgentModels.Validate(path);
             config.QuotaProbe ??= [];
             if (!HasQuotaProbeProperty(json))
             {
@@ -162,4 +163,53 @@ public sealed class AgentModels
     public string? Reviewer { get; set; }
     public string? Verifier { get; set; }
     public string? Scout { get; set; }
+
+    /// <summary>
+    /// Reject malformed configured references while allowing a section that
+    /// omits roles. Local configuration uses <c>provider/model</c> with an
+    /// optional <c>#variant</c> suffix.
+    /// </summary>
+    internal void Validate(string path)
+    {
+        ValidateRole("fleet", Fleet, path);
+        ValidateRole("fleet-loop", FleetLoop, path);
+        ValidateRole("worker", Worker, path);
+        ValidateRole("reviewer", Reviewer, path);
+        ValidateRole("verifier", Verifier, path);
+        ValidateRole("scout", Scout, path);
+    }
+
+    private static void ValidateRole(string role, string? value, string path)
+    {
+        if (value is null)
+        {
+            return;
+        }
+
+        var field = $"fleet config {path} agent_models.{role}";
+        if (value.Length == 0 || value.Any(char.IsWhiteSpace))
+        {
+            throw new FleetException(
+                $"{field} must not be empty or contain whitespace",
+                "invalid_config");
+        }
+
+        var hash = value.IndexOf('#', StringComparison.Ordinal);
+        var spec = hash < 0 ? value : value[..hash];
+        var variant = hash < 0 ? null : value[(hash + 1)..];
+        if (variant is { Length: 0 })
+        {
+            throw new FleetException(
+                $"{field} has an empty variant; use provider/model#variant",
+                "invalid_config");
+        }
+
+        var slash = spec.IndexOf('/', StringComparison.Ordinal);
+        if (slash <= 0 || slash == spec.Length - 1)
+        {
+            throw new FleetException(
+                $"{field} must be a provider/model reference",
+                "invalid_config");
+        }
+    }
 }

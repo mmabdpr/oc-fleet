@@ -1,21 +1,26 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import {
+    AGENT_MODEL_IDS,
+    AGENT_MODEL_ROLES,
     LOOP_AGENT,
     LOOP_PARENT_KEY,
     LOOP_SESSION_KEY,
     LOOP_TITLE,
+    applyAgentModels,
     ensureLoopSession,
     isLoopParentEligible,
     loopParentKey,
     loopSessionArchiveFailure,
     loopSessionKey,
     migrateLoopSession,
+    parseAgentModel,
     pickLoopParent,
     refuseParentlessLoopSession,
+    resolveAgentModels,
     selectLoopParent,
 } from "../src/loop-session.ts"
-import type { LoopSessionCreateInput, LoopSessionDeps, LoopSessionInfo } from "../src/loop-session.ts"
+import type { AgentModelTarget, LoopSessionCreateInput, LoopSessionDeps, LoopSessionInfo } from "../src/loop-session.ts"
 
 function recorder() {
     const calls: string[] = []
@@ -303,10 +308,258 @@ test("reports a non-error orphan archive failure with the loop session id", () =
     assert.equal(error.cause, "archive denied")
 })
 
+// State-based unit tests: model configuration parsing and agent routing are
+// pure functions over the local settings text and an owned editor port.
+test("parses a provider/model reference into a session model", () => {
+    // Arrange / Act
+    const model = parseAgentModel("worker", "provider-x/worker-model")
+
+    // Assert
+    assert.deepEqual(model, { providerID: "provider-x", id: "worker-model" })
+})
+
+test("parses a provider/model#variant reference", () => {
+    // Arrange / Act
+    const model = parseAgentModel("fleet-loop", "provider-x/loop-model#fast")
+
+    // Assert
+    assert.deepEqual(model, { providerID: "provider-x", id: "loop-model", variant: "fast" })
+})
+
+test("keeps slashes inside the model id", () => {
+    // Arrange / Act
+    const model = parseAgentModel("scout", "provider-x/group/scout-model")
+
+    // Assert
+    assert.deepEqual(model, { providerID: "provider-x", id: "group/scout-model" })
+})
+
+test("rejects a non-string model setting", () => {
+    // Arrange
+    const value = 42
+
+    // Act
+    const act = () => parseAgentModel("worker", value)
+
+    // Assert
+    assert.throws(act, /is missing agent_models\["worker"\]/)
+})
+
+test("rejects an empty model setting", () => {
+    // Arrange
+    const value = "   "
+
+    // Act
+    const act = () => parseAgentModel("worker", value)
+
+    // Assert
+    assert.throws(act, /is missing agent_models\["worker"\]/)
+})
+
+test("rejects a model setting containing whitespace", () => {
+    // Arrange
+    const value = "provider-x/worker model"
+
+    // Act
+    const act = () => parseAgentModel("worker", value)
+
+    // Assert
+    assert.throws(act, /must not contain whitespace/)
+})
+
+test("rejects a model setting without a provider separator", () => {
+    // Arrange
+    const value = "worker-model"
+
+    // Act
+    const act = () => parseAgentModel("worker", value)
+
+    // Assert
+    assert.throws(act, /must be a provider\/model reference/)
+})
+
+test("rejects a model setting with a leading separator", () => {
+    // Arrange
+    const value = "/worker-model"
+
+    // Act
+    const act = () => parseAgentModel("worker", value)
+
+    // Assert
+    assert.throws(act, /must be a provider\/model reference/)
+})
+
+test("rejects a model setting with a trailing separator", () => {
+    // Arrange
+    const value = "provider-x/"
+
+    // Act
+    const act = () => parseAgentModel("worker", value)
+
+    // Assert
+    assert.throws(act, /must be a provider\/model reference/)
+})
+
+test("rejects an empty model variant", () => {
+    // Arrange
+    const value = "provider-x/worker-model#"
+
+    // Act
+    const act = () => parseAgentModel("worker", value)
+
+    // Assert
+    assert.throws(act, /has an empty variant/)
+})
+
+test("resolves every configured agent role", () => {
+    // Arrange / Act
+    const routing = resolveAgentModels(MODEL_CONFIG)
+
+    // Assert
+    assert.deepEqual(routing, {
+        fleet: { providerID: "provider-x", id: "fleet-model" },
+        "fleet-loop": { providerID: "provider-x", id: "loop-model", variant: "fast" },
+        worker: { providerID: "provider-x", id: "worker-model" },
+        verifier: { providerID: "provider-x", id: "verifier-model" },
+        scout: { providerID: "provider-x", id: "scout-model" },
+    })
+})
+
+test("rejects a missing config file", () => {
+    // Arrange
+    const configText = undefined
+
+    // Act
+    const act = () => resolveAgentModels(configText)
+
+    // Assert
+    assert.throws(act, /Fleet config \.fleet\/config\.json is missing/)
+})
+
+test("rejects invalid config JSON", () => {
+    // Arrange
+    const configText = "{ not json"
+
+    // Act
+    const act = () => resolveAgentModels(configText)
+
+    // Assert
+    assert.throws(act, /is not valid JSON/)
+})
+
+test("rejects a null config document", () => {
+    // Arrange
+    const configText = "null"
+
+    // Act
+    const act = () => resolveAgentModels(configText)
+
+    // Assert
+    assert.throws(act, /must contain a JSON object/)
+})
+
+test("rejects a non-object config document", () => {
+    // Arrange
+    const configText = '"text"'
+
+    // Act
+    const act = () => resolveAgentModels(configText)
+
+    // Assert
+    assert.throws(act, /must contain a JSON object/)
+})
+
+test("rejects an array config document", () => {
+    // Arrange
+    const configText = "[]"
+
+    // Act
+    const act = () => resolveAgentModels(configText)
+
+    // Assert
+    assert.throws(act, /must contain a JSON object/)
+})
+
+test("rejects a config document without an agent_models section", () => {
+    // Arrange
+    const configText = "{}"
+
+    // Act
+    const act = () => resolveAgentModels(configText)
+
+    // Assert
+    assert.throws(act, /missing the agent_models section/)
+})
+
+test("rejects a null agent_models section", () => {
+    // Arrange
+    const configText = '{"agent_models":null}'
+
+    // Act
+    const act = () => resolveAgentModels(configText)
+
+    // Assert
+    assert.throws(act, /missing the agent_models section/)
+})
+
+test("rejects an array agent_models section", () => {
+    // Arrange
+    const configText = '{"agent_models":[]}'
+
+    // Act
+    const act = () => resolveAgentModels(configText)
+
+    // Assert
+    assert.throws(act, /missing the agent_models section/)
+})
+
+test("rejects a config that omits a required agent role", () => {
+    // Arrange
+    const configText = JSON.stringify({ agent_models: { fleet: "provider-x/fleet-model" } })
+
+    // Act
+    const act = () => resolveAgentModels(configText)
+
+    // Assert
+    assert.throws(act, /is missing agent_models\["fleet-loop"\]/)
+})
+
+test("applies every configured role model to its installed agent", () => {
+    // Arrange
+    const routing = resolveAgentModels(MODEL_CONFIG)
+    const applied = new Map<string, unknown>()
+    const editor = {
+        update: (id: string, update: (agent: AgentModelTarget) => void) => {
+            const agent: AgentModelTarget = {}
+            update(agent)
+            applied.set(id, agent.model)
+        },
+    }
+
+    // Act
+    applyAgentModels(editor, routing)
+
+    // Assert
+    assert.deepEqual(
+        Object.fromEntries(applied),
+        Object.fromEntries(AGENT_MODEL_ROLES.map((role) => [AGENT_MODEL_IDS[role], routing[role]])),
+    )
+})
+
 // Collaboration tests: ensureLoopSession is the server boundary that calls
 // session create/archive. The fakes implement the narrow LoopSessionDeps port;
 // no OpenCode host types are mocked.
 const LOOP_ROOT = "/repo"
+const LOOP_MODEL = { providerID: "provider-x", id: "model-y" } as const
+const MODEL_CONFIG = JSON.stringify({
+    agent_models: {
+        fleet: "provider-x/fleet-model",
+        "fleet-loop": "provider-x/loop-model#fast",
+        worker: "provider-x/worker-model",
+        verifier: "provider-x/verifier-model",
+        scout: "provider-x/scout-model",
+    },
+})
 
 function loopSessionFixture(
     overrides: Partial<LoopSessionDeps> = {},
@@ -348,6 +601,7 @@ function loopSessionFixture(
             calls.push(`archive:${sessionID}`)
             archived.push(sessionID)
         },
+        resolveModel: () => LOOP_MODEL,
         createSession: async (input) => {
             calls.push(`create:${input.parentID}`)
             created.push(input)
@@ -406,7 +660,9 @@ test("archives a tracked orphan loop session before creating a replacement", asy
 
     assert.equal(sessionID, "ses_created")
     assert.deepEqual(fixture.archived, ["ses_live"])
-    assert.deepEqual(fixture.created, [{ title: LOOP_TITLE, agent: LOOP_AGENT, parentID: "ses_parent" }])
+    assert.deepEqual(fixture.created, [
+        { title: LOOP_TITLE, agent: LOOP_AGENT, parentID: "ses_parent", model: LOOP_MODEL },
+    ])
     assert.ok(fixture.calls.indexOf("retire:ses_live") < fixture.calls.indexOf("create:ses_parent"))
 })
 
@@ -454,7 +710,9 @@ test("archives an untracked orphan loop session and recreates it with a parent",
 
     assert.equal(sessionID, "ses_created")
     assert.deepEqual(fixture.archived, ["ses_orphan"])
-    assert.deepEqual(fixture.created, [{ title: LOOP_TITLE, agent: LOOP_AGENT, parentID: "ses_parent" }])
+    assert.deepEqual(fixture.created, [
+        { title: LOOP_TITLE, agent: LOOP_AGENT, parentID: "ses_parent", model: LOOP_MODEL },
+    ])
     assert.ok(fixture.calls.indexOf("retire:ses_orphan") < fixture.calls.indexOf("create:ses_parent"))
 })
 
@@ -501,7 +759,9 @@ test("archives a legacy orphan loop session before creating a replacement", asyn
 
     assert.equal(sessionID, "ses_created")
     assert.deepEqual(fixture.archived, ["ses_legacy"])
-    assert.deepEqual(fixture.created, [{ title: LOOP_TITLE, agent: LOOP_AGENT, parentID: "ses_parent" }])
+    assert.deepEqual(fixture.created, [
+        { title: LOOP_TITLE, agent: LOOP_AGENT, parentID: "ses_parent", model: LOOP_MODEL },
+    ])
 })
 
 test("refuses to replace a legacy orphan loop session without a parent", async () => {
@@ -534,7 +794,9 @@ test("creates a loop session when tracked session keys are empty", async () => {
     const sessionID = await ensureLoopSession(LOOP_ROOT, undefined, fixture.deps)
 
     assert.equal(sessionID, "ses_created")
-    assert.deepEqual(fixture.created, [{ title: LOOP_TITLE, agent: LOOP_AGENT, parentID: "ses_parent" }])
+    assert.deepEqual(fixture.created, [
+        { title: LOOP_TITLE, agent: LOOP_AGENT, parentID: "ses_parent", model: LOOP_MODEL },
+    ])
 })
 
 test("does not treat the legacy key as a separate session when it matches the stored key", async () => {
@@ -561,7 +823,42 @@ test("creates a loop session when tracked session lookups fail", async () => {
     const sessionID = await ensureLoopSession(LOOP_ROOT, undefined, fixture.deps)
 
     assert.equal(sessionID, "ses_created")
-    assert.deepEqual(fixture.created, [{ title: LOOP_TITLE, agent: LOOP_AGENT, parentID: "ses_parent" }])
+    assert.deepEqual(fixture.created, [
+        { title: LOOP_TITLE, agent: LOOP_AGENT, parentID: "ses_parent", model: LOOP_MODEL },
+    ])
+})
+
+test("passes the exact resolved loop model to session create", async () => {
+    // Arrange
+    const configured = { providerID: "provider-loop", id: "loop-model", variant: "fast" }
+    const fixture = loopSessionFixture({ resolveModel: () => configured })
+
+    // Act
+    const sessionID = await ensureLoopSession(LOOP_ROOT, undefined, fixture.deps)
+
+    // Assert
+    assert.equal(sessionID, "ses_created")
+    assert.deepEqual(fixture.created[0]?.model, configured)
+})
+
+test("refuses to create a loop session when the loop model is not configured", async () => {
+    // Arrange
+    const fixture = loopSessionFixture({
+        resolveModel: () => {
+            throw new Error('Fleet config .fleet/config.json is missing agent_models["fleet-loop"]')
+        },
+    })
+
+    // Act
+    const error = await ensureLoopSession(LOOP_ROOT, undefined, fixture.deps).then(
+        () => undefined,
+        (reason: unknown) => reason,
+    )
+
+    // Assert
+    assert.ok(error instanceof Error)
+    assert.match(error.message, /missing agent_models\["fleet-loop"\]/)
+    assert.deepEqual(fixture.created, [])
 })
 
 test("passes a resolved parent to session create", async () => {
@@ -577,7 +874,9 @@ test("passes a resolved parent to session create", async () => {
 
     assert.equal(sessionID, "ses_created")
     assert.deepEqual(resolved, ["ses_explicit"])
-    assert.deepEqual(fixture.created, [{ title: LOOP_TITLE, agent: LOOP_AGENT, parentID: "ses_parent" }])
+    assert.deepEqual(fixture.created, [
+        { title: LOOP_TITLE, agent: LOOP_AGENT, parentID: "ses_parent", model: LOOP_MODEL },
+    ])
     assert.ok(fixture.calls.includes("remember:ses_created"))
     assert.ok(fixture.calls.includes("prepare:ses_created:ses_parent"))
 })
