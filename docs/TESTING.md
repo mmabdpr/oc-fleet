@@ -692,8 +692,24 @@ npm run lint:boundaries
 npm run format:check
 npm run test
 npm run test:guard:coverage
+npm run test:harness:coverage
 npm run build:gui
 ```
+
+The isolated VM runner's Python fixtures have their own enforced branch
+coverage gate at the repository root:
+
+```sh
+scripts/check_ui_vm_coverage.sh
+```
+
+The base Python installation does not include the `coverage` package. The
+script uses an interpreter named by `OC_FLEET_UI_VM_PYTHON` when it already has
+the pinned tool, and otherwise creates an isolated environment from
+`scripts/requirements-ui-vm-test.txt` in `artifacts/ui-vm-venv` (or the
+directory named by `OC_FLEET_UI_VM_VENV`) without touching the system Python.
+The gate measures `scripts/ui_vm/*.py` and `scripts/run_ui_tests_vm.py` and
+fails below 100% on statements or branches.
 
 The real UI gates (`test:e2e`, `test:jsx`, `test:visual`, and `test:coverage`,
 which includes the Vitest suite) launch a browser, a PTY-backed terminal UI, or
@@ -731,9 +747,13 @@ Parallels: create a clean template VM (for example `oc-fleet-ui-template`) with
 the prerequisites and no live OpenCode state; install Parallels Tools so
 `prlctl exec` can run commands in the guest, then let the runner clone it. The
 runner disables and verifies every host-sharing channel on the clone before it
-boots (host-defined folders, shared profile, shared applications, clipboard,
-and smart mount), and fails closed if the driver cannot confirm that host
-sharing is off. `prlctl` must be on the host PATH.
+boots (`--shf-host off` for user-defined host folders, plus host-defined
+sharing, guest folders, shared profile, shared applications, clipboard, and
+smart mount), and fails closed if the driver cannot confirm that each verified
+`prlctl list --info` field reports the disabled state. The clone also starts
+with `prlctl start --headless` so it never opens the template's window, and a
+failed start is reported rather than silently ignored. `prlctl` must be on the
+host PATH.
 
 ```sh
 python3 scripts/run_ui_tests_vm.py --check --driver parallels --base oc-fleet-ui-template
@@ -777,14 +797,46 @@ Selection and evidence:
   On success the reviewed baselines are copied back to the worktree; on failure
   they are not.
 
+Real backend lifecycle gate: the offline suite never provisions a guest, so the
+driver adapters are covered by collaboration and contract tests. To verify the
+real provision/copy/run/collect/teardown lifecycle on a host with a disposable
+backend, point the test at a prepared base and run the opt-in integration case:
+
+```sh
+OC_FLEET_VM_INTEGRATION=1 \
+OC_FLEET_VM_DRIVER=parallels \
+OC_FLEET_VM_BASE=oc-fleet-ui-template \
+python3 -m unittest scripts.test_ui_vm.RealVmLifecycleTests -v
+
+OC_FLEET_VM_INTEGRATION=1 \
+OC_FLEET_VM_DRIVER=qemu \
+OC_FLEET_VM_BASE=path/to/base.qcow2 \
+OC_FLEET_VM_SSH_KEY=path/to/id_ed25519 \
+python3 -m unittest scripts.test_ui_vm.RealVmLifecycleTests -v
+```
+
+The gate copies a tiny workspace, runs a guest command, asserts the per-command
+evidence and collected file, and verifies that teardown removed the Parallels
+clone or the QEMU overlay and PID file. It is intentionally not part of the
+offline suite because it requires a provisioned VM; a checkout without a
+backend reports the case as skipped rather than pretending it ran.
+
 The runner sets `OC_FLEET_UI_ISOLATION=vm`, `OC_FLEET_UI_ISOLATION_RUN`, and
 `OC_FLEET_UI_ISOLATION_PROOF` inside the guest, and writes the matching proof
-file before any suite runs. The guard accepts the marker only when that proof is
-a regular file, names the same run and guest repository, and the test process
-runs inside that repository. If a real suite is started on the host without a
-valid proof, the guard refuses before any process is spawned. Harness tests
-that inject fake process doubles use `permitUiExecutionGuard` explicitly;
-production composition roots default to the environment guard.
+file before any suite runs. The guard accepts the marker only when the
+operating system reports a virtualized kernel (on macOS `kern.hv_vmm_present`,
+on Linux the DMI vendor, hypervisor type, or the CPU hypervisor flag), when the
+proof is a regular file, names the same run and guest repository, and when the
+test process runs inside that repository. Paths are compared in their physical
+canonical form, so a macOS `/tmp` -> `/private/tmp` alias does not make a valid
+guest directory look foreign, while a non-virtualized host cannot authorize a
+launch with an exported marker and a hand-written proof. The proof file is
+caller-writable, so this is an accidental-execution guard rather than a
+cryptographic boundary against a determined local attacker. If a real suite is
+started on the host without verified isolation, the guard refuses before any
+executable is resolved or process is spawned. Harness tests that inject fake
+process doubles use `permitUiExecutionGuard` explicitly; production composition
+roots default to the environment guard.
 
 CI equivalence: the plugin CI job attests its GitHub-hosted disposable runner
 under `RUNNER_TEMP` and verifies the provider facts (`GITHUB_ACTIONS`,
@@ -792,7 +844,8 @@ under `RUNNER_TEMP` and verifies the provider facts (`GITHUB_ACTIONS`,
 runs `npm run test:jsx` and `npm run test:coverage`, so the same real UI suites
 execute in an ephemeral machine, and it runs the runner's headless fixtures with
 enforced 100% line and branch coverage plus `npm run test:guard:coverage` for
-the guard and attestation modules.
+the guard and attestation modules and `npm run test:harness:coverage` for the
+browser and terminal launch composition roots.
 
 ## End-to-end click-through UI workflow suite
 
@@ -931,7 +984,9 @@ The plugin CI gate runs the same files through `npm run test:jsx` and
 with `OC_FLEET_UI_ISOLATION=ci` plus the runner-temp attestation, alongside
 `npm run typecheck`,
 `npm run lint`, `npm run lint:boundaries`, `npm run format:check`,
-`npm run test`, and `npm run build:gui`. Desktop workflows require Chrome or
+`npm run test`, `npm run test:guard:coverage`,
+`npm run test:harness:coverage`, `scripts/check_ui_vm_coverage.sh`, and
+`npm run build:gui`. Desktop workflows require Chrome or
 Chromium (or `OPENCODE_GUI_BROWSER`/`CHROME_PATH`) inside the guest; TUI
 workflows skip on platforms where `supportsRealTerminalHost` is false, while
 the harness contract and collaboration tests still run. Workflow tests are
