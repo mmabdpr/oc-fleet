@@ -637,6 +637,28 @@ layout or editing drafts.sqlite:
 A stalled engine should now produce a bounded message within seconds and let
 Retry start a fresh engine.
 
+Verification record (2026-12-19, plugin 0.8.23 installed from this release):
+`install.sh --verify` reported that the installed plugin matched the checkout,
+and the running OpenCode server loaded the installed plugin on the next
+request. The real `/api/rpc/oc-fleet/*` endpoint that the panel calls was then
+exercised without changing the Interface layout or editing drafts.sqlite:
+
+- A fresh git workspace with no `.fleet` board answered `ensure` with
+  `initialized: false` in under 10 ms and `loop` with idle defaults in under
+  5 ms. The response was bounded and immediate instead of an opaque timeout.
+  The corresponding missing-board guidance and Check again recovery are
+  rendered through the real Chromium Desktop harness.
+- The reported board-backed workspace and this repository each answered a
+  `board` call with a populated board in under 50 ms.
+
+The timeout state was not forced against the shared live engine, because
+stalling it could interrupt fleet loops running in other workspaces. The exact
+host `timeout` failure is replayed by the real Chromium Desktop harness
+(`?state=timeout`), which asserts the actionable retry message, and that
+scenario must stay green before release. A full click-through in the installed
+Desktop panel remains the operator step above and is the remaining manual
+gate for this change.
+
 Set `OPENCODE_GUI_BROWSER` (or `CHROME_PATH`, with `OPENCODE_GUI_BROWSER` taking
 precedence) to a Chrome or Chromium executable on Windows or when the browser
 is not in a standard macOS or Linux location. The real-browser integration suite
