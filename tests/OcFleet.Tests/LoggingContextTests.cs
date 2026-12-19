@@ -102,14 +102,22 @@ public sealed class LoggingContextTests
     }
 
     [Fact]
-    public void CorrelationMintsW3CShapedIdentifiers()
+    public void CorrelationMintsW3CShapedTraceIdentifiers()
     {
         // Act
         var trace = LogCorrelation.NewTraceId();
-        var span = LogCorrelation.NewSpanId();
 
         // Assert
         Assert.Matches(new Regex(@"\A[0-9a-f]{32}\z"), trace);
+    }
+
+    [Fact]
+    public void CorrelationMintsW3CShapedSpanIdentifiers()
+    {
+        // Act
+        var span = LogCorrelation.NewSpanId();
+
+        // Assert
         Assert.Matches(new Regex(@"\A[0-9a-f]{16}\z"), span);
     }
 

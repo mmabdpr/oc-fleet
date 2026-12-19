@@ -198,6 +198,14 @@ public sealed class BoundedLogQueue : ILogQueue
                         return;
                     }
 
+                    // The first record of a lane is always admitted, even when
+                    // its conservative wire size alone exceeds
+                    // MaxPayloadBytes. A record is the smallest unit a sink can
+                    // receive, so refusing it here would silently strand an
+                    // accepted record; the batch can then exceed the payload cap
+                    // by at most that first record. Later records wait for the
+                    // next batch, which keeps every multi-record batch within
+                    // the cap.
                     if (records.Count > 0 && payloadBytes + entry.WireBytes > limits.MaxPayloadBytes)
                     {
                         payloadBlocked = true;

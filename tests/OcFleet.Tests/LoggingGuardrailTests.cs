@@ -21,9 +21,10 @@ public sealed class LoggingGuardrailTests
         var methods = typeof(ILogQuery).GetMethods();
 
         // Act
-        var method = Assert.Single(methods);
+        var method = methods.Single();
 
         // Assert
+        Assert.Single(methods);
         Assert.Equal("ReadPage", method.Name);
         Assert.Equal(typeof(LogPage), method.ReturnType);
         Assert.All(

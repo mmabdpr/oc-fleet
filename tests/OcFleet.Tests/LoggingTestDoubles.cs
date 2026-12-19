@@ -167,6 +167,14 @@ internal sealed class StubLogQueue : ILogQueue
 
     public Exception? SnapshotException { get; set; }
 
+    public bool ThrowSnapshotOnce { get; set; }
+
+    public ManualResetEventSlim? SnapshotEntered { get; init; }
+
+    public ManualResetEventSlim? SnapshotGate { get; init; }
+
+    private int snapshotCalls;
+
     public long NormalAdmitted { get; set; }
 
     public long ReservedAdmitted { get; set; }
@@ -199,7 +207,23 @@ internal sealed class StubLogQueue : ILogQueue
 
     public LogQueueSnapshot Snapshot()
     {
-        if (SnapshotException is not null)
+        var call = Interlocked.Increment(ref snapshotCalls);
+        if (call == 1)
+        {
+            SnapshotEntered?.Set();
+            SnapshotGate?.Wait();
+        }
+
+        if (ThrowSnapshotOnce)
+        {
+            if (call == 1 && SnapshotException is not null)
+            {
+                var exception = SnapshotException;
+                SnapshotException = null;
+                throw exception;
+            }
+        }
+        else if (SnapshotException is not null)
         {
             throw SnapshotException;
         }

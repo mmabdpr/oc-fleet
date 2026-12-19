@@ -6,11 +6,12 @@ namespace OcFleet.Tests;
 
 /// <summary>
 /// Performance benchmarks for the logging hot path. Design budgets are
-/// documented in docs/LOGGING.md: disabled admission is at most 5 ns and
-/// zero allocations, enabled admission p99 is at most 20 microseconds, and the
-/// sink sustains at least 2,000 records per second. The assertions here use a
-/// wider CI-safe ceiling while printing the measured values for the dedicated
-/// performance runner.
+/// documented in docs/LOGGING.md: disabled admission is zero-allocation and at
+/// most 20 ms for 200,000 calls on the strict runner (100 ns per call), enabled
+/// admission p99 is at most 20 microseconds, and the sink sustains at least
+/// 2,000 records per second on every run. The disabled and admission assertions
+/// use a wider CI-safe ceiling by default while printing the measured values for
+/// the dedicated performance runner.
 /// </summary>
 [Trait("Category", "Benchmark")]
 public sealed class LoggingBenchmarkTests(ITestOutputHelper output)
@@ -45,11 +46,19 @@ public sealed class LoggingBenchmarkTests(ITestOutputHelper output)
 
         // Assert
         Assert.Equal(0, allocated);
+        var strict = string.Equals(
+            Environment.GetEnvironmentVariable("OC_FLEET_STRICT_PERF"),
+            "1",
+            StringComparison.Ordinal);
+        var budget = strict
+            ? TimeSpan.FromMilliseconds(20)
+            : TimeSpan.FromSeconds(2);
         Assert.True(
-            elapsed < TimeSpan.FromSeconds(2),
-            $"disabled admission took {elapsed}");
+            elapsed <= budget,
+            $"disabled admission took {elapsed}; strict={strict}, budget={budget}");
         output.WriteLine(
-            $"disabled: {elapsed.TotalMilliseconds * 1000 / 200_000:F3} us/call, {allocated} bytes");
+            $"disabled: {elapsed.TotalMilliseconds * 1000 / 200_000:F3} us/call, " +
+            $"{allocated} bytes, strict={strict}");
     }
 
     // Test kind: performance benchmark (not a behavioral unit test). Latency

@@ -951,14 +951,17 @@ public sealed class LoggingPipelineTests
 
         // Act
         cancellation.Cancel();
-        var exception = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => flush);
 
-        // Assert
-        Assert.NotNull(exception);
-        Assert.Equal(1, pipeline.PendingFlushWaiters);
+        var exception = await Record.ExceptionAsync(() => flush);
+        var pendingAfterCancel = pipeline.PendingFlushWaiters;
         sink.AppendGate.TrySetResult();
         await pipeline.FlushAsync().WaitAsync(TimeSpan.FromSeconds(10));
-        Assert.Equal(0, pipeline.PendingFlushWaiters);
+        var pendingAfterDrain = pipeline.PendingFlushWaiters;
+
+        // Assert
+        Assert.IsAssignableFrom<OperationCanceledException>(exception);
+        Assert.Equal(1, pendingAfterCancel);
+        Assert.Equal(0, pendingAfterDrain);
     }
 
     [Fact]
@@ -971,11 +974,12 @@ public sealed class LoggingPipelineTests
         var context = LoggingFixtures.Context();
         pipeline.TryEmit(FlushSpec(count: 1), context);
         await WaitUntilAsync(() => sink.Snapshot().Count == 1);
-
-        // Act
         var flushTask = pipeline.FlushAsync();
         await sink.FlushEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        // Act
         pipeline.TryEmit(FlushSpec(count: 2), context);
+
         var duringFlush = sink.Snapshot();
         var completedWhileFlushing = flushTask.IsCompleted;
         flushGate.TrySetResult();
@@ -1023,13 +1027,15 @@ public sealed class LoggingPipelineTests
 
         // Act
         var secondFlush = pipeline.FlushAsync();
+
         var pending = pipeline.PendingFlushWaiters;
         flushGate.TrySetResult();
         await Task.WhenAll(firstFlush, secondFlush).WaitAsync(TimeSpan.FromSeconds(10));
+        var remaining = pipeline.PendingFlushWaiters;
 
         // Assert
         Assert.Equal(2, pending);
-        Assert.Equal(0, pipeline.PendingFlushWaiters);
+        Assert.Equal(0, remaining);
         Assert.Equal(
             [1, 2],
             sink.Snapshot().Select(record => record.Attributes.Values["count"].IntegerValue));
@@ -1054,13 +1060,15 @@ public sealed class LoggingPipelineTests
 
         // Act
         var thirdFlush = pipeline.FlushAsync();
+
         var pending = pipeline.PendingFlushWaiters;
         appendGate.TrySetResult();
         await Task.WhenAll(firstFlush, secondFlush, thirdFlush).WaitAsync(TimeSpan.FromSeconds(10));
+        var remaining = pipeline.PendingFlushWaiters;
 
         // Assert
         Assert.Equal(3, pending);
-        Assert.Equal(0, pipeline.PendingFlushWaiters);
+        Assert.Equal(0, remaining);
         Assert.Equal(
             [1, 2, 3],
             sink.Snapshot().Select(record => record.Attributes.Values["count"].IntegerValue));
@@ -1082,13 +1090,14 @@ public sealed class LoggingPipelineTests
         // Act
         var exception = await Assert.ThrowsAsync<LogFlushException>(() => pipeline.FlushAsync());
 
+        appendGate.TrySetResult();
+
         // Assert
         Assert.Contains("shut down", exception.Message, StringComparison.Ordinal);
-        appendGate.TrySetResult();
     }
 
     [Fact]
-    public async Task CancelledFlushWaitersCoalesceAndDoNotAccumulate()
+    public async Task CancelledFlushWaitersCoalesceIntoOneGeneration()
     {
         // Arrange
         var appendGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1110,18 +1119,54 @@ public sealed class LoggingPipelineTests
         }
 
         var exceptions = await Task.WhenAll(
-            flushes.Select(flush => Assert.ThrowsAnyAsync<OperationCanceledException>(() => flush)));
-
-        // Assert
-        Assert.Equal(20, exceptions.Length);
-        Assert.Equal(1, pipeline.PendingFlushWaiters);
+            flushes.Select(flush => Record.ExceptionAsync(() => flush)));
+        var pendingAfterCancel = pipeline.PendingFlushWaiters;
         appendGate.TrySetResult();
-        await pipeline.FlushAsync().WaitAsync(TimeSpan.FromSeconds(10));
-        Assert.Equal(0, pipeline.PendingFlushWaiters);
         foreach (var source in sources)
         {
             source.Dispose();
         }
+
+        // Assert
+        Assert.All(exceptions, exception => Assert.IsAssignableFrom<OperationCanceledException>(exception));
+        Assert.Equal(20, exceptions.Length);
+        Assert.Equal(1, pendingAfterCancel);
+    }
+
+    [Fact]
+    public async Task CancelledFlushWaitersDoNotAccumulateAfterTheDrain()
+    {
+        // Arrange
+        var appendGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sink = new TestLogSink { AppendGate = appendGate };
+        await using var pipeline = CreatePipeline(
+            sink,
+            options: Options(drainTimeout: TimeSpan.FromSeconds(2)));
+        pipeline.TryEmit(FlushSpec(count: 1), LoggingFixtures.Context());
+        await sink.AppendEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var sources = Enumerable.Range(0, 20)
+            .Select(_ => new CancellationTokenSource())
+            .ToArray();
+        var flushes = sources.Select(source => pipeline.FlushAsync(source.Token)).ToArray();
+        foreach (var source in sources)
+        {
+            source.Cancel();
+        }
+
+        _ = await Task.WhenAll(flushes.Select(flush => Record.ExceptionAsync(() => flush)));
+        appendGate.TrySetResult();
+
+        // Act
+        await pipeline.FlushAsync().WaitAsync(TimeSpan.FromSeconds(10));
+
+        var pendingAfterDrain = pipeline.PendingFlushWaiters;
+        foreach (var source in sources)
+        {
+            source.Dispose();
+        }
+
+        // Assert
+        Assert.Equal(0, pendingAfterDrain);
     }
 
     [Fact]
@@ -1144,12 +1189,13 @@ public sealed class LoggingPipelineTests
         // Act
         await pipeline.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
 
-        // Assert
         var stats = pipeline.Stats();
+        appendGate.TrySetResult();
+
+        // Assert
         Assert.Equal(1, stats.Drops.Dropped(LogDropReason.ShutdownAbandoned));
         Assert.Equal(1, stats.Drops.Dropped(LogDropReason.ShutdownInFlight));
         Assert.Equal(0, stats.Queue.Count);
-        appendGate.TrySetResult();
     }
 
     [Fact]
@@ -1172,10 +1218,12 @@ public sealed class LoggingPipelineTests
         // Act
         var admission = pipeline.TryEmit(FlushSpec(), LoggingFixtures.Context());
 
+        var stoppedDrops = pipeline.Stats().Drops.Dropped(LogDropReason.Stopped);
+        appendGate.TrySetResult();
+
         // Assert
         Assert.Equal(LogAdmission.Dropped, admission);
-        Assert.Equal(1, pipeline.Stats().Drops.Dropped(LogDropReason.Stopped));
-        appendGate.TrySetResult();
+        Assert.Equal(1, stoppedDrops);
     }
 
     [Fact]
@@ -1224,16 +1272,20 @@ public sealed class LoggingPipelineTests
 
         // Act
         await pipeline.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
-        var exception = await Assert.ThrowsAsync<LogFlushException>(() => flush);
+
+        var exception = await Record.ExceptionAsync(() => flush);
+        var pending = pipeline.PendingFlushWaiters;
+        var stats = pipeline.Stats();
+        appendGate.TrySetResult();
 
         // Assert
-        Assert.Equal(0, pipeline.PendingFlushWaiters);
-        Assert.Equal(0, pipeline.Stats().Drops.Dropped(LogDropReason.ShutdownAbandoned));
-        Assert.Equal(1, pipeline.Stats().Drops.Dropped(LogDropReason.ShutdownInFlight));
+        var failure = Assert.IsType<LogFlushException>(exception);
+        Assert.Equal(0, pending);
+        Assert.Equal(0, stats.Drops.Dropped(LogDropReason.ShutdownAbandoned));
+        Assert.Equal(1, stats.Drops.Dropped(LogDropReason.ShutdownInFlight));
         Assert.Equal(
             "the logging pipeline shut down before the flush boundary was reached",
-            exception.Message);
-        appendGate.TrySetResult();
+            failure.Message);
     }
 
     [Fact]
@@ -1253,16 +1305,23 @@ public sealed class LoggingPipelineTests
 
         // Act
         await pipeline.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
-        var activeFailure = await Assert.ThrowsAsync<LogFlushException>(() => active);
-        var nextFailure = await Assert.ThrowsAsync<LogFlushException>(() => next);
+
+        var activeFailure = await Record.ExceptionAsync(() => active);
+        var nextFailure = await Record.ExceptionAsync(() => next);
+        var pending = pipeline.PendingFlushWaiters;
+        var stats = pipeline.Stats();
+        appendGate.TrySetResult();
 
         // Assert
-        Assert.Equal(0, pipeline.PendingFlushWaiters);
-        Assert.Equal(1, pipeline.Stats().Drops.Dropped(LogDropReason.ShutdownAbandoned));
-        Assert.Equal(1, pipeline.Stats().Drops.Dropped(LogDropReason.ShutdownInFlight));
-        Assert.Equal("the logging pipeline shut down before the flush boundary was reached", activeFailure.Message);
-        Assert.Equal("the logging pipeline shut down before the flush boundary was reached", nextFailure.Message);
-        appendGate.TrySetResult();
+        Assert.Equal(0, pending);
+        Assert.Equal(1, stats.Drops.Dropped(LogDropReason.ShutdownAbandoned));
+        Assert.Equal(1, stats.Drops.Dropped(LogDropReason.ShutdownInFlight));
+        Assert.Equal(
+            "the logging pipeline shut down before the flush boundary was reached",
+            Assert.IsType<LogFlushException>(activeFailure).Message);
+        Assert.Equal(
+            "the logging pipeline shut down before the flush boundary was reached",
+            Assert.IsType<LogFlushException>(nextFailure).Message);
     }
 
     [Fact]
@@ -1279,11 +1338,14 @@ public sealed class LoggingPipelineTests
 
         // Act
         await pipeline.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+
         await sink.FlushCancelled.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        await Assert.ThrowsAsync<LogFlushException>(() => flush);
+        var failure = await Record.ExceptionAsync(() => flush);
+        var sinkFailures = pipeline.Stats().SinkFailures;
 
         // Assert
-        Assert.Equal(1, pipeline.Stats().SinkFailures);
+        Assert.IsType<LogFlushException>(failure);
+        Assert.Equal(1, sinkFailures);
     }
 
     [Fact]
@@ -1299,10 +1361,12 @@ public sealed class LoggingPipelineTests
 
         // Act
         await disposing.WaitAsync(TimeSpan.FromSeconds(10));
+
         await sink.FlushCancelled.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var sinkFailures = pipeline.Stats().SinkFailures;
 
         // Assert
-        Assert.Equal(1, pipeline.Stats().SinkFailures);
+        Assert.Equal(1, sinkFailures);
     }
 
     [Fact]
@@ -1329,13 +1393,14 @@ public sealed class LoggingPipelineTests
         // Act
         await pipeline.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
 
-        // Assert
         var stats = pipeline.Stats();
+        appendGate.TrySetResult();
+
+        // Assert
         Assert.Equal(1, stats.SinkFailures);
         Assert.Equal(0, stats.Drops.Dropped(LogDropReason.SinkFailure));
         Assert.Equal(0, stats.Drops.Dropped(LogDropReason.ShutdownAbandoned));
         Assert.Equal(1, stats.Drops.Dropped(LogDropReason.ShutdownInFlight));
-        appendGate.TrySetResult();
     }
 
     [Fact]
@@ -1359,11 +1424,13 @@ public sealed class LoggingPipelineTests
             pipeline.DisposeAsync().AsTask(),
             pipeline.DisposeAsync().AsTask()).WaitAsync(TimeSpan.FromSeconds(10));
 
-        // Assert
-        Assert.Equal(0, pipeline.Stats().Drops.Dropped(LogDropReason.ShutdownAbandoned));
-        Assert.Equal(1, pipeline.Stats().Drops.Dropped(LogDropReason.ShutdownInFlight));
+        var stats = pipeline.Stats();
         appendGate.TrySetResult();
         await WaitUntilAsync(() => sink.Snapshot().Count == 1);
+
+        // Assert
+        Assert.Equal(0, stats.Drops.Dropped(LogDropReason.ShutdownAbandoned));
+        Assert.Equal(1, stats.Drops.Dropped(LogDropReason.ShutdownInFlight));
     }
 
     [Fact]
@@ -1434,10 +1501,13 @@ public sealed class LoggingPipelineTests
         // Act
         await pipeline.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
 
-        // Assert
-        Assert.Equal(1, sink.FlushCalls);
-        Assert.Equal(1, pipeline.Stats().SinkFailures);
+        var flushCalls = sink.FlushCalls;
+        var sinkFailures = pipeline.Stats().SinkFailures;
         sink.FlushGate.TrySetResult();
+
+        // Assert
+        Assert.Equal(1, flushCalls);
+        Assert.Equal(1, sinkFailures);
     }
 
     [Fact]
@@ -1452,15 +1522,17 @@ public sealed class LoggingPipelineTests
         // Act
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
         var dispose = pipeline.DisposeAsync().AsTask();
+
         var enteredFlush = sink.Entered.Wait(TimeSpan.FromSeconds(10));
         await dispose.WaitAsync(TimeSpan.FromSeconds(10));
         var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(started);
+        var flushes = sink.Flushes;
+        sink.Gate.Set();
 
         // Assert
         Assert.True(enteredFlush);
         Assert.True(elapsed < TimeSpan.FromSeconds(2));
-        Assert.Equal(1, sink.Flushes);
-        sink.Gate.Set();
+        Assert.Equal(1, flushes);
     }
 
     [Fact]
@@ -1482,7 +1554,7 @@ public sealed class LoggingPipelineTests
     {
         // Arrange
         var sink = new TestLogSink();
-        var pipeline = LoggingComposition.CreatePipeline(
+        await using var pipeline = LoggingComposition.CreatePipeline(
             Options(),
             sink,
             TestClocks.Fixed(LoggingFixtures.Timestamp));
@@ -1493,7 +1565,6 @@ public sealed class LoggingPipelineTests
 
         // Assert
         Assert.Single(sink.Snapshot());
-        await pipeline.DisposeAsync();
     }
 
     [Fact]
@@ -1510,7 +1581,7 @@ public sealed class LoggingPipelineTests
                 LogSubsystem.Logging,
                 [LogFieldDefinition.Number("count", 0)]),
         ]);
-        var pipeline = LoggingComposition.CreatePipeline(
+        await using var pipeline = LoggingComposition.CreatePipeline(
             Options(),
             sink,
             TestClocks.Fixed(LoggingFixtures.Timestamp),
@@ -1528,7 +1599,6 @@ public sealed class LoggingPipelineTests
         // Assert
         Assert.Equal(1, redactor.Calls);
         Assert.Equal("logging.test", Assert.Single(sink.Snapshot()).Event);
-        await pipeline.DisposeAsync();
     }
 
     [Fact]
@@ -1654,6 +1724,38 @@ public sealed class LoggingPipelineTests
 
         // Assert
         Assert.Equal("snapshot failed", exception.Message);
+    }
+
+    [Fact]
+    public async Task PumpFaultAfterTheDrainDeadlineIsPreservedForTheNextFlush()
+    {
+        // Arrange
+        var snapshotEntered = new ManualResetEventSlim();
+        var snapshotGate = new ManualResetEventSlim();
+        var queue = new StubLogQueue
+        {
+            NormalAdmitted = 1,
+            SnapshotException = new IOException("snapshot failed"),
+            ThrowSnapshotOnce = true,
+            SnapshotEntered = snapshotEntered,
+            SnapshotGate = snapshotGate,
+        };
+        var pipeline = CreatePipeline(
+            new TestLogSink(),
+            options: Options(drainTimeout: TimeSpan.FromMilliseconds(20)),
+            queue: queue);
+        snapshotEntered.Wait(TimeSpan.FromSeconds(10));
+
+        // Act
+        await pipeline.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+
+        snapshotGate.Set();
+        var exception = await WaitForFlushFailureAsync(pipeline, TimeSpan.FromSeconds(10));
+
+        // Assert
+        var failure = Assert.IsType<LogFlushException>(exception);
+        Assert.Equal("the logging pipeline shut down before the flush boundary was reached", failure.Message);
+        Assert.IsType<IOException>(failure.InnerException);
     }
 
     [Fact]
@@ -1813,11 +1915,13 @@ public sealed class LoggingPipelineTests
         await Task.Yield();
 
         // Act
-        var exception = await Assert.ThrowsAsync<LogFlushException>(() => flush);
+        var exception = await Record.ExceptionAsync(() => flush);
+        var flushCalls = sink.FlushCalls;
 
         // Assert
-        Assert.Contains("shut down", exception.Message, StringComparison.Ordinal);
-        Assert.Equal(1, sink.FlushCalls);
+        var failure = Assert.IsType<LogFlushException>(exception);
+        Assert.Contains("shut down", failure.Message, StringComparison.Ordinal);
+        Assert.Equal(1, flushCalls);
     }
 
     [Fact]
@@ -1833,9 +1937,11 @@ public sealed class LoggingPipelineTests
         // Act
         var flush = pipeline.FlushAsync();
 
+        var exception = await Record.ExceptionAsync(() => flush);
+
         // Assert
-        var exception = await Assert.ThrowsAsync<LogFlushException>(() => flush);
-        Assert.IsType<IOException>(exception.InnerException);
+        var failure = Assert.IsType<LogFlushException>(exception);
+        Assert.IsType<IOException>(failure.InnerException);
         Assert.Equal(1, stats.SinkFailures);
         Assert.Equal(LogAdmission.Accepted, admission);
         Assert.Equal(1, stats.Accepted);
@@ -1882,14 +1988,18 @@ public sealed class LoggingPipelineTests
         // Act
         var fifth = pipeline.FlushAsync();
 
-        // Assert
-        var exception = await Assert.ThrowsAsync<LogFlushException>(() => fifth);
-        Assert.Contains("too many pending flush requests", exception.Message, StringComparison.Ordinal);
-        Assert.Equal(4, pipeline.PendingFlushWaiters);
+        var exception = await Record.ExceptionAsync(() => fifth);
+        var pending = pipeline.PendingFlushWaiters;
         appendGate.TrySetResult();
         await Task.WhenAll(flushes).WaitAsync(TimeSpan.FromSeconds(10));
         await WaitUntilAsync(() => sink.Snapshot().Count == 5);
-        Assert.Equal(5, sink.Snapshot().Count);
+        var delivered = sink.Snapshot().Count;
+
+        // Assert
+        var failure = Assert.IsType<LogFlushException>(exception);
+        Assert.Contains("too many pending flush requests", failure.Message, StringComparison.Ordinal);
+        Assert.Equal(4, pending);
+        Assert.Equal(5, delivered);
     }
 
     [Fact]
@@ -1970,14 +2080,16 @@ public sealed class LoggingPipelineTests
 
         // Act
         var duringFlush = sink.Snapshot();
+        var appendCallsDuringFlush = sink.AppendCalls;
+
+        flushGate.TrySetResult();
+        await flush.WaitAsync(TimeSpan.FromSeconds(10));
 
         // Assert
         Assert.Equal(
             [1, 2],
             duringFlush.Select(record => record.Attributes.Values["count"].IntegerValue));
-        Assert.Equal(2, sink.AppendCalls);
-        flushGate.TrySetResult();
-        await flush.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(2, appendCallsDuringFlush);
     }
 
     [Fact]
@@ -1997,12 +2109,16 @@ public sealed class LoggingPipelineTests
 
         // Act
         appendGate.TrySetResult();
+
         await WaitUntilAsync(() => sink.Snapshot().Count == 1);
+        var appendsAfterCutoff = sink.AppendCalls;
+        var flushesAfterCutoff = sink.FlushCalls;
+        var shutdownInFlight = pipeline.Stats().Drops.Dropped(LogDropReason.ShutdownInFlight);
 
         // Assert
-        Assert.Equal(appendsAtCutoff, sink.AppendCalls);
-        Assert.Equal(flushesAtCutoff, sink.FlushCalls);
-        Assert.Equal(1, pipeline.Stats().Drops.Dropped(LogDropReason.ShutdownInFlight));
+        Assert.Equal(appendsAtCutoff, appendsAfterCutoff);
+        Assert.Equal(flushesAtCutoff, flushesAfterCutoff);
+        Assert.Equal(1, shutdownInFlight);
     }
 
     [Fact]
@@ -2028,11 +2144,14 @@ public sealed class LoggingPipelineTests
         // Act
         var flush = pipeline.FlushAsync();
 
+        var exception = await Record.ExceptionAsync(() => flush);
+        var sinkFailures = pipeline.Stats().SinkFailures;
+
         // Assert
-        var exception = await Assert.ThrowsAsync<LogFlushException>(() => flush);
-        Assert.Contains("shut down", exception.Message, StringComparison.Ordinal);
-        Assert.Null(exception.InnerException);
-        Assert.Equal(1, pipeline.Stats().SinkFailures);
+        var failure = Assert.IsType<LogFlushException>(exception);
+        Assert.Contains("shut down", failure.Message, StringComparison.Ordinal);
+        Assert.Null(failure.InnerException);
+        Assert.Equal(1, sinkFailures);
     }
 
     internal static async Task FlushIgnoringFailureAsync(LogPipeline pipeline)
@@ -2098,6 +2217,24 @@ public sealed class LoggingPipelineTests
         }
 
         Assert.True(condition(), "condition did not become true before the deadline");
+    }
+
+    private static async Task<Exception?> WaitForFlushFailureAsync(LogPipeline pipeline, TimeSpan timeout)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        Exception? latest = null;
+        while (DateTime.UtcNow < deadline)
+        {
+            latest = await Record.ExceptionAsync(() => pipeline.FlushAsync());
+            if (latest?.InnerException is IOException)
+            {
+                return latest;
+            }
+
+            await Task.Delay(10);
+        }
+
+        return latest;
     }
 
     private static BoundedLogQueue ProducerQueue() =>

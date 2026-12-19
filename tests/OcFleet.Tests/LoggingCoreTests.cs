@@ -88,6 +88,11 @@ internal static class LoggingFixtures
 /// <summary>State-based unit and contract tests for the Core logging schema.</summary>
 public sealed class LoggingCoreTests
 {
+    private static readonly JsonSerializerOptions ValueJsonOptions = new()
+    {
+        Converters = { new LogValueJsonConverter() },
+    };
+
     [Fact]
     public void LogValueFactoriesRoundTripTypedValues()
     {
@@ -99,7 +104,7 @@ public sealed class LoggingCoreTests
             LogValue.FromText("hello"),
             LogValue.FromArray(LogValue.FromInteger(1), LogValue.FromText("two")),
         };
-        var options = new JsonSerializerOptions { Converters = { new LogValueJsonConverter() } };
+        var options = ValueJsonOptions;
 
         // Act
         var json = values.Select(value => JsonSerializer.Serialize(value, options)).ToArray();
@@ -114,7 +119,7 @@ public sealed class LoggingCoreTests
     }
 
     [Fact]
-    public void LogValueTextIsLimitedToFourHundredCharacters()
+    public void LogValueTextKeepsTheMaximumLength()
     {
         // Arrange
         var maximum = new string('a', 400);
@@ -124,12 +129,31 @@ public sealed class LoggingCoreTests
 
         // Assert
         Assert.Equal(maximum, value.Text);
-        Assert.Throws<ArgumentOutOfRangeException>(() => LogValue.FromText(new string('a', 401)));
-        Assert.Throws<ArgumentNullException>(() => LogValue.FromText(null!));
     }
 
     [Fact]
-    public void LogValueArrayIsLimitedToTwentyItemsAndCopiesTheInput()
+    public void LogValueTextRejectsAnOverlongValue()
+    {
+        // Act
+        var exception = Assert.Throws<ArgumentOutOfRangeException>(
+            () => LogValue.FromText(new string('a', 401)));
+
+        // Assert
+        Assert.Equal("value", exception.ParamName);
+    }
+
+    [Fact]
+    public void LogValueTextRejectsNull()
+    {
+        // Act
+        var exception = Assert.Throws<ArgumentNullException>(() => LogValue.FromText(null!));
+
+        // Assert
+        Assert.Equal("value", exception.ParamName);
+    }
+
+    [Fact]
+    public void LogValueArrayCopiesItsInput()
     {
         // Arrange
         var source = new[] { LogValue.FromInteger(1), LogValue.FromInteger(2) };
@@ -139,22 +163,48 @@ public sealed class LoggingCoreTests
         source[0] = LogValue.FromInteger(9);
 
         // Assert
+        Assert.NotSame(source, value.Items);
         Assert.Equal(1, value.Items![0].IntegerValue);
-        Assert.Throws<ArgumentOutOfRangeException>(
-            () => LogValue.FromArray([.. Enumerable.Repeat(LogValue.FromInteger(1), 21)]));
-        Assert.Throws<ArgumentNullException>(
-            () => LogValue.FromArray(null!));
-        Assert.Throws<ArgumentException>(
-            () => LogValue.FromArray([LogValue.FromInteger(1), null!]));
     }
 
     [Fact]
-    public void LogFieldsRejectsInvalidNamesNullValuesDepthAndDuplicates()
+    public void LogValueArrayRejectsMoreThanTwentyItems()
+    {
+        // Act
+        var exception = Assert.Throws<ArgumentOutOfRangeException>(
+            () => LogValue.FromArray([.. Enumerable.Repeat(LogValue.FromInteger(1), 21)]));
+
+        // Assert
+        Assert.Equal("items", exception.ParamName);
+    }
+
+    [Fact]
+    public void LogValueArrayRejectsNullItems()
+    {
+        // Act
+        var exception = Assert.Throws<ArgumentNullException>(() => LogValue.FromArray(null!));
+
+        // Assert
+        Assert.Equal("items", exception.ParamName);
+    }
+
+    [Fact]
+    public void LogValueArrayRejectsANullElement()
+    {
+        // Act
+        var exception = Assert.Throws<ArgumentException>(
+            () => LogValue.FromArray([LogValue.FromInteger(1), null!]));
+
+        // Assert
+        Assert.Equal("items", exception.ParamName);
+    }
+
+    [Fact]
+    public void LogFieldsSortsTheMap()
     {
         // Arrange
         var scalar = LogValue.FromInteger(1);
         var depth3 = LogValue.FromArray(LogValue.FromArray(LogValue.FromInteger(1)));
-        var depth4 = LogValue.FromArray(depth3);
 
         // Act
         var valid = LoggingFixtures.Fields(
@@ -164,34 +214,72 @@ public sealed class LoggingCoreTests
 
         // Assert
         Assert.Equal(["count", "deep", "pair"], valid.Values.Keys);
-        Assert.Throws<ArgumentException>(
-            () => new LogFields([new KeyValuePair<string, LogValue>("Bad", scalar)]));
-        Assert.Throws<ArgumentException>(
-            () => new LogFields([new KeyValuePair<string, LogValue>("count", null!)]));
-        Assert.Throws<ArgumentException>(
-            () => new LogFields([new KeyValuePair<string, LogValue>("deep", depth4)]));
-        Assert.Throws<ArgumentException>(
-            () => new LogFields(
-            [
-                new KeyValuePair<string, LogValue>("count", scalar),
-                new KeyValuePair<string, LogValue>("count", scalar),
-            ]));
-        Assert.Throws<ArgumentNullException>(() => new LogFields((IEnumerable<KeyValuePair<string, LogValue>>)null!));
+    }
+
+    [Theory]
+    [InlineData(FieldPairCase.UppercaseName, "values")]
+    [InlineData(FieldPairCase.NullValue, "values")]
+    [InlineData(FieldPairCase.TooDeep, "values")]
+    [InlineData(FieldPairCase.Duplicate, null)]
+    public void LogFieldsConstructorRejectsInvalidPairs(FieldPairCase pairCase, string? paramName)
+    {
+        // Arrange
+        var entries = InvalidFieldEntries(pairCase);
+
+        // Act
+        var exception = Assert.Throws<ArgumentException>(() => new LogFields(entries));
+
+        // Assert
+        Assert.Equal(paramName, exception.ParamName);
+    }
+
+    [Theory]
+    [InlineData(FieldPairCase.UppercaseName, "values")]
+    [InlineData(FieldPairCase.NullValue, "values")]
+    [InlineData(FieldPairCase.TooDeep, "values")]
+    [InlineData(FieldPairCase.Duplicate, null)]
+    public void LogFieldsFromRejectsInvalidPairs(FieldPairCase pairCase, string? paramName)
+    {
+        // Arrange
+        var pairs = InvalidFieldPairs(pairCase);
+
+        // Act
+        var exception = Assert.Throws<ArgumentException>(() => LogFields.From(pairs));
+
+        // Assert
+        Assert.Equal(paramName, exception.ParamName);
     }
 
     [Fact]
-    public void LogFieldsSupportsEmptyAndSortedMaps()
+    public void LogFieldsConstructorRejectsNullEntries()
     {
-        // Arrange
-        var fields = LoggingFixtures.Fields(("z", LogValue.FromInteger(1)), ("a", LogValue.FromInteger(2)));
-
         // Act
-        var keys = fields.Values.Keys.ToArray();
+        var exception = Assert.Throws<ArgumentNullException>(
+            () => new LogFields((IEnumerable<KeyValuePair<string, LogValue>>)null!));
 
         // Assert
-        Assert.Equal(["a", "z"], keys);
+        Assert.Equal("values", exception.ParamName);
+    }
+
+    [Fact]
+    public void LogFieldsFromRejectsNullPairs()
+    {
+        // Act
+        var exception = Assert.Throws<ArgumentNullException>(() => LogFields.From(null!));
+
+        // Assert
+        Assert.Equal("fields", exception.ParamName);
+    }
+
+    [Fact]
+    public void LogFieldsSupportsEmptyMaps()
+    {
+        // Act
+        var keys = LogFields.From().Values.Keys;
+
+        // Assert
+        Assert.Empty(keys);
         Assert.Empty(LogFields.Empty.Values);
-        Assert.Throws<ArgumentNullException>(() => LogFields.From(null!));
     }
 
     [Fact]
@@ -241,11 +329,10 @@ public sealed class LoggingCoreTests
 
 
     [Fact]
-    public void LogValueJsonRejectsUnsupportedTokensAndOversizedArrays()
+    public void LogValueJsonRejectsAnEmptyObjectToken()
     {
         // Arrange
-        var options = new JsonSerializerOptions { Converters = { new LogValueJsonConverter() } };
-        var oversized = $"[{string.Join(',', Enumerable.Repeat("1", 21))}]";
+        var options = ValueJsonOptions;
 
         // Act
         var exception = Assert.Throws<JsonException>(
@@ -253,8 +340,35 @@ public sealed class LoggingCoreTests
 
         // Assert
         Assert.Contains("unsupported", exception.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.False(JsonSerializer.Deserialize<LogValue>("false", options)!.BooleanValue);
-        Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<LogValue>(oversized, options));
+    }
+
+    [Fact]
+    public void LogValueJsonDeserializesABooleanToken()
+    {
+        // Arrange
+        var options = ValueJsonOptions;
+
+        // Act
+        var value = JsonSerializer.Deserialize<LogValue>("false", options)!;
+
+        // Assert
+        Assert.Equal(LogValueKind.Boolean, value.Kind);
+        Assert.False(value.BooleanValue);
+    }
+
+    [Fact]
+    public void LogValueJsonRejectsAnOversizedArray()
+    {
+        // Arrange
+        var options = ValueJsonOptions;
+        var oversized = $"[{string.Join(',', Enumerable.Repeat("1", 21))}]";
+
+        // Act
+        var exception = Assert.Throws<JsonException>(
+            () => JsonSerializer.Deserialize<LogValue>(oversized, options));
+
+        // Assert
+        Assert.Contains("20", exception.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -267,7 +381,7 @@ public sealed class LoggingCoreTests
             [typeof(LogValueKind), typeof(long), typeof(bool), typeof(string), typeof(IReadOnlyList<LogValue>)],
             modifiers: null)!;
         var invalid = (LogValue)constructor.Invoke([(LogValueKind)99, 0L, false, null, null]);
-        var options = new JsonSerializerOptions { Converters = { new LogValueJsonConverter() } };
+        var options = ValueJsonOptions;
 
         // Act
         var exception = Assert.Throws<JsonException>(
@@ -409,6 +523,7 @@ public sealed class LoggingCoreTests
     {
         // Arrange
         var fields = LoggingFixtures.Fields(("count", LogValue.FromInteger(1)));
+        var minimal = new LogEventSpec("logging.pipeline.flush", LogLevel.Info);
 
         // Act
         var spec = new LogEventSpec(
@@ -428,7 +543,7 @@ public sealed class LoggingCoreTests
         Assert.Equal(2, spec.Attempt);
         Assert.Equal("error_code", spec.ErrorCode);
         Assert.Same(fields, spec.Fields);
-        Assert.Same(LogFields.Empty, new LogEventSpec("logging.pipeline.flush", LogLevel.Info).Fields);
+        Assert.Same(LogFields.Empty, minimal.Fields);
     }
 
     [Theory]
@@ -453,7 +568,7 @@ public sealed class LoggingCoreTests
     }
 
     [Fact]
-    public void CatalogExposesKnownEventsAndTheirRules()
+    public void CatalogFindsAKnownEventAndItsRules()
     {
         // Arrange
         var definition = new LogEventDefinition(
@@ -462,22 +577,55 @@ public sealed class LoggingCoreTests
             LogSubsystem.Logging,
             [LogFieldDefinition.Number("count", 0)],
             ["error_code"]);
-
-        // Act
         var catalog = new LogCatalog([definition]);
 
+        // Act
+        var found = catalog.TryGet("logging.pipeline.flush", out var match);
+
         // Assert
-        Assert.True(catalog.TryGet("logging.pipeline.flush", out var found));
-        Assert.Same(definition, found);
-        Assert.Equal(LogLevel.Debug, found.DefaultLevel);
-        Assert.False(catalog.TryGet("missing.event", out _));
+        Assert.True(found);
+        Assert.Same(definition, match);
+        Assert.Equal(LogLevel.Debug, match.DefaultLevel);
         Assert.Contains("count", definition.AllowedFields);
         Assert.Contains("error_code", definition.AllowedErrors);
-        Assert.True(LogCatalog.CreateCore().TryGet("logging.pipeline.stop", out _));
     }
 
     [Fact]
-    public void CatalogUnrestrictedOutcomeAllowsEveryValue()
+    public void CatalogMissesAnUnknownEvent()
+    {
+        // Arrange
+        var definition = new LogEventDefinition(
+            "logging.pipeline.flush",
+            LogLevel.Debug,
+            LogSubsystem.Logging,
+            []);
+        var catalog = new LogCatalog([definition]);
+
+        // Act
+        var found = catalog.TryGet("missing.event", out _);
+
+        // Assert
+        Assert.False(found);
+    }
+
+    [Fact]
+    public void CoreCatalogExposesTheStopEvent()
+    {
+        // Arrange
+        var catalog = LogCatalog.CreateCore();
+
+        // Act
+        var found = catalog.TryGet("logging.pipeline.stop", out _);
+
+        // Assert
+        Assert.True(found);
+    }
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData(LogOutcome.Ok, true)]
+    [InlineData(LogOutcome.Error, true)]
+    public void CatalogUnrestrictedOutcomeAllowsEveryValue(LogOutcome? outcome, bool expected)
     {
         // Arrange
         var definition = new LogEventDefinition(
@@ -487,20 +635,18 @@ public sealed class LoggingCoreTests
             []);
 
         // Act
-        var allowed = new[]
-        {
-            definition.AllowsOutcome(null),
-            definition.AllowsOutcome(LogOutcome.Ok),
-            definition.AllowsOutcome(LogOutcome.Error),
-        };
+        var allowed = definition.AllowsOutcome(outcome);
 
         // Assert
-        Assert.Equal([true, true, true], allowed);
+        Assert.Equal(expected, allowed);
         Assert.Empty(definition.AllowedOutcomes);
     }
 
-    [Fact]
-    public void CatalogRestrictedOutcomeRejectsValuesOutsideTheDomain()
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData(LogOutcome.Ok, true)]
+    [InlineData(LogOutcome.Error, false)]
+    public void CatalogRestrictedOutcomeRejectsValuesOutsideTheDomain(LogOutcome? outcome, bool expected)
     {
         // Arrange
         var definition = new LogEventDefinition(
@@ -511,12 +657,10 @@ public sealed class LoggingCoreTests
             allowedOutcomes: [LogOutcome.Ok]);
 
         // Act
-        var rejected = definition.AllowsOutcome(LogOutcome.Error);
+        var allowed = definition.AllowsOutcome(outcome);
 
         // Assert
-        Assert.False(rejected);
-        Assert.True(definition.AllowsOutcome(LogOutcome.Ok));
-        Assert.True(definition.AllowsOutcome(null));
+        Assert.Equal(expected, allowed);
         Assert.Contains(LogOutcome.Ok, definition.AllowedOutcomes);
     }
 
@@ -615,8 +759,14 @@ public sealed class LoggingCoreTests
         Assert.NotNull(exception);
     }
 
-    [Fact]
-    public void EventDefinitionValidatesTypedFieldsAndErrorCodes()
+    [Theory]
+    [InlineData(EventFieldsCase.ValidCount, true)]
+    [InlineData(EventFieldsCase.EmptyFields, true)]
+    [InlineData(EventFieldsCase.BelowMinimum, false)]
+    [InlineData(EventFieldsCase.WrongType, false)]
+    [InlineData(EventFieldsCase.UnknownField, false)]
+    [InlineData(EventFieldsCase.NullFields, false)]
+    public void EventDefinitionValidatesTypedFields(EventFieldsCase fieldsCase, bool expected)
     {
         // Arrange
         var definition = new LogEventDefinition(
@@ -625,49 +775,80 @@ public sealed class LoggingCoreTests
             LogSubsystem.Logging,
             [LogFieldDefinition.Number("count", 0)],
             ["error_code"]);
-        var valid = LoggingFixtures.Fields(("count", LogValue.FromInteger(2)));
+        var fields = FieldsForCase(fieldsCase);
 
         // Act
-        var accepted = new[]
-        {
-            definition.AcceptsFields(valid),
-            definition.AcceptsFields(LogFields.Empty),
-            definition.AcceptsFields(LoggingFixtures.Fields(("count", LogValue.FromInteger(-1)))),
-            definition.AcceptsFields(LoggingFixtures.Fields(("count", LogValue.FromText("2")))),
-            definition.AcceptsFields(LoggingFixtures.Fields(("unknown", LogValue.FromInteger(2)))),
-            definition.AcceptsFields(null!),
-        };
+        var accepted = definition.AcceptsFields(fields!);
 
         // Assert
-        Assert.Equal([true, true, false, false, false, false], accepted);
-        Assert.Equal("logging.pipeline.flush", definition.Code);
-        Assert.Equal(LogSubsystem.Logging, definition.Subsystem);
-        Assert.Same(definition.FieldRules["count"], definition.FieldRules["count"]);
+        Assert.Equal(expected, accepted);
     }
 
     [Fact]
-    public void LogFieldsFromValidatesAndExposesReadOnlyValues()
+    public void EventDefinitionExposesItsCatalogIdentity()
+    {
+        // Arrange
+        var definition = new LogEventDefinition(
+            "logging.pipeline.flush",
+            LogLevel.Debug,
+            LogSubsystem.Logging,
+            [LogFieldDefinition.Number("count", 0)],
+            ["error_code"]);
+
+        // Act
+        var identity = (definition.Code, definition.Subsystem, definition.FieldRules.Count);
+
+        // Assert
+        Assert.Equal(("logging.pipeline.flush", LogSubsystem.Logging, 1), identity);
+        Assert.Contains("error_code", definition.AllowedErrors);
+    }
+
+    [Fact]
+    public void LogFieldsFromSortsTheMap()
     {
         // Arrange
         var scalar = LogValue.FromInteger(1);
-        var depth4 = LogValue.FromArray(LogValue.FromArray(LogValue.FromArray(LogValue.FromInteger(1))));
 
         // Act
         var fields = LogFields.From(("z", scalar), ("a", scalar));
-        var dictionary = (IDictionary<string, LogValue>)fields.Values;
 
         // Assert
-        Assert.Equal(["a", "z"], dictionary.Keys);
-        Assert.True(dictionary.IsReadOnly);
-        Assert.Throws<NotSupportedException>(() => dictionary.Add("b", scalar));
-        Assert.Throws<ArgumentException>(() => LogFields.From(("Bad", scalar)));
-        Assert.Throws<ArgumentException>(() => LogFields.From(("deep", depth4)));
-        Assert.Throws<ArgumentException>(() => LogFields.From(("count", null!)));
-        Assert.Empty(LogFields.From().Values);
+        Assert.Equal(["a", "z"], fields.Values.Keys);
     }
 
     [Fact]
-    public void RecordSizingChargesRetainedMemoryAndTheSequenceReserve()
+    public void LogFieldsValuesAreReadOnly()
+    {
+        // Arrange
+        var scalar = LogValue.FromInteger(1);
+        var fields = LogFields.From(("count", scalar));
+        var dictionary = (IDictionary<string, LogValue>)fields.Values;
+
+        // Act
+        var add = Assert.Throws<NotSupportedException>(() => dictionary.Add("b", scalar));
+
+        // Assert
+        Assert.True(dictionary.IsReadOnly);
+        Assert.NotNull(add);
+        Assert.Single(fields.Values);
+    }
+
+    [Fact]
+    public void RecordSizingCoversTheSerializedRecordAndSequenceReserve()
+    {
+        // Arrange
+        var record = LoggingFixtures.Record();
+        var measured = LogRecordJson.Measure(record);
+
+        // Act
+        var wireBytes = LogRecordSizing.WireBytes(record);
+
+        // Assert
+        Assert.True(wireBytes >= measured + LogLimits.RecordSequenceReserveBytes);
+    }
+
+    [Fact]
+    public void RecordSizingChargesRetainedMemory()
     {
         // Arrange
         var record = LoggingFixtures.Record();
@@ -681,16 +862,33 @@ public sealed class LoggingCoreTests
         };
 
         // Act
-        var wireBytes = LogRecordSizing.WireBytes(record);
-        var retainedBytes = LogRecordSizing.RetainedBytes(record);
-        var sparseRetainedBytes = LogRecordSizing.RetainedBytes(sparse);
+        var sizes = (
+            Retained: LogRecordSizing.RetainedBytes(record),
+            Sparse: LogRecordSizing.RetainedBytes(sparse));
 
         // Assert
-        Assert.True(wireBytes >= LogRecordJson.Measure(record) + LogLimits.RecordSequenceReserveBytes);
-        Assert.True(retainedBytes > 0);
-        Assert.True(sparseRetainedBytes < retainedBytes);
-        Assert.Throws<ArgumentNullException>(() => LogRecordSizing.WireBytes(null!));
-        Assert.Throws<ArgumentNullException>(() => LogRecordSizing.RetainedBytes(null!));
+        Assert.True(sizes.Retained > 0);
+        Assert.True(sizes.Sparse < sizes.Retained);
+    }
+
+    [Theory]
+    [InlineData(RecordSizingCase.Wire)]
+    [InlineData(RecordSizingCase.Retained)]
+    public void RecordSizingRejectsNullRecords(RecordSizingCase sizingCase)
+    {
+        // Arrange
+        Func<int> measure = sizingCase switch
+        {
+            RecordSizingCase.Wire => () => LogRecordSizing.WireBytes(null!),
+            RecordSizingCase.Retained => () => LogRecordSizing.RetainedBytes(null!),
+            _ => throw new ArgumentOutOfRangeException(nameof(sizingCase)),
+        };
+
+        // Act
+        var exception = Record.Exception(() => { measure(); });
+
+        // Assert
+        Assert.Equal("record", Assert.IsType<ArgumentNullException>(exception).ParamName);
     }
 
     [Fact]
@@ -866,30 +1064,47 @@ public sealed class LoggingCoreTests
     }
 
     [Fact]
-    public void QueueLimitsValidateCapacityAndExposeProducerAndCollectorProfiles()
+    public void QueueLimitsExposeProducerAndCollectorProfiles()
     {
         // Arrange
         var limits = new LogQueueLimits(10, 1_000, 2, 100);
 
         // Act
-        var normalRecords = limits.NormalRecords;
-        var normalBytes = limits.NormalBytes;
+        var profiles = (
+            NormalRecords: limits.NormalRecords,
+            NormalBytes: limits.NormalBytes,
+            Producer: LogQueueLimits.Producer,
+            Collector: LogQueueLimits.Collector,
+            Batch: LogBatchLimits.Default);
 
         // Assert
-        Assert.Equal(8, normalRecords);
-        Assert.Equal(900, normalBytes);
-        Assert.Equal(512, LogQueueLimits.Producer.MaxRecords);
-        Assert.Equal(1_048_576, LogQueueLimits.Producer.MaxBytes);
-        Assert.Equal(2_048, LogQueueLimits.Collector.MaxRecords);
-        Assert.Equal(4_194_304, LogQueueLimits.Collector.MaxBytes);
-        Assert.Equal(64, LogBatchLimits.Default.MaxRecords);
-        Assert.Equal(65_532, LogBatchLimits.Default.MaxPayloadBytes);
-        Assert.Throws<ArgumentOutOfRangeException>(() => new LogQueueLimits(0, 1, 0, 0));
-        Assert.Throws<ArgumentOutOfRangeException>(() => new LogQueueLimits(1, 0, 0, 0));
-        Assert.Throws<ArgumentOutOfRangeException>(() => new LogQueueLimits(2, 10, -1, 0));
-        Assert.Throws<ArgumentOutOfRangeException>(() => new LogQueueLimits(2, 10, 2, 0));
-        Assert.Throws<ArgumentOutOfRangeException>(() => new LogQueueLimits(2, 10, 0, -1));
-        Assert.Throws<ArgumentOutOfRangeException>(() => new LogQueueLimits(2, 10, 0, 10));
+        Assert.Equal(8, profiles.NormalRecords);
+        Assert.Equal(900, profiles.NormalBytes);
+        Assert.Equal(512, profiles.Producer.MaxRecords);
+        Assert.Equal(1_048_576, profiles.Producer.MaxBytes);
+        Assert.Equal(2_048, profiles.Collector.MaxRecords);
+        Assert.Equal(4_194_304, profiles.Collector.MaxBytes);
+        Assert.Equal(64, profiles.Batch.MaxRecords);
+        Assert.Equal(65_532, profiles.Batch.MaxPayloadBytes);
+    }
+
+    [Theory]
+    [InlineData(QueueLimitsCase.ZeroRecords)]
+    [InlineData(QueueLimitsCase.ZeroBytes)]
+    [InlineData(QueueLimitsCase.NegativeReservedRecords)]
+    [InlineData(QueueLimitsCase.ReservedRecordsAtMaximum)]
+    [InlineData(QueueLimitsCase.NegativeReservedBytes)]
+    [InlineData(QueueLimitsCase.ReservedBytesAtMaximum)]
+    public void QueueLimitsRejectInvalidCapacity(QueueLimitsCase limitsCase)
+    {
+        // Arrange
+        var create = InvalidQueueLimits(limitsCase);
+
+        // Act
+        var exception = Assert.Throws<ArgumentOutOfRangeException>(() => create());
+
+        // Assert
+        Assert.NotNull(exception);
     }
 
     [Fact]
@@ -928,13 +1143,11 @@ public sealed class LoggingCoreTests
     public void PipelineOptionsGenerateOpaqueInstanceIdentifiers()
     {
         // Act
-        var first = LogPipelineOptions.NewInstanceId();
-        var second = LogPipelineOptions.NewInstanceId();
+        var identifiers = Enumerable.Range(0, 2).Select(_ => LogPipelineOptions.NewInstanceId()).ToArray();
 
         // Assert
-        Assert.Matches("\\A[0-9a-f]{32}\\z", first);
-        Assert.Matches("\\A[0-9a-f]{32}\\z", second);
-        Assert.NotEqual(first, second);
+        Assert.All(identifiers, identifier => Assert.Matches("\\A[0-9a-f]{32}\\z", identifier));
+        Assert.NotEqual(identifiers[0], identifiers[1]);
     }
 
     [Theory]
@@ -979,7 +1192,7 @@ public sealed class LoggingCoreTests
     }
 
     [Fact]
-    public void LogFlushExceptionCarriesMessagesAndInnerExceptions()
+    public void LogFlushExceptionCarriesAMessageAndInnerException()
     {
         // Arrange
         var inner = new IOException("sink failure");
@@ -990,10 +1203,28 @@ public sealed class LoggingCoreTests
         // Assert
         Assert.Equal("flush failed", exception.Message);
         Assert.Same(inner, exception.InnerException);
-        Assert.Equal("flush failed", new LogFlushException("flush failed").Message);
-        Assert.Equal(
-            "the logging pipeline could not complete a sink flush",
-            new LogFlushException().Message);
+    }
+
+    [Fact]
+    public void LogFlushExceptionCarriesAnExplicitMessage()
+    {
+        // Act
+        var exception = new LogFlushException("flush failed");
+
+        // Assert
+        Assert.Equal("flush failed", exception.Message);
+        Assert.Null(exception.InnerException);
+    }
+
+    [Fact]
+    public void LogFlushExceptionDefaultsItsMessage()
+    {
+        // Act
+        var exception = new LogFlushException();
+
+        // Assert
+        Assert.Equal("the logging pipeline could not complete a sink flush", exception.Message);
+        Assert.Null(exception.InnerException);
     }
 
     public enum OperationContextCase
@@ -1073,6 +1304,14 @@ public sealed class LoggingCoreTests
         TokenOverlongLength,
     }
 
+    public enum FieldPairCase
+    {
+        UppercaseName,
+        NullValue,
+        TooDeep,
+        Duplicate,
+    }
+
     public enum OptionsCase
     {
         BlankInstance,
@@ -1104,6 +1343,71 @@ public sealed class LoggingCoreTests
         ZeroDrainTimeout,
         OverlargeDrainTimeout,
     }
+
+    public enum QueueLimitsCase
+    {
+        ZeroRecords,
+        ZeroBytes,
+        NegativeReservedRecords,
+        ReservedRecordsAtMaximum,
+        NegativeReservedBytes,
+        ReservedBytesAtMaximum,
+    }
+
+    public enum RecordSizingCase
+    {
+        Wire,
+        Retained,
+    }
+
+    public enum EventFieldsCase
+    {
+        ValidCount,
+        EmptyFields,
+        BelowMinimum,
+        WrongType,
+        UnknownField,
+        NullFields,
+    }
+
+    private static LogFields? FieldsForCase(EventFieldsCase fieldsCase) => fieldsCase switch
+    {
+        EventFieldsCase.ValidCount => LoggingFixtures.Fields(("count", LogValue.FromInteger(2))),
+        EventFieldsCase.EmptyFields => LogFields.Empty,
+        EventFieldsCase.BelowMinimum => LoggingFixtures.Fields(("count", LogValue.FromInteger(-1))),
+        EventFieldsCase.WrongType => LoggingFixtures.Fields(("count", LogValue.FromText("2"))),
+        EventFieldsCase.UnknownField => LoggingFixtures.Fields(("unknown", LogValue.FromInteger(2))),
+        EventFieldsCase.NullFields => null,
+        _ => throw new ArgumentOutOfRangeException(nameof(fieldsCase)),
+    };
+
+    private static Func<object?> InvalidQueueLimits(QueueLimitsCase limitsCase) => limitsCase switch
+    {
+        QueueLimitsCase.ZeroRecords => () => new LogQueueLimits(0, 1, 0, 0),
+        QueueLimitsCase.ZeroBytes => () => new LogQueueLimits(1, 0, 0, 0),
+        QueueLimitsCase.NegativeReservedRecords => () => new LogQueueLimits(2, 10, -1, 0),
+        QueueLimitsCase.ReservedRecordsAtMaximum => () => new LogQueueLimits(2, 10, 2, 0),
+        QueueLimitsCase.NegativeReservedBytes => () => new LogQueueLimits(2, 10, 0, -1),
+        QueueLimitsCase.ReservedBytesAtMaximum => () => new LogQueueLimits(2, 10, 0, 10),
+        _ => throw new ArgumentOutOfRangeException(nameof(limitsCase)),
+    };
+
+    private static (string Key, LogValue Value)[] InvalidFieldPairs(FieldPairCase pairCase)
+    {
+        var scalar = LogValue.FromInteger(1);
+        return pairCase switch
+        {
+            FieldPairCase.UppercaseName => [("Bad", scalar)],
+            FieldPairCase.NullValue => [("count", null!)],
+            FieldPairCase.TooDeep =>
+                [("deep", LogValue.FromArray(LogValue.FromArray(LogValue.FromArray(scalar))))],
+            FieldPairCase.Duplicate => [("count", scalar), ("count", scalar)],
+            _ => throw new ArgumentOutOfRangeException(nameof(pairCase)),
+        };
+    }
+
+    private static KeyValuePair<string, LogValue>[] InvalidFieldEntries(FieldPairCase pairCase) =>
+        [.. InvalidFieldPairs(pairCase).Select(pair => new KeyValuePair<string, LogValue>(pair.Key, pair.Value))];
 
     private static Func<object?> InvalidContext(OperationContextCase contextCase)
     {

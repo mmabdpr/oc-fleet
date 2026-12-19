@@ -28,6 +28,12 @@ is full. A flush freezes an ordinal boundary per lane; draining honors that
 boundary before taking newer records so continuing high-severity traffic cannot
 starve a record that was admitted before the flush request.
 
+The first record of a lane is always admitted into a batch, even when its
+conservative wire size alone exceeds the batch payload cap. A record is the
+smallest unit a sink can receive, so a batch may exceed `MaxPayloadBytes` by at
+most that first record; later records wait for the next batch, and every
+multi-record batch stays within the cap.
+
 ## Performance budgets
 
 `LoggingBenchmarkTests` asserts a CI-safe ceiling by default and a strict budget
@@ -35,10 +41,10 @@ when `OC_FLEET_STRICT_PERF=1` is set on the dedicated performance runner.
 
 | Path | Budget | Notes |
 | --- | --- | --- |
-| Disabled admission | at most 5 ns per call, zero allocations | 200,000 calls after warmup |
+| Disabled admission | zero allocations; at most 20 ms for 200,000 calls | strict run, 100 ns per call; 2 s ceiling otherwise |
 | Enabled admission | accepted p99 at most 20 µs | strict run; 20 ms CI ceiling otherwise |
 | Filtered admission | p99 at most 20 µs | strict run; 20 ms CI ceiling otherwise |
-| Sink throughput | at least 2,000 records per second | sustained batches with a flush per batch |
+| Sink throughput | at least 2,000 records per second | asserted on every run; sustained batches with a flush per batch |
 
 These are design ceilings, not a claim that every host meets the final
 production budget. The benchmark prints measured values so a regression is

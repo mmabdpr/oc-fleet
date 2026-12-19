@@ -27,6 +27,7 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
     private readonly CoalescedSignal signal = new();
     private readonly CancellationTokenSource abort = new();
     private readonly object flushGate = new();
+    private readonly object sinkGate = new();
     private readonly List<FlushGeneration> flushGenerations = new();
     private readonly TaskCompletionSource disposeCompletion =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -44,7 +45,7 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
     private int disposing;
     private int pumpCompleted;
     private int shutdownTimedOut;
-    private int shutdownClosed;
+    private bool sinkCallsClosed;
     private Exception? terminalFailure;
 
     public LogPipeline(
@@ -323,6 +324,9 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
         }
         catch (OperationCanceledException)
         {
+            // The deadline won the race against the pump. A pump that faulted
+            // while the wait was cancelled records its own failure in PumpAsync,
+            // so the cutoff below never misreports a fault as a clean stop.
             drained = pump.IsCompletedSuccessfully;
         }
         catch (Exception)
@@ -341,16 +345,55 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
 
         // The one shutdown deadline elapsed. The pump may still be inside a sink
         // call that ignores cancellation, so it is never awaited again. Closing
-        // the sink path first prevents the pump, once a late append returns, from
-        // starting a new flush or append after the cutoff. Queued records are
-        // abandoned; the in-flight batch's final disposition is unknown at the
-        // cutoff and is counted exactly once as shutdown_in_flight.
-        Volatile.Write(ref shutdownClosed, 1);
+        // the sink-call gate is the first cutoff action: a pump that has not yet
+        // passed the gate can never begin another sink call, while the call that
+        // is already in flight is counted as unknown exactly once below. Queued
+        // records are abandoned; the in-flight batch's final disposition is
+        // unknown at the cutoff and is counted as shutdown_in_flight.
+        CloseSinkCalls();
         Volatile.Write(ref shutdownTimedOut, 1);
         Interlocked.Increment(ref sinkFailures);
         FailFlushWaiters(ShutdownFlushException());
         AbandonRemaining();
         RequestAbort();
+    }
+
+    /// <summary>
+    /// Closes the sink-call gate. A pump that passes the gate before this call
+    /// is an in-flight call at the cutoff; every later check fails, so the gate
+    /// and the cutoff have one total order.
+    /// </summary>
+    private void CloseSinkCalls()
+    {
+        lock (sinkGate)
+        {
+            sinkCallsClosed = true;
+        }
+    }
+
+    /// <summary>
+    /// Gate every sink invocation. The check happens immediately before the call
+    /// so a pump that observed an open gate is the call in flight at the cutoff,
+    /// never a new call that starts after the shutdown has closed the sink path.
+    /// </summary>
+    private void ThrowIfSinkCallsClosed()
+    {
+        lock (sinkGate)
+        {
+            if (sinkCallsClosed)
+            {
+                throw new OperationCanceledException(
+                    "the logging pipeline stopped before the next sink call");
+            }
+        }
+    }
+
+    private bool SinkCallsAreClosed()
+    {
+        lock (sinkGate)
+        {
+            return sinkCallsClosed;
+        }
     }
 
     /// <summary>
@@ -366,13 +409,36 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
 
     private async Task FinishAbortAsync()
     {
-        // A sink callback failure or a pump fault must not fault the
-        // fire-and-forget cleanup. Both are suppressed; the source is disposed
-        // only after every cancellation callback and the pump have finished, so
-        // a late append can never observe a disposed token source.
+        // The single drain deadline already elapsed, so disposal has returned
+        // and cannot surface a pump fault. PumpAsync records a terminal failure
+        // before rethrowing, and this catch covers any future pump path that
+        // faults without doing so: a later flush observes the real failure
+        // instead of a clean shutdown. Cancellation callback failures are
+        // suppressed because the sink is already outside the accepted window.
         await abort.CancelAsync().ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-        await pump.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-        abort.Dispose();
+        try
+        {
+            await pump.ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            RecordTerminalFailure(exception);
+        }
+        finally
+        {
+            abort.Dispose();
+        }
+    }
+
+    private void RecordTerminalFailure(Exception exception)
+    {
+        lock (flushGate)
+        {
+            if (terminalFailure is null)
+            {
+                terminalFailure = exception;
+            }
+        }
     }
 
     private LogAdmission Enqueue(LogRecord record, int wireBytes, int retainedBytes)
@@ -410,7 +476,7 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
         {
             while (true)
             {
-                ThrowIfShutdownClosed();
+                ThrowIfSinkCallsClosed();
                 if (await FlushDueAsync(abort.Token).ConfigureAwait(false))
                 {
                     continue;
@@ -444,6 +510,15 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
         {
             // Disposal cancels the abort token to unwind a stalled sink.
         }
+        catch (Exception exception)
+        {
+            // Preserve a pump failure that raced the one shutdown deadline. The
+            // fire-and-forget abort path cannot throw to the caller, so the
+            // recorded failure is surfaced by the next flush instead of being
+            // suppressed as a clean timeout.
+            RecordTerminalFailure(exception);
+            throw;
+        }
         finally
         {
             Volatile.Write(ref pumpCompleted, 1);
@@ -465,12 +540,12 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
 
     private async Task ProcessBatchAsync(LogBatch batch)
     {
-        ThrowIfShutdownClosed();
+        ThrowIfSinkCallsClosed();
         var assigned = AssignSequence(batch);
         var started = timeSource.GetTimestamp();
         for (var attempt = 1; ; attempt++)
         {
-            ThrowIfShutdownClosed();
+            ThrowIfSinkCallsClosed();
             var elapsed = timeSource.GetElapsedTime(started);
             if (elapsed >= options.SinkRetryBudget)
             {
@@ -486,6 +561,7 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(abort.Token, deadline.Token);
             deadline.CancelAfter(remaining);
 
+            ThrowIfSinkCallsClosed();
             try
             {
                 await sink.AppendBatchAsync(assigned.Records, linked.Token).ConfigureAwait(false);
@@ -503,7 +579,7 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
             }
             catch (Exception)
             {
-                if (Volatile.Read(ref shutdownClosed) != 0)
+                if (SinkCallsAreClosed())
                 {
                     throw new OperationCanceledException(
                         "the logging pipeline shut down while an append was in flight");
@@ -604,7 +680,7 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
             due = flushGenerations[0];
         }
 
-        ThrowIfShutdownClosed();
+        ThrowIfSinkCallsClosed();
         Exception? failure = null;
         try
         {
@@ -651,7 +727,7 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
 
     private async Task FinalFlushAsync(CancellationToken cancellationToken)
     {
-        ThrowIfShutdownClosed();
+        ThrowIfSinkCallsClosed();
         Exception? failure = null;
         try
         {
@@ -709,8 +785,15 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
         }
     }
 
-    private static LogFlushException ShutdownFlushException() =>
-        new("the logging pipeline shut down before the flush boundary was reached");
+    private LogFlushException ShutdownFlushException()
+    {
+        var failure = Volatile.Read(ref terminalFailure);
+        return failure is null
+            ? new LogFlushException("the logging pipeline shut down before the flush boundary was reached")
+            : new LogFlushException(
+                "the logging pipeline shut down before the flush boundary was reached",
+                failure);
+    }
 
     private LogFlushException TerminalFlushException()
     {
@@ -729,15 +812,6 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
     private bool IsFlushed(long normalBoundary, long reservedBoundary) =>
         Volatile.Read(ref flushedNormal) >= normalBoundary
         && Volatile.Read(ref flushedReserved) >= reservedBoundary;
-
-    private void ThrowIfShutdownClosed()
-    {
-        if (Volatile.Read(ref shutdownClosed) != 0)
-        {
-            throw new OperationCanceledException(
-                "the logging pipeline stopped before the next sink call");
-        }
-    }
 
     private void AbandonRemaining()
     {

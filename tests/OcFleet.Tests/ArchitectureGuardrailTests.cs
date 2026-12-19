@@ -427,28 +427,17 @@ public sealed class ArchitectureGuardrailTests
         Assert.Empty(violations);
     }
 
-    // Test kind: state-based unit test. A command handler may emit through the
-    // narrow ILogWrite port; command handlers are part of the write path and
-    // the logging pipeline is a separate sink behind that port.
-    [Fact]
-    public void GuardrailAcceptsACommandHandlerThatEmitsThroughTheLogWritePort()
-    {
-        // Arrange
-        var probe = typeof(DeliberateCommandWithWritePortAndLogWrite);
-
-        // Act
-        var violations = CommandHandlerViolations(probe);
-
-        // Assert
-        Assert.Empty(violations);
-    }
-
-    // Test kind: state-based unit test. Mutation-style probe: the collector
-    // ports stay owner-only; a command handler must not take the sink or queue.
+    // Test kind: state-based unit test. Mutation-style probe: a command handler
+    // must not take a logging port. Logging records are emitted by the producer
+    // pipeline through ILogWrite; a handler is not a logging producer, so even a
+    // handler with a valid command port fails when it adds the logging write
+    // path. The sink and queue remain owner-only for the same reason.
     [Theory]
+    [InlineData(typeof(DeliberateCommandWithLogWritePort), "ILogWrite")]
+    [InlineData(typeof(DeliberateCommandWithWritePortAndLogWrite), "ILogWrite")]
     [InlineData(typeof(DeliberateCommandWithLogSink), "ILogSink")]
     [InlineData(typeof(DeliberateCommandWithLogQueue), "ILogQueue")]
-    public void GuardrailRejectsACommandHandlerThatDependsOnACollectorPort(
+    public void GuardrailRejectsACommandHandlerThatDependsOnALoggingPort(
         Type probe,
         string port)
     {
@@ -460,7 +449,8 @@ public sealed class ArchitectureGuardrailTests
 
         // Assert
         Assert.Contains(
-            $"{probe.Name} command handler depends on {port}, which is a collector-only logging port",
+            $"{probe.Name} command handler depends on {port}, " +
+            "which is a logging port reserved for the logging producer pipeline",
             violations);
         Assert.DoesNotContain(
             $"{probe.Name} command handler depends on {port}, " +
@@ -514,24 +504,17 @@ public sealed class ArchitectureGuardrailTests
     private static string[] CommandHandlerViolations(Type handler)
     {
         var dependencies = ConstructorDependencies(handler);
-        var collectorOnly = new[] { typeof(ILogSink), typeof(ILogQueue) };
         var violations = dependencies
-            .Where(collectorOnly.Contains)
+            .Where(LoggingPorts.Contains)
             .Select(dependency =>
                 $"{handler.Name} command handler depends on {dependency.Name}, " +
-                "which is a collector-only logging port")
-            .Concat(dependencies
-                .Where(dependency => dependency == typeof(ILogRedactor))
-                .Select(dependency =>
-                    $"{handler.Name} command handler depends on {dependency.Name}, " +
-                    "which is a logging producer dependency"))
+                "which is a logging port reserved for the logging producer pipeline")
             .Concat(dependencies
                 .Where(dependency =>
                     !CommandPorts.Contains(dependency)
                     && !CoordinationPorts.Contains(dependency)
                     && !AmbientPorts.Contains(dependency)
-                    && !LoggingPorts.Contains(dependency)
-                    && dependency != typeof(ILogWrite))
+                    && !LoggingPorts.Contains(dependency))
                 .Select(dependency =>
                     $"{handler.Name} command handler depends on {dependency.Name}, " +
                     "which is not a command or coordination port"))

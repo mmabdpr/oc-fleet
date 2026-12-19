@@ -115,15 +115,16 @@ public sealed class LoggingStressTests
                 return results;
             }))).WaitAsync(TimeSpan.FromSeconds(10));
 
-        // Assert
         var accepted = admissions.SelectMany(result => result).Count(result => result == LogAdmission.Accepted);
         var dropped = admissions.SelectMany(result => result).Count(result => result == LogAdmission.Dropped);
+        appendGate.TrySetResult();
+        await pipeline.FlushAsync();
+
+        // Assert
         Assert.Equal(1_600, accepted + dropped);
         Assert.True(
             accepted <= LogLimits.ProducerQueueRecords + LogLimits.BatchMaxRecords,
             $"accepted {accepted} records while the pump was stalled");
-        appendGate.TrySetResult();
-        await pipeline.FlushAsync();
     }
 
     // Test kind: collaboration stress test. Sequence numbers are assigned by
