@@ -122,8 +122,10 @@ def detect_virtualization(
     No caller-owned environment variable or marker file participates, so a
     self-issued marker cannot satisfy this check. Windows guests are
     unsupported because the runner's disposable integration gate covers macOS
-    and Linux guests only.
+    and Linux guests only. The platform name is compared case-insensitively so
+    the real ``platform.system()`` spellings ("Darwin" and "Linux") work.
     """
+    system = system.lower()
     if system == "darwin":
         return read_mac()
     if system != "linux":
@@ -141,9 +143,13 @@ def detect_virtualization(
     return None
 
 
-def current_virtualization() -> str | None:
+def current_virtualization(
+    system: Callable[[], str] = platform.system,
+    read_file: Callable[[str], str | None] = read_system_file,
+    read_mac: Callable[[], str | None] = read_mac_virtualization,
+) -> str | None:
     """Production probe wired by the command-line composition root."""
-    return detect_virtualization(platform.system(), read_system_file, read_mac_virtualization)
+    return detect_virtualization(system(), read_file, read_mac)
 
 
 def canonical_path(path: str | os.PathLike[str]) -> str:

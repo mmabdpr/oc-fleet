@@ -166,6 +166,28 @@ class VirtualizationDetectionTests(unittest.TestCase):
         # Assert
         self.assertEqual(result, "hypervisor")
 
+    def test_the_real_macos_platform_name_is_recognized(self) -> None:
+        # Act
+        result = guard.detect_virtualization(
+            "Darwin",
+            lambda path: None,
+            lambda: "hypervisor",
+        )
+
+        # Assert
+        self.assertEqual(result, "hypervisor")
+
+    def test_the_real_linux_platform_name_is_recognized(self) -> None:
+        # Act
+        result = guard.detect_virtualization(
+            "Linux",
+            lambda path: "QEMU Standard PC\n" if path.endswith("product_name") else None,
+            lambda: None,
+        )
+
+        # Assert
+        self.assertEqual(result, "dmi:qemu")
+
     def test_an_unsupported_platform_reports_no_virtualization(self) -> None:
         # Act
         result = guard.detect_virtualization("windows", lambda path: None, lambda: "hypervisor")
@@ -219,12 +241,36 @@ class VirtualizationDetectionTests(unittest.TestCase):
         # Assert
         self.assertIsNone(result)
 
-    def test_current_virtualization_reports_a_host_fact_or_none(self) -> None:
-        # Act
-        result = guard.current_virtualization()
+    def test_current_virtualization_reads_a_macos_hypervisor_report(self) -> None:
+        # Arrange
+        with tempfile.TemporaryDirectory() as temp:
+            sysctl = pathlib.Path(temp, "sysctl")
+            sysctl.write_text("#!/bin/sh\necho 1\n", encoding="utf-8")
+            sysctl.chmod(0o755)
+
+            # Act
+            result = guard.current_virtualization(
+                lambda: "Darwin",
+                lambda path: None,
+                lambda: guard.read_mac_virtualization(str(sysctl)),
+            )
 
         # Assert
-        self.assertTrue(result is None or isinstance(result, str))
+        self.assertEqual(result, "hypervisor")
+
+    def test_current_virtualization_reads_linux_kernel_facts(self) -> None:
+        # Arrange
+        facts = {"/sys/hypervisor/type": "xen\n"}
+
+        # Act
+        result = guard.current_virtualization(
+            lambda: "Linux",
+            lambda path: facts.get(path),
+            lambda: None,
+        )
+
+        # Assert
+        self.assertEqual(result, "xen")
 
 
 class PathContainmentTests(unittest.TestCase):
