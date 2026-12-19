@@ -128,6 +128,40 @@ the engine and prompts). It never stages under `plugins/`; every temporary
 directory is removed after a successful swap or on failure, and stale staging
 directories from an interrupted earlier install are removed at startup.
 
+## Installed agents and design routing
+
+`install.sh` installs every prompt in `agents/*.md` and links it into the
+OpenCode config `agents/` directory. It refuses to install when a required
+prompt is missing from the packaged release. The installed prompts are:
+
+| Prompt | Role |
+| --- | --- |
+| `fleet.md` | Foreground coordinator: board operations, dispatch, review, integration, and delivery. |
+| `fleet-loop.md` | Background coordinator with the same coordination boundary. |
+| `fleet-architect.md` | Read-only architect: one concise design decision per task before implementation. |
+| `fleet-worker.md` | Implements one task in an isolated worktree. |
+| `fleet-reviewer.md` | Read-only risk-based review. |
+| `fleet-verifier.md` | Runs acceptance commands and reports PASS or FAIL. |
+| `fleet-scout.md` | Read-only investigation and evidence gathering. |
+
+The architect runs before every worker. For each task it returns either a short
+design decision covering constraints, boundaries and ports, the CQRS read/write
+split, test kinds, risks, rollout, and open questions, or an explicit
+no-design-needed decision with a reason. The coordinator records that decision
+on the task and passes it to the worker and reviewer briefs. The worker
+implements against it and refuses to implement without a valid decision; the
+reviewer checks the diff against it. The architect never edits product code or
+tests, runs tests, writes the board, or delegates.
+
+Architect model routing reuses the reviewer hierarchy from the local
+`.fleet/config.json`: the configured `review_models` primary, secondary, and
+fallback roles. The coordinator selects a healthy primary role first, then the
+secondary role, and uses the fallback role when the smart roles are exhausted
+or unavailable, exactly as it does for reviewers. `agent_models.architect` in
+the same file is a local checklist and optional OpenCode agent override, not a
+separate routing hierarchy. Keep every provider and model identifier in the
+gitignored local config; the repository templates use role placeholders only.
+
 ## Global OpenCode configuration
 
 Configure the installed copy in your global `opencode.json(c)` using a path

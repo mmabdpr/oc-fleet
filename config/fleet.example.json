@@ -24,9 +24,9 @@
     "secondary": "<probe status key for the secondary role>"
   },
   "review_models": {
-    "primary": "<primary reviewer model id>",
-    "secondary": "<secondary reviewer model id>",
-    "fallback": "<fallback reviewer model id>"
+    "primary": "<primary reviewer and architect model id>",
+    "secondary": "<secondary reviewer and architect model id>",
+    "fallback": "<fallback reviewer and architect model id>"
   },
   "agent_models": {
     "fleet": "<fleet orchestrator model id>",
