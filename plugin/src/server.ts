@@ -1335,7 +1335,9 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         if (value.code === "not_initialized") {
             return true
         }
-        return typeof value.message === "string" && /not initialized/i.test(value.message)
+        // Older engine builds send no code; accept only their exact message
+        // prefix instead of treating every "not initialized" error as empty.
+        return typeof value.message === "string" && /^fleet is not initialized at /i.test(value.message)
     }
 
     const engineLoopStatus = async (
@@ -1434,7 +1436,13 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             .engine(projectRoot)
             .call<{ paused_reason?: string | null }>("loop_pause", reason ? { reason } : {}, projectRoot)
         const pausedReason = typeof paused?.paused_reason === "string" ? paused.paused_reason : undefined
-        const info = await loopInfo(projectRoot)
+        // The pause is already recorded. A failed loop inspection must not turn
+        // a successful pause into an error response, or the user may retry a
+        // command that has already taken effect.
+        const info: Record<string, unknown> = await loopInfo(projectRoot).catch((error: unknown) => {
+            deps.console.warn(`[oc-fleet] cannot inspect loop state after pause: ${message(error)}`)
+            return {}
+        })
         const session = typeof info.session === "string" ? info.session : undefined
         if (session) {
             // The server plugin has no inbox access: OpenCode exposes queue

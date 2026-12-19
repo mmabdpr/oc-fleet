@@ -467,6 +467,52 @@ describe(
             expect(await host.exists("fleet-retry")).toBe(true)
         })
 
+        it("shows the missing-board next step and Check again control", async () => {
+            // Arrange
+            await host.navigate(`${server.url}/?state=missing`)
+            await host.waitForKey("host-command-open")
+
+            // Act
+            await host.clickKey("host-command-open")
+
+            // Assert
+            await host.waitForKey("fleet-missing-title")
+            expect(await host.text("fleet-missing-detail")).toContain("fleet_init")
+            expect(await host.exists("fleet-missing-check")).toBe(true)
+        })
+
+        it("reloads the board through Check again after the project is initialized", async () => {
+            // Arrange
+            await host.navigate(`${server.url}/?state=missing`)
+            await host.waitForKey("host-command-open")
+            await host.clickKey("host-command-open")
+            await host.waitForKey("fleet-missing-check")
+            await host.evaluate("globalThis.__fleetMissingReady = true")
+
+            // Act
+            await host.clickKey("fleet-missing-check")
+
+            // Assert
+            await host.waitForKey("fleet-columns")
+            expect(await waitForMissing(host, "fleet-missing")).toBe(true)
+        })
+
+        it("sends the routed project directory to every board RPC", async () => {
+            // Arrange
+            server.clearRpcCalls()
+            const directory = "/workspace/other-project"
+
+            // Act
+            await openPanel(host, `${server.url}/?directory=${encodeURIComponent(directory)}`)
+
+            // Assert
+            const calls = server.rpcCalls()
+            expect(calls.length).toBeGreaterThan(0)
+            expect(calls.every((call) => call.directory === directory)).toBe(true)
+            expect(calls.some((call) => call.inner === "ensure")).toBe(true)
+            expect(calls.some((call) => call.inner === "board_tasks")).toBe(true)
+        })
+
         it("rejects navigation when the browser GUI host reports an error", async () => {
             // Arrange
             const url = `${server.url}/?mode=error`

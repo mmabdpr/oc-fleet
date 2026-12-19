@@ -710,6 +710,56 @@ test("a timed-out read keeps a long request in flight instead of killing it", as
     client.stop()
 })
 
+test("ensure does not stop an engine that is busy with a long request", async (t) => {
+    // Arrange
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const child = new FakeChild()
+    const { client } = makeClient({
+        children: [child],
+        readTimeoutMs: 100,
+        longTimeoutMs: 5_000,
+        idleStopMs: 1_000_000,
+    })
+    const long = client.call("integrate")
+    await waitFor(() => child.writes.length === 1, "long request write")
+    const ensured = client.ensure()
+    await waitFor(() => child.writes.length === 2, "ensure ping write")
+
+    // Act
+    t.mock.timers.tick(100)
+    const failure = await ensured.catch((error: unknown) => error)
+
+    // Assert
+    assert.ok(failure instanceof Error)
+    assert.match(failure.message, /busy with a long request/)
+    assert.deepEqual(child.killSignals, [])
+    respond(child, { id: "req-1", result: { integrated: true } })
+    assert.deepEqual(await long, { integrated: true })
+    client.stop()
+})
+
+test("ensure defers a version restart while a long request is in flight", async () => {
+    // Arrange
+    const child = new FakeChild()
+    const { client } = makeClient({ children: [child], readTimeoutMs: 100, longTimeoutMs: 5_000 })
+    const long = client.call("integrate")
+    await waitFor(() => child.writes.length === 1, "long request write")
+    const ensured = client.ensure()
+    await waitFor(() => child.writes.length === 2, "ensure ping write")
+    respond(child, { id: "req-2", result: pingInfo({ version: "0.7.0" }) })
+
+    // Act
+    const failure = await ensured.catch((error: unknown) => error)
+
+    // Assert
+    assert.ok(failure instanceof Error)
+    assert.match(failure.message, /busy with a long request/)
+    assert.deepEqual(child.killSignals, [])
+    respond(child, { id: "req-1", result: { integrated: true } })
+    assert.deepEqual(await long, { integrated: true })
+    client.stop()
+})
+
 test("isEngineTimeout recognizes timeout errors by code and message", () => {
     // Arrange
     const coded = Object.assign(new Error("stopped"), { code: "engine_timeout" })
