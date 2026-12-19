@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure the published native prototype on the current host."""
+"""Measure the published native prototype inside the disposable VM runner."""
 
 import argparse
 import json
@@ -11,6 +11,9 @@ import subprocess
 import sys
 import tempfile
 import time
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import isolation_guard  # noqa: E402
 
 
 def wait_ready(path: pathlib.Path, process: subprocess.Popen, timeout: float = 15.0) -> dict:
@@ -184,6 +187,9 @@ def main() -> int:
     parser.add_argument("--output", required=True)
     parser.add_argument("--startup-runs", type=int, default=5)
     args = parser.parse_args()
+
+    if isolation_guard.main(["--surface", "measure.py"]) != 0:
+        return isolation_guard.EXIT_REFUSED
 
     app = pathlib.Path(args.app)
     root = pathlib.Path(args.root)

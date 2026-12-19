@@ -2,7 +2,9 @@
 # Build the read-only board app, seed a real demo SQLite board, launch the
 # native window in default and filtered/detail states, and verify the ready
 # signals plus decoded screenshot pixels. This is the documented true
-# external-boundary integration check for the native host adapter.
+# external-boundary integration check for the native host adapter. It is only
+# valid inside the disposable VM runner; the isolation guard refuses a host
+# invocation before any build or UI process starts.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -22,6 +24,8 @@ while [ "$#" -gt 0 ]; do
             ;;
     esac
 done
+
+python3 "$SCRIPT_DIR/isolation_guard.py" --surface "launch-check.sh"
 
 TEMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/board-prototype-launch.XXXXXX")"
 REFRESH_PID=""
