@@ -79,8 +79,8 @@ public sealed class LogStoreLayout : ILogStoreLayout
 
     /// <summary>
     /// Creates the store and segment directories and restricts them to the
-    /// current user. The writer calls this once before acquiring the store
-    /// lock; read paths never call it.
+    /// current user. The writer calls this once while holding the store lock;
+    /// read paths never call it.
     /// </summary>
     public void EnsureCreated()
     {

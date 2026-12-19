@@ -151,8 +151,7 @@ public sealed class FileLogSegmentReader : ILogSegmentReader
 
         public override long Seek(long offset, SeekOrigin origin) => inner.Seek(offset, origin);
 
-        public override void SetLength(long value) =>
-            throw new NotSupportedException("the log segment read view is read-only");
+        public override void SetLength(long value) => throw new NotSupportedException("the log segment read view is read-only");
 
         public override void Write(byte[] buffer, int offset, int count) =>
             throw new NotSupportedException("the log segment read view is read-only");

@@ -153,6 +153,12 @@ or active position; a published position is never reused.
 
 Rotation seals a segment when the next record would exceed 4 MiB, when the UTC
 receipt date changes, or when the segment has been idle for ten minutes.
+The writer's per-identity duplicate high-water is bounded to the retained
+segments and the current epoch. If retention deletes every segment that
+proves a sequence was committed, a replay of that sequence can be accepted
+again after a restart; logging delivery is best-effort and correctness never
+depends on replay suppression.
+
 Retention deletes sealed segments strictly oldest-first by first receipt time,
 then first position, then file name. Age over seven days, accounted bytes over
 224 MiB, sealed bytes over 96 MiB, and more than 24 sealed segments are

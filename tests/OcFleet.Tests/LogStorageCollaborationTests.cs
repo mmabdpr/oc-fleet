@@ -364,14 +364,23 @@ public sealed class LogStorageCollaborationTests
     }
 
     // Test kind: state-based unit test.
-    [Fact]
-    public void LayoutRejectsAnEmptyHomeOrRoot()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void LayoutRejectsAnEmptyHomeOrRoot(int invalidCase)
     {
-        // Act / Assert
-        Assert.Throws<ArgumentException>(
-            () => LogStoreLayout.ResolveRoot("", null, windows: false, macOS: false));
-        Assert.Throws<ArgumentException>(() => new LogStoreLayout(""));
-        Assert.Throws<ArgumentException>(() => new LogStoreLayout(" "));
+        // Act
+        var failure = Record.Exception(() => invalidCase switch
+        {
+            0 => LogStoreLayout.ResolveRoot("", null, windows: false, macOS: false),
+            1 => new LogStoreLayout(""),
+            2 => new LogStoreLayout(" "),
+            _ => throw new ArgumentOutOfRangeException(nameof(invalidCase)),
+        });
+
+        // Assert
+        Assert.IsType<ArgumentException>(failure);
     }
 
     // Test kind: state-based unit test. Directory creation is writer-only and

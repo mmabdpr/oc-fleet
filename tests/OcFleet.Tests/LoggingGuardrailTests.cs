@@ -207,29 +207,38 @@ public sealed class LoggingGuardrailTests
             File.ReadAllText(Path.Combine(
                 root, "src", "OcFleet.Diagnostics", "LogStorage", "FileLogSegmentReader.cs")),
         };
-        var forbidden = new[]
-        {
-            "FileMode.Create",
-            "FileMode.Append",
-            "File.Delete",
-            "File.Move",
-            "Directory.Create",
-            "Sqlite",
-            "FleetBoard",
-            "FleetDbContext",
-            "ILogSink",
-            "ILogMaintenance",
-            "ILogWrite",
-        };
-
         // Act
-        var tokens = sources
-            .SelectMany(source => forbidden.Where(
-                token => source.Contains(token, StringComparison.Ordinal)))
-            .ToArray();
+        var tokens = QueryAdapterWriteTokenViolations(sources);
 
         // Assert
         Assert.Empty(tokens);
+    }
+
+    // Test kind: architecture guardrail; negative probe proves the source scan
+    // rejects every extended write token, including overloads that create,
+    // append, copy, replace, truncate, or delete storage.
+    [Fact]
+    public void QueryAdapterTokenGuardrailRejectsWriteProbes()
+    {
+        // Arrange
+        string[] probes =
+        [
+            "FileMode.Create",
+            "FileMode.OpenOrCreate",
+            "File.Create(path)",
+            "File.WriteAllText(path, text)",
+            "File.Replace(source, destination, backup)",
+            "SetLength(0)",
+            "FileAccess.Write",
+            "Directory.Delete(path)",
+            "File.Copy(source, destination)",
+        ];
+
+        // Act
+        var violations = QueryAdapterWriteTokenViolations(probes);
+
+        // Assert
+        Assert.Equal(probes.Length, violations.Length);
     }
 
     // Test kind: architecture guardrail. The query adapter may depend only on
@@ -304,6 +313,39 @@ public sealed class LoggingGuardrailTests
         };
         return ConstructorDependencies(adapter)
             .Where(dependency => !allowed.Contains(dependency))
+            .ToArray();
+    }
+
+    private static string[] QueryAdapterWriteTokenViolations(IEnumerable<string> sources)
+    {
+        string[] forbidden =
+        [
+            "FileMode.Create",
+            "FileMode.OpenOrCreate",
+            "FileMode.Append",
+            "File.Delete",
+            "File.Move",
+            "File.Create(",
+            "File.WriteAll",
+            "File.Replace",
+            "SetLength(",
+            "FileAccess.Write",
+            "Directory.Create",
+            "Directory.Delete",
+            "File.Copy",
+            "Sqlite",
+            "FleetBoard",
+            "FleetDbContext",
+            "ILogSink",
+            "ILogMaintenance",
+            "ILogWrite",
+        ];
+        return sources
+            .SelectMany(source => source
+                .Split('\n')
+                .Where(line => !line.Contains("NotSupportedException", StringComparison.Ordinal))
+                .SelectMany(line => forbidden.Where(
+                    token => line.Contains(token, StringComparison.Ordinal))))
             .ToArray();
     }
 

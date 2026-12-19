@@ -54,24 +54,42 @@ public sealed class LogStoragePlannerTests
     }
 
     // Test kind: state-based unit test.
-    [Fact]
-    public void RetentionPolicyDefaultsEncodeTheApprovedBudget()
+    [Theory]
+    [InlineData("segment", 4L * 1024 * 1024)]
+    [InlineData("identities", 32L)]
+    [InlineData("active-bytes", 128L * 1024 * 1024)]
+    [InlineData("sealed-segments", 24L)]
+    [InlineData("sealed-bytes", 96L * 1024 * 1024)]
+    [InlineData("accounted-bytes", 224L * 1024 * 1024)]
+    [InlineData("headroom", 32L * 1024 * 1024)]
+    [InlineData("hard-cap", 256L * 1024 * 1024)]
+    [InlineData("max-age-ticks", TimeSpan.TicksPerDay * 7)]
+    [InlineData("stale-ticks", TimeSpan.TicksPerMinute * 10)]
+    [InlineData("page-max", 500L)]
+    public void RetentionPolicyDefaultsEncodeTheApprovedBudget(string property, long expected)
     {
         // Arrange
         var policy = LogRetentionPolicy.Default;
 
-        // Act / Assert
-        Assert.Equal(4 * 1024 * 1024, policy.MaxSegmentBytes);
-        Assert.Equal(32, policy.MaxActiveIdentities);
-        Assert.Equal(128L * 1024 * 1024, policy.MaxActiveBytes);
-        Assert.Equal(24, policy.MaxSealedSegments);
-        Assert.Equal(96L * 1024 * 1024, policy.MaxSealedBytes);
-        Assert.Equal(224L * 1024 * 1024, policy.MaxAccountedBytes);
-        Assert.Equal(32L * 1024 * 1024, policy.TransientHeadroomBytes);
-        Assert.Equal(256L * 1024 * 1024, policy.HardStoreCapBytes);
-        Assert.Equal(TimeSpan.FromDays(7), policy.MaxAge);
-        Assert.Equal(TimeSpan.FromMinutes(10), policy.StaleSealAge);
-        Assert.Equal(500, policy.QueryPageMax);
+        // Act
+        var actual = property switch
+        {
+            "segment" => policy.MaxSegmentBytes,
+            "identities" => policy.MaxActiveIdentities,
+            "active-bytes" => policy.MaxActiveBytes,
+            "sealed-segments" => policy.MaxSealedSegments,
+            "sealed-bytes" => policy.MaxSealedBytes,
+            "accounted-bytes" => policy.MaxAccountedBytes,
+            "headroom" => policy.TransientHeadroomBytes,
+            "hard-cap" => policy.HardStoreCapBytes,
+            "max-age-ticks" => policy.MaxAge.Ticks,
+            "stale-ticks" => policy.StaleSealAge.Ticks,
+            "page-max" => policy.QueryPageMax,
+            _ => throw new ArgumentOutOfRangeException(nameof(property)),
+        };
+
+        // Assert
+        Assert.Equal(expected, actual);
     }
 
     // Test kind: state-based unit test.
@@ -571,62 +589,85 @@ public sealed class LogStoragePlannerTests
     }
 
     // Test kind: state-based unit test.
-    [Fact]
-    public void RotationRejectsNegativeSizes()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void RotationRejectsNegativeSizes(bool activeNegative)
     {
         // Arrange
         var policy = LogStorageFixtures.Policy();
 
-        // Act / Assert
-        Assert.Throws<ArgumentOutOfRangeException>(
-            () => JsonlSegmentPlanner.ShouldRotate(-1, 1, LogStorageFixtures.Start, LogStorageFixtures.Start, policy));
-        Assert.Throws<ArgumentOutOfRangeException>(
-            () => JsonlSegmentPlanner.ShouldRotate(1, -1, LogStorageFixtures.Start, LogStorageFixtures.Start, policy));
+        // Act
+        var failure = Record.Exception(() => JsonlSegmentPlanner.ShouldRotate(
+            activeNegative ? -1 : 1,
+            activeNegative ? 1 : -1,
+            LogStorageFixtures.Start,
+            LogStorageFixtures.Start,
+            policy));
+
+        // Assert
+        Assert.IsType<ArgumentOutOfRangeException>(failure);
     }
 
     // Test kind: state-based unit test.
-    [Fact]
-    public void PruningSkipsASegmentWithoutAMapOrRecords()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void PruningSkipsASegmentWithoutAMapOrRecords(bool empty)
     {
         // Arrange
         var filter = new LogFilter();
-        var empty = Meta(records: 0, runs: [], firstPosition: 0, lastPosition: 0);
-        var corrupt = Meta(records: 2, runs: [new LogPositionRun(1, 1)], firstPosition: 1, lastPosition: 1);
+        var meta = empty
+            ? Meta(records: 0, runs: [], firstPosition: 0, lastPosition: 0)
+            : Meta(records: 2, runs: [new LogPositionRun(1, 1)], firstPosition: 1, lastPosition: 1);
 
-        // Act / Assert
-        Assert.False(JsonlSegmentPlanner.MayContain(empty, filter));
-        Assert.False(JsonlSegmentPlanner.MayContain(corrupt, filter));
+        // Act
+        var keep = JsonlSegmentPlanner.MayContain(meta, filter);
+
+        // Assert
+        Assert.False(keep);
     }
 
     // Test kind: state-based unit test.
-    [Fact]
-    public void PruningAppliesLevelSubsystemTimeAndCorrelationBounds()
+    [Theory]
+    [InlineData("minimum-fatal", false)]
+    [InlineData("minimum-info", true)]
+    [InlineData("subsystem-board", false)]
+    [InlineData("subsystem-logging", true)]
+    [InlineData("correlation-b", false)]
+    [InlineData("correlation-a", true)]
+    [InlineData("since", false)]
+    [InlineData("until", false)]
+    [InlineData("range", true)]
+    public void PruningAppliesLevelSubsystemTimeAndCorrelationBounds(
+        string filterCase,
+        bool expected)
     {
         // Arrange
         var meta = RichMeta();
         var bloom = JsonlSegmentPlanner.BuildBloom([LogStorageFixtures.CorrelationA]);
         meta = meta with { CorrelationBloom = bloom };
+        var filter = filterCase switch
+        {
+            "minimum-fatal" => new LogFilter(MinimumLevel: LogLevel.Fatal),
+            "minimum-info" => new LogFilter(MinimumLevel: LogLevel.Info),
+            "subsystem-board" => new LogFilter(Subsystem: LogSubsystem.Board),
+            "subsystem-logging" => new LogFilter(Subsystem: LogSubsystem.Logging),
+            "correlation-b" => new LogFilter(CorrelationId: LogStorageFixtures.CorrelationB),
+            "correlation-a" => new LogFilter(CorrelationId: LogStorageFixtures.CorrelationA),
+            "since" => new LogFilter(Since: LogStorageFixtures.Start.AddHours(1)),
+            "until" => new LogFilter(Until: LogStorageFixtures.Start.AddHours(-1)),
+            "range" => new LogFilter(
+                Since: LogStorageFixtures.Start,
+                Until: LogStorageFixtures.Start.AddMinutes(1)),
+            _ => throw new ArgumentOutOfRangeException(nameof(filterCase)),
+        };
 
-        // Act / Assert
-        Assert.False(JsonlSegmentPlanner.MayContain(meta, new LogFilter(MinimumLevel: LogLevel.Fatal)));
-        Assert.True(JsonlSegmentPlanner.MayContain(meta, new LogFilter(MinimumLevel: LogLevel.Info)));
-        Assert.False(JsonlSegmentPlanner.MayContain(meta, new LogFilter(Subsystem: LogSubsystem.Board)));
-        Assert.True(JsonlSegmentPlanner.MayContain(meta, new LogFilter(Subsystem: LogSubsystem.Logging)));
-        Assert.False(JsonlSegmentPlanner.MayContain(
-            meta,
-            new LogFilter(CorrelationId: LogStorageFixtures.CorrelationB)));
-        Assert.True(JsonlSegmentPlanner.MayContain(
-            meta,
-            new LogFilter(CorrelationId: LogStorageFixtures.CorrelationA)));
-        Assert.False(JsonlSegmentPlanner.MayContain(
-            meta,
-            new LogFilter(Since: LogStorageFixtures.Start.AddHours(1))));
-        Assert.False(JsonlSegmentPlanner.MayContain(
-            meta,
-            new LogFilter(Until: LogStorageFixtures.Start.AddHours(-1))));
-        Assert.True(JsonlSegmentPlanner.MayContain(
-            meta,
-            new LogFilter(Since: LogStorageFixtures.Start, Until: LogStorageFixtures.Start.AddMinutes(1))));
+        // Act
+        var keep = JsonlSegmentPlanner.MayContain(meta, filter);
+
+        // Assert
+        Assert.Equal(expected, keep);
     }
 
     // Test kind: state-based unit test.
@@ -648,16 +689,24 @@ public sealed class LogStoragePlannerTests
     }
 
     // Test kind: state-based unit test.
-    [Fact]
-    public void BloomFindsIncludedCorrelationsAndRejectsEmptyBits()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void BloomFindsIncludedCorrelationsAndRejectsEmptyBits(bool included)
     {
         // Arrange
-        var bloom = JsonlSegmentPlanner.BuildBloom([LogStorageFixtures.CorrelationA]);
-        var empty = JsonlSegmentPlanner.BuildBloom([]);
+        var bloom = included
+            ? JsonlSegmentPlanner.BuildBloom([LogStorageFixtures.CorrelationA])
+            : JsonlSegmentPlanner.BuildBloom([]);
+        var correlation = included
+            ? LogStorageFixtures.CorrelationA
+            : LogStorageFixtures.CorrelationB;
 
-        // Act / Assert
-        Assert.True(JsonlSegmentPlanner.BloomMayContain(bloom, LogStorageFixtures.CorrelationA));
-        Assert.False(JsonlSegmentPlanner.BloomMayContain(empty, LogStorageFixtures.CorrelationB));
+        // Act
+        var mayContain = JsonlSegmentPlanner.BloomMayContain(bloom, correlation);
+
+        // Assert
+        Assert.Equal(included, mayContain);
     }
 
     // Test kind: state-based unit test.
@@ -678,21 +727,28 @@ public sealed class LogStoragePlannerTests
     }
 
     // Test kind: state-based unit test.
-    [Fact]
-    public void InvalidBase64OrShortBloomDegradesToScan()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void InvalidBase64OrShortBloomDegradesToScan(bool badBase64)
     {
         // Arrange
-        var badBase64 = new CorrelationBloom(64, 2, "base64", "not-base64!");
-        var shortBits = new CorrelationBloom(1024, 2, "base64", "AAAA");
+        var bloom = badBase64
+            ? new CorrelationBloom(64, 2, "base64", "not-base64!")
+            : new CorrelationBloom(1024, 2, "base64", "AAAA");
 
-        // Act / Assert
-        Assert.True(JsonlSegmentPlanner.BloomMayContain(badBase64, LogStorageFixtures.CorrelationA));
-        Assert.True(JsonlSegmentPlanner.BloomMayContain(shortBits, LogStorageFixtures.CorrelationA));
+        // Act
+        var mayContain = JsonlSegmentPlanner.BloomMayContain(
+            bloom,
+            LogStorageFixtures.CorrelationA);
+
+        // Assert
+        Assert.True(mayContain);
     }
 
     // Test kind: state-based unit test.
     [Fact]
-    public void AddToBloomSetsBitsAndRejectsAnEmptyArray()
+    public void AddToBloomSetsBits()
     {
         // Arrange
         var bits = new byte[8192];
@@ -704,7 +760,17 @@ public sealed class LogStoragePlannerTests
         // Assert
         Assert.Contains(bits, value => value != 0);
         Assert.True(JsonlSegmentPlanner.BloomMayContain(bloom, LogStorageFixtures.CorrelationA));
-        Assert.Throws<ArgumentException>(() => JsonlSegmentPlanner.AddToBloom([], "x"));
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void AddToBloomRejectsAnEmptyArray()
+    {
+        // Act
+        var failure = Record.Exception(() => JsonlSegmentPlanner.AddToBloom([], "x"));
+
+        // Assert
+        Assert.IsType<ArgumentException>(failure);
     }
 
     // Test kind: state-based unit test.

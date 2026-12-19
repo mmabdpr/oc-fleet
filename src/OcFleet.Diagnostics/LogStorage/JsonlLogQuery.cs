@@ -87,6 +87,9 @@ public sealed class JsonlLogQuery : ILogQuery
         var after = cursor?.Position ?? 0;
         if (cursor is { } supplied)
         {
+            // A cursor with no epoch is a compatibility cursor: it keeps the
+            // bare-long position semantics (floor and watermark checks only).
+            // Every cursor produced by this adapter carries the store epoch.
             if (supplied.StoreEpoch is { Length: > 0 } cursorEpoch
                 && !string.Equals(cursorEpoch, state.Epoch, StringComparison.Ordinal))
             {

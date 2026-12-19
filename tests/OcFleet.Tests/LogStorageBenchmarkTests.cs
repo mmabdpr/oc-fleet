@@ -66,6 +66,7 @@ public sealed class LogStorageBenchmarkTests(ITestOutputHelper output)
             // Assert
             output.WriteLine($"append: {rate:F0} records/s over {records.Length} records");
             Assert.True(rate >= 2_000, $"append throughput {rate:F0} records/s");
+            Assert.Equal(records.Length, sink.PublishedThrough);
         }
         finally
         {

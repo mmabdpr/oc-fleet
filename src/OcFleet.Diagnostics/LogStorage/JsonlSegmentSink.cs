@@ -55,8 +55,29 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
         this.leases = leases ?? new LogStoreLeases();
         windows = layout is LogStoreLayout concrete && concrete.Windows;
         this.lockLease = lockLease ?? LogStoreLock.Acquire(layout);
-        PrepareDirectories();
-        Recover();
+        try
+        {
+            PrepareDirectories();
+            Recover();
+        }
+        catch (Exception)
+        {
+            DisposeAfterConstructionFailure();
+            throw;
+        }
+    }
+
+    private void DisposeAfterConstructionFailure()
+    {
+        foreach (var segment in active.Values)
+        {
+            segment.Stream.Dispose();
+        }
+
+        active.Clear();
+        lockLease.Dispose();
+        gate.Dispose();
+        disposed = true;
     }
 
     public long PublishedThrough => Volatile.Read(ref publishedThrough);
@@ -553,12 +574,16 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
         };
         var tempPath = sealedMetaPath + ".tmp";
         WriteFileDurable(tempPath, JsonlSegmentMeta.Serialize(sealedMeta));
-        var renamed = false;
+        var dataRenamed = false;
         try
         {
-            File.Move(openPath, sealedPath, overwrite: true);
-            renamed = true;
+            // Publish the sealed metadata before the data rename. A query that
+            // lists the open file in this window still sees its active prefix;
+            // a crash before the data rename leaves only an orphan meta that
+            // recovery sweeps.
             File.Move(tempPath, sealedMetaPath, overwrite: true);
+            File.Move(openPath, sealedPath, overwrite: true);
+            dataRenamed = true;
             if (File.Exists(openMetaPath))
             {
                 File.Delete(openMetaPath);
@@ -568,7 +593,7 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
         }
         catch (Exception)
         {
-            if (renamed)
+            if (dataRenamed)
             {
                 active.Remove(identity);
                 segment.Stream.Dispose();
@@ -576,6 +601,7 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
             }
             else
             {
+                TryDelete(sealedMetaPath);
                 TryDelete(tempPath);
             }
 
@@ -1229,6 +1255,7 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
         RecoverSealPairs();
         RecoverActiveSegments();
         NarrowSealedSegmentsToWatermark();
+        SweepOrphanMetaFiles();
         RecoverDedupe();
         var metas = new List<LogSegmentMeta?>();
         foreach (var path in SegmentFiles())
@@ -1481,6 +1508,24 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
             WriteFileDurable(metaPath, JsonlSegmentMeta.Serialize(narrowed));
             TruncateFile(path, scanned.Bytes);
             LogStoreDurability.FsyncDirectory(layout.SegmentsDirectory, windows);
+        }
+    }
+
+    /// <summary>
+    /// Removes a sidecar whose data file no longer exists. Retention deletes
+    /// data before metadata, and the seal publishes metadata before renaming
+    /// the data, so a crash can leave only an orphan sidecar.
+    /// </summary>
+    private void SweepOrphanMetaFiles()
+    {
+        foreach (var metaPath in Directory.GetFiles(layout.SegmentsDirectory, "*.meta.json"))
+        {
+            var name = Path.GetFileName(metaPath);
+            var dataName = name[..^".meta.json".Length];
+            if (!File.Exists(Path.Combine(layout.SegmentsDirectory, dataName)))
+            {
+                TryDelete(metaPath);
+            }
         }
     }
 

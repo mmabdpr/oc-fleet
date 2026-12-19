@@ -32,6 +32,12 @@ public sealed class LogStoreLock : ILogStoreLock
     {
         ArgumentNullException.ThrowIfNull(layout);
         Directory.CreateDirectory(Path.GetDirectoryName(layout.LockPath)!);
+        var concrete = layout as LogStoreLayout;
+        if (concrete is not null)
+        {
+            LogStoreLayout.SetOwnerOnly(layout.Root, concrete.Windows, directory: true);
+        }
+
         FileStream opened;
         try
         {
@@ -50,10 +56,7 @@ public sealed class LogStoreLock : ILogStoreLock
                 exception);
         }
 
-        if (layout is LogStoreLayout concrete)
-        {
-            concrete.RestrictFile(layout.LockPath);
-        }
+        concrete?.RestrictFile(layout.LockPath);
 
         return new LogStoreLock(layout.LockPath, opened);
     }
