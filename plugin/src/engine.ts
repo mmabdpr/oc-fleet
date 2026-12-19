@@ -189,17 +189,6 @@ export class EngineTimeoutError extends Error {
     }
 }
 
-export function isEngineTimeout(error: unknown): error is EngineTimeoutError {
-    if (typeof error !== "object" || error === null) {
-        return false
-    }
-    const value = error as { code?: unknown; message?: unknown }
-    return (
-        value.code === "engine_timeout" ||
-        (typeof value.message === "string" && value.message.includes("oc-fleet engine timed out on"))
-    )
-}
-
 function formatDeadline(timeoutMs: number): string {
     return timeoutMs >= 1_000 ? `${Math.round(timeoutMs / 1_000)}s` : `${timeoutMs}ms`
 }
