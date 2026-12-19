@@ -3,15 +3,19 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import pathlib
 import sys
 import tarfile
 import tempfile
+import types
 import unittest
+import unittest.mock
 import zipfile
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
@@ -116,6 +120,16 @@ class PackageNamingTests(unittest.TestCase):
         # Assert
         self.assertIsNotNone(raised)
         self.assertIn("unsupported runtime identifier", str(raised))
+
+    def test_parse_rids_accepts_the_current_host_target(self) -> None:
+        # Arrange
+        expected = board_package.host_rid()
+
+        # Act
+        rids = board_package.parse_rids("host")
+
+        # Assert
+        self.assertEqual(rids, [expected])
 
     def test_host_rid_maps_supported_hosts(self) -> None:
         # Arrange
@@ -511,6 +525,106 @@ class ManifestTests(unittest.TestCase):
             # Assert
             self.assertIsNotNone(raised)
             self.assertIn("expected", str(raised))
+
+
+class SmokeIsolationTests(unittest.TestCase):
+    """Contract tests for the packaged smoke launch's fail-closed guard."""
+
+    def test_require_isolated_launch_accepts_a_zero_verdict(self) -> None:
+        # Arrange
+        calls: list[tuple[list[str], bool]] = []
+
+        def run(argv: list[str], *, check: bool) -> types.SimpleNamespace:
+            calls.append((argv, check))
+            return types.SimpleNamespace(returncode=0)
+
+        # Act
+        board_package.require_isolated_launch("packaged smoke launch", run=run)
+
+        # Assert
+        self.assertEqual(
+            calls,
+            [
+                (
+                    [
+                        sys.executable,
+                        str(board_package.ISOLATION_GUARD_PATH),
+                        "--surface",
+                        "packaged smoke launch",
+                    ],
+                    False,
+                )
+            ],
+        )
+
+    def test_require_isolated_launch_rejects_a_nonzero_verdict(self) -> None:
+        # Arrange
+        def run(argv: list[str], *, check: bool) -> types.SimpleNamespace:
+            return types.SimpleNamespace(returncode=3)
+
+        # Act
+        try:
+            board_package.require_isolated_launch("packaged smoke launch", run=run)
+        except board_package.PackageError as error:
+            raised = error
+        else:
+            raised = None
+
+        # Assert
+        self.assertIsNotNone(raised)
+        self.assertIn("requires the disposable VM runner", str(raised))
+
+    def test_smoke_launch_checks_isolation_before_reading_the_package(self) -> None:
+        # Arrange
+        surfaces: list[str] = []
+
+        def reject(surface: str) -> None:
+            surfaces.append(surface)
+            raise board_package.PackageError("isolation required")
+
+        # Act
+        try:
+            board_package.smoke_launch(
+                pathlib.Path("/nonexistent-board-package"),
+                "1.2.3",
+                require_isolation=reject,
+            )
+        except board_package.PackageError as error:
+            raised = error
+        else:
+            raised = None
+
+        # Assert
+        self.assertIsNotNone(raised)
+        self.assertEqual(surfaces, ["packaged smoke launch"])
+
+
+    def test_main_refuses_a_smoke_launch_before_packaging(self) -> None:
+        # Arrange
+        stderr = io.StringIO()
+
+        def refuse(surface: str) -> None:
+            raise board_package.PackageError(
+                f"{surface} requires the disposable VM runner"
+            )
+
+        with tempfile.TemporaryDirectory() as temp:
+            output_dir = pathlib.Path(temp, "packages")
+            with unittest.mock.patch.object(
+                board_package, "require_isolated_launch", refuse
+            ), contextlib.redirect_stderr(stderr):
+                # Act
+                exit_code = board_package.main(
+                    ["--smoke", "--version", "1.2.3", "--output-dir", str(output_dir)]
+                )
+
+            # Assert
+            self.assertEqual(exit_code, 1)
+            self.assertIn(
+                "packaged smoke launch requires the disposable VM runner",
+                stderr.getvalue(),
+            )
+            self.assertFalse(output_dir.exists())
 
 
 class CommitMetadataTests(unittest.TestCase):

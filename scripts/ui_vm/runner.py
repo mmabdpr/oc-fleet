@@ -135,7 +135,11 @@ class UiVmRunner:
             for index, suite in enumerate((*config.setup_suites, *config.test_suites)):
                 self._log(f"running {suite.name}: {' '.join(suite.argv)}")
                 try:
-                    result = self._driver.exec(suite.argv, cwd=f"{repo}/plugin", env=guest_ui_env(run_id))
+                    result = self._driver.exec(
+                        suite.argv,
+                        cwd=self._suite_workdir(repo, suite),
+                        env=guest_ui_env(run_id),
+                    )
                 except CommandFailure as failure:
                     self._record_command(evidence_root, index, suite, failure.result)
                     raise
@@ -322,8 +326,12 @@ class UiVmRunner:
     def _safe_relative(relative: str) -> PurePosixPath:
         path = PurePosixPath(relative)
         if path.is_absolute() or ".." in path.parts:
-            raise UiVmError(f"artifact path must stay under the guest workspace: {relative}")
+            raise UiVmError(f"path must stay under the guest workspace: {relative}")
         return path
+
+    def _suite_workdir(self, repo: str, suite: Suite) -> str:
+        """Resolve one suite's repository-relative working directory."""
+        return str(PurePosixPath(repo) / self._safe_relative(suite.cwd))
 
     def _write_log(self, root: Path) -> None:
         try:

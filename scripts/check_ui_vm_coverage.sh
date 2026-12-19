@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Enforce 100% statement and branch coverage for the isolated UI-test VM runner.
+# Enforce 100% statement and branch coverage for the isolated UI-test VM runner
+# and the board app's fail-closed VM isolation guard.
 #
-# The measured source set is declared explicitly. Coverage only measures files
+# The measured source sets are declared explicitly. Coverage only measures files
 # that were imported, so a module that no test imports would silently drop out
-# of the denominator; the declared set is checked against the report and a
+# of the denominator; each declared set is checked against its report and a
 # missing file fails the gate. The pinned coverage dependency is validated
 # before an existing environment is reused, and a partially installed
 # environment is repaired on the next run instead of being trusted.
@@ -78,3 +79,31 @@ for source in "${expected_sources[@]}"; do
         exit 1
     fi
 done
+
+# The board app's launch paths are guarded by isolation_guard.py. Its tests run
+# here so the guard's fail-closed policy, transport, and launch contracts are
+# enforced by the same pinned-coverage gate, not only by manual invocation.
+guard_source="apps/board-prototype/scripts/isolation_guard.py"
+guard_test="apps/board-prototype/scripts/test_isolation_guard.py"
+for source in "$guard_source" "$guard_test"; do
+    if [[ ! -f "$source" ]]; then
+        echo "missing expected coverage source: $source" >&2
+        exit 1
+    fi
+done
+
+guard_coverage_file="${BOARD_GUARD_COVERAGE_FILE:-$root/artifacts/board-guard.coverage}"
+mkdir -p "$(dirname "$guard_coverage_file")"
+
+COVERAGE_FILE="$guard_coverage_file" "$python" -m coverage run --branch \
+    --include="$guard_source" \
+    "$guard_test"
+
+guard_report="$(COVERAGE_FILE="$guard_coverage_file" "$python" -m coverage report --show-missing --include="$guard_source")"
+printf '%s\n' "$guard_report"
+COVERAGE_FILE="$guard_coverage_file" "$python" -m coverage report --fail-under=100 --include="$guard_source" >/dev/null
+
+if ! grep -qE "^${guard_source//./\\.}[[:space:]]" <<<"$guard_report"; then
+    echo "coverage report is missing expected source: $guard_source" >&2
+    exit 1
+fi

@@ -63,10 +63,16 @@ class DriverStatus:
 
 @dataclass(frozen=True)
 class Suite:
-    """One command sequence the runner executes inside the guest."""
+    """One command sequence the runner executes inside the guest.
+
+    ``cwd`` is a repository-relative directory. It defaults to ``plugin`` for
+    the JavaScript UI suites; other gates pass ``.`` to run from the copied
+    worktree root.
+    """
 
     name: str
     argv: tuple[str, ...]
+    cwd: str = "plugin"
 
 
 @dataclass(frozen=True)
