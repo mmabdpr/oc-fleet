@@ -6,6 +6,7 @@ import test from "node:test"
 import { ENGINE_PROTOCOL, ENGINE_VERSION } from "../src/engine.ts"
 import {
     LOOP_PARENT_KEY,
+    LOOP_SESSION_KEY,
     LOOP_TITLE,
     loopModelMarkerKey,
     loopParentKey,
@@ -745,6 +746,34 @@ test("fleet_models keeps reporting a mismatch when the marker cannot be read", a
     }
 })
 
+// Collaboration test: status reads the routing fingerprint through the storage
+// port; an unreadable fingerprint is treated as unknown while the live session
+// model still drives the report.
+test("fleet_models keeps reporting the live model when the routing fingerprint cannot be read", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        h.storage.values.set(loopSessionKey(ROOT), "ses_live")
+        h.behavior.get = async (sessionID) =>
+            sessionID === "ses_live" ? loopInfo("ses_live", { model: STALE_LOOP_MODEL }) : sessionInfo(sessionID)
+        h.behavior.storageGet = async (key) => {
+            if (key === loopRoutingMarkerKey(ROOT)) throw new Error("routing storage unavailable")
+            return h.storage.values.get(key)
+        }
+
+        // Act
+        const result = await h.tool("fleet_models").execute({}, { sessionID: PARENT })
+
+        // Assert
+        const status = JSON.parse(result.content) as Record<string, unknown>
+        assert.equal(status.state, "mismatch")
+        assert.equal(status.routing_matches, undefined)
+        assert.deepEqual(status.current_model, STALE_LOOP_MODEL)
+    } finally {
+        h.runCleanup()
+    }
+})
+
 // Collaboration test: recovery prefers an in-place retarget through the owned
 // host session model capability and never creates a replacement.
 test("fleet_model_recover retargets the live loop in place when the host supports it", async () => {
@@ -958,6 +987,8 @@ test("fleet_model_recover reports reload_required when agent models cannot be ap
     }
 })
 
+// Collaboration test: the command shares the read-only status ports and the
+// tracking write port; an already-correct loop produces no session mutation.
 test("fleet_model_recover is a no-op when the live loop already matches", async () => {
     // Arrange
     const h = await loopModelHarness()
@@ -1151,7 +1182,9 @@ test("fleet_model_recover is single-flight across plugin instances sharing a pro
         const busy = JSON.parse(busyResult.content) as Record<string, unknown>
         assert.equal(busy.ok, false)
         assert.equal(busy.action, "busy")
-        assert.match(String(busy.next_step), /Another Fleet instance/)
+        assert.match(String(busy.next_step), /Fleet loop operation/)
+        assert.doesNotMatch(String(busy.next_step), /instance|recovering/)
+        assert.doesNotMatch(String(busy.error), /recovery is already in progress/)
         const recovered = JSON.parse(firstResult.content) as Record<string, unknown>
         assert.equal(recovered.action, "recreated")
         assert.equal(first.sessionCalls.create.length, 1)
@@ -1232,6 +1265,76 @@ test("fleet_model_recover waits for this instance's compaction instead of report
         assert.equal(recovery.action, "noop")
         assert.notEqual(recovery.action, "busy")
         assert.deepEqual(h.sessionCalls.compact, ["ses_live"])
+    } finally {
+        h.runCleanup()
+        await h.flush()
+    }
+})
+
+// Collaboration test: a lease held by another operation, such as a remote
+// compaction, produces a neutral busy result instead of naming a recovery that
+// is not running.
+test("fleet_model_recover reports a neutral busy result when another operation holds the lease", async () => {
+    // Arrange
+    const lease = memoryMaintenanceLease()
+    const h = await loopModelHarness({ lease })
+    try {
+        lease.tryAcquire(ROOT, "other-operation")
+        h.storage.values.set(loopSessionKey(ROOT), "ses_live")
+        h.behavior.get = async (sessionID) =>
+            sessionID === "ses_live" ? loopInfo("ses_live", { model: STALE_LOOP_MODEL }) : sessionInfo(sessionID)
+
+        // Act
+        const result = await h.tool("fleet_model_recover").execute({}, { sessionID: PARENT })
+
+        // Assert
+        const busy = JSON.parse(result.content) as Record<string, unknown>
+        assert.equal(busy.action, "busy")
+        assert.match(String(busy.next_step), /Fleet loop operation/)
+        assert.doesNotMatch(String(busy.next_step), /instance|recovering/)
+        assert.doesNotMatch(String(busy.error), /recovery/)
+        assert.deepEqual(h.sessionCalls.create, [])
+    } finally {
+        h.runCleanup()
+    }
+})
+
+// Collaboration test: duplicate recovery calls that arrive while this
+// instance's compaction holds the lease share the registered in-flight promise
+// instead of racing for the lease after the wait.
+test("fleet_model_recover duplicates during a local compaction share one recovery", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        h.setEngine("loop_ticker", (params) => (params.action === "claim" ? false : undefined))
+        h.setEngine("loop_status", () => ({ paused: true, context_limit: 350_000 }))
+        h.setEngine("loop_decision", () => ({ action: "compact", reason: "context is full" }))
+        h.storage.values.set(loopSessionKey(ROOT), "ses_live")
+        h.behavior.get = async (sessionID) =>
+            sessionID === "ses_live" ? loopInfo("ses_live", { model: CONFIGURED_LOOP_MODEL }) : sessionInfo(sessionID)
+        h.behavior.context = async () => [{ type: "assistant", text: "", tokens: { input: 350_000 } }]
+        const compacting = deferred<void>()
+        const releaseCompaction = deferred<void>()
+        h.behavior.compact = async () => {
+            compacting.resolve()
+            await releaseCompaction.promise
+        }
+        h.interval()
+        await compacting.promise
+
+        // Act
+        const first = h.tool("fleet_model_recover").execute({}, { sessionID: PARENT })
+        const second = h.tool("fleet_model_recover").execute({}, { sessionID: PARENT })
+        releaseCompaction.resolve()
+        const [firstResult, secondResult] = await Promise.all([first, second])
+
+        // Assert
+        const firstRecovery = JSON.parse(firstResult.content) as Record<string, unknown>
+        const secondRecovery = JSON.parse(secondResult.content) as Record<string, unknown>
+        assert.equal(firstRecovery.action, "noop")
+        assert.deepEqual(firstRecovery, secondRecovery)
+        assert.equal(h.sessionCalls.compact.length, 1)
+        assert.deepEqual(h.sessionCalls.create, [])
     } finally {
         h.runCleanup()
         await h.flush()
@@ -1335,6 +1438,39 @@ test("fleet_model_recover logs a fingerprint write failure during tracking and s
     }
 })
 
+// Collaboration test: recovery decides whether to persist a routing
+// fingerprint from the tracked session keys; unreadable keys are treated as
+// untracked and never fail a retarget that already succeeded.
+test("fleet_model_recover tolerates unreadable session tracking keys while recording routing", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        h.behavior.get = async (sessionID) =>
+            sessionID === "ses_created" ? loopInfo("ses_created", { model: STALE_LOOP_MODEL }) : sessionInfo(sessionID)
+        await h.handlers().tick({ root: ROOT })
+        h.host.session.setModel = async () => undefined
+        h.behavior.storageGet = async (key) => {
+            if (key === loopSessionKey(ROOT) || key === LOOP_SESSION_KEY) {
+                throw new Error("tracking storage unavailable")
+            }
+            return h.storage.values.get(key)
+        }
+
+        // Act
+        const result = await h.tool("fleet_model_recover").execute({}, { sessionID: PARENT })
+
+        // Assert
+        const recovery = JSON.parse(result.content) as Record<string, unknown>
+        assert.equal(recovery.action, "retargeted")
+        assert.equal(recovery.ok, true)
+        assert.equal(h.sessionCalls.create.length, 1)
+        assert.equal(h.storage.values.get(loopModelMarkerKey(ROOT)), serializeAppliedModel(CONFIGURED_LOOP_MODEL))
+    } finally {
+        h.runCleanup()
+        await h.flush()
+    }
+})
+
 // Collaboration test: a lease release failure is reported through the console
 // port and never changes a successful recovery result.
 test("fleet_model_recover logs a lease release failure without failing the recovery", async () => {
@@ -1361,6 +1497,69 @@ test("fleet_model_recover logs a lease release failure without failing the recov
         assert.equal(recovery.action, "noop")
         assert.equal(recovery.ok, true)
         assert.ok(h.logs.warn.some((line) => line.includes("cannot release the recovery lease")))
+    } finally {
+        h.runCleanup()
+    }
+})
+
+// Collaboration test: a workspace that first gets a loop after startup has no
+// startup-seeded routing entry, so loop creation records the applied
+// fingerprint through the storage port and later drift becomes visible.
+test("tick records the routing fingerprint for a secondary workspace loop", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    const secondary = "/secondary-repo"
+    try {
+        h.behavior.get = async (sessionID) => sessionInfo(sessionID, { location: { directory: secondary } })
+
+        // Act
+        const result = (await h.handlers().tick({ root: secondary, parent: PARENT })) as { started: boolean }
+
+        // Assert
+        assert.equal(result.started, true)
+        assert.equal(
+            h.storage.values.get(loopRoutingMarkerKey(secondary)),
+            routingFingerprint(resolveAgentModels(ROUTED_CONFIG)),
+        )
+    } finally {
+        h.runCleanup()
+        await h.flush()
+    }
+})
+
+// Collaboration test: status compares a secondary workspace's persisted
+// routing fingerprint with that workspace's configuration and reports drift.
+test("fleet_models reports routing drift in a secondary workspace", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    const secondary = "/secondary-repo"
+    const changed = {
+        ...resolveAgentModels(ROUTED_CONFIG),
+        worker: { providerID: "provider-x", id: "worker-model-v2" },
+    }
+    try {
+        h.behavior.get = async (sessionID) => {
+            if (sessionID === "ses_secondary") {
+                return sessionInfo("ses_secondary", { location: { directory: secondary } })
+            }
+            if (sessionID === "ses_loop") {
+                return loopInfo("ses_loop", { location: { directory: secondary }, model: CONFIGURED_LOOP_MODEL })
+            }
+            return sessionInfo(sessionID)
+        }
+        h.storage.values.set(loopSessionKey(secondary), "ses_loop")
+        h.storage.values.set(loopModelMarkerKey(secondary), serializeAppliedModel(CONFIGURED_LOOP_MODEL))
+        h.storage.values.set(loopRoutingMarkerKey(secondary), routingFingerprint(changed))
+
+        // Act
+        const result = await h.tool("fleet_models").execute({}, { sessionID: "ses_secondary" })
+
+        // Assert
+        const status = JSON.parse(result.content) as Record<string, unknown>
+        assert.equal(status.state, "config-changed")
+        assert.equal(status.source, "routing")
+        assert.equal(status.routing_matches, false)
+        assert.equal(status.session, "ses_loop")
     } finally {
         h.runCleanup()
     }
