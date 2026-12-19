@@ -16,8 +16,8 @@ jobs:
       contents: write
     env:
       # The tag validation runs the real UI JSX and coverage suites on this
-      # disposable hosted runner, so the guard needs the CI marker and a
-      # run-scoped attestation created below.
+      # disposable hosted runner, so the guard needs the CI marker and the
+      # live root-owned isolation channel started below.
       OC_FLEET_UI_ISOLATION: ci
       OC_FLEET_UI_ISOLATION_RUN: ${{ github.run_id }}
     steps:
@@ -48,24 +48,9 @@ jobs:
           cache: npm
           cache-dependency-path: plugin/package-lock.json
 
-      - name: Attest disposable CI isolation
-        run: |
-          node --input-type=module -e '
-          import { appendFileSync, mkdirSync, writeFileSync } from "node:fs"
-          import path from "node:path"
-          const directory = path.join(process.env.RUNNER_TEMP, "oc-fleet-ui-isolation")
-          const proof = path.join(directory, "proof.json")
-          mkdirSync(directory, { recursive: true })
-          writeFileSync(
-            proof,
-            JSON.stringify({
-              marker: "ci",
-              run: process.env.GITHUB_RUN_ID,
-              repo: process.env.GITHUB_WORKSPACE,
-            }),
-          )
-          appendFileSync(process.env.GITHUB_ENV, `OC_FLEET_UI_ISOLATION_PROOF=${proof}\n`)
-          '
+      - name: Start root-owned isolation channel
+        working-directory: .
+        run: bash scripts/start_ci_isolation_channel.sh
 
       - name: Restore locked dependencies
         run: |
