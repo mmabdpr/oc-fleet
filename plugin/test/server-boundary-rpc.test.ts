@@ -1579,6 +1579,32 @@ test("tick records the startup-applied routing fingerprint for a primary loop", 
     }
 })
 
+// Collaboration test: a session directory can differ from the canonical project
+// root, as in a symlinked checkout or a worktree-backed session. The startup
+// map has no entry for the session directory in that case, so loop creation
+// must reuse the fingerprint this instance applied instead of recording
+// nothing.
+test("tick records the startup-applied routing fingerprint when the session directory differs from the canonical root", async () => {
+    // Arrange
+    const canonicalRoot = "/canonical-repo"
+    const h = await harness({ canonical: canonicalRoot, config: ROUTED_CONFIG })
+    try {
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT, parent: PARENT })) as { started: boolean }
+
+        // Assert
+        assert.equal(result.started, true)
+        assert.equal(
+            h.storage.values.get(loopRoutingMarkerKey(ROOT)),
+            routingFingerprint(resolveAgentModels(ROUTED_CONFIG)),
+        )
+        assert.equal(h.storage.values.get(loopModelMarkerKey(ROOT)), serializeAppliedModel(CONFIGURED_LOOP_MODEL))
+    } finally {
+        h.runCleanup()
+        await h.flush()
+    }
+})
+
 // Collaboration test: a loop created by the tick carries the applied routing
 // fingerprint, so changing only a non-loop role is reported as config drift by
 // the read-only status query without running a recovery.

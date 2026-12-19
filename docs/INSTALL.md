@@ -345,6 +345,11 @@ installation matches the checkout.
 
 To make a plugin or engine fix active in the running fleet:
 
+A shared-code fix becomes active fleet-wide only through a new local release:
+rebuild and reinstall it, verify it, and reload or restart OpenCode. A running
+process keeps the code it loaded, so the development checkout, an edited
+installation, or a window-only reload never activates the fix.
+
 1. Run the installer from a clean checkout of the revision that contains the
    fix:
 
