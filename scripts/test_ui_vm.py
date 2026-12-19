@@ -1872,6 +1872,7 @@ class ParallelsDriverTests(TempMixin, unittest.TestCase):
             ok(),
         )
         driver._sleep = clock.sleep
+        driver._clock = clock.clock
 
         # Act
         with self.assertRaises(CommandFailure):
@@ -1881,8 +1882,34 @@ class ParallelsDriverTests(TempMixin, unittest.TestCase):
         self.assertEqual(clock.now, 1.0)
         self.assertEqual(commands_double.commands()[-1], ("prlctl", "delete", "new-id"))
 
+    def test_provision_reconciles_a_clone_that_becomes_visible_late(self) -> None:
+        # Arrange
+        created = b'[{"ID": "new-id", "Name": "ui-run"}]'
+        clock = FakeClock()
+        driver, commands_double = self.make_driver(
+            ok(PARALLELS_LISTING),
+            failed(stderr=b"clone timed out"),
+            ok(PARALLELS_LISTING),
+            ok(PARALLELS_LISTING),
+            ok(PARALLELS_LISTING),
+            ok(created),
+            ok(),
+        )
+        driver._sleep = clock.sleep
+        driver._clock = clock.clock
+        driver._clone_visibility_timeout_seconds = 5.0
+
+        # Act
+        with self.assertRaises(CommandFailure):
+            driver.provision()
+
+        # Assert
+        self.assertEqual(clock.now, 3.0)
+        self.assertEqual(commands_double.commands()[-1], ("prlctl", "delete", "new-id"))
+
     def test_provision_leaves_an_unlisted_clone_to_the_operator(self) -> None:
         # Arrange
+        clock = FakeClock()
         driver, commands_double = self.make_driver(
             ok(PARALLELS_LISTING),
             failed(stderr=b"clone timed out"),
@@ -1890,12 +1917,16 @@ class ParallelsDriverTests(TempMixin, unittest.TestCase):
             ok(PARALLELS_LISTING),
             ok(PARALLELS_LISTING),
         )
+        driver._sleep = clock.sleep
+        driver._clock = clock.clock
+        driver._clone_visibility_timeout_seconds = 2.0
 
         # Act
         with self.assertRaises(CommandFailure):
             driver.provision()
 
         # Assert
+        self.assertEqual(clock.now, 2.0)
         self.assertFalse(driver._provisioned)
         self.assertNotIn("delete", [command[1] for command in commands_double.commands()])
 
@@ -2056,18 +2087,21 @@ class ParallelsDriverTests(TempMixin, unittest.TestCase):
             ("prlctl", "exec", "ui-run", "--current-user", shlex.join(["sh", "-c", script])),
         )
 
-    def test_copy_in_reports_failure(self) -> None:
+    def test_copy_in_reports_failure_without_a_destination_side_effect(self) -> None:
         # Arrange
         directory = self.make_temp()
         (directory / "file.txt").write_text("payload", encoding="utf-8")
-        driver, _ = self.make_driver(failed())
+        destination = directory / "guest-repo"
+        driver, commands_double = self.make_driver(failed())
 
         # Act
         with self.assertRaises(CommandFailure):
-            driver.copy_in(directory, "/guest/repo")
+            driver.copy_in(directory, str(destination))
 
         # Assert
-        self.assertTrue(True)
+        self.assertEqual(len(commands_double.calls), 1)
+        self.assertFalse(destination.exists())
+        self.assertEqual((directory / "file.txt").read_text(encoding="utf-8"), "payload")
 
     def test_copy_out_extracts_into_the_approved_root(self) -> None:
         # Arrange
@@ -2464,6 +2498,22 @@ class QemuDriverTests(TempMixin, unittest.TestCase):
             driver.provision()
 
         # Assert
+        # The overlay is owned before qemu-img runs so a partial file from the
+        # failed create is still cleaned up by teardown.
+        self.assertTrue(driver._provisioned)
+
+    def test_destroy_cleans_a_partial_overlay_after_a_failed_create(self) -> None:
+        # Arrange
+        driver, _, _, directory = self.make_driver(failed(stderr=b"cannot create"))
+        with self.assertRaises(CommandFailure):
+            driver.provision()
+        (directory / "overlay.qcow2").write_bytes(b"partial")
+
+        # Act
+        driver.destroy()
+
+        # Assert
+        self.assertFalse((directory / "overlay.qcow2").exists())
         self.assertFalse(driver._provisioned)
 
     def test_start_requires_provisioning(self) -> None:
@@ -2675,6 +2725,18 @@ class QemuDriverTests(TempMixin, unittest.TestCase):
         self.assertEqual(processes.starts, [])
         self.assertFalse((directory / "overlay.qcow2").exists())
         self.assertFalse((directory / "qemu.pid").exists())
+
+    def test_destroy_removes_the_qemu_log(self) -> None:
+        # Arrange
+        log_path = self.make_temp() / "qemu.log"
+        driver, _, _, _ = self.provisioned(log_path=log_path)
+        log_path.write_text("qemu output", encoding="utf-8")
+
+        # Act
+        driver.destroy()
+
+        # Assert
+        self.assertFalse(log_path.exists())
 
     def test_destroy_terminates_and_waits_for_the_owned_child(self) -> None:
         # Arrange
@@ -3145,6 +3207,10 @@ class RunnerTests(TempMixin, unittest.TestCase):
         self.assertIn("--run run-1", launch)
         self.assertIn("--repo /tmp/oc-fleet-ui/run-1/repo", launch)
         self.assertIn("[ -S /var/run/oc-fleet-ui-isolation/attest.sock ]", launch)
+        # The setup chain ends before the detached agent starts, so readiness
+        # cannot observe a stale base-image socket or ready file.
+        self.assertIn("; nohup /usr/local/bin/node", launch)
+        self.assertNotIn("&& nohup", launch)
         self.assertTrue((artifacts / "run-1" / "run.log").exists())
         self.assertIn("destroyed disposable guest", logger_lines)
         self.assertIn("/tmp/oc-fleet-ui/run-1/repo", logger_lines[1])
@@ -4327,7 +4393,14 @@ class RealVmLifecycleTests(TempMixin, unittest.TestCase):
             shutil.copy2(harness / name, guest_harness / name)
         (workspace / "plugin" / "marker.txt").write_text("guest evidence", encoding="utf-8")
         artifacts = self.make_temp() / "evidence"
-        argv = ["--driver", os.environ.get("OC_FLEET_VM_DRIVER", "parallels"), "--base", base]
+        argv = [
+            "--driver",
+            os.environ.get("OC_FLEET_VM_DRIVER", "parallels"),
+            "--base",
+            base,
+            "--artifacts",
+            str(artifacts),
+        ]
         key = os.environ.get("OC_FLEET_VM_SSH_KEY")
         if key:
             argv.extend(["--ssh-key", key])

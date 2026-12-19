@@ -176,6 +176,9 @@ class QemuDriver:
         self._known_hosts_path.unlink(missing_ok=True)
         if self._log_path is not None:
             self._log_path.unlink(missing_ok=True)
+        # Own the overlay before qemu-img runs: a failed create can leave a
+        # partial file behind, and destroy must still remove it.
+        self._provisioned = True
         self._require(
             self._commands.run(
                 [
@@ -357,6 +360,8 @@ class QemuDriver:
             self._overlay_path.unlink(missing_ok=True)
             self._pid_path.unlink(missing_ok=True)
             self._known_hosts_path.unlink(missing_ok=True)
+            if self._log_path is not None:
+                self._log_path.unlink(missing_ok=True)
         except OSError as error:
             raise UiVmError(
                 f"disposable QEMU VM '{self._vm_name}' stopped, but its recovery files could not be "

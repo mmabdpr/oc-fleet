@@ -208,9 +208,16 @@ class UiVmRunner:
             "--ready",
             CHANNEL_READY,
         ]
-        launch = (
+        # Run the channel-directory setup synchronously before detaching the
+        # agent: if setup were part of the backgrounded `&&` list, the
+        # readiness poll could accept a stale socket and ready file from the
+        # base image before the new run's files are removed and recreated.
+        setup = (
             f"mkdir -p {CHANNEL_DIRECTORY} && chmod 0755 {CHANNEL_DIRECTORY} && "
-            f"rm -f {CHANNEL_SOCKET} {CHANNEL_READY} && "
+            f"rm -f {CHANNEL_SOCKET} {CHANNEL_READY}"
+        )
+        launch = (
+            f"{setup}; "
             f"{background_shell_command(agent, log_path)}; "
             "i=0; while [ \"$i\" -lt 60 ]; do "
             f"if [ -S {CHANNEL_SOCKET} ] && [ -f {CHANNEL_READY} ]; then exit 0; fi; "

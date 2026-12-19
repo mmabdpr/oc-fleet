@@ -127,6 +127,7 @@ class ParallelsDriver:
         ready_timeout_seconds: float = 300.0,
         poll_interval_seconds: float = 2.0,
         command_timeout_seconds: float = 600.0,
+        clone_visibility_timeout_seconds: float = 30.0,
         sleep=time.sleep,
         clock=time.monotonic,
     ) -> None:
@@ -138,6 +139,7 @@ class ParallelsDriver:
         self._ready_timeout_seconds = ready_timeout_seconds
         self._poll_interval_seconds = poll_interval_seconds
         self._command_timeout_seconds = command_timeout_seconds
+        self._clone_visibility_timeout_seconds = clone_visibility_timeout_seconds
         self._sleep = sleep
         self._clock = clock
         self._provisioned = False
@@ -238,10 +240,18 @@ class ParallelsDriver:
         return identities
 
     def _reconcile_failed_clone(self, existing: Mapping[str, str]) -> None:
-        """Remove a partially created clone that the backend identifies as ours."""
+        """Remove a partially created clone that the backend identifies as ours.
+
+        A clone can stay invisible to ``prlctl list`` for longer than a single
+        short retry window while the backend finishes a slow or failed copy.
+        Poll until the bounded visibility timeout so the allocation is either
+        reconciled by its backend identity or reported as unowned, instead of
+        dropping out of a fixed three-attempt loop.
+        """
         known = set(existing.values())
         delay = min(self._poll_interval_seconds, 1.0)
-        for attempt in range(3):
+        deadline = self._clock() + self._clone_visibility_timeout_seconds
+        while True:
             try:
                 identities = self._vm_identities()
             except (CommandFailure, DriverUnavailableError, UiVmError):
@@ -265,8 +275,10 @@ class ParallelsDriver:
                     self._provisioned = True
                     self._identity = identifier
                 return
-            if attempt < 2:
-                self._sleep(delay)
+            remaining = deadline - self._clock()
+            if remaining <= 0:
+                return
+            self._sleep(min(delay, remaining))
 
     def _harden_and_verify(self) -> None:
         """Turn off every sharing channel and select headless startup before boot."""
