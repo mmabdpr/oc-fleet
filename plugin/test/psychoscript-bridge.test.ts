@@ -671,6 +671,21 @@ test("commands use the long bounded deadline for git and network work", async ()
     assert.match(String((failure as Error).message), /within 620 seconds/)
 })
 
+test("command tick uses the long deadline because the loop tick can run long", async () => {
+    // Arrange
+    const { scheduled, timers } = manualTimers()
+    const bridge = bridgeModule.createRpcBridge({ transport: hangingTransport(), timers })
+    const pending = bridge.command.tick("/repo", { force: true })
+
+    // Act
+    scheduled[0]?.run()
+    const failure = await pending.catch((error: unknown) => error)
+
+    // Assert
+    assert.equal(scheduled[0]?.ms, 620_000)
+    assert.match(String((failure as Error).message), /within 620 seconds/)
+})
+
 test("lifecycle commands use the short deadline so opening the panel never waits for a stalled startup", async () => {
     // Arrange
     const { scheduled, timers } = manualTimers()
