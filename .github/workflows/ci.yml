@@ -150,6 +150,11 @@ jobs:
     name: Plugin
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      # A GitHub-hosted runner is a disposable isolated machine, so it is the
+      # CI equivalent of the local Parallels/QEMU guest. The real UI suites'
+      # host-execution guard refuses to launch without this explicit marker.
+      OC_FLEET_UI_ISOLATION: ci
     defaults:
       run:
         working-directory: plugin
@@ -224,6 +229,10 @@ jobs:
           console.log(planned)
           ')
           echo "Plugin tests executed: $total"
+
+      - name: Verify isolated UI VM runner fixtures
+        working-directory: .
+        run: python3 -m unittest scripts/test_ui_vm.py
 
       - name: Run JSX harness tests
         run: npm run test:jsx
