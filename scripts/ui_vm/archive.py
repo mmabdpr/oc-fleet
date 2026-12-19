@@ -2,12 +2,15 @@
 
 The adapters move directory trees across a process boundary. Building and
 validating the archive here keeps the path-traversal policy in one tested
-place instead of duplicating it in every driver. Extraction never writes
-through the destination path directly: the destination is canonicalized once
-with the operating system resolver (so macOS aliases such as ``/tmp`` ->
-``/private/tmp`` work), every member is validated into a fresh staging
-directory, and only regular files and directories are published after every
-existing component below the canonical destination is checked for symlinks.
+place instead of duplicating it in every driver.
+
+Extraction never writes through the destination path directly. The approved
+destination root is canonicalized once with the operating system resolver (so
+macOS aliases such as ``/tmp`` -> ``/private/tmp`` work), the guest-supplied
+relative destination is derived from that approved root, every existing
+component of the relative destination must be a real directory rather than a
+symlink, and only regular files and directories are published from a fresh
+staging directory after every archive member is validated.
 """
 
 from __future__ import annotations
@@ -58,8 +61,24 @@ def _lexists(path: Path) -> bool:
 
 
 def _canonical_destination(directory: Path) -> Path:
-    """Resolve the destination once so OS path aliases are not local redirects."""
+    """Resolve one approved root or alias so OS path aliases are not redirects."""
     return Path(os.path.realpath(directory))
+
+
+def _relative_beneath(root: Path, directory: Path) -> Path:
+    """Return ``directory`` relative to ``root`` using the caller's spelling.
+
+    The approved root is canonicalized only once by the caller. The relative
+    suffix is computed lexically so a symlink below the root is not resolved
+    away before the component check can reject it.
+    """
+    root_absolute = Path(os.path.abspath(root))
+    directory_absolute = Path(os.path.abspath(directory))
+    try:
+        relative = directory_absolute.relative_to(root_absolute)
+    except ValueError as error:
+        raise UiVmError(f"refusing to extract outside the approved destination root: {directory}") from error
+    return Path(".") if not relative.parts else relative
 
 
 def _reject_symlinked_component(destination: Path, target: Path) -> None:
@@ -75,6 +94,19 @@ def _reject_symlinked_component(destination: Path, target: Path) -> None:
         current = current / part
         if _lexists(current) and current.is_symlink():
             raise UiVmError(f"refusing to extract through a symlinked destination component: {current}")
+
+
+def _reject_symlinked_beneath(root: Path, relative: Path) -> None:
+    """Reject every existing symlinked component of the relative destination."""
+    current = root
+    for part in relative.parts:
+        current = current / part
+        if not _lexists(current):
+            continue
+        if current.is_symlink():
+            raise UiVmError(f"refusing to extract through a symlinked destination component: {current}")
+        if not current.is_dir():
+            raise UiVmError(f"refusing to extract over a non-directory destination component: {current}")
 
 
 def _validated_members(archive: tarfile.TarFile) -> None:
@@ -103,11 +135,25 @@ def _publish(staging: Path, destination: Path) -> None:
             os.replace(Path(root) / name, target_root / name)
 
 
-def extract_tar(payload: bytes, directory: Path) -> None:
-    """Extract a trusted guest archive after validating it in a fresh directory."""
+def extract_tar(payload: bytes, directory: Path, *, root: Path | None = None) -> None:
+    """Extract a trusted guest archive after validating it in a fresh directory.
+
+    ``root`` names the approved host directory the caller selected for this
+    publication, and ``directory`` is the exact destination below it. When a
+    root is supplied it is canonicalized once and every symlinked component in
+    the relative destination is rejected before any file is published, so a
+    pre-existing link cannot redirect guest evidence outside the approved
+    directory.
+    """
     if not payload:
         raise UiVmError(f"cannot extract an empty archive into {directory}")
-    destination = _canonical_destination(directory)
+    if root is None:
+        destination = _canonical_destination(directory)
+    else:
+        approved_root = _canonical_destination(root)
+        relative = _relative_beneath(root, directory)
+        _reject_symlinked_beneath(approved_root, relative)
+        destination = approved_root if relative == Path(".") else approved_root / relative
     try:
         destination.parent.mkdir(parents=True, exist_ok=True)
         staging = Path(tempfile.mkdtemp(prefix=f".{destination.name}-extract-", dir=destination.parent))

@@ -1,9 +1,9 @@
 """Owned ports for the isolated UI-test VM runner.
 
 The runner depends only on these narrow abstractions. The Parallels and QEMU
-adapters own every unowned CLI interaction; the in-memory driver and command
-runner in the test suite implement the same contracts so the orchestration is
-covered without a real VM.
+adapters own every unowned CLI interaction; the in-memory driver, command
+runner, and process runner in the test suite implement the same contracts so
+the orchestration is covered without a real VM.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from .model import CommandResult, DriverStatus
 
 
 class CommandRunner(Protocol):
-    """Runs one host process with no shell interpretation."""
+    """Runs one short-lived host process with no shell interpretation."""
 
     def run(
         self,
@@ -30,6 +30,65 @@ class CommandRunner(Protocol):
         Raises ``DriverUnavailableError`` when the executable does not exist and
         ``CommandFailure`` on timeout; a normal nonzero exit is returned in the
         result so callers can choose whether the exit is fatal.
+        """
+        ...
+
+
+class ProcessHandle(Protocol):
+    """One owned long-running child process.
+
+    The handle identifies exactly the OS process the runner created. Teardown
+    signals this handle, never a numeric PID rediscovered from a file or a
+    process search, so an unrelated process that reuses a PID can never be
+    signalled.
+    """
+
+    @property
+    def pid(self) -> int:
+        """The operating-system process id of this child."""
+        ...
+
+    def poll(self) -> int | None:
+        """Return the exit code when the child has exited, otherwise ``None``."""
+        ...
+
+    def terminate(self) -> None:
+        """Ask the child to stop.
+
+        Raises ``ProcessLookupError`` when the child already exited.
+        """
+        ...
+
+    def kill(self) -> None:
+        """Force the child to stop.
+
+        Raises ``ProcessLookupError`` when the child already exited.
+        """
+        ...
+
+    def wait(self, timeout: float | None = None) -> int | None:
+        """Wait for the child to exit.
+
+        Returns the exit code, or ``None`` when ``timeout`` elapsed first.
+        """
+        ...
+
+
+class ProcessRunner(Protocol):
+    """Starts one long-running host process owned by the caller."""
+
+    def start(
+        self,
+        argv: Sequence[str],
+        *,
+        log_path: Path | None = None,
+        env: Mapping[str, str] | None = None,
+    ) -> ProcessHandle:
+        """Start ``argv`` in the foreground and return its handle.
+
+        Raises ``DriverUnavailableError`` when the executable does not exist and
+        ``OSError`` when the process cannot be started or its log cannot be
+        opened.
         """
         ...
 
@@ -60,20 +119,40 @@ class VmDriver(Protocol):
         env: Mapping[str, str] | None = None,
         timeout: float | None = None,
     ) -> CommandResult:
-        """Run one command inside the guest."""
+        """Run one command inside the guest as the ordinary test user."""
+        ...
+
+    def exec_root(
+        self,
+        argv: Sequence[str],
+        *,
+        cwd: str | None = None,
+        env: Mapping[str, str] | None = None,
+        timeout: float | None = None,
+    ) -> CommandResult:
+        """Run one command inside the guest as root.
+
+        Only the isolation-channel agent uses this path; the tests themselves
+        always run as a non-root user so the channel cannot be forged by the
+        process under test.
+        """
         ...
 
     def copy_in(self, local: Path, remote: str, *, excludes: Sequence[str] = ()) -> None:
         """Copy a host directory tree into the guest directory."""
         ...
 
-    def copy_out(self, remote: str, local: Path) -> None:
-        """Copy a guest directory tree onto the host."""
+    def copy_out(self, remote: str, local: Path, *, root: Path | None = None) -> None:
+        """Copy a guest directory tree onto the host.
+
+        ``root`` is the canonical approved destination root; when supplied the
+        driver must reject a destination whose components below ``root`` are
+        symlinks so guest evidence cannot be published outside it.
+        """
         ...
 
     def destroy(self) -> None:
         """Stop and permanently remove the disposable guest."""
-        ...
 
 
 class VmDriverFactory(Protocol):

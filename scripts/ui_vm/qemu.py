@@ -1,7 +1,20 @@
-"""QEMU adapter for the isolated UI-test VM runner."""
+"""QEMU adapter for the isolated UI-test VM runner.
+
+QEMU runs in the foreground behind an owned process handle: teardown asks the
+operating system to stop exactly the child the runner started and waits for
+that child to exit. A numeric PID is never rediscovered and signalled, so a
+reused PID cannot target an unrelated host process. Recovery files are removed
+only after the owned process has exited; if exit cannot be confirmed they are
+kept for manual inspection.
+
+Only structured machine, CPU, and firmware settings are accepted. Arbitrary
+extra QEMU arguments are not forwarded, so no caller can add host directory
+sharing or a display device to a guest that the host-execution guard accepted.
+"""
 
 from __future__ import annotations
 
+import re
 import shlex
 import socket
 import time
@@ -11,7 +24,9 @@ from typing import Callable, Mapping, Sequence
 from .archive import extract_tar, tar_directory
 from .guest import guest_shell_command
 from .model import CommandFailure, CommandResult, DriverStatus, DriverUnavailableError, UiVmError
-from .ports import CommandRunner
+from .ports import CommandRunner, ProcessHandle, ProcessRunner
+
+_ALLOWED_SETTING = re.compile(r"^[A-Za-z0-9._=,+\-/]+$")
 
 
 def free_tcp_port() -> int:
@@ -19,6 +34,28 @@ def free_tcp_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
         return int(sock.getsockname()[1])
+
+
+def validate_qemu_setting(name: str, value: str | None) -> str | None:
+    """Validate one structured QEMU setting before it reaches the command line.
+
+    Only the whitelisted QEMU machine, CPU, and firmware values are exposed by
+    the CLI, and each value must be a single non-empty token without whitespace
+    or shell-significant characters. This keeps display and host-sharing
+    options out of the launch entirely.
+    """
+    if value is None:
+        return None
+    candidate = value.strip()
+    if not candidate:
+        raise UiVmError(f"--qemu-{name} must not be empty")
+    if candidate.startswith("-"):
+        raise UiVmError(f"--qemu-{name} must not start with '-': {value}")
+    if _ALLOWED_SETTING.fullmatch(candidate) is None:
+        raise UiVmError(
+            f"--qemu-{name} contains characters that are not allowed in a structured QEMU setting: {value}"
+        )
+    return candidate
 
 
 class QemuDriver:
@@ -29,6 +66,7 @@ class QemuDriver:
     def __init__(
         self,
         commands: CommandRunner,
+        processes: ProcessRunner,
         *,
         base_image: Path,
         overlay_path: Path,
@@ -40,19 +78,25 @@ class QemuDriver:
         qemu_img: str = "qemu-img",
         memory_mb: int = 4096,
         cpus: int = 4,
-        extra_args: Sequence[str] = (),
+        machine: str | None = None,
+        cpu: str | None = None,
+        firmware: Path | None = None,
+        log_path: Path | None = None,
         base_format: str = "qcow2",
         ready_timeout_seconds: float = 300.0,
         poll_interval_seconds: float = 2.0,
         command_timeout_seconds: float = 600.0,
+        stop_timeout_seconds: float = 15.0,
         port_allocator: Callable[[], int] = free_tcp_port,
         sleep=time.sleep,
         clock=time.monotonic,
     ) -> None:
         self._commands = commands
+        self._processes = processes
         self._base_image = Path(base_image).expanduser().resolve()
         self._overlay_path = overlay_path
         self._pid_path = pid_path
+        self._log_path = log_path
         self._vm_name = vm_name
         self._qemu_binary = qemu_binary
         self._ssh_user = ssh_user
@@ -60,17 +104,21 @@ class QemuDriver:
         self._qemu_img = qemu_img
         self._memory_mb = memory_mb
         self._cpus = cpus
-        self._extra_args = tuple(extra_args)
+        self._machine = validate_qemu_setting("machine", machine)
+        self._cpu = validate_qemu_setting("cpu", cpu)
+        self._firmware = validate_qemu_setting("firmware", str(firmware)) if firmware is not None else None
         self._base_format = base_format
         self._ready_timeout_seconds = ready_timeout_seconds
         self._poll_interval_seconds = poll_interval_seconds
         self._command_timeout_seconds = command_timeout_seconds
+        self._stop_timeout_seconds = stop_timeout_seconds
         self._port_allocator = port_allocator
         self._sleep = sleep
         self._clock = clock
         self._port: int | None = None
         self._provisioned = False
         self._started = False
+        self._process: ProcessHandle | None = None
 
     def check(self) -> DriverStatus:
         if not self._base_image.is_file():
@@ -85,6 +133,13 @@ class QemuDriver:
                 self.name,
                 False,
                 f"SSH key '{self._ssh_key}' not found; pass --ssh-key with the key trusted by the base image",
+            )
+        if self._firmware is not None and not Path(self._firmware).is_file():
+            return DriverStatus(
+                self.name,
+                False,
+                f"firmware '{self._firmware}' not found; pass --qemu-firmware with the firmware file used by "
+                "the base image",
             )
         for label, binary in (("qemu-img", self._qemu_img), ("QEMU", self._qemu_binary)):
             try:
@@ -106,9 +161,12 @@ class QemuDriver:
     def provision(self) -> None:
         self._port = self._port_allocator()
         self._started = False
+        self._process = None
         self._overlay_path.parent.mkdir(parents=True, exist_ok=True)
         self._overlay_path.unlink(missing_ok=True)
         self._pid_path.unlink(missing_ok=True)
+        if self._log_path is not None:
+            self._log_path.unlink(missing_ok=True)
         self._require(
             self._commands.run(
                 [
@@ -142,25 +200,38 @@ class QemuDriver:
             "-display",
             "none",
             "-no-reboot",
-            "-daemonize",
-            "-pidfile",
-            str(self._pid_path),
-            "-drive",
-            f"file={self._overlay_path},if=virtio",
-            "-netdev",
-            f"user,id=net0,hostfwd=tcp:127.0.0.1:{self._port}-:22",
-            "-device",
-            "virtio-net-pci,netdev=net0",
-            *self._extra_args,
         ]
-        # Own the process from launch onward. A failed or timed-out daemonize
-        # can still leave a running guest without a PID file, so teardown must
-        # search for this run's process instead of trusting the pidfile.
-        self._started = True
-        self._require(
-            self._commands.run(args, timeout=self._command_timeout_seconds),
-            f"start disposable QEMU VM '{self._vm_name}'",
+        if self._machine is not None:
+            args.extend(["-machine", self._machine])
+        if self._cpu is not None:
+            args.extend(["-cpu", self._cpu])
+        if self._firmware is not None:
+            args.extend(["-bios", self._firmware])
+        # The PID file exists only so a developer who keeps a guest with
+        # --keep can stop that guest manually. Teardown never reads it: it waits
+        # for the owned process handle instead.
+        args.extend(
+            [
+                "-pidfile",
+                str(self._pid_path),
+                "-drive",
+                f"file={self._overlay_path},if=virtio",
+                "-netdev",
+                f"user,id=net0,hostfwd=tcp:127.0.0.1:{self._port}-:22",
+                "-device",
+                "virtio-net-pci,netdev=net0",
+            ]
         )
+        try:
+            self._process = self._processes.start(args, log_path=self._log_path)
+        except DriverUnavailableError:
+            raise
+        except OSError as error:
+            raise UiVmError(
+                f"could not start disposable QEMU VM '{self._vm_name}' ({error}); the QEMU log was kept at "
+                f"'{self._log_path}'"
+            ) from error
+        self._started = True
 
     def wait_until_ready(self) -> None:
         deadline = self._clock() + self._ready_timeout_seconds
@@ -191,17 +262,28 @@ class QemuDriver:
         remote = guest_shell_command(argv, cwd=cwd, env=env)
         return self._ssh(remote, timeout=timeout)
 
+    def exec_root(
+        self,
+        argv: Sequence[str],
+        *,
+        cwd: str | None = None,
+        env: Mapping[str, str] | None = None,
+        timeout: float | None = None,
+    ) -> CommandResult:
+        remote = guest_shell_command(argv, cwd=cwd, env=env)
+        return self._ssh(remote, timeout=timeout, root=True)
+
     def copy_in(self, local: Path, remote: str, *, excludes: Sequence[str] = ()) -> None:
         payload = tar_directory(local, excludes)
         command = f"mkdir -p {shlex.quote(remote)} && tar -C {shlex.quote(remote)} -x -f -"
         result = self._ssh(command, timeout=self._command_timeout_seconds, stdin=payload)
         self._require(result, f"copy {local} into disposable QEMU VM '{self._vm_name}' at {remote}")
 
-    def copy_out(self, remote: str, local: Path) -> None:
+    def copy_out(self, remote: str, local: Path, *, root: Path | None = None) -> None:
         command = f"tar -C {shlex.quote(remote)} -c -f - ."
         result = self._ssh(command, timeout=self._command_timeout_seconds)
         self._require(result, f"copy {remote} out of disposable QEMU VM '{self._vm_name}'")
-        extract_tar(result.stdout, local)
+        extract_tar(result.stdout, local, root=root)
 
     def destroy(self) -> None:
         if not self._provisioned:
@@ -219,96 +301,31 @@ class QemuDriver:
         self._started = False
 
     def _stop_process(self) -> None:
-        """Stop the guest and require proof that it exited before cleanup."""
-        for pid in self._run_process_ids():
-            self._terminate(pid)
-
-    def _run_process_ids(self) -> list[int]:
-        if self._pid_path.exists():
-            try:
-                return [int(self._pid_path.read_text().strip())]
-            except (OSError, ValueError) as error:
-                raise UiVmError(
-                    f"refusing to report disposable QEMU VM '{self._vm_name}' destroyed: the PID file "
-                    f"cannot be read ({error}); the overlay and PID file were kept for recovery"
-                ) from error
-        if not self._started:
-            return []
-        try:
-            found = self._commands.run(["pgrep", "-f", str(self._overlay_path)], timeout=30)
-        except (DriverUnavailableError, CommandFailure) as error:
-            raise UiVmError(
-                f"refusing to report disposable QEMU VM '{self._vm_name}' destroyed: cannot search "
-                f"for its process ({error}); the overlay was kept for recovery"
-            ) from error
-        if found.returncode == 1:
-            return []
-        if not found.succeeded:
-            raise UiVmError(
-                f"refusing to report disposable QEMU VM '{self._vm_name}' destroyed: pgrep failed "
-                f"with exit code {found.returncode}: {found.stderr_text.strip()}"
-            )
-        try:
-            return [int(line) for line in found.stdout_text.split() if line]
-        except ValueError as error:
-            raise UiVmError(
-                f"refusing to report disposable QEMU VM '{self._vm_name}' destroyed: pgrep returned "
-                f"an unreadable process id: {found.stdout_text.strip()}"
-            ) from error
-
-    def _terminate(self, pid: int) -> None:
-        if not self._owns_process(pid):
+        """Stop and wait for the exact owned QEMU child before cleanup."""
+        handle = self._process
+        if handle is None:
             return
-        self._commands.run(["kill", "-TERM", str(pid)], timeout=30)
-        if self._wait_for_exit(pid, self._clock() + 15):
-            return
-        self._commands.run(["kill", "-KILL", str(pid)], timeout=30)
-        if self._wait_for_exit(pid, self._clock() + 15):
-            return
-        raise UiVmError(
-            f"refusing to report disposable QEMU VM '{self._vm_name}' destroyed: process {pid} is "
-            "still running after a forced kill; the overlay and PID file were kept for recovery"
-        )
-
-    def _wait_for_exit(self, pid: int, deadline: float) -> bool:
-        while self._clock() < deadline:
-            try:
-                alive = self._commands.run(["kill", "-0", str(pid)], timeout=30)
-            except (DriverUnavailableError, CommandFailure) as error:
-                raise UiVmError(
-                    f"refusing to report disposable QEMU VM '{self._vm_name}' destroyed: cannot "
-                    f"verify process {pid} ({error}); the overlay and PID file were kept for recovery"
-                ) from error
-            if not alive.succeeded:
-                if alive.returncode == 1:
-                    return True
-                raise UiVmError(
-                    f"refusing to report disposable QEMU VM '{self._vm_name}' destroyed: checking "
-                    f"process {pid} failed with exit code {alive.returncode}; recovery files were kept"
-                )
-            if not self._owns_process(pid):
-                return True
-            self._sleep(self._poll_interval_seconds)
-        return False
-
-    def _owns_process(self, pid: int) -> bool:
-        """Only signal a process whose command line still names this run."""
         try:
-            probe = self._commands.run(["ps", "-p", str(pid), "-o", "command="], timeout=30)
-        except (DriverUnavailableError, CommandFailure) as error:
+            if handle.poll() is None:
+                handle.terminate()
+                if handle.wait(self._stop_timeout_seconds) is None:
+                    handle.kill()
+                    if handle.wait(self._stop_timeout_seconds) is None:
+                        raise UiVmError(
+                            f"refusing to report disposable QEMU VM '{self._vm_name}' destroyed: process "
+                            f"{handle.pid} is still running after a forced kill; the overlay and PID file "
+                            "were kept for recovery"
+                        )
+        except ProcessLookupError:
+            # The owned child exited between the poll and the signal; there is
+            # no process to stop and the handle is still ours to reap.
+            pass
+        except OSError as error:
             raise UiVmError(
-                f"refusing to report disposable QEMU VM '{self._vm_name}' destroyed: cannot inspect "
-                f"process {pid} ({error}); the overlay and PID file were kept for recovery"
+                f"refusing to report disposable QEMU VM '{self._vm_name}' destroyed: it could not be "
+                f"stopped ({error}); the overlay and PID file were kept for recovery"
             ) from error
-        if not probe.succeeded:
-            if probe.returncode == 1:
-                return False
-            raise UiVmError(
-                f"refusing to report disposable QEMU VM '{self._vm_name}' destroyed: inspecting "
-                f"process {pid} failed with exit code {probe.returncode}; recovery files were kept"
-            )
-        command = probe.stdout_text
-        return str(self._overlay_path) in command or self._vm_name in command
+        self._process = None
 
     def _ssh(
         self,
@@ -316,9 +333,13 @@ class QemuDriver:
         *,
         stdin: bytes | None = None,
         timeout: float | None = None,
+        root: bool = False,
     ) -> CommandResult:
         if self._port is None:
             raise UiVmError("QEMU driver must be provisioned before it can execute guest commands")
+        remote = (
+            f"sudo -n sh -c {shlex.quote(remote_command)}" if root else remote_command
+        )
         return self._commands.run(
             [
                 "ssh",
@@ -335,7 +356,7 @@ class QemuDriver:
                 "-p",
                 str(self._port),
                 f"{self._ssh_user}@127.0.0.1",
-                remote_command,
+                remote,
             ],
             stdin=stdin,
             timeout=timeout if timeout is not None else self._command_timeout_seconds,

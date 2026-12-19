@@ -1,7 +1,19 @@
-"""Parallels Desktop adapter for the isolated UI-test VM runner."""
+"""Parallels Desktop adapter for the isolated UI-test VM runner.
+
+The adapter follows the documented ``prlctl`` command-line contract:
+
+* sharing and startup settings are applied with ``prlctl set`` before boot;
+* the guest starts headless with ``prlctl set <vm> --startup-view headless``
+  followed by ``prlctl start <vm>`` (``prlctl start`` has no ``--headless``
+  option);
+* the applied settings are verified against structured ``prlctl list --info
+  --json`` output before the guest is allowed to boot, and boot is refused when
+  any sharing channel or the headless startup view cannot be confirmed.
+"""
 
 from __future__ import annotations
 
+import json
 import shlex
 import time
 from pathlib import Path
@@ -11,6 +23,86 @@ from .archive import extract_tar, tar_directory
 from .guest import guest_command
 from .model import CommandFailure, CommandResult, DriverStatus, DriverUnavailableError, UiVmError
 from .ports import CommandRunner
+
+# Sharing channels and the headless startup view are all applied in one
+# documented ``prlctl set`` call. Every option is part of the prlctl contract;
+# the structured JSON verification below re-reads them before boot.
+HARDENING_OPTIONS = (
+    "--shf-host",
+    "off",
+    "--shf-host-defined",
+    "off",
+    "--shf-guest",
+    "off",
+    "--shared-profile",
+    "off",
+    "--sh-app-host-to-guest",
+    "off",
+    "--sh-app-guest-to-host",
+    "off",
+    "--shared-clipboard",
+    "off",
+    "--smart-mount",
+    "off",
+    "--shared-cloud",
+    "off",
+    "--keystroke-forwarding",
+    "off",
+    "--share-host-location",
+    "off",
+    "--startup-view",
+    "headless",
+)
+
+
+def _section(data: Mapping[str, object], name: str) -> Mapping[str, object] | None:
+    value = data.get(name)
+    return value if isinstance(value, dict) else None
+
+
+def _expect(
+    problems: list[str],
+    data: Mapping[str, object],
+    section: str,
+    key: str,
+    expected: object,
+) -> None:
+    values = _section(data, section)
+    actual = values.get(key) if values is not None else None
+    if actual != expected:
+        problems.append(f"{section} / {key} is {actual!r}, expected {expected!r}")
+
+
+def isolation_problems(info: object) -> list[str]:
+    """Return every reason the structured VM information is not hardened.
+
+    The input is the parsed output of ``prlctl list --info --json``. A missing
+    section, a change in field names, or an enabled channel is a problem: the
+    adapter refuses to boot rather than assuming the defaults are safe.
+    """
+    if not isinstance(info, list) or not info or not isinstance(info[0], dict):
+        return ["the VM information is not a JSON object array"]
+    data: Mapping[str, object] = info[0]
+    problems: list[str] = []
+    _expect(problems, data, "Startup and Shutdown", "Startup view", "headless")
+    _expect(problems, data, "Host Shared Folders", "enabled", False)
+    shared_definition = data.get("Host defined sharing")
+    if not isinstance(shared_definition, str) or shared_definition.lower() != "off":
+        problems.append(f"Host defined sharing is {shared_definition!r}, expected 'off'")
+    if "Guest Shared Folders" in data:
+        guest_folders = _section(data, "Guest Shared Folders")
+        if guest_folders is None:
+            problems.append("Guest Shared Folders is not a settings object")
+        else:
+            _expect(problems, data, "Guest Shared Folders", "enabled", False)
+    _expect(problems, data, "Shared Profile", "enabled", False)
+    _expect(problems, data, "SmartMount", "enabled", False)
+    _expect(problems, data, "Shared Applications", "Host-to-guest apps sharing", "off")
+    _expect(problems, data, "Shared Applications", "Guest-to-host apps sharing", "off")
+    _expect(problems, data, "Miscellaneous Sharing", "Shared clipboard mode", "off")
+    _expect(problems, data, "Miscellaneous Sharing", "Shared cloud", "off")
+    _expect(problems, data, "Advanced", "Share host location", "off")
+    return problems
 
 
 class ParallelsDriver:
@@ -91,64 +183,42 @@ class ParallelsDriver:
             f"clone base VM '{self._base_vm}' to disposable VM '{self._vm_name}'",
         )
         # The clone must clean up the VM even if hardening fails, so mark it
-        # provisioned before the sharing checks.
+        # provisioned before the sharing and headless settings are applied.
         self._provisioned = True
-        self._disable_host_sharing()
+        self._harden_and_verify()
 
-    def _disable_host_sharing(self) -> None:
-        """Turn off every host-side sharing channel before the guest boots."""
+    def _harden_and_verify(self) -> None:
+        """Turn off every sharing channel and select headless startup before boot."""
         self._require(
             self._commands.run(
-                [
-                    self._prlctl,
-                    "set",
-                    self._vm_name,
-                    "--shf-host",
-                    "off",
-                    "--shf-host-defined",
-                    "off",
-                    "--shf-guest",
-                    "off",
-                    "--shared-profile",
-                    "off",
-                    "--sh-app-host-to-guest",
-                    "off",
-                    "--shared-clipboard",
-                    "off",
-                    "--smart-mount",
-                    "off",
-                ],
+                [self._prlctl, "set", self._vm_name, *HARDENING_OPTIONS],
                 timeout=self._command_timeout_seconds,
             ),
-            f"disable host sharing on disposable VM '{self._vm_name}'",
+            f"disable host sharing and select headless startup on disposable VM '{self._vm_name}'",
         )
         info = self._commands.run(
-            [self._prlctl, "list", "--info", self._vm_name],
+            [self._prlctl, "list", "--info", "--json", self._vm_name],
             timeout=self._command_timeout_seconds,
         )
-        self._require(info, f"verify host sharing is disabled on disposable VM '{self._vm_name}'")
-        expected = {
-            "Host Shared Folders:": ("off", "(-)"),
-            "Host defined sharing:": ("off", "(-)"),
-            "Guest Shared Folders:": ("off", "(-)"),
-            "Shared Profile:": ("off", "(-)"),
-            "Shared Applications:": ("off", "(-)"),
-            "Shared Clipboard:": ("off", "(-)"),
-            "SmartMount:": ("off", "(-)"),
-        }
-        lines = {line.strip() for line in info.stdout_text.splitlines()}
-        for label, states in expected.items():
-            if not any(line.startswith(label) and line.endswith(states) for line in lines):
-                raise UiVmError(
-                    f"refusing to boot disposable VM '{self._vm_name}': host sharing could not be "
-                    f"verified as disabled ({label} expected off); "
-                    f"{self._prlctl} list --info output did not confirm it"
-                )
+        self._require(info, f"verify host sharing and headless startup on disposable VM '{self._vm_name}'")
+        try:
+            parsed = json.loads(info.stdout_text)
+        except json.JSONDecodeError as error:
+            raise UiVmError(
+                f"refusing to boot disposable VM '{self._vm_name}': "
+                f"{self._prlctl} list --info --json did not return valid JSON ({error})"
+            ) from error
+        problems = isolation_problems(parsed)
+        if problems:
+            raise UiVmError(
+                f"refusing to boot disposable VM '{self._vm_name}': isolation settings could not be "
+                "verified as fixed: " + "; ".join(problems)
+            )
 
     def start(self) -> None:
         self._require(
             self._commands.run(
-                [self._prlctl, "start", self._vm_name, "--headless"],
+                [self._prlctl, "start", self._vm_name],
                 timeout=self._command_timeout_seconds,
             ),
             f"start disposable VM '{self._vm_name}'",
@@ -182,17 +252,33 @@ class ParallelsDriver:
     ) -> CommandResult:
         return self._exec_raw(guest_command(argv, cwd=cwd, env=env), timeout=timeout)
 
+    def exec_root(
+        self,
+        argv: Sequence[str],
+        *,
+        cwd: str | None = None,
+        env: Mapping[str, str] | None = None,
+        timeout: float | None = None,
+    ) -> CommandResult:
+        # The guest test user needs passwordless sudo, which both Parallels and
+        # QEMU guests can provision. Using one documented mechanism keeps root
+        # access auditable and avoids depending on the template's root login.
+        return self._exec_raw(
+            ["sudo", "-n", *guest_command(argv, cwd=cwd, env=env)],
+            timeout=timeout,
+        )
+
     def copy_in(self, local: Path, remote: str, *, excludes: Sequence[str] = ()) -> None:
         payload = tar_directory(local, excludes)
         script = f"mkdir -p {shlex.quote(remote)} && tar -C {shlex.quote(remote)} -x -f -"
         result = self._exec_raw(["sh", "-c", script], timeout=self._command_timeout_seconds, stdin=payload)
         self._require(result, f"copy {local} into disposable VM '{self._vm_name}' at {remote}")
 
-    def copy_out(self, remote: str, local: Path) -> None:
+    def copy_out(self, remote: str, local: Path, *, root: Path | None = None) -> None:
         script = f"tar -C {shlex.quote(remote)} -c -f - ."
         result = self._exec_raw(["sh", "-c", script], timeout=self._command_timeout_seconds)
         self._require(result, f"copy {remote} out of disposable VM '{self._vm_name}'")
-        extract_tar(result.stdout, local)
+        extract_tar(result.stdout, local, root=root)
 
     def destroy(self) -> None:
         if not self._provisioned:
@@ -201,8 +287,10 @@ class ParallelsDriver:
         # operation that must succeed for the disposable contract.
         self._commands.run([self._prlctl, "stop", self._vm_name, "--kill"], timeout=120)
         result = self._commands.run([self._prlctl, "delete", self._vm_name], timeout=120)
-        self._provisioned = False
         self._require(result, f"delete disposable VM '{self._vm_name}'")
+        # Keep the driver provisioned when deletion failed so a later teardown
+        # attempt can retry instead of leaking the clone silently.
+        self._provisioned = False
 
     def _exec_raw(
         self,
@@ -211,7 +299,10 @@ class ParallelsDriver:
         timeout: float | None = None,
         stdin: bytes | None = None,
     ) -> CommandResult:
-        login = ["--user", self._vm_user] if self._vm_user else ["--current-user"]
+        if self._vm_user:
+            login = ["--user", self._vm_user]
+        else:
+            login = ["--current-user"]
         return self._commands.run(
             [self._prlctl, "exec", self._vm_name, *login, *argv],
             stdin=stdin,

@@ -36,3 +36,13 @@ def guest_shell_command(
 ) -> str:
     """Render ``guest_command`` as one shell-quoted string for SSH."""
     return shlex.join(guest_command(argv, cwd=cwd, env=env))
+
+
+def background_shell_command(argv: Sequence[str], log_path: str) -> str:
+    """Detach one guest command and redirect its output to ``log_path``.
+
+    The command is started with ``sh`` so it keeps running after the short-lived
+    control command that launched it exits. Callers wait for the process's own
+    readiness file instead of assuming the launch has completed.
+    """
+    return f"nohup {shlex.join(argv)} >{shlex.quote(log_path)} 2>&1 &"

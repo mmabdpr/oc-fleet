@@ -9,12 +9,12 @@ import sys
 from pathlib import Path
 from typing import Callable, Mapping, Sequence
 
-from .commands import SubprocessCommandRunner
+from .commands import SubprocessCommandRunner, SubprocessProcessRunner
 from .model import DriverStatus, DriverUnavailableError, Suite, UiVmConfig, UiVmError
 from .parallels import ParallelsDriver
 from .qemu import QemuDriver
 from .runner import UiVmRunner, default_run_id
-from .ports import CommandRunner, VmDriver
+from .ports import CommandRunner, ProcessRunner, VmDriver
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_ARTIFACTS = REPO_ROOT / "artifacts" / "ui-vm"
@@ -61,7 +61,22 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--ssh-key", type=Path, default=None, help="QEMU SSH private key")
     parser.add_argument("--qemu-binary", default=None, help="qemu-system binary (default: host architecture)")
     parser.add_argument("--qemu-img", default="qemu-img")
-    parser.add_argument("--qemu-arg", action="append", default=[], help="extra QEMU argument (repeatable)")
+    parser.add_argument(
+        "--qemu-machine",
+        default=None,
+        help="QEMU machine type; only this structured setting is forwarded (for example virt)",
+    )
+    parser.add_argument(
+        "--qemu-cpu",
+        default=None,
+        help="QEMU CPU model; only this structured setting is forwarded (for example host)",
+    )
+    parser.add_argument(
+        "--qemu-firmware",
+        type=Path,
+        default=None,
+        help="QEMU firmware file passed as -bios for the base image",
+    )
     parser.add_argument("--memory-mb", type=int, default=4096)
     parser.add_argument("--cpus", type=int, default=4)
     return parser
@@ -115,6 +130,7 @@ def build_drivers(
     args: argparse.Namespace,
     env: Mapping[str, str],
     commands: CommandRunner,
+    processes: ProcessRunner,
     run_id: str,
 ) -> list[VmDriver]:
     """Compose the driver candidates for the selection at the entry point."""
@@ -142,9 +158,11 @@ def build_drivers(
         drivers.append(
             QemuDriver(
                 commands,
+                processes,
                 base_image=Path(base).expanduser().resolve(),
                 overlay_path=overlay_root / f"{run_id}.qcow2",
                 pid_path=overlay_root / f"{run_id}.pid",
+                log_path=overlay_root / f"{run_id}-qemu.log",
                 vm_name=f"oc-fleet-ui-{run_id}",
                 qemu_binary=args.qemu_binary or default_qemu_binary(),
                 qemu_img=args.qemu_img,
@@ -152,7 +170,9 @@ def build_drivers(
                 ssh_key=args.ssh_key,
                 memory_mb=args.memory_mb,
                 cpus=args.cpus,
-                extra_args=args.qemu_arg,
+                machine=args.qemu_machine,
+                cpu=args.qemu_cpu,
+                firmware=args.qemu_firmware,
                 ready_timeout_seconds=args.ready_timeout,
             )
         )
@@ -176,6 +196,7 @@ def main(
     *,
     env: Mapping[str, str] | None = None,
     command_runner: CommandRunner | None = None,
+    process_runner: ProcessRunner | None = None,
     driver_factory: Callable[[], VmDriver] | None = None,
     logger: Callable[[str], None] = print,
     error: Callable[[str], None] | None = None,
@@ -185,11 +206,12 @@ def main(
     args = build_parser().parse_args(argv)
     environment = dict(os.environ if env is None else env)
     commands = command_runner if command_runner is not None else SubprocessCommandRunner()
+    processes = process_runner if process_runner is not None else SubprocessProcessRunner()
     error_log = error if error is not None else (lambda message: print(message, file=sys.stderr))
     run_id = default_run_id()
     try:
         candidates = [driver_factory()] if driver_factory is not None else build_drivers(
-            args, environment, commands, run_id
+            args, environment, commands, processes, run_id
         )
         if args.check:
             statuses = [_status(driver) for driver in candidates]

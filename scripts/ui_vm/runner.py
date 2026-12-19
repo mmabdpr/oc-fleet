@@ -1,15 +1,24 @@
-"""Orchestration for the disposable-VM real UI test run."""
+"""Orchestration for the disposable-VM real UI test run.
+
+The runner provisions a disposable guest, copies the worktree in, starts a
+root-owned live isolation channel inside the guest, runs the real UI suites as
+a non-root user, collects evidence, and tears the guest down. The channel is
+the run binding the host-execution guard requires: it is a Unix socket created
+by a root process that the ordinary test user cannot create or replace, it
+answers a fresh nonce, and it names the run and the guest repository. A marker
+file, environment variable, or self-issued proof file alone never authorizes a
+launch.
+"""
 
 from __future__ import annotations
 
-import json
 import os
 import re
-import tempfile
 import time
 from pathlib import Path, PurePosixPath
 from typing import Callable
 
+from .guest import background_shell_command
 from .model import CommandFailure, DriverUnavailableError, Suite, UiVmConfig, UiVmError
 from .ports import VmDriver
 
@@ -30,21 +39,27 @@ COPY_EXCLUDES = (
 )
 
 # The runner sets the marker and keeps click-through evidence so failures can
-# be inspected after the guest is destroyed. The proof path and run id are
-# added per run below, and the guest-side guard verifies the attestation file.
+# be inspected after the guest is destroyed. The channel path and run id are
+# added per run; the guest-side guard performs a live nonce handshake with the
+# root-owned channel before any UI process is resolved or spawned.
 GUEST_UI_ENV = {
     "OC_FLEET_UI_ISOLATION": "vm",
     "OC_FLEET_E2E_KEEP_ARTIFACTS": "1",
 }
 
+CHANNEL_DIRECTORY = "/var/run/oc-fleet-ui-isolation"
+CHANNEL_SOCKET = f"{CHANNEL_DIRECTORY}/attest.sock"
+CHANNEL_READY = f"{CHANNEL_DIRECTORY}/ready"
+AGENT_RELATIVE_PATH = "plugin/test/e2e/harness/isolation-agent.ts"
+
 BASELINES_RELATIVE_PATH = "plugin/test/e2e/visual/baselines"
 
 
-def guest_ui_env(guest_root: str, run_id: str) -> dict[str, str]:
+def guest_ui_env(run_id: str) -> dict[str, str]:
     """Environment for every suite command executed inside the guest."""
     return {
         **GUEST_UI_ENV,
-        "OC_FLEET_UI_ISOLATION_PROOF": f"{guest_root}/{run_id}/isolation/proof.json",
+        "OC_FLEET_UI_ISOLATION_CHANNEL": CHANNEL_SOCKET,
         "OC_FLEET_UI_ISOLATION_RUN": run_id,
     }
 
@@ -77,6 +92,7 @@ class UiVmRunner:
         self._log(f"using {status.detail}")
 
         run_id = self._run_id_factory()
+        workspace = self._canonical_path(config.workspace)
         repo = f"{self._guest_root}/{run_id}/repo"
         copied = False
         exit_code = 0
@@ -89,15 +105,13 @@ class UiVmRunner:
             self._log(f"provisioned disposable guest at {repo}")
             self._driver.start()
             self._driver.wait_until_ready()
-            self._driver.copy_in(config.workspace, repo, excludes=COPY_EXCLUDES)
+            self._driver.copy_in(workspace, repo, excludes=COPY_EXCLUDES)
             copied = True
-            self._attest_isolation(run_id)
+            self._start_isolation_channel(run_id, repo)
             for index, suite in enumerate((*config.setup_suites, *config.test_suites)):
                 self._log(f"running {suite.name}: {' '.join(suite.argv)}")
                 try:
-                    result = self._driver.exec(
-                        suite.argv, cwd=f"{repo}/plugin", env=guest_ui_env(self._guest_root, run_id)
-                    )
+                    result = self._driver.exec(suite.argv, cwd=f"{repo}/plugin", env=guest_ui_env(run_id))
                 except CommandFailure as failure:
                     self._record_command(config, index, suite, failure.result)
                     raise
@@ -109,7 +123,8 @@ class UiVmRunner:
             if config.update_baselines and exit_code == 0:
                 self._driver.copy_out(
                     f"{repo}/{BASELINES_RELATIVE_PATH}",
-                    config.workspace / BASELINES_RELATIVE_PATH,
+                    workspace / BASELINES_RELATIVE_PATH,
+                    root=workspace,
                 )
                 self._log("copied reviewed visual baselines back to the worktree")
         except BaseException as caught:
@@ -148,17 +163,67 @@ class UiVmRunner:
             raise UiVmError(f"artifact collection failed: {collect_error}") from collect_error
         return exit_code
 
-    def _attest_isolation(self, run_id: str) -> None:
-        """Copy the run-scoped attestation file into the guest before suites."""
-        proof = {"marker": "vm", "run": run_id, "repo": f"{self._guest_root}/{run_id}/repo"}
-        with tempfile.TemporaryDirectory(prefix="oc-fleet-ui-attest-") as directory:
-            (Path(directory) / "proof.json").write_text(json.dumps(proof), encoding="utf-8")
-            self._driver.copy_in(Path(directory), f"{self._guest_root}/{run_id}/isolation")
-        self._log("attested guest isolation for this run")
+    def _start_isolation_channel(self, run_id: str, repo: str) -> None:
+        """Start the root-owned live channel that proves this is a runner guest."""
+        root_uid = self._driver.exec_root(["id", "-u"], timeout=30)
+        if not root_uid.succeeded or root_uid.stdout_text.strip() != "0":
+            raise UiVmError(
+                "the disposable guest cannot execute commands as root; configure passwordless sudo "
+                "(sudo -n) for the guest test user so the isolation channel can be provisioned outside "
+                "the test user's control"
+            )
+        test_uid = self._driver.exec(["id", "-u"], timeout=30)
+        if not test_uid.succeeded or test_uid.stdout_text.strip() in ("", "0"):
+            raise UiVmError(
+                "the disposable guest test user is missing or is root; create a non-root user for the real "
+                "UI suites so the test process cannot replace the root-owned isolation channel"
+            )
+        node = self._driver.exec(["sh", "-c", "command -v node"], timeout=30)
+        node_output = node.stdout_text.strip()
+        node_path = node_output.splitlines()[0] if node_output else ""
+        if not node.succeeded or not node_path.startswith("/"):
+            raise UiVmError(
+                "could not locate an absolute node executable inside the disposable guest; install Node.js "
+                "and npm in the base VM"
+            )
+        agent_path = f"{repo}/{AGENT_RELATIVE_PATH}"
+        log_path = f"/tmp/oc-fleet-ui-attest-{run_id}.log"
+        agent = [
+            node_path,
+            "--experimental-strip-types",
+            agent_path,
+            "--socket",
+            CHANNEL_SOCKET,
+            "--run",
+            run_id,
+            "--repo",
+            repo,
+            "--ready",
+            CHANNEL_READY,
+        ]
+        launch = (
+            f"mkdir -p {CHANNEL_DIRECTORY} && chmod 0755 {CHANNEL_DIRECTORY} && "
+            f"rm -f {CHANNEL_SOCKET} {CHANNEL_READY} && "
+            f"{background_shell_command(agent, log_path)}; "
+            "i=0; while [ \"$i\" -lt 60 ]; do "
+            f"if [ -S {CHANNEL_SOCKET} ] && [ -f {CHANNEL_READY} ]; then exit 0; fi; "
+            "sleep 1; i=$((i+1)); done; exit 4"
+        )
+        result = self._driver.exec_root(["sh", "-c", launch], timeout=120)
+        if not result.succeeded:
+            detail = result.stderr_text.strip() or result.stdout_text.strip()
+            raise UiVmError(
+                "could not start the root-owned isolation channel inside the disposable guest: "
+                f"{detail or f'exit code {result.returncode}'}; inspect the guest log at {log_path}"
+            )
+        self._log("started root-owned isolation channel for this run")
+
+    def _canonical_path(self, path: Path) -> Path:
+        return Path(os.path.realpath(path))
 
     def _artifact_root(self, config: UiVmConfig) -> Path:
-        """Canonicalize the evidence root and create it without following aliases."""
-        root = Path(os.path.realpath(config.artifacts))
+        """Canonicalize the evidence root once and create it without following aliases."""
+        root = self._canonical_path(config.artifacts)
         root.mkdir(parents=True, exist_ok=True)
         return root
 
@@ -204,7 +269,7 @@ class UiVmRunner:
                     f"evidence probe for {relative} failed with exit code {probe.returncode}: "
                     f"{probe.stderr_text.strip()}"
                 )
-            self._driver.copy_out(guest_path, root / relative)
+            self._driver.copy_out(guest_path, root / relative, root=root)
             self._log(f"collected {relative}")
 
     @staticmethod
