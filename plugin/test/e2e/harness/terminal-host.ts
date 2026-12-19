@@ -10,7 +10,7 @@ import {
 } from "./pty.ts"
 import { createTerminalScreen, type ScreenPoint, type TerminalScreen } from "./screen.ts"
 import { SYNC_REQUEST, scanSyncOutput } from "./sync.ts"
-import { createUiExecutionGuard, type UiExecutionGuard } from "./ui-execution-guard.ts"
+import { createEnvironmentUiExecutionGuard, type UiExecutionGuard } from "./ui-execution-guard.ts"
 
 export type TuiTerminalHost = {
     screen: TerminalScreen
@@ -49,7 +49,7 @@ export function resolveTerminalAdapters(adapters: TuiTerminalHostAdapters): Requ
     return {
         spawnProcess: adapters.spawnProcess ?? spawnNodePtyProcess,
         createScreen: adapters.createScreen ?? createTerminalScreen,
-        uiExecutionGuard: adapters.uiExecutionGuard ?? createUiExecutionGuard(process.env),
+        uiExecutionGuard: adapters.uiExecutionGuard ?? createEnvironmentUiExecutionGuard(),
     }
 }
 
