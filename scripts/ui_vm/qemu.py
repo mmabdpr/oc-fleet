@@ -108,6 +108,7 @@ class QemuDriver:
         self._started = False
         self._overlay_path.parent.mkdir(parents=True, exist_ok=True)
         self._overlay_path.unlink(missing_ok=True)
+        self._pid_path.unlink(missing_ok=True)
         self._require(
             self._commands.run(
                 [
@@ -152,11 +153,14 @@ class QemuDriver:
             "virtio-net-pci,netdev=net0",
             *self._extra_args,
         ]
+        # Own the process from launch onward. A failed or timed-out daemonize
+        # can still leave a running guest without a PID file, so teardown must
+        # search for this run's process instead of trusting the pidfile.
+        self._started = True
         self._require(
             self._commands.run(args, timeout=self._command_timeout_seconds),
             f"start disposable QEMU VM '{self._vm_name}'",
         )
-        self._started = True
 
     def wait_until_ready(self) -> None:
         deadline = self._clock() + self._ready_timeout_seconds
@@ -282,6 +286,8 @@ class QemuDriver:
                     f"refusing to report disposable QEMU VM '{self._vm_name}' destroyed: checking "
                     f"process {pid} failed with exit code {alive.returncode}; recovery files were kept"
                 )
+            if not self._owns_process(pid):
+                return True
             self._sleep(self._poll_interval_seconds)
         return False
 

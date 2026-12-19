@@ -103,9 +103,9 @@ class ParallelsDriver:
                     self._prlctl,
                     "set",
                     self._vm_name,
-                    "--shf-host-defined",
+                    "--shf-host",
                     "off",
-                    "--shf-host-automount",
+                    "--shf-host-defined",
                     "off",
                     "--shf-guest",
                     "off",
@@ -128,24 +128,27 @@ class ParallelsDriver:
         )
         self._require(info, f"verify host sharing is disabled on disposable VM '{self._vm_name}'")
         expected = {
-            "Host Shared Folders:": "(-)",
-            "Host defined sharing:": "off",
-            "Shared Profile:": "(-)",
-            "SmartMount:": "(-)",
+            "Host Shared Folders:": ("off", "(-)"),
+            "Host defined sharing:": ("off", "(-)"),
+            "Guest Shared Folders:": ("off", "(-)"),
+            "Shared Profile:": ("off", "(-)"),
+            "Shared Applications:": ("off", "(-)"),
+            "Shared Clipboard:": ("off", "(-)"),
+            "SmartMount:": ("off", "(-)"),
         }
         lines = {line.strip() for line in info.stdout_text.splitlines()}
-        for label, state in expected.items():
-            if not any(line.startswith(label) and line.endswith(state) for line in lines):
+        for label, states in expected.items():
+            if not any(line.startswith(label) and line.endswith(states) for line in lines):
                 raise UiVmError(
                     f"refusing to boot disposable VM '{self._vm_name}': host sharing could not be "
-                    f"verified as disabled ({label} expected {state}); "
+                    f"verified as disabled ({label} expected off); "
                     f"{self._prlctl} list --info output did not confirm it"
                 )
 
     def start(self) -> None:
         self._require(
             self._commands.run(
-                [self._prlctl, "start", self._vm_name],
+                [self._prlctl, "start", self._vm_name, "--headless"],
                 timeout=self._command_timeout_seconds,
             ),
             f"start disposable VM '{self._vm_name}'",

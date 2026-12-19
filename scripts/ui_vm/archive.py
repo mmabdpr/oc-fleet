@@ -3,9 +3,11 @@
 The adapters move directory trees across a process boundary. Building and
 validating the archive here keeps the path-traversal policy in one tested
 place instead of duplicating it in every driver. Extraction never writes
-through the destination path directly: every member is validated into a fresh
-staging directory first, and only regular files and directories are published
-after the destination path is checked for symlinked components.
+through the destination path directly: the destination is canonicalized once
+with the operating system resolver (so macOS aliases such as ``/tmp`` ->
+``/private/tmp`` work), every member is validated into a fresh staging
+directory, and only regular files and directories are published after every
+existing component below the canonical destination is checked for symlinks.
 """
 
 from __future__ import annotations
@@ -55,19 +57,24 @@ def _lexists(path: Path) -> bool:
     return True
 
 
-def _reject_symlinked_destination(directory: Path) -> None:
-    """Refuse a destination whose nearest existing component is a symlink.
+def _canonical_destination(directory: Path) -> Path:
+    """Resolve the destination once so OS path aliases are not local redirects."""
+    return Path(os.path.realpath(directory))
 
-    Canonical OS aliases such as macOS ``/var`` are followed by the nearest
-    component's parent, so they do not count as a local redirect. A symlink
-    at the destination or at the nearest existing parent would publish outside
-    the intended output tree, so it fails closed.
+
+def _reject_symlinked_component(destination: Path, target: Path) -> None:
+    """Refuse to publish through a pre-existing symlink below the destination.
+
+    The destination itself is already canonical, so only components created
+    below it can redirect writes. Every existing component must be a real
+    directory; a symlink fails closed before anything is moved.
     """
-    existing = directory.absolute()
-    while not _lexists(existing):
-        existing = existing.parent
-    if existing.parent.resolve() / existing.name != existing.resolve():
-        raise UiVmError(f"refusing to extract into a symlinked destination path: {existing}")
+    relative = target.relative_to(destination)
+    current = destination
+    for part in relative.parts:
+        current = current / part
+        if _lexists(current) and current.is_symlink():
+            raise UiVmError(f"refusing to extract through a symlinked destination component: {current}")
 
 
 def _validated_members(archive: tarfile.TarFile) -> None:
@@ -85,12 +92,12 @@ def _stage_archive(payload: bytes, staging: Path) -> None:
         archive.extractall(staging, filter="data")
 
 
-def _publish(staging: Path, directory: Path) -> None:
-    directory.mkdir(parents=True, exist_ok=True)
+def _publish(staging: Path, destination: Path) -> None:
+    destination.mkdir(parents=True, exist_ok=True)
     for root, _, files in os.walk(staging, followlinks=False):
         relative = Path(root).relative_to(staging)
-        target_root = directory / relative
-        _reject_symlinked_destination(target_root)
+        target_root = destination / relative
+        _reject_symlinked_component(destination, target_root)
         target_root.mkdir(parents=True, exist_ok=True)
         for name in files:
             os.replace(Path(root) / name, target_root / name)
@@ -100,14 +107,13 @@ def extract_tar(payload: bytes, directory: Path) -> None:
     """Extract a trusted guest archive after validating it in a fresh directory."""
     if not payload:
         raise UiVmError(f"cannot extract an empty archive into {directory}")
+    destination = _canonical_destination(directory)
     try:
-        _reject_symlinked_destination(directory)
-        directory.parent.mkdir(parents=True, exist_ok=True)
-        staging = Path(tempfile.mkdtemp(prefix=f".{directory.name}-extract-", dir=directory.parent))
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        staging = Path(tempfile.mkdtemp(prefix=f".{destination.name}-extract-", dir=destination.parent))
         try:
             _stage_archive(payload, staging)
-            _reject_symlinked_destination(directory)
-            _publish(staging, directory)
+            _publish(staging, destination)
         finally:
             shutil.rmtree(staging, ignore_errors=True)
     except UiVmError:

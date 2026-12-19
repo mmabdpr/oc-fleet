@@ -21,11 +21,13 @@ from __future__ import annotations
 
 import io
 import os
+import runpy
 import shutil
 import sys
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -89,6 +91,21 @@ class ScriptedCommandRunner:
         )
         return self
 
+    def when_first(
+        self,
+        prefix: Sequence[str],
+        *,
+        returncode: int = 0,
+        stdout: str | bytes = b"",
+        stderr: str | bytes = b"",
+    ) -> "ScriptedCommandRunner":
+        payload = stdout.encode() if isinstance(stdout, str) else stdout
+        failure = stderr.encode() if isinstance(stderr, str) else stderr
+        self._rules.insert(
+            0, ScriptRule(tuple(prefix), CommandResult(tuple(prefix), returncode, payload, failure), None)
+        )
+        return self
+
     def run(
         self,
         argv: Sequence[str],
@@ -138,6 +155,30 @@ class SequencedCommandRunner(ScriptedCommandRunner):
         return super().run(argv, stdin=stdin, timeout=timeout, env=env)
 
 
+class ReusedPidCommandRunner(ScriptedCommandRunner):
+    """Changes the process owner after TERM, simulating PID reuse."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.terminated = False
+
+    def run(
+        self,
+        argv: Sequence[str],
+        *,
+        stdin: bytes | None = None,
+        timeout: float | None = None,
+        env: Mapping[str, str] | None = None,
+    ) -> CommandResult:
+        command = tuple(argv)
+        if command[:2] == ("kill", "-TERM"):
+            self.terminated = True
+        if command[:2] == ("ps", "-p") and self.terminated:
+            self.calls.append(CommandCall(command, stdin, timeout, env))
+            return CommandResult(command, 0, b"unrelated-host-process", b"")
+        return super().run(argv, stdin=stdin, timeout=timeout, env=env)
+
+
 class FakeClock:
     def __init__(self, start: float = 100.0) -> None:
         self.now = start
@@ -162,6 +203,9 @@ class FakeVmDriver:
         artifact_paths: Sequence[str] = (),
         failing_suites: Sequence[Sequence[str]] = (),
         outputs: Mapping[Sequence[str], tuple[bytes, bytes]] | None = None,
+        failures: Mapping[Sequence[str], Exception] | None = None,
+        probe_failures: Mapping[str, CommandResult] | None = None,
+        return_codes: Mapping[Sequence[str], int] | None = None,
     ) -> None:
         self.calls: list[tuple] = []
         self.provisioned = False
@@ -169,6 +213,9 @@ class FakeVmDriver:
         self.destroy_calls = 0
         self.failing_suites = [tuple(command) for command in failing_suites]
         self.outputs = {tuple(command): output for command, output in (outputs or {}).items()}
+        self.failures = {tuple(command): error for command, error in (failures or {}).items()}
+        self.probe_failures = dict(probe_failures or {})
+        self.return_codes = {tuple(command): code for command, code in (return_codes or {}).items()}
         self.artifact_paths = set(artifact_paths)
         self.available = available
         self.detail = detail
@@ -197,10 +244,14 @@ class FakeVmDriver:
     ) -> CommandResult:
         command = tuple(argv)
         self.calls.append(("exec", command, cwd, dict(env or {})))
+        if command in self.failures:
+            raise self.failures[command]
         if command[:2] == ("test", "-e"):
             path = command[2]
+            if path in self.probe_failures:
+                return self.probe_failures[path]
             return CommandResult(command, 0 if path in self.artifact_paths else 1)
-        code = 1 if command in self.failing_suites else 0
+        code = self.return_codes.get(command, 1 if command in self.failing_suites else 0)
         stdout, stderr = self.outputs.get(command, (b"", b""))
         return CommandResult(command, code, stdout, stderr)
 
@@ -238,12 +289,13 @@ def make_config(tmp_path: Path, **overrides) -> UiVmConfig:
 
 SHARING_DISABLED_INFO = "\n".join(
     (
-        "Host Shared Folders: (-)",
+        "Host Shared Folders: off",
         "Host defined sharing: off",
-        "Guest Shared Folders: (-)",
-        "Shared Profile: (-)",
-        "Shared Applications: (-)",
-        "SmartMount: (-)",
+        "Guest Shared Folders: off",
+        "Shared Profile: off",
+        "Shared Applications: off",
+        "Shared Clipboard: off",
+        "SmartMount: off",
     )
 )
 
@@ -262,6 +314,15 @@ class DriverContract:
 
     def assert_destroyed_once(self, driver: object) -> None:
         raise NotImplementedError
+
+    def prime_exec_result(self, driver: object) -> None:
+        raise NotImplementedError
+
+    def assert_guest_command(self, driver: object, argv, cwd: str, env) -> None:
+        raise NotImplementedError
+
+    def arrange_teardown(self, driver: object) -> None:
+        """Create the run state teardown must remove, when the driver has any."""
 
     def test_check_reports_a_driver_status(self) -> None:
         # Arrange
@@ -297,18 +358,33 @@ class DriverContract:
         # Assert
         self.assert_ready_probe(driver)
 
-    def test_exec_runs_one_command_in_the_guest(self) -> None:
+    def test_exec_returns_the_guest_exit_and_streams(self) -> None:
         # Arrange
         driver = self.make_driver()
         driver.provision()
         driver.start()
         driver.wait_until_ready()
+        self.prime_exec_result(driver)
 
         # Act
-        result = driver.exec(["true"])
+        result = driver.exec(["guest-probe"])
 
         # Assert
-        self.assertTrue(result.succeeded)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (7, b"out", b"err"))
+
+    def test_exec_forwards_cwd_and_environment(self) -> None:
+        # Arrange
+        driver = self.make_driver()
+        driver.provision()
+        driver.start()
+        driver.wait_until_ready()
+        self.prime_exec_result(driver)
+
+        # Act
+        driver.exec(["guest-probe"], cwd="/repo/plugin", env={"B": "2", "A": "1"})
+
+        # Assert
+        self.assert_guest_command(driver, ["guest-probe"], "/repo/plugin", {"A": "1", "B": "2"})
 
     def test_destroy_tears_the_guest_down(self) -> None:
         # Arrange
@@ -316,6 +392,7 @@ class DriverContract:
         driver.provision()
         driver.start()
         driver.wait_until_ready()
+        self.arrange_teardown(driver)
 
         # Act
         driver.destroy()
@@ -354,6 +431,15 @@ class FakeVmDriverContractTests(DriverContract, unittest.TestCase):
     def assert_destroyed_once(self, driver: FakeVmDriver) -> None:
         self.assertEqual(driver.destroy_calls, 1)
         self.assertFalse(driver.provisioned)
+
+    def prime_exec_result(self, driver: FakeVmDriver) -> None:
+        driver.outputs[("guest-probe",)] = (b"out", b"err")
+        driver.return_codes[("guest-probe",)] = 7
+
+    def assert_guest_command(self, driver: FakeVmDriver, argv, cwd: str, env) -> None:
+        calls = [call for call in driver.calls if call[0] == "exec" and call[1] == tuple(argv)]
+        self.assertEqual(calls[-1][2], cwd)
+        self.assertEqual(calls[-1][3], env)
 
 
 def copy_tree(source: Path, target: Path) -> None:
@@ -496,6 +582,21 @@ class ArchiveTests(unittest.TestCase):
             # Assert
             self.assertEqual((target / "file.txt").read_text(encoding="utf-8"), "content")
 
+    def test_round_trips_nested_directories(self) -> None:
+        # Arrange
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            target = root / "target"
+            (source / "nested" / "deeper").mkdir(parents=True)
+            (source / "nested" / "deeper" / "file.txt").write_text("content", encoding="utf-8")
+
+            # Act
+            copy_tree(source, target)
+
+            # Assert
+            self.assertEqual((target / "nested" / "deeper" / "file.txt").read_text(encoding="utf-8"), "content")
+
     def test_replaces_an_existing_regular_file(self) -> None:
         # Arrange
         with tempfile.TemporaryDirectory() as directory:
@@ -511,7 +612,7 @@ class ArchiveTests(unittest.TestCase):
             # Assert
             self.assertEqual((target / "file.txt").read_text(encoding="utf-8"), "new")
 
-    def test_rejects_a_symlinked_destination_directory(self) -> None:
+    def test_extracts_into_a_canonical_destination_directory(self) -> None:
         # Arrange
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -522,14 +623,12 @@ class ArchiveTests(unittest.TestCase):
             payload = _tar_with_file("file.txt", "content")
 
             # Act
-            extract = lambda: extract_tar(payload, link)
+            extract_tar(payload, link)
 
             # Assert
-            with self.assertRaises(UiVmError):
-                extract()
-            self.assertFalse((outside / "file.txt").exists())
+            self.assertEqual((outside / "file.txt").read_text(encoding="utf-8"), "content")
 
-    def test_rejects_a_symlinked_destination_parent(self) -> None:
+    def test_extracts_through_a_canonical_symlinked_destination_parent(self) -> None:
         # Arrange
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -540,12 +639,26 @@ class ArchiveTests(unittest.TestCase):
             payload = _tar_with_file("file.txt", "content")
 
             # Act
-            extract = lambda: extract_tar(payload, link / "target")
+            extract_tar(payload, link / "target")
 
             # Assert
-            with self.assertRaises(UiVmError):
-                extract()
-            self.assertFalse((outside / "target" / "file.txt").exists())
+            self.assertEqual((outside / "target" / "file.txt").read_text(encoding="utf-8"), "content")
+
+    def test_extracts_through_a_system_alias_ancestor(self) -> None:
+        # Arrange
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            real = root / "real"
+            real.mkdir()
+            alias = root / "tmp"
+            alias.symlink_to(real)
+            payload = _tar_with_file("file.txt", "content")
+
+            # Act
+            extract_tar(payload, alias / "ui-artifacts")
+
+            # Assert
+            self.assertEqual((real / "ui-artifacts" / "file.txt").read_text(encoding="utf-8"), "content")
 
     def test_rejects_a_symlinked_subdirectory_inside_the_destination(self) -> None:
         # Arrange
@@ -719,6 +832,16 @@ class ParallelsDriverContractTests(DriverContract, unittest.TestCase):
     def assert_destroyed_once(self, driver: ParallelsDriver) -> None:
         self.assertEqual(len(self.commands.commands_for(["prlctl", "delete"])), 1)
 
+    def prime_exec_result(self, driver: ParallelsDriver) -> None:
+        self.commands.when(["prlctl", "exec"], returncode=7, stdout=b"out", stderr=b"err")
+
+    def assert_guest_command(self, driver: ParallelsDriver, argv, cwd: str, env) -> None:
+        calls = self.commands.commands_for(["prlctl", "exec", "run-vm"])
+        self.assertEqual(
+            calls[-1].argv,
+            ("prlctl", "exec", "run-vm", "--current-user", *guest_command(argv, cwd=cwd, env=env)),
+        )
+
 
 class ParallelsDriverTests(unittest.TestCase):
     def make_driver(self, commands: ScriptedCommandRunner | None = None, **overrides) -> ParallelsDriver:
@@ -839,8 +962,8 @@ class ParallelsDriverTests(unittest.TestCase):
         # Assert
         hardening = commands.commands_for(["prlctl", "set"])[0].argv
         for option in (
+            "--shf-host",
             "--shf-host-defined",
-            "--shf-host-automount",
             "--shf-guest",
             "--shared-profile",
             "--sh-app-host-to-guest",
@@ -848,6 +971,7 @@ class ParallelsDriverTests(unittest.TestCase):
             "--smart-mount",
         ):
             self.assertIn(option, hardening)
+        self.assertNotIn("--shf-host-automount", hardening)
         self.assertEqual(commands.commands_for(["prlctl", "start"]), [])
 
     def test_provision_fails_closed_when_host_sharing_cannot_be_verified(self) -> None:
@@ -889,7 +1013,10 @@ class ParallelsDriverTests(unittest.TestCase):
         driver.start()
 
         # Assert
-        self.assertEqual(commands.commands_for(["prlctl", "start"])[0].argv, ("prlctl", "start", "run-vm"))
+        self.assertEqual(
+            commands.commands_for(["prlctl", "start"])[0].argv,
+            ("prlctl", "start", "run-vm", "--headless"),
+        )
 
     def test_exec_wraps_cwd_and_environment_for_the_current_guest_user(self) -> None:
         # Arrange
@@ -1074,6 +1201,17 @@ class QemuDriverContractTests(DriverContract, unittest.TestCase):
     def assert_destroyed_once(self, driver: QemuDriver) -> None:
         self.assertFalse((self.root / "overlay.qcow2").exists())
         self.assertFalse((self.root / "run.pid").exists())
+
+    def prime_exec_result(self, driver: QemuDriver) -> None:
+        self.commands.when_first(["ssh"], returncode=7, stdout=b"out", stderr=b"err")
+
+    def assert_guest_command(self, driver: QemuDriver, argv, cwd: str, env) -> None:
+        calls = self.commands.commands_for(["ssh"])
+        self.assertEqual(calls[-1].argv[-1], guest_shell_command(argv, cwd=cwd, env=env))
+
+    def arrange_teardown(self, driver: QemuDriver) -> None:
+        (self.root / "overlay.qcow2").write_text("overlay", encoding="utf-8")
+        (self.root / "run.pid").write_text("4242", encoding="utf-8")
 
 
 class QemuDriverTests(unittest.TestCase):
@@ -1453,6 +1591,55 @@ class QemuDriverTests(unittest.TestCase):
         self.assertEqual(self.commands.commands_for(["kill", "-TERM"])[0].argv, ("kill", "-TERM", "4242"))
         self.assertFalse(overlay.exists())
 
+    def test_a_failed_start_still_finds_and_stops_the_guest(self) -> None:
+        # Arrange
+        driver = self.make_driver()
+        driver.provision()
+        self.commands.when(["qemu-system-aarch64", "-name"], returncode=1, stderr="failed to launch")
+        start = driver.start
+        with self.assertRaises(CommandFailure):
+            start()
+        self.commands.when(["pgrep", "-f"], stdout="5555\n")
+        self.commands.when(
+            ["ps", "-p", "5555", "-o", "command="],
+            stdout=f"qemu-system-aarch64 -name run-vm -drive file={self.root / 'overlay.qcow2'}",
+        )
+        self.commands.when(["kill", "-0", "5555"], returncode=1)
+        overlay = self.root / "overlay.qcow2"
+        overlay.write_text("overlay", encoding="utf-8")
+
+        # Act
+        driver.destroy()
+
+        # Assert
+        self.assertEqual(self.commands.commands_for(["kill", "-TERM"])[0].argv, ("kill", "-TERM", "5555"))
+        self.assertFalse(overlay.exists())
+        self.assertFalse((self.root / "run.pid").exists())
+
+    def test_destroy_does_not_signal_a_pid_that_was_reused_after_exit(self) -> None:
+        # Arrange
+        self.commands = ReusedPidCommandRunner()
+        driver = self.make_driver()
+        driver.provision()
+        driver.start()
+        pid_path = self.root / "run.pid"
+        pid_path.write_text("4242", encoding="utf-8")
+        self.commands.when(
+            ["ps", "-p", "4242", "-o", "command="],
+            stdout=f"qemu-system-aarch64 -name run-vm -drive file={self.root / 'overlay.qcow2'}",
+        )
+        self.commands.when(["kill", "-0", "4242"], returncode=0)
+        overlay = self.root / "overlay.qcow2"
+        overlay.write_text("overlay", encoding="utf-8")
+
+        # Act
+        driver.destroy()
+
+        # Assert
+        self.assertEqual(self.commands.commands_for(["kill", "-KILL"]), [])
+        self.assertFalse(overlay.exists())
+        self.assertFalse(pid_path.exists())
+
     def test_destroy_without_a_pid_file_accepts_an_empty_process_search(self) -> None:
         # Arrange
         driver = self.make_driver()
@@ -1679,7 +1866,7 @@ class RunnerTests(unittest.TestCase):
         self.assertIn(("copy_in", str(self.workspace), "/tmp/oc-fleet-ui/run-1/repo", COPY_EXCLUDES), driver.calls)
         attestation = [call for call in driver.calls if call[0] == "copy_in" and call[2] == "/tmp/oc-fleet-ui/run-1/isolation"]
         self.assertEqual(len(attestation), 1)
-        self.assertIn(("copy_out", artifact, str(self.artifacts / "artifacts/e2e")), driver.calls)
+        self.assertIn(("copy_out", artifact, str(Path(os.path.realpath(self.artifacts / "artifacts/e2e")))), driver.calls)
         self.assertTrue((self.artifacts / "commands" / "00-install.stdout.txt").is_file())
         self.assertTrue((self.artifacts / "commands" / "01-e2e.stderr.txt").is_file())
         self.assertTrue((self.artifacts / "run.log").is_file())
@@ -1701,7 +1888,7 @@ class RunnerTests(unittest.TestCase):
         # Assert
         self.assertEqual(exit_code, 1)
         self.assertEqual(driver.executed()[:2], [("npm", "ci"), ("npm", "run", "test:e2e")])
-        self.assertIn(("copy_out", artifact, str(self.artifacts / "artifacts/e2e")), driver.calls)
+        self.assertIn(("copy_out", artifact, str(Path(os.path.realpath(self.artifacts / "artifacts/e2e")))), driver.calls)
         self.assertEqual(
             (self.artifacts / "commands" / "01-e2e.stdout.txt").read_text(encoding="utf-8"),
             "suite stdout",
@@ -1749,6 +1936,120 @@ class RunnerTests(unittest.TestCase):
         # Assert
         self.assertEqual(exit_code, 0)
         self.assertTrue(any("no evidence at artifacts/e2e" in line for line in self.logs))
+
+    def test_a_timed_out_command_saves_partial_streams_before_teardown(self) -> None:
+        # Arrange
+        command = ("npm", "run", "test:e2e")
+        failure = CommandFailure(
+            "guest command timed out",
+            CommandResult(command, 124, b"partial stdout", b"partial stderr"),
+        )
+        driver = FakeVmDriver(failures={command: failure})
+        runner = self.make_runner(driver)
+
+        # Act
+        run = lambda: runner.run(self.make_config())
+
+        # Assert
+        with self.assertRaises(CommandFailure):
+            run()
+        self.assertEqual(
+            (self.artifacts / "commands" / "01-e2e.stdout.txt").read_text(encoding="utf-8"),
+            "partial stdout",
+        )
+        self.assertEqual(
+            (self.artifacts / "commands" / "01-e2e.stderr.txt").read_text(encoding="utf-8"),
+            "partial stderr",
+        )
+        self.assertTrue(driver.destroyed)
+
+    def test_a_failed_evidence_probe_is_reported_instead_of_skipped(self) -> None:
+        # Arrange
+        guest_path = "/tmp/oc-fleet-ui/run-1/repo/artifacts/e2e"
+        driver = FakeVmDriver(
+            probe_failures={
+                guest_path: CommandResult(("test", "-e", guest_path), 2, b"", b"permission denied"),
+            },
+        )
+        runner = self.make_runner(driver)
+
+        # Act
+        run = lambda: runner.run(self.make_config())
+
+        # Assert
+        with self.assertRaises(UiVmError) as raised:
+            run()
+        self.assertIn("evidence probe for artifacts/e2e failed with exit code 2", str(raised.exception))
+        self.assertIn("permission denied", str(raised.exception))
+        self.assertTrue(driver.destroyed)
+
+    def test_a_failed_evidence_probe_command_is_reported(self) -> None:
+        # Arrange
+        guest_path = "/tmp/oc-fleet-ui/run-1/repo/artifacts/e2e"
+        driver = FakeVmDriver(
+            failures={("test", "-e", guest_path): CommandFailure("transport failed", CommandResult((), 1))},
+        )
+        runner = self.make_runner(driver)
+
+        # Act
+        run = lambda: runner.run(self.make_config())
+
+        # Assert
+        with self.assertRaises(UiVmError) as raised:
+            run()
+        self.assertIn("cannot probe evidence at artifacts/e2e", str(raised.exception))
+
+    def test_refuses_to_write_command_evidence_through_a_symlink(self) -> None:
+        # Arrange
+        outside = self.root / "outside"
+        outside.mkdir()
+        self.artifacts.mkdir()
+        (self.artifacts / "commands").symlink_to(outside)
+        driver = FakeVmDriver()
+        runner = self.make_runner(driver)
+
+        # Act
+        exit_code = runner.run(self.make_config())
+
+        # Assert
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertTrue(any("could not write command evidence" in line for line in self.logs))
+
+    def test_refuses_to_write_the_run_log_through_a_symlink(self) -> None:
+        # Arrange
+        outside = self.root / "outside"
+        outside.mkdir()
+        self.artifacts.mkdir()
+        (self.artifacts / "run.log").symlink_to(outside / "run.log")
+        driver = FakeVmDriver()
+        runner = self.make_runner(driver)
+
+        # Act
+        exit_code = runner.run(self.make_config())
+
+        # Assert
+        self.assertEqual(exit_code, 0)
+        self.assertFalse((outside / "run.log").exists())
+        self.assertTrue(any("could not write run.log" in line for line in self.logs))
+
+    def test_collects_evidence_under_a_symlinked_artifact_root(self) -> None:
+        # Arrange
+        real = self.root / "real-artifacts"
+        real.mkdir()
+        self.artifacts.symlink_to(real)
+        artifact = "/tmp/oc-fleet-ui/run-1/repo/artifacts/e2e"
+        driver = FakeVmDriver(artifact_paths=(artifact,))
+        runner = self.make_runner(driver)
+
+        # Act
+        exit_code = runner.run(self.make_config())
+
+        # Assert
+        self.assertEqual(exit_code, 0)
+        self.assertTrue((real / "commands" / "01-e2e.stdout.txt").is_file())
+        self.assertTrue((real / "run.log").is_file())
+        self.assertTrue((real / "artifacts/e2e/evidence.txt").is_file())
 
     def test_guest_environment_attests_the_run_and_keeps_click_through_evidence(self) -> None:
         # Arrange
@@ -2285,3 +2586,114 @@ class ParallelsIntegrationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EntryPointTests(unittest.TestCase):
+    """State-based unit tests for the documented one-command entry point."""
+
+    def test_entry_point_runs_the_cli_main(self) -> None:
+        # Arrange
+        path = Path(__file__).with_name("run_ui_tests_vm.py")
+        original_argv = sys.argv
+        sys.argv = [str(path)]
+        try:
+            # Act
+            with mock.patch("ui_vm.cli.main", return_value=0) as cli_main:
+                run = lambda: runpy.run_path(str(path), run_name="__main__")
+
+                # Assert
+                with self.assertRaises(SystemExit) as raised:
+                    run()
+                self.assertEqual(raised.exception.code, 0)
+                cli_main.assert_called_once_with()
+        finally:
+            sys.argv = original_argv
+
+    def test_entry_point_imports_without_running_the_cli(self) -> None:
+        # Arrange
+        path = Path(__file__).with_name("run_ui_tests_vm.py")
+
+        # Act
+        namespace = runpy.run_path(str(path))
+
+        # Assert
+        self.assertIn("main", namespace)
+        self.assertTrue(callable(namespace["main"]))
+
+
+class RealVmLifecycleTests(unittest.TestCase):
+    """Opt-in true external-boundary integration test for a real VM backend.
+
+    The offline suite never provisions a guest. On a host with a disposable
+    Parallels template or QEMU base image, set ``OC_FLEET_VM_INTEGRATION=1``,
+    ``OC_FLEET_VM_DRIVER`` to ``parallels`` or ``qemu``, and
+    ``OC_FLEET_VM_BASE`` to the template name or base image. QEMU additionally
+    needs ``OC_FLEET_VM_SSH_KEY``. The documented runbook in
+    ``docs/TESTING.md`` shows the exact command.
+    """
+
+    @unittest.skipUnless(
+        os.environ.get("OC_FLEET_VM_INTEGRATION") == "1",
+        "set OC_FLEET_VM_INTEGRATION=1 with a provisioned base to run the real VM lifecycle gate",
+    )
+    def test_real_vm_lifecycle_copies_runs_collects_and_tears_down(self) -> None:
+        # Arrange
+        driver_name = os.environ.get("OC_FLEET_VM_DRIVER", "")
+        base = os.environ.get("OC_FLEET_VM_BASE")
+        if driver_name not in ("parallels", "qemu") or not base:
+            self.skipTest("OC_FLEET_VM_DRIVER and OC_FLEET_VM_BASE are required for the lifecycle gate")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace = root / "workspace"
+            workspace.mkdir()
+            (workspace / "marker.txt").write_text("lifecycle", encoding="utf-8")
+            artifacts = root / "artifacts"
+            run_id = f"lifecycle-{os.getpid()}-{int(time.time())}"
+            commands = SubprocessCommandRunner()
+            qemu_paths: tuple[Path, Path] | None = None
+            vm_name = f"oc-fleet-ui-{run_id}"
+            if driver_name == "parallels":
+                driver = ParallelsDriver(commands, base_vm=base, vm_name=vm_name)
+            else:
+                key = os.environ.get("OC_FLEET_VM_SSH_KEY")
+                if not key:
+                    self.skipTest("OC_FLEET_VM_SSH_KEY is required for the QEMU lifecycle gate")
+                overlay = root / "overlay.qcow2"
+                pid_path = root / "run.pid"
+                qemu_paths = (overlay, pid_path)
+                driver = QemuDriver(
+                    commands,
+                    base_image=Path(base),
+                    overlay_path=overlay,
+                    pid_path=pid_path,
+                    vm_name=vm_name,
+                    qemu_binary=default_qemu_binary(),
+                    ssh_user=os.environ.get("OC_FLEET_VM_SSH_USER", "ocfleet"),
+                    ssh_key=Path(key),
+                )
+            runner = UiVmRunner(driver, run_id_factory=lambda: run_id)
+            config = UiVmConfig(
+                workspace=workspace,
+                artifacts=artifacts,
+                setup_suites=(),
+                test_suites=(Suite("lifecycle probe", ("sh", "-c", "cat marker.txt")),),
+                artifact_paths=("marker.txt",),
+            )
+
+            # Act
+            exit_code = runner.run(config)
+
+            # Assert
+            self.assertEqual(exit_code, 0)
+            self.assertEqual(
+                (artifacts / "commands" / "00-lifecycle-probe.stdout.txt").read_text(encoding="utf-8"),
+                "lifecycle",
+            )
+            self.assertEqual((artifacts / "marker.txt").read_text(encoding="utf-8"), "lifecycle")
+            self.assertTrue((artifacts / "run.log").is_file())
+            if qemu_paths is not None:
+                self.assertFalse(qemu_paths[0].exists())
+                self.assertFalse(qemu_paths[1].exists())
+            else:
+                listing = commands.run(["prlctl", "list", "--all", "--no-header", "-o", "name"], timeout=30)
+                self.assertNotIn(vm_name, listing.stdout_text)

@@ -10,7 +10,7 @@ import time
 from pathlib import Path, PurePosixPath
 from typing import Callable
 
-from .model import DriverUnavailableError, Suite, UiVmConfig, UiVmError
+from .model import CommandFailure, DriverUnavailableError, Suite, UiVmConfig, UiVmError
 from .ports import VmDriver
 
 # Host-only state never leaves the machine; dependencies are reinstalled inside
@@ -84,7 +84,7 @@ class UiVmRunner:
         destroy_error: Exception | None = None
         collect_error: Exception | None = None
         try:
-            config.artifacts.mkdir(parents=True, exist_ok=True)
+            self._artifact_root(config)
             self._driver.provision()
             self._log(f"provisioned disposable guest at {repo}")
             self._driver.start()
@@ -94,7 +94,13 @@ class UiVmRunner:
             self._attest_isolation(run_id)
             for index, suite in enumerate((*config.setup_suites, *config.test_suites)):
                 self._log(f"running {suite.name}: {' '.join(suite.argv)}")
-                result = self._driver.exec(suite.argv, cwd=f"{repo}/plugin", env=guest_ui_env(self._guest_root, run_id))
+                try:
+                    result = self._driver.exec(
+                        suite.argv, cwd=f"{repo}/plugin", env=guest_ui_env(self._guest_root, run_id)
+                    )
+                except CommandFailure as failure:
+                    self._record_command(config, index, suite, failure.result)
+                    raise
                 self._record_command(config, index, suite, result)
                 self._log(f"{suite.name}: exit {result.returncode}")
                 if not result.succeeded:
@@ -150,26 +156,55 @@ class UiVmRunner:
             self._driver.copy_in(Path(directory), f"{self._guest_root}/{run_id}/isolation")
         self._log("attested guest isolation for this run")
 
+    def _artifact_root(self, config: UiVmConfig) -> Path:
+        """Canonicalize the evidence root and create it without following aliases."""
+        root = Path(os.path.realpath(config.artifacts))
+        root.mkdir(parents=True, exist_ok=True)
+        return root
+
+    def _evidence_directory(self, root: Path, name: str) -> Path:
+        """Create one evidence subdirectory, refusing a pre-existing symlink."""
+        directory = root / name
+        if directory.is_symlink():
+            raise OSError(f"refusing to write evidence through a symlink: {directory}")
+        directory.mkdir(exist_ok=True)
+        return directory
+
+    def _write_evidence(self, path: Path, payload: bytes) -> None:
+        """Write one evidence file without following a pre-existing symlink."""
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+        descriptor = os.open(path, flags, 0o600)
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(payload)
+
     def _record_command(self, config: UiVmConfig, index: int, suite: Suite, result) -> None:
         """Persist one command's output before teardown can hide diagnostics."""
         try:
-            command_dir = config.artifacts / "commands"
-            command_dir.mkdir(parents=True, exist_ok=True)
+            command_dir = self._evidence_directory(self._artifact_root(config), "commands")
             slug = re.sub(r"[^a-z0-9]+", "-", suite.name.lower()).strip("-") or "command"
             prefix = command_dir / f"{index:02d}-{slug}"
-            Path(f"{prefix}.stdout.txt").write_bytes(result.stdout)
-            Path(f"{prefix}.stderr.txt").write_bytes(result.stderr)
+            self._write_evidence(Path(f"{prefix}.stdout.txt"), result.stdout)
+            self._write_evidence(Path(f"{prefix}.stderr.txt"), result.stderr)
         except OSError as error:
             self._log(f"could not write command evidence for {suite.name}: {error}")
 
     def _collect_artifacts(self, config: UiVmConfig, repo: str) -> None:
+        root = self._artifact_root(config)
         for relative in config.artifact_paths:
             guest_path = f"{repo}/{self._safe_relative(relative)}"
-            probe = self._driver.exec(["test", "-e", guest_path])
-            if not probe.succeeded:
+            try:
+                probe = self._driver.exec(["test", "-e", guest_path])
+            except CommandFailure as error:
+                raise UiVmError(f"cannot probe evidence at {relative}: {error}") from error
+            if probe.returncode == 1:
                 self._log(f"no evidence at {relative}; skipped")
                 continue
-            self._driver.copy_out(guest_path, config.artifacts / relative)
+            if not probe.succeeded:
+                raise UiVmError(
+                    f"evidence probe for {relative} failed with exit code {probe.returncode}: "
+                    f"{probe.stderr_text.strip()}"
+                )
+            self._driver.copy_out(guest_path, root / relative)
             self._log(f"collected {relative}")
 
     @staticmethod
@@ -181,8 +216,8 @@ class UiVmRunner:
 
     def _write_log(self, config: UiVmConfig) -> None:
         try:
-            config.artifacts.mkdir(parents=True, exist_ok=True)
-            (config.artifacts / "run.log").write_text("\n".join(self._lines) + "\n", encoding="utf-8")
+            root = self._artifact_root(config)
+            self._write_evidence(root / "run.log", ("\n".join(self._lines) + "\n").encode("utf-8"))
         except OSError as error:
             self._log(f"could not write run.log: {error}")
 
