@@ -27,6 +27,16 @@ public static class PublicDelivery
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
     /// <summary>
+    /// The deferred-details placeholder that points readers at the pull request
+    /// instead of describing the change. Generated commit and request text must
+    /// carry the description itself, so the phrase is never published or
+    /// preserved.
+    /// </summary>
+    private static readonly Regex DeferredDetails = new(
+        @"\bsee\s+(?:the\s+)?(?:pull\s+request|pr)\s+for\s+details\s*\.?",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    /// <summary>
     /// The legacy generated Changes template instruction, from its opening
     /// phrase through the closing parenthesis and colon when present. Matching
     /// ignores letter case so provider text carrying a case variant is still
@@ -119,11 +129,40 @@ public static class PublicDelivery
         string? configJson = null)
     {
         var sensitive = SensitiveValues(config, configJson);
+        var title = ComposeTitle(task, sensitive);
+        return new PublicDeliveryText(title, ComposeBody(task, title, sensitive));
+    }
+
+    /// <summary>
+    /// Compose the self-contained public body for a task, using the supplied
+    /// title as the Summary line. The body is generated from structured task
+    /// metadata, so it never depends on existing request text and can be reused
+    /// as a squash commit body when a maintainer preserved the request title.
+    /// </summary>
+    public static string ComposeBody(
+        FleetTask task,
+        string title,
+        FleetConfig? config = null,
+        string? configJson = null)
+    {
+        var sensitive = SensitiveValues(config, configJson);
+        return ComposeBody(
+            task,
+            RequireSafe("pull request title", title, sensitive),
+            sensitive);
+    }
+
+    private static string ComposeTitle(FleetTask task, IEnumerable<string> sensitive)
+    {
         var rawTitle = RemoveInternal(FleetValues.StripTaskPrefix(task.Title), sensitive);
-        var title = RequireSafe(
+        return RequireSafe(
             "pull request title",
             FleetValues.CommitMessage(rawTitle, task.SyncReference),
             sensitive);
+    }
+
+    private static string ComposeBody(FleetTask task, string title, IEnumerable<string> sensitive)
+    {
         var paths = task.Touches
             .Where(touch => IsCleanPublicText(touch, sensitive))
             .ToArray();
@@ -157,9 +196,7 @@ public static class PublicDelivery
             string.Empty,
             risk,
         ]);
-        return new PublicDeliveryText(
-            title,
-            RequireSafe("pull request body", body, sensitive));
+        return RequireSafe("pull request body", body, sensitive);
     }
 
     /// <summary>
@@ -189,6 +226,7 @@ public static class PublicDelivery
     {
         var value = Placeholder.Replace(text, string.Empty);
         value = LegacyInstruction.Replace(value, string.Empty);
+        value = DeferredDetails.Replace(value, string.Empty);
         value = ApplyPatterns(value, null, remove: true);
         value = ProviderModel.Replace(
             value,
@@ -256,6 +294,11 @@ public static class PublicDelivery
         var original = text ?? string.Empty;
         var matches = new List<string>();
         _ = ApplyPatterns(original, matches);
+
+        foreach (Match match in DeferredDetails.Matches(original))
+        {
+            matches.Add(match.Value);
+        }
 
         foreach (Match match in ProviderModel.Matches(original))
         {
