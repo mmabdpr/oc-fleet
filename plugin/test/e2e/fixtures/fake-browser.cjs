@@ -125,6 +125,18 @@ if (mode === "silent" || mode === "stderr-silent") {
                 }
                 return { result: {} }
             }
+            if (params.type === "mouseWheel") {
+                if (
+                    params.buttons !== 0 ||
+                    typeof params.deltaX !== "number" ||
+                    typeof params.deltaY !== "number" ||
+                    !Number.isFinite(params.deltaX) ||
+                    !Number.isFinite(params.deltaY)
+                ) {
+                    return { error: { message: "invalid mouseWheel" } }
+                }
+                return { result: {} }
+            }
             return { error: { message: "unknown mouse event" } }
         }
         const respond = (socket, payload) => {

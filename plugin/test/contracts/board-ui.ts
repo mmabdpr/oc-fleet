@@ -900,6 +900,7 @@ const cases: ContractCase<BoardUiSubject>[] = [
             assert.equal(columns?.props.shrink, true)
             assert.equal(columns?.props.clip, true)
             assert.equal(columns?.props.scrollX, true)
+            assert.equal(columns?.props.scrollY, true)
             assert.equal(columns?.props.gap, 8)
             for (const column of modelModule.BOARD_COLUMNS) {
                 const node = findUiNode(rendered.node, `fleet-column-${column.id}`)
@@ -936,6 +937,7 @@ const cases: ContractCase<BoardUiSubject>[] = [
             assert.equal(model.compact, true)
             assert.deepEqual(model.layout, { columnWidth: 230, gap: 8, width: 360 })
             assert.equal(findUiNode(rendered.node, "fleet-columns")?.props.scrollX, true)
+            assert.equal(findUiNode(rendered.node, "fleet-columns")?.props.scrollY, true)
             assert.equal(findUiNode(rendered.node, "fleet-columns")?.props.wrap, undefined)
             assert.equal(findUiNode(rendered.node, "fleet-column-backlog")?.props.w, 230)
             assert.equal(findUiNode(rendered.node, "fleet-column-doing")?.props.w, 230)
@@ -960,6 +962,7 @@ const cases: ContractCase<BoardUiSubject>[] = [
             assert.equal(rendered.node.props.pad, 8)
             assert.equal(findUiNode(rendered.node, "fleet-column-ready")?.props.w, 230)
             assert.equal(findUiNode(rendered.node, "fleet-columns")?.props.scrollX, true)
+            assert.equal(findUiNode(rendered.node, "fleet-columns")?.props.scrollY, true)
         },
     },
     {
@@ -976,6 +979,7 @@ const cases: ContractCase<BoardUiSubject>[] = [
             assert.deepEqual(model.layout, { columnWidth: 230, gap: 8, width: 623 })
             assert.equal(rendered.node.props.pad, 8)
             assert.equal(findUiNode(rendered.node, "fleet-columns")?.props.scrollX, true)
+            assert.equal(findUiNode(rendered.node, "fleet-columns")?.props.scrollY, true)
             assert.equal(findUiNode(rendered.node, "fleet-columns")?.props.wrap, undefined)
             assert.equal(findUiNode(rendered.node, "fleet-column-backlog")?.props.w, 230)
             assert.equal(findUiNode(rendered.node, "fleet-column-cancelled")?.props.w, 230)
@@ -994,6 +998,7 @@ const cases: ContractCase<BoardUiSubject>[] = [
 
             // Assert
             assert.equal(findUiNode(rendered.node, "fleet-columns")?.props.scrollX, true)
+            assert.equal(findUiNode(rendered.node, "fleet-columns")?.props.scrollY, true)
             assert.equal(findUiNode(rendered.node, "fleet-columns")?.props.wrap, undefined)
             assert.equal(findUiNode(rendered.node, "fleet-column-backlog")?.props.w, 230)
             assert.equal(findUiNode(rendered.node, "fleet-column-cancelled")?.props.w, 230)
@@ -1013,6 +1018,7 @@ const cases: ContractCase<BoardUiSubject>[] = [
             // Assert
             assert.equal(rendered.node.props.pad, 8)
             assert.equal(findUiNode(rendered.node, "fleet-columns")?.props.scrollX, true)
+            assert.equal(findUiNode(rendered.node, "fleet-columns")?.props.scrollY, true)
             assert.equal(findUiNode(rendered.node, "fleet-columns")?.props.wrap, undefined)
             assert.equal(findUiNode(rendered.node, "fleet-column-backlog")?.props.w, 230)
             assert.equal(findUiNode(rendered.node, "fleet-column-cancelled")?.props.w, 230)

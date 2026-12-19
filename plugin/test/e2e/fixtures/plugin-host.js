@@ -17,6 +17,10 @@
     const routedDirectory = params.get("directory") || "/workspace"
     const panelWidth = Number(params.get("width")) > 0 ? Number(params.get("width")) : 623
     const panelHeight = Number(params.get("height")) > 0 ? Number(params.get("height")) : 800
+    // The real side panel gives its content a bounded height. Tests that want
+    // to exercise that constraint ask for an explicit height; other captures
+    // keep the historical auto-height host so reviewed baselines stay stable.
+    const boundedPanelHeight = params.has("height")
     const promptAnswer = params.get("prompt") || ""
     const root = document.getElementById("host")
     const placementParam = params.get("placement") === "mobile" ? "mobile" : "side"
@@ -400,6 +404,7 @@
             hostPanel.dataset.placement = state.panelPlacement
             hostPanel.dataset.width = String(panelWidth)
             hostPanel.style.width = `${panelWidth}px`
+            if (boundedPanelHeight) hostPanel.style.height = `${panelHeight}px`
             hostPanel.style.boxSizing = "border-box"
             hostPanel.style.padding = "0"
             hostPanel.style.border = "0"

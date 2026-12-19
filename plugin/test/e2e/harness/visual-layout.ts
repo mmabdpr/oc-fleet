@@ -15,6 +15,7 @@ export type VisualElement = {
     scrollHeight: number
     clientHeight: number
     overflowX?: string
+    overflowY?: string
     flexWrap?: string
     color?: string
     text?: string
@@ -60,6 +61,7 @@ export const GUI_GEOMETRY_EXPRESSION = `(() => {
       scrollHeight: el.scrollHeight,
       clientHeight: el.clientHeight,
       overflowX: style.overflowX,
+      overflowY: style.overflowY,
       flexWrap: style.flexWrap,
       color: style.color,
       text: (el.textContent || "").trim().slice(0, 200)
@@ -88,6 +90,10 @@ const CONTAINER_KEYS = new Set([
 
 function isHorizontalScroller(element: VisualElement | undefined): boolean {
     return element?.overflowX === "auto" || element?.overflowX === "scroll"
+}
+
+function isVerticalScroller(element: VisualElement | undefined): boolean {
+    return element?.overflowY === "auto" || element?.overflowY === "scroll"
 }
 
 function right(rect: VisualRect): number {
@@ -159,6 +165,13 @@ export function analyzeGuiLayout(geometry: VisualGeometry, tolerance = LAYOUT_TO
     if (columnRow && rowColumns.length > 0) {
         if (!isHorizontalScroller(columnRow)) {
             push("column-layout", COLUMN_ROW_KEY, "column row must scroll horizontally")
+        }
+        if (columnRow.scrollHeight > columnRow.clientHeight + tolerance && !isVerticalScroller(columnRow)) {
+            push(
+                "column-vertical-scroll",
+                COLUMN_ROW_KEY,
+                `column row scrollHeight ${columnRow.scrollHeight} exceeds clientHeight ${columnRow.clientHeight} without vertical scrolling`,
+            )
         }
         if (columnRow.flexWrap === "wrap") {
             push("column-wrap", COLUMN_ROW_KEY, "column row must not wrap columns")

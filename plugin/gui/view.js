@@ -288,6 +288,7 @@ function columnsNode(ui, view, model, handlers) {
             align: "start",
             clip: true,
             scrollX: true,
+            scrollY: true,
         },
         model.columns.map((column) => columnNode(ui, view, column, handlers, layout)),
     )

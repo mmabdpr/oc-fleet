@@ -2746,6 +2746,17 @@ describe("Desktop GUI browser adapter contract (fake CDP host)", () => {
         await expect(click).resolves.toBeUndefined()
     })
 
+    it("dispatches a mouse wheel at the element center", async () => {
+        // Arrange
+        const key = "fleet-sort-flip-backlog"
+
+        // Act
+        const wheel = host.wheelKey(key, 0, 180)
+
+        // Assert
+        await expect(wheel).resolves.toBeUndefined()
+    })
+
     it("inserts text through the browser input path", async () => {
         // Arrange
         const text = "beta"
@@ -2774,6 +2785,17 @@ describe("Desktop GUI browser adapter contract (fake CDP host)", () => {
 
         // Assert
         await expect(press).rejects.toThrow("browser element not found: missing-key")
+    })
+
+    it("rejects a wheel interaction on a missing key", async () => {
+        // Arrange
+        const key = "missing-key"
+
+        // Act
+        const wheel = host.wheelKey(key, 0, 180)
+
+        // Assert
+        await expect(wheel).rejects.toThrow("browser element not found: missing-key")
     })
 
     it("evaluates expressions in the page", async () => {

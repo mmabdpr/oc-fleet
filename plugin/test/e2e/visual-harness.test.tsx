@@ -203,6 +203,40 @@ describe("GUI layout analyzer", () => {
         expect(violations).toEqual([])
     })
 
+    it("reports column content that overflows vertically without a vertical scroller", () => {
+        // Arrange
+        const elements = cleanBoardGeometry().map((entry) =>
+            entry.key === "fleet-columns"
+                ? { ...entry, scrollHeight: 700, clientHeight: 500, overflowY: "hidden" }
+                : entry,
+        )
+
+        // Act
+        const violations = analyzeGuiLayout(geometry(elements))
+
+        // Assert
+        expect(violations).toContainEqual({
+            rule: "column-vertical-scroll",
+            key: "fleet-columns",
+            message: "column row scrollHeight 700 exceeds clientHeight 500 without vertical scrolling",
+        })
+    })
+
+    it("accepts a column row that scrolls both axes when content overflows vertically", () => {
+        // Arrange
+        const elements = cleanBoardGeometry().map((entry) =>
+            entry.key === "fleet-columns"
+                ? { ...entry, scrollHeight: 700, clientHeight: 500, overflowY: "auto" }
+                : entry,
+        )
+
+        // Act
+        const violations = analyzeGuiLayout(geometry(elements))
+
+        // Assert
+        expect(violations).toEqual([])
+    })
+
     it("reports wrapped columns and columns shifted onto another row", () => {
         // Arrange
         const elements = cleanBoardGeometry().map((entry) => {
