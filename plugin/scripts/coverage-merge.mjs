@@ -11,10 +11,11 @@ const pluginRoot = path.resolve(path.dirname(modulePath), "..")
 const vitestReport = path.join(pluginRoot, "coverage/vitest/coverage-final.json")
 const nodeReport = path.join(pluginRoot, "coverage/node/coverage-final.json")
 const outputDir = path.join(pluginRoot, "coverage")
-const sourceRoots = [path.join(pluginRoot, "src"), path.join(pluginRoot, "gui")]
 // Test-harness tooling (the UI execution guard and its runtime attestation
 // module) lives under test/ and is enforced by `npm run test:guard:coverage`,
 // which applies the same 100% statement, branch, function, and line floor.
+// The merged production report below covers only these two product roots.
+const sourceRoots = [path.join(pluginRoot, "src"), path.join(pluginRoot, "gui")]
 const REQUIRED_COVERAGE = 100
 const COVERAGE_METRICS = ["statements", "branches", "functions", "lines"]
 
@@ -185,6 +186,20 @@ export function mergeCoverageReports(vitestReportData, nodeReportData, sourceDir
     return { merged, omitted, missing }
 }
 
+/**
+ * Returns files in a merged report that are outside the declared product
+ * source roots. A tooling file that leaks into either runner's report would
+ * otherwise be enforced as product code (or hide behind an unrelated gate), so
+ * the merge rejects it instead of silently widening its boundary.
+ */
+export function unexpectedMergedFiles(coverageMap, sourceDirs) {
+    const allowed = new Set(collectSourceFiles(sourceDirs))
+    return coverageMap
+        .files()
+        .filter((file) => !allowed.has(path.resolve(file)))
+        .sort()
+}
+
 function appendMetricFailures(failures, scope, summary) {
     for (const metric of COVERAGE_METRICS) {
         const totals = summary[metric]
@@ -222,6 +237,17 @@ function run() {
         readCoverageReport(nodeReport),
         sourceRoots,
     )
+
+    const unexpected = unexpectedMergedFiles(merged, sourceRoots)
+    if (unexpected.length > 0) {
+        fail(
+            `merged report contains ${unexpected.length} file(s) outside the product source roots ` +
+                `(${sourceRoots.map((root) => path.relative(pluginRoot, root)).join(", ")}):\n${unexpected
+                    .map((file) => `  ${path.relative(pluginRoot, file)}`)
+                    .join("\n")}\n` +
+                "Tooling and harness coverage is enforced by the dedicated guard and harness gates.",
+        )
+    }
 
     if (missing.length > 0) {
         fail(

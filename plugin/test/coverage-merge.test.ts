@@ -6,7 +6,7 @@ import test from "node:test"
 import libCoverage from "istanbul-lib-coverage"
 import type { CoverageMap } from "istanbul-lib-coverage"
 // @ts-expect-error -- the coverage harness is plain JavaScript without type declarations
-import { mergeCoverageReports, verifyCoverage } from "../scripts/coverage-merge.mjs"
+import { mergeCoverageReports, unexpectedMergedFiles, verifyCoverage } from "../scripts/coverage-merge.mjs"
 
 type Position = { line: number; column: number }
 type Location = { start: Position; end: Position }
@@ -206,6 +206,27 @@ test("reports a dropped gui module as missing from the merged report", () => {
         // Assert
         assert.deepEqual(result.missing, [shell])
         assert.deepEqual(result.omitted, [])
+    } finally {
+        rmSync(root, { recursive: true, force: true })
+    }
+})
+
+test("rejects a tooling file that leaks into the merged product report", () => {
+    // Arrange
+    const root = mkdtempSync(join(tmpdir(), "oc-fleet-coverage-merge-"))
+    try {
+        const srcDir = join(root, "src")
+        mkdirSync(srcDir)
+        const runtime = join(srcDir, "runtime.ts")
+        const tooling = join(root, "test", "e2e", "harness", "guard.ts")
+        writeFileSync(runtime, "export const answer: number = 42\n")
+        const merged = coverageMapFixture({ [runtime]: {}, [tooling]: {} })
+
+        // Act
+        const unexpected = unexpectedMergedFiles(merged, [srcDir])
+
+        // Assert
+        assert.deepEqual(unexpected, [tooling])
     } finally {
         rmSync(root, { recursive: true, force: true })
     }
