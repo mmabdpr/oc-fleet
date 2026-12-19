@@ -293,7 +293,7 @@ function columnsNode(ui, view, model, handlers) {
     )
 }
 
-function missingNode(ui, model) {
+function missingNode(ui, view, model, handlers) {
     return ui.col({ key: "fleet-missing", w: "full", minW: 0, shrink: true, gap: 6, pad: 24, align: "center" }, [
         blockTxt(ui, "fleet-missing-title", "No Fleet board in this workspace", 16, "text-base", {
             textAlign: "center",
@@ -305,11 +305,12 @@ function missingNode(ui, model) {
         blockTxt(
             ui,
             "fleet-missing-detail",
-            "Fleet is not initialized here. Run /fleet init to create a board.",
+            "Fleet is not initialized in this project. Create a board with the fleet_init tool, then choose Check again.",
             13,
             "text-weak",
             { textAlign: "center" },
         ),
+        btn(ui, view, "fleet-missing-check", "Check again", "ghost", false, false, handlers.refresh),
     ])
 }
 
@@ -633,7 +634,7 @@ function renderBoard(ui, view, model, handlers) {
             actionRows(ui, view, model, handlers),
             ...statusLines(ui, view, model, handlers),
         ]
-        if (model.missing) children.push(missingNode(ui, model))
+        if (model.missing) children.push(missingNode(ui, view, model, handlers))
         else if (model.rules) children.push(rulesNode(ui, view, model.rules, handlers))
         else {
             children.push(sortControlsRow(ui, view, model, handlers))

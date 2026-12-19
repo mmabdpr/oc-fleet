@@ -607,7 +607,10 @@ palette, and mouse press/release sorting and dialog interactions.
   choices dialog. They also cover task detail as a host dialog overlay while
   the board stays mounted, closing it through the UI close control and through
   host-managed dismissal, and restoring the board popup in the narrow layout
-  when the host dismisses the task dialog. `plugin/test/e2e/desktop-workflow.test.tsx`
+  when the host dismisses the task dialog. A `?state=timeout` scenario returns
+  the host's bare `timeout` RPC failure and checks the panel renders the
+  bounded, actionable retry message instead; before the bridge translation
+  this scenario rendered the opaque host text. `plugin/test/e2e/desktop-workflow.test.tsx`
   extends the same real-browser path into full click-through user journeys with
   fixture-state assertions and artifacts, described under
   [End-to-end click-through UI workflow suite](#end-to-end-click-through-ui-workflow-suite).

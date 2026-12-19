@@ -200,7 +200,7 @@ test("the ready panel reports an uninitialized workspace and a running loop", ()
     assert.deepEqual(model.lines, [
         {
             key: "status",
-            text: "Fleet is not initialized in this workspace. Run /fleet init to create a board.",
+            text: "Fleet is not initialized in this project. Create a board with the fleet_init tool, then choose Check again.",
             color: "text-weak",
         },
         { key: "loop", text: "Loop: running, 0 ticks", color: "text-weak" },
@@ -444,6 +444,28 @@ test("refresh fails before querying loop when the command ensure rejects", async
         recorder.calls.map((call) => ({ port: call.port, method: call.method })),
         [{ port: "command", method: "ensure" }],
     )
+})
+
+// Boundary kind (R-0003): collaboration test through the owned bridge ports.
+test("refresh surfaces an actionable timeout when the engine does not answer", async () => {
+    // Arrange
+    const recorder = bridgeRecorder({
+        ensure: async () => {
+            throw new Error(
+                'Fleet request "ensure" did not finish within 30 seconds, so it was stopped. ' +
+                    "Choose Retry. If this keeps happening, restart OpenCode so the Fleet engine can restart.",
+            )
+        },
+    })
+    const controller = shellModule.createShellController({ bridge: recorder.bridge, onChange: () => {} })
+
+    // Act
+    const state = await controller.refresh("/repo")
+
+    // Assert
+    assert.equal(state.phase, "error")
+    assert.match(state.error, /^Fleet request "ensure" did not finish within 30 seconds/)
+    assert.match(state.error, /Choose Retry/)
 })
 
 test("runTick calls only the command port and reports the started session", async () => {

@@ -2,6 +2,41 @@
 
 const RPC_ID = "oc-fleet"
 
+// Browser-side deadlines keep the panel independent of the host request
+// timeout. Reads and short lifecycle commands answer quickly; writes that use
+// git, network, or external tools get a longer but still bounded budget.
+const DEFAULT_TIMEOUT_MS = 30_000
+const DEFAULT_COMMAND_TIMEOUT_MS = 620_000
+
+function deadlineText(method, timeoutMs) {
+    const seconds = Math.max(1, Math.round(timeoutMs / 1000))
+    return (
+        `Fleet request "${method}" did not finish within ${seconds} seconds, so it was stopped. ` +
+        "Choose Retry. If this keeps happening, restart OpenCode so the Fleet engine can restart."
+    )
+}
+
+// The host reports its own request timeout as a bare "timeout" or as the
+// request URL. Translate that opaque text into the same actionable sentence;
+// engine timeout messages already explain themselves and stay unchanged.
+const RAW_TIMEOUT = /(^|\s)timeout$|\/api\/rpc\/|timed out/i
+
+function normalizeTransportFailure(error, method, timeoutMs) {
+    const message = error instanceof Error ? error.message : String(error)
+    if (!RAW_TIMEOUT.test(message) || /engine timed out/i.test(message)) {
+        return error instanceof Error ? error : new Error(message)
+    }
+    return new Error(deadlineText(method, timeoutMs))
+}
+
+function withDeadline(promise, timeoutMs, method, timers) {
+    let handle
+    const deadline = new Promise((_, reject) => {
+        handle = timers.setTimer(() => reject(new Error(deadlineText(method, timeoutMs))), timeoutMs)
+    })
+    return Promise.race([promise, deadline]).finally(() => timers.clearTimer(handle))
+}
+
 // Engine methods that only read state. The shell and bridge route these
 // through the query port; a command or write method is rejected before the
 // transport is touched.
@@ -144,26 +179,44 @@ function createRpcBridge(options) {
     if (!transport || typeof transport.send !== "function") {
         throw new TypeError("fleet RPC bridge requires a transport with send()")
     }
-
-    const send = async (rpcMethod, input, directory) => {
-        const response = await transport.send({ rpcId: RPC_ID, method: rpcMethod, input, directory })
-        return unwrapOutput(response, rpcMethod)
+    const timers = options && options.timers
+    if (!timers || typeof timers.setTimer !== "function" || typeof timers.clearTimer !== "function") {
+        throw new TypeError("fleet RPC bridge requires timers with setTimer() and clearTimer()")
     }
 
-    const rootMethod = (rpcMethod) => (root) => {
+    const queryTimeoutMs = (options && options.timeoutMs) || DEFAULT_TIMEOUT_MS
+    const commandTimeoutMs = (options && options.commandTimeoutMs) || DEFAULT_COMMAND_TIMEOUT_MS
+
+    const send = async (rpcMethod, input, directory, timeoutMs) => {
+        const label = rpcMethod === "call" && typeof input.method === "string" ? `call ${input.method}` : rpcMethod
+        let response
+        try {
+            response = await withDeadline(
+                transport.send({ rpcId: RPC_ID, method: rpcMethod, input, directory }),
+                timeoutMs,
+                label,
+                timers,
+            )
+            return unwrapOutput(response, rpcMethod)
+        } catch (error) {
+            throw normalizeTransportFailure(error, label, timeoutMs)
+        }
+    }
+
+    const rootMethod = (rpcMethod, timeoutMs) => (root) => {
         const directory = assertRoot(root)
-        return send(rpcMethod, { root: directory }, directory)
+        return send(rpcMethod, { root: directory }, directory, timeoutMs)
     }
 
     const query = {
-        ping: rootMethod("ping"),
-        loop: rootMethod("loop"),
+        ping: rootMethod("ping", queryTimeoutMs),
+        loop: rootMethod("loop", queryTimeoutMs),
         call(root, method, params) {
             const directory = assertRoot(root)
             if (!queryMethods.has(method)) {
                 throw new Error(`fleet RPC query cannot invoke "${String(method)}"`)
             }
-            return send("call", { root: directory, method, params: params || {} }, directory)
+            return send("call", { root: directory, method, params: params || {} }, directory, queryTimeoutMs)
         },
     }
 
@@ -178,17 +231,17 @@ function createRpcBridge(options) {
             if (settings.parent !== undefined) {
                 input.parent = settings.parent
             }
-            return send("tick", input, directory)
+            return send("tick", input, directory, queryTimeoutMs)
         },
-        pause: rootMethod("pause"),
-        resume: rootMethod("resume"),
-        ensure: rootMethod("ensure"),
+        pause: rootMethod("pause", queryTimeoutMs),
+        resume: rootMethod("resume", queryTimeoutMs),
+        ensure: rootMethod("ensure", queryTimeoutMs),
         call(root, method, params) {
             const directory = assertRoot(root)
             if (!commandMethods.has(method)) {
                 throw new Error(`fleet RPC command cannot invoke "${String(method)}"`)
             }
-            return send("call", { root: directory, method, params: params || {} }, directory)
+            return send("call", { root: directory, method, params: params || {} }, directory, commandTimeoutMs)
         },
     }
 
