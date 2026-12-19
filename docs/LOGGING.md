@@ -58,3 +58,149 @@ abandoned at the shutdown cutoff is counted as `ShutdownAbandoned`, and a batch
 that the pump had already dequeued when the cutoff arrived is counted as
 `ShutdownInFlight`. A sink failure after the cutoff never masks the unknown
 outcome of that in-flight batch.
+
+## Persistent segmented JSONL store
+
+The collector persists accepted records as canonical JSON lines in
+owner-only, user-local storage outside the repository, the board directory,
+backups, and sync state. The default root is:
+
+| Platform | Root |
+| --- | --- |
+| macOS | `$HOME/Library/Application Support/oc-fleet/logging/` |
+| Linux | `$XDG_STATE_HOME/oc-fleet/logging/` or `$HOME/.local/state/oc-fleet/logging/` |
+| Windows | the local application data equivalent |
+
+`LogStoreLayout` owns path resolution; an explicit root may be supplied by
+the embedding host. The store contains `collector.lock`, `segments/`,
+`positions.state`, and a `retired` marker when an old epoch is refused. It
+never shares the board database, EF context, backups, or sync state.
+
+### Segments and sidecar metadata
+
+- Each producer identity has one active segment named
+  `<proc>-<inst>-<YYYYMMDDHH>-<nnn>.ndjson.open`; a sealed segment drops the
+  `.open` suffix. At most 32 identities are active.
+- A record line is the exact schema-v1 `LogRecordJson` UTF-8 encoding plus a
+  newline, at most 2,048 bytes. The storage sink stamps receipt time only; it
+  preserves producer event time, sequence, instance, build, and correlation
+  fields.
+- `<segment>.meta.json` is a versioned sidecar written atomically. It carries
+  the durable position runs, byte and record counts, sequence and time ranges,
+  level counts, subsystem set, a 524,288-bit correlation Bloom filter, and a
+  sealed SHA-256 digest. `position_runs` is the authoritative map from line
+  order to global storage positions; a line index alone is never a position.
+- Missing, corrupt, or unparseable metadata makes that segment unavailable.
+  Queries skip it and never recreate metadata on the read path. Damage limited
+  to optional pruning fields degrades to a full scan of the segment.
+
+### Positions, visibility, and recovery
+
+The sink is the single writer and the only allocator of 64-bit storage
+positions. `positions.state` holds the committed `published_through`
+watermark, the retention floor, and the store epoch. A batch commits only after
+every touched segment and its metadata are durable: flush and fsync the
+segment files, publish the sidecar maps, then atomically replace
+`positions.state`. A failure before that replacement rolls the batch back; a
+failure after it is post-commit and is counted rather than thrown.
+
+A query reads `positions.state` before any metadata and returns only published
+positions. A cursor is the last position consumed plus the store epoch that
+produced it; the next page starts above the position. A non-null cursor below
+the retention floor, above the published watermark, or carrying a different
+store epoch returns `Expired`, so an old cursor can never be reinterpreted in a
+retired or re-created epoch. A missing store is an empty `Available` page. A transient rename race is retried once and reported as
+`Busy`; a permission or IO failure is `Unavailable`. If a listed segment's
+sidecar disappears because a seal renamed it after the listing, the query
+re-checks the data listing and feeds the same retry/Busy path instead of
+dropping published positions. Queries never emit, create storage, repair,
+prune, migrate, or touch the board store.
+
+The writer acquires the exclusive store lock before preparing any store
+directory, so a second writer fails without changing the layout.
+
+On startup the writer validates `positions.state` first. The store epoch must
+be a generated 32-character lowercase hexadecimal token; anything else counts
+as corrupt state. If the state is missing while segments exist, or corrupt, the
+writer seals active segments `complete=false`, records the `retired` marker,
+allocates nothing, and refuses appends until the host chooses a new empty store
+root. Torn tails are handled meta-first: the writer narrows the sidecar map to
+the largest complete published prefix, publishes it durably, and only then
+truncates the file. A crash between an `.open` to sealed rename and the sealed
+metadata rename is completed on the next start.
+
+Rotation can seal a segment in the middle of a batch. If that batch later fails
+before the state commit, the sealed segment may contain positions above the
+committed watermark; rollback and reopen narrow it back to its committed
+prefix, or delete a ghost-only segment, before any position is reused. If the
+narrowing itself cannot be written, the writer refuses further allocation until
+a reopen retries recovery, so a ghost record can never be served. Recovery
+allocates above the maximum of the committed watermark and every intact sealed
+or active position; a published position is never reused.
+
+### Rotation and retention budgets
+
+| Limit | Default |
+| --- | --- |
+| Segment size | 4 MiB |
+| Active identities | 32 |
+| Active segment bytes | 128 MiB |
+| Sealed segments | 24 |
+| Sealed segment bytes | 96 MiB |
+| Accounted retained bytes | 224 MiB |
+| Transient headroom | 32 MiB |
+| Hard store cap | 256 MiB |
+| Maximum receipt age | 7 days |
+| Idle seal | 10 minutes |
+| Query page size | 1..500 |
+
+Rotation seals a segment when the next record would exceed 4 MiB, when the UTC
+receipt date changes, or when the segment has been idle for ten minutes.
+The writer's per-identity duplicate high-water is bounded to the retained
+segments and the current epoch. If retention deletes every segment that
+proves a sequence was committed, a replay of that sequence can be accepted
+again after a restart; logging delivery is best-effort and correctness never
+depends on replay suppression.
+
+Retention deletes sealed segments strictly oldest-first by first receipt time,
+then first position, then file name. Age over seven days, accounted bytes over
+224 MiB, sealed bytes over 96 MiB, and more than 24 sealed segments are
+independent triggers; byte and count pressure may delete data younger than
+seven days. Active segments and newer sealed segments are never deleted out of
+order. A reader-owned segment is skipped while a page is open. When the budget
+still cannot be met, the sink throws `LogStorePressureException` and the
+pipeline drops and counts the batch through its normal bounded retry path.
+
+The retention floor is the largest position whose every published predecessor
+has been deleted, computed as the smallest retained first position minus one.
+A cursor below the floor is `Expired`; a null cursor restarts at the oldest
+retained record. The floor is committed only after segment unlinks are durable,
+so a crash can leave it lower than the true boundary but never higher.
+
+### Performance gates
+
+`LogStorageBenchmarkTests` measures append throughput (at least 2,000 records
+per second), commit visibility p95 (at most 250 ms), first page (at most
+500 ms), selective query p95 (at most 150 ms over a 200 MiB store), and bounded
+store bytes. CI runs a smaller fixture; the dedicated performance runner sets
+`OC_FLEET_STRICT_STORAGE_PERF=1` for the absolute matrix:
+
+```sh
+OC_FLEET_STRICT_STORAGE_PERF=1 dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-build --filter "FullyQualifiedName~LogStorageBenchmark"
+```
+
+The full coverage gate for the storage slice uses the core test project and the
+board app test project, because the coverage checker pins the complete assembly
+set. Build both solutions, collect both reports into one directory, then run the
+checker:
+
+```sh
+dotnet restore OcFleet.slnx --locked-mode
+dotnet restore apps/board-prototype/BoardPrototype.slnx --locked-mode
+dotnet build OcFleet.slnx -c Release --no-restore
+dotnet build apps/board-prototype/BoardPrototype.slnx -c Release --no-restore
+rm -rf artifacts/coverage
+dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-build   --collect:"XPlat Code Coverage" --results-directory artifacts/coverage
+dotnet test apps/board-prototype/BoardPrototype.Tests/BoardPrototype.Tests.csproj   -c Release --no-build --collect:"XPlat Code Coverage"   --settings apps/board-prototype/coverlet.runsettings   --results-directory artifacts/coverage
+python3 scripts/check_dotnet_coverage.py artifacts/coverage
+```

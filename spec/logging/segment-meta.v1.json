@@ -1,0 +1,35 @@
+{
+  "v": 1,
+  "proc": "engine",
+  "inst": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "state": "sealed",
+  "complete": true,
+  "file": "engine-x.ndjson",
+  "bytes": 100,
+  "records": 2,
+  "position_runs": [[1, 1], [5, 1]],
+  "first_seq": 10,
+  "last_seq": 11,
+  "first_ts": "2026-03-01T10:00:00.000000Z",
+  "last_ts": "2026-03-01T10:01:00.000000Z",
+  "first_rt": "2026-03-01T10:00:01.000000Z",
+  "last_rt": "2026-03-01T10:01:01.000000Z",
+  "first_pos": 1,
+  "last_pos": 5,
+  "levels": {
+    "trace": 0,
+    "debug": 0,
+    "info": 1,
+    "warn": 0,
+    "error": 0,
+    "fatal": 0
+  },
+  "subsystems": ["logging"],
+  "correlation_bloom": {
+    "bits": 8,
+    "hashes": 1,
+    "encoding": "base64",
+    "value": "AA=="
+  },
+  "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+}

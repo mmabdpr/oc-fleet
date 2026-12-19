@@ -82,6 +82,34 @@ dependencies from a query implementation to any logging or board write
 dependency. Drop and filter decisions are counted by level and reason; logging
 delivery is never a correctness dependency.
 
+#### Persistent store ports
+
+The collector-side store separates three owned capabilities:
+
+| Port | Direction | Allowed consumer |
+| --- | --- | --- |
+| `ILogSink` | append and flush | the logging pump only |
+| `ILogMaintenance` | seal, retention, housekeeping | the JSONL sink and the collector composition root |
+| `ILogSegmentReader` | list, open, read metadata/state | the read-only query adapter |
+
+`ILogMaintenance` is a logging write port. It is never a command port and is
+never injected into a command or query handler. `ILogSegmentReader` is a
+storage-read adapter dependency, not a handler query port; it is classified in
+a separate `QueryAdapterPorts` allowlist together with `LogCatalog` and the
+ambient `IClock`. `QueryPorts` remains `ILogQuery` only, so a handler cannot
+reach direct segment access or storage write paths through injection.
+
+`JsonlLogQuery` reads `positions.state` before any segment metadata, scans only
+durable position runs below the published watermark, and never writes. It may
+take only `ILogSegmentReader`, `LogCatalog`, `IClock`, and its store handle.
+`FileLogSegmentReader` contains read-only file access; it never creates,
+repairs, truncates, renames, or prunes. `JsonlSegmentSink` is the sole writer
+and holds the exclusive store lock. The architecture guardrail rejects a query
+handler that takes `ILogSegmentReader` or `ILogMaintenance`, a command handler
+that takes `ILogMaintenance` or any logging write port, a query adapter that
+takes a write port, and a logging producer that reaches the board or a query
+port.
+
 ### Ports and shared stores
 
 Some adapters expose both halves of one storage mechanism, so each handler sees
