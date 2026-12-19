@@ -655,9 +655,12 @@ Retry start a fresh engine.
 Verification boundary: the installed-panel click-through requires the isolated
 VM above and is not part of the host gate. Headless fixture and contract tests
 cover the packaged modules and the missing/timeout branches, but they do not
-replace this click-through. Run the procedure in the isolated VM before release
-and attach the captured panel evidence; a host-local run does not satisfy this
-verification.
+replace this click-through. The isolated VM runner needs a prepared base VM or
+disk image that the operator provisions; no base image ships with the
+repository. Run the procedure in the isolated VM before release and attach the
+captured panel evidence; a host-local run does not satisfy this verification,
+and the click-through must not be reported as executed until a prepared VM
+backend is available.
 
 Set `OPENCODE_GUI_BROWSER` (or `CHROME_PATH`, with `OPENCODE_GUI_BROWSER` taking
 precedence) to a Chrome or Chromium executable on Windows or when the browser
@@ -1512,6 +1515,13 @@ inspected locally without modifying tracked files. Extra host-attribute and
 rectangle assertions for the mobile placement scenario run before it writes
 that scenario's artifacts, and seeded regression captures are asserted
 directly rather than persisted as baseline artifacts.
+
+Message-only variants are covered by the real Desktop interaction suite rather
+than by dedicated screenshot baselines. The long deadline text uses the same
+error-line layout as `gui-side-error`, its exact wording and Retry control are
+asserted on the real rendered panel, and the missing-board empty state has its
+own `gui-side-missing` baseline. Adding a baseline per message length would
+repeat the same layout coverage without introducing a new layout risk.
 
 ### Seeded layout and design regression fixtures
 
