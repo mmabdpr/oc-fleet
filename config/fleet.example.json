@@ -32,7 +32,6 @@
     "fleet": "<fleet orchestrator model id>",
     "fleet-loop": "<fleet loop model id>",
     "worker": "<worker model id>",
-    "reviewer": "<reviewer model id>",
     "verifier": "<verifier model id>",
     "scout": "<scout model id>"
   },
