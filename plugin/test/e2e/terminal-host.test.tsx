@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { launchTuiHost, resolveTerminalAdapters } from "./harness/terminal-host.ts"
+import { permitUiExecutionGuard } from "./harness/ui-execution-guard.ts"
 import {
     spawnNodePtyProcess,
     type TerminalExit,
@@ -132,6 +133,7 @@ async function launchWithFakes(
             fakeScreen.setResponseWriter(writeResponse)
             return fakeScreen.screen
         },
+        uiExecutionGuard: permitUiExecutionGuard,
     })
     return {
         host,
@@ -151,10 +153,9 @@ describe("terminal host orchestration (collaboration tests)", () => {
         const resolved = resolveTerminalAdapters(adapters)
 
         // Assert
-        expect(resolved).toEqual({
-            spawnProcess: spawnNodePtyProcess,
-            createScreen: createTerminalScreen,
-        })
+        expect(resolved.spawnProcess).toBe(spawnNodePtyProcess)
+        expect(resolved.createScreen).toBe(createTerminalScreen)
+        expect(resolved.uiExecutionGuard).not.toBe(permitUiExecutionGuard)
     })
 
     it("launches the Bun fixture with terminal environment and viewport size", async () => {
@@ -177,6 +178,7 @@ describe("terminal host orchestration (collaboration tests)", () => {
                     fakeScreen.setResponseWriter(writeResponse)
                     return fakeScreen.screen
                 },
+                uiExecutionGuard: permitUiExecutionGuard,
             },
         )
 
@@ -234,6 +236,7 @@ describe("terminal host orchestration (collaboration tests)", () => {
                     fakeScreen.setResponseWriter(writeResponse)
                     return fakeScreen.screen
                 },
+                uiExecutionGuard: permitUiExecutionGuard,
             },
         )
 
@@ -316,6 +319,7 @@ describe("terminal host orchestration (collaboration tests)", () => {
                     writeResponse("early reply")
                     return fakeScreen.screen
                 },
+                uiExecutionGuard: permitUiExecutionGuard,
             },
         )
 
@@ -580,6 +584,7 @@ describe("terminal host orchestration (collaboration tests)", () => {
                 throw new Error("spawn failed")
             },
             createScreen: () => fakeScreen.screen,
+            uiExecutionGuard: permitUiExecutionGuard,
         }
 
         // Act

@@ -30,6 +30,7 @@ import {
     supervisorConfigFromEnv,
 } from "./harness/pty-supervisor.ts"
 import { supportsRealTerminalHost } from "./harness/terminal-host.ts"
+import { permitUiExecutionGuard } from "./harness/ui-execution-guard.ts"
 import {
     cleanupBrowserHost,
     desktopGuiTimeouts,
@@ -2546,7 +2547,7 @@ const launchHookTimeout = 45000
 function launchWithMode(mode: string, options: ChromeHostOptions = {}): Promise<DesktopGuiHost> {
     const previous = process.env.FAKE_BROWSER_MODE
     process.env.FAKE_BROWSER_MODE = mode
-    return launchChromeGuiHost(options).finally(() => {
+    return launchChromeGuiHost({ uiExecutionGuard: permitUiExecutionGuard, ...options }).finally(() => {
         if (previous === undefined) delete process.env.FAKE_BROWSER_MODE
         else process.env.FAKE_BROWSER_MODE = previous
     })
@@ -2811,7 +2812,12 @@ describe("Desktop GUI browser adapter failure classes", () => {
         "reports unavailability before spawning when no browser executable exists",
         async () => {
             // Arrange
-            const options = { platform: "win32" as const, env: {}, exists: () => false }
+            const options = {
+                platform: "win32" as const,
+                env: {},
+                exists: () => false,
+                uiExecutionGuard: permitUiExecutionGuard,
+            }
 
             // Act
             const launch = launchChromeGuiHost(options)
@@ -2834,7 +2840,7 @@ describe("Desktop GUI browser adapter failure classes", () => {
 
             try {
                 // Act
-                await launchChromeGuiHost({ executable, timeoutMs: 1000 })
+                await launchChromeGuiHost({ executable, timeoutMs: 1000, uiExecutionGuard: permitUiExecutionGuard })
             } catch (error) {
                 launchError = error
             } finally {
