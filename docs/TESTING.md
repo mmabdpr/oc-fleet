@@ -772,6 +772,9 @@ Prerequisites for either driver:
 
 - Node.js 22.6 or newer and npm in the guest (the runner runs `npm ci` by
   default and the guest-side channel uses `--experimental-strip-types`).
+- The .NET SDK 11 and `python3` in the guest for `--suite board`; Avalonia's
+  native libraries and fonts must be present in the guest. The board suite
+  publishes its own artifacts and does not use a browser.
 - A Chrome/Chromium-family browser reachable by the Desktop harness (or
   `OPENCODE_GUI_BROWSER`/`CHROME_PATH` inside the guest).
 - A macOS or Linux guest. The runner copies and runs commands through POSIX
@@ -884,6 +887,10 @@ Selection and evidence:
 - `--suite visual` runs `npm run test:visual`.
 - `--suite coverage` runs `npm run test:coverage` (includes the real UI suites).
 - `--suite all` runs e2e then coverage.
+- `--suite board` runs the native board app launch check, measurement, and
+  packaged smoke launch in the guest. It skips the plugin dependency install,
+  writes evidence under `artifacts/board-prototype`, and is described under
+  Board app native window checks below.
 - `--skip-setup` skips `npm ci` when the guest is prepared to resolve
   dependencies another way (the default copy excludes `node_modules`).
 - Evidence is written to a fresh `artifacts/ui-vm/<run-id>/` directory for each
@@ -899,6 +906,73 @@ Selection and evidence:
   `python3 scripts/run_ui_tests_vm.py --update-baselines --review-note "..."`.
   On success the reviewed baselines are copied back to the worktree; on failure
   they are not.
+
+### Board app native window checks
+
+The standalone Avalonia board app in `apps/board-prototype` has its own real
+window checks: `scripts/launch-check.sh` renders the default and
+filtered/detail boards and verifies decoded screenshot palettes, `measure.sh`
+samples startup, idle, and refresh resource use, and `package.py --smoke`
+launches a packaged release archive. All three start a native window, so they
+are subject to the same VM-only rule as the browser and terminal suites.
+
+Each path begins with `apps/board-prototype/scripts/isolation_guard.py`, which
+mirrors the plugin guard: it accepts only the `vm` or `ci` marker, requires the
+kernel to report a virtualized machine, requires an absolute channel path whose
+root-owned Unix socket lives in a directory the non-root user cannot write, and
+performs a live nonce handshake that must match the run id and the physical
+repository containing the working directory. A host invocation exits with
+status 3 and prints the isolation reason plus the runner command before any
+build, fixture seed, publish, measurement sample, or window process starts. A
+marker variable alone is not accepted: the same launch is refused unless the
+kernel report and live channel handshake also pass.
+
+The headless contract tests run every launch path on the host with a recording
+fake `dotnet` on PATH and assert the isolation error, the nonzero exit, and the
+empty tool log, so they prove the fail-closed behavior without opening a
+window. Run the guard policy, real-socket transport, and launch-path contract
+tests with:
+
+```sh
+python3 apps/board-prototype/scripts/test_isolation_guard.py
+```
+
+With the pinned coverage environment installed, measure the guard itself:
+
+```sh
+coverage run --branch \
+  --include=apps/board-prototype/scripts/isolation_guard.py \
+  apps/board-prototype/scripts/test_isolation_guard.py
+coverage report --fail-under=100
+```
+
+`coverage` is not part of the base Python installation; the isolated
+environment created by `scripts/check_ui_vm_coverage.sh` (or another isolated
+environment with the pinned `coverage` version) can run the same commands. The
+guard gate enforces 100% statements and branches.
+
+Run the real window checks through the disposable runner:
+
+```sh
+python3 scripts/run_ui_tests_vm.py --check --driver parallels --base oc-fleet-ui-template
+python3 scripts/run_ui_tests_vm.py --driver parallels --base oc-fleet-ui-template --suite board
+```
+
+The board suite executes from the copied worktree root with the runner's
+marker, channel, and run id already exported:
+
+1. `bash apps/board-prototype/scripts/launch-check.sh --evidence-dir artifacts/board-prototype/evidence`
+2. `BOARD_PROTOTYPE_ARTIFACTS=artifacts/board-prototype/publish bash apps/board-prototype/scripts/measure.sh artifacts/board-prototype/measurements.json`
+3. `bash apps/board-prototype/scripts/package.sh --rids host --smoke --output-dir artifacts/board-prototype/package`
+
+The runner collects `artifacts/board-prototype` from the guest into
+`artifacts/ui-vm/<run-id>/artifacts/board-prototype/` alongside the command
+logs and `run.log`. Evidence is real guest output; a failed or skipped suite
+does not produce fabricated screenshots or measurements. Without a prepared
+base VM image, `--check` exits nonzero with the missing-base guidance (`pass
+--base or set OC_FLEET_VM_BASE`) and no guest boots. The opt-in lifecycle gate
+described below remains the only proof of a real in-guest run, and a checkout
+without a backend reports that case as skipped rather than claiming a VM run.
 
 Real backend lifecycle gate: the offline suite never provisions a guest. Every
 owned port is backed by a shared contract suite: the same `VmDriver` cases run
@@ -966,7 +1040,11 @@ spawned. Harness tests that inject fake process doubles use
 `permitUiExecutionGuard` explicitly; production composition roots default to
 the environment guard. The guard is asynchronous because it performs a live
 socket handshake, and both launch composition roots await it before resolving
-an executable.
+an executable. The board app's native launch check, measurement, and packaged
+smoke paths use the same marker, kernel, channel, nonce, run, and repository
+checks through `apps/board-prototype/scripts/isolation_guard.py`; the runner's
+board suite supplies the same guest environment, so no separate VM mechanism or
+host fallback exists.
 
 CI equivalence: the plugin CI and release jobs run
 `scripts/start_ci_isolation_channel.sh`, which starts the same isolation agent
