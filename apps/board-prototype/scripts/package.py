@@ -5,7 +5,8 @@ The script publishes the Avalonia host from locked dependencies for macOS,
 Linux, and Windows runtime identifiers, normalizes archive metadata so repeated
 builds produce identical artifacts, writes a versioned manifest with SHA-256
 digests, and verifies the result. It can also smoke-launch the packaged
-artifact for the current host platform.
+artifact for the current host platform inside the disposable VM runner; a host
+smoke launch is refused by the shared isolation guard.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ import tarfile
 import tempfile
 import time
 import zipfile
+from typing import Callable
 
 APP_NAME = "oc-fleet-board"
 DEFAULT_RIDS = ("osx-arm64", "osx-x64", "linux-arm64", "linux-x64", "win-x64")
@@ -47,6 +49,7 @@ SOLUTION_PATH = APP_DIR / "BoardPrototype.slnx"
 FIXTURE_PROJECT_PATH = APP_DIR / "BoardPrototype.Fixture" / "BoardPrototype.Fixture.csproj"
 PLUGIN_VERSION_PATH = REPO_ROOT / "plugin" / "package.json"
 DEFAULT_OUTPUT_DIR = REPO_ROOT / "artifacts" / "board-app"
+ISOLATION_GUARD_PATH = SCRIPT_DIR / "isolation_guard.py"
 
 
 class PackageError(RuntimeError):
@@ -102,6 +105,8 @@ def parse_rids(value: str | None) -> list[str]:
         rid = raw.strip()
         if not rid:
             continue
+        if rid == "host":
+            rid = host_rid()
         if rid not in PLATFORMS:
             supported = ", ".join(sorted(PLATFORMS))
             raise PackageError(f"unsupported runtime identifier {rid!r}; supported: {supported}")
@@ -555,7 +560,35 @@ def _wait_for_ready(ready_path: pathlib.Path, process: subprocess.Popen, timeout
     raise PackageError(f"packaged app did not signal ready within {timeout:.0f} seconds: {stderr}")
 
 
-def smoke_launch(output_dir: pathlib.Path, version: str) -> None:
+def require_isolated_launch(
+    surface: str,
+    *,
+    run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+) -> None:
+    """Refuse a real UI launch unless the shared isolation guard accepts this runtime.
+
+    The packaged smoke launch starts the native board window, so it must run
+    inside the disposable VM runner like the launch check and measurement
+    paths. The guard is a separate process because packaging is also a
+    standalone script; a nonzero verdict becomes a packaging error.
+    """
+    result = run(
+        [sys.executable, str(ISOLATION_GUARD_PATH), "--surface", surface],
+        check=False,
+    )
+    if result.returncode != 0:
+        raise PackageError(
+            f"{surface} requires the disposable VM runner; run it through "
+            "python3 scripts/run_ui_tests_vm.py --suite board (see docs/TESTING.md)"
+        )
+
+
+def smoke_launch(
+    output_dir: pathlib.Path,
+    version: str,
+    require_isolation: Callable[[str], None] = require_isolated_launch,
+) -> None:
+    require_isolation("packaged smoke launch")
     rid = host_rid()
     manifest = verify_output_dir(output_dir, version)
     entry = next((item for item in manifest["artifacts"] if item["rid"] == rid), None)
@@ -690,6 +723,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
+        if args.smoke:
+            require_isolated_launch("packaged smoke launch")
         version = validate_version(args.version) if args.version is not None else read_default_version()
         output_dir = pathlib.Path(args.output_dir)
         if args.verify:

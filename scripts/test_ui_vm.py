@@ -3273,6 +3273,54 @@ class RunnerTests(TempMixin, unittest.TestCase):
         self.assertIn("destroyed disposable guest", logger_lines)
         self.assertIn("/tmp/oc-fleet-ui/run-1/repo", logger_lines[1])
 
+    def test_run_uses_the_suite_working_directory(self) -> None:
+        # Arrange
+        workspace, artifacts = self.make_paths()
+        exec_results, root_results = channel_queues()
+        exec_results.append(ok())
+        driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
+        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        config = make_config(
+            workspace,
+            artifacts,
+            test_suites=(
+                Suite(
+                    "board launch check",
+                    ("bash", "apps/board-prototype/scripts/launch-check.sh"),
+                    cwd=".",
+                ),
+            ),
+            artifact_paths=(),
+        )
+
+        # Act
+        runner_object.run(config)
+
+        # Assert
+        suite_call = driver.executed[-1]
+        self.assertEqual(suite_call.argv, ("bash", "apps/board-prototype/scripts/launch-check.sh"))
+        self.assertEqual(suite_call.cwd, "/tmp/oc-fleet-ui/run-1/repo")
+
+    def test_run_refuses_a_suite_working_directory_outside_the_guest_repository(self) -> None:
+        # Arrange
+        workspace, artifacts = self.make_paths()
+        exec_results, root_results = channel_queues()
+        driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
+        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        config = make_config(
+            workspace,
+            artifacts,
+            test_suites=(Suite("escape", ("bash", "run.sh"), cwd="../escape"),),
+            artifact_paths=(),
+        )
+
+        # Act
+        with self.assertRaises(UiVmError) as caught:
+            runner_object.run(config)
+
+        # Assert
+        self.assertIn("must stay under the guest workspace", str(caught.exception))
+
     def test_run_records_each_command_output_before_teardown(self) -> None:
         # Arrange
         workspace, artifacts = self.make_paths()
@@ -3989,6 +4037,40 @@ class CliTests(TempMixin, unittest.TestCase):
             [suite.argv for suite in config.test_suites],
             [("npm", "run", "test:e2e"), ("npm", "run", "test:coverage")],
         )
+
+    def test_board_suite_config(self) -> None:
+        # Act
+        config = build_config(self.parse("--suite", "board"))
+
+        # Assert
+        self.assertEqual(config.setup_suites, ())
+        self.assertEqual(config.test_suites, cli.BOARD_SUITES)
+        self.assertEqual(config.artifact_paths, cli.BOARD_ARTIFACT_PATHS)
+        self.assertEqual(
+            [suite.cwd for suite in config.test_suites],
+            [".", ".", "."],
+        )
+
+    def test_board_suite_does_not_run_the_plugin_dependency_install(self) -> None:
+        # Act
+        config = build_config(self.parse("--suite", "board", "--skip-setup"))
+
+        # Assert
+        self.assertEqual(config.setup_suites, ())
+        self.assertEqual(
+            [suite.name for suite in config.test_suites],
+            ["board launch check", "board measurement", "board packaged smoke"],
+        )
+
+    def test_board_suite_rejects_a_visual_baseline_update(self) -> None:
+        # Act
+        with self.assertRaises(UiVmError) as caught:
+            build_config(
+                self.parse("--suite", "board", "--update-baselines", "--review-note", "reviewed spacing fix")
+            )
+
+        # Assert
+        self.assertIn("cannot be combined with --suite board", str(caught.exception))
 
     def test_baseline_update_requires_a_review_note(self) -> None:
         # Act

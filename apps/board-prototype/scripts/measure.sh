@@ -1,11 +1,17 @@
 #!/usr/bin/env bash
 # Publish Release artifacts, seed a real demo SQLite board, and measure native
 # startup, idle and 1 Hz refresh memory/CPU, and artifact/runtime footprint.
+# The measurement launches the real native window, so it is only valid inside
+# the disposable VM runner; the isolation guard refuses a host invocation
+# before any publish or UI process starts.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 REPO_ROOT="$(cd "$APP_DIR/../.." && pwd)"
+
+python3 "$SCRIPT_DIR/isolation_guard.py" --surface "measure.sh"
+
 OUTPUT="${1:-$APP_DIR/artifacts/measurements.json}"
 ARTIFACTS_DIR="${BOARD_PROTOTYPE_ARTIFACTS:-$APP_DIR/artifacts}"
 PUBLISH_FD="$ARTIFACTS_DIR/publish-framework-dependent"

@@ -20,6 +20,43 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_ARTIFACTS = REPO_ROOT / "artifacts" / "ui-vm"
 DEFAULT_READY_TIMEOUT_SECONDS = 300.0
 ARTIFACT_PATHS = ("artifacts/e2e", "plugin/coverage", "plugin/test/e2e/visual/artifacts")
+BOARD_ARTIFACT_PATHS = ("artifacts/board-prototype",)
+BOARD_SUITES = (
+    Suite(
+        "board launch check",
+        (
+            "bash",
+            "apps/board-prototype/scripts/launch-check.sh",
+            "--evidence-dir",
+            "artifacts/board-prototype/evidence",
+        ),
+        cwd=".",
+    ),
+    Suite(
+        "board measurement",
+        (
+            "env",
+            "BOARD_PROTOTYPE_ARTIFACTS=artifacts/board-prototype/publish",
+            "bash",
+            "apps/board-prototype/scripts/measure.sh",
+            "artifacts/board-prototype/measurements.json",
+        ),
+        cwd=".",
+    ),
+    Suite(
+        "board packaged smoke",
+        (
+            "bash",
+            "apps/board-prototype/scripts/package.sh",
+            "--rids",
+            "host",
+            "--smoke",
+            "--output-dir",
+            "artifacts/board-prototype/package",
+        ),
+        cwd=".",
+    ),
+)
 MIN_REVIEW_NOTE_LENGTH = 12
 
 
@@ -27,8 +64,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="run_ui_tests_vm.py",
         description=(
-            "Run the real TUI, Desktop GUI, visual-regression, and click-through UI suites inside a "
-            "disposable Parallels or QEMU guest. Host UI processes are never launched."
+            "Run the real TUI, Desktop GUI, native board app, visual-regression, and click-through UI "
+            "suites inside a disposable Parallels or QEMU guest. Host UI processes are never launched."
         ),
     )
     parser.add_argument(
@@ -51,9 +88,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--suite",
-        choices=("e2e", "visual", "coverage", "all"),
+        choices=("e2e", "visual", "coverage", "all", "board"),
         default="e2e",
-        help="real UI suite to run in the guest (default: e2e)",
+        help="real UI suite to run in the guest (default: e2e; board runs the native board app checks)",
     )
     parser.add_argument("--update-baselines", action="store_true", help="run the reviewed visual baseline update")
     parser.add_argument("--review-note", default="", help="review note required with --update-baselines")
@@ -100,6 +137,10 @@ def default_qemu_binary(machine: str | None = None) -> str:
 def build_config(args: argparse.Namespace, *, repo_root: Path = REPO_ROOT) -> UiVmConfig:
     """Translate parsed arguments into the runner's request."""
     note = args.review_note.strip()
+    if args.update_baselines and args.suite == "board":
+        raise UiVmError(
+            "--update-baselines applies to visual baselines and cannot be combined with --suite board"
+        )
     if args.update_baselines and len(note) < MIN_REVIEW_NOTE_LENGTH:
         raise UiVmError(
             f"--update-baselines requires --review-note with at least {MIN_REVIEW_NOTE_LENGTH} characters"
@@ -111,6 +152,8 @@ def build_config(args: argparse.Namespace, *, repo_root: Path = REPO_ROOT) -> Ui
                 ("npm", "run", "test:visual:update", "--", "--review-note", note),
             ),
         )
+    elif args.suite == "board":
+        test_suites = BOARD_SUITES
     elif args.suite == "visual":
         test_suites = (Suite("visual regression", ("npm", "run", "test:visual")),)
     elif args.suite == "coverage":
@@ -123,14 +166,17 @@ def build_config(args: argparse.Namespace, *, repo_root: Path = REPO_ROOT) -> Ui
     else:
         test_suites = (Suite("end-to-end real UI", ("npm", "run", "test:e2e")),)
     setup_suites = ()
-    if not args.skip_setup:
+    artifact_paths = ARTIFACT_PATHS
+    if args.suite == "board":
+        artifact_paths = BOARD_ARTIFACT_PATHS
+    elif not args.skip_setup:
         setup_suites = (Suite("install dependencies", ("npm", "ci")),)
     return UiVmConfig(
         workspace=args.workspace.resolve() if args.workspace else repo_root,
         artifacts=args.artifacts,
         setup_suites=setup_suites,
         test_suites=test_suites,
-        artifact_paths=ARTIFACT_PATHS,
+        artifact_paths=artifact_paths,
         keep=args.keep,
         update_baselines=args.update_baselines,
     )
