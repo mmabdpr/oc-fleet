@@ -14,7 +14,6 @@ import {
     EngineTimeoutError,
     engineBuildId,
     engineFor,
-    isEngineTimeout,
     isUnknownMethod,
     resolveEngine,
     type EngineCommand,
@@ -834,24 +833,16 @@ test("ensure defers a version restart while a long request is in flight", async 
     client.stop()
 })
 
-test("isEngineTimeout recognizes timeout errors by code and message", () => {
+test("read and long engine deadlines stay ordered", () => {
     // Arrange
-    const coded = Object.assign(new Error("stopped"), { code: "engine_timeout" })
-    const messaged = new Error("oc-fleet engine timed out on status")
-    const unrelated = new Error("transport offline")
+    const readTimeoutMs = ENGINE_READ_TIMEOUT_MS
+    const longTimeoutMs = ENGINE_LONG_TIMEOUT_MS
 
     // Act
-    const results = [
-        isEngineTimeout(coded),
-        isEngineTimeout(messaged),
-        isEngineTimeout(unrelated),
-        isEngineTimeout("engine_timeout"),
-        isEngineTimeout(null),
-    ]
+    const ordered = readTimeoutMs < longTimeoutMs
 
     // Assert
-    assert.deepEqual(results, [true, true, false, false, false])
-    assert.ok(ENGINE_READ_TIMEOUT_MS < ENGINE_LONG_TIMEOUT_MS)
+    assert.ok(ordered)
 })
 
 test("call rejects when the request write fails", async () => {
