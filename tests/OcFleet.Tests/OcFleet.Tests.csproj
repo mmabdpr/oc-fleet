@@ -35,6 +35,7 @@
     <ProjectReference Include="../../src/OcFleet.Core/OcFleet.Core.csproj" />
     <ProjectReference Include="../../src/OcFleet.Cli/OcFleet.Cli.csproj" />
     <ProjectReference Include="../../src/OcFleet.Daemon/OcFleet.Daemon.csproj" />
+    <ProjectReference Include="../../src/OcFleet.Diagnostics/OcFleet.Diagnostics.csproj" />
     <ProjectReference Include="../../src/OcFleet.Engine/OcFleet.Engine.csproj" />
   </ItemGroup>
 

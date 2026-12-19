@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using OcFleet.Core;
+using OcFleet.Diagnostics;
 
 namespace OcFleet.Tests;
 
@@ -14,6 +15,7 @@ internal static class ProductionCode
     public static readonly Assembly[] Assemblies =
     [
         typeof(FleetBoard).Assembly,
+        typeof(LoggingComposition).Assembly,
         Assembly.Load("fleetctl"),
         Assembly.Load("fleetd"),
         Assembly.Load("oc-fleet-engine"),

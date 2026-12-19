@@ -1,0 +1,423 @@
+using System.Collections.Frozen;
+using System.Text.RegularExpressions;
+
+namespace OcFleet.Core.Logging;
+
+/// <summary>
+/// Producer-supplied event description. The catalog decides the subsystem and
+/// the typed field schema; the spec carries the explicit level and the
+/// structured outcome data.
+/// </summary>
+public sealed record LogEventSpec
+{
+    public LogEventSpec(
+        string eventCode,
+        LogLevel level,
+        LogOutcome? outcome = null,
+        long? durationMicroseconds = null,
+        int attempt = 1,
+        string? errorCode = null,
+        LogFields? fields = null)
+    {
+        if (string.IsNullOrWhiteSpace(eventCode) || eventCode.Length > 120)
+        {
+            throw new ArgumentException("event code must be a non-empty catalog identifier", nameof(eventCode));
+        }
+
+        if (!Enum.IsDefined(level))
+        {
+            throw new ArgumentOutOfRangeException(nameof(level));
+        }
+
+        if (outcome is not null && !Enum.IsDefined(outcome.Value))
+        {
+            throw new ArgumentOutOfRangeException(nameof(outcome));
+        }
+
+        if (durationMicroseconds is { } duration)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(duration, nameof(durationMicroseconds));
+        }
+
+        ArgumentOutOfRangeException.ThrowIfLessThan(attempt, 1);
+
+        if (errorCode is not null && (errorCode.Length == 0 || errorCode.Length > 64))
+        {
+            throw new ArgumentException("error code must be a non-empty catalog code", nameof(errorCode));
+        }
+
+        EventCode = eventCode;
+        Level = level;
+        Outcome = outcome;
+        DurationMicroseconds = durationMicroseconds;
+        Attempt = attempt;
+        ErrorCode = errorCode;
+        Fields = fields ?? LogFields.Empty;
+    }
+
+    public string EventCode { get; }
+
+    public LogLevel Level { get; }
+
+    public LogOutcome? Outcome { get; }
+
+    public long? DurationMicroseconds { get; }
+
+    public int Attempt { get; }
+
+    public string? ErrorCode { get; }
+
+    public LogFields Fields { get; }
+}
+
+/// <summary>
+/// Typed rule for one catalog field: a bounded number, a boolean, a closed set
+/// of text values, or a lowercase token. There is deliberately no free-form
+/// text rule, so credentials, prompts, URLs, and other payloads cannot be
+/// admitted by the producer schema at all.
+/// </summary>
+public sealed record LogFieldDefinition
+{
+    private static readonly Regex NamePattern = new(
+        @"\A[a-z][a-z0-9_]{0,63}\z",
+        RegexOptions.CultureInvariant);
+
+    private static readonly Regex TokenPattern = new(
+        @"\A[a-z0-9][a-z0-9_.:-]*\z",
+        RegexOptions.CultureInvariant);
+
+    private LogFieldDefinition(
+        string name,
+        LogValueKind kind,
+        long minimum,
+        long maximum,
+        int maxLength,
+        IReadOnlySet<string> allowedValues)
+    {
+        Name = name;
+        Kind = kind;
+        Minimum = minimum;
+        Maximum = maximum;
+        MaxLength = maxLength;
+        AllowedValues = allowedValues;
+    }
+
+    public string Name { get; }
+
+    public LogValueKind Kind { get; }
+
+    public long Minimum { get; }
+
+    public long Maximum { get; }
+
+    public int MaxLength { get; }
+
+    public IReadOnlySet<string> AllowedValues { get; }
+
+    public static LogFieldDefinition Number(
+        string name,
+        long minimum = long.MinValue,
+        long maximum = long.MaxValue)
+    {
+        ValidateName(name);
+        if (minimum > maximum)
+        {
+            throw new ArgumentOutOfRangeException(nameof(minimum), "minimum must not exceed maximum");
+        }
+
+        return new LogFieldDefinition(
+            name,
+            LogValueKind.Number,
+            minimum,
+            maximum,
+            0,
+            FrozenSet<string>.Empty);
+    }
+
+    public static LogFieldDefinition Boolean(string name)
+    {
+        ValidateName(name);
+        return new LogFieldDefinition(
+            name,
+            LogValueKind.Boolean,
+            0,
+            0,
+            0,
+            FrozenSet<string>.Empty);
+    }
+
+    public static LogFieldDefinition Text(string name, params string[] allowedValues)
+    {
+        ValidateName(name);
+        ArgumentNullException.ThrowIfNull(allowedValues);
+        if (allowedValues.Length == 0)
+        {
+            throw new ArgumentException("a closed text field needs at least one value", nameof(allowedValues));
+        }
+
+        var set = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var value in allowedValues)
+        {
+            if (string.IsNullOrEmpty(value) || value.Length > LogLimits.TextMaxLength)
+            {
+                throw new ArgumentException("closed text values are bounded non-empty strings", nameof(allowedValues));
+            }
+
+            set.Add(value);
+        }
+
+        return new LogFieldDefinition(
+            name,
+            LogValueKind.Text,
+            0,
+            0,
+            LogLimits.TextMaxLength,
+            set.ToFrozenSet(StringComparer.Ordinal));
+    }
+
+    public static LogFieldDefinition Token(string name, int maxLength = 64)
+    {
+        ValidateName(name);
+        if (maxLength < 1 || maxLength > LogLimits.TextMaxLength)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxLength));
+        }
+
+        return new LogFieldDefinition(
+            name,
+            LogValueKind.Text,
+            0,
+            0,
+            maxLength,
+            FrozenSet<string>.Empty);
+    }
+
+    /// <summary>Catalog admission check. Never throws for a validated value.</summary>
+    public bool Accepts(LogValue value)
+    {
+        if (value.Kind != Kind)
+        {
+            return false;
+        }
+
+        if (Kind == LogValueKind.Number)
+        {
+            return value.IntegerValue >= Minimum && value.IntegerValue <= Maximum;
+        }
+
+        if (Kind == LogValueKind.Boolean)
+        {
+            return true;
+        }
+
+        var text = value.Text!;
+        if (text.Length > MaxLength)
+        {
+            return false;
+        }
+
+        return AllowedValues.Count > 0
+            ? AllowedValues.Contains(text)
+            : TokenPattern.IsMatch(text);
+    }
+
+    private static void ValidateName(string name)
+    {
+        if (string.IsNullOrEmpty(name) || !NamePattern.IsMatch(name))
+        {
+            throw new ArgumentException("log field names are lower snake case", nameof(name));
+        }
+    }
+}
+
+/// <summary>Catalog entry for one stable event code and its typed field schema.</summary>
+public sealed record LogEventDefinition
+{
+    public LogEventDefinition(
+        string code,
+        LogLevel defaultLevel,
+        LogSubsystem subsystem,
+        IEnumerable<LogFieldDefinition> fields,
+        IEnumerable<string>? allowedErrors = null,
+        IEnumerable<LogOutcome>? allowedOutcomes = null)
+    {
+        if (string.IsNullOrWhiteSpace(code) || code.Length > 120)
+        {
+            throw new ArgumentException("event code must be a non-empty catalog identifier", nameof(code));
+        }
+
+        if (!Enum.IsDefined(defaultLevel))
+        {
+            throw new ArgumentOutOfRangeException(nameof(defaultLevel));
+        }
+
+        if (!Enum.IsDefined(subsystem))
+        {
+            throw new ArgumentOutOfRangeException(nameof(subsystem));
+        }
+
+        ArgumentNullException.ThrowIfNull(fields);
+        var map = new Dictionary<string, LogFieldDefinition>(StringComparer.Ordinal);
+        foreach (var field in fields)
+        {
+            if (!map.TryAdd(field.Name, field))
+            {
+                throw new ArgumentException($"duplicate log field '{field.Name}'", nameof(fields));
+            }
+        }
+
+        Code = code;
+        DefaultLevel = defaultLevel;
+        Subsystem = subsystem;
+        FieldRules = map.ToFrozenDictionary(StringComparer.Ordinal);
+        AllowedFields = map.Keys.ToFrozenSet(StringComparer.Ordinal);
+        AllowedErrors = (allowedErrors ?? []).ToFrozenSet(StringComparer.Ordinal);
+        AllowedOutcomes = (allowedOutcomes ?? []).ToFrozenSet();
+    }
+
+    public string Code { get; }
+
+    public LogLevel DefaultLevel { get; }
+
+    public LogSubsystem Subsystem { get; }
+
+    public IReadOnlyDictionary<string, LogFieldDefinition> FieldRules { get; }
+
+    public IReadOnlySet<string> AllowedFields { get; }
+
+    public IReadOnlySet<string> AllowedErrors { get; }
+
+    /// <summary>
+    /// Outcomes the catalog permits for this event. An empty set means the event
+    /// does not restrict the outcome; a non-empty set is a closed domain.
+    /// </summary>
+    public IReadOnlySet<LogOutcome> AllowedOutcomes { get; }
+
+    /// <summary>True when the catalog permits this outcome, including null.</summary>
+    public bool AllowsOutcome(LogOutcome? outcome)
+    {
+        return AllowedOutcomes.Count == 0
+            || outcome is null
+            || AllowedOutcomes.Contains(outcome.Value);
+    }
+
+    /// <summary>Name, type, and domain validation for one attribute map.</summary>
+    public bool AcceptsFields(LogFields fields)
+    {
+        if (fields is null)
+        {
+            return false;
+        }
+
+        foreach (var pair in fields.Values)
+        {
+            if (!FieldRules.TryGetValue(pair.Key, out var rule) || !rule.Accepts(pair.Value))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+}
+
+/// <summary>
+/// Immutable event catalog. Unknown events, unknown fields, and values outside
+/// a field's type or domain fail closed at producer admission and are
+/// revalidated by the collector before persistence.
+/// </summary>
+public sealed class LogCatalog
+{
+    private readonly FrozenDictionary<string, LogEventDefinition> definitions;
+
+    public LogCatalog(IEnumerable<LogEventDefinition> definitions)
+    {
+        ArgumentNullException.ThrowIfNull(definitions);
+        var map = new Dictionary<string, LogEventDefinition>(StringComparer.Ordinal);
+        foreach (var definition in definitions)
+        {
+            if (!map.TryAdd(definition.Code, definition))
+            {
+                throw new ArgumentException($"duplicate log event '{definition.Code}'", nameof(definitions));
+            }
+        }
+
+        if (map.Count == 0)
+        {
+            throw new ArgumentException("log catalog cannot be empty", nameof(definitions));
+        }
+
+        this.definitions = map.ToFrozenDictionary(StringComparer.Ordinal);
+    }
+
+    public bool TryGet(string code, out LogEventDefinition definition)
+    {
+        return definitions.TryGetValue(code, out definition!);
+    }
+
+    /// <summary>Immutable snapshot of every event definition in the catalog.</summary>
+    public IReadOnlyCollection<LogEventDefinition> Definitions => definitions.Values;
+
+    /// <summary>The minimal catalog for pipeline lifecycle events.</summary>
+    public static LogCatalog CreateCore()
+    {
+        return new LogCatalog(
+        [
+            new LogEventDefinition(
+                "logging.pipeline.start",
+                LogLevel.Info,
+                LogSubsystem.Logging,
+                [LogFieldDefinition.Text("process", "plugin", "engine", "cli", "daemon", "tui", "gui", "collector")]),
+            new LogEventDefinition(
+                "logging.pipeline.stop",
+                LogLevel.Info,
+                LogSubsystem.Logging,
+                [LogFieldDefinition.Text("process", "plugin", "engine", "cli", "daemon", "tui", "gui", "collector")]),
+            new LogEventDefinition(
+                "logging.pipeline.flush",
+                LogLevel.Debug,
+                LogSubsystem.Logging,
+                [LogFieldDefinition.Number("count", 0)]),
+            new LogEventDefinition(
+                "logging.pipeline.dropped",
+                LogLevel.Warn,
+                LogSubsystem.Logging,
+                [
+                    LogFieldDefinition.Number("count", 0),
+                    LogFieldDefinition.Text(
+                        "reason",
+                        "below_minimum_level",
+                        "invalid_event",
+                        "invalid_record",
+                        "queue_full",
+                        "queue_contention",
+                        "sink_failure",
+                        "sink_timeout",
+                        "stopped",
+                        "shutdown_abandoned",
+                        "shutdown_in_flight"),
+                    LogFieldDefinition.Text("level", "trace", "debug", "info", "warn", "error", "fatal"),
+                ]),
+            new LogEventDefinition(
+                "logging.pipeline.filtered",
+                LogLevel.Debug,
+                LogSubsystem.Logging,
+                [
+                    LogFieldDefinition.Number("count", 0),
+                    LogFieldDefinition.Text(
+                        "reason",
+                        "below_minimum_level",
+                        "invalid_event",
+                        "invalid_record",
+                        "queue_full",
+                        "queue_contention",
+                        "sink_failure",
+                        "sink_timeout",
+                        "stopped",
+                        "shutdown_abandoned",
+                        "shutdown_in_flight"),
+                    LogFieldDefinition.Text("level", "trace", "debug", "info", "warn", "error", "fatal"),
+                ]),
+        ]);
+    }
+}
