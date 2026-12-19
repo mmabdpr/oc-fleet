@@ -16,10 +16,16 @@ function deadlineText(method, timeoutMs) {
     )
 }
 
-// The host reports its own request timeout as a bare "timeout" or as the
-// request URL. Translate that opaque text into the same actionable sentence;
-// engine timeout messages already explain themselves and stay unchanged.
-const RAW_TIMEOUT = /(^|\s)timeout$|\/api\/rpc\/|timed out/i
+// The host reports its own request timeout as a bare "timeout", a request URL
+// ending in ": timeout", or a "timed out" phrase. Translate that opaque text
+// into the same actionable sentence; engine timeout messages already explain
+// themselves and stay unchanged.
+const RAW_TIMEOUT = /(^|\s)timeout$|:\s*timeout$|\btimed out\b|\bdeadline exceeded\b/i
+
+// Read methods that do real git or network work and outlive the
+// short query budget. They share the long ceiling with write commands so the
+// panel never claims the engine stopped while the work is still running.
+const LONG_QUERY_METHODS = new Set(["export", "quota", "sync_plan"])
 
 function normalizeTransportFailure(error, method, timeoutMs) {
     const message = error instanceof Error ? error.message : String(error)
@@ -216,7 +222,8 @@ function createRpcBridge(options) {
             if (!queryMethods.has(method)) {
                 throw new Error(`fleet RPC query cannot invoke "${String(method)}"`)
             }
-            return send("call", { root: directory, method, params: params || {} }, directory, queryTimeoutMs)
+            const timeoutMs = LONG_QUERY_METHODS.has(method) ? commandTimeoutMs : queryTimeoutMs
+            return send("call", { root: directory, method, params: params || {} }, directory, timeoutMs)
         },
     }
 

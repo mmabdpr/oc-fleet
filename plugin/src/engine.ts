@@ -256,9 +256,7 @@ export class EngineClient {
                 const item = this.pending.get(id) as Pending
                 // A long request already in flight explains the wait; keep it
                 // alive instead of killing work that may be about to finish.
-                const busyWithLong = [...this.pending.values()].some(
-                    (entry) => entry !== item && LONG_METHODS.has(entry.method),
-                )
+                const busyWithLong = this.hasPendingLong(item)
                 this.log("engine_timeout", {
                     method,
                     timeout_ms: timeoutMs,
@@ -301,6 +299,11 @@ export class EngineClient {
         return LONG_METHODS.has(method) ? this.longTimeoutMs : this.readTimeoutMs
     }
 
+    /** True while a long git, network, or tool request is still in flight. */
+    private hasPendingLong(exclude?: Pending): boolean {
+        return [...this.pending.values()].some((entry) => entry !== exclude && LONG_METHODS.has(entry.method))
+    }
+
     async ping(root: string = this.root): Promise<EnginePing> {
         return await this.call("ping", {}, root)
     }
@@ -314,10 +317,12 @@ export class EngineClient {
         this.lastRoot = root
         this.log("ensure_start", { method: "ensure", trigger_root: root })
         let info: EnginePing | undefined
+        let pingError: unknown
         try {
             info = await this.ping(root)
-        } catch {
-            // No engine is running yet; the restart below will start the current build.
+        } catch (error) {
+            // No engine is running yet, or a short ping may have expired.
+            pingError = error
         }
 
         const initialMismatch = info ? mismatch(info) : "missing"
@@ -326,6 +331,24 @@ export class EngineClient {
         const staleBuild = initialMismatch === null && this.buildIsStale()
         let restarted = false
         if (initialMismatch !== null || staleBuild) {
+            // Never replace the engine while it is doing long git, network, or
+            // tool work: a transient ping timeout is not a reason to kill an
+            // operation that may still be writing a merge or worktree.
+            if (this.hasPendingLong()) {
+                const error = new Error(
+                    "oc-fleet engine is busy with a long request; retry when it finishes" +
+                        (pingError ? `: ${errorMessage(pingError)}` : ""),
+                    { cause: pingError },
+                )
+                this.log("ensure_end", {
+                    method: "ensure",
+                    ok: false,
+                    duration_ms: this.clock.now() - started,
+                    error: error.message,
+                    busy: true,
+                })
+                throw error
+            }
             this.log("engine_restart", {
                 reason: initialMismatch ?? "stale_build",
                 trigger_root: root,

@@ -639,6 +639,23 @@ test("queries use the short bounded deadline by default", async () => {
     assert.match(String((failure as Error).message), /within 30 seconds/)
 })
 
+for (const method of ["export", "quota", "sync_plan"]) {
+    test(`query ${method} uses the long deadline for git and network work`, async () => {
+        // Arrange
+        const { scheduled, timers } = manualTimers()
+        const bridge = bridgeModule.createRpcBridge({ transport: hangingTransport(), timers })
+        const pending = bridge.query.call("/repo", method, {})
+
+        // Act
+        scheduled[0]?.run()
+        const failure = await pending.catch((error: unknown) => error)
+
+        // Assert
+        assert.equal(scheduled[0]?.ms, 620_000)
+        assert.match(String((failure as Error).message), /within 620 seconds/)
+    })
+}
+
 test("commands use the long bounded deadline for git and network work", async () => {
     // Arrange
     const { scheduled, timers } = manualTimers()
@@ -701,6 +718,23 @@ test("a host timeout response is translated instead of shown verbatim", async ()
     assert.ok(failure instanceof Error)
     assert.match(failure.message, /^Fleet request "loop" did not finish within 2 seconds/)
     assert.equal(failure.message.includes("/api/rpc/"), false)
+})
+
+test("a non-timeout RPC URL failure keeps its own message", async () => {
+    // Arrange
+    const transport: RpcTransport = {
+        async send() {
+            throw new Error("POST /api/rpc/oc-fleet/call?location%5Bdirectory%5D=%2Frepo: internal error")
+        },
+    }
+    const bridge = bridgeModule.createRpcBridge({ transport, timers: PASSIVE_TIMERS })
+
+    // Act
+    const failure = await bridge.query.loop("/repo").catch((error: unknown) => error)
+
+    // Assert
+    assert.ok(failure instanceof Error)
+    assert.equal(failure.message, "POST /api/rpc/oc-fleet/call?location%5Bdirectory%5D=%2Frepo: internal error")
 })
 
 test("a non-error host timeout is translated into an actionable error", async () => {
