@@ -10,6 +10,12 @@ kept for manual inspection.
 Only structured machine, CPU, and firmware settings are accepted. Arbitrary
 extra QEMU arguments are not forwarded, so no caller can add host directory
 sharing or a display device to a guest that the host-execution guard accepted.
+
+The SSH forward is tied to the owned child before the first guest command: the
+listening socket on the forwarded loopback port must belong to that process, and
+the guest host key is read once and pinned into a run-scoped known-hosts file.
+Every SSH invocation ignores system and per-user configuration, so ambient
+routing or key-verification settings cannot redirect guest commands.
 """
 
 from __future__ import annotations
@@ -83,6 +89,7 @@ class QemuDriver:
         firmware: Path | None = None,
         log_path: Path | None = None,
         base_format: str = "qcow2",
+        known_hosts_path: Path | None = None,
         ready_timeout_seconds: float = 300.0,
         poll_interval_seconds: float = 2.0,
         command_timeout_seconds: float = 600.0,
@@ -96,6 +103,7 @@ class QemuDriver:
         self._base_image = Path(base_image).expanduser().resolve()
         self._overlay_path = overlay_path
         self._pid_path = pid_path
+        self._known_hosts_path = known_hosts_path or pid_path.with_name(f"{pid_path.stem}.known_hosts")
         self._log_path = log_path
         self._vm_name = vm_name
         self._qemu_binary = qemu_binary
@@ -165,6 +173,7 @@ class QemuDriver:
         self._overlay_path.parent.mkdir(parents=True, exist_ok=True)
         self._overlay_path.unlink(missing_ok=True)
         self._pid_path.unlink(missing_ok=True)
+        self._known_hosts_path.unlink(missing_ok=True)
         if self._log_path is not None:
             self._log_path.unlink(missing_ok=True)
         self._require(
@@ -236,7 +245,16 @@ class QemuDriver:
     def wait_until_ready(self) -> None:
         deadline = self._clock() + self._ready_timeout_seconds
         detail = "no command was attempted"
+        verified = False
         while self._clock() < deadline:
+            if not verified:
+                try:
+                    self._verify_endpoint()
+                except UiVmError as error:
+                    detail = str(error)
+                    self._sleep(self._poll_interval_seconds)
+                    continue
+                verified = True
             try:
                 probe = self.exec(["true"], timeout=30)
             except (DriverUnavailableError, CommandFailure) as error:
@@ -250,6 +268,41 @@ class QemuDriver:
             f"disposable QEMU VM '{self._vm_name}' did not become ready within "
             f"{self._ready_timeout_seconds} seconds: {detail}"
         )
+
+    def _verify_endpoint(self) -> None:
+        """Tie the SSH endpoint to the QEMU process this driver started.
+
+        The readiness probe must not reach an unrelated listener that grabbed
+        the loopback port before QEMU bound it. The listener must belong to the
+        owned child, and its host key is pinned into a run-scoped known-hosts
+        file before any guest command runs.
+        """
+        handle = self._process
+        if handle is None or self._port is None:
+            raise UiVmError("the disposable QEMU guest has not been started")
+        exit_code = handle.poll()
+        if exit_code is not None:
+            raise UiVmError(
+                f"the owned QEMU process exited with code {exit_code} before the guest became ready; "
+                f"inspect the QEMU log at '{self._log_path}'"
+            )
+        ownership = self._commands.run(
+            ["lsof", "-nP", f"-iTCP:{self._port}", "-sTCP:LISTEN", "-a", "-p", str(handle.pid)],
+            timeout=30,
+        )
+        if not ownership.succeeded or not ownership.stdout_text.strip():
+            raise UiVmError(
+                f"the SSH forward on 127.0.0.1:{self._port} is not owned by the started QEMU "
+                f"process {handle.pid}"
+            )
+        scan = self._commands.run(
+            ["ssh-keyscan", "-T", "5", "-p", str(self._port), "127.0.0.1"],
+            timeout=30,
+        )
+        if not scan.succeeded or not scan.stdout_text.strip():
+            raise UiVmError(f"could not read the disposable guest host key from 127.0.0.1:{self._port}")
+        self._known_hosts_path.parent.mkdir(parents=True, exist_ok=True)
+        self._known_hosts_path.write_bytes(scan.stdout)
 
     def exec(
         self,
@@ -292,6 +345,7 @@ class QemuDriver:
         try:
             self._overlay_path.unlink(missing_ok=True)
             self._pid_path.unlink(missing_ok=True)
+            self._known_hosts_path.unlink(missing_ok=True)
         except OSError as error:
             raise UiVmError(
                 f"disposable QEMU VM '{self._vm_name}' stopped, but its recovery files could not be "
@@ -343,12 +397,31 @@ class QemuDriver:
         return self._commands.run(
             [
                 "ssh",
+                # -F with an explicit file drops the system and per-user
+                # configuration, so ambient ProxyCommand, Include, or
+                # multiplexing settings cannot route a guest command elsewhere.
+                "-F",
+                "/dev/null",
                 "-o",
                 "BatchMode=yes",
                 "-o",
-                "StrictHostKeyChecking=no",
+                "IdentitiesOnly=yes",
                 "-o",
-                "UserKnownHostsFile=/dev/null",
+                "IdentityAgent=none",
+                "-o",
+                "ControlMaster=no",
+                "-o",
+                "ControlPath=none",
+                "-o",
+                "CanonicalizeHostname=no",
+                "-o",
+                "UpdateHostKeys=no",
+                "-o",
+                "StrictHostKeyChecking=yes",
+                "-o",
+                f"UserKnownHostsFile={self._known_hosts_path}",
+                "-o",
+                "GlobalKnownHostsFile=/dev/null",
                 "-o",
                 "ConnectTimeout=5",
                 "-i",

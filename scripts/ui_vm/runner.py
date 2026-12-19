@@ -94,13 +94,14 @@ class UiVmRunner:
         run_id = self._run_id_factory()
         workspace = self._canonical_path(config.workspace)
         repo = f"{self._guest_root}/{run_id}/repo"
+        evidence_root = self._evidence_root(config, run_id)
         copied = False
         exit_code = 0
         error: BaseException | None = None
         destroy_error: Exception | None = None
         collect_error: Exception | None = None
+        log_error: Exception | None = None
         try:
-            self._artifact_root(config)
             self._driver.provision()
             self._log(f"provisioned disposable guest at {repo}")
             self._driver.start()
@@ -113,9 +114,9 @@ class UiVmRunner:
                 try:
                     result = self._driver.exec(suite.argv, cwd=f"{repo}/plugin", env=guest_ui_env(run_id))
                 except CommandFailure as failure:
-                    self._record_command(config, index, suite, failure.result)
+                    self._record_command(evidence_root, index, suite, failure.result)
                     raise
-                self._record_command(config, index, suite, result)
+                self._record_command(evidence_root, index, suite, result)
                 self._log(f"{suite.name}: exit {result.returncode}")
                 if not result.succeeded:
                     exit_code = result.returncode or 1
@@ -132,7 +133,7 @@ class UiVmRunner:
         finally:
             if copied:
                 try:
-                    self._collect_artifacts(config, repo)
+                    self._collect_artifacts(evidence_root, config, repo)
                 except Exception as caught:
                     collect_error = caught
                     self._log(f"artifact collection failed: {caught}")
@@ -143,7 +144,11 @@ class UiVmRunner:
                 except Exception as caught:
                     destroy_error = caught
                     self._log(f"teardown failed: {caught}")
-            self._write_log(config)
+            try:
+                self._write_log(evidence_root)
+            except UiVmError as caught:
+                log_error = caught
+                self._log(f"could not write run.log: {caught}")
 
         if error is not None:
             if destroy_error is not None:
@@ -161,6 +166,8 @@ class UiVmRunner:
             if isinstance(collect_error, UiVmError):
                 raise collect_error
             raise UiVmError(f"artifact collection failed: {collect_error}") from collect_error
+        if log_error is not None and exit_code == 0:
+            raise log_error
         return exit_code
 
     def _start_isolation_channel(self, run_id: str, repo: str) -> None:
@@ -221,9 +228,9 @@ class UiVmRunner:
     def _canonical_path(self, path: Path) -> Path:
         return Path(os.path.realpath(path))
 
-    def _artifact_root(self, config: UiVmConfig) -> Path:
-        """Canonicalize the evidence root once and create it without following aliases."""
-        root = self._canonical_path(config.artifacts)
+    def _evidence_root(self, config: UiVmConfig, run_id: str) -> Path:
+        """Create a fresh per-run evidence directory below the configured root."""
+        root = self._canonical_path(config.artifacts) / run_id
         root.mkdir(parents=True, exist_ok=True)
         return root
 
@@ -242,19 +249,20 @@ class UiVmRunner:
         with os.fdopen(descriptor, "wb") as handle:
             handle.write(payload)
 
-    def _record_command(self, config: UiVmConfig, index: int, suite: Suite, result) -> None:
+    def _record_command(self, root: Path, index: int, suite: Suite, result) -> None:
         """Persist one command's output before teardown can hide diagnostics."""
         try:
-            command_dir = self._evidence_directory(self._artifact_root(config), "commands")
+            command_dir = self._evidence_directory(root, "commands")
             slug = re.sub(r"[^a-z0-9]+", "-", suite.name.lower()).strip("-") or "command"
             prefix = command_dir / f"{index:02d}-{slug}"
             self._write_evidence(Path(f"{prefix}.stdout.txt"), result.stdout)
             self._write_evidence(Path(f"{prefix}.stderr.txt"), result.stderr)
         except OSError as error:
-            self._log(f"could not write command evidence for {suite.name}: {error}")
+            raise UiVmError(
+                f"could not publish command evidence for {suite.name}: {error}"
+            ) from error
 
-    def _collect_artifacts(self, config: UiVmConfig, repo: str) -> None:
-        root = self._artifact_root(config)
+    def _collect_artifacts(self, root: Path, config: UiVmConfig, repo: str) -> None:
         for relative in config.artifact_paths:
             guest_path = f"{repo}/{self._safe_relative(relative)}"
             try:
@@ -279,12 +287,11 @@ class UiVmRunner:
             raise UiVmError(f"artifact path must stay under the guest workspace: {relative}")
         return path
 
-    def _write_log(self, config: UiVmConfig) -> None:
+    def _write_log(self, root: Path) -> None:
         try:
-            root = self._artifact_root(config)
             self._write_evidence(root / "run.log", ("\n".join(self._lines) + "\n").encode("utf-8"))
         except OSError as error:
-            self._log(f"could not write run.log: {error}")
+            raise UiVmError(f"could not publish the run log: {error}") from error
 
     def _log(self, message: str) -> None:
         self._lines.append(message)

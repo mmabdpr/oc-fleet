@@ -713,7 +713,10 @@ imported successfully; a partially installed environment is repaired on the
 next run. The gate declares every measured source file explicitly, fails when
 a declared file is missing, and fails when the report does not contain every
 declared file, so a module that no test imports cannot silently disappear from
-the denominator. It fails below 100% on statements or branches.
+the denominator. It fails below 100% on statements or branches. Python's
+`coverage.py` has no function metric, so this gate enforces the two metrics the
+tool measures; the TypeScript guard and harness gates enforce all four
+(statements, branches, functions, lines).
 
 The real UI gates (`test:e2e`, `test:jsx`, `test:visual`, and `test:coverage`,
 which includes the Vitest suite) launch a browser, a PTY-backed terminal UI, or
@@ -782,10 +785,31 @@ trust a dedicated test key. The runner creates an overlay, boots the guest
 headless in the foreground with an SSH port forward, and tears the overlay down
 by waiting for exactly the QEMU process it started; a numeric PID is never
 rediscovered or signalled, and recovery files are kept when exit cannot be
-confirmed. Only structured `--qemu-machine`, `--qemu-cpu`, and
-`--qemu-firmware` settings are exposed; arbitrary QEMU arguments, and therefore
-host directory sharing or a display device, cannot be added to a guest the
-guard accepted.
+confirmed. Before the first guest command, the runner verifies that the
+listening socket on the forwarded loopback port belongs to that exact QEMU
+process, reads the guest host key once, pins it in a run-scoped known-hosts
+file, and then uses only that pinned identity. Every SSH invocation disables
+system and per-user configuration, agent multiplexing, and host-key updates, so
+ambient routing cannot redirect a guest command. Only structured
+`--qemu-machine`, `--qemu-cpu`, and `--qemu-firmware` settings are exposed;
+arbitrary QEMU arguments, and therefore host directory sharing or a display
+device, cannot be added to a guest the guard accepted.
+
+On Intel hosts the default binary is `qemu-system-x86_64` and the firmware
+usually comes from the base image's bootloader setup. On Apple Silicon the
+runner defaults to `qemu-system-aarch64`, so pass the ARM machine settings the
+base image expects, for example:
+
+```sh
+python3 scripts/run_ui_tests_vm.py --driver qemu \
+  --base path/to/base-arm64.qcow2 \
+  --ssh-key path/to/id_ed25519 \
+  --qemu-machine virt --qemu-cpu host \
+  --qemu-firmware /opt/homebrew/share/qemu/edk2-aarch64-code.fd
+```
+
+Adjust the firmware path to the edk2 package installed on the host; the runner
+checks that the firmware file exists and refuses to boot when it does not.
 
 ```sh
 python3 scripts/run_ui_tests_vm.py --check --driver qemu --base path/to/base.qcow2 --ssh-key path/to/id_ed25519
@@ -805,11 +829,13 @@ Selection and evidence:
 - `--suite all` runs e2e then coverage.
 - `--skip-setup` skips `npm ci` when the guest is prepared to resolve
   dependencies another way (the default copy excludes `node_modules`).
-- Evidence is copied to `artifacts/ui-vm/`, including `run.log`, one
-  `.stdout.txt`/`.stderr.txt` pair per setup or test command under
-  `commands/`, and any available `artifacts/e2e`, `plugin/coverage`, and visual
-  evidence. The guest runs with `OC_FLEET_E2E_KEEP_ARTIFACTS=1` so click-through
-  evidence survives a successful run.
+- Evidence is written to a fresh `artifacts/ui-vm/<run-id>/` directory for each
+  run, including `run.log`, one `.stdout.txt`/`.stderr.txt` pair per setup or
+  test command under `commands/`, and any available `artifacts/e2e`,
+  `plugin/coverage`, and visual evidence. A command log or run log that cannot
+  be published fails the run even when the suite itself passed, while teardown
+  still completes. The guest runs with `OC_FLEET_E2E_KEEP_ARTIFACTS=1` so
+  click-through evidence survives a successful run.
 - `--keep` keeps the guest for inspection; otherwise the runner deletes the
   clone or overlay even when a suite fails.
 - Reviewed visual baseline updates run only inside the guest:
@@ -817,10 +843,15 @@ Selection and evidence:
   On success the reviewed baselines are copied back to the worktree; on failure
   they are not.
 
-Real backend lifecycle gate: the offline suite never provisions a guest, so the
-driver adapters are covered by collaboration and contract tests. To verify the
-real provision/copy/run/collect/teardown lifecycle on a host with a disposable
-backend, point the test at a prepared base and run the opt-in integration case:
+Real backend lifecycle gate: the offline suite never provisions a guest. Every
+owned port is backed by a shared contract suite: the same `VmDriver` cases run
+against the in-memory driver and both production adapters, and the
+`CommandRunner` and `ProcessRunner` contracts run against their scripted doubles
+and the real subprocess adapters. Per-adapter collaboration tests additionally
+cover the exact CLI argument contracts, hardening verification, and fail-closed
+launch behavior. To verify the real provision/copy/run/collect/teardown
+lifecycle on a host with a disposable backend, point the test at a prepared base
+and run the opt-in integration case:
 
 ```sh
 OC_FLEET_VM_INTEGRATION=1 \
@@ -835,13 +866,15 @@ OC_FLEET_VM_SSH_KEY=path/to/id_ed25519 \
 python3 -m unittest scripts.test_ui_vm.RealVmLifecycleTests -v
 ```
 
-The gate creates a workspace with a `plugin` working directory, runs a suite
-that writes generated evidence into that directory, collects the evidence
-directory from the guest, asserts the per-command output and the generated
-file, and then verifies that the guest itself is gone by confirming that a new
-guest command fails. It is intentionally not part of the offline suite because
-it requires a provisioned VM; a checkout without a backend reports the case as
-skipped rather than pretending it ran.
+The gate copies the real isolation agent, its CLI helper, and the probe program
+into the fixture workspace, creates a `plugin` working directory, runs a suite
+that writes generated evidence and performs a live nonce handshake with the
+root-owned channel, collects the evidence directory from the guest, asserts the
+per-command output, the generated file, and the channel attestation, and then
+verifies that the guest itself is gone by confirming that a new guest command
+fails and that the driver reports no active guest. It is intentionally not part
+of the offline suite because it requires a provisioned VM; a checkout without a
+backend reports the case as skipped rather than pretending it ran.
 
 Environment limitation: a development host may have the Parallels or QEMU
 binaries but no prepared macOS/Linux base VM, and the hosted CI runners in this
@@ -1008,9 +1041,9 @@ python3 scripts/run_ui_tests_vm.py --suite e2e
 
 The runner provisions the guest, runs `npm ci`, executes
 `npm run test:e2e` with `OC_FLEET_UI_ISOLATION=vm`, copies evidence to
-`artifacts/ui-vm/`, and destroys the guest. To run one surface while iterating,
-start the runner with `--keep` and use the guest shell; the following commands
-are guest-only because they launch a browser or terminal UI:
+`artifacts/ui-vm/<run-id>/`, and destroys the guest. To run one surface while
+iterating, start the runner with `--keep` and use the guest shell; the following
+commands are guest-only because they launch a browser or terminal UI:
 
 ```sh
 npx vitest run test/e2e/desktop-workflow.test.tsx

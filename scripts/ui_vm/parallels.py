@@ -175,13 +175,24 @@ class ParallelsDriver:
         )
 
     def provision(self) -> None:
-        self._require(
-            self._commands.run(
-                [self._prlctl, "clone", self._base_vm, "--name", self._vm_name],
-                timeout=self._command_timeout_seconds,
-            ),
-            f"clone base VM '{self._base_vm}' to disposable VM '{self._vm_name}'",
-        )
+        try:
+            self._require(
+                self._commands.run(
+                    [self._prlctl, "clone", self._base_vm, "--name", self._vm_name],
+                    timeout=self._command_timeout_seconds,
+                ),
+                f"clone base VM '{self._base_vm}' to disposable VM '{self._vm_name}'",
+            )
+        except CommandFailure as error:
+            # A failed or timed-out clone can still have created the disposable
+            # VM. Remember ownership so teardown can remove it, attempt cleanup
+            # once, and keep the clone recoverable when that cleanup fails.
+            self._provisioned = True
+            try:
+                self.destroy()
+            except (CommandFailure, DriverUnavailableError):
+                pass
+            raise error
         # The clone must clean up the VM even if hardening fails, so mark it
         # provisioned before the sharing and headless settings are applied.
         self._provisioned = True
@@ -283,9 +294,12 @@ class ParallelsDriver:
     def destroy(self) -> None:
         if not self._provisioned:
             return
-        # A stopped or already-stopping VM makes this a no-op; deletion is the
-        # operation that must succeed for the disposable contract.
-        self._commands.run([self._prlctl, "stop", self._vm_name, "--kill"], timeout=120)
+        # A stopped or already-stopping VM makes this a no-op, and a stop
+        # timeout must not prevent the deletion that confirms teardown.
+        try:
+            self._commands.run([self._prlctl, "stop", self._vm_name, "--kill"], timeout=120)
+        except (DriverUnavailableError, CommandFailure):
+            pass
         result = self._commands.run([self._prlctl, "delete", self._vm_name], timeout=120)
         self._require(result, f"delete disposable VM '{self._vm_name}'")
         # Keep the driver provisioned when deletion failed so a later teardown

@@ -43,7 +43,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Parallels template VM name or QEMU base qcow2 image (default: OC_FLEET_VM_BASE)",
     )
     parser.add_argument("--workspace", type=Path, default=None, help="worktree copied into the guest")
-    parser.add_argument("--artifacts", type=Path, default=DEFAULT_ARTIFACTS, help="host evidence directory")
+    parser.add_argument(
+        "--artifacts",
+        type=Path,
+        default=DEFAULT_ARTIFACTS,
+        help="host evidence root; each run writes into a fresh <root>/<run-id> directory",
+    )
     parser.add_argument(
         "--suite",
         choices=("e2e", "visual", "coverage", "all"),

@@ -135,9 +135,10 @@ python3 scripts/run_ui_tests_vm.py --suite coverage
 ```
 
 The runner installs dependencies in the guest, starts the root-owned isolation
-channel, executes `npm run test:coverage`, copies the coverage report to
-`artifacts/ui-vm/`, and removes the guest. Running `npm run test:coverage`
-directly on the host is refused by the UI execution guard.
+channel, executes `npm run test:coverage`, copies the coverage report to the
+run's evidence directory under `artifacts/ui-vm/<run-id>/`, and removes the
+guest. Running `npm run test:coverage` directly on the host is refused by the UI
+execution guard.
 
 The plugin gate runs the Vitest V8 report for the JSX/TUI surfaces and the c8
 all-source report for the `node:test` suite, then merges them in
