@@ -312,8 +312,11 @@ export type LoopSessionDeps = {
     /** The configured loop model; throws a clear config error when unset or invalid. */
     resolveModel(projectRoot: string): SessionModel
     createSession(input: LoopSessionCreateInput): Promise<LoopSessionCreated>
-    /** Record the model applied to a newly created loop session. */
-    rememberAppliedModel(projectRoot: string, model: SessionModel): Promise<void>
+    /**
+     * Record the model applied to a loop session and, when the caller applied
+     * it, the all-role routing fingerprint that was actually applied.
+     */
+    rememberAppliedModel(projectRoot: string, model: SessionModel, appliedRouting?: string): Promise<void>
     logError(message: string): void
 }
 
@@ -714,7 +717,7 @@ export type LoopModelRecoveryDeps = LoopModelStatusDeps & {
     prepareSession(projectRoot: string, session: LoopSessionInfo, parentSessionID?: string): Promise<void>
     retireSession(projectRoot: string, sessionID: string): Promise<void>
     archiveSession(sessionID: string): Promise<void>
-    rememberAppliedModel(projectRoot: string, model: SessionModel): Promise<void>
+    rememberAppliedModel(projectRoot: string, model: SessionModel, appliedRouting?: string): Promise<void>
     rememberRoutingFingerprint(projectRoot: string, fingerprint: string): Promise<void>
     createSession(input: LoopSessionCreateInput): Promise<LoopSessionCreated>
     logError(message: string): void
@@ -750,10 +753,12 @@ export async function recoverLoopModel(
     const configured = routing["fleet-loop"]
 
     let agentsApplied = true
+    let appliedRouting: string | undefined
     try {
         await deps.applyAgentModels(routing)
+        appliedRouting = routingFingerprint(routing)
         try {
-            await deps.rememberRoutingFingerprint(projectRoot, routingFingerprint(routing))
+            await deps.rememberRoutingFingerprint(projectRoot, appliedRouting)
         } catch (error) {
             deps.logError(`[oc-fleet] could not record the agent routing fingerprint: ${describeError(error)}`)
         }
@@ -798,10 +803,12 @@ export async function recoverLoopModel(
         let markerFailed = false
         if (!appliedModel || !sameModel(appliedModel, configured)) {
             try {
-                await deps.rememberAppliedModel(projectRoot, configured)
+                await deps.rememberAppliedModel(projectRoot, configured, appliedRouting)
             } catch (error) {
                 markerFailed = true
-                deps.logError(`[oc-fleet] could not record the loop model: ${describeError(error)}`)
+                deps.logError(
+                    `[oc-fleet] loop session ${found.id} already used the configured model but the applied model could not be recorded: ${describeError(error)}`,
+                )
             }
         }
         return {
@@ -833,7 +840,7 @@ export async function recoverLoopModel(
         if (retargeted) {
             let markerFailed = false
             try {
-                await deps.rememberAppliedModel(projectRoot, configured)
+                await deps.rememberAppliedModel(projectRoot, configured, appliedRouting)
             } catch (error) {
                 markerFailed = true
                 deps.logError(
@@ -926,7 +933,7 @@ export async function recoverLoopModel(
     try {
         await deps.rememberSession(projectRoot, created.id)
         tracked = true
-        await deps.rememberAppliedModel(projectRoot, configured)
+        await deps.rememberAppliedModel(projectRoot, configured, appliedRouting)
     } catch (error) {
         const trackingError = describeError(error)
         let archived = false
@@ -996,7 +1003,7 @@ export async function recoverLoopModel(
         }
         let markerError: unknown
         try {
-            await deps.rememberAppliedModel(projectRoot, configured)
+            await deps.rememberAppliedModel(projectRoot, configured, appliedRouting)
         } catch (failure) {
             markerError = failure
         }
