@@ -407,7 +407,7 @@ test("refresh in an uninitialized workspace marks the board missing without boar
 test("refresh surfaces an engine timeout in the error state instead of an opaque host failure", async () => {
     // Arrange
     const message =
-        'Fleet request "ensure" did not finish within 30 seconds, so it was stopped. ' +
+        'Fleet request "ensure" did not finish within 30 seconds, so the panel stopped waiting for it. ' +
         "Choose Retry. If this keeps happening, restart OpenCode so the Fleet engine can restart."
     const harness = createBoardHarness({ ensureError: new Error(message) })
 
@@ -423,7 +423,9 @@ test("refresh surfaces an engine timeout in the error state instead of an opaque
 
 test("refresh recognizes a missing-board RPC error as the uninitialized state", async () => {
     // Arrange
-    const harness = createBoardHarness({ queryErrors: { board_tasks: new Error("board not found") } })
+    const harness = createBoardHarness({
+        queryErrors: { board_tasks: new Error("no fleet board under /repo (run `fleetctl init`)") },
+    })
 
     // Act
     const state = await harness.controller.refresh("/repo")
@@ -433,6 +435,21 @@ test("refresh recognizes a missing-board RPC error as the uninitialized state", 
     assert.equal(state.error, "")
     assert.equal(state.loaded, false)
     assert.equal(state.refreshing, false)
+})
+
+test("refresh keeps unrelated errors that mention initialization out of the empty state", async () => {
+    // Arrange
+    const harness = createBoardHarness({
+        queryErrors: { board_tasks: new Error("backup store not initialized; retry") },
+    })
+
+    // Act
+    const state = await harness.controller.refresh("/repo")
+
+    // Assert
+    assert.equal(state.fleetMissing, false)
+    assert.equal(state.error, "backup store not initialized; retry")
+    assert.equal(state.loaded, false)
 })
 
 test("refresh surfaces a general board load failure and keeps the error readable", async () => {
@@ -2452,7 +2469,7 @@ test("refresh clears stale read-model state when the board is missing", async ()
     const harness = await readyHarness({ rules: [{ id: "R-1", title: "Rule", text: "Text" }] })
     await harness.controller.openTask("T-0001")
     await harness.controller.openRules()
-    harness.config.queryErrors.board_tasks = new Error("board not initialized")
+    harness.config.queryErrors.board_tasks = new Error("fleet is not initialized at /repo")
 
     // Act
     const state = await harness.controller.refresh("/repo")

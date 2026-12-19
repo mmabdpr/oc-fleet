@@ -617,7 +617,7 @@ test("a query deadline stops a hanging transport with an actionable message", as
     assert.ok(failure instanceof Error)
     assert.equal(
         failure.message,
-        'Fleet request "call board_tasks" did not finish within 2 seconds, so it was stopped. ' +
+        'Fleet request "call board_tasks" did not finish within 2 seconds, so the panel stopped waiting for it. ' +
             "Choose Retry. If this keeps happening, restart OpenCode so the Fleet engine can restart.",
     )
     assert.equal(scheduled[0]?.ms, 2_000)
@@ -697,7 +697,7 @@ test("a timeout error body is translated instead of surfaced verbatim", async ()
     assert.ok(failure instanceof Error)
     assert.equal(
         failure.message,
-        'Fleet request "loop" did not finish within 30 seconds, so it was stopped. ' +
+        'Fleet request "loop" did not finish within 30 seconds, so the panel stopped waiting for it. ' +
             "Choose Retry. If this keeps happening, restart OpenCode so the Fleet engine can restart.",
     )
 })
