@@ -1,11 +1,20 @@
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import {
+    mkdirSync,
+    mkdtempSync,
+    readFileSync,
+    realpathSync,
+    rmSync,
+    statSync,
+    symlinkSync,
+    writeFileSync,
+} from "node:fs"
 import { createServer, connect, type Server } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
-import { fileURLToPath } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import { parseAgentArgs, startAttestationAgent, agentMain } from "./e2e/harness/isolation-agent.ts"
 import { isDirectInvocation } from "./e2e/harness/isolation-cli.ts"
 import { probeIsolationChannel, probeMain } from "./e2e/harness/isolation-probe.ts"
@@ -293,18 +302,67 @@ test("the direct-invocation check rejects an undefined entry point", () => {
 
 test("the direct-invocation check accepts the invoked module", () => {
     // Arrange
-    const moduleUrl = "file:///module.ts"
+    const directory = agentDirectory()
+    const program = join(directory, "entry.ts")
+    writeFileSync(program, "")
+    const moduleUrl = pathToFileURL(realpathSync(program)).href
 
-    // Act
-    const direct = isDirectInvocation(moduleUrl, "/module.ts")
+    try {
+        // Act
+        const direct = isDirectInvocation(moduleUrl, program)
 
-    // Assert
-    assert.equal(direct, true)
+        // Assert
+        assert.equal(direct, true)
+    } finally {
+        rmSync(directory, { recursive: true, force: true })
+    }
+})
+
+test("the direct-invocation check accepts an invocation through a symlinked parent", () => {
+    // Arrange
+    const directory = agentDirectory()
+    const real = join(directory, "real")
+    mkdirSync(real)
+    const program = join(real, "entry.ts")
+    writeFileSync(program, "")
+    const alias = join(directory, "alias")
+    symlinkSync(real, alias)
+    const moduleUrl = pathToFileURL(realpathSync(program)).href
+
+    try {
+        // Act
+        const direct = isDirectInvocation(moduleUrl, join(alias, "entry.ts"))
+
+        // Assert
+        assert.equal(direct, true)
+    } finally {
+        rmSync(directory, { recursive: true, force: true })
+    }
 })
 
 test("the direct-invocation check rejects another module", () => {
+    // Arrange
+    const directory = agentDirectory()
+    const program = join(directory, "entry.ts")
+    const other = join(directory, "other.ts")
+    writeFileSync(program, "")
+    writeFileSync(other, "")
+    const moduleUrl = pathToFileURL(realpathSync(program)).href
+
+    try {
+        // Act
+        const direct = isDirectInvocation(moduleUrl, other)
+
+        // Assert
+        assert.equal(direct, false)
+    } finally {
+        rmSync(directory, { recursive: true, force: true })
+    }
+})
+
+test("the direct-invocation check rejects a missing entry point", () => {
     // Act
-    const direct = isDirectInvocation("file:///module.ts", "/other.ts")
+    const direct = isDirectInvocation("file:///module.ts", "/missing/oc-fleet-module.ts")
 
     // Assert
     assert.equal(direct, false)
