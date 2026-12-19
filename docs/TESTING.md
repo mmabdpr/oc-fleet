@@ -722,8 +722,9 @@ real browser or real TUI (`desktop-interaction`, `desktop-workflow`,
 real UI suites and must run through the isolated VM runner or the disposable CI
 environment.
 
-The isolated VM runner's Python fixtures have their own enforced branch
-coverage gate at the repository root:
+The isolated VM runner's Python fixtures and the board app's fail-closed
+isolation guard have their own enforced branch coverage gate at the repository
+root:
 
 ```sh
 scripts/check_ui_vm_coverage.sh
@@ -739,7 +740,8 @@ imported successfully; a partially installed environment is repaired on the
 next run. The gate declares every measured source file explicitly, fails when
 a declared file is missing, and fails when the report does not contain every
 declared file, so a module that no test imports cannot silently disappear from
-the denominator. It fails below 100% on statements or branches. Python's
+the denominator. It runs the VM runner fixtures and the board guard tests, then
+fails below 100% on statements or branches for both measured sets. Python's
 `coverage.py` has no function metric, so this gate enforces the two metrics the
 tool measures; the TypeScript guard and harness gates enforce all four
 (statements, branches, functions, lines).
@@ -921,11 +923,12 @@ mirrors the plugin guard: it accepts only the `vm` or `ci` marker, requires the
 kernel to report a virtualized machine, requires an absolute channel path whose
 root-owned Unix socket lives in a directory the non-root user cannot write, and
 performs a live nonce handshake that must match the run id and the physical
-repository containing the working directory. A host invocation exits with
-status 3 and prints the isolation reason plus the runner command before any
-build, fixture seed, publish, measurement sample, or window process starts. A
-marker variable alone is not accepted: the same launch is refused unless the
-kernel report and live channel handshake also pass.
+repository containing the working directory. A host invocation exits nonzero
+(the guard itself returns status 3; the packaged smoke path reports status 1
+through its packaging error) and prints the isolation reason plus the runner
+command before any build, fixture seed, publish, measurement sample, or window
+process starts. A marker variable alone is not accepted: the same launch is
+refused unless the kernel report and live channel handshake also pass.
 
 The headless contract tests run every launch path on the host with a recording
 fake `dotnet` on PATH and assert the isolation error, the nonzero exit, and the
@@ -949,7 +952,8 @@ coverage report --fail-under=100
 `coverage` is not part of the base Python installation; the isolated
 environment created by `scripts/check_ui_vm_coverage.sh` (or another isolated
 environment with the pinned `coverage` version) can run the same commands. The
-guard gate enforces 100% statements and branches.
+repository coverage gate described above runs these guard tests and enforces
+100% statements and branches for the guard alongside the VM runner sources.
 
 Run the real window checks through the disposable runner:
 

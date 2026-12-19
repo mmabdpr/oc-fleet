@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import pathlib
@@ -13,6 +15,7 @@ import tarfile
 import tempfile
 import types
 import unittest
+import unittest.mock
 import zipfile
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
@@ -598,16 +601,29 @@ class SmokeIsolationTests(unittest.TestCase):
 
     def test_main_refuses_a_smoke_launch_before_packaging(self) -> None:
         # Arrange
+        stderr = io.StringIO()
+
+        def refuse(surface: str) -> None:
+            raise board_package.PackageError(
+                f"{surface} requires the disposable VM runner"
+            )
+
         with tempfile.TemporaryDirectory() as temp:
             output_dir = pathlib.Path(temp, "packages")
-
-            # Act
-            exit_code = board_package.main(
-                ["--smoke", "--version", "1.2.3", "--output-dir", str(output_dir)]
-            )
+            with unittest.mock.patch.object(
+                board_package, "require_isolated_launch", refuse
+            ), contextlib.redirect_stderr(stderr):
+                # Act
+                exit_code = board_package.main(
+                    ["--smoke", "--version", "1.2.3", "--output-dir", str(output_dir)]
+                )
 
             # Assert
             self.assertEqual(exit_code, 1)
+            self.assertIn(
+                "packaged smoke launch requires the disposable VM runner",
+                stderr.getvalue(),
+            )
             self.assertFalse(output_dir.exists())
 
 
