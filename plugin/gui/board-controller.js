@@ -1,6 +1,8 @@
 /* global module */
 
-const MISSING_BOARD = /(not initialized|missing board|board not found|no fleet board)/i
+// Engine "no board here" answers, matched exactly so an unrelated failure
+// (for example a missing backup file) is never hidden behind the empty state.
+const MISSING_BOARD = /^fleet is not initialized at |^no fleet board (under|at|found from) /i
 const REQUIRED_PORTS = [
     "onChange",
     "bridge",

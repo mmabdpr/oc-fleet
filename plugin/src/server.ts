@@ -787,81 +787,101 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         return undefined
     }
 
+    // A project without a fleet board answers loop_status with a fast
+    // not_initialized error. That is an expected empty state, not an outage;
+    // every other engine failure must reach the panel so the user sees a real
+    // error instead of silent loop defaults.
+    const notInitialized = (error: unknown): boolean => {
+        if (typeof error !== "object" || error === null) {
+            return false
+        }
+        const value = error as { code?: unknown; message?: unknown }
+        if (value.code === "not_initialized") {
+            return true
+        }
+        // Older engine builds send no code; accept only their exact message
+        // prefix instead of treating every "not initialized" error as empty.
+        return typeof value.message === "string" && /^fleet is not initialized at /i.test(value.message)
+    }
+
+    const engineLoopStatus = async (
+        projectRoot: string,
+        params: Record<string, unknown> = {},
+    ): Promise<LoopStatus | undefined> => {
+        try {
+            return await deps.engine(projectRoot).call<LoopStatus>("loop_status", params, projectRoot)
+        } catch (error) {
+            if (notInitialized(error)) {
+                return undefined
+            }
+            throw error
+        }
+    }
+
+    const loopDefaults = (projectRoot: string, status: LoopStatus | undefined): Record<string, unknown> => {
+        const result: Record<string, unknown> = {
+            paused: status?.paused ?? false,
+            running: tickRunningByRoot.get(projectRoot) === true,
+            ticks: status?.ticks ?? 0,
+        }
+        if (typeof status?.paused_reason === "string") {
+            result.paused_reason = status.paused_reason
+        }
+        return result
+    }
+
+    // A session can disappear between the two reads; that is a normal empty
+    // case for the loop view, while engine failures stay visible.
+    const inspectLoopSession = async (sessionID: string) => {
+        try {
+            const info = await session.get(sessionID)
+            const observation = await observeSession(sessionID, false)
+            return { info, observation }
+        } catch {
+            return undefined
+        }
+    }
+
     const loopInfo = async (projectRoot: string) => {
         const sessionID = await existingLoopSession(projectRoot)
         if (!sessionID) {
             loopSessions.delete(projectRoot)
-            const status = (await deps
-                .engine(projectRoot)
-                .call("loop_status", {}, projectRoot)
-                .catch(() => undefined)) as LoopStatus | undefined
-            const result: Record<string, unknown> = {
-                paused: status?.paused ?? false,
-                running: tickRunningByRoot.get(projectRoot) === true,
-                ticks: status?.ticks ?? 0,
-            }
-            if (typeof status?.paused_reason === "string") {
-                result.paused_reason = status.paused_reason
-            }
-            return result
+            return loopDefaults(projectRoot, await engineLoopStatus(projectRoot))
         }
 
-        try {
-            const info = await session.get(sessionID)
-            const observation = await observeSession(sessionID, false)
-            const status = (await deps
-                .engine(projectRoot)
-                .call(
-                    "loop_status",
-                    {
-                        session: observation,
-                    },
-                    projectRoot,
-                )
-                .catch(() => undefined)) as LoopStatus | undefined
-            const phase = status?.phase ?? "idle"
-            const result: Record<string, unknown> = {
-                paused: status?.paused ?? false,
-                session: sessionID,
-                title: info.title ?? LOOP_TITLE,
-                running: tickRunningByRoot.get(projectRoot) === true || phase === "working",
-                phase,
-                ticks: status?.ticks ?? 0,
-            }
-            if (status?.waiting_for) {
-                result.waiting_for = status.waiting_for
-            }
-            if (typeof status?.paused_reason === "string") {
-                result.paused_reason = status.paused_reason
-            }
-            if (status?.next_tick_at) {
-                result.next_tick_at = status.next_tick_at
-            }
-            if (status?.last_tick_at) {
-                result.last_tick_at = status.last_tick_at
-            }
-            const parent = await loopParentFor(projectRoot, info)
-            if (parent) {
-                result.parent = parent
-            }
-            return result
-        } catch {
-            let status: { paused?: boolean; paused_reason?: string | null; ticks?: number } | undefined
-            try {
-                status = await deps.engine(projectRoot).call("loop_status", {}, projectRoot)
-            } catch {
-                status = undefined
-            }
-            const result: Record<string, unknown> = {
-                paused: status?.paused ?? false,
-                running: tickRunningByRoot.get(projectRoot) === true,
-                ticks: status?.ticks ?? 0,
-            }
-            if (typeof status?.paused_reason === "string") {
-                result.paused_reason = status.paused_reason
-            }
-            return result
+        const inspected = await inspectLoopSession(sessionID)
+        if (!inspected) {
+            return loopDefaults(projectRoot, await engineLoopStatus(projectRoot))
         }
+
+        const { info, observation } = inspected
+        const status = await engineLoopStatus(projectRoot, { session: observation })
+        const phase = status?.phase ?? "idle"
+        const result: Record<string, unknown> = {
+            paused: status?.paused ?? false,
+            session: sessionID,
+            title: info.title ?? LOOP_TITLE,
+            running: tickRunningByRoot.get(projectRoot) === true || phase === "working",
+            phase,
+            ticks: status?.ticks ?? 0,
+        }
+        if (status?.waiting_for) {
+            result.waiting_for = status.waiting_for
+        }
+        if (typeof status?.paused_reason === "string") {
+            result.paused_reason = status.paused_reason
+        }
+        if (status?.next_tick_at) {
+            result.next_tick_at = status.next_tick_at
+        }
+        if (status?.last_tick_at) {
+            result.last_tick_at = status.last_tick_at
+        }
+        const parent = await loopParentFor(projectRoot, info)
+        if (parent) {
+            result.parent = parent
+        }
+        return result
     }
 
     const interruptLoop = async (sessionID: string) => {
@@ -882,7 +902,13 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             .engine(projectRoot)
             .call<{ paused_reason?: string | null }>("loop_pause", reason ? { reason } : {}, projectRoot)
         const pausedReason = typeof paused?.paused_reason === "string" ? paused.paused_reason : undefined
-        const info = await loopInfo(projectRoot)
+        // The pause is already recorded. A failed loop inspection must not turn
+        // a successful pause into an error response, or the user may retry a
+        // command that has already taken effect.
+        const info: Record<string, unknown> = await loopInfo(projectRoot).catch((error: unknown) => {
+            deps.console.warn(`[oc-fleet] cannot inspect loop state after pause: ${message(error)}`)
+            return {}
+        })
         const session = typeof info.session === "string" ? info.session : undefined
         if (session) {
             // The server plugin has no inbox access: OpenCode exposes queue

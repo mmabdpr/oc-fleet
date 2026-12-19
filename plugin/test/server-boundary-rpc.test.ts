@@ -385,19 +385,14 @@ test("pause and resume drive the loop engine and interrupt an owned session", as
 })
 
 test("loop reports a live session with status detail and parent resolution", async () => {
+    // Arrange
     const h = await harness()
     try {
         h.storage.values.set(loopSessionKey(ROOT), "ses_live")
-        h.storage.values.set(loopParentKey(ROOT), "ses_remembered")
-        h.behavior.get = async (sessionID) => {
-            if (sessionID === "ses_live") {
-                return sessionInfo("ses_live", { title: null, parentID: "ses_parent" })
-            }
-            if (sessionID === "ses_remembered") {
-                return sessionInfo("ses_remembered")
-            }
-            return sessionInfo(sessionID)
-        }
+        h.behavior.get = async (sessionID) =>
+            sessionID === "ses_live"
+                ? sessionInfo("ses_live", { title: null, parentID: "ses_parent" })
+                : sessionInfo(sessionID)
         h.setEngine("loop_status", () => ({
             paused: true,
             paused_reason: "maintenance",
@@ -407,7 +402,11 @@ test("loop reports a live session with status detail and parent resolution", asy
             next_tick_at: "next",
             last_tick_at: "last",
         }))
+
+        // Act
         const result = (await h.handlers().loop({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
         assert.equal(result.session, "ses_live")
         assert.equal(result.title, LOOP_TITLE)
         assert.equal(result.running, true)
@@ -419,60 +418,249 @@ test("loop reports a live session with status detail and parent resolution", asy
         assert.equal(result.last_tick_at, "last")
         assert.equal(result.parent, "ses_parent")
         assert.deepEqual(h.sessionCalls.context, [])
-
-        // A status failure falls back to idle defaults.
-        h.setEngine("loop_status", () => {
-            throw new Error("status offline")
-        })
-        const degraded = (await h.handlers().loop({ root: ROOT })) as Record<string, unknown>
-        assert.equal(degraded.phase, "idle")
-        assert.equal(degraded.running, false)
-        assert.equal(degraded.paused, false)
-
-        // A parent lookup that rejects for every candidate also degrades cleanly.
-        h.behavior.storageGet = async (key) => {
-            if (key === loopParentKey(ROOT) || key === LOOP_PARENT_KEY) throw new Error("storage offline")
-            return h.storage.values.get(key)
-        }
-        h.behavior.get = async (sessionID) => sessionInfo(sessionID)
-        const noParent = (await h.handlers().loop({ root: ROOT })) as Record<string, unknown>
-        assert.equal(noParent.parent, undefined)
     } finally {
         h.runCleanup()
     }
 })
 
-test("loop returns status defaults without a live session and degrades on inspection errors", async () => {
+test("loop rejects when the live status query fails", async () => {
+    // Arrange
     const h = await harness()
     try {
-        h.setEngine("loop_status", () => ({ paused: true, paused_reason: "maintenance", ticks: 3 }))
-        const idle = (await h.handlers().loop({ root: ROOT })) as Record<string, unknown>
-        assert.deepEqual(idle, { paused: true, paused_reason: "maintenance", running: false, ticks: 3 })
-
+        h.storage.values.set(loopSessionKey(ROOT), "ses_live")
+        h.behavior.get = async (sessionID) => sessionInfo(sessionID)
         h.setEngine("loop_status", () => {
             throw new Error("status offline")
         })
-        const empty = (await h.handlers().loop({ root: ROOT })) as Record<string, unknown>
-        assert.deepEqual(empty, { paused: false, running: false, ticks: 0 })
 
-        // A tracked session that disappears between the two session reads hits
-        // the inspection catch and returns the safe defaults.
+        // Act
+        const result = h.handlers().loop({ root: ROOT })
+
+        // Assert
+        await assert.rejects(result, /status offline/)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("loop degrades when every parent candidate lookup fails", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.storage.values.set(loopSessionKey(ROOT), "ses_live")
+        h.setEngine("loop_status", () => ({ ticks: 4 }))
+        h.behavior.storageGet = async (key) => {
+            if (key === loopParentKey(ROOT) || key === LOOP_PARENT_KEY) throw new Error("storage offline")
+            return h.storage.values.get(key)
+        }
+        h.behavior.get = async (sessionID) => sessionInfo(sessionID)
+
+        // Act
+        const result = (await h.handlers().loop({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.parent, undefined)
+        assert.equal(result.ticks, 4)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("pause stays successful when loop inspection fails after the pause is recorded", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.storage.values.set(loopSessionKey(ROOT), "ses_live")
+        h.behavior.get = async (sessionID) => sessionInfo(sessionID)
+        h.setEngine("loop_status", () => {
+            throw new Error("status offline")
+        })
+
+        // Act
+        const paused = (await h.handlers().pause({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.deepEqual(paused, { paused: true })
+        assert.match(
+            h.logs.warn.find((line) => line.includes("cannot inspect loop state after pause")) ?? "",
+            /status offline/,
+        )
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("loop returns status defaults when the engine reports a missing board by code", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("loop_status", () => {
+            throw Object.assign(new Error("no board at this root"), { code: "not_initialized" })
+        })
+
+        // Act
+        const idle = (await h.handlers().loop({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.deepEqual(idle, { paused: false, running: false, ticks: 0 })
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("loop rejects an unrelated not-initialized error instead of showing defaults", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("loop_status", () => {
+            throw new Error("database not initialized; retry")
+        })
+
+        // Act
+        const result = h.handlers().loop({ root: ROOT })
+
+        // Assert
+        await assert.rejects(result, /database not initialized; retry/)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("loop returns status defaults when the engine reports a missing board by message", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("loop_status", () => {
+            throw new Error(`fleet is not initialized at ${ROOT}`)
+        })
+
+        // Act
+        const idle = (await h.handlers().loop({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.deepEqual(idle, { paused: false, running: false, ticks: 0 })
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("loop rejects a non-error engine failure instead of hiding it", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("loop_status", () => {
+            throw "engine offline"
+        })
+
+        // Act
+        const result = h.handlers().loop({ root: ROOT })
+
+        // Assert
+        await assert.rejects(result, (error: unknown) => error === "engine offline")
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("loop reports idle defaults when a live session has no status fields", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.storage.values.set(loopSessionKey(ROOT), "ses_live")
+        h.behavior.get = async (sessionID) => sessionInfo(sessionID, { title: null })
+        h.setEngine("loop_status", () => ({}))
+
+        // Act
+        const result = (await h.handlers().loop({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.session, "ses_live")
+        assert.equal(result.title, LOOP_TITLE)
+        assert.equal(result.phase, "idle")
+        assert.equal(result.paused, false)
+        assert.equal(result.ticks, 0)
+        assert.equal(result.running, false)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("loop rejects with the actionable engine timeout instead of empty defaults", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("loop_status", () => {
+            throw new Error("oc-fleet engine timed out on loop_status after 10s; the engine was restarted, retry")
+        })
+
+        // Act
+        const result = h.handlers().loop({ root: ROOT })
+
+        // Assert
+        await assert.rejects(
+            result,
+            /oc-fleet engine timed out on loop_status after 10s; the engine was restarted, retry/,
+        )
+        assert.equal(h.loading.findLast((entry) => entry.event === "loop_end")?.data?.ok, false)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("loop returns status defaults when no live session is tracked", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("loop_status", () => ({ paused: true, paused_reason: "maintenance", ticks: 3 }))
+
+        // Act
+        const result = (await h.handlers().loop({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.deepEqual(result, { paused: true, paused_reason: "maintenance", running: false, ticks: 3 })
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("loop degrades to status defaults when a tracked session vanishes during inspection", async () => {
+    // Arrange
+    const h = await harness()
+    try {
         h.storage.values.set(loopSessionKey(ROOT), "ses_vanishing")
+        h.setEngine("loop_status", () => ({ paused: false, ticks: 1 }))
         let reads = 0
         h.behavior.get = async (sessionID) => {
             reads += 1
             if (reads > 1) throw new Error("session vanished")
             return sessionInfo(sessionID)
         }
-        const vanished = (await h.handlers().loop({ root: ROOT })) as Record<string, unknown>
-        assert.equal(vanished.session, undefined)
-        assert.equal(vanished.ticks, 0)
 
-        // A session owned by another project is ignored and forgotten.
+        // Act
+        const result = (await h.handlers().loop({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.session, undefined)
+        assert.equal(result.ticks, 1)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("loop ignores a tracked session owned by another project", async () => {
+    // Arrange
+    const h = await harness()
+    try {
         h.storage.values.set(loopSessionKey(ROOT), "ses_other")
+        h.setEngine("loop_status", () => ({ paused: false, ticks: 2 }))
         h.behavior.get = async (sessionID) => sessionInfo(sessionID, { location: { directory: "/other" } })
-        const other = (await h.handlers().loop({ root: ROOT })) as Record<string, unknown>
-        assert.equal(other.session, undefined)
+
+        // Act
+        const result = (await h.handlers().loop({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.session, undefined)
+        assert.deepEqual(result, { paused: false, running: false, ticks: 2 })
     } finally {
         h.runCleanup()
     }

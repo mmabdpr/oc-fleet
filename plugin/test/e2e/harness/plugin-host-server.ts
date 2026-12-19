@@ -14,6 +14,9 @@ export type PluginHostServer = {
     url: string
     port: number
     close(): Promise<void>
+    /** RPC methods seen by the server, with the routed project directory. */
+    rpcCalls(): Array<{ method: string; inner: string; directory: string }>
+    clearRpcCalls(): void
 }
 
 export type PluginHostServerOptions = {
@@ -51,6 +54,7 @@ export async function startPluginHostServer(options: PluginHostServerOptions = {
     const port = options.boardPort ?? createBoardDataPort()
     const pluginDir = options.pluginDir ?? defaultPluginDir
     const fixtureDir = options.fixtureDir ?? defaultFixtureDir
+    const rpcCalls: Array<{ method: string; inner: string; directory: string }> = []
 
     const route = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
         const url = new URL(req.url as string, "http://127.0.0.1")
@@ -100,6 +104,11 @@ export async function startPluginHostServer(options: PluginHostServerOptions = {
                 send(res, 404, "not found", "text/plain")
                 return
             }
+            rpcCalls.push({
+                method,
+                inner: method === "call" ? String(input.method) : method,
+                directory: url.searchParams.get("location[directory]") ?? "",
+            })
             send(res, 200, JSON.stringify({ output }), "application/json")
             return
         }
@@ -125,6 +134,10 @@ export async function startPluginHostServer(options: PluginHostServerOptions = {
     return {
         url: `http://127.0.0.1:${address.port}`,
         port: address.port,
+        rpcCalls: () => rpcCalls.slice(),
+        clearRpcCalls: () => {
+            rpcCalls.length = 0
+        },
         close() {
             return new Promise<void>((resolveClose) => {
                 server.close(() => resolveClose())

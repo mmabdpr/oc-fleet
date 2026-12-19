@@ -13,7 +13,17 @@ const BACKGROUND_REFRESH_MS = 5000
 
 module.exports = plugin.defineWindow((ctx) => {
     const host = createPsychoscriptHost(ctx, ui, task)
-    const bridge = createRpcBridge({ transport: host.transport })
+    const bridge = createRpcBridge({
+        transport: host.transport,
+        timers: {
+            setTimer(run, ms) {
+                return host.timers.once(run, ms)
+            },
+            clearTimer(handle) {
+                handle.clear()
+            },
+        },
+    })
     let backgroundTimer = null
     const controller = createBoardController({
         bridge,

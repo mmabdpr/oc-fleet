@@ -337,12 +337,16 @@ integrated test used for our own basic correctness.
 ## Real TUI interaction harness
 
 The TUI interaction harness drives the actual plugin TUI through a real
-pseudoterminal and terminal emulator. It exists for interaction behavior that a
-jsdom render test cannot observe: mouse press and release routing, host dialog
-dismissal, keyboard dispatch through the OpenTUI key handler, focus changes, and
-layout-dependent clicks. Mouse, keyboard, focus, popover, panel, and sorting
-changes need interaction-level coverage here; unit and component tests remain
-the first place for state and collaboration coverage.
+pseudoterminal and terminal emulator. It launches a real terminal process, so
+run it only inside the dedicated disposable VM described under
+[Running the harness](#running-the-harness); never run it against a live
+terminal, OpenCode session, config, or drafts.sqlite. It exists for interaction
+behavior that a jsdom render test cannot observe: mouse press and release
+routing, host dialog dismissal, keyboard dispatch through the OpenTUI key
+handler, focus changes, and layout-dependent clicks. Mouse, keyboard, focus,
+popover, panel, and sorting changes need interaction-level coverage here; unit
+and component tests remain the first place for state and collaboration
+coverage.
 
 The harness lives under `plugin/test/e2e/`:
 
@@ -556,9 +560,13 @@ terminal path.
 
 The Desktop GUI interaction harness drives the actual packaged Psychoscript GUI
 modules inside a real Chromium-family browser through the Chrome DevTools
-Protocol. It complements the jsdom component tests for interactions that depend
-on real browser event ordering: opening the board panel through the command
-palette, and mouse press/release sorting and dialog interactions.
+Protocol. This is a real browser process: run it only inside the dedicated
+disposable VM described under
+[Running the harness](#running-the-harness), never against a live desktop,
+browser, OpenCode session, config, layout, or drafts.sqlite. It complements
+the jsdom component tests for interactions that depend on real browser event
+ordering: opening the board panel through the command palette, and mouse
+press/release sorting and dialog interactions.
 
 - `plugin/test/e2e/harness/chrome-host.ts` defines the owned `DesktopGuiHost`
   port and its CDP browser adapter. It launches an isolated browser profile in
@@ -607,10 +615,52 @@ palette, and mouse press/release sorting and dialog interactions.
   choices dialog. They also cover task detail as a host dialog overlay while
   the board stays mounted, closing it through the UI close control and through
   host-managed dismissal, and restoring the board popup in the narrow layout
-  when the host dismisses the task dialog. `plugin/test/e2e/desktop-workflow.test.tsx`
-  extends the same real-browser path into full click-through user journeys with
-  fixture-state assertions and artifacts, described under
+  when the host dismisses the task dialog. A `?state=timeout` scenario returns
+  the host's bare `timeout` RPC failure and checks the panel renders the
+  bounded, actionable retry message instead; before the bridge translation
+  this scenario rendered the opaque host text. A `?state=missing` scenario
+  returns an uninitialized `ensure` result and checks the missing-board
+  guidance, while `?directory=<path>` routes the fake session to another
+  project and asserts every board RPC carries that directory. A Check again
+  interaction then initializes the fixture and reloads the columns.
+  `plugin/test/e2e/desktop-workflow.test.tsx` extends the same real-browser
+  path into full click-through user journeys with fixture-state assertions and
+  artifacts, described under
   [End-to-end click-through UI workflow suite](#end-to-end-click-through-ui-workflow-suite).
+
+### Installed-panel operator verification
+
+The fixture suite proves the packaged GUI modules, but the installed plugin is
+what users load. This click-through launches a live Desktop host, so it must run
+only inside a dedicated disposable VM or equivalent isolated environment. It
+must never run against a user's live Desktop, OpenCode session, config, layout,
+or drafts.sqlite.
+
+Inside the isolated VM, after reinstalling the packaged plugin and reloading
+OpenCode, verify the following in a disposable workspace without changing the
+Interface layout or editing drafts.sqlite:
+
+1. Open the Fleet panel in a project with no fleet board. The panel should show
+   the missing-board guidance, name the `fleet_init` tool, and offer Check again
+   instead of an opaque host timeout.
+2. Initialize a board, choose Check again, and confirm the columns load.
+3. Open the panel in a normally initialized project and confirm cards load and
+   the board scrolls horizontally and vertically.
+4. Record the plugin version, the reload time, and the captured panel evidence
+   in the release notes.
+
+A stalled engine should now produce a bounded message within seconds and let
+Retry start a fresh engine.
+
+Verification boundary: the installed-panel click-through requires the isolated
+VM above and is not part of the host gate. Headless fixture and contract tests
+cover the packaged modules and the missing/timeout branches, but they do not
+replace this click-through. The isolated VM runner needs a prepared base VM or
+disk image that the operator provisions; no base image ships with the
+repository. Run the procedure in the isolated VM before release and attach the
+captured panel evidence; a host-local run does not satisfy this verification,
+and the click-through must not be reported as executed until a prepared VM
+backend is available.
 
 Set `OPENCODE_GUI_BROWSER` (or `CHROME_PATH`, with `OPENCODE_GUI_BROWSER` taking
 precedence) to a Chrome or Chromium executable on Windows or when the browser
@@ -1378,8 +1428,10 @@ plugin and browser. The remaining coverage gap is that the plugin test suite
 cannot launch the real OpenCode Desktop host: it loads the actual packaged GUI
 modules in a real Chromium browser through the isolated fixture host adapter,
 and screenshots are explicitly identified as browser-fixture renders rather
-than Desktop application captures. Direct Desktop host verification remains
-manual until a launchable host harness exists.
+than Desktop application captures. Direct Desktop host verification must run
+inside the isolated VM described under
+[Installed-panel operator verification](#installed-panel-operator-verification);
+it is not a host-local step.
 
 Geometry thresholds are deterministic and platform tolerant:
 
@@ -1440,9 +1492,11 @@ Reviewed baselines live under `plugin/test/e2e/visual/baselines/`:
   Chromium-family browser through the isolated fixture host adapter. These are
   browser-fixture renders, not screenshots of an OpenCode Desktop application
   session; the Desktop host cannot be launched by the plugin test suite, so
-  direct Desktop verification remains a manual, out-of-band check. The browser
-  fixture uses an isolated temporary profile and loopback server, so it never
-  edits the user's layout or `drafts.sqlite`.
+  direct Desktop verification is a separate check that must also run in the
+  isolated VM. The browser fixture uses an isolated temporary profile and
+  loopback server, so it never edits the user's layout or `drafts.sqlite`.
+  Because it is still a real browser process, run it only inside the isolated
+  VM described above.
 - `screenshots/tui/<scenario>.svg` holds the reviewed monochrome SVG rendering
   of the captured terminal frame.
 
@@ -1461,6 +1515,13 @@ inspected locally without modifying tracked files. Extra host-attribute and
 rectangle assertions for the mobile placement scenario run before it writes
 that scenario's artifacts, and seeded regression captures are asserted
 directly rather than persisted as baseline artifacts.
+
+Message-only variants are covered by the real Desktop interaction suite rather
+than by dedicated screenshot baselines. The long deadline text uses the same
+error-line layout as `gui-side-error`, its exact wording and Retry control are
+asserted on the real rendered panel, and the missing-board empty state has its
+own `gui-side-missing` baseline. Adding a baseline per message length would
+repeat the same layout coverage without introducing a new layout risk.
 
 ### Seeded layout and design regression fixtures
 

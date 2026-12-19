@@ -62,6 +62,51 @@ async function waitForMissing(host: DesktopGuiHost, key: string, timeoutMs = 500
     return !(await host.exists(key))
 }
 
+type BoardScrollState = {
+    scrollTop: number
+    scrollLeft: number
+    scrollHeight: number
+    scrollWidth: number
+    clientHeight: number
+    clientWidth: number
+    overflowY: string
+    overflowX: string
+    lastCardTop: number
+}
+
+async function boardScrollState(host: DesktopGuiHost): Promise<BoardScrollState> {
+    return host.evaluate<BoardScrollState>(`(() => {
+        const row = document.querySelector('[data-key="fleet-columns"]');
+        const card = document.querySelector('[data-key="fleet-card-T-0101"]');
+        const style = getComputedStyle(row);
+        return {
+            scrollTop: row.scrollTop,
+            scrollLeft: row.scrollLeft,
+            scrollHeight: row.scrollHeight,
+            scrollWidth: row.scrollWidth,
+            clientHeight: row.clientHeight,
+            clientWidth: row.clientWidth,
+            overflowY: style.overflowY,
+            overflowX: style.overflowX,
+            lastCardTop: card ? card.getBoundingClientRect().top : 0
+        };
+    })()`)
+}
+
+async function waitForScroll(
+    host: DesktopGuiHost,
+    probe: (state: BoardScrollState) => boolean,
+    timeoutMs = 5000,
+): Promise<BoardScrollState> {
+    const deadline = Date.now() + timeoutMs
+    let last = await boardScrollState(host)
+    while (!probe(last) && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 50))
+        last = await boardScrollState(host)
+    }
+    return last
+}
+
 describe(
     "OpenCode Desktop Fleet GUI interaction harness",
     () => {
@@ -219,6 +264,41 @@ describe(
             expect(Math.abs(backlogBox.y - readyBox.y)).toBeLessThan(2)
             expect(readyBox.x).toBeGreaterThan(backlogBox.x)
             expect(backlogBox.width).toBeLessThanOrEqual(360)
+        })
+
+        it("scrolls the board vertically with a real mouse wheel at a bounded panel height", async () => {
+            // Arrange
+            await openPanel(host, `${server.url}/?height=320`)
+            const before = await boardScrollState(host)
+
+            // Act
+            await host.wheelKey("fleet-columns", 0, 240)
+
+            // Assert
+            expect(before.overflowY).toBe("auto")
+            expect(before.scrollHeight).toBeGreaterThan(before.clientHeight)
+            expect(before.scrollTop).toBe(0)
+            const after = await waitForScroll(host, (state) => state.scrollTop > 0)
+            expect(after.scrollTop).toBeGreaterThan(0)
+            expect(after.scrollTop).toBeLessThanOrEqual(after.scrollHeight - after.clientHeight + 1)
+            expect(after.lastCardTop).toBeLessThan(before.lastCardTop)
+        })
+
+        it("keeps horizontal board scrolling with a real mouse wheel at a bounded panel height", async () => {
+            // Arrange
+            await openPanel(host, `${server.url}/?height=320`)
+            const before = await boardScrollState(host)
+
+            // Act
+            await host.wheelKey("fleet-columns", 240, 0)
+
+            // Assert
+            expect(before.overflowX).toBe("auto")
+            expect(before.scrollWidth).toBeGreaterThan(before.clientWidth)
+            expect(before.scrollLeft).toBe(0)
+            const after = await waitForScroll(host, (state) => state.scrollLeft > 0)
+            expect(after.scrollLeft).toBeGreaterThan(0)
+            expect(after.scrollLeft).toBeLessThanOrEqual(after.scrollWidth - after.clientWidth + 1)
         })
 
         it("filters cards and shows the active query and match count", async () => {
@@ -449,6 +529,68 @@ describe(
 
             // Assert
             expect(await waitForText(host, "fleet-sort-link", "Link sorts: off")).toBe("Link sorts: off")
+        })
+
+        it("shows an actionable deadline instead of an opaque host timeout", async () => {
+            // Arrange
+            await host.navigate(`${server.url}/?state=timeout`)
+
+            // Act
+            await host.clickKey("host-command-open")
+
+            // Assert
+            await host.waitForKey("fleet-error-text")
+            const message = await host.text("fleet-error-text")
+            expect(message).toContain('Fleet request "ensure" did not finish within 30 seconds')
+            expect(message).toContain("Choose Retry")
+            expect(message).not.toContain("/api/rpc/")
+            expect(await host.exists("fleet-retry")).toBe(true)
+        })
+
+        it("shows the missing-board next step and Check again control", async () => {
+            // Arrange
+            await host.navigate(`${server.url}/?state=missing`)
+            await host.waitForKey("host-command-open")
+
+            // Act
+            await host.clickKey("host-command-open")
+
+            // Assert
+            await host.waitForKey("fleet-missing-title")
+            expect(await host.text("fleet-missing-detail")).toContain("fleet_init")
+            expect(await host.exists("fleet-missing-check")).toBe(true)
+        })
+
+        it("reloads the board through Check again after the project is initialized", async () => {
+            // Arrange
+            await host.navigate(`${server.url}/?state=missing`)
+            await host.waitForKey("host-command-open")
+            await host.clickKey("host-command-open")
+            await host.waitForKey("fleet-missing-check")
+            await host.evaluate("globalThis.__fleetMissingReady = true")
+
+            // Act
+            await host.clickKey("fleet-missing-check")
+
+            // Assert
+            await host.waitForKey("fleet-columns")
+            expect(await waitForMissing(host, "fleet-missing")).toBe(true)
+        })
+
+        it("sends the routed project directory to every board RPC", async () => {
+            // Arrange
+            server.clearRpcCalls()
+            const directory = "/workspace/other-project"
+
+            // Act
+            await openPanel(host, `${server.url}/?directory=${encodeURIComponent(directory)}`)
+
+            // Assert
+            const calls = server.rpcCalls()
+            expect(calls.length).toBeGreaterThan(0)
+            expect(calls.every((call) => call.directory === directory)).toBe(true)
+            expect(calls.some((call) => call.inner === "ensure")).toBe(true)
+            expect(calls.some((call) => call.inner === "board_tasks")).toBe(true)
         })
 
         it("rejects navigation when the browser GUI host reports an error", async () => {

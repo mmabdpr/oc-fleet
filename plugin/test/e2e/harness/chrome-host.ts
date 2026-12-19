@@ -55,6 +55,7 @@ export type DesktopGuiHost = {
     pressKey(key: string): Promise<void>
     releaseKey(key: string): Promise<void>
     clickKey(key: string): Promise<void>
+    wheelKey(key: string, deltaX: number, deltaY: number): Promise<void>
     typeText(text: string): Promise<void>
     close(): Promise<void>
 }
@@ -510,6 +511,11 @@ export async function launchChromeGuiHost(options: ChromeHostOptions = {}): Prom
                 await mouse("mouseMoved", point, { button: "none", buttons: 0 })
                 await mouse("mousePressed", point, { button: "left", buttons: 1, clickCount: 1 })
                 await mouse("mouseReleased", point, { button: "left", buttons: 0, clickCount: 1 })
+            },
+            async wheelKey(key, deltaX, deltaY) {
+                const point = await center(key)
+                await mouse("mouseMoved", point, { button: "none", buttons: 0 })
+                await mouse("mouseWheel", point, { button: "none", buttons: 0, deltaX, deltaY })
             },
             async typeText(text) {
                 await send("Input.insertText", { text })

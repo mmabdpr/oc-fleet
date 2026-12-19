@@ -148,6 +148,7 @@ test("regression: board view renders side-by-side columns in a horizontal scroll
     const columns = findUiNode(node, "fleet-columns")
     assert.ok(columns)
     assert.equal(columns.props.scrollX, true)
+    assert.equal(columns.props.scrollY, true)
     assert.notEqual(columns.props.wrap, true)
     assert.equal(columns.props.gap, 8)
     for (const id of ["backlog", "ready", "doing", "review", "blocked", "done", "cancelled"]) {

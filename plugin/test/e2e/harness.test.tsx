@@ -1452,6 +1452,36 @@ describe("Desktop GUI plugin host server", () => {
         expect(body.output.result[0]).toMatchObject({ id: "T-0101", title: "Backlog alpha" })
     })
 
+    it("records each board RPC with its routed directory", async () => {
+        // Arrange
+        server.clearRpcCalls()
+        const rpcUrl = `${server.url}/api/rpc/oc-fleet/call?location%5Bdirectory%5D=%2Fworkspace-routed`
+
+        // Act
+        const rpc = await fetch(rpcUrl, {
+            method: "POST",
+            body: JSON.stringify({ input: { method: "board_tasks" } }),
+        })
+
+        // Assert
+        expect(rpc.status).toBe(200)
+        expect(server.rpcCalls()).toEqual([{ method: "call", inner: "board_tasks", directory: "/workspace-routed" }])
+    })
+
+    it("clears recorded board RPC calls", async () => {
+        // Arrange
+        await fetch(`${server.url}/api/rpc/oc-fleet/call`, {
+            method: "POST",
+            body: JSON.stringify({ input: { method: "board_tasks" } }),
+        })
+
+        // Act
+        server.clearRpcCalls()
+
+        // Assert
+        expect(server.rpcCalls()).toEqual([])
+    })
+
     it("rejects an invalid plugin path", async () => {
         // Arrange
         const traversalUrl = `${server.url}/plugin/..%2Fsecret.js`
@@ -2746,6 +2776,17 @@ describe("Desktop GUI browser adapter contract (fake CDP host)", () => {
         await expect(click).resolves.toBeUndefined()
     })
 
+    it("dispatches a mouse wheel at the element center", async () => {
+        // Arrange
+        const key = "fleet-sort-flip-backlog"
+
+        // Act
+        const wheel = host.wheelKey(key, 0, 180)
+
+        // Assert
+        await expect(wheel).resolves.toBeUndefined()
+    })
+
     it("inserts text through the browser input path", async () => {
         // Arrange
         const text = "beta"
@@ -2774,6 +2815,17 @@ describe("Desktop GUI browser adapter contract (fake CDP host)", () => {
 
         // Assert
         await expect(press).rejects.toThrow("browser element not found: missing-key")
+    })
+
+    it("rejects a wheel interaction on a missing key", async () => {
+        // Arrange
+        const key = "missing-key"
+
+        // Act
+        const wheel = host.wheelKey(key, 0, 180)
+
+        // Assert
+        await expect(wheel).rejects.toThrow("browser element not found: missing-key")
     })
 
     it("evaluates expressions in the page", async () => {
