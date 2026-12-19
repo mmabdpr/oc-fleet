@@ -79,6 +79,4 @@ class UiVmConfig:
     test_suites: tuple[Suite, ...]
     artifact_paths: tuple[str, ...]
     keep: bool = False
-    ready_timeout_seconds: float = 300.0
-    poll_interval_seconds: float = 2.0
     update_baselines: bool = False

@@ -50,7 +50,7 @@ class QemuDriver:
         clock=time.monotonic,
     ) -> None:
         self._commands = commands
-        self._base_image = base_image
+        self._base_image = Path(base_image).expanduser().resolve()
         self._overlay_path = overlay_path
         self._pid_path = pid_path
         self._vm_name = vm_name
@@ -70,6 +70,7 @@ class QemuDriver:
         self._clock = clock
         self._port: int | None = None
         self._provisioned = False
+        self._started = False
 
     def check(self) -> DriverStatus:
         if not self._base_image.is_file():
@@ -104,6 +105,7 @@ class QemuDriver:
 
     def provision(self) -> None:
         self._port = self._port_allocator()
+        self._started = False
         self._overlay_path.parent.mkdir(parents=True, exist_ok=True)
         self._overlay_path.unlink(missing_ok=True)
         self._require(
@@ -154,6 +156,7 @@ class QemuDriver:
             self._commands.run(args, timeout=self._command_timeout_seconds),
             f"start disposable QEMU VM '{self._vm_name}'",
         )
+        self._started = True
 
     def wait_until_ready(self) -> None:
         deadline = self._clock() + self._ready_timeout_seconds
@@ -200,31 +203,104 @@ class QemuDriver:
         if not self._provisioned:
             return
         self._stop_process()
-        self._overlay_path.unlink(missing_ok=True)
-        self._pid_path.unlink(missing_ok=True)
+        try:
+            self._overlay_path.unlink(missing_ok=True)
+            self._pid_path.unlink(missing_ok=True)
+        except OSError as error:
+            raise UiVmError(
+                f"disposable QEMU VM '{self._vm_name}' stopped, but its recovery files could not be "
+                f"removed: {error}"
+            ) from error
         self._provisioned = False
+        self._started = False
 
     def _stop_process(self) -> None:
+        """Stop the guest and require proof that it exited before cleanup."""
+        for pid in self._run_process_ids():
+            self._terminate(pid)
+
+    def _run_process_ids(self) -> list[int]:
+        if self._pid_path.exists():
+            try:
+                return [int(self._pid_path.read_text().strip())]
+            except (OSError, ValueError) as error:
+                raise UiVmError(
+                    f"refusing to report disposable QEMU VM '{self._vm_name}' destroyed: the PID file "
+                    f"cannot be read ({error}); the overlay and PID file were kept for recovery"
+                ) from error
+        if not self._started:
+            return []
         try:
-            pid = int(self._pid_path.read_text().strip())
-        except (OSError, ValueError):
-            return
+            found = self._commands.run(["pgrep", "-f", str(self._overlay_path)], timeout=30)
+        except (DriverUnavailableError, CommandFailure) as error:
+            raise UiVmError(
+                f"refusing to report disposable QEMU VM '{self._vm_name}' destroyed: cannot search "
+                f"for its process ({error}); the overlay was kept for recovery"
+            ) from error
+        if found.returncode == 1:
+            return []
+        if not found.succeeded:
+            raise UiVmError(
+                f"refusing to report disposable QEMU VM '{self._vm_name}' destroyed: pgrep failed "
+                f"with exit code {found.returncode}: {found.stderr_text.strip()}"
+            )
+        try:
+            return [int(line) for line in found.stdout_text.split() if line]
+        except ValueError as error:
+            raise UiVmError(
+                f"refusing to report disposable QEMU VM '{self._vm_name}' destroyed: pgrep returned "
+                f"an unreadable process id: {found.stdout_text.strip()}"
+            ) from error
+
+    def _terminate(self, pid: int) -> None:
         if not self._owns_process(pid):
             return
         self._commands.run(["kill", "-TERM", str(pid)], timeout=30)
-        deadline = self._clock() + 15
-        while self._clock() < deadline:
-            alive = self._commands.run(["kill", "-0", str(pid)], timeout=30)
-            if not alive.succeeded:
-                return
-            self._sleep(self._poll_interval_seconds)
+        if self._wait_for_exit(pid, self._clock() + 15):
+            return
         self._commands.run(["kill", "-KILL", str(pid)], timeout=30)
+        if self._wait_for_exit(pid, self._clock() + 15):
+            return
+        raise UiVmError(
+            f"refusing to report disposable QEMU VM '{self._vm_name}' destroyed: process {pid} is "
+            "still running after a forced kill; the overlay and PID file were kept for recovery"
+        )
+
+    def _wait_for_exit(self, pid: int, deadline: float) -> bool:
+        while self._clock() < deadline:
+            try:
+                alive = self._commands.run(["kill", "-0", str(pid)], timeout=30)
+            except (DriverUnavailableError, CommandFailure) as error:
+                raise UiVmError(
+                    f"refusing to report disposable QEMU VM '{self._vm_name}' destroyed: cannot "
+                    f"verify process {pid} ({error}); the overlay and PID file were kept for recovery"
+                ) from error
+            if not alive.succeeded:
+                if alive.returncode == 1:
+                    return True
+                raise UiVmError(
+                    f"refusing to report disposable QEMU VM '{self._vm_name}' destroyed: checking "
+                    f"process {pid} failed with exit code {alive.returncode}; recovery files were kept"
+                )
+            self._sleep(self._poll_interval_seconds)
+        return False
 
     def _owns_process(self, pid: int) -> bool:
         """Only signal a process whose command line still names this run."""
-        probe = self._commands.run(["ps", "-p", str(pid), "-o", "command="], timeout=30)
+        try:
+            probe = self._commands.run(["ps", "-p", str(pid), "-o", "command="], timeout=30)
+        except (DriverUnavailableError, CommandFailure) as error:
+            raise UiVmError(
+                f"refusing to report disposable QEMU VM '{self._vm_name}' destroyed: cannot inspect "
+                f"process {pid} ({error}); the overlay and PID file were kept for recovery"
+            ) from error
         if not probe.succeeded:
-            return False
+            if probe.returncode == 1:
+                return False
+            raise UiVmError(
+                f"refusing to report disposable QEMU VM '{self._vm_name}' destroyed: inspecting "
+                f"process {pid} failed with exit code {probe.returncode}; recovery files were kept"
+            )
         command = probe.stdout_text
         return str(self._overlay_path) in command or self._vm_name in command
 

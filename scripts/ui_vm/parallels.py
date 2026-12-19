@@ -9,7 +9,7 @@ from typing import Mapping, Sequence
 
 from .archive import extract_tar, tar_directory
 from .guest import guest_command
-from .model import CommandFailure, CommandResult, DriverStatus, DriverUnavailableError
+from .model import CommandFailure, CommandResult, DriverStatus, DriverUnavailableError, UiVmError
 from .ports import CommandRunner
 
 
@@ -90,7 +90,57 @@ class ParallelsDriver:
             ),
             f"clone base VM '{self._base_vm}' to disposable VM '{self._vm_name}'",
         )
+        # The clone must clean up the VM even if hardening fails, so mark it
+        # provisioned before the sharing checks.
         self._provisioned = True
+        self._disable_host_sharing()
+
+    def _disable_host_sharing(self) -> None:
+        """Turn off every host-side sharing channel before the guest boots."""
+        self._require(
+            self._commands.run(
+                [
+                    self._prlctl,
+                    "set",
+                    self._vm_name,
+                    "--shf-host-defined",
+                    "off",
+                    "--shf-host-automount",
+                    "off",
+                    "--shf-guest",
+                    "off",
+                    "--shared-profile",
+                    "off",
+                    "--sh-app-host-to-guest",
+                    "off",
+                    "--shared-clipboard",
+                    "off",
+                    "--smart-mount",
+                    "off",
+                ],
+                timeout=self._command_timeout_seconds,
+            ),
+            f"disable host sharing on disposable VM '{self._vm_name}'",
+        )
+        info = self._commands.run(
+            [self._prlctl, "list", "--info", self._vm_name],
+            timeout=self._command_timeout_seconds,
+        )
+        self._require(info, f"verify host sharing is disabled on disposable VM '{self._vm_name}'")
+        expected = {
+            "Host Shared Folders:": "(-)",
+            "Host defined sharing:": "off",
+            "Shared Profile:": "(-)",
+            "SmartMount:": "(-)",
+        }
+        lines = {line.strip() for line in info.stdout_text.splitlines()}
+        for label, state in expected.items():
+            if not any(line.startswith(label) and line.endswith(state) for line in lines):
+                raise UiVmError(
+                    f"refusing to boot disposable VM '{self._vm_name}': host sharing could not be "
+                    f"verified as disabled ({label} expected {state}); "
+                    f"{self._prlctl} list --info output did not confirm it"
+                )
 
     def start(self) -> None:
         self._require(

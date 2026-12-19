@@ -107,7 +107,6 @@ def build_config(args: argparse.Namespace, *, repo_root: Path = REPO_ROOT) -> Ui
         test_suites=test_suites,
         artifact_paths=ARTIFACT_PATHS,
         keep=args.keep,
-        ready_timeout_seconds=args.ready_timeout,
         update_baselines=args.update_baselines,
     )
 
@@ -143,7 +142,7 @@ def build_drivers(
         drivers.append(
             QemuDriver(
                 commands,
-                base_image=Path(base),
+                base_image=Path(base).expanduser().resolve(),
                 overlay_path=overlay_root / f"{run_id}.qcow2",
                 pid_path=overlay_root / f"{run_id}.pid",
                 vm_name=f"oc-fleet-ui-{run_id}",
@@ -157,8 +156,6 @@ def build_drivers(
                 ready_timeout_seconds=args.ready_timeout,
             )
         )
-    if not drivers:
-        raise UiVmError(f"no VM driver is configured for selection '{selection}'")
     return drivers
 
 
