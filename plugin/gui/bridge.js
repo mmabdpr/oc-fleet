@@ -11,7 +11,7 @@ const DEFAULT_COMMAND_TIMEOUT_MS = 620_000
 function deadlineText(method, timeoutMs) {
     const seconds = Math.max(1, Math.round(timeoutMs / 1000))
     return (
-        `Fleet request "${method}" did not finish within ${seconds} seconds, so it was stopped. ` +
+        `Fleet request "${method}" did not finish within ${seconds} seconds, so the panel stopped waiting for it. ` +
         "Choose Retry. If this keeps happening, restart OpenCode so the Fleet engine can restart."
     )
 }

@@ -452,7 +452,7 @@ test("refresh surfaces an actionable timeout when the engine does not answer", a
     const recorder = bridgeRecorder({
         ensure: async () => {
             throw new Error(
-                'Fleet request "ensure" did not finish within 30 seconds, so it was stopped. ' +
+                'Fleet request "ensure" did not finish within 30 seconds, so the panel stopped waiting for it. ' +
                     "Choose Retry. If this keeps happening, restart OpenCode so the Fleet engine can restart.",
             )
         },
