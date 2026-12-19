@@ -610,10 +610,32 @@ palette, and mouse press/release sorting and dialog interactions.
   when the host dismisses the task dialog. A `?state=timeout` scenario returns
   the host's bare `timeout` RPC failure and checks the panel renders the
   bounded, actionable retry message instead; before the bridge translation
-  this scenario rendered the opaque host text. `plugin/test/e2e/desktop-workflow.test.tsx`
-  extends the same real-browser path into full click-through user journeys with
-  fixture-state assertions and artifacts, described under
+  this scenario rendered the opaque host text. A `?state=missing` scenario
+  returns an uninitialized `ensure` result and checks the missing-board
+  guidance, while `?directory=<path>` routes the fake session to another
+  project and asserts every board RPC carries that directory. A Check again
+  interaction then initializes the fixture and reloads the columns.
+  `plugin/test/e2e/desktop-workflow.test.tsx` extends the same real-browser
+  path into full click-through user journeys with fixture-state assertions and
+  artifacts, described under
   [End-to-end click-through UI workflow suite](#end-to-end-click-through-ui-workflow-suite).
+
+### Installed-panel operator verification
+
+The fixture suite proves the packaged GUI modules, but the installed plugin is
+what users load. After reinstalling the packaged plugin and reloading OpenCode,
+verify the following in a disposable workspace, without changing the Interface
+layout or editing drafts.sqlite:
+
+1. Open the Fleet panel in a project with no fleet board. The panel should show
+   the missing-board guidance, name the `fleet_init` tool, and offer Check again
+   instead of an opaque host timeout.
+2. Initialize a board, choose Check again, and confirm the columns load.
+3. Open the panel in a normally initialized project and confirm cards load.
+4. Record the plugin version and the reload time in the change or release notes.
+
+A stalled engine should now produce a bounded message within seconds and let
+Retry start a fresh engine.
 
 Set `OPENCODE_GUI_BROWSER` (or `CHROME_PATH`, with `OPENCODE_GUI_BROWSER` taking
 precedence) to a Chrome or Chromium executable on Windows or when the browser

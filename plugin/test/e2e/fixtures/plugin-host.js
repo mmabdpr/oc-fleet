@@ -14,6 +14,7 @@
     globalThis.addEventListener("unhandledrejection", (event) => recordError(event.reason))
     const params = new URLSearchParams(globalThis.location.search)
     const mode = params.get("mode") || "side"
+    const routedDirectory = params.get("directory") || "/workspace"
     const panelWidth = Number(params.get("width")) > 0 ? Number(params.get("width")) : 623
     const panelHeight = Number(params.get("height")) > 0 ? Number(params.get("height")) : 800
     const promptAnswer = params.get("prompt") || ""
@@ -29,7 +30,7 @@
         panelOpen: false,
         panelPlacement: placementParam,
         panelSessionId: "",
-        panelDirectory: "/workspace",
+        panelDirectory: routedDirectory,
         dialog: null,
         select: null,
         prompt: null,
@@ -38,7 +39,7 @@
         toast: null,
         narrow: mode === "popup",
         tabs: mode === "popup" || mode === "inbox" ? [] : [{ sessionId: "ses_main" }],
-        routedSession: mode === "no-session" ? null : { id: "ses_main", directory: "/workspace" },
+        routedSession: mode === "no-session" ? null : { id: "ses_main", directory: routedDirectory },
         routedChanged: null,
     }
     let version = 0
@@ -676,7 +677,7 @@
 
     const services = {
         Server: {
-            async RpcAsync(rpcId, method, input) {
+            async RpcAsync(rpcId, method, input, options) {
                 if (fixtureState === "loading") return new Promise(() => {})
                 if (fixtureState === "error") {
                     return { ok: false, status: 503, json: { error: "board unavailable" }, text: "", error: "" }
@@ -686,11 +687,30 @@
                     // "timeout"; the panel must translate it into next steps.
                     return { ok: false, status: 500, json: { error: "timeout" }, text: "", error: "" }
                 }
-                const res = await fetch(`/api/rpc/${encodeURIComponent(rpcId)}/${encodeURIComponent(method)}`, {
-                    method: "POST",
-                    headers: { "content-type": "application/json" },
-                    body: JSON.stringify({ input }),
-                })
+                const output = (value) => ({ ok: true, status: 200, json: { output: value }, text: "", error: "" })
+                if (fixtureState === "missing") {
+                    if (method === "ensure") {
+                        return output({
+                            ok: true,
+                            root: routedDirectory,
+                            initialized: Boolean(globalThis.__fleetMissingReady),
+                            version: "0.8.23",
+                            protocol: 12,
+                            restarted: false,
+                        })
+                    }
+                    if (method === "loop") return output({ paused: false, running: false, ticks: 0 })
+                }
+                const directory = options && typeof options.directory === "string" ? options.directory : ""
+                const query = directory ? `?location%5Bdirectory%5D=${encodeURIComponent(directory)}` : ""
+                const res = await fetch(
+                    `/api/rpc/${encodeURIComponent(rpcId)}/${encodeURIComponent(method)}${query}`,
+                    {
+                        method: "POST",
+                        headers: { "content-type": "application/json" },
+                        body: JSON.stringify({ input }),
+                    },
+                )
                 const text = await res.text()
                 const json = (() => {
                     try {

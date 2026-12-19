@@ -1,7 +1,7 @@
 {
   "version": 1,
   "reviewed": true,
-  "note": "Reviewed GUI/TUI screenshots and card size, risk, and priority tokens",
+  "note": "Add reviewed missing-board guidance baseline with Check again control and next-step copy",
   "entries": [
     {
       "path": "gui/design-tokens.json",
@@ -42,6 +42,10 @@
     {
       "path": "gui/gui-side-loading.json",
       "sha256": "7ffdd0100a38f4658f979aec27abc5e499b4d92837ba29c0f3b5d0889315ae27"
+    },
+    {
+      "path": "gui/gui-side-missing.json",
+      "sha256": "f1b3b410acda9fc7bbc62db80229e92d26a5e5bbb3b8076062ef2e4125cdb5ed"
     },
     {
       "path": "gui/gui-side-populated.json",
@@ -94,6 +98,10 @@
     {
       "path": "screenshots/gui/gui-side-loading.png",
       "sha256": "233d62f452534d344e05ee907fcf4c9965f5b172140531550158e80835ce547a"
+    },
+    {
+      "path": "screenshots/gui/gui-side-missing.png",
+      "sha256": "a6056bbea8f5370ef03e1e65ef86abadded1942b519c7b66f1afb981a8a043b7"
     },
     {
       "path": "screenshots/gui/gui-side-populated.png",
