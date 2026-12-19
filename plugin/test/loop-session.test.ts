@@ -2339,6 +2339,34 @@ test("recovery adopts a replacement with a prepare failure when archiving fails"
     )
 })
 
+test("recovery reports a preparation failure after a successful replacement", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture({
+        prepareSession: async () => {
+            throw new Error("parent storage unavailable")
+        },
+    })
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, fixture.deps)
+
+    // Assert
+    assert.equal(result.ok, false)
+    assert.equal(result.action, "recreated")
+    assert.equal(result.session, "ses_new")
+    assert.equal(result.matches, true)
+    assert.equal(result.retirement_failed, undefined)
+    assert.match(result.error ?? "", /parent storage unavailable/)
+    assert.match(result.next_step, /run fleet_tick/)
+    assert.ok(fixture.calls.includes("retire:ses_loop"))
+    assert.deepEqual(fixture.markers, [CONFIGURED_LOOP_MODEL])
+    assert.ok(
+        fixture.calls.some(
+            (call) => call.startsWith("error:") && call.includes("could not prepare replacement session ses_new"),
+        ),
+    )
+})
+
 test("recovery reports an untracked replacement when archive and tracking retry both fail", async () => {
     // Arrange
     const fixture = modelRecoveryFixture({
@@ -2362,6 +2390,7 @@ test("recovery reports an untracked replacement when archive and tracking retry 
     assert.match(result.error ?? "", /storage unavailable/)
     assert.match(result.error ?? "", /archive denied/)
     assert.match(result.next_step, /Archive session ses_new manually/)
+    assert.match(result.next_step, /then run fleet_model_recover after storage recovers/)
     assert.ok(!fixture.calls.some((call) => call.startsWith("retire:")))
     assert.deepEqual(fixture.markers, [])
 })

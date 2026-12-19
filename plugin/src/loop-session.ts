@@ -413,6 +413,12 @@ export async function ensureLoopSession(
  * compatible with any configured variant so a sparse host record cannot cause
  * a permanent mismatch. When both sides carry a variant, the variants must
  * match.
+ *
+ * The same wildcard applies to the persisted applied-model marker. A marker
+ * written while the host exposed no variant cannot prove the variant, so a
+ * later variant-only configuration change is invisible to the marker; the
+ * host-reported live model stays authoritative and the next recovery applies
+ * the configured variant.
  */
 export function sameModel(first?: SessionModel | null, second?: SessionModel | null): boolean {
     if (!first || !second) {
@@ -644,6 +650,11 @@ export async function describeLoopModel(projectRoot: string, deps: LoopModelStat
         configuredModel: configured,
     })
     if (routingMatches === false) {
+        // Routing drift is reported first because one recovery reapplies every
+        // role and then retargets or replaces the loop, correcting a live model
+        // mismatch that coincides with the drift. Until then the routing cause
+        // masks that mismatch in `state`, while `current_model` still carries
+        // the live model for diagnosis.
         return {
             ok: true,
             state: "config-changed",
@@ -964,7 +975,8 @@ export async function recoverLoopModel(
                     `Archiving it failed (${describeError(archiveError)}), and retrying tracking failed ` +
                     `(${describeError(adoptError)}). The previous loop session ${found.id} was left unchanged.`,
                 next_step: withReload(
-                    `Archive session ${created.id} manually or run fleet_model_recover after storage recovers.`,
+                    `Archive session ${created.id} manually first, then run fleet_model_recover after storage ` +
+                        "recovers; retrying while it is live would create another replacement.",
                 ),
             }
         }
@@ -1046,7 +1058,28 @@ export async function recoverLoopModel(
             ),
         }
     }
-    await deps.prepareSession(projectRoot, created, parent)
+    let prepareError: unknown
+    try {
+        await deps.prepareSession(projectRoot, created, parent)
+    } catch (failure) {
+        prepareError = failure
+        deps.logError(`[oc-fleet] could not prepare replacement session ${created.id}: ${describeError(failure)}`)
+    }
+    if (prepareError) {
+        return {
+            ...base,
+            ok: false,
+            action: "recreated",
+            matches: true,
+            session: created.id,
+            current_model: configured,
+            error: describeError(prepareError),
+            next_step: withReload(
+                `The loop now uses session ${created.id}; fix the session error and run fleet_tick so the ` +
+                    "replacement is prepared for the loop agent.",
+            ),
+        }
+    }
     return {
         ...base,
         ok: agentsApplied,
