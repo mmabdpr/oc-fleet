@@ -239,10 +239,13 @@ class QemuDriver:
         except DriverUnavailableError:
             raise
         except OSError as error:
-            raise UiVmError(
-                f"could not start disposable QEMU VM '{self._vm_name}' ({error}); the QEMU log was kept at "
-                f"'{self._log_path}'"
-            ) from error
+            detail = (
+                f"the QEMU log at '{self._log_path}' is removed with the guest on teardown unless "
+                "--keep is used"
+                if self._log_path is not None
+                else "no QEMU log path was configured for this run"
+            )
+            raise UiVmError(f"could not start disposable QEMU VM '{self._vm_name}' ({error}); {detail}") from error
         self._started = True
 
     def wait_until_ready(self) -> None:

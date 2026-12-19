@@ -2589,6 +2589,24 @@ class QemuDriverTests(TempMixin, unittest.TestCase):
     def test_start_reports_a_process_launch_failure(self) -> None:
         # Arrange
         directory = self.make_temp()
+        driver, _, _, _ = self.provisioned(
+            process_error=OSError("cannot exec"),
+            log_path=directory / "qemu.log",
+        )
+
+        # Act
+        with self.assertRaises(UiVmError) as caught:
+            driver.start()
+
+        # Assert
+        message = str(caught.exception)
+        self.assertIn("could not start", message)
+        self.assertIn(str(directory / "qemu.log"), message)
+        self.assertIn("removed with the guest on teardown", message)
+        self.assertNotIn("was kept", message)
+
+    def test_start_reports_a_launch_failure_without_a_configured_log(self) -> None:
+        # Arrange
         driver, _, _, _ = self.provisioned(process_error=OSError("cannot exec"))
 
         # Act
@@ -2596,7 +2614,7 @@ class QemuDriverTests(TempMixin, unittest.TestCase):
             driver.start()
 
         # Assert
-        self.assertIn("could not start", str(caught.exception))
+        self.assertIn("no QEMU log path was configured", str(caught.exception))
 
     def test_start_preserves_a_missing_executable_error(self) -> None:
         # Arrange
