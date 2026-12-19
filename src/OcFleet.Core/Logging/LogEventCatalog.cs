@@ -358,7 +358,7 @@ public sealed class LogCatalog
     /// <summary>Immutable snapshot of every event definition in the catalog.</summary>
     public IReadOnlyCollection<LogEventDefinition> Definitions => definitions.Values;
 
-    /// <summary>The minimal catalog for pipeline lifecycle events.</summary>
+    /// <summary>The shared catalog for pipeline and engine host events.</summary>
     public static LogCatalog CreateCore()
     {
         return new LogCatalog(

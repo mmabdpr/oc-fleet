@@ -34,7 +34,6 @@ internal static class EngineMethods
         "loop_status",
         "sync_plan",
         "sync_status",
-        "tool",
         "board",
         "list",
         "show",
@@ -56,8 +55,40 @@ internal static class EngineMethods
     internal static EngineDispatchKind Classify(string method) =>
         QueryMethodNames.Contains(method) ? EngineDispatchKind.Query : EngineDispatchKind.Command;
 
+    /// <summary>
+    /// Resolves the dispatch label and the token recorded for one request. The
+    /// generic <c>tool</c> method wraps every <c>fleet_*</c> operation, so the
+    /// wrapped name decides whether the observation is a query or a command;
+    /// the wrapper itself is never recorded as the observed method.
+    /// </summary>
+    internal static EngineDispatchClass ClassifyRequest(string method, JsonElement parameters)
+    {
+        if (!string.Equals(method, "tool", StringComparison.Ordinal))
+        {
+            return new EngineDispatchClass(Classify(method), method);
+        }
+
+        if (parameters.ValueKind == JsonValueKind.Object
+            && parameters.TryGetProperty("name", out var name)
+            && name.ValueKind == JsonValueKind.String)
+        {
+            var toolName = name.GetString()!;
+            if (toolName.Length > "fleet_".Length
+                && toolName.StartsWith("fleet_", StringComparison.Ordinal))
+            {
+                var wrapped = toolName["fleet_".Length..];
+                return new EngineDispatchClass(Classify(wrapped), wrapped);
+            }
+        }
+
+        return new EngineDispatchClass(EngineDispatchKind.Command, "tool");
+    }
+
     internal static IReadOnlyCollection<string> QueryNames => QueryMethodNames;
 }
+
+/// <summary>One resolved engine dispatch label and its recorded method token.</summary>
+internal readonly record struct EngineDispatchClass(EngineDispatchKind Kind, string Method);
 
 /// <summary>
 /// Narrow engine-owned logging facade. Handlers never receive this type; only
@@ -65,6 +96,9 @@ internal static class EngineMethods
 /// </summary>
 internal interface IEngineLog
 {
+    /// <summary>Starts one request-scoped correlation context.</summary>
+    OperationContext NewOperation();
+
     void PipelineStarted();
 
     void PipelineStopped();
@@ -73,16 +107,17 @@ internal interface IEngineLog
 
     void HostStopped(int protocol, TimeSpan uptime);
 
-    void RequestRejected(string? method, string reason);
+    void RequestRejected(OperationContext operation, string? method, string reason);
 
     void Dispatch(
+        OperationContext operation,
         EngineDispatchKind kind,
         string method,
         LogOutcome outcome,
         long durationMicroseconds,
         string? errorCode);
 
-    void UserAction(string method, LogOutcome outcome);
+    void UserAction(OperationContext operation, string method, LogOutcome outcome);
 
     void LoggingFallback(string reason);
 }
@@ -96,7 +131,16 @@ internal interface IEngineLogging
 {
     IEngineLog Log { get; }
 
+    /// <summary>
+    /// The closed fallback reason when the persistent store is unavailable,
+    /// or <see langword="null"/> when the active pipeline persists records.
+    /// </summary>
+    string? FallbackReason { get; }
+
     ValueTask StartAsync(int protocol);
+
+    /// <summary>Reports drop totals collected since the previous report.</summary>
+    void ReportDrops();
 
     ValueTask StopAsync(int protocol, TimeSpan uptime);
 }
@@ -128,46 +172,51 @@ internal sealed class EngineLog : IEngineLog
         ("process", LogValue.FromText("engine")));
 
     private readonly ILogWrite write;
-    private readonly OperationContext context;
+    private readonly OperationContext lifecycleContext = LogCorrelation.NewRoot();
+    private readonly long[] reportedDrops = new long[Enum.GetValues<LogDropReason>().Length];
 
     internal EngineLog(ILogWrite write)
     {
         ArgumentNullException.ThrowIfNull(write);
         this.write = write;
-        context = LogCorrelation.NewRoot();
     }
 
+    public OperationContext NewOperation() => LogCorrelation.NewRoot();
+
     public void PipelineStarted() =>
-        EmitLifecycle("logging.pipeline.start", LogLevel.Info, EngineProcess);
+        EmitLifecycle(lifecycleContext, "logging.pipeline.start", LogLevel.Info, EngineProcess);
 
     public void PipelineStopped() =>
-        EmitLifecycle("logging.pipeline.stop", LogLevel.Info, EngineProcess);
+        EmitLifecycle(lifecycleContext, "logging.pipeline.stop", LogLevel.Info, EngineProcess);
 
     public void HostStarted(int protocol) =>
         EmitLifecycle(
+            lifecycleContext,
             "engine.host.start",
             LogLevel.Info,
             LogFields.From(("protocol", LogValue.FromInteger(protocol))));
 
     public void HostStopped(int protocol, TimeSpan uptime) =>
         EmitLifecycle(
+            lifecycleContext,
             "engine.host.stop",
             LogLevel.Info,
             LogFields.From(
                 ("protocol", LogValue.FromInteger(protocol)),
                 ("uptime_ms", LogValue.FromInteger((long)uptime.TotalMilliseconds))));
 
-    public void RequestRejected(string? method, string reason)
+    public void RequestRejected(OperationContext operation, string? method, string reason)
     {
         var fields = method is null
             ? LogFields.From(("reason", LogValue.FromText(reason)))
             : LogFields.From(
                 ("reason", LogValue.FromText(reason)),
                 ("method", LogValue.FromText(method)));
-        Emit("engine.request.rejected", LogLevel.Warn, fields: fields);
+        Emit(operation, "engine.request.rejected", LogLevel.Warn, fields: fields);
     }
 
     public void Dispatch(
+        OperationContext operation,
         EngineDispatchKind kind,
         string method,
         LogOutcome outcome,
@@ -176,6 +225,7 @@ internal sealed class EngineLog : IEngineLog
     {
         var command = kind == EngineDispatchKind.Command;
         Emit(
+            operation,
             command ? "engine.command.dispatch" : "engine.query.dispatch",
             command ? LogLevel.Info : LogLevel.Debug,
             outcome,
@@ -184,8 +234,9 @@ internal sealed class EngineLog : IEngineLog
             LogFields.From(("method", LogValue.FromText(method))));
     }
 
-    public void UserAction(string method, LogOutcome outcome) =>
+    public void UserAction(OperationContext operation, string method, LogOutcome outcome) =>
         Emit(
+            operation,
             "engine.user.action",
             LogLevel.Info,
             outcome,
@@ -193,28 +244,33 @@ internal sealed class EngineLog : IEngineLog
 
     public void LoggingFallback(string reason) =>
         EmitLifecycle(
+            lifecycleContext,
             "engine.logging.fallback",
             LogLevel.Warn,
             LogFields.From(("reason", LogValue.FromText(reason))));
 
     /// <summary>
-    /// Emits one cataloged warning per nonzero drop reason. Called once during
-    /// shutdown, before the pipeline stop event, so accounting survives the
-    /// shutdown flush.
+    /// Emits one cataloged warning per drop reason whose total grew since the
+    /// previous report. The host reports after each request and once more
+    /// during shutdown, so a long-running process surfaces new drops without
+    /// repeating totals that were already recorded.
     /// </summary>
     internal void ReportDrops(LogDropTelemetry drops)
     {
         foreach (var reason in Enum.GetValues<LogDropReason>())
         {
-            var count = drops.Dropped(reason);
-            if (count > 0)
-            {
-                EmitLifecycle(
+            var total = drops.Dropped(reason);
+            var reported = reportedDrops[(int)reason];
+            if (total > reported
+                && EmitLifecycle(
+                    lifecycleContext,
                     "logging.pipeline.dropped",
                     LogLevel.Warn,
                     LogFields.From(
-                        ("count", LogValue.FromInteger(count)),
-                        ("reason", LogValue.FromText(ReasonText(reason)))));
+                        ("count", LogValue.FromInteger(total - reported)),
+                        ("reason", LogValue.FromText(ReasonText(reason))))))
+            {
+                reportedDrops[(int)reason] = total;
             }
         }
     }
@@ -227,30 +283,39 @@ internal sealed class EngineLog : IEngineLog
             ? null
             : DispatchErrors.Contains(errorCode) ? errorCode : "fleet_error";
 
+    internal static bool IsRejectionReason(string? errorCode) =>
+        errorCode is not null && RejectionReasons.Contains(errorCode);
+
     internal static string RejectionReason(string? errorCode) =>
-        errorCode is not null && RejectionReasons.Contains(errorCode)
-            ? errorCode
-            : "engine_error";
+        IsRejectionReason(errorCode) ? errorCode! : "engine_error";
 
     /// <summary>
-    /// Lifecycle emissions happen once at host start or shutdown, so a bounded
-    /// retry loop can absorb the queue admission gate without touching the
-    /// request path. Request dispatch events remain strictly non-blocking.
+    /// Lifecycle and drop-accounting emissions are infrequent, so a bounded
+    /// retry loop can absorb the queue admission gate; a refused drop report is
+    /// retried by the next report instead of being marked as recorded. Request
+    /// dispatch events remain strictly non-blocking.
     /// </summary>
-    private void EmitLifecycle(string eventCode, LogLevel level, LogFields fields)
+    private bool EmitLifecycle(
+        OperationContext operation,
+        string eventCode,
+        LogLevel level,
+        LogFields fields)
     {
         for (var attempt = 0; attempt < 3; attempt++)
         {
-            if (Emit(eventCode, level, fields: fields) == LogAdmission.Accepted)
+            if (Emit(operation, eventCode, level, fields: fields) == LogAdmission.Accepted)
             {
-                return;
+                return true;
             }
 
             Thread.Sleep(1);
         }
+
+        return false;
     }
 
     private LogAdmission Emit(
+        OperationContext operation,
         string eventCode,
         LogLevel level,
         LogOutcome? outcome = null,
@@ -267,13 +332,15 @@ internal sealed class EngineLog : IEngineLog
                 attempt: 1,
                 errorCode,
                 fields),
-            context);
+            operation);
     }
 }
 
 /// <summary>No-op engine log used by hosts that run without instrumentation.</summary>
 internal sealed class NullEngineLog : IEngineLog
 {
+    public OperationContext NewOperation() => LogCorrelation.NewRoot();
+
     public void PipelineStarted()
     {
     }
@@ -290,11 +357,12 @@ internal sealed class NullEngineLog : IEngineLog
     {
     }
 
-    public void RequestRejected(string? method, string reason)
+    public void RequestRejected(OperationContext operation, string? method, string reason)
     {
     }
 
     public void Dispatch(
+        OperationContext operation,
         EngineDispatchKind kind,
         string method,
         LogOutcome outcome,
@@ -303,7 +371,7 @@ internal sealed class NullEngineLog : IEngineLog
     {
     }
 
-    public void UserAction(string method, LogOutcome outcome)
+    public void UserAction(OperationContext operation, string method, LogOutcome outcome)
     {
     }
 
@@ -319,7 +387,13 @@ internal sealed class NullEngineLogging : IEngineLogging
 
     public IEngineLog Log => log;
 
+    public string? FallbackReason => null;
+
     public ValueTask StartAsync(int protocol) => ValueTask.CompletedTask;
+
+    public void ReportDrops()
+    {
+    }
 
     public ValueTask StopAsync(int protocol, TimeSpan uptime) => ValueTask.CompletedTask;
 }
@@ -360,8 +434,24 @@ internal sealed class EngineLoggingRuntime : IEngineLogging
     public IEngineLog Log =>
         engineLog ?? throw new InvalidOperationException("engine logging has not started");
 
+    /// <summary>
+    /// The closed fallback reason when the active pipeline cannot persist
+    /// records; cleared when the runtime stops.
+    /// </summary>
+    public string? FallbackReason { get; private set; }
+
     /// <summary>True when the persistent JSONL store owns the active pipeline.</summary>
     internal bool UsesPersistentStore => store is not null;
+
+    public void ReportDrops()
+    {
+        if (engineLog is null)
+        {
+            return;
+        }
+
+        engineLog.ReportDrops(pipeline!.Stats().Drops);
+    }
 
     public async ValueTask StartAsync(int protocol)
     {
@@ -373,6 +463,7 @@ internal sealed class EngineLoggingRuntime : IEngineLogging
         var backend = open(layout);
         pipeline = backend.Pipeline;
         store = backend.Store;
+        FallbackReason = backend.FallbackReason;
         engineLog = new EngineLog(pipeline);
         engineLog.PipelineStarted();
         await FlushQuietlyAsync(pipeline).ConfigureAwait(false);
@@ -393,7 +484,7 @@ internal sealed class EngineLoggingRuntime : IEngineLogging
         await FlushQuietlyAsync(activePipeline).ConfigureAwait(false);
         activeLog.HostStopped(protocol, uptime);
         await FlushQuietlyAsync(activePipeline).ConfigureAwait(false);
-        activeLog.ReportDrops(activePipeline.Stats().Drops);
+        ReportDrops();
         await FlushQuietlyAsync(activePipeline).ConfigureAwait(false);
         activeLog.PipelineStopped();
         await activePipeline.DisposeAsync().ConfigureAwait(false);
@@ -401,6 +492,7 @@ internal sealed class EngineLoggingRuntime : IEngineLogging
         pipeline = null;
         engineLog = null;
         store = null;
+        FallbackReason = null;
     }
 
     private static async ValueTask FlushQuietlyAsync(LogPipeline pipeline)
@@ -419,9 +511,10 @@ internal sealed class EngineLoggingRuntime : IEngineLogging
 
 /// <summary>
 /// Opens the one engine logging backend: segmented JSONL by default, with a
-/// counted no-op sink when the store lock is held or the store cannot be
-/// opened. The fallback keeps the engine available and is reported through the
-/// cataloged fallback event instead of failing startup.
+/// no-op sink when the store lock is held or the store cannot be opened. The
+/// fallback keeps the engine available; its closed reason is reported through
+/// the cataloged fallback event, exposed on the facade for the host to write to
+/// stderr, and never fails startup.
 /// </summary>
 internal static class EngineLoggingComposition
 {

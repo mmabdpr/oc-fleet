@@ -93,12 +93,17 @@ take `IEngineLogging` but never a terminal logging port (`ILogWrite`, `ILogSink`
 owned logging ports and the ambient clock.
 
 `EngineHost` reads requests and dispatches them, then labels each call as a
-query or command and writes only the outcome. It never passes the logging facade
-into the engine graph, so no handler can emit during a query or mutate state to
-log. The `OcFleet.Engine` project keeps its reference to `OcFleet.Core` and adds
-one approved reference to `OcFleet.Diagnostics` for the composition root;
-`OcFleet.Cli` and `OcFleet.Daemon` remain Core-only, and the entry-point
-guardrail rejects the diagnostics reference from either of them.
+query or command and writes only the outcome. The generic `tool` wrapper is
+labeled by its `params.name` (`fleet_*`) target, so wrapped commands still take
+the command observation and wrapped reads stay queries; the wrapper token is
+never used to hide a mutation. Each request gets its own correlation context,
+and drop totals are reported after each request and at shutdown. The host never
+passes the logging facade into the engine graph, so no handler can emit during a
+query or mutate state to log. The `OcFleet.Engine` project keeps its reference
+to `OcFleet.Core` and adds one approved reference to `OcFleet.Diagnostics` for
+the composition root; `OcFleet.Cli` and `OcFleet.Daemon` remain Core-only, and
+the entry-point guardrail discovers every executable project and rejects the
+diagnostics reference from any project other than the approved engine root.
 
 `ILogQuery` is a separate read-only port that returns immutable `LogPage`
 records. It may not emit, start the collector, create or migrate storage, write

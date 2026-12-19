@@ -1,3 +1,4 @@
+using System.Text.Json;
 using OcFleet.Core.Logging;
 using OcFleet.Diagnostics;
 using OcFleet.Diagnostics.LogStorage;
@@ -131,8 +132,10 @@ public sealed class EngineLoggingTests
         var write = new RecordingLogWrite();
         var log = new EngineLog(write);
 
+        var operation = log.NewOperation();
+
         // Act
-        log.RequestRejected("add", "invalid_params");
+        log.RequestRejected(operation, "add", "invalid_params");
 
         // Assert
         var spec = Assert.Single(write.Specs);
@@ -140,6 +143,7 @@ public sealed class EngineLoggingTests
         Assert.Equal(LogLevel.Warn, spec.Level);
         Assert.Equal("add", spec.Fields.Values["method"].Text);
         Assert.Equal("invalid_params", spec.Fields.Values["reason"].Text);
+        Assert.Same(operation, write.LastContext);
     }
 
     // Test kind: state-based unit test.
@@ -150,8 +154,10 @@ public sealed class EngineLoggingTests
         var write = new RecordingLogWrite();
         var log = new EngineLog(write);
 
+        var operation = log.NewOperation();
+
         // Act
-        log.RequestRejected(null, "invalid_request");
+        log.RequestRejected(operation, null, "invalid_request");
 
         // Assert
         var spec = Assert.Single(write.Specs);
@@ -166,9 +172,10 @@ public sealed class EngineLoggingTests
         // Arrange
         var write = new RecordingLogWrite();
         var log = new EngineLog(write);
+        var operation = log.NewOperation();
 
         // Act
-        log.Dispatch(EngineDispatchKind.Command, "add", LogOutcome.Ok, 42, errorCode: null);
+        log.Dispatch(operation, EngineDispatchKind.Command, "add", LogOutcome.Ok, 42, errorCode: null);
 
         // Assert
         var spec = Assert.Single(write.Specs);
@@ -178,6 +185,7 @@ public sealed class EngineLoggingTests
         Assert.Equal(42, spec.DurationMicroseconds);
         Assert.Equal("add", spec.Fields.Values["method"].Text);
         Assert.Null(spec.ErrorCode);
+        Assert.Same(operation, write.LastContext);
     }
 
     // Test kind: state-based unit test.
@@ -187,9 +195,10 @@ public sealed class EngineLoggingTests
         // Arrange
         var write = new RecordingLogWrite();
         var log = new EngineLog(write);
+        var operation = log.NewOperation();
 
         // Act
-        log.Dispatch(EngineDispatchKind.Query, "list", LogOutcome.Error, 7, "fleet_error");
+        log.Dispatch(operation, EngineDispatchKind.Query, "list", LogOutcome.Error, 7, "fleet_error");
 
         // Assert
         var spec = Assert.Single(write.Specs);
@@ -198,6 +207,7 @@ public sealed class EngineLoggingTests
         Assert.Equal(LogOutcome.Error, spec.Outcome);
         Assert.Equal("list", spec.Fields.Values["method"].Text);
         Assert.Equal("fleet_error", spec.ErrorCode);
+        Assert.Same(operation, write.LastContext);
     }
 
     // Test kind: state-based unit test.
@@ -207,15 +217,17 @@ public sealed class EngineLoggingTests
         // Arrange
         var write = new RecordingLogWrite();
         var log = new EngineLog(write);
+        var operation = log.NewOperation();
 
         // Act
-        log.UserAction("submit", LogOutcome.Error);
+        log.UserAction(operation, "submit", LogOutcome.Error);
 
         // Assert
         var spec = Assert.Single(write.Specs);
         Assert.Equal("engine.user.action", spec.EventCode);
         Assert.Equal(LogOutcome.Error, spec.Outcome);
         Assert.Equal("submit", spec.Fields.Values["method"].Text);
+        Assert.Same(operation, write.LastContext);
     }
 
     // Test kind: state-based unit test.
@@ -282,6 +294,66 @@ public sealed class EngineLoggingTests
         Assert.Empty(write.Specs);
     }
 
+    // Test kind: state-based unit test. A repeated report of the same totals
+    // does not duplicate the warning that was already recorded.
+    [Fact]
+    public void ReportDropsDoesNotRepeatTotalsAlreadyReported()
+    {
+        // Arrange
+        var write = new RecordingLogWrite();
+        var log = new EngineLog(write);
+        var drops = DropTelemetry(LogDropReason.QueueFull, 3L);
+        log.ReportDrops(drops);
+
+        // Act
+        log.ReportDrops(drops);
+
+        // Assert
+        Assert.Single(write.Specs);
+    }
+
+    // Test kind: state-based unit test. Only the growth since the previous
+    // report is emitted, so a long-running host does not repeat old totals.
+    [Fact]
+    public void ReportDropsEmitsOnlyNewCounts()
+    {
+        // Arrange
+        var write = new RecordingLogWrite();
+        var log = new EngineLog(write);
+        log.ReportDrops(DropTelemetry(LogDropReason.QueueFull, 3L));
+
+        // Act
+        log.ReportDrops(DropTelemetry(LogDropReason.QueueFull, 7L));
+
+        // Assert
+        Assert.Equal(2, write.Specs.Count);
+        Assert.Equal(4, write.Specs[^1].Fields.Values["count"].IntegerValue);
+    }
+
+    // Test kind: state-based unit test. A report that the queue refuses is
+    // retried on the next report instead of being marked as already recorded.
+    [Fact]
+    public void ReportDropsRetriesAfterFailedAdmission()
+    {
+        // Arrange
+        var write = new RecordingLogWrite();
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            write.Admissions.Enqueue(LogAdmission.Dropped);
+        }
+
+        var log = new EngineLog(write);
+        var drops = DropTelemetry(LogDropReason.QueueFull, 3L);
+        log.ReportDrops(drops);
+
+        // Act
+        log.ReportDrops(drops);
+
+        // Assert
+        Assert.Equal(4, write.Specs.Count);
+        Assert.Equal(3, write.Specs[^1].Fields.Values["count"].IntegerValue);
+    }
+
     // Test kind: state-based unit test.
     [Theory]
     [InlineData(null, null)]
@@ -311,6 +383,24 @@ public sealed class EngineLoggingTests
     {
         // Act
         var actual = EngineLog.RejectionReason(input);
+
+        // Assert
+        Assert.Equal(expected, actual);
+    }
+
+    // Test kind: state-based unit test.
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("invalid_request", true)]
+    [InlineData("invalid_params", true)]
+    [InlineData("unknown_method", true)]
+    [InlineData("fleet_error", false)]
+    [InlineData("internal_error", false)]
+    [InlineData("invalid_task", false)]
+    public void RejectionCodesKeepTheRequestShapeMeaning(string? input, bool expected)
+    {
+        // Act
+        var actual = EngineLog.IsRejectionReason(input);
 
         // Assert
         Assert.Equal(expected, actual);
@@ -413,6 +503,81 @@ public sealed class EngineLoggingTests
 
         // Assert
         Assert.Equal([EngineDispatchKind.Query], classified);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void ScalarRequestsKeepTheirMethodAndClassification()
+    {
+        // Arrange
+        using var document = JsonDocument.Parse("{}");
+
+        // Act
+        var dispatch = EngineMethods.ClassifyRequest("list", document.RootElement);
+
+        // Assert
+        Assert.Equal(EngineDispatchKind.Query, dispatch.Kind);
+        Assert.Equal("list", dispatch.Method);
+    }
+
+    // Test kind: state-based unit test. The generic tool wrapper is labeled by
+    // the wrapped fleet_* operation, not by the wrapper name.
+    [Theory]
+    [InlineData("fleet_add", "Command", "add")]
+    [InlineData("fleet_submit", "Command", "submit")]
+    [InlineData("fleet_list", "Query", "list")]
+    [InlineData("fleet_show", "Query", "show")]
+    public void ToolRequestsUnwrapTheWrappedMethod(
+        string name,
+        string expectedKind,
+        string expectedMethod)
+    {
+        // Arrange
+        using var document = JsonDocument.Parse($"{{\"name\":\"{name}\"}}");
+
+        // Act
+        var dispatch = EngineMethods.ClassifyRequest("tool", document.RootElement);
+
+        // Assert
+        Assert.Equal(expectedKind, dispatch.Kind.ToString());
+        Assert.Equal(expectedMethod, dispatch.Method);
+    }
+
+    // Test kind: state-based unit test.
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("{\"name\":7}")]
+    [InlineData("{\"name\":\"board\"}")]
+    [InlineData("{\"name\":\"fleet_\"}")]
+    [InlineData("{\"name\":\"other_tool\"}")]
+    [InlineData("5")]
+    public void MalformedToolRequestsRemainCommandsNamedTool(string parameters)
+    {
+        // Arrange
+        using var document = JsonDocument.Parse(parameters);
+
+        // Act
+        var dispatch = EngineMethods.ClassifyRequest("tool", document.RootElement);
+
+        // Assert
+        Assert.Equal(EngineDispatchKind.Command, dispatch.Kind);
+        Assert.Equal("tool", dispatch.Method);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void OperationsUseIndependentCorrelations()
+    {
+        // Arrange
+        var log = new EngineLog(new RecordingLogWrite());
+        var first = log.NewOperation();
+
+        // Act
+        var second = log.NewOperation();
+
+        // Assert
+        Assert.NotEqual(first.CorrelationId, second.CorrelationId);
+        Assert.NotEqual(first.SpanId, second.SpanId);
     }
 
     // Test kind: collaboration test. Start opens the backend lazily through the
@@ -526,6 +691,7 @@ public sealed class EngineLoggingTests
     {
         // Arrange
         var log = new NullEngineLog();
+        var operation = log.NewOperation();
 
         // Act
         switch (eventName)
@@ -537,13 +703,13 @@ public sealed class EngineLoggingTests
                 log.HostStarted(12);
                 break;
             case "dispatch":
-                log.Dispatch(EngineDispatchKind.Command, "add", LogOutcome.Ok, 1, null);
+                log.Dispatch(operation, EngineDispatchKind.Command, "add", LogOutcome.Ok, 1, null);
                 break;
             case "user-action":
-                log.UserAction("add", LogOutcome.Ok);
+                log.UserAction(operation, "add", LogOutcome.Ok);
                 break;
             case "rejected":
-                log.RequestRejected("add", "invalid_params");
+                log.RequestRejected(operation, "add", "invalid_params");
                 break;
             case "fallback":
                 log.LoggingFallback("store_busy");
@@ -558,6 +724,33 @@ public sealed class EngineLoggingTests
 
         // Assert
         Assert.True(true);
+    }
+
+    // Test kind: collaboration test. The facade exposes the closed fallback
+    // reason so the host can report it without a persistent sink.
+    [Theory]
+    [InlineData(null)]
+    [InlineData("store_busy")]
+    [InlineData("store_unavailable")]
+    public async Task StartExposesTheConfiguredFallbackReason(string? fallback)
+    {
+        // Arrange
+        var runtime = new EngineLoggingRuntime(
+            new LogStoreLayout("engine-runtime-fallback-reason"),
+            _ => Backend(new TestLogSink(), store: null, fallback));
+
+        try
+        {
+            // Act
+            await runtime.StartAsync(12);
+
+            // Assert
+            Assert.Equal(fallback, runtime.FallbackReason);
+        }
+        finally
+        {
+            await runtime.StopAsync(12, TimeSpan.Zero);
+        }
     }
 
     // Test kind: collaboration test. A fallback backend still emits the
@@ -581,6 +774,7 @@ public sealed class EngineLoggingTests
         // Assert
         var events = sink.Snapshot().Select(record => record.Event).ToArray();
         Assert.Equal(fallback is not null, events.Contains("engine.logging.fallback"));
+        Assert.Null(runtime.FallbackReason);
     }
 
     // Test kind: collaboration test. Shutdown emits the host stop before the
@@ -646,6 +840,24 @@ public sealed class EngineLoggingTests
 
         // Assert
         Assert.Equal("engine logging has not started", exception.Message);
+    }
+
+    // Test kind: state-based unit test. Reporting drops before the pipeline is
+    // started is a no-op, not a failure.
+    [Fact]
+    public void ReportDropsBeforeStartIsANoOp()
+    {
+        // Arrange
+        var runtime = new EngineLoggingRuntime(
+            new LogStoreLayout("engine-runtime-report-before-start"),
+            _ => Backend(new TestLogSink()));
+
+        // Act
+        var exception = Record.Exception(runtime.ReportDrops);
+
+        // Assert
+        Assert.Null(exception);
+        Assert.Null(runtime.FallbackReason);
     }
 
     // Test kind: state-based unit test.
@@ -813,6 +1025,13 @@ public sealed class EngineLoggingTests
 
     private static LogFields FallbackFields() =>
         LogFields.From(("reason", LogValue.FromText("store_busy")));
+
+    private static LogDropTelemetry DropTelemetry(params object[] pairs) =>
+        new(
+            new long[Enum.GetValues<LogLevel>().Length],
+            new long[Enum.GetValues<LogDropReason>().Length],
+            new long[Enum.GetValues<LogLevel>().Length],
+            DropCounts(pairs));
 
     private static long[] DropCounts(params object[] pairs)
     {

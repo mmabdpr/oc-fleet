@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using OcFleet.Core;
 using OcFleet.Core.Logging;
+using OcFleet.Diagnostics;
 using OcFleet.Engine;
 using TaskStatus = OcFleet.Core.TaskStatus;
 
@@ -299,6 +300,8 @@ public sealed class EngineTests
         Assert.Equal("engine_error", error.GetProperty("code").GetString());
     }
 
+    // Test kind: collaboration test. The host drives the injected logging
+    // facade through exactly one start and one stop per request loop.
     [Fact]
     public async Task Host_StartAndStop_ReportLifecycle()
     {
@@ -321,6 +324,8 @@ public sealed class EngineTests
             logging.Events.Events.Select(call => call.Event).ToArray());
     }
 
+    // Test kind: collaboration test. A scalar command request is observed as
+    // one command dispatch plus one user action, never as a query.
     [Fact]
     public async Task Host_CommandRequest_ReportsCommandDispatchAndUserAction()
     {
@@ -341,9 +346,12 @@ public sealed class EngineTests
         var action = Assert.Single(logging.Events.Events, call => call.Event == "user");
         Assert.Equal("add", action.Method);
         Assert.Equal(LogOutcome.Ok, action.Outcome);
+        Assert.Same(dispatch.Operation, action.Operation);
         Assert.DoesNotContain(logging.Events.Events, call => call.Event == "query");
     }
 
+    // Test kind: collaboration test. A read-only request is observed as one
+    // query dispatch and never as a command or user action.
     [Fact]
     public async Task Host_QueryRequest_ReportsOnlyQueryDispatch()
     {
@@ -364,8 +372,10 @@ public sealed class EngineTests
         Assert.DoesNotContain(logging.Events.Events, call => call.Event is "command" or "user");
     }
 
+    // Test kind: collaboration test. A domain failure is a command error and a
+    // failed user action, not a request-shape rejection.
     [Fact]
-    public async Task Host_FailedCommand_ReportsErrorRejectionAndUserAction()
+    public async Task Host_FailedCommand_ReportsErrorAndUserActionWithoutRejection()
     {
         // Arrange
         var harness = new HostHarness();
@@ -385,11 +395,11 @@ public sealed class EngineTests
         Assert.Equal("invalid_task", dispatch.Detail);
         var action = Assert.Single(logging.Events.Events, call => call.Event == "user");
         Assert.Equal(LogOutcome.Error, action.Outcome);
-        var rejected = Assert.Single(logging.Events.Events, call => call.Event == "rejected");
-        Assert.Equal("add", rejected.Method);
-        Assert.Equal("engine_error", rejected.Detail);
+        Assert.DoesNotContain(logging.Events.Events, call => call.Event == "rejected");
     }
 
+    // Test kind: collaboration test. An invalid query parameter is a
+    // request-shape rejection in addition to the error dispatch.
     [Fact]
     public async Task Host_FailedQuery_ReportsQueryDispatchAndRejection()
     {
@@ -414,6 +424,8 @@ public sealed class EngineTests
         Assert.Equal("invalid_params", rejected.Detail);
     }
 
+    // Test kind: collaboration test. Invalid JSON is rejected before a request
+    // is parsed, and shutdown still runs its stop sequence.
     [Fact]
     public async Task Host_InvalidJson_ReportsRejectionBeforeThrowing()
     {
@@ -434,6 +446,8 @@ public sealed class EngineTests
         Assert.Single(logging.Stops);
     }
 
+    // Test kind: collaboration test. A missing method is rejected without any
+    // dispatch, command, or user-action event.
     [Fact]
     public async Task Host_MissingMethod_ReportsRejectionWithoutADispatch()
     {
@@ -456,6 +470,8 @@ public sealed class EngineTests
             call => call.Event is "command" or "query" or "user");
     }
 
+    // Test kind: collaboration test. An unexpected failure is an internal
+    // dispatch error, not a request-shape rejection.
     [Fact]
     public async Task Host_UnexpectedException_ReportsInternalError()
     {
@@ -474,10 +490,11 @@ public sealed class EngineTests
         Assert.Equal(0, code);
         var dispatch = Assert.Single(logging.Events.Events, call => call.Event == "query");
         Assert.Equal("internal_error", dispatch.Detail);
-        var rejected = Assert.Single(logging.Events.Events, call => call.Event == "rejected");
-        Assert.Equal("engine_error", rejected.Detail);
+        Assert.DoesNotContain(logging.Events.Events, call => call.Event == "rejected");
     }
 
+    // Test kind: collaboration test. A JSON payload failure raised while
+    // dispatching is a request-shape rejection.
     [Fact]
     public async Task Host_JsonExceptionFromDispatch_ReportsInvalidRequest()
     {
@@ -497,6 +514,126 @@ public sealed class EngineTests
         Assert.Equal("invalid_request", dispatch.Detail);
         var rejected = Assert.Single(logging.Events.Events, call => call.Event == "rejected");
         Assert.Equal("invalid_request", rejected.Detail);
+    }
+
+    // Test kind: collaboration test. The generic tool wrapper is labeled by
+    // its wrapped fleet_* command, so a tool-wrapped mutation still produces a
+    // command dispatch and a user action under the inner method token.
+    [Fact]
+    public async Task Host_ToolWrappedCommand_ReportsInnerCommandAndUserAction()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        var logging = new RecordingEngineLogging();
+        harness.Logging = logging;
+        harness.Console.Enqueue(
+            "{\"id\":\"x\",\"method\":\"tool\",\"params\":{\"name\":\"fleet_add\","
+            + "\"input\":{\"title\":\"New\"}}}");
+
+        // Act
+        var code = await harness.Run();
+
+        // Assert
+        Assert.Equal(0, code);
+        var dispatch = Assert.Single(logging.Events.Events, call => call.Event == "command");
+        Assert.Equal("add", dispatch.Method);
+        Assert.Equal(LogOutcome.Ok, dispatch.Outcome);
+        var action = Assert.Single(logging.Events.Events, call => call.Event == "user");
+        Assert.Equal("add", action.Method);
+        Assert.Same(dispatch.Operation, action.Operation);
+        Assert.DoesNotContain(logging.Events.Events, call => call.Event == "query");
+        Assert.Equal("tool", harness.Factory.EngineFor("/cwd").Calls.Single().Method);
+    }
+
+    // Test kind: collaboration test. A tool-wrapped read is labeled by its
+    // wrapped fleet_* query and never emits a command or user action.
+    [Fact]
+    public async Task Host_ToolWrappedQuery_ReportsInnerQueryDispatch()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        var logging = new RecordingEngineLogging();
+        harness.Logging = logging;
+        harness.Console.Enqueue(
+            "{\"id\":\"x\",\"method\":\"tool\",\"params\":{\"name\":\"fleet_list\"}}");
+
+        // Act
+        var code = await harness.Run();
+
+        // Assert
+        Assert.Equal(0, code);
+        var dispatch = Assert.Single(logging.Events.Events, call => call.Event == "query");
+        Assert.Equal("list", dispatch.Method);
+        Assert.DoesNotContain(logging.Events.Events, call => call.Event is "command" or "user");
+    }
+
+    // Test kind: collaboration test. When the persistent store is unavailable,
+    // the host reports the closed fallback reason to stderr so logging cannot
+    // be silently disabled.
+    [Theory]
+    [InlineData("store_busy")]
+    [InlineData("store_unavailable")]
+    public async Task Host_FallbackReason_WritesAClosedNoticeToStdErr(string reason)
+    {
+        // Arrange
+        var harness = new HostHarness();
+        var logging = new RecordingEngineLogging { FallbackReason = reason };
+        harness.Logging = logging;
+
+        // Act
+        var code = await harness.Run();
+
+        // Assert
+        Assert.Equal(0, code);
+        Assert.Equal(
+            [$"oc-fleet-engine: structured logging disabled ({reason})"],
+            harness.Console.Errors);
+    }
+
+    // Test kind: collaboration test. A long-running request loop reports new
+    // drop totals after every completed request, not only at shutdown.
+    [Fact]
+    public async Task Host_ReportsDropsAfterEachRequest()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        var logging = new RecordingEngineLogging();
+        harness.Logging = logging;
+        harness.Console.Enqueue("{\"id\":\"x\",\"method\":\"ping\"}");
+        harness.Console.Enqueue("{\"id\":\"y\",\"method\":\"ping\"}");
+
+        // Act
+        var code = await harness.Run();
+
+        // Assert
+        Assert.Equal(0, code);
+        Assert.Equal(2, logging.DropReports);
+    }
+
+    // Test kind: collaboration test. Each request gets its own correlation
+    // context, shared by every event the host records for that request.
+    [Fact]
+    public async Task Host_RequestsUseIndependentCorrelations()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        var logging = new RecordingEngineLogging();
+        harness.Logging = logging;
+        harness.Console.Enqueue("{\"id\":\"x\",\"method\":\"ping\"}");
+        harness.Console.Enqueue("{\"id\":\"y\",\"method\":\"ping\"}");
+
+        // Act
+        var code = await harness.Run();
+
+        // Assert
+        Assert.Equal(0, code);
+        Assert.Equal(2, logging.Events.Operations.Count);
+        Assert.NotEqual(
+            logging.Events.Operations[0].CorrelationId,
+            logging.Events.Operations[1].CorrelationId);
+        var queries = logging.Events.Events.Where(call => call.Event == "query").ToArray();
+        Assert.Same(logging.Events.Operations[0], queries[0].Operation);
+        Assert.Same(logging.Events.Operations[1], queries[1].Operation);
     }
 
     [Fact]
@@ -7429,6 +7566,10 @@ public sealed class EngineTests
 
         public List<(int Protocol, TimeSpan Uptime)> Stops { get; } = [];
 
+        public string? FallbackReason { get; set; }
+
+        public int DropReports { get; private set; }
+
         public IEngineLog Log => Events;
 
         public ValueTask StartAsync(int protocol)
@@ -7438,6 +7579,8 @@ public sealed class EngineTests
             Events.HostStarted(protocol);
             return ValueTask.CompletedTask;
         }
+
+        public void ReportDrops() => DropReports++;
 
         public ValueTask StopAsync(int protocol, TimeSpan uptime)
         {
@@ -7452,25 +7595,39 @@ public sealed class EngineTests
         string Event,
         string? Method,
         LogOutcome? Outcome,
-        string? Detail);
+        string? Detail,
+        OperationContext? Operation);
 
     private sealed class RecordingEngineLog : IEngineLog
     {
         public List<EngineLogCall> Events { get; } = [];
 
-        public void PipelineStarted() => Events.Add(new EngineLogCall("pipeline.start", null, null, null));
+        public List<OperationContext> Operations { get; } = [];
 
-        public void PipelineStopped() => Events.Add(new EngineLogCall("pipeline.stop", null, null, null));
+        public OperationContext NewOperation()
+        {
+            var operation = LogCorrelation.NewRoot();
+            Operations.Add(operation);
+            return operation;
+        }
 
-        public void HostStarted(int protocol) => Events.Add(new EngineLogCall("host.start", null, null, null));
+        public void PipelineStarted() =>
+            Events.Add(new EngineLogCall("pipeline.start", null, null, null, null));
+
+        public void PipelineStopped() =>
+            Events.Add(new EngineLogCall("pipeline.stop", null, null, null, null));
+
+        public void HostStarted(int protocol) =>
+            Events.Add(new EngineLogCall("host.start", null, null, null, null));
 
         public void HostStopped(int protocol, TimeSpan uptime) =>
-            Events.Add(new EngineLogCall("host.stop", null, null, null));
+            Events.Add(new EngineLogCall("host.stop", null, null, null, null));
 
-        public void RequestRejected(string? method, string reason) =>
-            Events.Add(new EngineLogCall("rejected", method, null, reason));
+        public void RequestRejected(OperationContext operation, string? method, string reason) =>
+            Events.Add(new EngineLogCall("rejected", method, null, reason, operation));
 
         public void Dispatch(
+            OperationContext operation,
             EngineDispatchKind kind,
             string method,
             LogOutcome outcome,
@@ -7480,12 +7637,13 @@ public sealed class EngineTests
                 kind == EngineDispatchKind.Command ? "command" : "query",
                 method,
                 outcome,
-                errorCode));
+                errorCode,
+                operation));
 
-        public void UserAction(string method, LogOutcome outcome) =>
-            Events.Add(new EngineLogCall("user", method, outcome, null));
+        public void UserAction(OperationContext operation, string method, LogOutcome outcome) =>
+            Events.Add(new EngineLogCall("user", method, outcome, null, operation));
 
         public void LoggingFallback(string reason) =>
-            Events.Add(new EngineLogCall("fallback", null, null, reason));
+            Events.Add(new EngineLogCall("fallback", null, null, reason, null));
     }
 }

@@ -117,7 +117,7 @@ public sealed class ArchitectureTests
     public void EntryPointProjectsReferenceOnlyApprovedProjects()
     {
         // Arrange
-        var entryPoints = EntryPointReferences.Keys.ToArray();
+        var entryPoints = DiscoverEntryPointProjects();
 
         // Act
         var references = entryPoints
@@ -125,6 +125,9 @@ public sealed class ArchitectureTests
             .ToArray();
 
         // Assert
+        Assert.Equal(
+            EntryPointReferences.Keys.Order(StringComparer.Ordinal).ToArray(),
+            entryPoints);
         Assert.All(references, entry =>
             Assert.Equal(EntryPointReferences[entry.Project], entry.References));
     }
@@ -435,6 +438,26 @@ public sealed class ArchitectureTests
         // Assert
         Assert.NotEmpty(sourceFiles);
         Assert.Equal(DeferredAdapterConstructions.Order(StringComparer.Ordinal), actual);
+    }
+
+    /// <summary>
+    /// Enumerates every executable project under <c>src/</c>. The guardrail
+    /// must fail when an executable is added without an approved reference
+    /// entry, so the discovered set, not the allowlist, drives the check.
+    /// </summary>
+    private static string[] DiscoverEntryPointProjects()
+    {
+        var sourceRoot = Path.Combine(RepositoryRoot().FullName, "src");
+        return Directory.EnumerateFiles(sourceRoot, "*.csproj", SearchOption.AllDirectories)
+            .Where(path => XDocument.Load(path)
+                .Descendants("OutputType")
+                .Any(element => string.Equals(
+                    (string?)element,
+                    "Exe",
+                    StringComparison.OrdinalIgnoreCase)))
+            .Select(path => Path.GetFileNameWithoutExtension(path)!)
+            .Order(StringComparer.Ordinal)
+            .ToArray();
     }
 
     private static string ProjectPath(string project)
