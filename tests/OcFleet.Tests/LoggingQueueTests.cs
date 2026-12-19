@@ -180,7 +180,21 @@ public sealed class LoggingQueueTests
 
         // Assert
         Assert.True(saturated);
-        Assert.Equal(LogQueueAdmission.Full, queue.TryEnqueue(Entry(LogLevel.Warn, 3, 100)));
+    }
+
+    [Fact]
+    public void QueueRejectsAdmissionWhenTheByteCapIsReached()
+    {
+        // Arrange
+        var queue = CreateQueue(4, 200, 1, 50);
+        queue.TryEnqueue(Entry(LogLevel.Warn, 1, 100));
+        queue.TryEnqueue(Entry(LogLevel.Warn, 2, 100));
+
+        // Act
+        var admission = queue.TryEnqueue(Entry(LogLevel.Warn, 3, 100));
+
+        // Assert
+        Assert.Equal(LogQueueAdmission.Full, admission);
     }
 
     [Fact]
@@ -199,7 +213,7 @@ public sealed class LoggingQueueTests
     }
 
     [Fact]
-    public void QueueDrainsInGlobalAdmissionOrderAndReportsSettledOrdinals()
+    public void QueueDrainsReservedLaneFirstThenNormalAdmissionOrderAndReportsSettledOrdinals()
     {
         // Arrange
         var queue = CreateQueue(10, 10_000, 2, 100);
@@ -213,7 +227,7 @@ public sealed class LoggingQueueTests
         var batches = Drain(queue, limits, 3);
 
         // Assert
-        Assert.Equal([1L, 2L], Sequences(batches[0]));
+        Assert.Equal([2L, 1L], Sequences(batches[0]));
         Assert.Equal(200, batches[0].PayloadBytes);
         Assert.Equal(1L, batches[0].NormalSettledThrough);
         Assert.Equal(2L, batches[0].ReservedSettledThrough);
@@ -246,7 +260,7 @@ public sealed class LoggingQueueTests
     }
 
     [Fact]
-    public void QueueSettlesAllAccountedOrdinalsWhenABatchIsSettled()
+    public void QueueSettlesAnOwnedBatchAndReleasesItsInFlightAccounting()
     {
         // Arrange
         var queue = CreateQueue(10, 10_000, 2, 100);
@@ -255,35 +269,111 @@ public sealed class LoggingQueueTests
         var batch = queue.DequeueBatch(new LogBatchLimits(10, 1_000));
 
         // Act
-        queue.Settle(batch);
+        var settled = queue.Settle(batch);
 
         // Assert
+        Assert.True(settled);
         Assert.Equal(2, queue.Snapshot().Dequeued);
         Assert.Equal(0, queue.Snapshot().Count);
         Assert.False(queue.IsSaturated);
     }
 
     [Fact]
-    public void QueueDrainsRemainingQueuedAndInFlightRecords()
+    public void QueueSettleRejectsAnEmptyBatch()
+    {
+        // Arrange
+        var queue = CreateQueue(10, 10_000, 2, 100);
+
+        // Act
+        var settled = queue.Settle(LogBatch.Empty);
+
+        // Assert
+        Assert.False(settled);
+    }
+
+    [Fact]
+    public void QueueDrainsRemainingQueuedRecordsOnly()
     {
         // Arrange
         var queue = CreateQueue(10, 10_000, 2, 100);
         queue.TryEnqueue(Entry(LogLevel.Info, 1, 100));
         queue.TryEnqueue(Entry(LogLevel.Warn, 2, 100));
         queue.TryEnqueue(Entry(LogLevel.Error, 3, 100));
-        var inFlight = queue.DequeueBatch(new LogBatchLimits(1, 1_000));
+        _ = queue.DequeueBatch(new LogBatchLimits(1, 1_000));
 
         // Act
         var remainder = queue.DrainRemaining();
 
         // Assert
-        Assert.Equal([LogLevel.Warn, LogLevel.Error, LogLevel.Info], remainder.Levels);
+        Assert.Equal([LogLevel.Error, LogLevel.Info], remainder.Levels);
+    }
+
+    [Fact]
+    public void QueueDrainRemainingClearsOccupancy()
+    {
+        // Arrange
+        var queue = CreateQueue(10, 10_000, 2, 100);
+        queue.TryEnqueue(Entry(LogLevel.Info, 1, 100));
+        queue.TryEnqueue(Entry(LogLevel.Warn, 2, 100));
+
+        // Act
+        _ = queue.DrainRemaining();
+
+        // Assert
         var snapshot = queue.Snapshot();
         Assert.Equal(0, snapshot.Count);
         Assert.Equal(0, snapshot.Bytes);
-        queue.Settle(inFlight);
-        Assert.True(queue.DequeueBatch(new LogBatchLimits(10, 1_000)).Records.IsEmpty);
-        Assert.Empty(queue.DrainRemaining().Levels);
+        Assert.True(snapshot.Closed);
+    }
+
+    [Fact]
+    public void QueueDequeueAfterDrainReturnsEmpty()
+    {
+        // Arrange
+        var queue = CreateQueue(10, 10_000, 2, 100);
+        queue.TryEnqueue(Entry(LogLevel.Info, 1, 100));
+        _ = queue.DrainRemaining();
+
+        // Act
+        var batch = queue.DequeueBatch(new LogBatchLimits(10, 1_000));
+
+        // Assert
+        Assert.True(batch.Records.IsEmpty);
+    }
+
+    [Fact]
+    public void QueueSettleAfterDrainLosesTheClaim()
+    {
+        // Arrange
+        var queue = CreateQueue(10, 10_000, 2, 100);
+        queue.TryEnqueue(Entry(LogLevel.Info, 1, 100));
+        var inFlight = queue.DequeueBatch(new LogBatchLimits(1, 1_000));
+        _ = queue.DrainRemaining();
+
+        // Act
+        var settled = queue.Settle(inFlight);
+
+        // Assert
+        Assert.False(settled);
+    }
+
+    [Fact]
+    public void QueueDrainsTheReservedLaneBeforeABackloggedNormalLane()
+    {
+        // Arrange
+        var queue = CreateQueue(10, 10_000, 2, 100);
+        for (var index = 1; index <= 4; index++)
+        {
+            queue.TryEnqueue(Entry(LogLevel.Info, index, 100));
+        }
+
+        queue.TryEnqueue(Entry(LogLevel.Fatal, 5, 100));
+
+        // Act
+        var batch = queue.DequeueBatch(new LogBatchLimits(10, 1_000));
+
+        // Assert
+        Assert.Equal([5L, 1L, 2L, 3L, 4L], Sequences(batch));
     }
 
     [Fact]

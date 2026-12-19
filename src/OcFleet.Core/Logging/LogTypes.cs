@@ -65,6 +65,7 @@ public enum LogDropReason
     QueueFull,
     QueueContention,
     SinkFailure,
+    SinkTimeout,
     Stopped,
     ShutdownAbandoned,
 }

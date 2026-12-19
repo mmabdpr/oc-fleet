@@ -71,25 +71,28 @@ public sealed class LoggingGuardrailTests
     public void ProducerPipelineImplementsOnlyTheWritePort()
     {
         // Arrange
-        var interfaces = typeof(LogPipeline).GetInterfaces();
+        var expected = new[] { typeof(ILogWrite), typeof(IAsyncDisposable) }
+            .OrderBy(type => type.FullName, StringComparer.Ordinal)
+            .ToArray();
+
+        // Act
+        var interfaces = typeof(LogPipeline)
+            .GetInterfaces()
+            .OrderBy(type => type.FullName, StringComparer.Ordinal)
+            .ToArray();
         var constructorDependencies = typeof(LogPipeline)
             .GetConstructors()
             .SelectMany(constructor => constructor.GetParameters())
             .Select(parameter => parameter.ParameterType)
             .ToArray();
 
-        // Act
-        var writeInterfaces = interfaces
-            .Where(type => type == typeof(ILogWrite) || type == typeof(IAsyncDisposable))
-            .ToArray();
-
         // Assert
-        Assert.Contains(typeof(ILogWrite), interfaces);
-        Assert.DoesNotContain(typeof(ILogQuery), interfaces);
-        Assert.Equal(2, writeInterfaces.Length);
+        Assert.Equal(expected, interfaces);
+        Assert.DoesNotContain(typeof(ILogQuery), constructorDependencies);
+        Assert.DoesNotContain(typeof(IBoardWritePort), constructorDependencies);
         Assert.DoesNotContain(typeof(FleetBoard), constructorDependencies);
         Assert.DoesNotContain(typeof(FleetDbContext), constructorDependencies);
-        Assert.DoesNotContain(typeof(ILogQuery), constructorDependencies);
+        Assert.Contains(typeof(ILogSink), constructorDependencies);
     }
 
     // Test kind: architecture guardrail.

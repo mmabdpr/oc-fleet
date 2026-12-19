@@ -119,7 +119,11 @@ internal sealed class StubLogQueue : ILogQueue
         return Batch;
     }
 
-    public void Settle(LogBatch batch) => Settled.Add(batch);
+    public bool Settle(LogBatch batch)
+    {
+        Settled.Add(batch);
+        return true;
+    }
 
     public LogQueueSnapshot Snapshot() => new(
         Count,
@@ -169,6 +173,102 @@ internal sealed class PoisonRedactor : ILogRedactor
 {
     public LogFields Sanitize(LogFields fields) =>
         LogFields.From(("count", InvalidLogValue.Value));
+}
+
+/// <summary>
+/// Test kind: owned redactor double that maps one closed-domain value onto
+/// another value the same catalog field accepts, proving sanitized output is
+/// revalidated rather than assumed valid.
+/// </summary>
+internal sealed class MappingRedactor : ILogRedactor
+{
+    private readonly string from;
+    private readonly string to;
+
+    public MappingRedactor(string from, string to)
+    {
+        this.from = from;
+        this.to = to;
+    }
+
+    public LogFields Sanitize(LogFields fields)
+    {
+        var values = new KeyValuePair<string, LogValue>[fields.Values.Count];
+        var index = 0;
+        foreach (var pair in fields.Values)
+        {
+            values[index++] = pair.Value is { Kind: LogValueKind.Text } value
+                && string.Equals(value.Text, from, StringComparison.Ordinal)
+                ? new KeyValuePair<string, LogValue>(pair.Key, LogValue.FromText(to))
+                : pair;
+        }
+
+        return new LogFields(values);
+    }
+}
+
+/// <summary>
+/// Test kind: owned sink double that blocks synchronously inside FlushAsync
+/// before it returns its ValueTask, used to prove disposal is bounded even when
+/// a sink does not yield.
+/// </summary>
+internal sealed class SynchronousBlockingSink : ILogSink
+{
+    public ManualResetEventSlim Gate { get; } = new(initialState: false);
+
+    public ManualResetEventSlim Entered { get; } = new(initialState: false);
+
+    public int Flushes { get; private set; }
+
+    public ValueTask AppendBatchAsync(
+        ReadOnlyMemory<LogRecord> records,
+        CancellationToken cancellationToken)
+    {
+        return ValueTask.CompletedTask;
+    }
+
+    public ValueTask FlushAsync(CancellationToken cancellationToken)
+    {
+        Flushes++;
+        Entered.Set();
+        Gate.Wait(CancellationToken.None);
+        return ValueTask.CompletedTask;
+    }
+}
+
+/// <summary>
+/// Test kind: owned sink double whose flush waits for the caller's cancellation
+/// token, so shutdown can prove it observes cancellation instead of waiting
+/// forever for a stalled flush.
+/// </summary>
+internal sealed class CancellationAwareFlushSink : ILogSink
+{
+    public TaskCompletionSource FlushEntered { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public TaskCompletionSource FlushCancelled { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public ValueTask AppendBatchAsync(
+        ReadOnlyMemory<LogRecord> records,
+        CancellationToken cancellationToken)
+    {
+        return ValueTask.CompletedTask;
+    }
+
+    public async ValueTask FlushAsync(CancellationToken cancellationToken)
+    {
+        FlushEntered.TrySetResult();
+        try
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            FlushCancelled.TrySetResult();
+            throw;
+        }
+    }
 }
 
 internal static class InvalidLogValue

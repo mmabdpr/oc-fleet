@@ -36,7 +36,7 @@ internal static class LoggingFixtures
             Timestamp = Timestamp,
             ReceiptTimestamp = Timestamp.AddMilliseconds(1),
             Sequence = 42,
-            Instance = "9f2c1d7a4b6e8c01",
+            Instance = "9f2c1d7a4b6e8c019f2c1d7a4b6e8c01",
             Process = LogProcess.Engine,
             Build = "0.8.23",
             Level = LogLevel.Info,
@@ -173,6 +173,52 @@ public sealed class LoggingCoreTests
     }
 
     [Fact]
+    public void LogFieldsRejectsATrailingNewlineInTheConstructor()
+    {
+        // Arrange
+        var value = LogValue.FromInteger(1);
+
+        // Act
+        var exception = Assert.Throws<ArgumentException>(
+            () => new LogFields([new KeyValuePair<string, LogValue>("count\n", value)]));
+
+        // Assert
+        Assert.Equal("values", exception.ParamName);
+    }
+
+    [Fact]
+    public void LogFieldsRejectsATrailingNewlineInTheFactory()
+    {
+        // Arrange
+        var value = LogValue.FromInteger(1);
+
+        // Act
+        var exception = Assert.Throws<ArgumentException>(
+            () => LogFields.From(("count\n", value)));
+
+        // Assert
+        Assert.Equal("values", exception.ParamName);
+    }
+
+    [Fact]
+    public void LogFieldsJsonRejectsATrailingNewlineInAFieldName()
+    {
+        // Arrange
+        var options = new JsonSerializerOptions
+        {
+            Converters = { new LogFieldsJsonConverter(), new LogValueJsonConverter() },
+        };
+
+        // Act
+        var exception = Assert.Throws<ArgumentException>(
+            () => JsonSerializer.Deserialize<LogFields>("{\"count\\n\":3}", options));
+
+        // Assert
+        Assert.Equal("values", exception.ParamName);
+    }
+
+
+    [Fact]
     public void LogValueJsonRejectsUnsupportedTokensAndOversizedArrays()
     {
         // Arrange
@@ -232,12 +278,11 @@ public sealed class LoggingCoreTests
     }
 
     [Fact]
-    public void OperationContextValidatesTraceSpanAndPseudonyms()
+    public void OperationContextExposesTraceSpanAndPseudonyms()
     {
         // Arrange
         const string trace = "0123456789abcdef0123456789abcdef";
         const string span = "0123456789abcdef";
-        const string zeros = "00000000000000000000000000000000";
 
         // Act
         var context = new OperationContext(
@@ -255,33 +300,56 @@ public sealed class LoggingCoreTests
         Assert.Equal(trace, context.WorkspaceRef);
         Assert.Equal(trace, context.TaskRef);
         Assert.Equal(trace, context.SessionRef);
-        Assert.Null(new OperationContext(trace, span).ParentSpanId);
-        Assert.Null(new OperationContext(trace, span).WorkspaceRef);
-        Assert.Null(new OperationContext(trace, span).TaskRef);
-        Assert.Null(new OperationContext(trace, span).SessionRef);
-        Assert.Throws<ArgumentException>(() => new OperationContext(null!, span));
-        Assert.Throws<ArgumentException>(() => new OperationContext(trace.ToUpperInvariant(), span));
-        Assert.Throws<ArgumentException>(() => new OperationContext(zeros, span));
-        Assert.Throws<ArgumentException>(() => new OperationContext(trace, null!));
-        Assert.Throws<ArgumentException>(() => new OperationContext(trace, span.ToUpperInvariant()));
-        Assert.Throws<ArgumentException>(() => new OperationContext(trace, "0000000000000000"));
-        Assert.Throws<ArgumentException>(() => new OperationContext(trace, span, "short"));
-        Assert.Throws<ArgumentException>(() => new OperationContext(trace, span, workspaceRef: "short"));
-        Assert.Throws<ArgumentException>(() => new OperationContext(trace, span, taskRef: zeros));
-        Assert.Throws<ArgumentException>(() => new OperationContext(trace, span, sessionRef: "ABC"));
-        Assert.Throws<ArgumentException>(() => new OperationContext(trace + "\n", span));
-        Assert.Throws<ArgumentException>(() => new OperationContext(trace, span + "\n"));
-        Assert.Throws<ArgumentException>(() => new OperationContext(trace, span, "fedcba9876543210\n"));
-        Assert.Throws<ArgumentException>(
-            () => new OperationContext(trace, span, workspaceRef: trace + "\n"));
-        Assert.Throws<ArgumentException>(
-            () => new OperationContext(trace, span, taskRef: trace + "\n"));
-        Assert.Throws<ArgumentException>(
-            () => new OperationContext(trace, span, sessionRef: trace + "\n"));
     }
 
     [Fact]
-    public void EventSpecValidatesCatalogShapedInput()
+    public void OperationContextLeavesOptionalIdentifiersUnset()
+    {
+        // Arrange
+        const string trace = "0123456789abcdef0123456789abcdef";
+        const string span = "0123456789abcdef";
+
+        // Act
+        var context = new OperationContext(trace, span);
+
+        // Assert
+        Assert.Null(context.ParentSpanId);
+        Assert.Null(context.WorkspaceRef);
+        Assert.Null(context.TaskRef);
+        Assert.Null(context.SessionRef);
+    }
+
+    [Theory]
+    [InlineData(OperationContextCase.NullTrace)]
+    [InlineData(OperationContextCase.UppercaseTrace)]
+    [InlineData(OperationContextCase.AllZeroTrace)]
+    [InlineData(OperationContextCase.NullSpan)]
+    [InlineData(OperationContextCase.UppercaseSpan)]
+    [InlineData(OperationContextCase.AllZeroSpan)]
+    [InlineData(OperationContextCase.ShortParent)]
+    [InlineData(OperationContextCase.ShortWorkspace)]
+    [InlineData(OperationContextCase.AllZeroTask)]
+    [InlineData(OperationContextCase.UppercaseSession)]
+    [InlineData(OperationContextCase.TrailingNewlineTrace)]
+    [InlineData(OperationContextCase.TrailingNewlineSpan)]
+    [InlineData(OperationContextCase.TrailingNewlineParent)]
+    [InlineData(OperationContextCase.TrailingNewlineWorkspace)]
+    [InlineData(OperationContextCase.TrailingNewlineTask)]
+    [InlineData(OperationContextCase.TrailingNewlineSession)]
+    public void OperationContextRejectsInvalidIdentifiers(OperationContextCase contextCase)
+    {
+        // Arrange
+        var create = InvalidContext(contextCase);
+
+        // Act
+        var exception = Assert.ThrowsAny<ArgumentException>(() => create());
+
+        // Assert
+        Assert.NotNull(exception);
+    }
+
+    [Fact]
+    public void EventSpecExposesCatalogShapedInput()
     {
         // Arrange
         var fields = LoggingFixtures.Fields(("count", LogValue.FromInteger(1)));
@@ -305,23 +373,31 @@ public sealed class LoggingCoreTests
         Assert.Equal("error_code", spec.ErrorCode);
         Assert.Same(fields, spec.Fields);
         Assert.Same(LogFields.Empty, new LogEventSpec("logging.pipeline.flush", LogLevel.Info).Fields);
-        Assert.Throws<ArgumentException>(() => new LogEventSpec(" ", LogLevel.Info));
-        Assert.Throws<ArgumentException>(() => new LogEventSpec(new string('a', 121), LogLevel.Info));
-        Assert.Throws<ArgumentOutOfRangeException>(() => new LogEventSpec("logging.pipeline.flush", (LogLevel)99));
-        Assert.Throws<ArgumentOutOfRangeException>(
-            () => new LogEventSpec("logging.pipeline.flush", LogLevel.Info, (LogOutcome)99));
-        Assert.Throws<ArgumentOutOfRangeException>(
-            () => new LogEventSpec("logging.pipeline.flush", LogLevel.Info, durationMicroseconds: -1));
-        Assert.Throws<ArgumentOutOfRangeException>(
-            () => new LogEventSpec("logging.pipeline.flush", LogLevel.Info, attempt: 0));
-        Assert.Throws<ArgumentException>(
-            () => new LogEventSpec("logging.pipeline.flush", LogLevel.Info, errorCode: string.Empty));
-        Assert.Throws<ArgumentException>(
-            () => new LogEventSpec("logging.pipeline.flush", LogLevel.Info, errorCode: new string('e', 65)));
+    }
+
+    [Theory]
+    [InlineData(EventSpecCase.BlankCode)]
+    [InlineData(EventSpecCase.OverlongCode)]
+    [InlineData(EventSpecCase.UnknownLevel)]
+    [InlineData(EventSpecCase.UnknownOutcome)]
+    [InlineData(EventSpecCase.NegativeDuration)]
+    [InlineData(EventSpecCase.ZeroAttempt)]
+    [InlineData(EventSpecCase.EmptyErrorCode)]
+    [InlineData(EventSpecCase.OverlongErrorCode)]
+    public void EventSpecRejectsInvalidInput(EventSpecCase specCase)
+    {
+        // Arrange
+        var create = InvalidSpec(specCase);
+
+        // Act
+        var exception = Assert.ThrowsAny<ArgumentException>(() => create());
+
+        // Assert
+        Assert.NotNull(exception);
     }
 
     [Fact]
-    public void EventDefinitionsAndCatalogRejectDuplicateAndUnknownEvents()
+    public void CatalogExposesKnownEventsAndTheirRules()
     {
         // Arrange
         var definition = new LogEventDefinition(
@@ -330,11 +406,6 @@ public sealed class LoggingCoreTests
             LogSubsystem.Logging,
             [LogFieldDefinition.Number("count", 0)],
             ["error_code"]);
-        var duplicate = new LogEventDefinition(
-            "logging.pipeline.flush",
-            LogLevel.Debug,
-            LogSubsystem.Logging,
-            []);
 
         // Act
         var catalog = new LogCatalog([definition]);
@@ -346,79 +417,146 @@ public sealed class LoggingCoreTests
         Assert.False(catalog.TryGet("missing.event", out _));
         Assert.Contains("count", definition.AllowedFields);
         Assert.Contains("error_code", definition.AllowedErrors);
-        Assert.Throws<ArgumentException>(
-            () => new LogEventDefinition(" ", LogLevel.Info, LogSubsystem.Logging, []));
-        Assert.Throws<ArgumentException>(
-            () => new LogEventDefinition(new string('e', 121), LogLevel.Info, LogSubsystem.Logging, []));
-        Assert.Throws<ArgumentOutOfRangeException>(
-            () => new LogEventDefinition("event", (LogLevel)99, LogSubsystem.Logging, []));
-        Assert.Throws<ArgumentOutOfRangeException>(
-            () => new LogEventDefinition("event", LogLevel.Info, (LogSubsystem)99, []));
-        Assert.Throws<ArgumentNullException>(
-            () => new LogEventDefinition("event", LogLevel.Info, LogSubsystem.Logging, null!));
-        Assert.Throws<ArgumentException>(
-            () => new LogEventDefinition(
-                "event",
-                LogLevel.Info,
-                LogSubsystem.Logging,
-                [LogFieldDefinition.Number("count"), LogFieldDefinition.Boolean("count")]));
-        Assert.Throws<ArgumentNullException>(() => new LogCatalog(null!));
-        Assert.Throws<ArgumentException>(() => new LogCatalog([]));
-        Assert.Throws<ArgumentException>(() => new LogCatalog([definition, duplicate]));
         Assert.True(LogCatalog.CreateCore().TryGet("logging.pipeline.stop", out _));
     }
 
     [Fact]
-    public void LogFieldDefinitionsEnforceNamesTypesAndDomains()
+    public void CatalogUnrestrictedOutcomeAllowsEveryValue()
+    {
+        // Arrange
+        var definition = new LogEventDefinition(
+            "logging.pipeline.flush",
+            LogLevel.Debug,
+            LogSubsystem.Logging,
+            []);
+
+        // Act
+        var allowed = new[]
+        {
+            definition.AllowsOutcome(null),
+            definition.AllowsOutcome(LogOutcome.Ok),
+            definition.AllowsOutcome(LogOutcome.Error),
+        };
+
+        // Assert
+        Assert.Equal([true, true, true], allowed);
+        Assert.Empty(definition.AllowedOutcomes);
+    }
+
+    [Fact]
+    public void CatalogRestrictedOutcomeRejectsValuesOutsideTheDomain()
+    {
+        // Arrange
+        var definition = new LogEventDefinition(
+            "logging.pipeline.flush",
+            LogLevel.Debug,
+            LogSubsystem.Logging,
+            [],
+            allowedOutcomes: [LogOutcome.Ok]);
+
+        // Act
+        var rejected = definition.AllowsOutcome(LogOutcome.Error);
+
+        // Assert
+        Assert.False(rejected);
+        Assert.True(definition.AllowsOutcome(LogOutcome.Ok));
+        Assert.True(definition.AllowsOutcome(null));
+        Assert.Contains(LogOutcome.Ok, definition.AllowedOutcomes);
+    }
+
+    [Theory]
+    [InlineData(CatalogCase.BlankCode)]
+    [InlineData(CatalogCase.OverlongCode)]
+    [InlineData(CatalogCase.UnknownLevel)]
+    [InlineData(CatalogCase.UnknownSubsystem)]
+    [InlineData(CatalogCase.NullFields)]
+    [InlineData(CatalogCase.DuplicateFields)]
+    [InlineData(CatalogCase.NullCatalog)]
+    [InlineData(CatalogCase.EmptyCatalog)]
+    [InlineData(CatalogCase.DuplicateEvents)]
+    public void CatalogRejectsInvalidDefinitions(CatalogCase catalogCase)
+    {
+        // Arrange
+        var create = InvalidCatalog(catalogCase);
+
+        // Act
+        var exception = Assert.ThrowsAny<ArgumentException>(() => create());
+
+        // Assert
+        Assert.NotNull(exception);
+    }
+
+    [Fact]
+    public void LogFieldDefinitionsExposeTheirRules()
     {
         // Arrange
         var number = LogFieldDefinition.Number("count", 1, 3);
-        var boolean = LogFieldDefinition.Boolean("enabled");
         var closed = LogFieldDefinition.Text("process", "plugin", "engine");
         var token = LogFieldDefinition.Token("name", 4);
 
         // Act
-        var accepted = new[]
+        var rules = new object[]
         {
-            number.Accepts(LogValue.FromInteger(2)),
-            number.Accepts(LogValue.FromInteger(1)),
-            number.Accepts(LogValue.FromInteger(3)),
-            number.Accepts(LogValue.FromInteger(0)),
-            number.Accepts(LogValue.FromInteger(4)),
-            number.Accepts(LogValue.FromText("2")),
-            boolean.Accepts(LogValue.FromBoolean(false)),
-            boolean.Accepts(LogValue.FromInteger(0)),
-            closed.Accepts(LogValue.FromText("engine")),
-            closed.Accepts(LogValue.FromText("other")),
-            closed.Accepts(LogValue.FromInteger(1)),
-            token.Accepts(LogValue.FromText("a_b-c.d")),
-            token.Accepts(LogValue.FromText("a_b")),
-            token.Accepts(LogValue.FromText("UPPER")),
-            token.Accepts(LogValue.FromText("abcdefgh")),
-            token.Accepts(LogValue.FromBoolean(true)),
+            number.Name,
+            number.Kind,
+            number.Minimum,
+            number.Maximum,
+            closed.AllowedValues.Count,
+            token.MaxLength,
         };
 
         // Assert
-        Assert.Equal(
-            [true, true, true, false, false, false, true, false, true, false, false, false, true, false, false, false],
-            accepted);
-        Assert.Equal("count", number.Name);
-        Assert.Equal(LogValueKind.Number, number.Kind);
-        Assert.Equal(1, number.Minimum);
-        Assert.Equal(3, number.Maximum);
-        Assert.Equal(2, closed.AllowedValues.Count);
-        Assert.Equal(4, token.MaxLength);
-        Assert.Throws<ArgumentException>(() => LogFieldDefinition.Number("Bad"));
-        Assert.Throws<ArgumentException>(() => LogFieldDefinition.Number(string.Empty));
-        Assert.Throws<ArgumentOutOfRangeException>(() => LogFieldDefinition.Number("count", 2, 1));
-        Assert.Throws<ArgumentException>(() => LogFieldDefinition.Boolean("1bad"));
-        Assert.Throws<ArgumentNullException>(() => LogFieldDefinition.Text("text", null!));
-        Assert.Throws<ArgumentException>(() => LogFieldDefinition.Text("text"));
-        Assert.Throws<ArgumentException>(() => LogFieldDefinition.Text("text", string.Empty));
-        Assert.Throws<ArgumentException>(
-            () => LogFieldDefinition.Text("text", new string('a', 401)));
-        Assert.Throws<ArgumentOutOfRangeException>(() => LogFieldDefinition.Token("token", 0));
-        Assert.Throws<ArgumentOutOfRangeException>(() => LogFieldDefinition.Token("token", 401));
+        Assert.Equal(["count", LogValueKind.Number, 1L, 3L, 2, 4], rules);
+    }
+
+    [Theory]
+    [InlineData(FieldValueCase.NumberBelowMinimum, false)]
+    [InlineData(FieldValueCase.NumberAtMinimum, true)]
+    [InlineData(FieldValueCase.NumberAtMaximum, true)]
+    [InlineData(FieldValueCase.NumberAboveMaximum, false)]
+    [InlineData(FieldValueCase.NumberAsText, false)]
+    [InlineData(FieldValueCase.BooleanFalse, true)]
+    [InlineData(FieldValueCase.BooleanAsNumber, false)]
+    [InlineData(FieldValueCase.ClosedAllowed, true)]
+    [InlineData(FieldValueCase.ClosedUnknown, false)]
+    [InlineData(FieldValueCase.ClosedAsNumber, false)]
+    [InlineData(FieldValueCase.TokenSymbols, true)]
+    [InlineData(FieldValueCase.TokenUppercase, false)]
+    [InlineData(FieldValueCase.TokenOverlong, false)]
+    [InlineData(FieldValueCase.TokenAsBoolean, false)]
+    public void LogFieldDefinitionAppliesItsTypeAndDomain(FieldValueCase valueCase, bool expected)
+    {
+        // Arrange
+        var (rule, value) = FieldValueProbe(valueCase);
+
+        // Act
+        var accepted = rule.Accepts(value);
+
+        // Assert
+        Assert.Equal(expected, accepted);
+    }
+
+    [Theory]
+    [InlineData(FieldRuleCase.NumberUppercaseName)]
+    [InlineData(FieldRuleCase.NumberEmptyName)]
+    [InlineData(FieldRuleCase.NumberReversedRange)]
+    [InlineData(FieldRuleCase.BooleanInvalidName)]
+    [InlineData(FieldRuleCase.TextNullValues)]
+    [InlineData(FieldRuleCase.TextNoValues)]
+    [InlineData(FieldRuleCase.TextEmptyValue)]
+    [InlineData(FieldRuleCase.TextOverlongValue)]
+    [InlineData(FieldRuleCase.TokenZeroLength)]
+    [InlineData(FieldRuleCase.TokenOverlongLength)]
+    public void LogFieldDefinitionFactoriesRejectInvalidRules(FieldRuleCase ruleCase)
+    {
+        // Arrange
+        var create = InvalidFieldRule(ruleCase);
+
+        // Act
+        var exception = Assert.ThrowsAny<ArgumentException>(() => create());
+
+        // Assert
+        Assert.NotNull(exception);
     }
 
     [Fact]
@@ -500,6 +638,21 @@ public sealed class LoggingCoreTests
     }
 
     [Fact]
+    public void RecordSizingRejectsAnUnknownAttributeKind()
+    {
+        // Arrange
+        var record = LoggingFixtures.Record(
+            attributes: LogFields.From(("count", InvalidLogValue.Value)));
+
+        // Act
+        var exception = Assert.Throws<ArgumentOutOfRangeException>(
+            () => LogRecordSizing.WireBytes(record));
+
+        // Assert
+        Assert.Equal("value", exception.ParamName);
+    }
+
+    [Fact]
     public void RecordJsonUsesTheVersionOneFieldContract()
     {
         // Arrange
@@ -516,7 +669,7 @@ public sealed class LoggingCoreTests
             "^2026-01-02T03:04:05\\.123456Z$",
             root.GetProperty("ts").GetString()!);
         Assert.Equal(42, root.GetProperty("seq").GetInt64());
-        Assert.Equal("9f2c1d7a4b6e8c01", root.GetProperty("inst").GetString());
+        Assert.Equal("9f2c1d7a4b6e8c019f2c1d7a4b6e8c01", root.GetProperty("inst").GetString());
         Assert.Equal("engine", root.GetProperty("proc").GetString());
         Assert.Equal("0.8.23", root.GetProperty("build").GetString());
         Assert.Equal("info", root.GetProperty("lvl").GetString());
@@ -635,49 +788,433 @@ public sealed class LoggingCoreTests
     }
 
     [Fact]
-    public void PipelineOptionsValidateEveryBudget()
+    public void PipelineOptionsAcceptsAValidBudgetConfiguration()
     {
         // Arrange
-        var valid = new LogPipelineOptions
-        {
-            Instance = "9f2c1d7a4b6e8c01",
-            Build = "0.8.23",
-            Process = LogProcess.Cli,
-            MinimumLevel = LogLevel.Trace,
-            BatchMaxRecords = 8,
-            BatchMaxPayloadBytes = 4_096,
-            SinkRetryAttempts = 2,
-            SinkRetryDelay = TimeSpan.FromMilliseconds(1),
-            DrainTimeout = TimeSpan.FromMilliseconds(5),
-        };
+        var options = ValidPipelineOptions();
 
         // Act
-        valid.Validate();
+        options.Validate();
 
         // Assert
-        Assert.Throws<ArgumentException>(() => (valid with { Instance = "" }).Validate());
-        Assert.Throws<ArgumentException>(() => (valid with { Build = "" }).Validate());
-        Assert.Throws<ArgumentOutOfRangeException>(() => (valid with { Process = (LogProcess)99 }).Validate());
-        Assert.Throws<ArgumentOutOfRangeException>(() => (valid with { MinimumLevel = (LogLevel)99 }).Validate());
-        Assert.Throws<ArgumentOutOfRangeException>(() => (valid with { BatchMaxRecords = 0 }).Validate());
-        Assert.Throws<ArgumentOutOfRangeException>(() => (valid with { BatchMaxRecords = 65 }).Validate());
-        Assert.Throws<ArgumentOutOfRangeException>(() => (valid with { BatchMaxPayloadBytes = 2_047 }).Validate());
-        Assert.Throws<ArgumentOutOfRangeException>(() => (valid with { BatchMaxPayloadBytes = 65_533 }).Validate());
-        Assert.Throws<ArgumentOutOfRangeException>(() => (valid with { SinkRetryAttempts = 0 }).Validate());
-        Assert.Throws<ArgumentOutOfRangeException>(() => (valid with { SinkRetryDelay = TimeSpan.Zero }).Validate());
-        Assert.Throws<ArgumentOutOfRangeException>(() => (valid with { DrainTimeout = TimeSpan.Zero }).Validate());
-        Assert.Throws<ArgumentOutOfRangeException>(
-            () => (valid with
-            {
-                SinkRetryAttempts = 21,
-                SinkRetryDelay = TimeSpan.FromMilliseconds(50),
-            }).Validate());
-        Assert.Throws<ArgumentOutOfRangeException>(
-            () => (valid with { SinkRetryDelay = TimeSpan.FromSeconds(2) }).Validate());
-        (valid with
+        Assert.Equal(32, options.Instance.Length);
+        Assert.Equal("0.8.23", options.Build);
+    }
+
+    [Fact]
+    public void PipelineOptionsGenerateOpaqueInstanceIdentifiers()
+    {
+        // Act
+        var first = LogPipelineOptions.NewInstanceId();
+        var second = LogPipelineOptions.NewInstanceId();
+
+        // Assert
+        Assert.Matches("\\A[0-9a-f]{32}\\z", first);
+        Assert.Matches("\\A[0-9a-f]{32}\\z", second);
+        Assert.NotEqual(first, second);
+    }
+
+    [Theory]
+    [InlineData(OptionsCase.BlankInstance)]
+    [InlineData(OptionsCase.ShortInstance)]
+    [InlineData(OptionsCase.UppercaseInstance)]
+    [InlineData(OptionsCase.NewlineInstance)]
+    [InlineData(OptionsCase.PathInstance)]
+    [InlineData(OptionsCase.BlankBuild)]
+    [InlineData(OptionsCase.PathBuild)]
+    [InlineData(OptionsCase.NewlineBuild)]
+    [InlineData(OptionsCase.TruncatedVersion)]
+    [InlineData(OptionsCase.LeadingZeroVersion)]
+    [InlineData(OptionsCase.EmptyPrerelease)]
+    [InlineData(OptionsCase.UnknownProcess)]
+    [InlineData(OptionsCase.UnknownMinimumLevel)]
+    [InlineData(OptionsCase.ZeroBatchRecords)]
+    [InlineData(OptionsCase.OverlargeBatchRecords)]
+    [InlineData(OptionsCase.SmallBatchPayload)]
+    [InlineData(OptionsCase.OverlargeBatchPayload)]
+    [InlineData(OptionsCase.ZeroRetryAttempts)]
+    [InlineData(OptionsCase.ZeroRetryDelay)]
+    [InlineData(OptionsCase.ZeroRetryBudget)]
+    [InlineData(OptionsCase.OverlargeRetryBudget)]
+    [InlineData(OptionsCase.RetryDelayEqualsBudget)]
+    [InlineData(OptionsCase.ZeroDrainTimeout)]
+    [InlineData(OptionsCase.OverlargeDrainTimeout)]
+    public void PipelineOptionsRejectInvalidBudgetConfiguration(OptionsCase optionsCase)
+    {
+        // Arrange
+        var options = InvalidPipelineOptions(optionsCase);
+
+        // Act
+        var exception = Assert.ThrowsAny<ArgumentException>(() => options.Validate());
+
+        // Assert
+        Assert.NotNull(exception);
+    }
+
+    [Fact]
+    public void LogFlushExceptionCarriesMessagesAndInnerExceptions()
+    {
+        // Arrange
+        var inner = new IOException("sink failure");
+
+        // Act
+        var exception = new LogFlushException("flush failed", inner);
+
+        // Assert
+        Assert.Equal("flush failed", exception.Message);
+        Assert.Same(inner, exception.InnerException);
+        Assert.Equal("flush failed", new LogFlushException("flush failed").Message);
+        Assert.Equal(
+            "the logging pipeline could not complete a sink flush",
+            new LogFlushException().Message);
+    }
+
+    public enum OperationContextCase
+    {
+        NullTrace,
+        UppercaseTrace,
+        AllZeroTrace,
+        NullSpan,
+        UppercaseSpan,
+        AllZeroSpan,
+        ShortParent,
+        ShortWorkspace,
+        AllZeroTask,
+        UppercaseSession,
+        TrailingNewlineTrace,
+        TrailingNewlineSpan,
+        TrailingNewlineParent,
+        TrailingNewlineWorkspace,
+        TrailingNewlineTask,
+        TrailingNewlineSession,
+    }
+
+    public enum EventSpecCase
+    {
+        BlankCode,
+        OverlongCode,
+        UnknownLevel,
+        UnknownOutcome,
+        NegativeDuration,
+        ZeroAttempt,
+        EmptyErrorCode,
+        OverlongErrorCode,
+    }
+
+    public enum CatalogCase
+    {
+        BlankCode,
+        OverlongCode,
+        UnknownLevel,
+        UnknownSubsystem,
+        NullFields,
+        DuplicateFields,
+        NullCatalog,
+        EmptyCatalog,
+        DuplicateEvents,
+    }
+
+    public enum FieldValueCase
+    {
+        NumberBelowMinimum,
+        NumberAtMinimum,
+        NumberAtMaximum,
+        NumberAboveMaximum,
+        NumberAsText,
+        BooleanFalse,
+        BooleanAsNumber,
+        ClosedAllowed,
+        ClosedUnknown,
+        ClosedAsNumber,
+        TokenSymbols,
+        TokenUppercase,
+        TokenOverlong,
+        TokenAsBoolean,
+    }
+
+    public enum FieldRuleCase
+    {
+        NumberUppercaseName,
+        NumberEmptyName,
+        NumberReversedRange,
+        BooleanInvalidName,
+        TextNullValues,
+        TextNoValues,
+        TextEmptyValue,
+        TextOverlongValue,
+        TokenZeroLength,
+        TokenOverlongLength,
+    }
+
+    public enum OptionsCase
+    {
+        BlankInstance,
+        ShortInstance,
+        UppercaseInstance,
+        NewlineInstance,
+        PathInstance,
+        BlankBuild,
+        PathBuild,
+        NewlineBuild,
+        TruncatedVersion,
+        LeadingZeroVersion,
+        EmptyPrerelease,
+        UnknownProcess,
+        UnknownMinimumLevel,
+        ZeroBatchRecords,
+        OverlargeBatchRecords,
+        SmallBatchPayload,
+        OverlargeBatchPayload,
+        ZeroRetryAttempts,
+        ZeroRetryDelay,
+        ZeroRetryBudget,
+        OverlargeRetryBudget,
+        RetryDelayEqualsBudget,
+        ZeroDrainTimeout,
+        OverlargeDrainTimeout,
+    }
+
+    private static Func<object?> InvalidContext(OperationContextCase contextCase)
+    {
+        const string trace = "0123456789abcdef0123456789abcdef";
+        const string span = "0123456789abcdef";
+        const string zeros = "00000000000000000000000000000000";
+        return contextCase switch
         {
-            SinkRetryAttempts = 20,
-            SinkRetryDelay = TimeSpan.FromMilliseconds(50),
-        }).Validate();
+            OperationContextCase.NullTrace => () => new OperationContext(null!, span),
+            OperationContextCase.UppercaseTrace =>
+                () => new OperationContext(trace.ToUpperInvariant(), span),
+            OperationContextCase.AllZeroTrace => () => new OperationContext(zeros, span),
+            OperationContextCase.NullSpan => () => new OperationContext(trace, null!),
+            OperationContextCase.UppercaseSpan =>
+                () => new OperationContext(trace, span.ToUpperInvariant()),
+            OperationContextCase.AllZeroSpan =>
+                () => new OperationContext(trace, "0000000000000000"),
+            OperationContextCase.ShortParent => () => new OperationContext(trace, span, "short"),
+            OperationContextCase.ShortWorkspace =>
+                () => new OperationContext(trace, span, workspaceRef: "short"),
+            OperationContextCase.AllZeroTask =>
+                () => new OperationContext(trace, span, taskRef: zeros),
+            OperationContextCase.UppercaseSession =>
+                () => new OperationContext(trace, span, sessionRef: "ABC"),
+            OperationContextCase.TrailingNewlineTrace =>
+                () => new OperationContext(trace + "\n", span),
+            OperationContextCase.TrailingNewlineSpan =>
+                () => new OperationContext(trace, span + "\n"),
+            OperationContextCase.TrailingNewlineParent =>
+                () => new OperationContext(trace, span, "fedcba9876543210\n"),
+            OperationContextCase.TrailingNewlineWorkspace =>
+                () => new OperationContext(trace, span, workspaceRef: trace + "\n"),
+            OperationContextCase.TrailingNewlineTask =>
+                () => new OperationContext(trace, span, taskRef: trace + "\n"),
+            OperationContextCase.TrailingNewlineSession =>
+                () => new OperationContext(trace, span, sessionRef: trace + "\n"),
+            _ => throw new ArgumentOutOfRangeException(nameof(contextCase)),
+        };
+    }
+
+    private static Func<object?> InvalidSpec(EventSpecCase specCase)
+    {
+        return specCase switch
+        {
+            EventSpecCase.BlankCode => () => new LogEventSpec(" ", LogLevel.Info),
+            EventSpecCase.OverlongCode => () => new LogEventSpec(new string('a', 121), LogLevel.Info),
+            EventSpecCase.UnknownLevel =>
+                () => new LogEventSpec("logging.pipeline.flush", (LogLevel)99),
+            EventSpecCase.UnknownOutcome =>
+                () => new LogEventSpec("logging.pipeline.flush", LogLevel.Info, (LogOutcome)99),
+            EventSpecCase.NegativeDuration => () => new LogEventSpec(
+                "logging.pipeline.flush",
+                LogLevel.Info,
+                durationMicroseconds: -1),
+            EventSpecCase.ZeroAttempt =>
+                () => new LogEventSpec("logging.pipeline.flush", LogLevel.Info, attempt: 0),
+            EventSpecCase.EmptyErrorCode => () => new LogEventSpec(
+                "logging.pipeline.flush",
+                LogLevel.Info,
+                errorCode: string.Empty),
+            EventSpecCase.OverlongErrorCode => () => new LogEventSpec(
+                "logging.pipeline.flush",
+                LogLevel.Info,
+                errorCode: new string('e', 65)),
+            _ => throw new ArgumentOutOfRangeException(nameof(specCase)),
+        };
+    }
+
+    private static Func<object?> InvalidCatalog(CatalogCase catalogCase)
+    {
+        static LogEventDefinition Definition() => new(
+            "logging.pipeline.flush",
+            LogLevel.Debug,
+            LogSubsystem.Logging,
+            [LogFieldDefinition.Number("count", 0)]);
+
+        return catalogCase switch
+        {
+            CatalogCase.BlankCode =>
+                () => new LogEventDefinition(" ", LogLevel.Info, LogSubsystem.Logging, []),
+            CatalogCase.OverlongCode => () => new LogEventDefinition(
+                new string('e', 121),
+                LogLevel.Info,
+                LogSubsystem.Logging,
+                []),
+            CatalogCase.UnknownLevel => () => new LogEventDefinition(
+                "event",
+                (LogLevel)99,
+                LogSubsystem.Logging,
+                []),
+            CatalogCase.UnknownSubsystem => () => new LogEventDefinition(
+                "event",
+                LogLevel.Info,
+                (LogSubsystem)99,
+                []),
+            CatalogCase.NullFields => () => new LogEventDefinition(
+                "event",
+                LogLevel.Info,
+                LogSubsystem.Logging,
+                null!),
+            CatalogCase.DuplicateFields => () => new LogEventDefinition(
+                "event",
+                LogLevel.Info,
+                LogSubsystem.Logging,
+                [LogFieldDefinition.Number("count"), LogFieldDefinition.Boolean("count")]),
+            CatalogCase.NullCatalog => () => new LogCatalog(null!),
+            CatalogCase.EmptyCatalog => () => new LogCatalog([]),
+            CatalogCase.DuplicateEvents => () => new LogCatalog([Definition(), Definition()]),
+            _ => throw new ArgumentOutOfRangeException(nameof(catalogCase)),
+        };
+    }
+
+    private static (LogFieldDefinition Rule, LogValue Value) FieldValueProbe(
+        FieldValueCase valueCase)
+    {
+        return valueCase switch
+        {
+            FieldValueCase.NumberBelowMinimum => (
+                LogFieldDefinition.Number("count", 1, 3),
+                LogValue.FromInteger(0)),
+            FieldValueCase.NumberAtMinimum => (
+                LogFieldDefinition.Number("count", 1, 3),
+                LogValue.FromInteger(1)),
+            FieldValueCase.NumberAtMaximum => (
+                LogFieldDefinition.Number("count", 1, 3),
+                LogValue.FromInteger(3)),
+            FieldValueCase.NumberAboveMaximum => (
+                LogFieldDefinition.Number("count", 1, 3),
+                LogValue.FromInteger(4)),
+            FieldValueCase.NumberAsText => (
+                LogFieldDefinition.Number("count", 1, 3),
+                LogValue.FromText("2")),
+            FieldValueCase.BooleanFalse => (
+                LogFieldDefinition.Boolean("enabled"),
+                LogValue.FromBoolean(false)),
+            FieldValueCase.BooleanAsNumber => (
+                LogFieldDefinition.Boolean("enabled"),
+                LogValue.FromInteger(0)),
+            FieldValueCase.ClosedAllowed => (
+                LogFieldDefinition.Text("process", "plugin", "engine"),
+                LogValue.FromText("engine")),
+            FieldValueCase.ClosedUnknown => (
+                LogFieldDefinition.Text("process", "plugin", "engine"),
+                LogValue.FromText("other")),
+            FieldValueCase.ClosedAsNumber => (
+                LogFieldDefinition.Text("process", "plugin", "engine"),
+                LogValue.FromInteger(1)),
+            FieldValueCase.TokenSymbols => (
+                LogFieldDefinition.Token("name", 7),
+                LogValue.FromText("a_b-c.d")),
+            FieldValueCase.TokenUppercase => (
+                LogFieldDefinition.Token("name", 4),
+                LogValue.FromText("UPPER")),
+            FieldValueCase.TokenOverlong => (
+                LogFieldDefinition.Token("name", 4),
+                LogValue.FromText("abcdefgh")),
+            FieldValueCase.TokenAsBoolean => (
+                LogFieldDefinition.Token("name", 4),
+                LogValue.FromBoolean(true)),
+            _ => throw new ArgumentOutOfRangeException(nameof(valueCase)),
+        };
+    }
+
+    private static Func<object?> InvalidFieldRule(FieldRuleCase ruleCase)
+    {
+        return ruleCase switch
+        {
+            FieldRuleCase.NumberUppercaseName => () => LogFieldDefinition.Number("Bad"),
+            FieldRuleCase.NumberEmptyName => () => LogFieldDefinition.Number(string.Empty),
+            FieldRuleCase.NumberReversedRange => () => LogFieldDefinition.Number("count", 2, 1),
+            FieldRuleCase.BooleanInvalidName => () => LogFieldDefinition.Boolean("1bad"),
+            FieldRuleCase.TextNullValues => () => LogFieldDefinition.Text("text", null!),
+            FieldRuleCase.TextNoValues => () => LogFieldDefinition.Text("text"),
+            FieldRuleCase.TextEmptyValue => () => LogFieldDefinition.Text("text", string.Empty),
+            FieldRuleCase.TextOverlongValue =>
+                () => LogFieldDefinition.Text("text", new string('a', 401)),
+            FieldRuleCase.TokenZeroLength => () => LogFieldDefinition.Token("token", 0),
+            FieldRuleCase.TokenOverlongLength => () => LogFieldDefinition.Token("token", 401),
+            _ => throw new ArgumentOutOfRangeException(nameof(ruleCase)),
+        };
+    }
+
+    private static LogPipelineOptions ValidPipelineOptions() => new()
+    {
+        Instance = "9f2c1d7a4b6e8c019f2c1d7a4b6e8c01",
+        Build = "0.8.23",
+        Process = LogProcess.Cli,
+        MinimumLevel = LogLevel.Trace,
+        BatchMaxRecords = 8,
+        BatchMaxPayloadBytes = 4_096,
+        SinkRetryAttempts = 2,
+        SinkRetryDelay = TimeSpan.FromMilliseconds(1),
+        SinkRetryBudget = TimeSpan.FromMilliseconds(100),
+        DrainTimeout = TimeSpan.FromMilliseconds(5),
+    };
+
+    private static LogPipelineOptions InvalidPipelineOptions(OptionsCase optionsCase)
+    {
+        var valid = ValidPipelineOptions();
+        return optionsCase switch
+        {
+            OptionsCase.BlankInstance => valid with { Instance = "" },
+            OptionsCase.ShortInstance => valid with { Instance = "9f2c1d7a4b6e8c01" },
+            OptionsCase.UppercaseInstance => valid with
+            {
+                Instance = "9F2C1D7A4B6E8C019F2C1D7A4B6E8C01",
+            },
+            OptionsCase.NewlineInstance => valid with
+            {
+                Instance = "9f2c1d7a4b6e8c019f2c1d7a4b6e8c01\n",
+            },
+            OptionsCase.PathInstance => valid with { Instance = "/tmp/instance" },
+            OptionsCase.BlankBuild => valid with { Build = "" },
+            OptionsCase.PathBuild => valid with { Build = "/usr/bin/build" },
+            OptionsCase.NewlineBuild => valid with { Build = "1.2.3\n" },
+            OptionsCase.TruncatedVersion => valid with { Build = "1.2" },
+            OptionsCase.LeadingZeroVersion => valid with { Build = "01.2.3" },
+            OptionsCase.EmptyPrerelease => valid with { Build = "1.2.3-" },
+            OptionsCase.UnknownProcess => valid with { Process = (LogProcess)99 },
+            OptionsCase.UnknownMinimumLevel => valid with { MinimumLevel = (LogLevel)99 },
+            OptionsCase.ZeroBatchRecords => valid with { BatchMaxRecords = 0 },
+            OptionsCase.OverlargeBatchRecords => valid with { BatchMaxRecords = 65 },
+            OptionsCase.SmallBatchPayload => valid with { BatchMaxPayloadBytes = 2_047 },
+            OptionsCase.OverlargeBatchPayload => valid with { BatchMaxPayloadBytes = 65_533 },
+            OptionsCase.ZeroRetryAttempts => valid with { SinkRetryAttempts = 0 },
+            OptionsCase.ZeroRetryDelay => valid with { SinkRetryDelay = TimeSpan.Zero },
+            OptionsCase.ZeroRetryBudget => valid with { SinkRetryBudget = TimeSpan.Zero },
+            OptionsCase.OverlargeRetryBudget => valid with
+            {
+                SinkRetryBudget = TimeSpan.FromSeconds(2),
+            },
+            OptionsCase.RetryDelayEqualsBudget => valid with
+            {
+                SinkRetryDelay = TimeSpan.FromMilliseconds(100),
+                SinkRetryBudget = TimeSpan.FromMilliseconds(100),
+            },
+            OptionsCase.ZeroDrainTimeout => valid with { DrainTimeout = TimeSpan.Zero },
+            OptionsCase.OverlargeDrainTimeout => valid with
+            {
+                DrainTimeout = TimeSpan.FromSeconds(6),
+            },
+            _ => throw new ArgumentOutOfRangeException(nameof(optionsCase)),
+        };
     }
 }

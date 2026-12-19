@@ -238,7 +238,8 @@ public sealed record LogEventDefinition
         LogLevel defaultLevel,
         LogSubsystem subsystem,
         IEnumerable<LogFieldDefinition> fields,
-        IEnumerable<string>? allowedErrors = null)
+        IEnumerable<string>? allowedErrors = null,
+        IEnumerable<LogOutcome>? allowedOutcomes = null)
     {
         if (string.IsNullOrWhiteSpace(code) || code.Length > 120)
         {
@@ -271,6 +272,7 @@ public sealed record LogEventDefinition
         FieldRules = map.ToFrozenDictionary(StringComparer.Ordinal);
         AllowedFields = map.Keys.ToFrozenSet(StringComparer.Ordinal);
         AllowedErrors = (allowedErrors ?? []).ToFrozenSet(StringComparer.Ordinal);
+        AllowedOutcomes = (allowedOutcomes ?? []).ToFrozenSet();
     }
 
     public string Code { get; }
@@ -284,6 +286,20 @@ public sealed record LogEventDefinition
     public IReadOnlySet<string> AllowedFields { get; }
 
     public IReadOnlySet<string> AllowedErrors { get; }
+
+    /// <summary>
+    /// Outcomes the catalog permits for this event. An empty set means the event
+    /// does not restrict the outcome; a non-empty set is a closed domain.
+    /// </summary>
+    public IReadOnlySet<LogOutcome> AllowedOutcomes { get; }
+
+    /// <summary>True when the catalog permits this outcome, including null.</summary>
+    public bool AllowsOutcome(LogOutcome? outcome)
+    {
+        return AllowedOutcomes.Count == 0
+            || outcome is null
+            || AllowedOutcomes.Contains(outcome.Value);
+    }
 
     /// <summary>Name, type, and domain validation for one attribute map.</summary>
     public bool AcceptsFields(LogFields fields)
@@ -339,6 +355,9 @@ public sealed class LogCatalog
         return definitions.TryGetValue(code, out definition!);
     }
 
+    /// <summary>Immutable snapshot of every event definition in the catalog.</summary>
+    public IReadOnlyCollection<LogEventDefinition> Definitions => definitions.Values;
+
     /// <summary>The minimal catalog for pipeline lifecycle events.</summary>
     public static LogCatalog CreateCore()
     {
@@ -373,6 +392,7 @@ public sealed class LogCatalog
                         "queue_full",
                         "queue_contention",
                         "sink_failure",
+                        "sink_timeout",
                         "stopped",
                         "shutdown_abandoned"),
                     LogFieldDefinition.Text("level", "trace", "debug", "info", "warn", "error", "fatal"),
@@ -391,6 +411,7 @@ public sealed class LogCatalog
                         "queue_full",
                         "queue_contention",
                         "sink_failure",
+                        "sink_timeout",
                         "stopped",
                         "shutdown_abandoned"),
                     LogFieldDefinition.Text("level", "trace", "debug", "info", "warn", "error", "fatal"),

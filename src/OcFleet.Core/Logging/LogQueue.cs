@@ -99,9 +99,10 @@ public sealed record LogQueueSnapshot(
     bool Closed);
 
 /// <summary>
-/// Everything a closing queue still owns: queued records plus the one batch a
-/// consumer may have drained but not settled. Levels are enough to account the
-/// records as dropped without retaining their payloads during shutdown.
+/// Records still queued at the shutdown cutoff. A batch a consumer already
+/// drained stays owned by that consumer: it is delivered or accounted by the
+/// sink path, never permanently dropped by the queue, so a batch cannot be
+/// counted as both abandoned and delivered.
 /// </summary>
 public sealed record LogQueueRemainder(IReadOnlyList<LogLevel> Levels)
 {
@@ -125,11 +126,12 @@ public interface ILogQueue
     LogBatch DequeueBatch(LogBatchLimits limits);
 
     /// <summary>
-    /// Releases the capacity and accounting for a batch whose append succeeded
-    /// or was permanently dropped. A batch drained by a consumer counts as
-    /// in-flight until it is settled.
+    /// Claims a batch whose append succeeded or was permanently dropped,
+    /// releasing its in-flight accounting. Returns true only for the single
+    /// caller that won the claim; a settlement after shutdown abandonment loses
+    /// the claim so settlement and abandonment can never count the same batch.
     /// </summary>
-    void Settle(LogBatch batch);
+    bool Settle(LogBatch batch);
 
     LogQueueSnapshot Snapshot();
 
@@ -137,8 +139,9 @@ public interface ILogQueue
     void Close();
 
     /// <summary>
-    /// Drains every queued and in-flight record after the shutdown cutoff. The
-    /// queue remains closed; later settlements are ignored.
+    /// Abandons every still-queued record after the shutdown cutoff. In-flight
+    /// batches are left to their consumer and any later settlement loses the
+    /// claim. The queue remains closed.
     /// </summary>
     LogQueueRemainder DrainRemaining();
 }

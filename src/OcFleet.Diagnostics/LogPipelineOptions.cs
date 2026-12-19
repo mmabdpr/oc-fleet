@@ -1,14 +1,31 @@
+using System.Text.RegularExpressions;
 using OcFleet.Core.Logging;
 
 namespace OcFleet.Diagnostics;
 
-/// <summary>Immutable pipeline configuration. Validate is called once by the composition root.</summary>
+/// <summary>
+/// Immutable pipeline configuration. Validate is called once by the composition
+/// root. Producer identity and build metadata are strict, opaque wire values:
+/// instance identifiers are generated 32-character lowercase hex values and
+/// build strings are semantic versions, so a path, credential, or free text can
+/// never reach the default sink through configuration.
+/// </summary>
 public sealed record LogPipelineOptions
 {
+    private static readonly Regex InstancePattern = new(
+        @"\A[0-9a-f]{32}\z",
+        RegexOptions.CultureInvariant);
+
+    private static readonly Regex BuildPattern = new(
+        @"\A(?:0|[1-9][0-9]{0,3})\.(?:0|[1-9][0-9]{0,3})\.(?:0|[1-9][0-9]{0,3})(?:-[0-9A-Za-z][0-9A-Za-z.-]{0,31})?(?:\+[0-9A-Za-z][0-9A-Za-z.-]{0,31})?\z",
+        RegexOptions.CultureInvariant);
+
+    /// <summary>Opaque installation instance identifier.</summary>
     public string Instance { get; init; } = string.Empty;
 
     public LogProcess Process { get; init; } = LogProcess.Engine;
 
+    /// <summary>Product semantic version, for example 1.4.0 or 1.4.0-rc.1.</summary>
     public string Build { get; init; } = string.Empty;
 
     public LogLevel MinimumLevel { get; init; } = LogLevel.Debug;
@@ -21,18 +38,34 @@ public sealed record LogPipelineOptions
 
     public TimeSpan SinkRetryDelay { get; init; } = TimeSpan.FromMilliseconds(50);
 
+    /// <summary>
+    /// Elapsed-time ceiling for one batch, covering sink calls and retry delays.
+    /// A batch that cannot complete inside the budget is dropped as a timeout.
+    /// </summary>
+    public TimeSpan SinkRetryBudget { get; init; } = TimeSpan.FromSeconds(1);
+
     public TimeSpan DrainTimeout { get; init; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>Creates a new opaque installation identifier for fresh installs.</summary>
+    public static string NewInstanceId() => Guid.NewGuid().ToString("n");
 
     public void Validate()
     {
-        if (string.IsNullOrWhiteSpace(Instance) || Instance.Length > 64)
+        if (Instance is null || Instance.Length != 32 || !InstancePattern.IsMatch(Instance))
         {
-            throw new ArgumentException("instance must be a non-empty opaque identifier", nameof(Instance));
+            throw new ArgumentException(
+                "instance must be a generated 32-character lowercase hexadecimal identifier",
+                nameof(Instance));
         }
 
-        if (string.IsNullOrWhiteSpace(Build) || Build.Length > 64)
+        if (Build is null
+            || Build.Length == 0
+            || Build.Length > 64
+            || !BuildPattern.IsMatch(Build))
         {
-            throw new ArgumentException("build must be a non-empty product version", nameof(Build));
+            throw new ArgumentException(
+                "build must be a semantic version such as 1.4.0 or 1.4.0-rc.1",
+                nameof(Build));
         }
 
         if (!Enum.IsDefined(Process))
@@ -66,16 +99,26 @@ public sealed record LogPipelineOptions
             throw new ArgumentOutOfRangeException(nameof(SinkRetryDelay));
         }
 
-        if (SinkRetryDelay * SinkRetryAttempts > TimeSpan.FromSeconds(1))
+        if (SinkRetryBudget <= TimeSpan.Zero
+            || SinkRetryBudget > TimeSpan.FromSeconds(1))
         {
             throw new ArgumentOutOfRangeException(
-                nameof(SinkRetryAttempts),
-                "the total sink retry budget must not exceed one second");
+                nameof(SinkRetryBudget),
+                "the sink retry budget must be positive and must not exceed one second");
         }
 
-        if (DrainTimeout <= TimeSpan.Zero)
+        if (SinkRetryDelay >= SinkRetryBudget)
         {
-            throw new ArgumentOutOfRangeException(nameof(DrainTimeout));
+            throw new ArgumentOutOfRangeException(
+                nameof(SinkRetryDelay),
+                "the sink retry delay must be shorter than the retry budget");
+        }
+
+        if (DrainTimeout <= TimeSpan.Zero || DrainTimeout > TimeSpan.FromSeconds(5))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(DrainTimeout),
+                "the drain timeout must be positive and must not exceed five seconds");
         }
     }
 }

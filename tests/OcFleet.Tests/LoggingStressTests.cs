@@ -163,4 +163,48 @@ public sealed class LoggingStressTests
             Enumerable.Range(1, accepted).Select(sequence => (long)sequence).ToArray(),
             sequences);
     }
+
+    // Test kind: collaboration stress test. The reserved lane drains before a
+    // backlogged normal lane while wire sequence numbers stay assigned in
+    // dispatch order, so a Fatal admitted last is delivered before the queued
+    // lower-severity records without breaking monotonicity.
+    [Fact]
+    public async Task SeverityPriorityDrainsFatalFirstWhileWireSequenceStaysMonotonic()
+    {
+        // Arrange
+        var sink = new TestLogSink
+        {
+            AppendGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
+        };
+        await using var pipeline = LoggingPipelineTests.CreatePipeline(
+            sink,
+            LoggingPipelineTests.Options(drainTimeout: TimeSpan.FromSeconds(2)));
+        var context = LoggingFixtures.Context();
+        pipeline.TryEmit(LoggingPipelineTests.FlushSpec(LogLevel.Info), context);
+        await sink.AppendEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+
+        // Act
+        var admissions = new LogAdmission[10];
+        for (var index = 0; index < admissions.Length; index++)
+        {
+            admissions[index] = pipeline.TryEmit(
+                LoggingPipelineTests.FlushSpec(LogLevel.Info),
+                context);
+        }
+
+        var fatal = pipeline.TryEmit(LoggingPipelineTests.FlushSpec(LogLevel.Fatal), context);
+        sink.AppendGate.TrySetResult();
+        await pipeline.FlushAsync();
+
+        // Assert
+        Assert.All(admissions, admission => Assert.Equal(LogAdmission.Accepted, admission));
+        Assert.Equal(LogAdmission.Accepted, fatal);
+        var records = sink.Snapshot();
+        Assert.Equal(12, records.Count);
+        Assert.Equal(LogLevel.Fatal, records[1].Level);
+        Assert.Equal(LogLevel.Info, records[0].Level);
+        Assert.Equal(
+            Enumerable.Range(1, records.Count).Select(sequence => (long)sequence).ToArray(),
+            records.Select(record => record.Sequence).ToArray());
+    }
 }

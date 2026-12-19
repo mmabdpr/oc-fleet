@@ -78,7 +78,6 @@ public sealed class ArchitectureGuardrailTests
         typeof(ISyncCommandStore),
         typeof(ISyncWriterFactory),
         typeof(ISyncBoardWriter),
-        .. LoggingPorts,
     ];
 
     // Non-store ports a command handler may use to coordinate: the cross-process
@@ -112,6 +111,7 @@ public sealed class ArchitectureGuardrailTests
         // fail for a port that is intentionally declared without an adapter.
         .. QueryPorts.Where(port => port != typeof(ILogQuery)),
         .. CommandPorts,
+        .. LoggingPorts,
         .. CoordinationPorts,
     ];
 
@@ -424,6 +424,33 @@ public sealed class ArchitectureGuardrailTests
         Assert.Empty(violations);
     }
 
+    // Test kind: state-based unit test. Mutation-style probe: a command
+    // handler that takes a logging write port must fail, because logging is a
+    // separate command path and not a board command dependency.
+    [Theory]
+    [InlineData(typeof(DeliberateCommandWithLogWritePort), "ILogWrite")]
+    [InlineData(typeof(DeliberateCommandWithLogSink), "ILogSink")]
+    [InlineData(typeof(DeliberateCommandWithLogQueue), "ILogQueue")]
+    public void GuardrailRejectsACommandHandlerThatDependsOnALoggingWritePort(
+        Type probe,
+        string port)
+    {
+        // Arrange
+        var handler = probe;
+
+        // Act
+        var violations = CommandHandlerViolations(handler);
+
+        // Assert
+        Assert.Contains(
+            $"{probe.Name} command handler depends on {port}, which is a logging write port",
+            violations);
+        Assert.DoesNotContain(
+            $"{probe.Name} command handler depends on {port}, " +
+            "which is not a command or coordination port",
+            violations);
+    }
+
     // Test kind: state-based unit test. Mutation-style probe: the
     // port itself is not a concrete implementer, so a catalog entry with no
     // implementer must be reported instead of passing through
@@ -471,13 +498,19 @@ public sealed class ArchitectureGuardrailTests
     {
         var dependencies = ConstructorDependencies(handler);
         var violations = dependencies
-            .Where(dependency =>
-                !CommandPorts.Contains(dependency)
-                && !CoordinationPorts.Contains(dependency)
-                && !AmbientPorts.Contains(dependency))
+            .Where(LoggingPorts.Contains)
             .Select(dependency =>
                 $"{handler.Name} command handler depends on {dependency.Name}, " +
-                "which is not a command or coordination port")
+                "which is a logging write port")
+            .Concat(dependencies
+                .Where(dependency =>
+                    !CommandPorts.Contains(dependency)
+                    && !CoordinationPorts.Contains(dependency)
+                    && !AmbientPorts.Contains(dependency)
+                    && !LoggingPorts.Contains(dependency))
+                .Select(dependency =>
+                    $"{handler.Name} command handler depends on {dependency.Name}, " +
+                    "which is not a command or coordination port"))
             .ToList();
 
         if (!dependencies.Any(CommandPorts.Contains))
@@ -616,6 +649,23 @@ public sealed class ArchitectureGuardrailTests
     {
         public LogAdmission Emit(LogEventSpec spec, OperationContext context) =>
             write.TryEmit(spec, context);
+    }
+
+    private sealed class DeliberateCommandWithLogWritePort(ILogWrite write)
+    {
+        public LogAdmission Emit(LogEventSpec spec, OperationContext context) =>
+            write.TryEmit(spec, context);
+    }
+
+    private sealed class DeliberateCommandWithLogSink(ILogSink sink)
+    {
+        public ValueTask AppendAsync(ReadOnlyMemory<LogRecord> records, CancellationToken token) =>
+            sink.AppendBatchAsync(records, token);
+    }
+
+    private sealed class DeliberateCommandWithLogQueue(ILogQueue queue)
+    {
+        public LogQueueSnapshot Snapshot() => queue.Snapshot();
     }
 
     private interface IDeliberateUnimplementedPort

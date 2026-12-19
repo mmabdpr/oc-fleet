@@ -80,7 +80,7 @@ public sealed record LogValue
 public sealed record LogFields
 {
     private static readonly Regex FieldName = new(
-        "^[a-z][a-z0-9_]{0,63}$",
+        @"\A[a-z][a-z0-9_]{0,63}\z",
         RegexOptions.CultureInvariant);
 
     private LogFields(IReadOnlyDictionary<string, LogValue> values)
