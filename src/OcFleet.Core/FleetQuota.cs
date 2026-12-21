@@ -335,7 +335,7 @@ public sealed class FleetQuotaProbeCommand(
                     var remaining = (int)Math.Max(1, TotalProbeBudgetMilliseconds - elapsedMilliseconds);
                     var retry = probe.Execute(root, command, remaining);
                     attempts = 2;
-                    final = retry.Report is null && first.Report is not null ? first : retry;
+                    final = SelectFinalAttempt(first, retry);
                 }
             }
         }
@@ -345,6 +345,14 @@ public sealed class FleetQuotaProbeCommand(
         diagnostics.Record(root, new QuotaProbeDiagnostics(plan, attempts));
         return plan;
     }
+
+    private static QuotaProbeExecution SelectFinalAttempt(
+        QuotaProbeExecution first,
+        QuotaProbeExecution retry) =>
+        first.Report is { Models.Count: > 0 }
+        && (retry.Report is null || retry.Report.Models.Count == 0)
+            ? first
+            : retry;
 }
 
 /// <summary>

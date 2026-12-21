@@ -166,6 +166,30 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
         Assert.Equal(["slow window"], primary.Warnings);
     }
 
+    // Test kind: contract test for the external probe JSON adapter's warning
+    // code round-trip for a healthy model.
+    [Fact]
+    public void WarningCodesFromHealthyModelsRoundTripThroughTheProcessAdapter()
+    {
+        // Arrange
+        const string report =
+            """{"models":{"primary":{"status":"ok","warnings":["reset_unparsed_zero_usage"]}}}""";
+        var source = new QuotaProbeProcessSource(
+            new RecordingProcessRunner(new ProcessResult(0, report, string.Empty)));
+
+        // Act
+        var result = source.Execute(_root, ["probe"], 1_000);
+
+        // Assert
+        Assert.NotNull(result.Report);
+        Assert.Null(result.Error);
+        Assert.False(result.TransientFailure);
+        var primary = result.Report!.Models["primary"];
+        Assert.Equal("ok", primary.Status);
+        Assert.Null(primary.Error);
+        Assert.Equal(["reset_unparsed_zero_usage"], primary.Warnings);
+    }
+
     // Test kind: contract test for the external probe process adapter's
     // timeout translation and command forwarding.
     [Fact]
