@@ -403,12 +403,21 @@ internal static class Composition
 ```ts
 // plugin/src/server.ts (excerpt)
 const pluginVersion = loadPluginVersion(nodeEnginePorts.filesystem)
-const loadingLog = createLoadingLog(nodeEnginePorts.filesystem)
+const nodePluginLog = new PluginLog({
+    clock: { now: () => nodeClock.now() },
+    timer: nodeLogTimer,
+    transport: {
+        ingest: async (records, origin, batchRoot) => {
+            const port = engineFor(batchRoot, { ports: nodeEnginePorts, pluginLog: nodePluginLog })
+            if (!port.ingest) return { stored: false, reason: "no_capability" }
+            return await port.ingest(records, origin, batchRoot)
+        },
+    },
+})
 
 const serverDeps: FleetServerDeps = {
-    engine: (projectRoot) => engineFor(projectRoot, { ports: nodeEnginePorts }),
-    loading: loadingLog.append,
-    loadingLogPath: loadingLog.path,
+    engine: (projectRoot) => engineFor(projectRoot, { ports: nodeEnginePorts, pluginLog: nodePluginLog }),
+    pluginLog: nodePluginLog,
     maintenanceLease: createFileMaintenanceLease(nodeEnginePorts.filesystem, nodeClock, (line) => console.warn(line)),
     ids: nodeIds,
     clock: nodeClock,

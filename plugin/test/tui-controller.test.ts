@@ -2289,16 +2289,32 @@ test("withUiActionLogging emits before delegating without mutating the target", 
 
     // Act
     const result = wrapped.run(21)
-    const paused = await wrapped.pause()
 
     // Assert
     assert.equal(result, 42)
-    assert.equal(paused, "paused")
-    assert.deepEqual(emitted, ["run", "pause"])
+    assert.deepEqual(emitted, ["run"])
     assert.deepEqual(calls, ["run:21"])
     assert.equal(wrapped.label, "original")
     assert.equal("missing" in wrapped, false)
     assert.equal(Object.hasOwn(target, "run"), true)
+})
+
+test("withUiActionLogging preserves async results from wrapped actions", async () => {
+    // Arrange
+    const target = {
+        pause: async () => "paused",
+    }
+    const emitted: string[] = []
+    const wrapped = withUiActionLogging(target, { pause: "pause" }, (record) =>
+        emitted.push(record.event === "ui.action.invoke" ? record.attrs.action : record.event),
+    )
+
+    // Act
+    const paused = await wrapped.pause()
+
+    // Assert
+    assert.equal(paused, "paused")
+    assert.deepEqual(emitted, ["pause"])
 })
 
 test("withUiActionLogging preserves thrown errors from the wrapped action", () => {

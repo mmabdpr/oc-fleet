@@ -2643,15 +2643,13 @@ describe("gui board column sorting (collaboration and state-based render tests)"
 // Collaboration tests for GUI logging producers: the board talks to the host
 // logging port, never the legacy call("log") command, and log failures are swallowed.
 describe("gui logging producers (collaboration tests)", () => {
-    it("emits catalog ui events for board view, refresh, action, and swallowed failure", async () => {
+    it("emits catalog ui view and refresh records when the board mounts", async () => {
         // Arrange
         const harness = boardHarness()
-        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+        let mounted: ReturnType<typeof mount> | undefined
         try {
-            await flush()
-
             // Act
-            button(mounted.container, "board.run").click()
+            mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
             await flush()
 
             // Assert
@@ -2671,6 +2669,25 @@ describe("gui logging producers (collaboration tests)", () => {
                     ),
                 ),
             ).toBe(true)
+            expect(harness.calls.some((entry) => entry.method === "log")).toBe(false)
+        } finally {
+            mounted?.dispose()
+        }
+    })
+
+    it("emits a catalog ui action record when board.run is clicked", async () => {
+        // Arrange
+        const harness = boardHarness()
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+        try {
+            await flush()
+            harness.logs.length = 0
+
+            // Act
+            button(mounted.container, "board.run").click()
+            await flush()
+
+            // Assert
             expect(
                 harness.logs.some((entry) =>
                     entry.records.some(
@@ -2684,6 +2701,33 @@ describe("gui logging producers (collaboration tests)", () => {
         }
     })
 
+    it("swallows a rejected log write while board controls keep working", async () => {
+        // Arrange
+        const harness = boardHarness()
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+        try {
+            await flush()
+            harness.logs.length = 0
+
+            // Act
+            button(mounted.container, "board.run").click()
+            await flush()
+
+            // Assert
+            expect(harness.bridge.log).toHaveBeenCalled()
+            expect(harness.calls.some((entry) => entry.method === "tick")).toBe(true)
+            expect(
+                harness.logs.some((entry) =>
+                    entry.records.some(
+                        (record) => record.event === "ui.action.invoke" && record.attrs.action === "run",
+                    ),
+                ),
+            ).toBe(true)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
     it("emits a catalog ui error when a refresh fails", async () => {
         // Arrange
         const harness = createHarness({
@@ -2692,11 +2736,10 @@ describe("gui logging producers (collaboration tests)", () => {
             status: () => Promise.reject(new Error("status down")),
             loop: () => null,
         })
-        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+        let mounted: ReturnType<typeof mount> | undefined
         try {
-            await flush()
-
             // Act
+            mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
             await flush()
 
             // Assert
@@ -2711,7 +2754,7 @@ describe("gui logging producers (collaboration tests)", () => {
                 ),
             ).toBe(true)
         } finally {
-            mounted.dispose()
+            mounted?.dispose()
         }
     })
 })

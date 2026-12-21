@@ -3803,21 +3803,43 @@ describe("TUI small-terminal layout and readability (state-based render tests)",
 // Collaboration tests for TUI logging producers: UI events go through the
 // tui_log RPC path with catalog records and never block or alter UI control flow.
 describe("TUI logging producers (collaboration tests)", () => {
-    it("emits catalog view and action records through tui_log", async () => {
+    it("emits a catalog ui view record through tui_log when the board mounts", async () => {
         // Arrange
         const harness = createHarness()
         wireFullBoard(harness)
         harness.engine.on("tick", () => ({ started: false, reason: "no work" }))
-        const mounted = await mount(harness)
+        let mounted: Awaited<ReturnType<typeof mount>> | undefined
         try {
             // Act
-            await command(harness, "oc-fleet.board.tick").run()
+            mounted = await mount(harness)
             await settle()
 
             // Assert
             const records = harness.engine.tuiLogs.flatMap((entry) => entry.input.records)
             expect(harness.engine.tuiLogs[0]?.options).toEqual({ location: { directory: "/sessions/repo" } })
             expect(records).toContainEqual({ event: "ui.view.open", attrs: { view: "board" } })
+            expect(harness.engine.calls.some((call) => call.method === "log")).toBe(false)
+        } finally {
+            mounted?.dispose()
+        }
+    })
+
+    it("emits a catalog ui action record when the tick command runs", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness)
+        harness.engine.on("tick", () => ({ started: false, reason: "no work" }))
+        const mounted = await mount(harness)
+        try {
+            await settle()
+            harness.engine.tuiLogs.length = 0
+
+            // Act
+            await command(harness, "oc-fleet.board.tick").run()
+            await settle()
+
+            // Assert
+            const records = harness.engine.tuiLogs.flatMap((entry) => entry.input.records)
             expect(records).toContainEqual({ event: "ui.action.invoke", attrs: { action: "tick" } })
             expect(harness.engine.calls.some((call) => call.method === "log")).toBe(false)
         } finally {
@@ -3825,23 +3847,55 @@ describe("TUI logging producers (collaboration tests)", () => {
         }
     })
 
-    it("emits catalog ui errors and keeps UI control working when logging rejects", async () => {
+    it("emits a catalog ui error record when a tick action fails", async () => {
         // Arrange
         const harness = createHarness()
         wireFullBoard(harness)
         harness.engine.on("tick", () => {
             throw new Error("tick down")
         })
-        harness.engine.tui_log = async () => {
-            throw new Error("log down")
-        }
         const mounted = await mount(harness)
         try {
+            await settle()
+
             // Act
             await command(harness, "oc-fleet.board.tick").run()
             await settle()
 
             // Assert
+            const records = harness.engine.tuiLogs.flatMap((entry) => entry.input.records)
+            expect(records).toContainEqual({
+                event: "ui.error",
+                attrs: { operation: "action", code: "failed" },
+            })
+            expect(harness.toasts).toContainEqual({ message: "tick down", variant: "error" })
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("keeps the error toast when tick fails and tui_log rejects", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness)
+        let rejections = 0
+        harness.engine.on("tick", () => {
+            throw new Error("tick down")
+        })
+        harness.engine.tui_log = async () => {
+            rejections += 1
+            throw new Error("log down")
+        }
+        const mounted = await mount(harness)
+        try {
+            await settle()
+
+            // Act
+            await command(harness, "oc-fleet.board.tick").run()
+            await settle()
+
+            // Assert
+            expect(rejections).toBeGreaterThan(0)
             expect(harness.toasts).toContainEqual({ message: "tick down", variant: "error" })
         } finally {
             mounted.dispose()

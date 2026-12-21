@@ -464,7 +464,6 @@ export function Board(props: {
     const call = (method: string, params: Record<string, unknown> = {}, root = props.session.directory) =>
         bridge.call({ root, method, params }) as Promise<{ result: unknown }>
     const logRecords = (root: string, records: readonly UiLogRecord[]) => {
-        if (records.length === 0) return
         // Diagnostics are fire-and-forget; a failed log must never block the board.
         void bridge.log({ root, records }).catch(() => undefined)
     }

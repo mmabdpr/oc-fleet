@@ -1251,39 +1251,40 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
 
     const traceRpc = <T>(method: string, handler: (input: unknown) => Promise<T>) => {
         return async (input: unknown): Promise<T> => {
-            const tombstone =
+            // The legacy log tombstone is side-effect free: it emits no RPC
+            // record and does not read or mutate the project root.
+            if (
                 method === "call" &&
                 typeof input === "object" &&
                 input !== null &&
                 (input as { method?: unknown }).method === "log"
-            const logRoot = tombstone ? "" : logRootFor(input)
+            ) {
+                return await handler(input)
+            }
+            const logRoot = logRootFor(input)
             const started = deps.clock.now()
             try {
                 const result = await handler(input)
-                if (!tombstone) {
-                    emit(
-                        logRoot,
-                        "plugin.rpc.call",
-                        { method: catalogToken(method) },
-                        {
-                            outcome: "ok",
-                            dur_us: Math.max(0, Math.round((deps.clock.now() - started) * 1000)),
-                        },
-                    )
-                }
+                emit(
+                    logRoot,
+                    "plugin.rpc.call",
+                    { method: catalogToken(method) },
+                    {
+                        outcome: "ok",
+                        dur_us: Math.max(0, Math.round((deps.clock.now() - started) * 1000)),
+                    },
+                )
                 return result
             } catch (error) {
-                if (!tombstone) {
-                    emit(
-                        logRoot,
-                        "plugin.rpc.call",
-                        { method: catalogToken(method) },
-                        {
-                            outcome: "error",
-                            dur_us: Math.max(0, Math.round((deps.clock.now() - started) * 1000)),
-                        },
-                    )
-                }
+                emit(
+                    logRoot,
+                    "plugin.rpc.call",
+                    { method: catalogToken(method) },
+                    {
+                        outcome: "error",
+                        dur_us: Math.max(0, Math.round((deps.clock.now() - started) * 1000)),
+                    },
+                )
                 throw error
             }
         }

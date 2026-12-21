@@ -768,19 +768,19 @@ tests/OcFleet.Tests/    xUnit behavior, concurrency, and integration tests
 The board directory is created inside each project. It is added to
 `.git/info/exclude`, so product commits stay clean.
 
-## Loading diagnostics
+## Logging diagnostics
 
-Each project writes structured plugin loading diagnostics to
-`.fleet/logs/loading.jsonl`. The file rotates at 5 MB to `loading.jsonl.1`.
-Entries include a timestamp, event, project root, optional session/method,
-duration, success or error, and small counts such as board rows. Secrets,
-prompts, commands, and message bodies are redacted or omitted. The path is also
-returned as `loading_log` by the plugin `ping`/`ensure`/`status` paths, and on
-Linux/macOS can be followed with:
+The plugin uses the structured `PluginLog` pipeline documented in
+[docs/LOGGING.md](docs/LOGGING.md). Server, GUI, and TUI events flow through
+catalog-validated records submitted via the `gui_log` and `tui_log` RPC
+methods, while engine lifecycle events enter the same pipeline. Records are
+batched and delivered to the engine's structured log store asynchronously, so
+logging never blocks or changes UI and board control flow.
 
-```sh
-tail -f .fleet/logs/loading.jsonl | jq .
-```
+The legacy per-project `.fleet/logs/loading.jsonl` file and the `loading_log`
+field on `ping`/`ensure`/`status` responses have been removed. A legacy `log`
+call is accepted as a side-effect-free no-op acknowledgement for one release
+so older GUI clients do not restart the engine.
 
 ## Memory and allocation discipline
 

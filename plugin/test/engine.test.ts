@@ -297,6 +297,49 @@ test("engineFor stops legacy registries and reuses only a matching engine", () =
     }
 })
 
+// Test kind: collaboration test between engineFor and the PluginLog sink port.
+test("engineFor attaches a log sink to an existing matching engine", async () => {
+    // Arrange
+    const registry = globalThis as typeof globalThis & { __ocFleetEngine?: EngineClient }
+    const root = "/attached-engine"
+    const child = new FakeChild()
+    const spawner = fakeSpawn([child])
+    const ports = testPorts({ spawn: spawner.spawn })
+    const engineCommand = () => FAKE_ENGINE
+    const existing = engineFor(root, { ports, engineCommand })
+    const events: Array<{ origin: string; record: unknown; root: string }> = []
+    const pluginLog: EngineLogSink = {
+        enqueue: (origin, record, eventRoot) => {
+            events.push({ origin, record, root: eventRoot })
+            return true
+        },
+    }
+    try {
+        // Act
+        const reused = engineFor(root, { ports, engineCommand, pluginLog })
+        const result = reused.ensure()
+        await waitFor(() => child.writes.length === 1, "request write")
+        respond(child, { id: "req-1", result: pingInfo() })
+        await result
+
+        // Assert
+        assert.equal(reused, existing)
+        assert.deepEqual(
+            events.map((entry) => ({
+                origin: entry.origin,
+                event: (entry.record as { event?: string }).event,
+                action: (entry.record as { attrs?: { action?: string } }).attrs?.action,
+            })),
+            [
+                { origin: "plugin", event: "plugin.engine.lifecycle", action: "spawn" },
+                { origin: "plugin", event: "plugin.engine.lifecycle", action: "ready" },
+            ],
+        )
+    } finally {
+        delete registry.__ocFleetEngine
+    }
+})
+
 test("resolveEngine turns the OC_FLEET_ENGINE dll into a dotnet command", () => {
     // Arrange
     const dll = "/opt/oc-fleet/oc-fleet-engine.dll"
