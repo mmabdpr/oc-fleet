@@ -389,6 +389,217 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
     }
 
     // Test kind: collaboration test through the process adapter, retry
+    // command, planner, cache, and diagnostics ports. A retry status of error
+    // without a replacement error code or warnings is inconclusive and must
+    // not overwrite the first attempt's exact timeout diagnostics.
+    [Fact]
+    public void RetryWithStatusErrorWithoutReplacementErrorRetainsFirstAttemptTimeoutDiagnosticsThroughAdapter()
+    {
+        // Arrange
+        const string firstReport =
+            """{"models":{"primary":{"status":"unknown","error":"claude_timeout","warnings":["slow window"]},"secondary":{"status":"ok"}}}""";
+        const string retryReport =
+            """{"models":{"primary":{"status":"error"},"secondary":{"status":"ok"}}}""";
+        var runner = new RecordingProcessRunner()
+            .Respond(new ProcessResult(0, firstReport, string.Empty))
+            .Respond(new ProcessResult(0, retryReport, string.Empty));
+        var cacheWriter = new FakeQuotaPlanCacheWriter();
+        var diagnostics = new FakeQuotaDiagnosticsLog();
+        var command = new FleetQuotaProbeCommand(
+            TestClocks.Fixed("2026-12-08T00:00:00Z"),
+            new TestMonotonicClock(),
+            new FakeQuotaConfigReader(QuotaProbeTestData.ConfiguredConfig()),
+            new QuotaProbeProcessSource(runner),
+            new FakeQuotaPlanCacheReader(null),
+            cacheWriter,
+            diagnostics);
+
+        // Act
+        var plan = command.Execute(_root, refresh: true);
+
+        // Assert
+        Assert.Equal([30_000, 43_000], runner.RunCalls.Select(call => call.TimeoutMilliseconds));
+        Assert.Equal(2, plan.ProbeAttempts);
+        var primary = Assert.Single(plan.Smart, item => item.Family == "primary");
+        Assert.Equal("unknown", primary.Status);
+        Assert.Equal("claude_timeout", primary.Error);
+        Assert.Equal(["slow window"], primary.Warnings);
+        Assert.Contains("claude_timeout", plan.Reason, StringComparison.Ordinal);
+        var written = Assert.Single(cacheWriter.Written);
+        Assert.Same(plan, written);
+        var writtenJson = JsonSerializer.Serialize(written, FleetJson.Options);
+        Assert.Contains("claude_timeout", writtenJson, StringComparison.Ordinal);
+        Assert.Contains("slow window", writtenJson, StringComparison.Ordinal);
+        var logged = Assert.Single(diagnostics.Entries);
+        Assert.Same(plan, logged.Plan);
+        Assert.Equal(2, logged.Attempts);
+        var loggedPrimary = Assert.Single(logged.Plan.Smart, item => item.Family == "primary");
+        Assert.Equal("claude_timeout", loggedPrimary.Error);
+        Assert.Equal(["slow window"], loggedPrimary.Warnings);
+    }
+
+    // Test kind: collaboration test through the process adapter, retry
+    // command, planner, cache, and diagnostics ports. A warning-only first
+    // snapshot must survive an empty retry entry.
+    [Fact]
+    public void RetryWithEmptyModelEntryRetainsWarningOnlyFirstAttemptDiagnosticsThroughAdapter()
+    {
+        // Arrange
+        const string firstReport =
+            """{"models":{"primary":{"warnings":["slow window"]},"secondary":{"status":"ok"}}}""";
+        const string retryReport =
+            """{"models":{"primary":{},"secondary":{"status":"ok"}}}""";
+        var runner = new RecordingProcessRunner()
+            .Respond(new ProcessResult(-1, firstReport, string.Empty, TimedOut: true))
+            .Respond(new ProcessResult(0, retryReport, string.Empty));
+        var cacheWriter = new FakeQuotaPlanCacheWriter();
+        var diagnostics = new FakeQuotaDiagnosticsLog();
+        var command = new FleetQuotaProbeCommand(
+            TestClocks.Fixed("2026-12-08T00:00:00Z"),
+            new TestMonotonicClock(),
+            new FakeQuotaConfigReader(QuotaProbeTestData.ConfiguredConfig()),
+            new QuotaProbeProcessSource(runner),
+            new FakeQuotaPlanCacheReader(null),
+            cacheWriter,
+            diagnostics);
+
+        // Act
+        var plan = command.Execute(_root, refresh: true);
+
+        // Assert
+        Assert.Equal([30_000, 43_000], runner.RunCalls.Select(call => call.TimeoutMilliseconds));
+        Assert.Equal(2, plan.ProbeAttempts);
+        var primary = Assert.Single(plan.Smart, item => item.Family == "primary");
+        Assert.Equal("unknown", primary.Status);
+        Assert.Null(primary.Error);
+        Assert.Equal(["slow window"], primary.Warnings);
+        Assert.Equal(["secondary"], plan.Healthy.Select(item => item.Family));
+        Assert.Null(plan.Reason);
+        var written = Assert.Single(cacheWriter.Written);
+        Assert.Same(plan, written);
+        var writtenJson = JsonSerializer.Serialize(written, FleetJson.Options);
+        Assert.Contains("slow window", writtenJson, StringComparison.Ordinal);
+        var logged = Assert.Single(diagnostics.Entries);
+        Assert.Same(plan, logged.Plan);
+        Assert.Equal(["slow window"], Assert.Single(logged.Plan.Smart, item => item.Family == "primary").Warnings);
+    }
+
+    // Test kind: collaboration test through the process adapter, retry
+    // command, and reviewer selection. A status-only retry error must retain a
+    // healthy mapped primary from the first attempt.
+    [Fact]
+    public void RetryWithStatusErrorWithoutReplacementErrorRetainsHealthyPrimaryThroughAdapter()
+    {
+        // Arrange
+        const string firstReport =
+            """{"models":{"primary":{"status":"ok"},"secondary":{"status":"unknown","error":"claude_timeout"}}}""";
+        const string retryReport =
+            """{"models":{"primary":{"status":"error"},"secondary":{"status":"ok"}}}""";
+        var runner = new RecordingProcessRunner()
+            .Respond(new ProcessResult(0, firstReport, string.Empty))
+            .Respond(new ProcessResult(0, retryReport, string.Empty));
+        var command = new FleetQuotaProbeCommand(
+            TestClocks.Fixed("2026-12-08T00:00:00Z"),
+            new TestMonotonicClock(),
+            new FakeQuotaConfigReader(QuotaProbeTestData.ConfiguredConfig()),
+            new QuotaProbeProcessSource(runner),
+            new FakeQuotaPlanCacheReader(null),
+            new FakeQuotaPlanCacheWriter(),
+            new FakeQuotaDiagnosticsLog());
+
+        // Act
+        var plan = command.Execute(_root, refresh: true);
+
+        // Assert
+        var primary = Assert.Single(plan.Smart, item => item.Family == "primary");
+        Assert.Equal("ok", primary.Status);
+        Assert.Null(primary.Error);
+        Assert.Equal(["primary", "secondary"], plan.Healthy.Select(item => item.Family));
+        Assert.Equal(["primary"], FleetQuota.PickReviewers(plan, 1).Select(item => item.Family));
+    }
+
+    // Test kind: collaboration test through the process adapter and retry
+    // command. A retry with a replacement error code remains authoritative.
+    [Fact]
+    public void RetryWithReplacementErrorUpdatesPrimaryDiagnosticsThroughAdapter()
+    {
+        // Arrange
+        const string firstReport =
+            """{"models":{"primary":{"status":"unknown","error":"claude_timeout","warnings":["slow window"]},"secondary":{"status":"ok"}}}""";
+        const string retryReport =
+            """{"models":{"primary":{"status":"error","error":"ocx_timeout","warnings":["retry note"]},"secondary":{"status":"ok"}}}""";
+        var runner = new RecordingProcessRunner()
+            .Respond(new ProcessResult(0, firstReport, string.Empty))
+            .Respond(new ProcessResult(0, retryReport, string.Empty));
+        var command = new FleetQuotaProbeCommand(
+            TestClocks.Fixed("2026-12-08T00:00:00Z"),
+            new TestMonotonicClock(),
+            new FakeQuotaConfigReader(QuotaProbeTestData.ConfiguredConfig()),
+            new QuotaProbeProcessSource(runner),
+            new FakeQuotaPlanCacheReader(null),
+            new FakeQuotaPlanCacheWriter(),
+            new FakeQuotaDiagnosticsLog());
+
+        // Act
+        var plan = command.Execute(_root, refresh: true);
+
+        // Assert
+        var primary = Assert.Single(plan.Smart, item => item.Family == "primary");
+        Assert.Equal("error", primary.Status);
+        Assert.Equal("ocx_timeout", primary.Error);
+        Assert.Equal(["retry note"], primary.Warnings);
+        Assert.Contains("ocx_timeout", plan.Reason, StringComparison.Ordinal);
+        Assert.DoesNotContain("claude_timeout", plan.Reason, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test through the process adapter, retry
+    // command, and reviewer selection. Healthy low and exhausted retry statuses
+    // remain authoritative resolving evidence.
+    [Theory]
+    [InlineData("low", true)]
+    [InlineData("exhausted", false)]
+    public void RetryWithResolvingStatusUpdatesPrimaryThroughAdapter(string status, bool remainsSelectable)
+    {
+        // Arrange
+        const string firstReport =
+            """{"models":{"primary":{"status":"unknown","error":"claude_timeout","warnings":["slow window"]},"secondary":{"status":"ok"}}}""";
+        var retryReport =
+            """{"models":{"primary":{"status":"__STATUS__"},"secondary":{"status":"ok"}}}"""
+                .Replace("__STATUS__", status, StringComparison.Ordinal);
+        var runner = new RecordingProcessRunner()
+            .Respond(new ProcessResult(0, firstReport, string.Empty))
+            .Respond(new ProcessResult(0, retryReport, string.Empty));
+        var command = new FleetQuotaProbeCommand(
+            TestClocks.Fixed("2026-12-08T00:00:00Z"),
+            new TestMonotonicClock(),
+            new FakeQuotaConfigReader(QuotaProbeTestData.ConfiguredConfig()),
+            new QuotaProbeProcessSource(runner),
+            new FakeQuotaPlanCacheReader(null),
+            new FakeQuotaPlanCacheWriter(),
+            new FakeQuotaDiagnosticsLog());
+
+        // Act
+        var plan = command.Execute(_root, refresh: true);
+
+        // Assert
+        var primary = plan.Smart.SingleOrDefault(item => item.Family == "primary");
+        if (remainsSelectable)
+        {
+            Assert.NotNull(primary);
+            Assert.Equal(status, primary.Status);
+            Assert.Null(primary.Error);
+            Assert.Empty(primary.Warnings);
+            Assert.Contains(primary, plan.Healthy);
+        }
+        else
+        {
+            Assert.Null(primary);
+            Assert.Equal(["secondary"], plan.Smart.Select(item => item.Family));
+            Assert.Equal(["secondary"], plan.Healthy.Select(item => item.Family));
+        }
+    }
+
+    // Test kind: collaboration test through the process adapter, retry
     // command, and reviewer selection. An unknown retry status without error
     // must not erase a healthy mapped primary from the first attempt.
     [Fact]

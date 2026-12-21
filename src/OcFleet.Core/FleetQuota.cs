@@ -386,9 +386,10 @@ public sealed class FleetQuotaProbeCommand(
         return plan;
     }
 
-    // A retry is authoritative for every model with usable status or error
-    // evidence, but a partial or empty retry entry must not discard the first
-    // attempt's exact timeout, warnings, or healthy status.
+    // A retry is authoritative for every model that resolves to a healthy or
+    // exhausted status or supplies a replacement error. A status-only error or
+    // empty retry entry is inconclusive and must not discard the first attempt's
+    // exact timeout, warnings, or healthy status.
     private static QuotaProbeExecution SelectFinalAttempt(
         QuotaProbeExecution first,
         QuotaProbeExecution retry)
@@ -409,7 +410,7 @@ public sealed class FleetQuotaProbeCommand(
         foreach (var (key, snapshot) in first.Report.Models)
         {
             if (!models.TryGetValue(key, out var retrySnapshot)
-                || (!HasUsableModelEvidence(retrySnapshot) && HasUsableModelEvidence(snapshot)))
+                || ShouldRetainFirstAttempt(snapshot, retrySnapshot))
             {
                 models[key] = snapshot;
             }
@@ -421,10 +422,21 @@ public sealed class FleetQuotaProbeCommand(
         };
     }
 
-    private static bool HasUsableModelEvidence(QuotaProbeModelSnapshot snapshot) =>
+    private static bool ShouldRetainFirstAttempt(
+        QuotaProbeModelSnapshot first,
+        QuotaProbeModelSnapshot retry) =>
+        !HasResolvingModelEvidence(retry) && HasAnyModelEvidence(first);
+
+    private static bool HasResolvingModelEvidence(QuotaProbeModelSnapshot snapshot) =>
         !string.IsNullOrWhiteSpace(snapshot.Error)
-        || (!string.IsNullOrWhiteSpace(snapshot.Status)
-            && !string.Equals(snapshot.Status.Trim(), "unknown", StringComparison.OrdinalIgnoreCase));
+        || string.Equals(snapshot.Status?.Trim(), "ok", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(snapshot.Status?.Trim(), "low", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(snapshot.Status?.Trim(), "exhausted", StringComparison.OrdinalIgnoreCase);
+
+    private static bool HasAnyModelEvidence(QuotaProbeModelSnapshot snapshot) =>
+        !string.IsNullOrWhiteSpace(snapshot.Status)
+        || !string.IsNullOrWhiteSpace(snapshot.Error)
+        || snapshot.Warnings.Count > 0;
 }
 
 /// <summary>
