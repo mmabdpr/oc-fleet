@@ -259,7 +259,8 @@
       "oc-fleet-engine": {
         "type": "Project",
         "dependencies": {
-          "OcFleet.Core": "[1.0.0, )"
+          "OcFleet.Core": "[1.0.0, )",
+          "OcFleet.Diagnostics": "[1.0.0, )"
         }
       },
       "ocfleet.core": {

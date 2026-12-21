@@ -1,4 +1,5 @@
 using OcFleet.Core;
+using OcFleet.Diagnostics.LogStorage;
 
 namespace OcFleet.Engine;
 
@@ -42,6 +43,7 @@ internal static class Composition
                 processRunner,
                 fileSystem,
                 root => FleetEngineFactory.CreateBackupPort(root, fileSystem),
-                root => FleetEngineFactory.CreateImportPort(root, fileSystem)));
+                root => FleetEngineFactory.CreateImportPort(root, fileSystem)),
+            new EngineLoggingRuntime(LogStoreLayout.CreateDefault()));
     }
 }

@@ -59,6 +59,72 @@ that the pump had already dequeued when the cutoff arrived is counted as
 `ShutdownInFlight`. A sink failure after the cutoff never masks the unknown
 outcome of that in-flight batch.
 
+## Engine host instrumentation
+
+The engine host owns exactly one logging pipeline. `Composition.CreateHost`
+resolves the platform store layout and injects an engine-owned logging facade
+into `EngineHost`; the host starts the pipeline lazily on the first request
+loop, so constructing the host (including in tests and embedding tools) never
+touches the user log directory. The pipeline is built with
+`LoggingComposition.CreatePipeline` and the approved segmented JSONL store from
+`LogStoreComposition.Create` at the default user-local root. The engine-level
+starting point is recorded in `docs/CQRS.md`.
+
+The host records these cataloged events:
+
+| Event | Level | Content |
+| --- | --- | --- |
+| `logging.pipeline.start` / `logging.pipeline.stop` | info | engine process identity |
+| `engine.host.start` / `engine.host.stop` | info | protocol version and bounded uptime |
+| `engine.command.dispatch` | info | method token, outcome, duration, closed error code |
+| `engine.query.dispatch` | debug | method token, outcome, duration, closed error code |
+| `engine.user.action` | info | successful or failed command method token and outcome |
+| `engine.request.rejected` | warn | closed request-shape reason and optional method token |
+| `engine.logging.fallback` | warn | store busy or store unavailable |
+| `logging.pipeline.dropped` | warn | new nonzero drop count per reason during the request loop and at shutdown |
+
+Each request starts one correlation context, and every dispatch, rejection, and
+user-action event recorded for that request shares it; lifecycle events use a
+separate process context. The generic `tool` method is a wrapper over the
+`fleet_*` operations: the host resolves `params.name` before labeling the
+request, so a tool-wrapped command still emits a command dispatch and a user
+action under the inner method token, while a tool-wrapped read stays a query
+dispatch. Malformed wrappers stay labeled `tool` and are rejected as invalid
+parameters.
+
+Dispatch events carry only the method name, outcome, bounded duration, and a
+closed error code from the catalog; request parameters, exception messages,
+prompts, URLs, credentials, and payloads are never fields. The event field
+rules live in `spec/logging/catalog.v1.json`, so an uncharted field or an open
+error domain is rejected at producer admission and redaction revalidation.
+Only request-shape failures (`invalid_request`, `invalid_params`, and
+`unknown_method`) emit `engine.request.rejected`; a domain or internal failure
+is reported once as the dispatch error and keeps the rejection warning narrow.
+
+The request loop stays asynchronous and non-blocking: `TryEmit` is a bounded
+queue admission, and request events are dropped and counted rather than waited
+on. Lifecycle and shutdown-accounting events use a three-attempt, one
+millisecond retry because they are emitted once at host start or shutdown, not
+on the request path. Drop accounting is reported after each completed request
+and again during shutdown, emitting only the growth since the previous report,
+so a long-running process surfaces backpressure without repeating old totals.
+Shutdown flushes the lifecycle order, reports the remaining drops, disposes the
+bounded pipeline within its drain deadline, and then releases the single-writer
+store lock.
+
+If the store lock is already held by another engine process, or the store
+cannot be opened, the host falls back to the no-op sink and emits
+`engine.logging.fallback`. Because that sink cannot persist records, the host
+also writes `oc-fleet-engine: structured logging disabled (<reason>)` to
+standard error and exposes the closed reason through the logging facade; the
+engine remains available with logging disabled for that process. Query and read
+paths never take a logging write port: the
+engine dispatch classifier is a pure query/command label, and the host observes
+outcomes outside the engine graph. The guardrail in
+`ArchitectureGuardrailTests` rejects any handler that depends on `ILogWrite`,
+`IEngineLog`, or another logging port, and pins `EngineLog` to the logging
+producer dependency rule.
+
 ## Persistent segmented JSONL store
 
 The collector persists accepted records as canonical JSON lines in

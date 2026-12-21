@@ -89,6 +89,17 @@ public sealed class ArchitectureTests
         "new FileStream(",
     ];
 
+    // The engine entry point is the one approved exception: it wires the
+    // diagnostics composition root so the host can own the logging pipeline.
+    // CLI and daemon still reference Core only.
+    private static readonly IReadOnlyDictionary<string, string[]> EntryPointReferences =
+        new Dictionary<string, string[]>(StringComparer.Ordinal)
+        {
+            ["OcFleet.Cli"] = ["OcFleet.Core.csproj"],
+            ["OcFleet.Daemon"] = ["OcFleet.Core.csproj"],
+            ["OcFleet.Engine"] = ["OcFleet.Core.csproj", "OcFleet.Diagnostics.csproj"],
+        };
+
     [Fact]
     public void CoreProjectReferencesNoOtherProject()
     {
@@ -103,11 +114,10 @@ public sealed class ArchitectureTests
     }
 
     [Fact]
-    public void EntryPointProjectsReferenceOnlyCore()
+    public void EntryPointProjectsReferenceOnlyApprovedProjects()
     {
         // Arrange
-        var expected = new[] { "OcFleet.Core.csproj" };
-        var entryPoints = new[] { "OcFleet.Cli", "OcFleet.Daemon", "OcFleet.Engine" };
+        var entryPoints = DiscoverEntryPointProjects();
 
         // Act
         var references = entryPoints
@@ -115,7 +125,28 @@ public sealed class ArchitectureTests
             .ToArray();
 
         // Assert
-        Assert.All(references, entry => Assert.Equal(expected, entry.References));
+        Assert.Equal(
+            EntryPointReferences.Keys.Order(StringComparer.Ordinal).ToArray(),
+            entryPoints);
+        Assert.All(references, entry =>
+            Assert.Equal(EntryPointReferences[entry.Project], entry.References));
+    }
+
+    // Test kind: state-based unit test. The negative probe proves the entry
+    // point rule rejects a diagnostics reference from any project other than
+    // the approved engine composition root.
+    [Fact]
+    public void EntryPointReferenceGuardrailRejectsAnUnapprovedReference()
+    {
+        // Act
+        var violations = EntryPointReferenceViolations(
+            "OcFleet.Cli",
+            ["OcFleet.Core.csproj", "OcFleet.Diagnostics.csproj"]);
+
+        // Assert
+        Assert.Equal(
+            ["OcFleet.Cli references OcFleet.Diagnostics.csproj"],
+            violations);
     }
 
     [Fact]
@@ -409,6 +440,26 @@ public sealed class ArchitectureTests
         Assert.Equal(DeferredAdapterConstructions.Order(StringComparer.Ordinal), actual);
     }
 
+    /// <summary>
+    /// Enumerates every executable project under <c>src/</c>. The guardrail
+    /// must fail when an executable is added without an approved reference
+    /// entry, so the discovered set, not the allowlist, drives the check.
+    /// </summary>
+    private static string[] DiscoverEntryPointProjects()
+    {
+        var sourceRoot = Path.Combine(RepositoryRoot().FullName, "src");
+        return Directory.EnumerateFiles(sourceRoot, "*.csproj", SearchOption.AllDirectories)
+            .Where(path => XDocument.Load(path)
+                .Descendants("OutputType")
+                .Any(element => string.Equals(
+                    (string?)element,
+                    "Exe",
+                    StringComparison.OrdinalIgnoreCase)))
+            .Select(path => Path.GetFileNameWithoutExtension(path)!)
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+    }
+
     private static string ProjectPath(string project)
     {
         var root = RepositoryRoot();
@@ -422,6 +473,17 @@ public sealed class ArchitectureTests
             .Select(element => (string?)element.Attribute("Include"))
             .OfType<string>()
             .Select(include => Path.GetFileName(include.Replace('\\', '/')))
+            .ToArray();
+    }
+
+    private static string[] EntryPointReferenceViolations(
+        string project,
+        string[] references)
+    {
+        var approved = EntryPointReferences[project];
+        return references
+            .Where(reference => !approved.Contains(reference, StringComparer.Ordinal))
+            .Select(reference => $"{project} references {reference}")
             .ToArray();
     }
 
