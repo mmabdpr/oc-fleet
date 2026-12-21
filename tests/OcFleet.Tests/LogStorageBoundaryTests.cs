@@ -407,6 +407,112 @@ public sealed class LogStorageBoundaryTests
         }
     }
 
+    // Test kind: true external-boundary integration test. A permission failure
+    // reading a published sidecar surfaces Unavailable instead of skipping the
+    // segment and returning Available.
+    [Fact]
+    public async Task UnreadableSidecarMakesTheQueryUnavailable()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            // POSIX sharing and mode-bit semantics do not exist on Windows;
+            // the platform-neutral path and lock tests cover that host.
+            return;
+        }
+
+        // Arrange
+        var root = LogStorageFixtures.NewRoot();
+        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        var layout = new LogStoreLayout(root);
+        JsonlSegmentSink? sink = null;
+        string? metaPath = null;
+        try
+        {
+            sink = CreateSink(clock, layout);
+            await sink.AppendBatchAsync(
+                new[] { LogStorageFixtures.Record(1) },
+                CancellationToken.None);
+            clock.Advance(TimeSpan.FromMinutes(6));
+            await sink.SealStaleAsync(CancellationToken.None);
+            sink.Dispose();
+            sink = null;
+            var sealedFile = Directory.GetFiles(layout.SegmentsDirectory, "*.ndjson").Single();
+            metaPath = sealedFile + ".meta.json";
+            File.SetUnixFileMode(metaPath, UnixFileMode.None);
+            var reader = new FileLogSegmentReader(layout, new LogStoreLeases());
+            var query = new JsonlLogQuery(
+                new LogStoreDescriptor(root),
+                reader,
+                LogStorageFixtures.Catalog(),
+                clock);
+
+            // Act
+            var page = query.ReadPage(new LogFilter(), null, 10);
+
+            // Assert
+            Assert.Equal(LogPageStatus.Unavailable, page.Status);
+            Assert.Empty(page.Records);
+        }
+        finally
+        {
+            if (metaPath is not null && File.Exists(metaPath))
+            {
+                File.SetUnixFileMode(metaPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            }
+
+            sink?.Dispose();
+            LogStorageFixtures.DeleteQuietly(root);
+        }
+    }
+
+    // Test kind: true external-boundary integration test. A permission failure
+    // reading positions.state surfaces Unavailable instead of an empty store.
+    [Fact]
+    public void UnreadableStateMakesTheQueryUnavailable()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            // POSIX sharing and mode-bit semantics do not exist on Windows;
+            // the platform-neutral path and lock tests cover that host.
+            return;
+        }
+
+        // Arrange
+        var root = LogStorageFixtures.NewRoot();
+        var layout = new LogStoreLayout(root);
+        Directory.CreateDirectory(root);
+        File.WriteAllText(
+            layout.PositionsStatePath,
+            "{\"v\":1,\"published_through\":0,\"retention_floor\":0,\"epoch\":\"0123456789abcdef0123456789abcdef\"}");
+        File.SetUnixFileMode(layout.PositionsStatePath, UnixFileMode.None);
+        var reader = new FileLogSegmentReader(layout, new LogStoreLeases());
+        var query = new JsonlLogQuery(
+            new LogStoreDescriptor(root),
+            reader,
+            LogStorageFixtures.Catalog(),
+            TestClocks.Fixed(LogStorageFixtures.Start));
+        try
+        {
+            // Act
+            var page = query.ReadPage(new LogFilter(), null, 10);
+
+            // Assert
+            Assert.Equal(LogPageStatus.Unavailable, page.Status);
+            Assert.Empty(page.Records);
+        }
+        finally
+        {
+            if (File.Exists(layout.PositionsStatePath))
+            {
+                File.SetUnixFileMode(
+                    layout.PositionsStatePath,
+                    UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            }
+
+            LogStorageFixtures.DeleteQuietly(root);
+        }
+    }
+
     private static JsonlSegmentSink CreateSink(
         TestClock clock,
         LogStoreLayout layout,
@@ -515,6 +621,8 @@ public sealed class LogStorageSealWindowBoundaryTests
             // Assert
             Assert.Single(page.Records);
             Assert.Equal(LogPageStatus.Available, page.Status);
+            Assert.True(reader.StaleMetaReturned);
+            Assert.Equal(3, reader.ListCalls);
         }
         finally
         {
@@ -530,6 +638,10 @@ public sealed class LogStorageSealWindowBoundaryTests
         private int listCalls;
         private bool nulledMeta;
 
+        public bool StaleMetaReturned { get; private set; }
+
+        public int ListCalls => listCalls;
+
         public IReadOnlyList<LogSegmentInfo> List(LogStoreDescriptor store)
         {
             listCalls++;
@@ -544,11 +656,111 @@ public sealed class LogStorageSealWindowBoundaryTests
                 && stale.Any(candidate => candidate.FileName == segment.FileName))
             {
                 nulledMeta = true;
+                StaleMetaReturned = true;
                 return null;
             }
 
             return inner.ReadMeta(segment);
         }
+
+        public LogPositionState? ReadState(LogStoreDescriptor store) => inner.ReadState(store);
+    }
+}
+
+/// <summary>
+/// Test kind: true external-boundary integration test for retention-floor and
+/// query ordering across the filesystem boundary.
+/// </summary>
+public sealed class LogStorageRetentionQueryBoundaryTests
+{
+    // Test kind: true external-boundary integration test. Retention deletes a
+    // sealed segment and raises the floor while the query is between its state
+    // read and listing; re-reading state after the listing expires the cursor.
+    [Fact]
+    public async Task RetentionFloorAdvanceDuringListingExpiresTheCursor()
+    {
+        // Arrange
+        var root = LogStorageFixtures.NewRoot();
+        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        var layout = new LogStoreLayout(root);
+        var policy = LogStorageFixtures.Policy(
+            maxAge: TimeSpan.FromMinutes(10),
+            staleSealAge: TimeSpan.FromMinutes(1));
+        var sink = new JsonlSegmentSink(
+            clock,
+            layout,
+            LogStorageFixtures.Catalog(),
+            new FleetRedactor(),
+            policy: policy);
+        try
+        {
+            await sink.AppendBatchAsync(
+                new[] { LogStorageFixtures.Record(1) },
+                CancellationToken.None);
+            clock.Advance(TimeSpan.FromMinutes(2));
+            await sink.SealStaleAsync(CancellationToken.None);
+            await sink.AppendBatchAsync(
+                new[]
+                {
+                    LogStorageFixtures.Record(
+                        2,
+                        LogStorageFixtures.Start.AddMinutes(2),
+                        instance: LogStorageFixtures.InstanceB),
+                },
+                CancellationToken.None);
+            clock.Advance(TimeSpan.FromMinutes(9));
+            var realReader = new FileLogSegmentReader(layout, new LogStoreLeases());
+            var reader = new RetentionRaceReader(
+                realReader,
+                () => sink.ApplyRetentionAsync(CancellationToken.None)
+                    .AsTask()
+                    .GetAwaiter()
+                    .GetResult());
+            var query = new JsonlLogQuery(
+                new LogStoreDescriptor(root),
+                reader,
+                LogStorageFixtures.Catalog(),
+                clock);
+
+            // Act
+            var page = query.ReadPage(
+                new LogFilter(),
+                new LogCursor(0, sink.Epoch),
+                10);
+
+            // Assert
+            Assert.Equal(LogPageStatus.Expired, page.Status);
+            Assert.Empty(page.Records);
+            Assert.Equal(1, sink.RetentionFloor);
+            Assert.True(reader.RacedOnce);
+        }
+        finally
+        {
+            sink.Dispose();
+            LogStorageFixtures.DeleteQuietly(root);
+        }
+    }
+
+    private sealed class RetentionRaceReader(
+        FileLogSegmentReader inner,
+        Action beforeList) : ILogSegmentReader
+    {
+        public bool RacedOnce { get; private set; }
+
+        public IReadOnlyList<LogSegmentInfo> List(LogStoreDescriptor store)
+        {
+            if (!RacedOnce)
+            {
+                RacedOnce = true;
+                beforeList();
+            }
+
+            return inner.List(store);
+        }
+
+        public Stream OpenRead(LogSegmentInfo segment) => inner.OpenRead(segment);
+
+        public LogSegmentMeta? ReadMeta(LogSegmentInfo segment) => inner.ReadMeta(segment);
 
         public LogPositionState? ReadState(LogStoreDescriptor store) => inner.ReadState(store);
     }

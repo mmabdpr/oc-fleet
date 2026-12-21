@@ -156,8 +156,11 @@ never shares the board database, EF context, backups, or sync state.
   level counts, subsystem set, a 524,288-bit correlation Bloom filter, and a
   sealed SHA-256 digest. `position_runs` is the authoritative map from line
   order to global storage positions; a line index alone is never a position.
-- Missing, corrupt, or unparseable metadata makes that segment unavailable.
-  Queries skip it and never recreate metadata on the read path. Damage limited
+- Missing or unparseable metadata skips that segment; queries never recreate
+  metadata on the read path. A sidecar that disappears when a seal renames the
+  data file feeds the query retry path. Permission, sharing, and other I/O
+  failures reading a sidecar, segment, or `positions.state` surface as
+  `Unavailable` instead of silently skipping published records. Damage limited
   to optional pruning fields degrades to a full scan of the segment.
 
 ### Positions, visibility, and recovery
@@ -170,17 +173,21 @@ segment files, publish the sidecar maps, then atomically replace
 `positions.state`. A failure before that replacement rolls the batch back; a
 failure after it is post-commit and is counted rather than thrown.
 
-A query reads `positions.state` before any metadata and returns only published
-positions. A cursor is the last position consumed plus the store epoch that
-produced it; the next page starts above the position. A non-null cursor below
-the retention floor, above the published watermark, or carrying a different
-store epoch returns `Expired`, so an old cursor can never be reinterpreted in a
-retired or re-created epoch. A missing store is an empty `Available` page. A transient rename race is retried once and reported as
-`Busy`; a permission or IO failure is `Unavailable`. If a listed segment's
-sidecar disappears because a seal renamed it after the listing, the query
-re-checks the data listing and feeds the same retry/Busy path instead of
-dropping published positions. Queries never emit, create storage, repair,
-prune, migrate, or touch the board store.
+A query reads `positions.state` before listing segments and re-reads it after
+listing, before any segment metadata, so a concurrent retention pass that
+deletes segments and advances the floor expires a cursor that would otherwise
+fall between the old and new floor. It returns only published positions. A
+cursor is the last position consumed plus the store epoch that produced it;
+the next page starts above the position. A non-null cursor below the retention
+floor, above the published watermark, or carrying a different store epoch
+returns `Expired`, so an old cursor can never be reinterpreted in a retired or
+re-created epoch. A missing store is an empty `Available` page. A transient
+rename race is retried once and reported as `Busy`; a permission, sharing, or
+other I/O failure is `Unavailable`. If a listed segment's sidecar disappears
+because a seal renamed it after the listing, the query re-checks the data
+listing and feeds the same retry/Busy path instead of dropping published
+positions. Queries never emit, create storage, repair, prune, migrate, or touch
+the board store.
 
 The writer acquires the exclusive store lock before preparing any store
 directory, so a second writer fails without changing the layout.
@@ -223,10 +230,12 @@ or active position; a published position is never reused.
 Rotation seals a segment when the next record would exceed 4 MiB, when the UTC
 receipt date changes, or when the segment has been idle for ten minutes.
 The writer's per-identity duplicate high-water is bounded to the retained
-segments and the current epoch. If retention deletes every segment that
-proves a sequence was committed, a replay of that sequence can be accepted
-again after a restart; logging delivery is best-effort and correctness never
-depends on replay suppression.
+segments and the current epoch. A retention pass during batch admission prunes
+instances whose last proof was deleted and the commit does not restore those
+provisional entries. If retention deletes every segment that proves a sequence
+was committed, a replay of that sequence can be accepted again after a
+restart; logging delivery is best-effort and correctness never depends on
+replay suppression.
 
 Retention deletes sealed segments strictly oldest-first by first receipt time,
 then first position, then file name. Age over seven days, accounted bytes over

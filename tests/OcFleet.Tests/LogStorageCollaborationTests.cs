@@ -39,7 +39,9 @@ public sealed class LogStorageCollaborationTests
         // Assert
         Assert.Equal(2, page.Records.Count);
         Assert.Equal("state", reader.Calls[0]);
-        Assert.StartsWith("meta:", reader.Calls[2], StringComparison.Ordinal);
+        Assert.Equal("list", reader.Calls[1]);
+        Assert.Equal("state", reader.Calls[2]);
+        Assert.StartsWith("meta:", reader.Calls[3], StringComparison.Ordinal);
         Assert.All(
             reader.Calls,
             call => Assert.True(
@@ -105,6 +107,31 @@ public sealed class LogStorageCollaborationTests
 
         // Assert
         Assert.Equal(LogPageStatus.Busy, page.Status);
+    }
+
+    // Test kind: collaboration test. A retention pass that deletes segments
+    // after the first state read raises the floor before the query re-reads
+    // state, so a cursor below the new floor is expired.
+    [Fact]
+    public void QueryReReadsStateAfterListingAndExpiresABelowFloorCursor()
+    {
+        // Arrange
+        var oldState = new LogPositionState(2, 0, "epoch", Retired: false);
+        var newState = new LogPositionState(2, 1, "epoch", Retired: false);
+        var inner = new FakeLogSegmentReader { State = oldState };
+        var retained = FakeSegment("retained.ndjson", [(2, LogStorageFixtures.Record(2))]);
+        inner.Segments.Add(retained.Info);
+        inner.Metas[retained.Info.FileName] = retained.Meta;
+        inner.Files[retained.Info.FileName] = retained.Bytes;
+        var reader = new StateRaceReader(inner, newState);
+
+        // Act
+        var page = Query(reader).ReadPage(new LogFilter(), new LogCursor(0, "epoch"), 10);
+
+        // Assert
+        Assert.Equal(LogPageStatus.Expired, page.Status);
+        Assert.Empty(page.Records);
+        Assert.Equal(2, inner.Calls.Count(call => call == "state"));
     }
 
     // Test kind: collaboration test. A reader IO failure maps to unavailable.
@@ -549,7 +576,7 @@ public sealed class LogStorageCollaborationTests
         }
     }
 
-    private static JsonlLogQuery Query(FakeLogSegmentReader reader) => new(
+    private static JsonlLogQuery Query(ILogSegmentReader reader) => new(
         new LogStoreDescriptor("fake"),
         reader,
         LogStorageFixtures.Catalog(),
@@ -611,5 +638,23 @@ public sealed class LogStorageCollaborationTests
         public string LockPath { get; } = Path.Combine(root, "collector.lock");
 
         public string RetiredPath { get; } = Path.Combine(root, "retired");
+    }
+
+    private sealed class StateRaceReader(
+        FakeLogSegmentReader inner,
+        LogPositionState afterList) : ILogSegmentReader
+    {
+        public IReadOnlyList<LogSegmentInfo> List(LogStoreDescriptor store)
+        {
+            var listed = inner.List(store);
+            inner.State = afterList;
+            return listed;
+        }
+
+        public Stream OpenRead(LogSegmentInfo segment) => inner.OpenRead(segment);
+
+        public LogSegmentMeta? ReadMeta(LogSegmentInfo segment) => inner.ReadMeta(segment);
+
+        public LogPositionState? ReadState(LogStoreDescriptor store) => inner.ReadState(store);
     }
 }
