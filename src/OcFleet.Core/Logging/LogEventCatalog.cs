@@ -491,6 +491,81 @@ public sealed class LogCatalog
                 LogLevel.Warn,
                 LogSubsystem.Logging,
                 [LogFieldDefinition.Text("reason", "store_busy", "store_unavailable")]),
+            new LogEventDefinition(
+                "plugin.rpc.call",
+                LogLevel.Info,
+                LogSubsystem.Rpc,
+                [
+                    LogFieldDefinition.Text("origin", "plugin", "gui", "tui"),
+                    LogFieldDefinition.Token("method"),
+                ]),
+            new LogEventDefinition(
+                "plugin.engine.lifecycle",
+                LogLevel.Info,
+                LogSubsystem.Transport,
+                [
+                    LogFieldDefinition.Text("origin", "plugin", "gui", "tui"),
+                    LogFieldDefinition.Text("action", "spawn", "ready", "exit", "restart", "stop"),
+                ]),
+            new LogEventDefinition(
+                "plugin.tick",
+                LogLevel.Info,
+                LogSubsystem.Rpc,
+                [
+                    LogFieldDefinition.Text("origin", "plugin", "gui", "tui"),
+                    LogFieldDefinition.Text("action", "tick", "claim", "release", "skip"),
+                ]),
+            new LogEventDefinition(
+                "plugin.port.call",
+                LogLevel.Trace,
+                LogSubsystem.Transport,
+                [
+                    LogFieldDefinition.Text("origin", "plugin", "gui", "tui"),
+                    LogFieldDefinition.Token("port"),
+                    LogFieldDefinition.Token("method"),
+                ]),
+            new LogEventDefinition(
+                "ui.action.invoke",
+                LogLevel.Info,
+                LogSubsystem.Ui,
+                [
+                    LogFieldDefinition.Text("origin", "plugin", "gui", "tui"),
+                    LogFieldDefinition.Token("action"),
+                ]),
+            new LogEventDefinition(
+                "ui.view.open",
+                LogLevel.Info,
+                LogSubsystem.Ui,
+                [
+                    LogFieldDefinition.Text("origin", "plugin", "gui", "tui"),
+                    LogFieldDefinition.Token("view"),
+                ]),
+            new LogEventDefinition(
+                "ui.error",
+                LogLevel.Error,
+                LogSubsystem.Ui,
+                [
+                    LogFieldDefinition.Text("origin", "plugin", "gui", "tui"),
+                    LogFieldDefinition.Token("operation"),
+                    LogFieldDefinition.Token("code"),
+                ]),
+            new LogEventDefinition(
+                "logging.ingress.dropped",
+                LogLevel.Warn,
+                LogSubsystem.Logging,
+                [
+                    LogFieldDefinition.Text("origin", "plugin", "gui", "tui"),
+                    LogFieldDefinition.Text(
+                        "reason",
+                        "no_engine",
+                        "no_capability",
+                        "queue_full",
+                        "engine_busy",
+                        "rejected",
+                        "transport_error",
+                        "store_unavailable"),
+                    LogFieldDefinition.Number("count", 0),
+                ]),
         ]);
     }
 }

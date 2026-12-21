@@ -661,6 +661,126 @@ public sealed class EngineTests
         Assert.Equal(2, logging.DropReports);
     }
 
+    // Test kind: collaboration test. The write-only log_ingest command is
+    // acknowledged with counters before dispatch classification and emits no
+    // command, user-action, or rejection events.
+    [Fact]
+    public async Task Host_LogIngest_ReturnsCountersWithoutDispatchNoise()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        var logging = new RecordingEngineLogging();
+        harness.Logging = logging;
+        harness.Console.Enqueue(
+            "{\"id\":\"l\",\"method\":\"log_ingest\",\"params\":"
+            + "{\"root\":\"/params\",\"origin\":\"plugin\",\"records\":[]}}");
+
+        // Act
+        var code = await harness.Run();
+
+        // Assert
+        Assert.Equal(0, code);
+        var response = harness.Console.Responses().Single();
+        Assert.Equal("l", response.GetProperty("id").GetString());
+        var result = response.GetProperty("result");
+        Assert.Equal(1, result.GetProperty("accepted").GetInt32());
+        Assert.Equal(0, result.GetProperty("filtered").GetInt32());
+        Assert.Equal(0, result.GetProperty("dropped").GetInt32());
+        Assert.True(result.GetProperty("stored").GetBoolean());
+        Assert.Equal("debug", result.GetProperty("min_level").GetString());
+        var ingest = Assert.Single(logging.Ingests);
+        Assert.Equal("/params", ingest.WorkspaceRoot);
+        Assert.Equal("plugin", ingest.Parameters.GetProperty("origin").GetString());
+        Assert.Empty(harness.Factory.Created);
+        Assert.Equal(
+            ["pipeline.start", "host.start", "host.stop", "pipeline.stop"],
+            logging.Events.Events.Select(call => call.Event).ToArray());
+    }
+
+    // Test kind: state-based unit test. A log_ingest request without params
+    // still reaches the ingress with an undefined parameter element and the
+    // resolved default root.
+    [Fact]
+    public async Task Host_LogIngest_MissingParams_UsesUndefinedElementAndDefaultRoot()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        var logging = new RecordingEngineLogging();
+        harness.Logging = logging;
+        logging.IngestHandler = (_, _) => new EngineLogIngressResult(0, 2, 3, false, "fatal");
+        harness.Console.Enqueue("{\"id\":\"l\",\"method\":\"log_ingest\"}");
+
+        // Act
+        var code = await harness.Run();
+
+        // Assert
+        Assert.Equal(0, code);
+        var result = harness.Console.Responses().Single().GetProperty("result");
+        Assert.Equal(0, result.GetProperty("accepted").GetInt32());
+        Assert.Equal(2, result.GetProperty("filtered").GetInt32());
+        Assert.Equal(3, result.GetProperty("dropped").GetInt32());
+        Assert.False(result.GetProperty("stored").GetBoolean());
+        Assert.Equal("fatal", result.GetProperty("min_level").GetString());
+        var ingest = Assert.Single(logging.Ingests);
+        Assert.Equal(JsonValueKind.Undefined, ingest.Parameters.ValueKind);
+        Assert.Equal("/cwd", ingest.WorkspaceRoot);
+        Assert.Equal(
+            ["pipeline.start", "host.start", "host.stop", "pipeline.stop"],
+            logging.Events.Events.Select(call => call.Event).ToArray());
+    }
+
+    // Test kind: collaboration test. A rejected log_ingest batch surfaces its
+    // structured error without dispatch, user-action, or rejection records.
+    [Fact]
+    public async Task Host_LogIngest_FleetException_ReturnsErrorWithoutNoise()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        var logging = new RecordingEngineLogging();
+        harness.Logging = logging;
+        logging.IngestHandler = (_, _) => throw new FleetException("bad batch", "invalid_params");
+        harness.Console.Enqueue("{\"id\":\"l\",\"method\":\"log_ingest\",\"params\":{}}");
+
+        // Act
+        var code = await harness.Run();
+
+        // Assert
+        Assert.Equal(0, code);
+        var error = harness.Console.Responses().Single().GetProperty("error");
+        Assert.Equal("bad batch", error.GetProperty("message").GetString());
+        Assert.Equal("invalid_params", error.GetProperty("code").GetString());
+        Assert.Empty(logging.Ingests);
+        Assert.Equal(
+            ["pipeline.start", "host.start", "host.stop", "pipeline.stop"],
+            logging.Events.Events.Select(call => call.Event).ToArray());
+    }
+
+    // Test kind: collaboration test. An unexpected ingress failure surfaces
+    // as an engine error without logging self-noise.
+    [Fact]
+    public async Task Host_LogIngest_UnexpectedException_ReturnsEngineErrorWithoutNoise()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        var logging = new RecordingEngineLogging();
+        harness.Logging = logging;
+        logging.IngestHandler = (_, _) => throw new InvalidOperationException("kaput");
+        harness.Console.Enqueue("{\"id\":\"l\",\"method\":\"log_ingest\",\"params\":{}}");
+
+        // Act
+        var code = await harness.Run();
+
+        // Assert
+        Assert.Equal(0, code);
+        var error = harness.Console.Responses().Single().GetProperty("error");
+        Assert.Equal("kaput", error.GetProperty("message").GetString());
+        Assert.Equal("engine_error", error.GetProperty("code").GetString());
+        Assert.Empty(logging.Ingests);
+        Assert.Equal(
+            ["pipeline.start", "host.start", "host.stop", "pipeline.stop"],
+            logging.Events.Events.Select(call => call.Event).ToArray());
+    }
+
     // Test kind: collaboration test. Each request gets its own correlation
     // context, shared by every event the host records for that request.
     [Fact]
@@ -2775,6 +2895,9 @@ public sealed class EngineTests
         Assert.False(result.GetProperty("initialized").GetBoolean());
         Assert.Equal("0.8.1", result.GetProperty("version").GetString());
         Assert.Equal(12, result.GetProperty("protocol").GetInt32());
+        Assert.Equal(
+            ["log_ingest"],
+            result.GetProperty("capabilities").EnumerateArray().Select(item => item.GetString()!).ToArray());
     }
 
     [Fact]
@@ -7754,7 +7877,24 @@ public sealed class EngineTests
 
         public int DropReports { get; private set; }
 
+        public List<(JsonElement Parameters, string WorkspaceRoot, EngineLogIngressResult Result)>
+            Ingests
+        { get; } = [];
+
+        public Func<JsonElement, string, EngineLogIngressResult>? IngestHandler { get; set; }
+
         public IEngineLog Log => Events;
+
+        public EngineLogIngressResult Ingest(JsonElement parameters, string workspaceRoot)
+        {
+            var result = IngestHandler?.Invoke(parameters, workspaceRoot)
+                ?? new EngineLogIngressResult(1, 0, 0, true, "debug");
+            Ingests.Add((
+                parameters.ValueKind == JsonValueKind.Undefined ? default : parameters.Clone(),
+                workspaceRoot,
+                result));
+            return result;
+        }
 
         public ValueTask StartAsync(int protocol)
         {

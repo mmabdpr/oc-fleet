@@ -32,7 +32,15 @@ public sealed class LoggingGuardrailTests
             method.GetParameters().Select(parameter => parameter.ParameterType),
             type => Assert.DoesNotContain(
                 type,
-                new[] { typeof(ILogWrite), typeof(ILogSink), typeof(ILogQueue), typeof(FleetBoard) }));
+                new[]
+                {
+                    typeof(ILogWrite),
+                    typeof(ILogSink),
+                    typeof(ILogQueue),
+                    typeof(ILogRefHasher),
+                    typeof(OcFleet.Engine.IEngineLogIngress),
+                    typeof(FleetBoard),
+                }));
     }
 
     // Test kind: architecture guardrail.
@@ -53,6 +61,8 @@ public sealed class LoggingGuardrailTests
             typeof(ILogWrite),
             typeof(ILogSink),
             typeof(ILogQueue),
+            typeof(ILogRefHasher),
+            typeof(OcFleet.Engine.IEngineLogIngress),
             typeof(FleetBoard),
             typeof(FleetDbContext),
         };
@@ -203,6 +213,18 @@ public sealed class LoggingGuardrailTests
 
         // Assert
         Assert.Contains(typeof(ILogRefHasher), violations);
+    }
+
+    // Test kind: architecture guardrail; negative probe proves a query-side
+    // implementation cannot take the write-only ingress port.
+    [Fact]
+    public void QueryImplementationGuardrailRejectsAnEngineIngressProbe()
+    {
+        // Act
+        var violations = WriteDependencyViolations([typeof(ForbiddenQueryIngressProbe)]);
+
+        // Assert
+        Assert.Contains(typeof(OcFleet.Engine.IEngineLogIngress), violations);
     }
 
     // Test kind: architecture guardrail. The read-only adapters contain no
@@ -380,6 +402,7 @@ public sealed class LoggingGuardrailTests
             typeof(ILogSink),
             typeof(ILogQueue),
             typeof(ILogRefHasher),
+            typeof(OcFleet.Engine.IEngineLogIngress),
             typeof(LogPipeline),
             typeof(IBoardWritePort),
             typeof(FleetBoard),
@@ -418,6 +441,15 @@ public sealed class LoggingGuardrailTests
             new(Array.Empty<LogRecord>(), null, LogPageStatus.Unavailable);
 
         public string? HashTask() => refHasher.Hash(LogRefKind.Task, "raw-task");
+    }
+
+    private sealed class ForbiddenQueryIngressProbe(
+        OcFleet.Engine.IEngineLogIngress ingress) : ILogQuery
+    {
+        public LogPage ReadPage(LogFilter filter, LogCursor? cursor, int limit) =>
+            new(Array.Empty<LogRecord>(), null, LogPageStatus.Unavailable);
+
+        public OcFleet.Engine.IEngineLogIngress Port => ingress;
     }
 
     private sealed class ForbiddenQueryAdapterProbe(

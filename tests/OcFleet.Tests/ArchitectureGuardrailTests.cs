@@ -69,6 +69,7 @@ public sealed class ArchitectureGuardrailTests
         typeof(ILogRedactor),
         typeof(ILogRefHasher),
         typeof(OcFleet.Engine.IEngineLog),
+        typeof(OcFleet.Engine.IEngineLogIngress),
     ];
 
     // Owned read ports that only the read-only query adapter may take. They are
@@ -122,6 +123,7 @@ public sealed class ArchitectureGuardrailTests
         typeof(ILogQuery),
         typeof(ILogRefHasher),
         typeof(OcFleet.Engine.IEngineLog),
+        typeof(OcFleet.Engine.IEngineLogIngress),
     ];
 
     // ILogTimeSource is an owned ambient port used only by the retry budget;
@@ -156,6 +158,7 @@ public sealed class ArchitectureGuardrailTests
         typeof(NullLogSink),
         typeof(JsonlSegmentSink),
         typeof(OcFleet.Engine.EngineLog),
+        typeof(OcFleet.Engine.EngineLogIngress),
     ];
 
     // Concrete read-only query adapters pinned to the query-adapter allowlist.
@@ -464,9 +467,46 @@ public sealed class ArchitectureGuardrailTests
             violations);
     }
 
+    // Test kind: state-based unit test. The write-only ingress port is a
+    // logging write path, so a query handler may not depend on it.
+    [Fact]
+    public void GuardrailRejectsAQueryHandlerThatDependsOnTheEngineIngressPort()
+    {
+        // Arrange
+        var probe = typeof(DeliberateQueryWithEngineLogIngress);
+
+        // Act
+        var violations = QueryHandlerViolations(probe);
+
+        // Assert
+        Assert.Equal(
+            [
+                "DeliberateQueryWithEngineLogIngress query handler depends on " +
+                "IEngineLogIngress, which is not a query port",
+            ],
+            violations);
+    }
+
+    // Test kind: state-based unit test. A command handler must not take the
+    // write-only ingress port; only the logging producer owns it.
+    [Fact]
+    public void GuardrailRejectsACommandHandlerThatDependsOnTheEngineIngressPort()
+    {
+        // Arrange
+        var probe = typeof(DeliberateCommandWithEngineLogIngress);
+
+        // Act
+        var violations = CommandHandlerViolations(probe);
+
+        // Assert
+        Assert.Contains(
+            "DeliberateCommandWithEngineLogIngress command handler depends on " +
+            "IEngineLogIngress, which is a logging port reserved for the logging producer pipeline",
+            violations);
+    }
+
     // Test kind: state-based unit test. The engine host is the composition-root
-    // observer: it may hold the engine logging facade but never a terminal
-    // logging write port.
+    // observer: it may hold the engine logging facade but never the ingress port.
     [Fact]
     public void GuardrailAcceptsTheEngineHostCompositionRoot()
     {
@@ -495,6 +535,23 @@ public sealed class ArchitectureGuardrailTests
         // Assert
         Assert.Equal(
             ["DeliberateCompositionRootWithLogWrite composition root depends on ILogWrite"],
+            violations);
+    }
+
+    // Test kind: state-based unit test. A composition root that takes the
+    // write-only ingress port instead of the facade is rejected.
+    [Fact]
+    public void GuardrailRejectsACompositionRootThatTakesTheEngineIngressPort()
+    {
+        // Arrange
+        var probe = typeof(DeliberateCompositionRootWithEngineLogIngress);
+
+        // Act
+        var violations = CompositionRootLoggingViolations(probe);
+
+        // Assert
+        Assert.Equal(
+            ["DeliberateCompositionRootWithEngineLogIngress composition root depends on IEngineLogIngress"],
             violations);
     }
 
@@ -973,5 +1030,26 @@ public sealed class ArchitectureGuardrailTests
     {
         public LogAdmission Emit(LogEventSpec spec, OperationContext context) =>
             log.TryEmit(spec, context);
+    }
+
+    private sealed class DeliberateQueryWithEngineLogIngress(
+        OcFleet.Engine.IEngineLogIngress ingress)
+    {
+        public OcFleet.Engine.IEngineLogIngress Port => ingress;
+    }
+
+    private sealed class DeliberateCommandWithEngineLogIngress(
+        IBoardWritePort write,
+        OcFleet.Engine.IEngineLogIngress ingress)
+    {
+        public FleetTask Add(AddTaskRequest request) => write.AddTask(request);
+
+        public OcFleet.Engine.IEngineLogIngress Port => ingress;
+    }
+
+    private sealed class DeliberateCompositionRootWithEngineLogIngress(
+        OcFleet.Engine.IEngineLogIngress ingress)
+    {
+        public OcFleet.Engine.IEngineLogIngress Port => ingress;
     }
 }

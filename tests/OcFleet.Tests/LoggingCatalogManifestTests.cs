@@ -229,6 +229,109 @@ public sealed class LoggingCatalogManifestTests
         Assert.Equal(["method", "method", "method"], fields);
     }
 
+    // Test kind: contract test. Catalog v1.1 adds only the approved closed
+    // events with closed origin values and no free-text or reference attrs.
+    [Fact]
+    public void CatalogV11AddsClosedApprovedEventsAndOriginAttrs()
+    {
+        // Arrange
+        var catalog = LogCatalog.CreateCore();
+        var approved = new[]
+        {
+            "plugin.rpc.call",
+            "plugin.engine.lifecycle",
+            "plugin.tick",
+            "plugin.port.call",
+            "ui.action.invoke",
+            "ui.view.open",
+            "ui.error",
+            "logging.ingress.dropped",
+        };
+
+        // Act
+        var events = catalog.Definitions
+            .Where(definition => approved.Contains(definition.Code, StringComparer.Ordinal))
+            .ToArray();
+
+        // Assert
+        Assert.Equal(20, catalog.Definitions.Count);
+        Assert.Equal(approved.Order(), events.Select(definition => definition.Code).Order());
+        Assert.DoesNotContain(catalog.Definitions, definition => definition.Code.StartsWith("board.", StringComparison.Ordinal));
+        Assert.Equal(LogLevel.Info, events.Single(def => def.Code == "plugin.rpc.call").DefaultLevel);
+        Assert.Equal(LogLevel.Trace, events.Single(def => def.Code == "plugin.port.call").DefaultLevel);
+        Assert.Equal(LogLevel.Error, events.Single(def => def.Code == "ui.error").DefaultLevel);
+        Assert.Equal(LogSubsystem.Rpc, events.Single(def => def.Code == "plugin.rpc.call").Subsystem);
+        Assert.Equal(LogSubsystem.Transport, events.Single(def => def.Code == "plugin.engine.lifecycle").Subsystem);
+        Assert.Equal(LogSubsystem.Ui, events.Single(def => def.Code == "ui.action.invoke").Subsystem);
+        Assert.Equal(LogSubsystem.Logging, events.Single(def => def.Code == "logging.ingress.dropped").Subsystem);
+        Assert.All(events, definition =>
+        {
+            Assert.Empty(definition.AllowedErrors);
+            Assert.Empty(definition.AllowedOutcomes);
+            Assert.True(definition.FieldRules.TryGetValue("origin", out var origin));
+            Assert.Equal(LogValueKind.Text, origin!.Kind);
+            Assert.Equal(
+                ["gui", "plugin", "tui"],
+                origin.AllowedValues.Order(StringComparer.Ordinal).ToArray());
+            Assert.DoesNotContain("ws", definition.FieldRules.Keys);
+            Assert.DoesNotContain("task", definition.FieldRules.Keys);
+            Assert.DoesNotContain("session", definition.FieldRules.Keys);
+            Assert.All(definition.FieldRules.Values, rule =>
+                Assert.True(
+                    rule.Kind != LogValueKind.Text
+                    || rule.AllowedValues.Count > 0
+                    || rule.MaxLength <= 64,
+                    $"{definition.Code}.{rule.Name} must be a closed or bounded token field"));
+        });
+        var dropped = events.Single(def => def.Code == "logging.ingress.dropped");
+        Assert.Equal(0, dropped.FieldRules["count"].Minimum);
+        Assert.Equal(
+            [
+                "engine_busy",
+                "no_capability",
+                "no_engine",
+                "queue_full",
+                "rejected",
+                "store_unavailable",
+                "transport_error",
+            ],
+            dropped.FieldRules["reason"].AllowedValues.Order(StringComparer.Ordinal).ToArray());
+    }
+
+    // Test kind: contract test. The shared golden ingress fixture exercises
+    // every approved catalog v1.1 event.
+    [Fact]
+    public void GoldenIngressBatchCoversEveryApprovedV11Event()
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), "tests/OcFleet.Tests/golden-ingress-batch.v1.json");
+        using var document = JsonDocument.Parse(File.ReadAllText(path));
+
+        // Act
+        var codes = document.RootElement
+            .GetProperty("batches")
+            .EnumerateArray()
+            .SelectMany(batch => batch.GetProperty("records").EnumerateArray())
+            .Select(record => record.GetProperty("event").GetString()!)
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+
+        // Assert
+        Assert.Equal(
+            [
+                "logging.ingress.dropped",
+                "plugin.engine.lifecycle",
+                "plugin.port.call",
+                "plugin.rpc.call",
+                "plugin.tick",
+                "ui.action.invoke",
+                "ui.error",
+                "ui.view.open",
+            ],
+            codes);
+    }
+
     // Test kind: contract test. A closed text field rejects raw free-form text
     // even when the rest of the record is valid.
     [Fact]
