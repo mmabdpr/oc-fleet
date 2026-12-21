@@ -453,12 +453,23 @@ export class EngineClient {
 
         child.stdout.setEncoding("utf8")
         child.stderr.setEncoding("utf8")
-        child.stdout.on("data", (chunk: string) => this.onStdout(chunk))
+        child.stdout.on("data", (chunk: string) => {
+            if (this.child !== child) {
+                return
+            }
+            this.onStdout(chunk)
+        })
         child.stderr.on("data", (chunk: string) => {
+            if (this.child !== child) {
+                return
+            }
             this.stderr = (this.stderr + chunk).slice(-4_000)
             console.error(`[oc-fleet engine] ${chunk.trimEnd()}`)
         })
         child.on("error", (error) => {
+            if (this.child !== child) {
+                return
+            }
             this.lastError = `${command.label}: ${error.message}`
             this.failAll(new Error(this.lastError))
         })

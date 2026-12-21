@@ -536,38 +536,44 @@ test("call rejects engine error responses with and without a code", async () => 
 })
 
 test("call retries once after an unknown-method error", async () => {
+    // Arrange
     const first = new FakeChild()
     const second = new FakeChild()
     const { client, spawner } = makeClient({ children: [first, second] })
 
+    // Act
     const result = client.call("brand_new_method")
     await waitFor(() => first.writes.length === 1, "first request write")
     respond(first, { id: "req-1", error: { message: "unknown method: brand_new_method" } })
-
     await waitFor(() => second.writes.length === 1, "retry request write")
+    respond(second, { id: "req-2", result: "retried" })
+    const retried = await result
+
+    // Assert
+    assert.equal(retried, "retried")
     assert.equal(first.ended, true)
     assert.deepEqual(first.killSignals, [])
     assert.equal(spawner.calls.length, 2)
-    respond(second, { id: "req-2", result: "retried" })
-    assert.equal(await result, "retried")
-
     client.stop()
 })
 
 test("call retries an unknown-method error reported by code", async () => {
+    // Arrange
     const first = new FakeChild()
     const second = new FakeChild()
     const { client, spawner } = makeClient({ children: [first, second] })
 
+    // Act
     const result = client.call("another_new_method")
     await waitFor(() => first.writes.length === 1, "first request write")
     respond(first, { id: "req-1", error: { message: "bad method", code: "unknown_method" } })
-
     await waitFor(() => second.writes.length === 1, "retry request write")
-    assert.equal(spawner.calls.length, 2)
     respond(second, { id: "req-2", result: "ok" })
-    assert.equal(await result, "ok")
+    const retried = await result
 
+    // Assert
+    assert.equal(retried, "ok")
+    assert.equal(spawner.calls.length, 2)
     client.stop()
 })
 
@@ -824,6 +830,40 @@ test("stop still schedules forced termination when stdin close throws", async (t
     // Assert
     assert.equal(child.ended, true)
     assert.deepEqual(child.killSignals, ["SIGKILL"])
+})
+
+test("default request timeout keeps a stalled engine tool call pending just before 600 seconds", async (t) => {
+    // Arrange
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const child = new FakeChild()
+    const spawner = fakeSpawn([child])
+    const client = new EngineClient("/tmp/oc-fleet-engine-timeout-boundary-test", {
+        logging: false,
+        ports: testPorts({ spawn: spawner.spawn }),
+        engineCommand: () => FAKE_ENGINE,
+        statMtime: () => null,
+        idleStopMs: 1_000_000,
+    })
+    let settled = false
+    const pending = client.call("tool", { name: "fleet_quota", input: { refresh: true } })
+    const observed = pending.then(
+        () => {
+            settled = true
+        },
+        () => {
+            settled = true
+        },
+    )
+    await waitFor(() => child.writes.length === 1, "tool request write")
+
+    // Act
+    t.mock.timers.tick(599_999)
+    await Promise.resolve()
+
+    // Assert
+    assert.equal(settled, false)
+    client.stop()
+    await observed
 })
 
 test("default request timeout rejects a stalled engine tool call at 600 seconds", async (t) => {
@@ -1207,6 +1247,81 @@ test("ensure keeps the replacement tracked after the superseded child exits", as
 
     // Assert
     assert.equal(ping.ok, true)
+    assert.equal(spawner.calls.length, 2)
+    client.stop()
+})
+
+test("ensure ignores a retired child's late stdout while its replacement request is pending", async () => {
+    // Arrange
+    const mtime: MutableMtime = { mtimeMs: 1_000 }
+    const { client, spawner, first, second } = await arrangeRestartableClient(mtime)
+    mtime.mtimeMs = 9_000
+    const ensured = client.ensure()
+    await waitFor(() => first.writes.length === 2, "ensure ping write")
+    respond(first, { id: "req-2", result: pingInfo() })
+    await waitFor(() => second.writes.length === 1, "replacement ping write")
+
+    // Act
+    first.stdout.emit(
+        "data",
+        `${JSON.stringify({ id: "req-3", result: pingInfo({ root: "/retired", version: "0.0.0", protocol: 0 }) })}\n`,
+    )
+    respond(second, { id: "req-3", result: pingInfo({ root: "/fresh" }) })
+    const result = await ensured
+
+    // Assert
+    assert.equal(result.root, "/fresh")
+    assert.equal(result.restarted, true)
+    assert.equal(spawner.calls.length, 2)
+    client.stop()
+})
+
+test("ensure ignores a retired child's late stderr while its replacement request is pending", async (t) => {
+    // Arrange
+    const logged: string[] = []
+    t.mock.method(console, "error", (...args: unknown[]) => {
+        logged.push(args.map(String).join(" "))
+    })
+    const mtime: MutableMtime = { mtimeMs: 1_000 }
+    const { client, first, second } = await arrangeRestartableClient(mtime)
+    mtime.mtimeMs = 9_000
+    const ensured = client.ensure()
+    await waitFor(() => first.writes.length === 2, "ensure ping write")
+    respond(first, { id: "req-2", result: pingInfo() })
+    await waitFor(() => second.writes.length === 1, "replacement ping write")
+
+    // Act
+    first.stderr.emit("data", "retired fatal: stale child\n")
+    respond(second, { id: "req-3", result: pingInfo({ root: "/fresh" }) })
+    const result = await ensured
+
+    // Assert
+    assert.equal(result.root, "/fresh")
+    assert.equal(
+        logged.some((line) => line.includes("retired fatal")),
+        false,
+    )
+    client.stop()
+})
+
+test("ensure ignores a retired child's late error while its replacement request is pending", async () => {
+    // Arrange
+    const mtime: MutableMtime = { mtimeMs: 1_000 }
+    const { client, spawner, first, second } = await arrangeRestartableClient(mtime)
+    mtime.mtimeMs = 9_000
+    const ensured = client.ensure()
+    await waitFor(() => first.writes.length === 2, "ensure ping write")
+    respond(first, { id: "req-2", result: pingInfo() })
+    await waitFor(() => second.writes.length === 1, "replacement ping write")
+
+    // Act
+    first.emit("error", new Error("retired spawn failure"))
+    respond(second, { id: "req-3", result: pingInfo({ root: "/fresh" }) })
+    const result = await ensured
+
+    // Assert
+    assert.equal(result.root, "/fresh")
+    assert.equal(result.restarted, true)
     assert.equal(spawner.calls.length, 2)
     client.stop()
 })
