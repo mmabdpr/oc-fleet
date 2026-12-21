@@ -90,9 +90,12 @@ public sealed class LoggingRealSinkStressTests
             Assert.Equal(0, stats.Queue.Count);
             Assert.Equal(0, stats.Queue.Bytes);
             Assert.Equal((long)accepted, stats.Queue.Accepted);
-            Assert.Equal(
-                (long)dropped,
-                stats.Queue.FullDrops + stats.Queue.ContentionDrops);
+            // The saturation fast path records its drop in the telemetry
+            // counters without taking the queue gate, so queue-local drops are
+            // a subset of the authoritative drop telemetry.
+            Assert.True(
+                stats.Queue.FullDrops + stats.Queue.ContentionDrops <= dropped,
+                $"queue drops {stats.Queue.FullDrops + stats.Queue.ContentionDrops} exceeded telemetry drops {dropped}");
 
             Assert.Equal(accepted, records.Count);
             Assert.Equal(
