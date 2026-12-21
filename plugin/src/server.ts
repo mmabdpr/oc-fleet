@@ -4,7 +4,6 @@ import { captureAttachment } from "./attachment-capture.ts"
 import type { BoardAttachmentCommand } from "./attachment-capture.ts"
 import { assertFleetToolAllowed } from "./fleet-guard.ts"
 import { engineFor } from "./engine.ts"
-import { createLoadingLog } from "./loading-log.ts"
 import { PluginLog } from "./plugin-log.ts"
 import type { PluginLogOrigin, PluginLogRecord, PluginLogTimer, PluginLogTransportResult } from "./plugin-log.ts"
 import {
@@ -175,8 +174,6 @@ export type MaintenanceLease = {
 /** Injected collaborators and process ports for the plugin server. */
 export type FleetServerDeps = {
     engine(projectRoot: string): FleetEnginePort
-    loading(projectRoot: string, event: string, data?: JsonObject): void
-    loadingLogPath(projectRoot: string): string
     /** Raw `.fleet/config.json` text, or undefined when the file does not exist. */
     config(projectRoot: string): string | undefined
     maintenanceLease: MaintenanceLease
@@ -239,9 +236,6 @@ function methodNotCallable(method: string): Error & { code: string } {
 export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDeps): Promise<() => void> {
     const root = ctx.location.project?.canonical || ctx.location.directory
     const session = createSessionClient(ctx.session)
-    const loading = (projectRoot: string, event: string, data: JsonObject = {}) => {
-        deps.loading(projectRoot, event, data)
-    }
     const pluginLog: FleetPluginLog =
         deps.pluginLog ??
         new PluginLog({
@@ -1206,8 +1200,6 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         requesterSession?: string,
         exposeReason = false,
     ) => {
-        const started = deps.clock.now()
-        loading(projectRoot, "pause_start", { method: "pause", reason })
         const paused = await deps
             .engine(projectRoot)
             .call<{ paused_reason?: string | null }>("loop_pause", reason ? { reason } : {}, projectRoot)
@@ -1227,13 +1219,6 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 await interruptLoop(session)
             }
         }
-        loading(projectRoot, "pause_end", {
-            method: "pause",
-            ok: true,
-            duration_ms: deps.clock.now() - started,
-            session,
-            paused_reason: pausedReason,
-        })
         return {
             paused: true,
             ...(session ? { session } : {}),
@@ -1242,14 +1227,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     }
 
     const resumeFleet = async (projectRoot: string) => {
-        const started = deps.clock.now()
-        loading(projectRoot, "resume_start", { method: "resume" })
         await enginePort(projectRoot).call("loop_resume", {}, projectRoot)
-        loading(projectRoot, "resume_end", {
-            method: "resume",
-            ok: true,
-            duration_ms: deps.clock.now() - started,
-        })
         return { paused: false }
     }
 
@@ -1273,6 +1251,16 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
 
     const traceRpc = <T>(method: string, handler: (input: unknown) => Promise<T>) => {
         return async (input: unknown): Promise<T> => {
+            // The legacy log tombstone is side-effect free: it emits no RPC
+            // record and does not read or mutate the project root.
+            if (
+                method === "call" &&
+                typeof input === "object" &&
+                input !== null &&
+                (input as { method?: unknown }).method === "log"
+            ) {
+                return await handler(input)
+            }
             const logRoot = logRootFor(input)
             const started = deps.clock.now()
             try {
@@ -1318,17 +1306,8 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     const registration = await ctx.rpc.register(FleetRpc, {
         ping: traceRpc("ping", async (input) => {
             const projectRoot = rpcRoot(input)
-            const started = deps.clock.now()
-            loading(projectRoot, "rpc_ping_start", { method: "ping" })
             try {
                 const ping = await enginePort(projectRoot).ping(projectRoot)
-                loading(projectRoot, "rpc_ping_end", {
-                    method: "ping",
-                    ok: true,
-                    duration_ms: deps.clock.now() - started,
-                    version: ping.version,
-                    protocol: ping.protocol,
-                })
                 return {
                     ok: ping.ok,
                     root: ping.root || projectRoot,
@@ -1337,140 +1316,59 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                     protocol: ping.protocol,
                     engine: "running",
                     plugin_version: pluginVersion,
-                    loading_log: deps.loadingLogPath(projectRoot),
                 }
             } catch (error) {
-                loading(projectRoot, "rpc_ping_end", {
-                    method: "ping",
-                    ok: false,
-                    duration_ms: deps.clock.now() - started,
-                    error: message(error),
-                })
                 return {
                     ok: false,
                     root: projectRoot,
                     initialized: false,
                     engine: message(error),
                     plugin_version: pluginVersion,
-                    loading_log: deps.loadingLogPath(projectRoot),
                 }
             }
         }),
         ensure: traceRpc("ensure", async (input) => {
             const projectRoot = rpcRoot(input)
-            const started = deps.clock.now()
-            loading(projectRoot, "ensure_start", { method: "ensure" })
-            try {
-                const result = withPluginVersion(
-                    stripCapabilities(await enginePort(projectRoot).ensure(projectRoot)),
-                    pluginVersion,
-                )
-                loading(projectRoot, "ensure_end", {
-                    method: "ensure",
-                    ok: true,
-                    duration_ms: deps.clock.now() - started,
-                    version: result.version,
-                    protocol: result.protocol,
-                    restarted: result.restarted,
-                })
-                return { ...result, loading_log: deps.loadingLogPath(projectRoot) }
-            } catch (error) {
-                loading(projectRoot, "ensure_end", {
-                    method: "ensure",
-                    ok: false,
-                    duration_ms: deps.clock.now() - started,
-                    error: message(error),
-                })
-                throw error
-            }
+            return withPluginVersion(
+                stripCapabilities(await enginePort(projectRoot).ensure(projectRoot)),
+                pluginVersion,
+            )
         }),
         call: traceRpc("call", async (input) => {
             const { method, params } = input as { method: string; params?: JsonObject }
             if (method === "log_ingest" || method === "gui_log" || method === "tui_log") {
                 throw methodNotCallable(method)
             }
-            const projectRoot = rpcRoot(input)
             if (method === "log") {
-                const event = typeof params?.event === "string" ? params.event : "plugin_event"
-                // The log transport writes directly and never re-enters this handler.
-                loading(projectRoot, event, {
-                    ...(params ?? {}),
-                    method: typeof params?.method === "string" ? params.method : "log",
-                })
                 return { result: { ok: true } }
             }
-            const started = deps.clock.now()
-            loading(projectRoot, "rpc_call_start", {
-                method,
-                session: typeof params?.session === "string" ? params.session : undefined,
-            })
-            try {
-                let result: unknown
-                if (method === "ensure") {
-                    result = withPluginVersion(
-                        stripCapabilities(await enginePort(projectRoot).ensure(projectRoot)),
-                        pluginVersion,
-                    )
-                } else {
-                    const called = await enginePort(projectRoot).call(method, params ?? {}, projectRoot)
-                    result =
-                        method === "ping" && typeof called === "object" && called !== null
-                            ? stripCapabilities(called)
-                            : called
-                }
-                const dimensions = resultDimensions(result)
-                loading(projectRoot, "rpc_call_end", {
-                    method,
-                    ok: true,
-                    duration_ms: deps.clock.now() - started,
-                    rows: dimensions.rows,
-                    counts: dimensions.counts,
-                })
-                if (method === "status" && typeof result === "object" && result !== null) {
-                    return {
-                        result: {
-                            ...withPluginVersion(result as Record<string, unknown>, pluginVersion),
-                            loading_log: deps.loadingLogPath(projectRoot),
-                        },
-                    }
-                }
-                return { result }
-            } catch (error) {
-                loading(projectRoot, "rpc_call_end", {
-                    method,
-                    ok: false,
-                    duration_ms: deps.clock.now() - started,
-                    error: message(error),
-                })
-                throw error
+            const projectRoot = rpcRoot(input)
+            let result: unknown
+            if (method === "ensure") {
+                result = withPluginVersion(
+                    stripCapabilities(await enginePort(projectRoot).ensure(projectRoot)),
+                    pluginVersion,
+                )
+            } else {
+                const called = await enginePort(projectRoot).call(method, params ?? {}, projectRoot)
+                result =
+                    method === "ping" && typeof called === "object" && called !== null
+                        ? stripCapabilities(called)
+                        : called
             }
+            if (method === "status" && typeof result === "object" && result !== null) {
+                return {
+                    result: withPluginVersion(result as Record<string, unknown>, pluginVersion),
+                }
+            }
+            return { result }
         }),
         gui_log: traceRpc("gui_log", async (input) => await acceptLogBatch("gui", input)),
         tui_log: traceRpc("tui_log", async (input) => await acceptLogBatch("tui", input)),
         tick: traceRpc("tick", async (input) => {
             const { force, parent } = input as { force?: boolean; parent?: string }
             const projectRoot = rpcRoot(input)
-            const started = deps.clock.now()
-            loading(projectRoot, "tick_start", { method: "tick" })
-            try {
-                const result = await runTick(projectRoot, force ?? false, parent)
-                loading(projectRoot, "tick_end", {
-                    method: "tick",
-                    ok: true,
-                    duration_ms: deps.clock.now() - started,
-                    started: result.started,
-                    reason: result.reason,
-                })
-                return result
-            } catch (error) {
-                loading(projectRoot, "tick_end", {
-                    method: "tick",
-                    ok: false,
-                    duration_ms: deps.clock.now() - started,
-                    error: message(error),
-                })
-                throw error
-            }
+            return await runTick(projectRoot, force ?? false, parent)
         }),
         pause: traceRpc("pause", async (input) => {
             return await pauseFleet(rpcRoot(input))
@@ -1480,28 +1378,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         }),
         loop: traceRpc("loop", async (input) => {
             const projectRoot = rpcRoot(input)
-            const started = deps.clock.now()
-            loading(projectRoot, "loop_start", { method: "loop" })
-            try {
-                const result = await loopInfo(projectRoot)
-                loading(projectRoot, "loop_end", {
-                    method: "loop",
-                    ok: true,
-                    duration_ms: deps.clock.now() - started,
-                    paused: result.paused,
-                    running: result.running,
-                    ticks: result.ticks,
-                })
-                return result
-            } catch (error) {
-                loading(projectRoot, "loop_end", {
-                    method: "loop",
-                    ok: false,
-                    duration_ms: deps.clock.now() - started,
-                    error: message(error),
-                })
-                throw error
-            }
+            return await loopInfo(projectRoot)
         }),
     })
 
@@ -1542,12 +1419,10 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         params: JsonObject,
         requestSession?: string,
     ): Promise<{ content: string }> => {
-        const started = deps.clock.now()
         let projectRoot: string = root
         const name = method
         try {
             projectRoot = await sessionRoot(requestSession)
-            loading(projectRoot, "tool_start", { method: name, session: requestSession })
             if (name === "fleet_pause" || name === "fleet_resume") {
                 const result =
                     name === "fleet_pause"
@@ -1559,13 +1434,6 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                           )
                         : await resumeFleet(projectRoot)
                 const content = JSON.stringify(result)
-                loading(projectRoot, "tool_end", {
-                    method: name,
-                    session: requestSession,
-                    ok: true,
-                    duration_ms: deps.clock.now() - started,
-                    content_chars: content.length,
-                })
                 return { content }
             }
             if (name === "fleet_tick") {
@@ -1585,13 +1453,6 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                     }>("loop_preflight", {}, projectRoot)
                 } catch (error) {
                     const content = JSON.stringify({ action: "error", reason: message(error) })
-                    loading(projectRoot, "tool_end", {
-                        method: name,
-                        session: requestSession,
-                        ok: false,
-                        duration_ms: deps.clock.now() - started,
-                        content_chars: content.length,
-                    })
                     return { content }
                 }
                 const paused = preflight?.paused === true
@@ -1603,49 +1464,16 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                         ? { reason: preflight.paused_reason }
                         : {}),
                 })
-                loading(projectRoot, "tool_end", {
-                    method: name,
-                    session: requestSession,
-                    ok: true,
-                    duration_ms: deps.clock.now() - started,
-                    content_chars: content.length,
-                })
                 return { content }
             }
             if (name === "fleet_models") {
                 const status = await loopModelStatusFor(projectRoot)
                 const content = JSON.stringify(status)
-                loading(projectRoot, "tool_end", {
-                    method: name,
-                    session: requestSession,
-                    ok: status.ok,
-                    duration_ms: deps.clock.now() - started,
-                    content_chars: content.length,
-                    ...(status.ok ? {} : { error: status.error }),
-                })
                 return { content }
             }
             if (name === "fleet_model_recover") {
                 const result = await recoverModelsFor(projectRoot, requestSession)
                 const content = JSON.stringify(result)
-                loading(projectRoot, "model_recovery", {
-                    method: name,
-                    session: result.session ?? null,
-                    action: result.action,
-                    ok: result.ok,
-                    previous_model: result.previous_model ?? null,
-                    current_model: result.current_model ?? null,
-                    configured_model: result.configured_model ?? null,
-                    ...(result.error ? { error: result.error } : {}),
-                })
-                loading(projectRoot, "tool_end", {
-                    method: name,
-                    session: requestSession,
-                    ok: result.ok,
-                    duration_ms: deps.clock.now() - started,
-                    content_chars: content.length,
-                    ...(result.ok ? {} : { error: result.error ?? result.action }),
-                })
                 return { content }
             }
             if (name === "fleet_capture_attachment") {
@@ -1676,16 +1504,9 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                     command,
                     { task_id: taskId, reference },
                 )
-                const content = result.ok ? result.content : JSON.stringify({ ok: false, error: result.error })
-                loading(projectRoot, "tool_end", {
-                    method: name,
-                    session: requestSession,
-                    ok: result.ok,
-                    duration_ms: deps.clock.now() - started,
-                    content_chars: content.length,
-                    ...(result.ok ? {} : { error: result.error.code }),
-                })
-                return { content }
+                return {
+                    content: result.ok ? result.content : JSON.stringify({ ok: false, error: result.error }),
+                }
             }
             const result = await enginePort(projectRoot).call<{ content?: string }>(
                 "tool",
@@ -1696,25 +1517,8 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 },
                 projectRoot,
             )
-            const content = result.content ?? ""
-            const quota = name === "fleet_quota" ? quotaLoadingSummary(content) : undefined
-            loading(projectRoot, "tool_end", {
-                method: name,
-                session: requestSession,
-                ok: true,
-                duration_ms: deps.clock.now() - started,
-                content_chars: content.length,
-                ...(quota === undefined ? {} : { quota }),
-            })
-            return { content }
+            return { content: result.content ?? "" }
         } catch (error) {
-            loading(projectRoot, "tool_end", {
-                method: name,
-                session: requestSession,
-                ok: false,
-                duration_ms: deps.clock.now() - started,
-                error: message(error),
-            })
             return { content: `fleet error: ${message(error)}` }
         }
     }
@@ -2476,14 +2280,9 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         }
     }, POLL_MS)
 
-    loading(root, "plugin_ready", {
-        pid: deps.pid,
-        poll_ms: POLL_MS,
-        log: deps.loadingLogPath(root),
-    })
     deps.console.info(
         `[oc-fleet] ready for ${root}; board loop every ${POLL_MS / 1000}s; ` +
-            `rpc=${registration ? "ok" : "missing"}; loading log ${deps.loadingLogPath(root)}`,
+            `rpc=${registration ? "ok" : "missing"}`,
     )
 
     return () => {
@@ -2498,12 +2297,20 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
 }
 
 const pluginVersion = loadPluginVersion(nodeEnginePorts.filesystem)
-const loadingLog = createLoadingLog(nodeEnginePorts.filesystem)
+const nodePluginLog = new PluginLog({
+    clock: { now: () => nodeClock.now() },
+    timer: nodeLogTimer,
+    transport: {
+        ingest: async (records, origin, batchRoot) => {
+            const port = engineFor(batchRoot, { ports: nodeEnginePorts, pluginLog: nodePluginLog })
+            return await port.ingest(records, origin, batchRoot)
+        },
+    },
+})
 
 const serverDeps: FleetServerDeps = {
-    engine: (projectRoot) => engineFor(projectRoot, { ports: nodeEnginePorts }),
-    loading: loadingLog.append,
-    loadingLogPath: loadingLog.path,
+    engine: (projectRoot) => engineFor(projectRoot, { ports: nodeEnginePorts, pluginLog: nodePluginLog }),
+    pluginLog: nodePluginLog,
     config: (projectRoot) => readProjectConfig(nodeEnginePorts.filesystem, projectRoot),
     maintenanceLease: createFileMaintenanceLease(nodeEnginePorts.filesystem, nodeClock, (line) => console.warn(line)),
     ids: nodeIds,
@@ -2560,15 +2367,6 @@ function syncSchema(required?: string[]): ToolSchema {
         },
         required,
     )
-}
-
-function resultDimensions(result: unknown): { rows?: number; counts?: unknown } {
-    if (Array.isArray(result)) return { rows: result.length }
-    if (typeof result !== "object" || result === null) return {}
-    const record = result as Record<string, unknown>
-    const rows = Array.isArray(record.tasks) ? record.tasks.length : undefined
-    const counts = typeof record.counts === "object" && record.counts !== null ? record.counts : undefined
-    return { rows, counts }
 }
 
 function pausedMessage(reason?: string | null): string {
@@ -2688,39 +2486,6 @@ export function createFileMaintenanceLease(
             }
         },
     }
-}
-
-function quotaLoadingSummary(content: string): JsonObject | undefined {
-    try {
-        const parsed = JSON.parse(content) as unknown
-        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined
-        const plan = parsed as Record<string, unknown>
-        if (!("probe_ok" in plan) && !("smart" in plan)) return undefined
-        const smart = Array.isArray(plan.smart) ? plan.smart : []
-        return {
-            probe_ok: plan.probe_ok === true,
-            probe_error: typeof plan.probe_error === "string" ? plan.probe_error : null,
-            degraded: plan.degraded === true,
-            cached: plan.cached === true,
-            attempts: typeof plan.probe_attempts === "number" ? plan.probe_attempts : 0,
-            config_errors: quotaTextList(plan.config_errors),
-            models: smart
-                .filter((item): item is Record<string, unknown> => typeof item === "object" && item !== null)
-                .map((item) => ({
-                    family: typeof item.family === "string" ? item.family : "unknown",
-                    status: typeof item.status === "string" ? item.status : "unknown",
-                    rank: typeof item.rank === "number" ? item.rank : null,
-                    error: typeof item.error === "string" ? item.error : null,
-                    warnings: quotaTextList(item.warnings),
-                })),
-        }
-    } catch {
-        return undefined
-    }
-}
-
-function quotaTextList(value: unknown): string[] {
-    return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : []
 }
 
 function message(error: unknown): string {

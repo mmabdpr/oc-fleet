@@ -32,7 +32,6 @@ export type Status = {
     plugin_version?: string
     engine_version?: string
     engine_protocol?: number
-    loading_log?: string
     in_flight: Array<{ id: string; title: string; size: string; owner?: string }>
     reviews_pending: Array<{
         id: string

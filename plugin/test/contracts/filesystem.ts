@@ -554,7 +554,7 @@ function defineFilesystemCrashDoubleContracts(): void {
 }
 
 // ---------------------------------------------------------------------------
-// In-memory fake used by loading-log and version collaboration tests. It is a
+// In-memory fake used by contract and version collaboration tests. It is a
 // faithful implementation of the same contract, so the suite above runs it
 // against every case instead of only the production adapter.
 // ---------------------------------------------------------------------------
@@ -584,7 +584,7 @@ type MemoryInode = {
     paths: Set<string>
 }
 
-/** In-memory filesystem fake for loading-log and version unit tests. */
+/** In-memory filesystem fake for contract and version unit tests. */
 export function memoryFilesystem(options: MemoryFilesystemOptions = {}): MemoryFilesystem {
     const files = new Map(Object.entries(options.files ?? {}))
     const inodes = new Map<string, MemoryInode>()

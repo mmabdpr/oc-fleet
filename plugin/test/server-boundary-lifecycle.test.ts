@@ -12,7 +12,9 @@ import { join } from "node:path"
 import test from "node:test"
 import defaultPlugin from "../src/server.ts"
 import { ENGINE_PROTOCOL, ENGINE_VERSION, engineBuildId, resolveEngine } from "../src/engine.ts"
+import type { PluginLogOrigin, PluginLogRecord } from "../src/plugin-log.ts"
 import { nodeEnvironment } from "../src/ports.ts"
+import { withTimeout } from "./contracts/contract-suite.ts"
 import { defineSessionClientContracts } from "./contracts/session-client.ts"
 import { ROOT, createHarness, engineMethods, flush, harness } from "./support/server-boundary.ts"
 
@@ -44,6 +46,7 @@ test("registers the fleet tool surface", async () => {
     }
 })
 
+// Test kind: collaboration test between the fleet tool handler, engine port, and PluginLog.
 test("delegates a registered tool call to the engine with the tool name and session", async () => {
     // Arrange
     const h = await harness()
@@ -57,27 +60,15 @@ test("delegates a registered tool call to the engine with the tool name and sess
         const toolCall = h.engineCalls.find((call) => call.method === "tool")
         assert.equal(toolCall?.params.name, "fleet_status")
         assert.equal(toolCall?.params.session, "ses_work")
-        assert.deepEqual(
-            h.loading.filter((entry) => entry.event === "tool_start" || entry.event === "tool_end"),
-            [
-                {
-                    root: ROOT,
-                    event: "tool_start",
-                    data: { method: "fleet_status", session: "ses_work" },
-                },
-                {
-                    root: ROOT,
-                    event: "tool_end",
-                    data: {
-                        method: "fleet_status",
-                        session: "ses_work",
-                        ok: true,
-                        duration_ms: 0,
-                        content_chars: "tool output".length,
-                    },
-                },
-            ],
+        const portCall = h.pluginRecords.find(
+            (entry) =>
+                (entry.record as { event?: string }).event === "plugin.port.call" &&
+                (entry.record as { attrs?: Record<string, unknown> }).attrs?.port === "engine" &&
+                (entry.record as { attrs?: Record<string, unknown> }).attrs?.method === "tool",
         )
+        assert.ok(portCall)
+        assert.equal(portCall.origin, "plugin")
+        assert.equal(portCall.root, ROOT)
     } finally {
         h.runCleanup()
         await flush()
@@ -160,21 +151,25 @@ test("tool guard rejects manual session creation for the fleet agent", async () 
     }
 })
 
-test("announces plugin readiness to the panel", async () => {
+// Test kind: collaboration test for plugin startup reporting through injected ports.
+test("announces plugin readiness without a legacy loading log", async () => {
     // Arrange
     const h = await harness()
     try {
         // Act
-        const ready = h.loading.find((entry) => entry.event === "plugin_ready")
+        const announced = h.logs.info[0] ?? ""
 
         // Assert
-        assert.ok(ready)
-        assert.equal(ready.root, ROOT)
-        assert.equal(ready.data?.pid, 4242)
-        assert.equal(ready.data?.poll_ms, 15000)
-        assert.equal(ready.data?.log, `${ROOT}/.fleet/logs/loading.jsonl`)
-        assert.match(h.logs.info[0] ?? "", /rpc=ok/)
-        assert.match(h.logs.info[0] ?? "", /loading log \/repo\/\.fleet\/logs\/loading\.jsonl/)
+        assert.match(announced, /ready for \/repo/)
+        assert.match(announced, /rpc=ok/)
+        assert.doesNotMatch(announced, /loading log/)
+        assert.ok(
+            h.pluginRecords.some(
+                (entry) =>
+                    (entry.record as { event?: string }).event === "plugin.engine.lifecycle" &&
+                    (entry.record as { attrs?: { action?: string } }).attrs?.action === "ready",
+            ),
+        )
     } finally {
         h.runCleanup()
     }
@@ -254,6 +249,8 @@ test("refuses tick admission while unloading", async () => {
 // Composition root
 // ---------------------------------------------------------------------------
 
+// Test kind: collaboration test between the plugin composition root, the
+// shared engine instance, and the PluginLog transport.
 test("default plugin definition wires the real composition root", async () => {
     const root = mkdtempSync(join(tmpdir(), "oc-fleet-server-"))
     // A dedicated engine target fixes the resolved build identity: the stub and
@@ -265,12 +262,21 @@ test("default plugin definition wires the real composition root", async () => {
     process.env.OC_FLEET_ENGINE = engineTarget
     const registry = globalThis as { __ocFleetEngine?: unknown }
     const calls: string[] = []
+    type IngestBatch = { origin: PluginLogOrigin; records: readonly PluginLogRecord[]; root: string }
+    let resolveIngest!: (batch: IngestBatch) => void
+    const firstIngest = new Promise<IngestBatch>((resolve) => {
+        resolveIngest = resolve
+    })
     registry.__ocFleetEngine = {
         clientProtocol: ENGINE_PROTOCOL,
         clientVersion: ENGINE_VERSION,
         buildId: engineBuildId(resolveEngine({ environment: nodeEnvironment }), nodeEnvironment.statMtime),
         ensureCompatible: async (projectRoot: string) => {
             calls.push(`ensure:${projectRoot}`)
+        },
+        ingest: async (records: readonly PluginLogRecord[], origin: PluginLogOrigin, batchRoot: string) => {
+            resolveIngest({ origin, records, root: batchRoot })
+            return { stored: true as const, accepted: records.length, filtered: 0, dropped: 0 }
         },
         call: async (method: string) => {
             calls.push(`call:${method}`)
@@ -300,7 +306,15 @@ test("default plugin definition wires the real composition root", async () => {
         // implements only the narrow FleetServerHost contract that setup uses.
         const cleanup = await defaultPlugin.setup(h.host as unknown as Parameters<typeof defaultPlugin.setup>[0])
         assert.equal(typeof cleanup, "function")
+        const batch = await withTimeout(firstIngest, "composition root log ingest")
         assert.deepEqual(calls, [`ensure:${root}`])
+        assert.equal(batch.origin, "plugin")
+        assert.equal(batch.root, root)
+        assert.ok(
+            batch.records.some(
+                (record) => record.event === "plugin.engine.lifecycle" && record.attrs.action === "ready",
+            ),
+        )
         if (typeof cleanup === "function") cleanup()
     } finally {
         if (previousEngine === undefined) {
@@ -315,6 +329,7 @@ test("default plugin definition wires the real composition root", async () => {
     }
 })
 
+// Test kind: collaboration test for root fallback and unavailable engine startup.
 test("falls back to the directory root and tolerates an unavailable engine", async () => {
     const h = createHarness({
         canonical: null,
@@ -326,8 +341,34 @@ test("falls back to the directory root and tolerates an unavailable engine", asy
     try {
         assert.equal(h.engineRoots[0], ROOT)
         assert.match(h.logs.error[0] ?? "", /engine is not compatible: engine missing/)
-        const ready = h.loading.find((entry) => entry.event === "plugin_ready")
-        assert.equal(ready?.root, ROOT)
+        assert.ok(
+            h.pluginRecords.some(
+                (entry) =>
+                    (entry.record as { event?: string }).event === "plugin.port.call" &&
+                    (entry.record as { attrs?: Record<string, unknown> }).attrs?.method === "ensure_compatible",
+            ),
+        )
+    } finally {
+        h.runCleanup()
+    }
+})
+
+// Test kind: collaboration test for structured non-Error engine startup failures.
+test("reports structured engine failures thrown as objects", async () => {
+    // Arrange
+    const h = createHarness({
+        canonical: null,
+        ensureCompatible: async () => {
+            throw { message: "engine object failure" }
+        },
+    })
+
+    // Act
+    await h.ready()
+
+    // Assert
+    try {
+        assert.match(h.logs.error[0] ?? "", /engine is not compatible: engine object failure/)
     } finally {
         h.runCleanup()
     }

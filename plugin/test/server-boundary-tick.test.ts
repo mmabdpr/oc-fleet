@@ -312,13 +312,20 @@ test("tick surfaces an archive failure while replacing an orphan", async () => {
     }
 })
 
+// Test kind: collaboration test between the tick RPC handler and PluginLog.
 test("tick surfaces an uncaught decision read failure through the RPC handler", async () => {
     const h = await harness()
     try {
         h.setEngine("loop_decision", () => undefined)
         await assert.rejects(h.handlers().tick({ root: ROOT }), TypeError)
-        const end = h.loading.findLast((entry) => entry.event === "tick_end")
-        assert.equal(end?.data?.ok, false)
+        assert.ok(
+            h.pluginRecords.some(
+                (entry) =>
+                    (entry.record as { event?: string }).event === "plugin.rpc.call" &&
+                    (entry.record as { attrs?: Record<string, unknown> }).attrs?.method === "tick" &&
+                    (entry.record as { outcome?: string }).outcome === "error",
+            ),
+        )
     } finally {
         h.runCleanup()
     }

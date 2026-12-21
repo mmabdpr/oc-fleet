@@ -3,6 +3,7 @@ import { Schema } from "effect"
 import { Command, MenuItem, Panel, Plugin, TitlebarItem, type Context } from "@opencode/plugin/gui"
 import { FleetGui, callServer, clearInbox } from "./gui-ipc"
 import { versionLabel } from "./version-label"
+import { uiActionRecord, uiErrorRecord, uiViewRecord, withUiActionLogging, type UiLogRecord } from "./tui-types"
 import {
     applyColumnSort,
     defaultSortState,
@@ -42,7 +43,7 @@ import {
     guiAttachmentPorts,
     guiAttachmentReveal,
 } from "./gui-attachments"
-import type { ShellContext } from "./gui-shell"
+import type { GuiBridge, ShellContext } from "./gui-shell"
 import {
     BOARD_TAB_ID,
     EMPTY_DETAIL_STATE,
@@ -82,6 +83,10 @@ import {
 } from "./gui-controller"
 
 export type { GuiBridge, ShellContext } from "./gui-shell"
+
+type LoggingGuiBridge = GuiBridge & {
+    log(input: { root: string; records: readonly UiLogRecord[] }): Promise<unknown>
+}
 export {
     cancelOnWindowFocus,
     createBrowserAddAttachment,
@@ -157,6 +162,7 @@ export default Plugin.define({
                     method: input.method,
                     params: input.params,
                 }),
+            log: async (input) => await callServer(ctx, input.root, "gui_log", { records: input.records }),
             tick: async (input) =>
                 await callServer(ctx, input.root, "tick", {
                     force: input.force ?? true,
@@ -217,7 +223,7 @@ export default Plugin.define({
             if (!ctx.layout.side.opened(target)) ctx.layout.side.toggle(target)
             ctx.layout.open(panelKey(), target)
         }
-        const bridge = ctx.main(FleetGui)
+        const bridge = ctx.main(FleetGui) as LoggingGuiBridge
         const readPresence = async (directory: string): Promise<BoardPresence> => {
             const response = (await bridge.call({ root: directory, method: "ensure", params: {} })) as {
                 result?: unknown
@@ -233,10 +239,18 @@ export default Plugin.define({
             storedTabs: (ref: LayoutSession) => ctx.layout.stored(ref),
             closeTab: (ref: LayoutSession) => ctx.layout.close(panelKey(), ref),
         }
-        const setup = createSetupController({
+        const logSetupRecord = (record: UiLogRecord) => {
+            const current = session()
+            if (!current) return
+            void bridge.log({ root: current.directory, records: [record] }).catch(() => undefined)
+        }
+        const setupController = createSetupController({
             session,
             t: (key) => ctx.t(key),
-            toast: (description, variant) => ctx.toast.show({ title: ctx.t("title"), description, variant }),
+            toast: (description, variant) => {
+                if (variant === "error") logSetupRecord(uiErrorRecord("action", "failed"))
+                ctx.toast.show({ title: ctx.t("title"), description, variant })
+            },
             dialogs: {
                 alert: (options) => ctx.dialogs.alert(options),
                 prompt: (options) => ctx.dialogs.prompt(options),
@@ -273,6 +287,20 @@ export default Plugin.define({
                     .list()
                     .some((tab) => tab.session?.id === current.id && tab.session.server.id === current.server.id),
         })
+        const setup = withUiActionLogging(
+            setupController,
+            {
+                open: "open",
+                switchView: "switch_view",
+                run: "run",
+                openLoop: "open_loop",
+                pause: "pause",
+                resume: "resume",
+                add: "add",
+                context: "context",
+            },
+            logSetupRecord,
+        )
 
         // A stored board tab can outlive its board, or belong to a workspace that
         // never had one; it would keep the side region on the Fleet board where the
@@ -432,12 +460,22 @@ export function Board(props: {
     onSwitchView?: () => void
 }) {
     const ctx = props.ctx
-    const bridge = ctx.main(FleetGui)
+    const bridge = ctx.main(FleetGui) as LoggingGuiBridge
     const call = (method: string, params: Record<string, unknown> = {}, root = props.session.directory) =>
         bridge.call({ root, method, params }) as Promise<{ result: unknown }>
-    const logStage = (root: string, event: string, data: Record<string, unknown> = {}) => {
+    const logRecords = (root: string, records: readonly UiLogRecord[]) => {
         // Diagnostics are fire-and-forget; a failed log must never block the board.
-        void call("log", { event, session: props.session.id, ...data }, root).catch(() => undefined)
+        void bridge.log({ root, records }).catch(() => undefined)
+    }
+    const logStage = (root: string, event: string, data: Record<string, unknown> = {}) => {
+        if (event === "gui_refresh_start" && data.trigger === "manual") {
+            logRecords(root, [uiActionRecord("refresh")])
+        } else if (event === "gui_refresh_end" && data.ok === false) {
+            logRecords(root, [uiErrorRecord("refresh", "failed")])
+        }
+    }
+    const logAction = (action: string, root = props.session.directory) => {
+        logRecords(root, [uiActionRecord(action)])
     }
     const [status, setStatus] = createSignal<Status | null>(null)
     const [tasks, setTasks] = createSignal<BoardTask[]>([])
@@ -474,6 +512,7 @@ export function Board(props: {
         props.sortStore?.set(storedSortState(next))
     }
     const chooseSort = async (column: string) => {
+        logAction("sort")
         const current = columnSort(sortState().columns, column)
         const choice = await ctx.dialogs.select<SortChoice>({
             title: sortDialogTitle(column),
@@ -484,9 +523,11 @@ export function Board(props: {
         writeSortState(applyColumnSort(sortState(), column, choice))
     }
     const toggleSortDirection = (column: string) => {
+        logAction("sort_direction")
         writeSortState(flipColumnSort(sortState(), column))
     }
     const toggleSync = () => {
+        logAction("toggle_sync")
         writeSortState(toggleSortSync(sortState()))
     }
 
@@ -527,11 +568,18 @@ export function Board(props: {
     const detailLoading = () => detailState().loading
     const detailError = () => detailState().error
     const closeDetail = () => detailController.close()
-    const openTask = async (id: string) => await detailController.open(id)
+    const openTask = async (id: string) => {
+        logAction("open_task")
+        return await detailController.open(id)
+    }
     const openLinkedTask = async (id: string) => await detailController.openLinked(id)
     const backDetail = async () => await detailController.back()
     const jumpDetail = async (id: string, index: number) => await detailController.jump(id, index)
 
+    const showToast = (description: string, variant?: "default" | "success" | "error") => {
+        if (variant === "error") logRecords(props.session.directory, [uiErrorRecord("action", "failed")])
+        ctx.toast.show({ title: ctx.t("title"), description, variant })
+    }
     const rulesController = createRulesController({
         call: (method, params) => call(method, params),
         dialogs: {
@@ -540,14 +588,17 @@ export function Board(props: {
                 ctx.dialogs.select(options),
             confirm: (options) => ctx.dialogs.confirm(options),
         },
-        toast: (description, variant) => ctx.toast.show({ title: ctx.t("title"), description, variant }),
+        toast: showToast,
         onState: setRulesState,
     })
     const rules = () => rulesState().rules
     const rulesOpen = () => rulesState().open
     const rulesLoading = () => rulesState().loading
     const rulesError = () => rulesState().error
-    const openRules = () => rulesController.open()
+    const openRules = () => {
+        logAction("rules")
+        rulesController.open()
+    }
     const closeRules = () => rulesController.close()
     const addRule = async () => await rulesController.add()
     const archiveRule = async (rule: ProjectRule) => await rulesController.archive(rule)
@@ -572,7 +623,7 @@ export function Board(props: {
             select: <T,>(options: { title: string; options: readonly SelectOption<T>[]; current?: T }) =>
                 ctx.dialogs.select(options),
         },
-        toast: (description, variant) => ctx.toast.show({ title: ctx.t("title"), description, variant }),
+        toast: showToast,
         t: (key) => ctx.t(key),
         refresh: () => refresh(),
         detail: {
@@ -594,12 +645,42 @@ export function Board(props: {
         attachmentActions.add,
         guiAttachmentFailure(ctx),
     )
-    const run = async () => await actions.run()
-    const togglePause = async () => await actions.togglePause()
-    const add = async () => await actions.add()
-    const search = async () => await actions.search()
-    const task = async (preset?: string) => await actions.task(preset)
-    const fleetActions = async () => await actions.fleetActions()
+    const run = async () => {
+        logAction("run")
+        await actions.run()
+    }
+    const togglePause = async () => {
+        logAction(status()?.paused ? "resume" : "pause")
+        await actions.togglePause()
+    }
+    const add = async () => {
+        logAction("add")
+        await actions.add()
+    }
+    const search = async () => {
+        logAction("filter")
+        await actions.search()
+    }
+    const task = async (preset?: string) => {
+        logAction("task_actions")
+        await actions.task(preset)
+    }
+    const fleetActions = async () => {
+        logAction("fleet_actions")
+        await actions.fleetActions()
+    }
+    const switchView = () => {
+        logAction("switch_view")
+        props.onSwitchView?.()
+    }
+    const openLoop = () => {
+        logAction("open_loop")
+        navigation.openLoop()
+    }
+    const openCoordinator = () => {
+        logAction("open_coordinator")
+        navigation.openCoordinator()
+    }
 
     createEffect(() => {
         if (loaded() && !refreshing()) return
@@ -637,6 +718,7 @@ export function Board(props: {
     })
 
     onMount(() => {
+        logRecords(props.session.directory, [uiViewRecord("board")])
         const timer = setInterval(() => {
             void refresh(props.session.directory, false, true)
         }, 3000)
@@ -790,7 +872,7 @@ export function Board(props: {
                         {ctx.t("board.refresh")}
                     </ctx.ui.Button>
                     <Show when={props.onSwitchView}>
-                        <ctx.ui.Button size="small" variant="ghost" onClick={() => props.onSwitchView?.()}>
+                        <ctx.ui.Button size="small" variant="ghost" onClick={switchView}>
                             {props.view === "popup" ? ctx.t("board.viewSide") : ctx.t("board.viewPopup")}
                         </ctx.ui.Button>
                     </Show>
@@ -820,17 +902,24 @@ export function Board(props: {
                             {sortLinkLabel(sortState().sync)}
                         </ctx.ui.Button>
                         <Show when={filter().length > 0}>
-                            <ctx.ui.Button size="small" variant="ghost" onClick={() => setFilter("")}>
+                            <ctx.ui.Button
+                                size="small"
+                                variant="ghost"
+                                onClick={() => {
+                                    logAction("clear_filter")
+                                    setFilter("")
+                                }}
+                            >
                                 Clear filter
                             </ctx.ui.Button>
                         </Show>
                         <Show when={loop()?.session}>
-                            <ctx.ui.Button size="small" variant="ghost" onClick={() => navigation.openLoop()}>
+                            <ctx.ui.Button size="small" variant="ghost" onClick={openLoop}>
                                 {ctx.t("board.openLoop")}
                             </ctx.ui.Button>
                         </Show>
                         <Show when={navigation.coordinator()}>
-                            <ctx.ui.Button size="small" variant="ghost" onClick={() => navigation.openCoordinator()}>
+                            <ctx.ui.Button size="small" variant="ghost" onClick={openCoordinator}>
                                 {navigation.coordinatorButtonLabel()}
                             </ctx.ui.Button>
                         </Show>

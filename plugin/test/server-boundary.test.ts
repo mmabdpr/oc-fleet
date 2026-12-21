@@ -645,6 +645,7 @@ test("loop RPC reads loop status without mutating", async () => {
     }
 })
 
+// Test kind: contract test for the read-only call bridge response shape.
 test("call bridge forwards a query method to the engine dispatch without mutating", async () => {
     // Arrange
     const h = await harness()
@@ -658,7 +659,7 @@ test("call bridge forwards a query method to the engine dispatch without mutatin
 
         // Assert
         assert.equal(result.result.initialized, true)
-        assert.equal(result.result.loading_log, `${ROOT}/.fleet/logs/loading.jsonl`)
+        assert.equal(Object.hasOwn(result.result, "loading_log"), false)
         assert.deepEqual(board.reads, ["status"])
         assertNoBoardMutation(board)
         assertNoSessionCommands(h)
@@ -668,22 +669,25 @@ test("call bridge forwards a query method to the engine dispatch without mutatin
     }
 })
 
-test("call log writes only the loading diagnostic and never the board", async () => {
+// Test kind: contract test for the side-effect-free legacy log tombstone.
+test("call log is a side-effect-free tombstone that never touches the board or logs", async () => {
     // Arrange
     const h = await harness()
     const board = createEngineBoard()
     installEngine(h, board)
     try {
+        const recordsBefore = h.pluginRecords.length
+
         // Act
         const result = await h.handlers().call({ root: ROOT, method: "log", params: { event: "custom" } })
 
         // Assert
         assert.deepEqual(result, { result: { ok: true } })
         assert.deepEqual(h.engineCalls, [])
+        assert.equal(h.pluginRecords.length, recordsBefore)
         assertNoBoardMutation(board)
         assertNoSessionCommands(h)
         assertNoStorageWrites(h)
-        assert.ok(h.loading.some((entry) => entry.event === "custom"))
     } finally {
         h.runCleanup()
     }

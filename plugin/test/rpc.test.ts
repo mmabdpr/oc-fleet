@@ -48,6 +48,7 @@ test("the fleet RPC surface exposes every client method and change event", () =>
     assert.equal(observed.changedOpen, true)
 })
 
+// Test kind: contract test for the ping output schema.
 test("ping accepts an optional root and always returns an ok/root/initialized result", () => {
     // Arrange
     const schema = input("ping")
@@ -62,6 +63,7 @@ test("ping accepts an optional root and always returns an ok/root/initialized re
         required: result.required,
         closed: result.additionalProperties,
         hasCapabilities: Object.hasOwn(result.properties ?? {}, "capabilities"),
+        hasLoadingLog: Object.hasOwn(result.properties ?? {}, "loading_log"),
     }
 
     // Assert
@@ -72,8 +74,10 @@ test("ping accepts an optional root and always returns an ok/root/initialized re
     assert.deepEqual(observed.required, ["ok", "root", "initialized"])
     assert.equal(observed.closed, false)
     assert.equal(observed.hasCapabilities, false)
+    assert.equal(observed.hasLoadingLog, false)
 })
 
+// Test kind: contract test for the ensure output schema.
 test("ensure requires a root and reports version, protocol, and restart state", () => {
     // Arrange
     const schema = input("ensure")
@@ -86,6 +90,7 @@ test("ensure requires a root and reports version, protocol, and restart state", 
         required: result.required,
         closed: result.additionalProperties,
         hasCapabilities: Object.hasOwn(result.properties ?? {}, "capabilities"),
+        hasLoadingLog: Object.hasOwn(result.properties ?? {}, "loading_log"),
     }
 
     // Assert
@@ -94,6 +99,7 @@ test("ensure requires a root and reports version, protocol, and restart state", 
     assert.equal(observed.inputClosed, false)
     assert.equal(observed.closed, false)
     assert.equal(observed.hasCapabilities, false)
+    assert.equal(observed.hasLoadingLog, false)
 })
 
 for (const method of ["gui_log", "tui_log"] as const) {

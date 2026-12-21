@@ -335,7 +335,15 @@ test("clearInbox rejects a cancel failure", async () => {
 
 test("FleetGui validates the root and method on every call frame", () => {
     assert.equal(FleetGui.id, "oc-fleet.gui")
-    assert.deepEqual(Object.keys(FleetGui.spec.methods).sort(), ["call", "ensure", "loop", "pause", "resume", "tick"])
+    assert.deepEqual(Object.keys(FleetGui.spec.methods).sort(), [
+        "call",
+        "ensure",
+        "log",
+        "loop",
+        "pause",
+        "resume",
+        "tick",
+    ])
 
     const call = FleetGui.spec.methods.call.input
     assert.deepEqual(
@@ -363,4 +371,33 @@ test("FleetGui validates the root and method on every call frame", () => {
         assert.deepEqual(Schema.decodeUnknownSync(schema)({ root: "/repo" }), { root: "/repo" })
         assert.throws(() => Schema.decodeUnknownSync(schema)({}))
     }
+})
+
+// Contract tests for the GUI log path: the schema is closed, bounded, and never accepts origin.
+test("FleetGui.log validates closed bounded batches without origin", () => {
+    // Arrange
+    const log = FleetGui.spec.methods.log.input
+    const record = {
+        event: "ui.action.invoke",
+        attrs: { action: "run" },
+    }
+
+    // Act
+    const decoded = Schema.decodeUnknownSync(log)({ root: "/repo", records: [record] })
+
+    // Assert
+    assert.deepEqual(decoded, { root: "/repo", records: [record] })
+    assert.throws(() => Schema.decodeUnknownSync(log)({ root: "/repo", records: [record], origin: "gui" }))
+    assert.throws(() => Schema.decodeUnknownSync(log)({ root: "/repo", records: [{ ...record, origin: "gui" }] }))
+    assert.throws(() =>
+        Schema.decodeUnknownSync(log)({
+            root: "/repo",
+            records: [{ ...record, attrs: { action: "run", origin: "gui" } }],
+        }),
+    )
+    assert.throws(() =>
+        Schema.decodeUnknownSync(log)({ root: "/repo", records: Array.from({ length: 65 }, () => record) }),
+    )
+    assert.throws(() => Schema.decodeUnknownSync(log)({ root: "/repo" }))
+    assert.throws(() => Schema.decodeUnknownSync(log)({ records: [record] }))
 })

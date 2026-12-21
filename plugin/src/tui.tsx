@@ -9,7 +9,15 @@ import { FleetRpc } from "./rpc"
 import { engineFor } from "./engine"
 import { nodeEnginePorts } from "./ports"
 import { versionLabel } from "./version-label"
-import type { BoardTask, LoopInfo } from "./tui-types"
+import {
+    uiActionRecord,
+    uiErrorRecord,
+    uiViewRecord,
+    withUiActionLogging,
+    type BoardTask,
+    type LoopInfo,
+    type UiLogRecord,
+} from "./tui-types"
 import {
     LANES,
     deliveryBar,
@@ -167,6 +175,15 @@ export default Plugin.define({
         const location = () => ctx.location ?? ctx.data.location.default()
         const root = () => location().directory
         const rpc = () => ctx.client.rpc(FleetRpc)
+        const logRecord = (record: UiLogRecord) => {
+            void (async () => {
+                try {
+                    await rpc().tui_log({ root: root(), records: [record] }, { location: location() })
+                } catch {
+                    // Diagnostics are fire-and-forget and must never affect UI control flow.
+                }
+            })()
+        }
         const [view, setView] = ctx.storage.store<{ mode: ViewMode }>("oc-fleet-tui-view", {
             initial: { mode: "panel" },
         })
@@ -183,6 +200,7 @@ export default Plugin.define({
         }
 
         const toast = (text: string, variant: "info" | "success" | "warning" | "error" = "success") => {
+            if (variant === "error") logRecord(uiErrorRecord("action", "failed"))
             ctx.ui.toast.show({ message: text, variant })
         }
         const routeSession = () => {
@@ -190,7 +208,7 @@ export default Plugin.define({
             return route.type === "session" ? String(route.sessionID) : undefined
         }
 
-        const actions = createFleetActions({
+        const fleetActions = createFleetActions({
             root,
             viewMode: () => view.mode,
             setViewMode: (mode) => {
@@ -205,7 +223,10 @@ export default Plugin.define({
             },
             dialog: dialogTracker.wrap(ctx.ui.dialog),
             toast,
-            logError: (text) => console.error(text),
+            logError: (text) => {
+                logRecord(uiErrorRecord("action", "failed"))
+                console.error(text)
+            },
             currentSession: routeSession,
             focusSession: (sessionID) => ctx.ui.tabs.focus(sessionID),
             navigateSession: (sessionID) => ctx.ui.router.navigate({ type: "session", sessionID }),
@@ -225,6 +246,30 @@ export default Plugin.define({
                 ),
             inboxCancel: (sessionID, inboxID) => ctx.client.session.inbox.cancel({ sessionID, inboxID }),
         })
+        const actions = withUiActionLogging(
+            fleetActions,
+            {
+                open: "open",
+                closeBoard: "close_board",
+                toggleView: "toggle_view",
+                selectViewMode: "select_view",
+                openLoop: "open_loop",
+                init: "init",
+                run: "run",
+                pause: "pause",
+                resume: "resume",
+                rules: "rules",
+                maintenance: "maintenance",
+                sync: "sync",
+                remember: "remember",
+                add: "add",
+                task: "task_actions",
+                help: "help",
+                showContext: "context",
+                handleArgument: "handle_argument",
+            },
+            logRecord,
+        )
 
         ctx.ui.slot({
             append: "session.panel",
@@ -283,6 +328,15 @@ function BoardPanel(props: {
     const location = () => ctx.location ?? ctx.data.location.default()
     const root = () => location().directory
     const rpc = () => ctx.client.rpc(FleetRpc)
+    const logRecord = (record: UiLogRecord) => {
+        try {
+            void Promise.resolve(rpc().tui_log({ root: root(), records: [record] }, { location: location() })).catch(
+                () => undefined,
+            )
+        } catch {
+            // Diagnostics are fire-and-forget and must never affect UI control flow.
+        }
+    }
     const [detailScroller, setDetailScroller] = createSignal<ScrollBoxRenderable | undefined>(undefined)
     const [selectedAttachmentId, setSelectedAttachmentId] = createSignal<string | undefined>(undefined)
 
@@ -294,6 +348,7 @@ function BoardPanel(props: {
     }
 
     const toast = (text: string, variant: "info" | "success" | "warning" | "error" = "success") => {
+        if (variant === "error") logRecord(uiErrorRecord("action", "failed"))
         ctx.ui.toast.show({ message: text, variant })
     }
     const dialog = dialogTracker.wrap(ctx.ui.dialog)
@@ -309,7 +364,7 @@ function BoardPanel(props: {
             : defaultSortState(),
     )
 
-    const controller = createBoardController({
+    const rawController = createBoardController({
         call,
         ensure: async () => (await rpc().ensure({ root: root() }, { location: location() })) as EnsureResult,
         loop: async () => (await rpc().loop({ root: root() }, { location: location() })) as LoopInfo,
@@ -325,6 +380,27 @@ function BoardPanel(props: {
         },
         sorts: () => sortState().columns,
     })
+    const controller = withUiActionLogging(
+        rawController,
+        {
+            ensureAndRefresh: "refresh",
+            tick: "tick",
+            togglePause: "pause",
+            openTask: "open_task",
+            openFromColumn: "open_task",
+            closeDetail: "close",
+            forgetDetail: "close_detail",
+            focusLane: "select_lane",
+            setLane: "select_lane",
+            moveLane: "move_lane",
+            moveTask: "move_task",
+            selectTask: "select_task",
+            applyFilter: "filter",
+            openLoop: "open_loop",
+            openCoordinator: "open_coordinator",
+        },
+        logRecord,
+    )
     const [board, setBoard] = createSignal(controller.state())
     const unsubscribe = controller.subscribe((next) => setBoard(next))
     onCleanup(unsubscribe)
@@ -339,6 +415,7 @@ function BoardPanel(props: {
     }
     const chooseSort = async (column: LaneId | undefined) => {
         if (!column) return
+        logRecord(uiActionRecord("sort"))
         const current = columnSort(sortState().columns, column)
         const choice = await dialog.select<SortChoice>({
             title: sortDialogTitle(column),
@@ -371,6 +448,7 @@ function BoardPanel(props: {
     })
 
     onMount(() => {
+        logRecord(uiViewRecord("board"))
         // Start the board immediately. `call` starts the engine if needed; the
         // explicit ensure/version check is reserved for the manual Refresh action.
         void controller.refresh()
@@ -416,6 +494,7 @@ function BoardPanel(props: {
         setSelectedAttachmentId(next.id)
     }
     const attachmentAction = (action: "open" | "remove") => {
+        logRecord(uiActionRecord(action === "open" ? "attachment_open" : "attachment_remove"))
         const attachment = selectedAttachment()
         if (attachment) void attachmentHandler(action, attachment)
     }
@@ -664,9 +743,10 @@ function BoardPanel(props: {
                         </text>
                         <text
                             fg={muted}
-                            onMouseUp={() =>
+                            onMouseUp={() => {
+                                logRecord(uiActionRecord("fleet_actions"))
                                 void chooseFleetCommand(api(), currentTask(), "tui", () => controller.refresh())
-                            }
+                            }}
                         >
                             [ fleet actions ]
                         </text>

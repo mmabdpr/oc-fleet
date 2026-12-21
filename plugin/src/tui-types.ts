@@ -140,7 +140,6 @@ export type BoardStatus = {
     plugin_version?: string
     engine_version?: string
     engine_protocol?: number
-    loading_log?: string
     in_flight: Array<{
         id: string
         title: string
@@ -334,4 +333,57 @@ export type SyncRunResult = {
     skipped: number
     actions: SyncAction[]
     warnings: string[]
+}
+
+/** Catalog-valid UI log records produced by the GUI and TUI surfaces. */
+export type UiLogRecord =
+    | { event: "ui.action.invoke"; attrs: { action: string } }
+    | { event: "ui.view.open"; attrs: { view: string } }
+    | { event: "ui.error"; attrs: { operation: string; code: string } }
+
+/** Normalize a UI action, view, or error token to the catalog's bounded token form. */
+export function uiLogToken(value: string, fallback = "unknown"): string {
+    const normalized = value
+        .toLowerCase()
+        .replace(/[^a-z0-9_.:-]+/g, "_")
+        .replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, "")
+        .slice(0, 64)
+    return normalized.length > 0 ? normalized : fallback
+}
+
+export function uiActionRecord(action: string): UiLogRecord {
+    return { event: "ui.action.invoke", attrs: { action: uiLogToken(action, "action") } }
+}
+
+export function uiViewRecord(view: string): UiLogRecord {
+    return { event: "ui.view.open", attrs: { view: uiLogToken(view, "view") } }
+}
+
+export function uiErrorRecord(operation: string, code: string): UiLogRecord {
+    return {
+        event: "ui.error",
+        attrs: { operation: uiLogToken(operation, "action"), code: uiLogToken(code, "failed") },
+    }
+}
+
+/**
+ * Wrap named methods so each call emits one ui.action.invoke record before
+ * delegating. The original target is never mutated and return values, throws,
+ * and promises pass through unchanged.
+ */
+export function withUiActionLogging<T extends object>(
+    target: T,
+    actions: Readonly<Record<string, string>>,
+    emit: (record: UiLogRecord) => void,
+): T {
+    const wrapped: Record<string, unknown> = { ...(target as Record<string, unknown>) }
+    for (const [method, action] of Object.entries(actions)) {
+        const original = (target as Record<string, unknown>)[method]
+        if (typeof original !== "function") continue
+        wrapped[method] = (...args: unknown[]) => {
+            emit(uiActionRecord(action))
+            return (original as (...input: unknown[]) => unknown).apply(target, args)
+        }
+    }
+    return wrapped as T
 }
