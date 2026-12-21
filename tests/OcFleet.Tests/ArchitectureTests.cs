@@ -79,6 +79,7 @@ public sealed class ArchitectureTests
         "src/OcFleet.Diagnostics/LogStorage/JsonlSegmentSink.cs",
         "src/OcFleet.Diagnostics/LogStorage/FileLogSegmentReader.cs",
         "src/OcFleet.Diagnostics/LogStorage/LogStoreLock.cs",
+        "src/OcFleet.Diagnostics/LogStorage/LogRefHasher.cs",
     ];
 
     private static readonly string[] DirectFilesystemMutationTokens =

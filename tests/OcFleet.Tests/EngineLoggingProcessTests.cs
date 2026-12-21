@@ -18,7 +18,9 @@ public sealed class EngineLoggingProcessTests
 {
     // Test kind: true external-boundary integration test (real process, stdio
     // JSON, filesystem store). The default engine pipeline keeps Debug enabled,
-    // so the query dispatch record is persisted alongside the command dispatch.
+    // so query dispatch records are persisted alongside the command dispatch,
+    // and every dispatched operation carries hashed refs plus the inbound
+    // correlation id.
     [Fact]
     public async Task EngineProcessPersistsQueryDispatchInIsolatedHome()
     {
@@ -43,6 +45,11 @@ public sealed class EngineLoggingProcessTests
             stateHome,
             OperatingSystem.IsWindows(),
             OperatingSystem.IsMacOS());
+        const string queryCorrelation = "1234567890abcdef1234567890abcdef";
+        const string commandCorrelation = "abcdef0123456789abcdef0123456789";
+        const string taskCorrelation = "fedcba9876543210fedcba9876543210";
+        const string rawSession = "process-session-raw";
+        const string rawTask = "T-raw-process";
         Process? process = null;
         Task<string>? stderr = null;
         try
@@ -54,7 +61,12 @@ public sealed class EngineLoggingProcessTests
                 process,
                 "query-1",
                 "ping",
-                new Dictionary<string, object?> { ["root"] = workspace });
+                new Dictionary<string, object?>
+                {
+                    ["root"] = workspace,
+                    ["session"] = rawSession,
+                },
+                queryCorrelation);
             var pause = await Send(
                 process,
                 "command-1",
@@ -63,7 +75,21 @@ public sealed class EngineLoggingProcessTests
                 {
                     ["root"] = workspace,
                     ["reason"] = "process logging gate",
-                });
+                    ["session"] = rawSession,
+                },
+                commandCorrelation);
+            var showError = await Send(
+                process,
+                "query-2",
+                "show",
+                new Dictionary<string, object?>
+                {
+                    ["root"] = workspace,
+                    ["id"] = rawTask,
+                    ["session"] = rawSession,
+                },
+                taskCorrelation,
+                expectError: true);
             process.StandardInput.Close();
             Assert.True(
                 process.WaitForExit(10_000),
@@ -81,6 +107,15 @@ public sealed class EngineLoggingProcessTests
             Assert.Equal(workspace, ping.GetProperty("root").GetString());
             Assert.True(pause.GetProperty("paused").GetBoolean());
             Assert.Equal("process logging gate", pause.GetProperty("paused_reason").GetString());
+            Assert.Equal("not_initialized", showError.GetProperty("code").GetString());
+            Assert.True(File.Exists(LogRefHasher.SaltPath(new LogStoreLayout(expectedLogRoot))));
+            var hasher = LogRefHasher.OpenExisting(new LogStoreLayout(expectedLogRoot));
+            var expectedWorkspaceRef = hasher.Hash(LogRefKind.Workspace, workspace);
+            var expectedTaskRef = hasher.Hash(LogRefKind.Task, rawTask);
+            var expectedSessionRef = hasher.Hash(LogRefKind.Session, rawSession);
+            Assert.NotNull(expectedWorkspaceRef);
+            Assert.NotNull(expectedTaskRef);
+            Assert.NotNull(expectedSessionRef);
 
             using var components = LogStoreComposition.Create(
                 expectedLogRoot,
@@ -89,13 +124,33 @@ public sealed class EngineLoggingProcessTests
                 new FleetRedactor());
             var page = components.Query.ReadPage(new LogFilter(), null, 500);
             Assert.Equal(LogPageStatus.Available, page.Status);
+            var queryDispatches = page.Records
+                .Where(record => record.Event == "engine.query.dispatch")
+                .ToArray();
+            Assert.Equal(2, queryDispatches.Length);
             var queryDispatch = Assert.Single(
-                page.Records,
-                record => record.Event == "engine.query.dispatch");
+                queryDispatches,
+                record => record.Attributes.Values["method"].Text == "ping");
             Assert.Equal(LogLevel.Debug, queryDispatch.Level);
             Assert.Equal(LogSubsystem.Method, queryDispatch.Subsystem);
             Assert.Equal(LogOutcome.Ok, queryDispatch.Outcome);
             Assert.Equal("ping", queryDispatch.Attributes.Values["method"].Text);
+            Assert.Equal(queryCorrelation, queryDispatch.CorrelationId);
+            Assert.Equal(expectedWorkspaceRef, queryDispatch.WorkspaceRef);
+            Assert.Null(queryDispatch.TaskRef);
+            Assert.Equal(expectedSessionRef, queryDispatch.SessionRef);
+            var taskDispatch = Assert.Single(
+                queryDispatches,
+                record => record.Attributes.Values["method"].Text == "show");
+            Assert.Equal(LogOutcome.Error, taskDispatch.Outcome);
+            Assert.Equal(taskCorrelation, taskDispatch.CorrelationId);
+            Assert.Equal(expectedWorkspaceRef, taskDispatch.WorkspaceRef);
+            Assert.Equal(expectedTaskRef, taskDispatch.TaskRef);
+            Assert.Equal(expectedSessionRef, taskDispatch.SessionRef);
+            var serializedTaskDispatch = LogRecordJson.SerializeToString(taskDispatch);
+            Assert.DoesNotContain(workspace, serializedTaskDispatch, StringComparison.Ordinal);
+            Assert.DoesNotContain(rawTask, serializedTaskDispatch, StringComparison.Ordinal);
+            Assert.DoesNotContain(rawSession, serializedTaskDispatch, StringComparison.Ordinal);
             var commandDispatch = Assert.Single(
                 page.Records,
                 record => record.Event == "engine.command.dispatch");
@@ -103,11 +158,19 @@ public sealed class EngineLoggingProcessTests
             Assert.Equal(LogSubsystem.Method, commandDispatch.Subsystem);
             Assert.Equal(LogOutcome.Ok, commandDispatch.Outcome);
             Assert.Equal("loop_pause", commandDispatch.Attributes.Values["method"].Text);
+            Assert.Equal(commandCorrelation, commandDispatch.CorrelationId);
+            Assert.Equal(expectedWorkspaceRef, commandDispatch.WorkspaceRef);
+            Assert.Null(commandDispatch.TaskRef);
+            Assert.Equal(expectedSessionRef, commandDispatch.SessionRef);
             var userAction = Assert.Single(
                 page.Records,
                 record => record.Event == "engine.user.action");
             Assert.Equal(LogLevel.Info, userAction.Level);
             Assert.Equal("loop_pause", userAction.Attributes.Values["method"].Text);
+            Assert.Equal(commandCorrelation, userAction.CorrelationId);
+            Assert.Equal(expectedWorkspaceRef, userAction.WorkspaceRef);
+            Assert.Null(userAction.TaskRef);
+            Assert.Equal(expectedSessionRef, userAction.SessionRef);
         }
         finally
         {
@@ -172,7 +235,9 @@ public sealed class EngineLoggingProcessTests
         Process process,
         string id,
         string method,
-        object? parameters = null)
+        object? parameters = null,
+        string? correlationId = null,
+        bool expectError = false)
     {
         var request = new Dictionary<string, object?>
         {
@@ -180,6 +245,10 @@ public sealed class EngineLoggingProcessTests
             ["method"] = method,
             ["params"] = parameters ?? new Dictionary<string, object?>(),
         };
+        if (correlationId is not null)
+        {
+            request["correlation_id"] = correlationId;
+        }
 
         await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(request));
         await process.StandardInput.FlushAsync();
@@ -189,7 +258,17 @@ public sealed class EngineLoggingProcessTests
         using var document = JsonDocument.Parse(line!);
         if (document.RootElement.TryGetProperty("error", out var error))
         {
-            throw new InvalidOperationException(error.GetRawText());
+            if (!expectError)
+            {
+                throw new InvalidOperationException(error.GetRawText());
+            }
+
+            return error.Clone();
+        }
+
+        if (expectError)
+        {
+            throw new InvalidOperationException("engine succeeded but an error was expected");
         }
 
         return document.RootElement.GetProperty("result").Clone();

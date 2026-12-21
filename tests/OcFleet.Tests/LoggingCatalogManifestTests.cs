@@ -202,6 +202,78 @@ public sealed class LoggingCatalogManifestTests
         Assert.True(admitted, "the golden wire fixture is not admissible by the shipped catalog");
     }
 
+    // Test kind: contract test. Reference hashes live in the record-level
+    // pseudonym fields, so dispatch events expose only their method token and
+    // no raw identifier or free-text attribute.
+    [Fact]
+    public void CatalogDispatchEventsModelOnlyTheMethodToken()
+    {
+        // Arrange
+        var catalog = LogCatalog.CreateCore();
+        var command = catalog.Definitions.Single(
+            definition => definition.Code == "engine.command.dispatch");
+        var query = catalog.Definitions.Single(
+            definition => definition.Code == "engine.query.dispatch");
+        var action = catalog.Definitions.Single(
+            definition => definition.Code == "engine.user.action");
+
+        // Act
+        var fields = new[]
+        {
+            string.Join(",", command.FieldRules.Keys.Order()),
+            string.Join(",", query.FieldRules.Keys.Order()),
+            string.Join(",", action.FieldRules.Keys.Order()),
+        };
+
+        // Assert
+        Assert.Equal(["method", "method", "method"], fields);
+    }
+
+    // Test kind: contract test. A closed text field rejects raw free-form text
+    // even when the rest of the record is valid.
+    [Fact]
+    public void RecordValidationRejectsFreeTextInAClosedAttribute()
+    {
+        // Arrange
+        var catalog = LogCatalog.CreateCore();
+        var record = LoggingFixtures.CatalogRecord() with
+        {
+            Attributes = LogFields.From(
+                ("count", LogValue.FromInteger(3)),
+                ("reason", LogValue.FromText("raw task T-0001")),
+                ("level", LogValue.FromText("warn"))),
+        };
+
+        // Act
+        var valid = LogRecordValidator.IsValid(record, catalog);
+
+        // Assert
+        Assert.False(valid);
+    }
+
+    // Test kind: contract test. An unmodeled raw identifier attribute is
+    // rejected by the catalog field allow-list.
+    [Fact]
+    public void RecordValidationRejectsAnUnmodeledRawIdentifierAttribute()
+    {
+        // Arrange
+        var catalog = LogCatalog.CreateCore();
+        var record = LoggingFixtures.CatalogRecord() with
+        {
+            Attributes = LogFields.From(
+                ("count", LogValue.FromInteger(3)),
+                ("reason", LogValue.FromText("queue_full")),
+                ("level", LogValue.FromText("warn")),
+                ("workspace", LogValue.FromText("/tmp/raw-workspace"))),
+        };
+
+        // Act
+        var valid = LogRecordValidator.IsValid(record, catalog);
+
+        // Assert
+        Assert.False(valid);
+    }
+
     public enum ManifestCase
     {
         EmptyJson,
