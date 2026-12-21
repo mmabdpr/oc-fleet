@@ -478,6 +478,7 @@ public sealed class EngineLoggingTests
     [InlineData("add")]
     [InlineData("submit")]
     [InlineData("refine")]
+    [InlineData("quota")]
     [InlineData("delivery")]
     [InlineData("export")]
     [InlineData("unknown")]
@@ -524,6 +525,7 @@ public sealed class EngineLoggingTests
     // the wrapped fleet_* operation, not by the wrapper name.
     [Theory]
     [InlineData("fleet_add", "Command", "add")]
+    [InlineData("fleet_quota", "Command", "quota")]
     [InlineData("fleet_submit", "Command", "submit")]
     [InlineData("fleet_list", "Query", "list")]
     [InlineData("fleet_show", "Query", "show")]

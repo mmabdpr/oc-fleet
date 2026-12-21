@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using System.Text;
 using System.Text.Json;
 using OcFleet.Core;
 using OcFleet.Core.Logging;
@@ -48,7 +49,6 @@ internal static class EngineMethods
         "delivery_status",
         "delivery_list",
         "stats",
-        "quota",
         "doctor",
     }.ToFrozenSet(StringComparer.Ordinal);
 
@@ -334,6 +334,74 @@ internal sealed class EngineLog : IEngineLog
                 fields),
             operation);
     }
+}
+
+/// <summary>
+/// Structured quota-probe diagnostics adapter over the owned filesystem port.
+/// Emits one bounded JSONL entry per probe command so per-model error codes
+/// and warnings survive outside the plan without exposing raw probe output.
+/// Query paths never receive this write adapter.
+/// </summary>
+internal sealed class EngineQuotaDiagnosticsLog(IFleetFileSystem files) : IQuotaDiagnosticsLog
+{
+    private const long MaxLogBytes = 5 * 1024 * 1024;
+    private static readonly JsonSerializerOptions LineJson = new(FleetJson.Options)
+    {
+        WriteIndented = false,
+    };
+    private readonly FleetRedactor redactor = new();
+
+    public void Record(string root, QuotaProbeDiagnostics diagnostics)
+    {
+        try
+        {
+            var target = Path.Combine(root, FleetRoot.FleetDir, "logs", "loading.jsonl");
+            files.CreateDirectory(Path.GetDirectoryName(target)!);
+            var entry = new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["ts"] = diagnostics.Plan.GeneratedAt,
+                ["event"] = "quota_probe",
+                ["root"] = root,
+                ["probe_ok"] = diagnostics.Plan.ProbeOk,
+                ["probe_error"] = Sanitize(diagnostics.Plan.ProbeError),
+                ["degraded"] = diagnostics.Plan.Degraded,
+                ["cached"] = diagnostics.Plan.Cached,
+                ["attempts"] = diagnostics.Attempts,
+                ["config_errors"] = diagnostics.Plan.ConfigErrors
+                    .Select(item => redactor.SanitizeText(item))
+                    .ToArray(),
+                ["models"] = diagnostics.Plan.Smart
+                    .Select(item => new Dictionary<string, object?>(StringComparer.Ordinal)
+                    {
+                        ["family"] = item.Family,
+                        ["status"] = item.Status,
+                        ["rank"] = item.Rank,
+                        ["error"] = Sanitize(item.Error),
+                        ["warnings"] = item.Warnings
+                            .Select(warning => redactor.SanitizeText(warning))
+                            .ToArray(),
+                    })
+                    .ToArray(),
+            };
+            var line = JsonSerializer.Serialize(entry, LineJson) + files.NewLine;
+            if (files.FileExists(target) && files.GetFileLength(target) + line.Length > MaxLogBytes)
+            {
+                var rotated = target + ".1";
+                files.DeleteFile(rotated);
+                files.Move(target, rotated);
+            }
+
+            files.AppendAllText(target, line, Encoding.UTF8);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            // Diagnostics must never fail the quota probe or board operation.
+            _ = exception;
+        }
+    }
+
+    private string? Sanitize(string? value) =>
+        value is null ? null : redactor.SanitizeText(value);
 }
 
 /// <summary>No-op engine log used by hosts that run without instrumentation.</summary>
