@@ -15,7 +15,10 @@ import {
     PLUGIN_LOG_RECORD_MAX_BYTES,
     PLUGIN_LOG_RESERVED_MAX_BYTES,
     PLUGIN_LOG_RESERVED_MAX_RECORDS,
+    PLUGIN_LOG_TOKEN_MAX_LENGTH,
     PluginLog,
+    pluginLogToken,
+    tracedPort,
     validatePluginLogRecord,
 } from "../src/plugin-log.ts"
 import type {
@@ -1192,4 +1195,149 @@ test("stats expose all closed drop reasons initialized to zero", () => {
         Object.values(stats.droppedByReason),
         LOG_INGRESS_DROP_REASONS.map(() => 0),
     )
+})
+
+// Boundary kind (R-0003): state-based unit tests for the pure boundary token
+// normalizer and traced-port decorator helpers.
+
+test("pluginLogToken normalizes punctuation and case to a closed catalog token", () => {
+    // Arrange
+    const raw = "  Weird/Method!  "
+    const expected = "weird_method_"
+
+    // Act
+    const token = pluginLogToken(raw, "unknown")
+
+    // Assert
+    assert.equal(token, expected)
+})
+
+test("pluginLogToken truncates long labels to the closed token limit", () => {
+    // Arrange
+    const raw = "A".repeat(PLUGIN_LOG_TOKEN_MAX_LENGTH + 10)
+
+    // Act
+    const token = pluginLogToken(raw, "unknown")
+
+    // Assert
+    assert.equal(token.length, PLUGIN_LOG_TOKEN_MAX_LENGTH)
+    assert.equal(token, "a".repeat(PLUGIN_LOG_TOKEN_MAX_LENGTH))
+})
+
+test("pluginLogToken uses the fallback when normalization leaves no token", () => {
+    // Arrange
+    const raw = "///"
+
+    // Act
+    const token = pluginLogToken(raw, "unknown")
+
+    // Assert
+    assert.equal(token, "unknown")
+})
+
+test("tracedPort emits one trace port record before delegating static methods without mutating the target", () => {
+    // Arrange
+    class SamplePort {
+        readonly events: string[] = []
+        readonly count = 0
+        ping(suffix: string): string {
+            this.events.push(`delegate:${suffix}`)
+            return `pong:${suffix}`
+        }
+    }
+    const target = new SamplePort()
+    const records: PluginLogRecord[] = []
+    const originalPing = target.ping
+    const wrapped = tracedPort(
+        target,
+        { ping: "ping", count: "count", missing: "missing" },
+        {
+            port: " Engine ",
+            trace: (record) => {
+                records.push(record)
+                target.events.push(`trace:${record.attrs.port}/${record.attrs.method}`)
+            },
+        },
+    )
+
+    // Act
+    const result = wrapped.ping("now")
+
+    // Assert
+    assert.equal(result, "pong:now")
+    assert.deepEqual(target.events, ["trace:engine/ping", "delegate:now"])
+    assert.deepEqual(records, [
+        { event: "plugin.port.call", level: "trace", attrs: { port: "engine", method: "ping" } },
+    ])
+    assert.notEqual(validatePluginLogRecord(records[0]), null)
+    assert.notEqual(wrapped, target)
+    assert.equal(target.ping, originalPing)
+    assert.equal(Object.hasOwn(target, "ping"), false)
+    assert.equal(Object.hasOwn(wrapped, "ping"), true)
+    assert.deepEqual(Object.keys(target), ["events", "count"])
+    assert.equal(wrapped.count, 0)
+    assert.equal("missing" in wrapped, false)
+})
+
+test("tracedPort resolves a dynamic method label from call arguments", async () => {
+    // Arrange
+    const target = {
+        async call(method: string): Promise<string> {
+            return `called:${method}`
+        },
+    }
+    const records: PluginLogRecord[] = []
+    const wrapped = tracedPort(
+        target,
+        { call: (args) => String(args[0]) },
+        {
+            port: "engine",
+            trace: (record) => records.push(record),
+        },
+    )
+
+    // Act
+    const result = await wrapped.call(" Board/List ")
+
+    // Assert
+    assert.equal(result, "called: Board/List ")
+    assert.deepEqual(records, [
+        { event: "plugin.port.call", level: "trace", attrs: { port: "engine", method: "board_list" } },
+    ])
+})
+
+function thrownMessage(run: () => unknown): string {
+    try {
+        run()
+        return "resolved"
+    } catch (error) {
+        return error instanceof Error ? error.message : String(error)
+    }
+}
+
+test("tracedPort preserves thrown errors after emitting the trace record", () => {
+    // Arrange
+    const target = {
+        fail(): string {
+            throw new Error("port failure")
+        },
+    }
+    const records: PluginLogRecord[] = []
+    const wrapped = tracedPort(
+        target,
+        { fail: "///" },
+        {
+            port: "engine",
+            trace: (record) => records.push(record),
+        },
+    )
+
+    // Act
+    const failure = thrownMessage(() => wrapped.fail())
+
+    // Assert
+    assert.equal(failure, "port failure")
+    assert.deepEqual(records, [
+        { event: "plugin.port.call", level: "trace", attrs: { port: "engine", method: "unknown" } },
+    ])
 })
