@@ -334,6 +334,40 @@ Reviewers reject a test that cannot be classified, a collaboration test whose
 stub has no corresponding contract test, a mock of an unowned type, and an
 integrated test used for our own basic correctness.
 
+### Logging gates and process verification
+
+The logging test suite applies those boundary rules as follows:
+
+- `LoggingRealSinkStressTests` uses real adapters on temporary roots:
+  `LoggingComposition.CreatePipeline` writes through `LogStoreComposition.Create`
+  and reads back through `ILogQuery.ReadPage`. Its concurrent producers,
+  mixed-severity ordering, bounded queue, drop counters, and read-path byte
+  stability tests are collaboration/stress tests. Its read-only directory,
+  store-root-replaced-by-file, and tiny-retention-pressure cases are true
+  external-boundary integration tests because they inject real filesystem
+  faults and assert only that the producer path does not throw while the sink
+  failure is counted. No unowned filesystem or process type is mocked.
+- `LoggingBenchmarkTests` and `LogStorageBenchmarkTests` are benchmark tests.
+  They assert CPU, memory, queue, segment, and throughput budgets under the
+  `Category=Benchmark` trait. CI runs the default ceilings and requires at
+  least one recorded test; the strict budgets run only on the dedicated
+  performance runner behind `OC_FLEET_STRICT_PERF=1` and
+  `OC_FLEET_STRICT_STORAGE_PERF=1`.
+- `EngineLoggingProcessTests` is a true external-boundary integration test. It
+  starts the built `oc-fleet-engine.dll` over stdio with isolated `HOME` and
+  `XDG_STATE_HOME`, sends one query and one command, asserts exit zero, and
+  reopens the resolved default store through `LogStoreComposition.Create(...)`
+  and `ILogQuery.ReadPage` to assert the persisted debug dispatch record. It
+  proves the default local engine logging path without inventing a query
+  command; the process case is skipped on Windows where the default root is
+  local application data.
+
+The blocked-sink logging benchmark uses the owned `TestLogSink` double, whose
+append failure, gate, and flush behavior is backed by the existing logging
+pipeline contract suite; the new tests add no unowned doubles and no new fake
+sink behavior. See `docs/LOGGING.md` for the budgets, failure accounting,
+retention controls, and exact CI and strict gate commands.
+
 ## Real TUI interaction harness
 
 The TUI interaction harness drives the actual plugin TUI through a real

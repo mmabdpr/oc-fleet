@@ -75,6 +75,101 @@ public sealed class LogStorageBenchmarkTests(ITestOutputHelper output)
         }
     }
 
+    // Test kind: performance benchmark (not a behavioral unit test). Append
+    // CPU includes the sink's serialization, disk writes, sealing, and retention
+    // work sampled from Process.TotalProcessorTime. After a retention pass the
+    // store must hold only the policy's sealed bounds and a bounded managed heap.
+    [Fact]
+    public async Task AppendCpuAndRetainedSegmentBoundsStayWithinBudgets()
+    {
+        // Arrange
+        const int recordCount = 2_048;
+        const int warmupRecords = 64;
+        var root = LogStorageFixtures.NewRoot();
+        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        var layout = new LogStoreLayout(root);
+        var catalog = BenchmarkCatalog();
+        var policy = LogStorageFixtures.Policy(
+            maxSegmentBytes: 64 * 1024,
+            maxSealedSegments: 4,
+            maxSealedBytes: 512 * 1024,
+            maxAccountedBytes: 2 * 1024 * 1024);
+        var sink = new JsonlSegmentSink(
+            clock,
+            layout,
+            catalog,
+            new FleetRedactor(),
+            policy: policy);
+        var records = Enumerable.Range(1, recordCount)
+            .Select(sequence => BenchmarkRecord(catalog, sequence))
+            .ToArray();
+        var batchRecords = LogLimits.BatchMaxRecords;
+        try
+        {
+            await sink.AppendBatchAsync(
+                records.AsMemory(0, warmupRecords),
+                CancellationToken.None);
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            var retainedBefore = GC.GetTotalMemory(forceFullCollection: true);
+            var process = Process.GetCurrentProcess();
+            var processorBefore = process.TotalProcessorTime;
+            var start = Stopwatch.GetTimestamp();
+
+            // Act
+            for (var offset = warmupRecords; offset < records.Length; offset += batchRecords)
+            {
+                var batch = records.AsMemory(
+                    offset,
+                    Math.Min(batchRecords, records.Length - offset));
+                await sink.AppendBatchAsync(batch, CancellationToken.None);
+            }
+
+            clock.Advance(TimeSpan.FromMinutes(11));
+            await sink.SealStaleAsync(CancellationToken.None);
+            await sink.ApplyRetentionAsync(CancellationToken.None);
+            var elapsed = Stopwatch.GetElapsedTime(start);
+            var processor = process.TotalProcessorTime - processorBefore;
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            var retainedManaged = GC.GetTotalMemory(forceFullCollection: true) - retainedBefore;
+
+            // Assert
+            var measuredRecords = recordCount - warmupRecords;
+            var cpuPerRecord = processor.TotalMicroseconds / measuredRecords;
+            var cpuBudget = Strict ? 5_000 : 20_000;
+            var bytes = DirectoryBytes(root);
+            var byteBudget = Strict ? 768 * 1024 : policy.MaxAccountedBytes;
+            var managedBudget = Strict ? 2 * 1024 * 1024 : 16 * 1024 * 1024;
+            var sealedSegments = Directory.GetFiles(layout.SegmentsDirectory, "*.ndjson").Length;
+            var openSegments = Directory.GetFiles(layout.SegmentsDirectory, "*.ndjson.open").Length;
+            output.WriteLine(
+                $"store cpu: {cpuPerRecord:F1} us/record, {measuredRecords / elapsed.TotalSeconds:F0} records/s, " +
+                $"bytes={bytes}, sealed={sealedSegments}, open={openSegments}, " +
+                $"retained={retainedManaged}, strict={Strict}");
+            Assert.Equal(recordCount, sink.PublishedThrough);
+            Assert.Equal(0, sink.ActiveIdentityCount);
+            Assert.Equal(0, openSegments);
+            Assert.True(
+                sealedSegments > 0 && sealedSegments <= policy.MaxSealedSegments,
+                $"sealed segment count {sealedSegments} exceeded {policy.MaxSealedSegments}");
+            Assert.True(bytes <= byteBudget, $"retained store bytes {bytes} over {byteBudget}");
+            Assert.True(
+                retainedManaged <= managedBudget,
+                $"sink retained {retainedManaged} bytes over {managedBudget}");
+            Assert.True(
+                cpuPerRecord <= cpuBudget,
+                $"append CPU was {cpuPerRecord:F1} us/record; strict={Strict}, budget={cpuBudget} us");
+        }
+        finally
+        {
+            sink.Dispose();
+            LogStorageFixtures.DeleteQuietly(root);
+        }
+    }
+
     // Test kind: performance benchmark (not a behavioral unit test).
     [Fact]
     public async Task CommitVisibilityStaysWithinTheBudget()
