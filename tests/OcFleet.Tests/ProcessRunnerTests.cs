@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.IO.Pipes;
 using System.Text;
 using OcFleet.Core;
@@ -701,6 +702,170 @@ public sealed class ProcessRunnerTests
         Assert.Equal("windows-reader", output.Trim());
     }
 
+    // Test kind: contract test for the system process session at the real
+    // process boundary. Access to Process.StandardOutput/StandardError transfers
+    // ownership of the original readers to the session, so disposing the session
+    // must explicitly dispose both originals rather than leaving their pipe
+    // descriptors open.
+    [Fact]
+    public void SystemProcessSessionDisposesOwnedStdoutAndStderrReaders()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        var process = new Process
+        {
+            StartInfo = new ProcessStartInfo
+            {
+                FileName = "/bin/sh",
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true,
+            },
+        };
+        process.StartInfo.ArgumentList.Add("-c");
+        process.StartInfo.ArgumentList.Add("printf out; printf err >&2");
+        Assert.True(process.Start());
+        var session = new SystemProcessSession(process, windows: false);
+        try
+        {
+            _ = session.Output.ReadToEnd();
+            _ = session.Error.ReadToEnd();
+            Assert.True(session.WaitForExit(10_000));
+            var originalOutput = process.StandardOutput;
+            var originalError = process.StandardError;
+
+            // Act
+            session.Dispose();
+
+            // Assert
+            Assert.Throws<ObjectDisposedException>(() => originalOutput.Read());
+            Assert.Throws<ObjectDisposedException>(() => originalError.Read());
+        }
+        finally
+        {
+            session.Dispose();
+        }
+    }
+
+    // Test kind: contract test for the system process starter at the real
+    // process boundary. A producer that keeps stdout continuously readable must
+    // not starve the exit timeout or the independent stderr capture.
+    [Fact]
+    public async Task ProcessRunnerTimesOutWhileStdoutStaysContinuouslyReadable()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        var directory = CreateTempDirectory();
+        var pidFile = Path.Combine(directory, "producer.pid");
+        var command =
+            $"echo $$ > '{pidFile}'; printf 'stderr-ready' >&2; exec dd if=/dev/zero bs=1048576 2>/dev/null";
+        var stopwatch = new Stopwatch();
+        var produced = 0;
+        var run = Task.Run(() =>
+        {
+            stopwatch.Start();
+            return ProcessRunner.Run(
+                "/bin/sh",
+                ["-c", command],
+                directory,
+                500,
+                null,
+                200_000,
+                new DelayedStartProcessStarter(new SystemProcessStarter(), TimeSpan.FromMilliseconds(1_500)));
+        });
+
+        try
+        {
+            await WaitForNonEmptyFileAsync(pidFile, TimeSpan.FromSeconds(5));
+            produced = int.Parse(File.ReadAllText(pidFile).Trim(), CultureInfo.InvariantCulture);
+
+            // Act
+            var result = await run.WaitAsync(TimeSpan.FromSeconds(5));
+            stopwatch.Stop();
+
+            // Assert
+            Assert.True(result.TimedOut);
+            Assert.Equal(-1, result.ExitCode);
+            Assert.NotEmpty(result.StdOut);
+            Assert.Contains("stderr-ready", result.StdErr, StringComparison.Ordinal);
+            Assert.True(
+                stopwatch.Elapsed < TimeSpan.FromSeconds(4),
+                $"continuously readable stdout delayed the timeout: {stopwatch.Elapsed}");
+        }
+        finally
+        {
+            KillProcessIfRunning(produced);
+            if (!run.IsCompleted)
+            {
+                try
+                {
+                    await run.WaitAsync(TimeSpan.FromSeconds(5));
+                }
+                catch (TimeoutException)
+                {
+                    // The test already failed; avoid masking the assertion.
+                }
+            }
+
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    // Test kind: contract test for the process-runner capture lifecycle at
+    // the injected process boundary. A stdout reader that always completes
+    // reads synchronously must not delay stderr capture or WaitForExit.
+    [Fact]
+    public async Task ProcessRunnerStartsBothCapturesWhenStdoutIsContinuouslyReadable()
+    {
+        // Arrange
+        var stdout = new EndlessSynchronousStream("abcdefghijklmnopqrstuvwxyz0123456789");
+        var session = new FakeProcessSession(
+            stdout,
+            new MemoryStream(Encoding.UTF8.GetBytes("stderr-ready")),
+            exitResults: [false]);
+        var starter = new FakeProcessStarter(_ => session);
+        var run = Task.Run(() =>
+            ProcessRunner.Run(
+                "fake-producer",
+                [],
+                Path.GetTempPath(),
+                500,
+                null,
+                200_000,
+                starter));
+
+        try
+        {
+            // Act
+            var result = await run.WaitAsync(TimeSpan.FromSeconds(3));
+
+            // Assert
+            Assert.True(result.TimedOut);
+            Assert.Equal(-1, result.ExitCode);
+            Assert.NotEmpty(result.StdOut);
+            Assert.Contains("stderr-ready", result.StdErr, StringComparison.Ordinal);
+            Assert.NotEmpty(session.WaitCalls);
+            Assert.Equal(500, session.WaitCalls[0]);
+        }
+        finally
+        {
+            stdout.Stop();
+            if (!run.IsCompleted)
+            {
+                await run.WaitAsync(TimeSpan.FromSeconds(3));
+            }
+        }
+    }
+
     // Test kind: state-based unit test of the process-session reader cache.
     [Fact]
     public void SystemProcessSessionCachesThePipeReaders()
@@ -879,6 +1044,109 @@ public sealed class ProcessRunnerTests
         Assert.Equal(0, system.PollCalls);
     }
 
+    // Test kind: state-based unit test of the Unix pipe reader's native read
+    // bound. Passing the rented array's length instead of the caller's requested
+    // capped count silently drops bytes the next read can never retrieve.
+    [Fact]
+    public async Task UnixPipeReadStreamCapsNativeReadsToRequestedOddSizedBufferAndPreservesRemainingBytes()
+    {
+        // Arrange
+        var system = new ChunkedPipeSystem("abcdefghijklmnopqrstuvwxyz0123456789ABCD");
+        using var stream = CreateUnixPipeReadStream(system);
+
+        // Act
+        var result = await ReadChunksAsync(stream, chunkSize: 17, reads: 3);
+
+        // Assert
+        Assert.Equal([17, 17, 6], result.Counts);
+        Assert.Equal("abcdefghijklmnopqrstuvwxyz0123456789ABCD", result.Text);
+        Assert.Equal([17, 17, 17], system.RequestedCounts);
+    }
+
+    // Test kind: state-based unit test of original-reader ownership while a
+    // native read is in flight. Disposing the wrapper and the session lease must
+    // keep the original reader open until the active read releases it.
+    [Fact]
+    public async Task UnixPipeReadStreamKeepsOriginalReaderOpenDuringInFlightNativeRead()
+    {
+        // Arrange
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pipe = new BlockingReadPipeSystem(entered, release);
+        var rawStream = new StallingStream(string.Empty);
+        var rawReader = new StreamReader(rawStream);
+        var lease = new PipeReaderLease(rawReader);
+        var stream = new UnixPipeReadStream(17, pipe, lease);
+        var buffer = new byte[3];
+        var reading = Task.Run(async () => await stream.ReadAsync(buffer).ConfigureAwait(false));
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        try
+        {
+            // Act
+            stream.Dispose();
+            lease.Dispose();
+
+            // Assert
+            Assert.False(rawStream.Disposed);
+        }
+        finally
+        {
+            release.TrySetResult();
+            _ = await reading.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
+    // Test kind: state-based unit test of original-reader release after an
+    // in-flight native read completes following disposal.
+    [Fact]
+    public async Task UnixPipeReadStreamReleasesOriginalReaderWhenDisposedInFlightReadCompletes()
+    {
+        // Arrange
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pipe = new BlockingReadPipeSystem(entered, release);
+        var rawStream = new StallingStream(string.Empty);
+        var rawReader = new StreamReader(rawStream);
+        var lease = new PipeReaderLease(rawReader);
+        var stream = new UnixPipeReadStream(17, pipe, lease);
+        var buffer = new byte[3];
+        var reading = Task.Run(async () => await stream.ReadAsync(buffer).ConfigureAwait(false));
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        stream.Dispose();
+        lease.Dispose();
+
+        // Act
+        release.SetResult();
+        var count = await reading.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.Equal(3, count);
+        Assert.Equal("abc", Encoding.UTF8.GetString(buffer, 0, count));
+        Assert.True(rawStream.Disposed);
+    }
+
+    // Test kind: state-based unit test of repeated disposal of the Unix pipe
+    // reader wrapper and its lease reference.
+    [Fact]
+    public void UnixPipeReadStreamDisposesItsLeaseReferenceOnce()
+    {
+        // Arrange
+        var system = new FakePipeSystem();
+        var rawStream = new StallingStream(string.Empty);
+        var rawReader = new StreamReader(rawStream);
+        var lease = new PipeReaderLease(rawReader);
+        var stream = new UnixPipeReadStream(17, system, lease);
+
+        // Act
+        stream.Dispose();
+        stream.Dispose();
+        lease.Dispose();
+
+        // Assert
+        Assert.True(rawStream.Disposed);
+    }
+
     [Fact]
     public async Task UnixPipeReadStreamCancelsAWaitingRead()
     {
@@ -979,8 +1247,37 @@ public sealed class ProcessRunnerTests
         Assert.IsType<NotSupportedException>(exception);
     }
 
-    private static UnixPipeReadStream CreateUnixPipeReadStream(FakePipeSystem system) =>
+    private static UnixPipeReadStream CreateUnixPipeReadStream(IPipeSystem system) =>
         new(17, system);
+
+    private static async Task<(int[] Counts, string Text)> ReadChunksAsync(Stream stream, int chunkSize, int reads)
+    {
+        var buffer = new byte[chunkSize];
+        var counts = new int[reads];
+        using var output = new MemoryStream();
+        for (var index = 0; index < reads; index++)
+        {
+            var count = await stream.ReadAsync(buffer);
+            counts[index] = count;
+            output.Write(buffer, 0, count);
+        }
+
+        return (counts, Encoding.UTF8.GetString(output.ToArray()));
+    }
+
+    private static async Task WaitForNonEmptyFileAsync(string path, TimeSpan timeout)
+    {
+        var elapsed = Stopwatch.StartNew();
+        while (!File.Exists(path) || new FileInfo(path).Length == 0)
+        {
+            if (elapsed.Elapsed >= timeout)
+            {
+                throw new TimeoutException($"timed out waiting for {path}");
+            }
+
+            await Task.Delay(10);
+        }
+    }
 
     // Test kind: state-based unit test of descriptor extraction for the stream
     // wrappers .NET uses behind redirected Unix process pipes.
@@ -1114,6 +1411,125 @@ public sealed class ProcessRunnerTests
         }
     }
 
+    private sealed class EndlessSynchronousStream(string payload) : Stream
+    {
+        private readonly byte[] _payload = Encoding.UTF8.GetBytes(payload);
+        private volatile bool _stopped;
+
+        public void Stop() => _stopped = true;
+
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush()
+        {
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (_stopped)
+            {
+                return 0;
+            }
+
+            var copied = Math.Min(count, _payload.Length);
+            _payload.AsSpan(0, copied).CopyTo(buffer.AsSpan(offset));
+            return copied;
+        }
+
+        public override ValueTask<int> ReadAsync(
+            Memory<byte> buffer,
+            CancellationToken cancellationToken = default)
+        {
+            if (_stopped)
+            {
+                return ValueTask.FromResult(0);
+            }
+
+            var copied = Math.Min(buffer.Length, _payload.Length);
+            _payload.AsSpan(0, copied).CopyTo(buffer.Span);
+            return new ValueTask<int>(copied);
+        }
+
+        public override Task<int> ReadAsync(
+            byte[] buffer,
+            int offset,
+            int count,
+            CancellationToken cancellationToken) =>
+            ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    private sealed class ChunkedPipeSystem(string data) : IPipeSystem
+    {
+        private readonly byte[] _data = Encoding.UTF8.GetBytes(data);
+        private readonly List<int> _requestedCounts = [];
+        private int _offset;
+
+        public IReadOnlyList<int> RequestedCounts => _requestedCounts;
+
+        public int Poll(int fileDescriptor, out int error)
+        {
+            error = 0;
+            return 1;
+        }
+
+        public int Read(int fileDescriptor, byte[] buffer, int offset, int count, out int error)
+        {
+            _requestedCounts.Add(count);
+            error = 0;
+            var remaining = _data.Length - _offset;
+            if (remaining <= 0)
+            {
+                return 0;
+            }
+
+            var copied = Math.Min(remaining, count);
+            _data.AsMemory(_offset, copied).CopyTo(buffer.AsMemory(offset));
+            _offset += copied;
+            return copied;
+        }
+    }
+
+    private sealed class BlockingReadPipeSystem(
+        TaskCompletionSource entered,
+        TaskCompletionSource release) : IPipeSystem
+    {
+        private readonly byte[] _data = Encoding.UTF8.GetBytes("abc");
+
+        public int Poll(int fileDescriptor, out int error)
+        {
+            error = 0;
+            return 1;
+        }
+
+        public int Read(int fileDescriptor, byte[] buffer, int offset, int count, out int error)
+        {
+            entered.TrySetResult();
+            release.Task.GetAwaiter().GetResult();
+            error = 0;
+            var copied = Math.Min(_data.Length, count);
+            _data.AsMemory(0, copied).CopyTo(buffer.AsMemory(offset));
+            return copied;
+        }
+    }
+
     private static string CreateTempDirectory()
     {
         var path = Path.Combine(Path.GetTempPath(), "oc-fleet-process-" + Guid.NewGuid().ToString("N"));
@@ -1130,6 +1546,38 @@ public sealed class ProcessRunnerTests
             StartInfos.Add(startInfo);
             return create(startInfo);
         }
+    }
+
+    private sealed class DelayedStartProcessStarter(IProcessStarter inner, TimeSpan delay) : IProcessStarter
+    {
+        public IProcessSession Create(ProcessStartInfo startInfo) =>
+            new DelayedStartProcessSession(inner.Create(startInfo), delay);
+    }
+
+    private sealed class DelayedStartProcessSession(IProcessSession inner, TimeSpan delay) : IProcessSession
+    {
+        public StreamReader Output => inner.Output;
+
+        public StreamReader Error => inner.Error;
+
+        public int ExitCode => inner.ExitCode;
+
+        public bool Start()
+        {
+            var started = inner.Start();
+            if (started)
+            {
+                Thread.Sleep(delay);
+            }
+
+            return started;
+        }
+
+        public bool WaitForExit(int milliseconds) => inner.WaitForExit(milliseconds);
+
+        public void Kill() => inner.Kill();
+
+        public void Dispose() => inner.Dispose();
     }
 
     private sealed class StallingStream(string prefix) : Stream

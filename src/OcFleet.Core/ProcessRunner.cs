@@ -279,7 +279,11 @@ public static class ProcessRunner
             _reader = reader;
             _maxChars = maxChars;
             _builder = new StringBuilder(Math.Min(maxChars, 16 * 1024));
-            _readTask = CaptureAsync();
+            // Start each capture independently before the caller waits for exit.
+            // A producer that keeps stdout continuously readable can hold one
+            // capture loop in synchronous completed reads; the other capture and
+            // the exit timer must still start and run concurrently.
+            _readTask = Task.Run(CaptureAsync);
         }
 
         public bool Completed
@@ -353,6 +357,8 @@ public static class ProcessRunner
                             _truncated = true;
                         }
                     }
+
+                    await Task.Yield();
                 }
             }
             catch (Exception exception) when (exception is not OutOfMemoryException)
@@ -656,6 +662,9 @@ internal sealed class SystemProcessSession : IProcessSession
     private readonly bool _windows;
     private StreamReader? _output;
     private StreamReader? _error;
+    private PipeReaderLease? _outputLease;
+    private PipeReaderLease? _errorLease;
+    private int _disposed;
 
     public SystemProcessSession(Process process)
         : this(process, OperatingSystem.IsWindows())
@@ -670,9 +679,9 @@ internal sealed class SystemProcessSession : IProcessSession
 
     public bool Start() => _process.Start();
 
-    public StreamReader Output => _output ??= CreateReader(_process.StandardOutput);
+    public StreamReader Output => _output ??= OwnOutput();
 
-    public StreamReader Error => _error ??= CreateReader(_process.StandardError);
+    public StreamReader Error => _error ??= OwnError();
 
     public bool WaitForExit(int milliseconds) => _process.WaitForExit(milliseconds);
 
@@ -680,12 +689,36 @@ internal sealed class SystemProcessSession : IProcessSession
 
     public void Kill() => _process.Kill(entireProcessTree: true);
 
-    public void Dispose() => _process.Dispose();
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
 
-    private StreamReader CreateReader(StreamReader reader)
+        // Accessing Process.StandardOutput/StandardError transfers ownership of
+        // those StreamReaders to us; disposing Process alone does not close them.
+        // Dispose the wrappers and leases here so repeated commands do not leak
+        // pipe descriptors, while the lease keeps a raw handle open until any
+        // in-flight native read releases its reference.
+        _output?.Dispose();
+        _error?.Dispose();
+        _outputLease?.Dispose();
+        _errorLease?.Dispose();
+        _process.Dispose();
+    }
+
+    private StreamReader OwnOutput() =>
+        CreateReader(_process.StandardOutput, out _outputLease);
+
+    private StreamReader OwnError() =>
+        CreateReader(_process.StandardError, out _errorLease);
+
+    private StreamReader CreateReader(StreamReader reader, out PipeReaderLease? lease)
     {
         if (_windows)
         {
+            lease = null;
             return reader;
         }
 
@@ -693,12 +726,31 @@ internal sealed class SystemProcessSession : IProcessSession
         // read and disposing the StreamReader does not interrupt that syscall
         // while an inherited writer keeps the pipe open. Poll the descriptor and
         // read through an interruptible stream so cancellation is bounded.
+        lease = new PipeReaderLease(reader);
         return new StreamReader(
-            new UnixPipeReadStream(UnixPipeReadStream.GetDescriptor(reader.BaseStream), new UnixPipeSystem()),
+            new UnixPipeReadStream(
+                UnixPipeReadStream.GetDescriptor(reader.BaseStream),
+                new UnixPipeSystem(),
+                lease),
             reader.CurrentEncoding,
             detectEncodingFromByteOrderMarks: true,
             bufferSize: 1024,
-            leaveOpen: true);
+            leaveOpen: false);
+    }
+}
+
+internal sealed class PipeReaderLease(StreamReader reader)
+{
+    private int _references = 1;
+
+    public void AddReference() => Interlocked.Increment(ref _references);
+
+    public void Dispose()
+    {
+        if (Interlocked.Decrement(ref _references) == 0)
+        {
+            reader.Dispose();
+        }
     }
 }
 
@@ -765,12 +817,22 @@ internal sealed class UnixPipeReadStream : Stream
     private const int MaxReadBuffer = 64 * 1024;
     private readonly int _fileDescriptor;
     private readonly IPipeSystem _system;
+    private readonly PipeReaderLease? _lease;
     private volatile bool _disposed;
+    private int _activeReads;
+    private int _leaseReleased;
 
     public UnixPipeReadStream(int fileDescriptor, IPipeSystem system)
+        : this(fileDescriptor, system, null)
+    {
+    }
+
+    internal UnixPipeReadStream(int fileDescriptor, IPipeSystem system, PipeReaderLease? lease)
     {
         _fileDescriptor = fileDescriptor;
         _system = system;
+        _lease = lease;
+        lease?.AddReference();
     }
 
     internal static int GetDescriptor(Stream stream) => stream switch
@@ -812,7 +874,9 @@ internal sealed class UnixPipeReadStream : Stream
             return 0;
         }
 
-        var scratch = ArrayPool<byte>.Shared.Rent(Math.Min(buffer.Length, MaxReadBuffer));
+        var requested = Math.Min(buffer.Length, MaxReadBuffer);
+        var scratch = ArrayPool<byte>.Shared.Rent(requested);
+        Interlocked.Increment(ref _activeReads);
         try
         {
             while (true)
@@ -836,7 +900,7 @@ internal sealed class UnixPipeReadStream : Stream
                     continue;
                 }
 
-                var read = _system.Read(_fileDescriptor, scratch, 0, scratch.Length, out var readError);
+                var read = _system.Read(_fileDescriptor, scratch, 0, requested, out var readError);
                 if (read > 0)
                 {
                     var count = Math.Min(read, buffer.Length);
@@ -860,6 +924,8 @@ internal sealed class UnixPipeReadStream : Stream
         finally
         {
             ArrayPool<byte>.Shared.Return(scratch);
+            Interlocked.Decrement(ref _activeReads);
+            ReleaseLeaseIfIdle();
         }
     }
 
@@ -872,6 +938,20 @@ internal sealed class UnixPipeReadStream : Stream
     protected override void Dispose(bool disposing)
     {
         _disposed = true;
+        ReleaseLeaseIfIdle();
         base.Dispose(disposing);
+    }
+
+    private void ReleaseLeaseIfIdle()
+    {
+        if (!_disposed || Volatile.Read(ref _activeReads) != 0)
+        {
+            return;
+        }
+
+        if (Interlocked.Exchange(ref _leaseReleased, 1) == 0)
+        {
+            _lease?.Dispose();
+        }
     }
 }
