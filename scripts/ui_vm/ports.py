@@ -9,9 +9,12 @@ the orchestration is covered without a real VM.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Mapping, Protocol, Sequence
+from typing import TYPE_CHECKING, Mapping, Protocol, Sequence
 
-from .model import CommandResult, DriverStatus
+from .model import CommandResult, DriverStatus, VmOperation
+
+if TYPE_CHECKING:
+    from .policy import VmTargetPolicy
 
 
 class CommandRunner(Protocol):
@@ -94,19 +97,19 @@ class ProcessRunner(Protocol):
 
 
 class VmDriver(Protocol):
-    """One disposable guest bound to a provisioned run."""
+    """One selected assigned guest bound to a prepared run."""
 
     name: str
 
     def check(self) -> DriverStatus:
-        """Report whether the driver CLI and its configured base are usable."""
+        """Report whether the selected assigned VM can be inspected."""
         ...
 
     def provision(self) -> None:
-        """Create the disposable clone or overlay from the clean base."""
+        """Inspect and harden the existing selected assigned VM."""
 
     def start(self) -> None:
-        """Boot the disposable guest."""
+        """Bring the prepared selected VM into the running state."""
 
     def wait_until_ready(self) -> None:
         """Block until the guest can execute commands."""
@@ -152,7 +155,7 @@ class VmDriver(Protocol):
         ...
 
     def destroy(self) -> None:
-        """Stop and permanently remove the disposable guest."""
+        """Restore the selected VM's initial power state; never delete it."""
 
 
 class VmDriverFactory(Protocol):
@@ -160,4 +163,54 @@ class VmDriverFactory(Protocol):
 
     def create(self) -> VmDriver:
         """Build the driver for one run."""
+        ...
+
+
+class TargetPolicyReader(Protocol):
+    """Reads and validates the local selected-VM target policy."""
+
+    def load(self) -> "VmTargetPolicy":
+        """Return a validated policy or raise ``UiVmError``."""
+        ...
+
+
+class AuditSink(Protocol):
+    """Durable append-only record destination for one run."""
+
+    def prepare(self) -> None:
+        """Create a fresh private log, refusing to reuse or truncate one."""
+        ...
+
+    def record(self, record: Mapping[str, object]) -> None:
+        """Synchronously append and flush one JSON audit record."""
+        ...
+
+
+class PrlctlExecutor(Protocol):
+    """Owned adapter port for the typed Parallels command vocabulary."""
+
+    def host_argv(self, operation: VmOperation) -> tuple[str, ...]:
+        """Render one allowlisted operation as an exact host argv vector."""
+        ...
+
+    def execute(
+        self,
+        argv: Sequence[str],
+        *,
+        stdin: bytes | None = None,
+        timeout: float | None = None,
+    ) -> CommandResult:
+        """Run one validated host argv vector and return its result."""
+        ...
+
+
+class RunLock(Protocol):
+    """Serializes real VM runs for one selected VM."""
+
+    def acquire(self) -> None:
+        """Acquire the exclusive run lock or raise ``UiVmError``."""
+        ...
+
+    def release(self) -> None:
+        """Release the lock; repeated calls are no-ops."""
         ...

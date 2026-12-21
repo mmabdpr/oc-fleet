@@ -17,11 +17,15 @@ expected_sources=(
     scripts/run_ui_tests_vm.py
     scripts/ui_vm/__init__.py
     scripts/ui_vm/archive.py
+    scripts/ui_vm/audit.py
     scripts/ui_vm/cli.py
     scripts/ui_vm/commands.py
     scripts/ui_vm/guest.py
+    scripts/ui_vm/guard.py
+    scripts/ui_vm/lock.py
     scripts/ui_vm/model.py
     scripts/ui_vm/parallels.py
+    scripts/ui_vm/policy.py
     scripts/ui_vm/ports.py
     scripts/ui_vm/qemu.py
     scripts/ui_vm/runner.py
@@ -67,7 +71,7 @@ mkdir -p "$(dirname "$coverage_file")"
 includes="$(IFS=,; echo "${expected_sources[*]}")"
 COVERAGE_FILE="$coverage_file" "$python" -m coverage run --branch \
     --include="$includes" \
-    -m unittest scripts.test_ui_vm
+    -m unittest scripts.test_ui_vm scripts.test_ui_vm_policy_audit scripts.test_ui_vm_guard scripts.test_ui_vm_fake_cli
 
 report="$(COVERAGE_FILE="$coverage_file" "$python" -m coverage report --show-missing --include="$includes")"
 printf '%s\n' "$report"

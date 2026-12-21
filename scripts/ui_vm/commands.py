@@ -45,6 +45,7 @@ class SubprocessCommandRunner:
                     _as_bytes(error.stdout),
                     _as_bytes(error.stderr),
                 ),
+                timed_out=True,
             ) from error
         return CommandResult(
             tuple(command),

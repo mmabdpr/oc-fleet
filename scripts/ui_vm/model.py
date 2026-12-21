@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 
 class UiVmError(RuntimeError):
@@ -17,9 +18,10 @@ class DriverUnavailableError(UiVmError):
 class CommandFailure(UiVmError):
     """A host or guest command that the runner requires exited nonzero."""
 
-    def __init__(self, action: str, result: "CommandResult") -> None:
+    def __init__(self, action: str, result: "CommandResult", *, timed_out: bool = False) -> None:
         self.action = action
         self.result = result
+        self.timed_out = timed_out
         detail = (result.stderr_text or result.stdout_text).strip()
         message = f"{action} failed with exit code {result.returncode}"
         super().__init__(f"{message}: {detail}" if detail else message)
@@ -86,3 +88,23 @@ class UiVmConfig:
     artifact_paths: tuple[str, ...]
     keep: bool = False
     update_baselines: bool = False
+
+
+POWER_RUNNING = "running"
+POWER_STOPPED = "stopped"
+POWER_SUSPENDED = "suspended"
+POWER_UNKNOWN = "unknown"
+POWER_STATES = (POWER_RUNNING, POWER_STOPPED, POWER_SUSPENDED, POWER_UNKNOWN)
+
+
+@dataclass(frozen=True)
+class VmOperation:
+    """One typed, allowlisted Parallels operation sent through the guard."""
+
+    kind: str
+    target: str
+    guest_argv: tuple[str, ...] | None = None
+    stdin: bytes | None = None
+    timeout: float | None = None
+    power_after: str | None = None
+    power_parser: Callable[[CommandResult, str], str] | None = None

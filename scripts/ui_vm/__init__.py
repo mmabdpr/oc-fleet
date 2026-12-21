@@ -1,8 +1,9 @@
-"""Disposable-VM runner for the real UI test suites.
+"""Selected assigned-VM runner for the real UI test suites.
 
 See ``docs/TESTING.md`` for the supported local and CI workflows. The runner
 never launches a host browser, terminal TUI, or Desktop application; it only
-drives a disposable Parallels or QEMU guest through the owned driver ports.
+drives the locally selected assigned Parallels VM through the owned driver
+ports with fail-closed policy and durable audit logging.
 """
 
 from .model import DriverStatus, DriverUnavailableError, Suite, UiVmConfig, UiVmError

@@ -1,20 +1,9 @@
-"""Parallels Desktop adapter for the isolated UI-test VM runner.
+"""Parallels adapter for the isolated UI-test VM runner.
 
-The adapter follows the documented ``prlctl`` command-line contract:
-
-* sharing and startup settings are applied with ``prlctl set`` before boot;
-* the guest starts headless with ``prlctl set <vm> --startup-view headless``
-  followed by ``prlctl start <vm>`` (``prlctl start`` has no ``--headless``
-  option);
-* the applied settings are verified against structured ``prlctl list --info
-  --json`` output before the guest is allowed to boot, and boot is refused when
-  any sharing channel or the headless startup view cannot be confirmed;
-* guest commands are rendered as one shell-quoted command line. ``prlctl exec``
-  passes the remaining arguments to the guest as a command string that the
-  guest shell reparses, so forwarding a raw argv vector would lose argument
-  boundaries for paths, ``sh -c`` payloads, and environment assignments. The
-  quoted line is parsed once by the guest shell, and binary standard input is
-  forwarded unchanged for tar copies.
+Only this adapter renders the typed allowlisted operations into host argv
+vectors for the selected assigned VM. It never probes globally, creates, clones,
+renames, or deletes any VM. Every query, hardening change, power transition,
+and guest command is dispatched through the fail-closed policy and audit guard.
 """
 
 from __future__ import annotations
@@ -23,12 +12,25 @@ import json
 import shlex
 import time
 from pathlib import Path
-from typing import Mapping, Sequence
+from typing import Callable, Mapping, Sequence
 
 from .archive import extract_tar, tar_directory
+from .audit import utc_timestamp
+from .guard import ParallelsGuard
 from .guest import guest_command
-from .model import CommandFailure, CommandResult, DriverStatus, DriverUnavailableError, UiVmError
-from .ports import CommandRunner
+from .model import (
+    CommandFailure,
+    CommandResult,
+    DriverStatus,
+    DriverUnavailableError,
+    POWER_RUNNING,
+    POWER_STOPPED,
+    POWER_SUSPENDED,
+    POWER_UNKNOWN,
+    UiVmError,
+    VmOperation,
+)
+from .ports import AuditSink, CommandRunner, PrlctlExecutor, TargetPolicyReader
 
 # Sharing channels and the headless startup view are all applied in one
 # documented ``prlctl set`` call. Every option is part of the prlctl contract;
@@ -60,6 +62,13 @@ HARDENING_OPTIONS = (
     "headless",
 )
 
+_POWER_ALIASES = {
+    "running": POWER_RUNNING,
+    "stopped": POWER_STOPPED,
+    "suspended": POWER_SUSPENDED,
+    "paused": POWER_SUSPENDED,
+}
+
 
 def _section(data: Mapping[str, object], name: str) -> Mapping[str, object] | None:
     value = data.get(name)
@@ -84,7 +93,7 @@ def isolation_problems(info: object) -> list[str]:
 
     The input is the parsed output of ``prlctl list --info --json``. A missing
     section, a change in field names, or an enabled channel is a problem: the
-    adapter refuses to boot rather than assuming the defaults are safe.
+    adapter refuses to operate rather than assuming the defaults are safe.
     """
     if not isinstance(info, list) or not info or not isinstance(info[0], dict):
         return ["the VM information is not a JSON object array"]
@@ -111,211 +120,242 @@ def isolation_problems(info: object) -> list[str]:
     return problems
 
 
-class ParallelsDriver:
-    """Owns the ``prlctl`` boundary for one disposable cloned VM."""
+def parse_vm_info(payload: bytes, target: str) -> dict[str, object]:
+    """Parse one selected-VM info response and require the exact target name."""
+    try:
+        text = payload.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise UiVmError(
+            f"selected VM query for '{target}' did not return valid UTF-8 JSON ({error})"
+        ) from error
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError as error:
+        raise UiVmError(
+            f"selected VM query for '{target}' did not return valid JSON ({error})"
+        ) from error
+    if not isinstance(parsed, list):
+        raise UiVmError(f"selected VM query for '{target}' did not return a VM object array")
+    if len(parsed) != 1:
+        raise UiVmError(
+            f"selected VM query for '{target}' returned {len(parsed)} VM entries instead of one"
+        )
+    info = parsed[0]
+    if not isinstance(info, dict):
+        raise UiVmError(f"selected VM query for '{target}' returned a non-object entry")
+    if info.get("Name") != target:
+        raise UiVmError(
+            f"selected VM query returned VM {info.get('Name')!r} instead of selected '{target}'"
+        )
+    return info
 
-    name = "parallels"
+
+def power_state(info: Mapping[str, object]) -> str:
+    """Map structured VM state to a canonical value or explicit ``unknown``."""
+    raw = info.get("State")
+    if not isinstance(raw, str):
+        return POWER_UNKNOWN
+    return _POWER_ALIASES.get(raw.strip().lower(), POWER_UNKNOWN)
+
+
+def query_power_state(result: CommandResult, target: str) -> str:
+    """Guard power parser for a successful selected-VM query result."""
+    return power_state(parse_vm_info(result.stdout, target))
+
+
+class ParallelsPrlctlExecutor:
+    """Owned ``PrlctlExecutor`` adapter; the only dispatcher of ``prlctl``."""
 
     def __init__(
         self,
         commands: CommandRunner,
         *,
-        base_vm: str,
-        vm_name: str,
         prlctl: str = "prlctl",
         vm_user: str | None = None,
+    ) -> None:
+        self._commands = commands
+        self._prlctl = prlctl
+        self._vm_user = vm_user
+
+    def host_argv(self, operation: VmOperation) -> tuple[str, ...]:
+        target = operation.target
+        kind = operation.kind
+        if kind == "query":
+            return (self._prlctl, "list", "--info", "--json", target)
+        if kind == "harden":
+            return (self._prlctl, "set", target, *HARDENING_OPTIONS)
+        if kind in ("start", "stop", "suspend", "resume"):
+            return (self._prlctl, kind, target)
+        if kind == "exec":
+            if not operation.guest_argv:
+                raise UiVmError("refusing an exec operation without a guest command")
+            if self._vm_user:
+                login = ("--user", self._vm_user)
+            else:
+                login = ("--current-user",)
+            return (
+                self._prlctl,
+                "exec",
+                target,
+                *login,
+                shlex.join(operation.guest_argv),
+            )
+        raise UiVmError(f"refusing unsupported Parallels operation {kind!r}")
+
+    def execute(
+        self,
+        argv: Sequence[str],
+        *,
+        stdin: bytes | None = None,
+        timeout: float | None = None,
+    ) -> CommandResult:
+        return self._commands.run(argv, stdin=stdin, timeout=timeout)
+
+
+class ParallelsDriver:
+    """Selected-VM driver bound to the guarded typed Parallels executor."""
+
+    name = "parallels"
+
+    def __init__(
+        self,
+        executor: PrlctlExecutor,
+        policy_reader: TargetPolicyReader,
+        audit_sink: AuditSink,
+        *,
+        run_id: str,
         ready_timeout_seconds: float = 300.0,
         poll_interval_seconds: float = 2.0,
         command_timeout_seconds: float = 600.0,
-        clone_visibility_timeout_seconds: float = 30.0,
-        sleep=time.sleep,
-        clock=time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
+        timestamp: Callable[[], str] = utc_timestamp,
     ) -> None:
-        self._commands = commands
-        self._base_vm = base_vm
-        self._vm_name = vm_name
-        self._prlctl = prlctl
-        self._vm_user = vm_user
+        policy = policy_reader.load()
+        self._target = policy.selected
+        self._executor = executor
+        self._guard = ParallelsGuard(
+            policy_reader,
+            executor,
+            audit_sink,
+            run_id,
+            timestamp=timestamp,
+            monotonic=clock,
+        )
         self._ready_timeout_seconds = ready_timeout_seconds
         self._poll_interval_seconds = poll_interval_seconds
         self._command_timeout_seconds = command_timeout_seconds
-        self._clone_visibility_timeout_seconds = clone_visibility_timeout_seconds
         self._sleep = sleep
         self._clock = clock
         self._provisioned = False
-        self._identity: str | None = None
+        self._initial_power = POWER_UNKNOWN
 
     def check(self) -> DriverStatus:
         try:
-            version = self._commands.run([self._prlctl, "--version"], timeout=30)
-        except (DriverUnavailableError, CommandFailure) as error:
+            info = self._query_selected("inspect selected VM availability", timeout=30)
+        except UiVmError as error:
             return DriverStatus(self.name, False, str(error))
-        if not version.succeeded:
+        state = power_state(info)
+        if state == POWER_UNKNOWN:
             return DriverStatus(
                 self.name,
                 False,
-                f"{self._prlctl} --version failed with exit code {version.returncode}: {version.stderr_text.strip()}",
-            )
-        try:
-            listing = self._commands.run(
-                [self._prlctl, "list", "--all", "--no-header", "-o", "name"],
-                timeout=30,
-            )
-        except (DriverUnavailableError, CommandFailure) as error:
-            return DriverStatus(self.name, False, str(error))
-        if not listing.succeeded:
-            return DriverStatus(
-                self.name,
-                False,
-                f"{self._prlctl} list failed with exit code {listing.returncode}: {listing.stderr_text.strip()}",
-            )
-        names = {line.strip() for line in listing.stdout_text.splitlines() if line.strip()}
-        if self._base_vm not in names:
-            return DriverStatus(
-                self.name,
-                False,
-                f"base VM '{self._base_vm}' not found; create a clean macOS or Linux base VM with "
-                "Node.js, npm, and a Chromium-family browser, then pass its name with --base or OC_FLEET_VM_BASE",
+                f"selected Parallels VM '{self._target}' power state is unknown",
             )
         return DriverStatus(
             self.name,
             True,
-            f"Parallels {version.stdout_text.strip()} with base VM '{self._base_vm}'",
+            f"selected Parallels VM '{self._target}' is {state}",
         )
+
+    def _query_selected(
+        self,
+        action: str,
+        *,
+        timeout: float | None = None,
+    ) -> dict[str, object]:
+        operation = VmOperation(
+            kind="query",
+            target=self._target,
+            timeout=timeout if timeout is not None else self._command_timeout_seconds,
+            power_parser=query_power_state,
+        )
+        result = self._guard.dispatch(operation)
+        self._require(result, action)
+        return parse_vm_info(result.stdout, self._target)
 
     def provision(self) -> None:
-        existing = self._vm_identities()
-        if self._vm_name in existing:
+        if self._provisioned:
             raise UiVmError(
-                f"refusing to clone base VM '{self._base_vm}': a VM named '{self._vm_name}' already exists; "
-                "delete it or choose another name"
+                f"selected VM '{self._target}' is already prepared for this run"
             )
-        try:
-            self._require(
-                self._commands.run(
-                    [self._prlctl, "clone", self._base_vm, "--name", self._vm_name],
-                    timeout=self._command_timeout_seconds,
-                ),
-                f"clone base VM '{self._base_vm}' to disposable VM '{self._vm_name}'",
+        info = self._query_selected("inspect selected VM before hardening")
+        initial = power_state(info)
+        if initial == POWER_UNKNOWN:
+            raise UiVmError(
+                f"refusing to operate on selected VM '{self._target}': power state is unknown"
             )
-        except (CommandFailure, DriverUnavailableError) as error:
-            # A failed or timed-out clone can still have created the disposable
-            # VM. The pre-clone snapshot proved the requested name was absent;
-            # after the failure, reconcile the allocation by backend identity so
-            # cleanup only deletes a VM that this clone created.
-            self._reconcile_failed_clone(existing)
-            raise error
-        # The clone must clean up the VM even if hardening fails, so mark it
-        # provisioned before the sharing and headless settings are applied.
-        self._provisioned = True
+        self._initial_power = initial
         self._harden_and_verify()
-
-    def _vm_identities(self) -> dict[str, str]:
-        """Return the backend identity (UUID) of every VM, keyed by name."""
-        listing = self._commands.run(
-            [self._prlctl, "list", "--all", "--info", "--json"],
-            timeout=self._command_timeout_seconds,
-        )
-        self._require(listing, "list VMs before cloning a disposable guest")
-        try:
-            parsed = json.loads(listing.stdout_text)
-        except json.JSONDecodeError as error:
-            raise UiVmError(
-                f"{self._prlctl} list --all --info --json did not return valid JSON ({error}); "
-                "refusing to clone while the backend identity cannot be read"
-            ) from error
-        if not isinstance(parsed, list):
-            raise UiVmError(
-                f"{self._prlctl} list --all --info --json did not return a VM array; "
-                "refusing to clone while the backend identity cannot be read"
-            )
-        identities: dict[str, str] = {}
-        for entry in parsed:
-            if not isinstance(entry, dict):
-                continue
-            name = entry.get("Name")
-            identifier = entry.get("ID")
-            if isinstance(name, str) and isinstance(identifier, str):
-                identities[name] = identifier
-        return identities
-
-    def _reconcile_failed_clone(self, existing: Mapping[str, str]) -> None:
-        """Remove a partially created clone that the backend identifies as ours.
-
-        A clone can stay invisible to ``prlctl list`` for longer than a single
-        short retry window while the backend finishes a slow or failed copy.
-        Poll until the bounded visibility timeout so the allocation is either
-        reconciled by its backend identity or reported as unowned, instead of
-        dropping out of a fixed three-attempt loop.
-        """
-        known = set(existing.values())
-        delay = min(self._poll_interval_seconds, 1.0)
-        deadline = self._clock() + self._clone_visibility_timeout_seconds
-        while True:
-            try:
-                identities = self._vm_identities()
-            except (CommandFailure, DriverUnavailableError, UiVmError):
-                # Without a readable listing the allocation cannot be reconciled
-                # safely. Leave a later teardown (or the operator) to inspect it
-                # instead of deleting a name that was never proven ours.
-                return
-            identifier = identities.get(self._vm_name)
-            if identifier is not None:
-                if identifier in known:
-                    # The name now belongs to a VM that predates the clone
-                    # attempt; never delete a backend allocation we do not own.
-                    return
-                try:
-                    deletion = self._commands.run(
-                        [self._prlctl, "delete", identifier],
-                        timeout=self._command_timeout_seconds,
-                    )
-                    self._require(deletion, f"delete partially created disposable VM '{self._vm_name}'")
-                except (CommandFailure, DriverUnavailableError):
-                    self._provisioned = True
-                    self._identity = identifier
-                return
-            remaining = deadline - self._clock()
-            if remaining <= 0:
-                return
-            self._sleep(min(delay, remaining))
+        self._provisioned = True
 
     def _harden_and_verify(self) -> None:
-        """Turn off every sharing channel and select headless startup before boot."""
-        self._require(
-            self._commands.run(
-                [self._prlctl, "set", self._vm_name, *HARDENING_OPTIONS],
+        result = self._guard.dispatch(
+            VmOperation(
+                kind="harden",
+                target=self._target,
                 timeout=self._command_timeout_seconds,
-            ),
-            f"disable host sharing and select headless startup on disposable VM '{self._vm_name}'",
+            )
         )
-        info = self._commands.run(
-            [self._prlctl, "list", "--info", "--json", self._vm_name],
-            timeout=self._command_timeout_seconds,
+        self._require(
+            result,
+            f"disable host sharing and select headless startup on selected VM '{self._target}'",
         )
-        self._require(info, f"verify host sharing and headless startup on disposable VM '{self._vm_name}'")
-        try:
-            parsed = json.loads(info.stdout_text)
-        except json.JSONDecodeError as error:
-            raise UiVmError(
-                f"refusing to boot disposable VM '{self._vm_name}': "
-                f"{self._prlctl} list --info --json did not return valid JSON ({error})"
-            ) from error
-        problems = isolation_problems(parsed)
+        info = self._query_selected("verify host sharing and headless startup on selected VM")
+        problems = isolation_problems([info])
         if problems:
             raise UiVmError(
-                f"refusing to boot disposable VM '{self._vm_name}': isolation settings could not be "
-                "verified as fixed: " + "; ".join(problems)
+                f"refusing to boot selected VM '{self._target}': isolation settings "
+                "could not be verified as fixed: " + "; ".join(problems)
             )
 
     def start(self) -> None:
-        self._require(
-            self._commands.run(
-                [self._prlctl, "start", self._vm_name],
+        if not self._provisioned:
+            raise UiVmError(
+                "selected VM has not been prepared; call provision before start"
+            )
+        if self._initial_power == POWER_STOPPED:
+            self._power_command(
+                "start",
+                POWER_RUNNING,
+                f"start selected VM '{self._target}'",
                 timeout=self._command_timeout_seconds,
-            ),
-            f"start disposable VM '{self._vm_name}'",
+            )
+        elif self._initial_power == POWER_SUSPENDED:
+            self._power_command(
+                "resume",
+                POWER_RUNNING,
+                f"resume selected VM '{self._target}'",
+                timeout=self._command_timeout_seconds,
+            )
+
+    def _power_command(
+        self,
+        kind: str,
+        power_after: str,
+        action: str,
+        *,
+        timeout: float,
+    ) -> None:
+        result = self._guard.dispatch(
+            VmOperation(
+                kind=kind,
+                target=self._target,
+                timeout=timeout,
+                power_after=power_after,
+            )
         )
+        self._require(result, action)
 
     def wait_until_ready(self) -> None:
         deadline = self._clock() + self._ready_timeout_seconds
@@ -331,7 +371,7 @@ class ParallelsDriver:
                 detail = probe.stderr_text.strip() or probe.stdout_text.strip()
             self._sleep(self._poll_interval_seconds)
         raise DriverUnavailableError(
-            f"disposable VM '{self._vm_name}' did not become ready within "
+            f"selected VM '{self._target}' did not become ready within "
             f"{self._ready_timeout_seconds} seconds: {detail}"
         )
 
@@ -353,9 +393,6 @@ class ParallelsDriver:
         env: Mapping[str, str] | None = None,
         timeout: float | None = None,
     ) -> CommandResult:
-        # The guest test user needs passwordless sudo, which both Parallels and
-        # QEMU guests can provision. Using one documented mechanism keeps root
-        # access auditable and avoids depending on the base VM's root login.
         return self._exec_raw(
             ["sudo", "-n", *guest_command(argv, cwd=cwd, env=env)],
             timeout=timeout,
@@ -364,33 +401,73 @@ class ParallelsDriver:
     def copy_in(self, local: Path, remote: str, *, excludes: Sequence[str] = ()) -> None:
         payload = tar_directory(local, excludes)
         script = f"mkdir -p {shlex.quote(remote)} && tar -C {shlex.quote(remote)} -x -f -"
-        result = self._exec_raw(["sh", "-c", script], timeout=self._command_timeout_seconds, stdin=payload)
-        self._require(result, f"copy {local} into disposable VM '{self._vm_name}' at {remote}")
+        result = self._exec_raw(
+            ["sh", "-c", script],
+            timeout=self._command_timeout_seconds,
+            stdin=payload,
+        )
+        self._require(result, f"copy {local} into selected VM '{self._target}' at {remote}")
 
     def copy_out(self, remote: str, local: Path, *, root: Path | None = None) -> None:
         script = f"tar -C {shlex.quote(remote)} -c -f - ."
-        result = self._exec_raw(["sh", "-c", script], timeout=self._command_timeout_seconds)
-        self._require(result, f"copy {remote} out of disposable VM '{self._vm_name}'")
+        result = self._exec_raw(
+            ["sh", "-c", script],
+            timeout=self._command_timeout_seconds,
+        )
+        self._require(result, f"copy {remote} out of selected VM '{self._target}'")
         extract_tar(result.stdout, local, root=root)
 
     def destroy(self) -> None:
         if not self._provisioned:
             return
-        # A failed clone cleanup recorded the backend UUID, so teardown targets
-        # that exact allocation instead of a name another process may reuse.
-        target = self._identity or self._vm_name
-        # A stopped or already-stopping VM makes this a no-op, and a stop
-        # timeout must not prevent the deletion that confirms teardown.
-        try:
-            self._commands.run([self._prlctl, "stop", target, "--kill"], timeout=120)
-        except (DriverUnavailableError, CommandFailure):
-            pass
-        result = self._commands.run([self._prlctl, "delete", target], timeout=120)
-        self._require(result, f"delete disposable VM '{self._vm_name}'")
-        # Keep the driver provisioned when deletion failed so a later teardown
-        # attempt can retry instead of leaking the clone silently.
+        info = self._query_selected("inspect selected VM before restoring power")
+        current = power_state(info)
+        if current == POWER_UNKNOWN:
+            raise UiVmError(
+                f"refusing to restore selected VM '{self._target}': power state is unknown"
+            )
+        if current != self._initial_power:
+            self._restore_power(current)
         self._provisioned = False
-        self._identity = None
+
+    def _restore_power(self, current: str) -> None:
+        if self._initial_power == POWER_STOPPED:
+            self._power_command(
+                "stop",
+                POWER_STOPPED,
+                f"restore selected VM '{self._target}' to stopped",
+                timeout=120,
+            )
+            return
+        if self._initial_power == POWER_SUSPENDED:
+            if current == POWER_STOPPED:
+                self._power_command(
+                    "start",
+                    POWER_RUNNING,
+                    f"start selected VM '{self._target}' before restoring suspension",
+                    timeout=120,
+                )
+            self._power_command(
+                "suspend",
+                POWER_SUSPENDED,
+                f"restore selected VM '{self._target}' to suspended",
+                timeout=120,
+            )
+            return
+        if current == POWER_SUSPENDED:
+            self._power_command(
+                "resume",
+                POWER_RUNNING,
+                f"resume selected VM '{self._target}' to restore running",
+                timeout=120,
+            )
+            return
+        self._power_command(
+            "start",
+            POWER_RUNNING,
+            f"restore selected VM '{self._target}' to running",
+            timeout=120,
+        )
 
     def _exec_raw(
         self,
@@ -399,20 +476,14 @@ class ParallelsDriver:
         timeout: float | None = None,
         stdin: bytes | None = None,
     ) -> CommandResult:
-        if self._vm_user:
-            login = ["--user", self._vm_user]
-        else:
-            login = ["--current-user"]
-        # ``prlctl exec`` forwards the command as one string that the guest
-        # reparses, so quote every argument before it leaves the host. Passing a
-        # raw argv vector loses boundaries around ``sh -c`` payloads, paths with
-        # spaces, and environment assignments.
-        command_line = shlex.join(argv)
-        return self._commands.run(
-            [self._prlctl, "exec", self._vm_name, *login, command_line],
+        operation = VmOperation(
+            kind="exec",
+            target=self._target,
+            guest_argv=tuple(argv),
             stdin=stdin,
             timeout=timeout if timeout is not None else self._command_timeout_seconds,
         )
+        return self._guard.dispatch(operation)
 
     @staticmethod
     def _require(result: CommandResult, action: str) -> None:

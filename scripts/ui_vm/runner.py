@@ -1,8 +1,8 @@
-"""Orchestration for the disposable-VM real UI test run.
+"""Orchestration for the selected assigned-VM real UI test run.
 
-The runner provisions a disposable guest, copies the worktree in, starts a
+The runner prepares the selected assigned VM, copies the worktree in, starts a
 root-owned live isolation channel inside the guest, runs the real UI suites as
-a non-root user, collects evidence, and tears the guest down. The channel is
+a non-root user, collects evidence, and restores the VM power state on teardown. The channel is
 the run binding the host-execution guard requires: it is a Unix socket created
 by a root process that the ordinary test user cannot create or replace, it
 answers a fresh nonce, and it names the run and the guest repository. A marker
@@ -126,7 +126,7 @@ class UiVmRunner:
         log_error: Exception | None = None
         try:
             self._driver.provision()
-            self._log(f"provisioned disposable guest at {repo}")
+            self._log(f"prepared selected VM for run at {repo}")
             self._driver.start()
             self._driver.wait_until_ready()
             self._driver.copy_in(workspace, repo, excludes=COPY_EXCLUDES)
@@ -167,7 +167,7 @@ class UiVmRunner:
             if not config.keep:
                 try:
                     self._driver.destroy()
-                    self._log("destroyed disposable guest")
+                    self._log("restored selected VM teardown power state")
                 except Exception as caught:
                     destroy_error = caught
                     self._log(f"teardown failed: {caught}")
@@ -202,14 +202,14 @@ class UiVmRunner:
         root_uid = self._driver.exec_root(["id", "-u"], timeout=30)
         if not root_uid.succeeded or root_uid.stdout_text.strip() != "0":
             raise UiVmError(
-                "the disposable guest cannot execute commands as root; configure passwordless sudo "
+                "the selected guest cannot execute commands as root; configure passwordless sudo "
                 "(sudo -n) for the guest test user so the isolation channel can be provisioned outside "
                 "the test user's control"
             )
         test_uid = self._driver.exec(["id", "-u"], timeout=30)
         if not test_uid.succeeded or test_uid.stdout_text.strip() in ("", "0"):
             raise UiVmError(
-                "the disposable guest test user is missing or is root; create a non-root user for the real "
+                "the selected guest test user is missing or is root; create a non-root user for the real "
                 "UI suites so the test process cannot replace the root-owned isolation channel"
             )
         node = self._driver.exec(["sh", "-c", "command -v node"], timeout=30)
@@ -217,8 +217,8 @@ class UiVmRunner:
         node_path = node_output.splitlines()[0] if node_output else ""
         if not node.succeeded or not node_path.startswith("/"):
             raise UiVmError(
-                "could not locate an absolute node executable inside the disposable guest; install Node.js "
-                "and npm in the base VM"
+                "could not locate an absolute node executable inside the selected guest; install Node.js "
+                "and npm in the selected assigned VM"
             )
         agent_path = f"{repo}/{AGENT_RELATIVE_PATH}"
         log_path = f"/tmp/oc-fleet-ui-attest-{run_id}.log"
@@ -244,7 +244,7 @@ class UiVmRunner:
         if not result.succeeded:
             detail = result.stderr_text.strip() or result.stdout_text.strip()
             raise UiVmError(
-                "could not start the root-owned isolation channel inside the disposable guest: "
+                "could not start the root-owned isolation channel inside the selected guest: "
                 f"{detail or f'exit code {result.returncode}'}; inspect the guest log at {log_path}"
             )
         self._log("started root-owned isolation channel for this run")
