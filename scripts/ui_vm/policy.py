@@ -8,7 +8,10 @@ worktree.
 
 from __future__ import annotations
 
+import errno
 import json
+import os
+import stat
 
 from dataclasses import dataclass
 from pathlib import Path
@@ -178,7 +181,7 @@ def resolve_policy_path(main_root: Path, environment: Mapping[str, str]) -> Path
             f"{POLICY_PATH_ENV} overrides are not allowed; the main checkout's "
             f"{POLICY_RELATIVE_PATH.as_posix()} file is the sole VM assignment authority"
         )
-    return (main_root / POLICY_RELATIVE_PATH).resolve()
+    return main_root / POLICY_RELATIVE_PATH
 
 
 class PolicyFileReader:
@@ -187,9 +190,71 @@ class PolicyFileReader:
     def __init__(self, path: Path) -> None:
         self._path = path
 
+    def _open_regular(self) -> int:
+        parent = self._path.parent
+        parent_stat = os.lstat(parent)
+        if stat.S_ISLNK(parent_stat.st_mode):
+            raise VmPolicyError(
+                f"VM target policy directory {parent} must not be a symlink"
+            )
+        if not stat.S_ISDIR(parent_stat.st_mode):
+            raise VmPolicyError(
+                f"VM target policy parent {parent} is not a directory"
+            )
+        directory_fd = os.open(
+            parent,
+            os.O_RDONLY
+            | getattr(os, "O_DIRECTORY", 0)
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_CLOEXEC", 0),
+        )
+        try:
+            try:
+                descriptor = os.open(
+                    self._path.name,
+                    os.O_RDONLY
+                    | getattr(os, "O_NOFOLLOW", 0)
+                    | getattr(os, "O_NONBLOCK", 0)
+                    | getattr(os, "O_CLOEXEC", 0),
+                    dir_fd=directory_fd,
+                )
+            except OSError as error:
+                if error.errno == errno.ELOOP:
+                    raise VmPolicyError(
+                        f"VM target policy path {self._path} must not be a symlink"
+                    ) from error
+                raise
+        finally:
+            os.close(directory_fd)
+        try:
+            info = os.fstat(descriptor)
+            if not stat.S_ISREG(info.st_mode):
+                raise VmPolicyError(
+                    f"VM target policy path {self._path} must be a regular file"
+                )
+        except BaseException:
+            os.close(descriptor)
+            raise
+        return descriptor
+
+    def _read_text(self) -> str:
+        descriptor = self._open_regular()
+        chunks: list[bytes] = []
+        try:
+            while True:
+                chunk = os.read(descriptor, 65536)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+        finally:
+            os.close(descriptor)
+        return b"".join(chunks).decode("utf-8")
+
     def load(self) -> VmTargetPolicy:
         try:
-            text = self._path.read_text(encoding="utf-8")
+            text = self._read_text()
+        except VmPolicyError:
+            raise
         except (OSError, UnicodeDecodeError) as error:
             raise VmPolicyError(f"cannot read VM target policy {self._path}: {error}") from error
         try:

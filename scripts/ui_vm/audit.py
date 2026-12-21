@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Mapping, Protocol, Sequence
 
-from .model import CommandResult, UiVmError, redact_argv, redact_text
+from .model import CommandResult, UiVmError, redact_argv, redact_text, redact_text_status
 
 
 class AuditSinkError(UiVmError):
@@ -116,7 +116,9 @@ def _encode_stream(payload: bytes) -> tuple[str | None, bool, bool]:
         text = payload.decode("utf-8")
     except UnicodeDecodeError:
         return None, True, False
-    safe = redact_text(text)
+    safe, ambiguous = redact_text_status(text)
+    if ambiguous:
+        return None, True, False
     return safe, False, safe != text
 
 

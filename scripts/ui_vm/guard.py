@@ -9,6 +9,7 @@ from .audit import AuditSinkError, intent_record, outcome_record, utc_timestamp
 from .model import (
     CommandFailure,
     CommandResult,
+    POWER_SUSPENDED,
     POWER_UNKNOWN,
     POWER_STATES,
     UiVmError,
@@ -88,12 +89,18 @@ class ParallelsGuard:
         self._timestamp = timestamp
         self._monotonic = monotonic
         self._power = POWER_UNKNOWN
+        self._observed_power = POWER_UNKNOWN
         self._sequence = 0
         self._blocked_reason: str | None = None
 
     @property
     def power_state(self) -> str:
         return self._power
+
+    @property
+    def observed_power_state(self) -> str:
+        """The last fresh audited query observation, or unknown."""
+        return self._observed_power
 
     @property
     def blocked_reason(self) -> str | None:
@@ -180,6 +187,53 @@ class ParallelsGuard:
                 raise AuditSinkError(detail) from error
             raise
 
+    def _record_not_dispatched(
+        self,
+        *,
+        drift: BaseException,
+        intent_id: str,
+        target: str,
+        operation: VmOperation,
+        host_argv: tuple[str, ...],
+        guest_argv: list[str] | None,
+        pre_power: str,
+    ) -> None:
+        error_text = f"not dispatched before VM execution: {drift}"
+        try:
+            outcome = self._build_or_latch(
+                lambda: outcome_record(
+                    timestamp=self._timestamp(),
+                    run_id=self._run_id,
+                    intent_id=intent_id,
+                    vm=target,
+                    operation=operation.kind,
+                    host_argv=host_argv,
+                    guest_argv=guest_argv,
+                    timeout=operation.timeout,
+                    pre_power=pre_power,
+                    post_power=POWER_UNKNOWN,
+                    exit_code=None,
+                    duration_ms=0,
+                    timed_out=False,
+                    result=None,
+                    error=redact_text(error_text),
+                ),
+                phase="outcome",
+                intent_id=intent_id,
+                after_dispatch=False,
+            )
+            self._record_or_latch(
+                outcome,
+                phase="outcome",
+                intent_id=intent_id,
+                after_dispatch=False,
+            )
+        except BaseException as audit_error:
+            if not isinstance(drift, Exception):
+                raise drift from audit_error
+            raise
+        raise drift
+
     def _run(self, operation: VmOperation, *, read_only: bool) -> CommandResult:
         policy = self._check_policy()
         if read_only:
@@ -202,6 +256,12 @@ class ParallelsGuard:
                 f"{policy.selected!r} may be used"
             )
         target = policy.selected
+        if operation.drop_state and self._observed_power != POWER_SUSPENDED:
+            raise VmGuardError(
+                f"refusing selected-VM stop --drop-state on '{target}': a fresh audited "
+                f"suspended observation is required; observed power state is "
+                f"{self._observed_power!r}"
+            )
         host_argv = tuple(self._executor.host_argv(operation))
         _validate_host_argv(operation, host_argv, target)
         pre_power = self._power
@@ -228,6 +288,34 @@ class ParallelsGuard:
             intent, phase="intent", intent_id=intent_id, after_dispatch=False
         )
 
+        # Policy may change while the synchronous intent record is syncing.
+        # Re-open the authoritative policy after that sync and immediately
+        # before execution; drift is latched and audited as not dispatched.
+        try:
+            self._check_policy()
+        except BaseException as drift:
+            self._record_not_dispatched(
+                drift=drift,
+                intent_id=intent_id,
+                target=target,
+                operation=operation,
+                host_argv=host_argv,
+                guest_argv=guest_argv,
+                pre_power=pre_power,
+            )
+        try:
+            self._check_policy()
+        except BaseException as drift:
+            self._record_not_dispatched(
+                drift=drift,
+                intent_id=intent_id,
+                target=target,
+                operation=operation,
+                host_argv=host_argv,
+                guest_argv=guest_argv,
+                pre_power=pre_power,
+            )
+        self._observed_power = POWER_UNKNOWN
         started = self._monotonic()
         result: CommandResult | None = None
         command_failure: CommandFailure | None = None
@@ -318,16 +406,23 @@ class ParallelsGuard:
                 error=None if error_text is None else redact_text(error_text),
             )
 
-        outcome = self._build_or_latch(
-            build_outcome,
-            phase="outcome",
-            intent_id=intent_id,
-            after_dispatch=True,
-        )
-        self._record_or_latch(
-            outcome, phase="outcome", intent_id=intent_id, after_dispatch=True
-        )
-        if not read_only:
+        try:
+            outcome = self._build_or_latch(
+                build_outcome,
+                phase="outcome",
+                intent_id=intent_id,
+                after_dispatch=True,
+            )
+            self._record_or_latch(
+                outcome, phase="outcome", intent_id=intent_id, after_dispatch=True
+            )
+        except BaseException as audit_failure:
+            if interrupted is not None:
+                raise interrupted from audit_failure
+            raise
+        if read_only:
+            self._observed_power = post_power_after
+        else:
             self._power = post_power_after
         if interrupted is not None:
             raise interrupted

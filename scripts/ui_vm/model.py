@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,8 +19,10 @@ _FLAG_SECRET = re.compile(
 _ENV_SECRET = re.compile(
     rf"(?i)(\b[a-z0-9_]*{_SECRET_NAMES}[a-z0-9_]*\s*=\s*)({_SECRET_VALUE})"
 )
+_JSON_STRING = r'"(?:[^"\\\r\n]|\\.)*"'
 _JSON_SECRET = re.compile(
-    rf"(?i)(\"[^\"]*{_SECRET_NAMES}[^\"]*\"\s*:\s*)(\"[^\"]*\"|[^,}}\s]+)"
+    rf'(?i)("(?:[^"\\\r\n]|\\.)*{_SECRET_NAMES}(?:[^"\\\r\n]|\\.)*"\s*:\s*)'
+    rf'({_JSON_STRING}|[^,}}\s]+)'
 )
 _QUERY_SECRET = re.compile(
     rf"(?i)([?&]{_SECRET_NAMES}=)([^&\s]+)"
@@ -33,18 +36,64 @@ _OPTION_SECRET_NAME = re.compile(
     rf"(?i)^-{{1,2}}[a-z0-9_-]*{_SECRET_NAMES}[a-z0-9_-]*$"
 )
 REDACTED = "<redacted>"
+_SECRET_KEY = re.compile(rf"(?i){_SECRET_NAMES}")
+_UNREDACTED_JSON_SECRET = re.compile(
+    rf'(?i)"(?:[^"\\\r\n]|\\.)*{_SECRET_NAMES}(?:[^"\\\r\n]|\\.)*"\s*:'
+    rf'(?!\s*"{re.escape(REDACTED)}")'
+)
+_JSON_NESTED_SECRET = re.compile(
+    rf'(?i)"(?:[^"\\\r\n]|\\.)*{_SECRET_NAMES}(?:[^"\\\r\n]|\\.)*"\s*:\s*[\[{{]'
+)
 
 
-def redact_text(text: str) -> str:
-    """Mask credential-bearing values before text enters logs or errors."""
+def _redact_patterns(text: str) -> str:
     redacted = _URL_USERINFO.sub(rf"\1{REDACTED}@", text)
     redacted = _BEARER.sub(rf"\1 {REDACTED}", redacted)
-    redacted = _JSON_SECRET.sub(rf'\1"{REDACTED}"', redacted)
+    redacted = _JSON_SECRET.sub(lambda match: f'{match.group(1)}"{REDACTED}"', redacted)
     redacted = _ENV_SECRET.sub(rf"\1{REDACTED}", redacted)
     redacted = _LABEL_SECRET.sub(rf"\1{REDACTED}", redacted)
     redacted = _QUERY_SECRET.sub(rf"\1{REDACTED}", redacted)
     redacted = _FLAG_SECRET.sub(rf"\1{REDACTED}", redacted)
     return redacted
+
+
+def redact_text_status(text: str) -> tuple[str, bool]:
+    """Return redacted text and whether credential-bearing output is ambiguous."""
+    stripped = text.strip()
+    if stripped and stripped[0] in "[{":
+        try:
+            parsed = json.loads(stripped)
+        except json.JSONDecodeError:
+            parsed = None
+        if parsed is not None:
+            redacted = _redact_json_value(parsed)
+            if redacted == parsed:
+                return text, False
+            safe = json.dumps(redacted, ensure_ascii=False, separators=(",", ":"))
+            return safe, False
+    nested = bool(_JSON_NESTED_SECRET.search(text))
+    redacted = _redact_patterns(text)
+    return redacted, nested or bool(_UNREDACTED_JSON_SECRET.search(redacted))
+
+
+def _redact_json_value(value: object) -> object:
+    if isinstance(value, dict):
+        return {
+            key: REDACTED if _SECRET_KEY.search(key) else _redact_json_value(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_redact_json_value(item) for item in value]
+    if isinstance(value, str):
+        safe, ambiguous = redact_text_status(value)
+        return REDACTED if ambiguous else safe
+    return value
+
+
+def redact_text(text: str) -> str:
+    """Mask credential-bearing values before text enters logs or errors."""
+    safe, ambiguous = redact_text_status(text)
+    return REDACTED if ambiguous else safe
 
 
 def redact_argv(argv: Sequence[str]) -> list[str]:

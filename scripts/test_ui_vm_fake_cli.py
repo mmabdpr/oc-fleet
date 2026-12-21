@@ -15,6 +15,10 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+VALID_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+)
+
 from scripts.test_ui_vm import (  # noqa: E402
     RecordingAuditSink,
     StaticPolicyReader,
@@ -354,7 +358,11 @@ class FakeParallelsCliContractTests(TempMixin, unittest.TestCase):
     def test_fake_prlctl_credential_streams_are_redacted_before_audit(self) -> None:
         # Arrange
         script, _ = self.install_fake_prlctl(
-            stdout="tool --password 'multi word secret' TOKEN=\"env secret\"",
+            stdout=(
+                "tool --password 'multi word secret' TOKEN=\"env secret\"\n"
+                '{"password": "alpha \\"beta\\" gamma"}\n'
+                'prefix {"token": "multi \\"fieldmarker\\" secret"}'
+            ),
             stderr="password: label secret\n--api-key=\"quoted api secret\"",
         )
         guard_object, audit_sink = self.make_cli_guard(script)
@@ -384,13 +392,42 @@ class FakeParallelsCliContractTests(TempMixin, unittest.TestCase):
         outcome = audit_sink.records[1]
         self.assertIn("<redacted>", outcome["stdout"])
         self.assertIn("<redacted>", outcome["stderr"])
+        for escaped_secret in ("alpha", "beta", "gamma", "multi", "fieldmarker", "secret"):
+            self.assertNotIn(escaped_secret, outcome["stdout"])
         self.assertEqual(outcome["guest_argv"][0], "tool")
 
-    def test_fake_prlctl_copy_out_withholds_credential_bearing_artifact_contents(self) -> None:
+    def test_fake_prlctl_ambiguous_credential_json_stream_is_withheld(self) -> None:
+        # Arrange
+        script, _ = self.install_fake_prlctl(
+            stdout='prefix {"password": {"nested": "hidden-secret"}}'
+        )
+        guard_object, audit_sink = self.make_cli_guard(script)
+
+        # Act
+        result = guard_object.dispatch(
+            VmOperation("exec", "selected-vm", guest_argv=("tool",), timeout=5.0)
+        )
+
+        # Assert
+        self.assertTrue(result.succeeded)
+        outcome = audit_sink.records[1]
+        self.assertIsNone(outcome["stdout"])
+        self.assertTrue(outcome["stdout_withheld"])
+        self.assertFalse(outcome["stdout_redacted"])
+        self.assertNotIn("hidden-secret", json.dumps(audit_sink.records))
+
+    def test_fake_prlctl_copy_out_publishes_safe_artifacts_and_omits_unsafe_files(self) -> None:
         # Arrange
         archive = make_tar(
             [
                 ("artifact.txt", b"measured value\npassword=artifact-secret\n"),
+                (
+                    "evidence.json",
+                    b'{"password": "multi \\"fieldmarker\\" secret"}',
+                ),
+                ("ambiguous.txt", b'prefix {"password": {"nested": "secret"}}'),
+                ("screenshots/shot.png", VALID_PNG),
+                ("screenshots/bad.png", b"not-a-png"),
                 ("opaque.bin", b"\x00\xff\xfe"),
             ]
         )
@@ -409,14 +446,20 @@ class FakeParallelsCliContractTests(TempMixin, unittest.TestCase):
         destination = base / "collected"
 
         # Act
-        driver.copy_out("/guest/artifacts", destination, root=base)
+        omitted = driver.copy_out("/guest/artifacts", destination, root=base)
 
         # Assert
+        self.assertEqual(set(omitted), {"ambiguous.txt", "opaque.bin", "screenshots/bad.png"})
         text = (destination / "artifact.txt").read_text(encoding="utf-8")
         self.assertNotIn("artifact-secret", text)
         self.assertIn("<redacted>", text)
-        opaque = (destination / "opaque.bin").read_bytes()
-        self.assertIn(b"withheld opaque output", opaque)
+        evidence = json.loads((destination / "evidence.json").read_text(encoding="utf-8"))
+        self.assertEqual(evidence["password"], "<redacted>")
+        for escaped_secret in ("multi", "fieldmarker", "secret"):
+            self.assertNotIn(escaped_secret, json.dumps(evidence))
+        self.assertEqual((destination / "screenshots" / "shot.png").read_bytes(), VALID_PNG)
+        for missing in ("ambiguous.txt", "opaque.bin", "screenshots/bad.png"):
+            self.assertFalse((destination / missing).exists())
         self.assertEqual(audit_sink.records[1]["operation"], "exec")
 
     def make_cli_driver(self, script: Path) -> tuple[ParallelsDriver, RecordingAuditSink]:
@@ -552,6 +595,22 @@ def static_vm_dispatch_offenders(relative: str, source: str) -> list[str]:
     return issues
 
 
+def is_production_source(relative: str) -> bool:
+    if relative.startswith(("docs/", "tests/", "scripts/test_")):
+        return False
+    if relative.endswith(".md") or ".test." in relative or ".spec." in relative:
+        return False
+    if relative.startswith(
+        (
+            "plugin/test/e2e/fixtures/",
+            "plugin/test/e2e/visual/fixtures/",
+            "plugin/test/e2e/visual/baselines/",
+        )
+    ):
+        return False
+    return True
+
+
 class StaticVmDispatchGuardTests(unittest.TestCase):
     def test_no_production_file_invokes_prlctl_outside_guarded_parallels_adapter(self) -> None:
         # Arrange
@@ -565,18 +624,11 @@ class StaticVmDispatchGuardTests(unittest.TestCase):
         )
         tracked = [name for name in listed.stdout.decode("utf-8").split("\0") if name]
 
-        def is_production(relative: str) -> bool:
-            if relative.startswith(("docs/", "plugin/test/", "tests/", "scripts/test_")):
-                return False
-            if relative.endswith(".md") or ".test." in relative:
-                return False
-            return True
-
         # Act
         offenders: list[str] = []
         scanned_adapter = False
         for relative in tracked:
-            if not is_production(relative):
+            if not is_production_source(relative):
                 continue
             path = root / relative
             if not path.is_file():
@@ -590,6 +642,44 @@ class StaticVmDispatchGuardTests(unittest.TestCase):
         # Assert
         self.assertEqual(offenders, [])
         self.assertTrue(scanned_adapter)
+
+    def test_static_scan_includes_guest_harness_code_and_scripts(self) -> None:
+        # Arrange
+        harness = "plugin/test/e2e/harness/isolation-agent.ts"
+        visual_runner = "plugin/test/e2e/run-visual-regression.mjs"
+
+        # Act
+        included = (is_production_source(harness), is_production_source(visual_runner))
+
+        # Assert
+        self.assertEqual(included, (True, True))
+
+    def test_static_scan_excludes_fixtures_test_cases_and_baselines(self) -> None:
+        # Arrange
+        excluded = (
+            "plugin/test/e2e/fixtures/fake-browser.cjs",
+            "plugin/test/e2e/visual/fixtures/broken-tui-panel.txt",
+            "plugin/test/e2e/visual/baselines/screenshot.png",
+            "plugin/test/ui-model.test.ts",
+            "plugin/test/e2e/harness.spec.ts",
+        )
+
+        # Act
+        included = tuple(is_production_source(relative) for relative in excluded)
+
+        # Assert
+        self.assertEqual(included, (False, False, False, False, False))
+
+    def test_static_guard_rejects_prlctl_call_in_plugin_harness_script_fixture(self) -> None:
+        # Arrange
+        source = "#!/bin/sh\nprlctl list --info --json selected-vm\n"
+
+        # Act
+        offenders = static_vm_dispatch_offenders("plugin/test/e2e/harness/fixture.sh", source)
+
+        # Assert
+        self.assertTrue(offenders)
+        self.assertIn("prlctl", " ".join(offenders))
 
     def test_static_guard_rejects_unquoted_bare_shell_prlctl_invocation_fixture(self) -> None:
         # Arrange

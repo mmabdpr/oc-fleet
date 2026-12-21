@@ -24,7 +24,7 @@ from .audit import AuditSinkError, safe_stream_bytes
 from .guard import VmGuardError
 from .guest import background_shell_command
 from .model import CommandFailure, DriverUnavailableError, Suite, UiVmConfig, UiVmError, redact_text
-from .ports import VmDriver, VmQueryPort
+from .ports import VmDriver, VmGuardStatus, VmQueryPort
 
 # Host-only state never leaves the machine; dependencies are reinstalled inside
 # the guest and evidence directories are copied back explicitly. `.fleet` is
@@ -131,6 +131,7 @@ class UiVmRunner:
         guest_root: str = "/tmp/oc-fleet-ui",
         run_id_factory: Callable[[], str] = default_run_id,
         logger: Callable[[str], None] = print,
+        guard_status: VmGuardStatus | None = None,
     ) -> None:
         self._driver = driver
         if not hasattr(query, "inspect"):
@@ -139,6 +140,7 @@ class UiVmRunner:
         self._guest_root = guest_root.rstrip("/")
         self._run_id_factory = run_id_factory
         self._logger = logger
+        self._guard_status = guard_status
         self._lines: list[str] = []
         self._channel_launch_attempted = False
 
@@ -189,32 +191,42 @@ class UiVmRunner:
                     exit_code = result.returncode or 1
                     break
             if config.update_baselines and exit_code == 0:
-                self._driver.copy_out(
+                omitted = self._driver.copy_out(
                     f"{repo}/{BASELINES_RELATIVE_PATH}",
                     workspace / BASELINES_RELATIVE_PATH,
                     root=workspace,
-                )
+                ) or ()
+                if omitted:
+                    raise UiVmError(
+                        "refusing to update reviewed visual baselines because unsafe or invalid "
+                        "files were omitted: "
+                        + ", ".join(redact_text(name) for name in omitted)
+                    )
                 self._log("copied reviewed visual baselines back to the worktree")
         except BaseException as caught:
             error = caught
             if isinstance(caught, (AuditSinkError, VmGuardError)):
                 audit_failed = True
                 halted = True
-            elif not isinstance(caught, Exception):
-                # An interruption can follow an audit outcome latch inside the
-                # guard; stop every later VM dispatch instead of attempting
-                # cleanup, collection, or teardown.
+            elif not isinstance(caught, Exception) and self._guard_latched():
+                # An interruption that follows an audit/guard outcome latch
+                # must stop every later VM dispatch. A healthy audited
+                # interruption still attempts revocation, collection, and
+                # teardown before re-raising the original interruption.
+                audit_failed = True
                 halted = True
         finally:
             # Revoke the live guest attestation on every healthy suite exit,
-            # including --keep and a partial channel launch. An audit/guard
-            # latch or interruption stops all further VM dispatch; the guest
-            # lease bounds authorization and its expiry is reported as pending.
+            # including --keep, a partial channel launch, and an audited
+            # interruption when the guard did not latch. A guard latch stops
+            # all further VM dispatch; the guest lease bounds authorization
+            # and its expiry is reported as pending.
             if self._channel_launch_attempted and not halted:
                 try:
                     self._revoke_isolation_channel()
                     self._log("revoked guest isolation channel attestation")
                 except BaseException as caught:
+                    self._log(f"isolation channel cleanup failed: {caught}")
                     if isinstance(caught, (AuditSinkError, VmGuardError)):
                         audit_failed = True
                         halted = True
@@ -225,7 +237,6 @@ class UiVmRunner:
                     else:
                         halted = True
                         error = caught
-                    self._log(f"isolation channel cleanup failed: {caught}")
             if copied:
                 if halted:
                     self._log(
@@ -294,6 +305,9 @@ class UiVmRunner:
                     if destroy_error is not None
                     else "artifact collection"
                 )
+                if not isinstance(error, Exception):
+                    error.add_note(f"{label} also failed: {first_failure}")
+                    raise error
                 raise UiVmError(f"{error}; {label} also failed: {first_failure}") from error
             raise error
         if cleanup_error is not None:
@@ -390,6 +404,12 @@ class UiVmRunner:
                 f"{detail or f'exit code {result.returncode}'}"
             )
 
+    def _guard_latched(self) -> bool:
+        return (
+            self._guard_status is not None
+            and self._guard_status.blocked_reason is not None
+        )
+
     def _canonical_path(self, path: Path) -> Path:
         return Path(os.path.realpath(path))
 
@@ -464,7 +484,12 @@ class UiVmRunner:
                     f"evidence probe for {relative} failed with exit code {probe.returncode}: "
                     f"{probe.stderr_text.strip()}"
                 )
-            self._driver.copy_out(guest_path, root / relative, root=root)
+            omitted = self._driver.copy_out(guest_path, root / relative, root=root) or ()
+            if omitted:
+                self._log(
+                    f"omitted unsafe or invalid artifact files from {relative}: "
+                    + ", ".join(redact_text(name) for name in omitted)
+                )
             self._log(f"collected {relative}")
 
     @staticmethod

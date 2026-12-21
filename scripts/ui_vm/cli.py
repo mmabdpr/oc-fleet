@@ -20,7 +20,15 @@ from .policy import (
     main_checkout_root,
     resolve_policy_path,
 )
-from .ports import AuditSink, CommandRunner, RunLock, TargetPolicyReader, VmDriver, VmQueryPort
+from .ports import (
+    AuditSink,
+    CommandRunner,
+    RunLock,
+    TargetPolicyReader,
+    VmDriver,
+    VmGuardStatus,
+    VmQueryPort,
+)
 from .runner import UiVmRunner, default_run_id
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -249,6 +257,7 @@ def main(
             audit.prepare()
             if not args.check:
                 config = build_config(args, repo_root=repo_root)
+            guard_status: VmGuardStatus | None = None
             if driver_factory is not None:
                 if query_port is None:
                     raise UiVmError(
@@ -265,6 +274,7 @@ def main(
                     run_id,
                     policy=policy,
                 )
+                guard_status = guard
                 driver = ParallelsDriver(
                     executor,
                     reader,
@@ -285,6 +295,7 @@ def main(
                 query,
                 run_id_factory=lambda: run_id,
                 logger=logger,
+                guard_status=guard_status,
             )
             return runner.run(config)
         finally:

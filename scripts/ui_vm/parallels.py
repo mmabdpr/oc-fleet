@@ -14,8 +14,8 @@ import time
 from pathlib import Path
 from typing import Callable, Mapping, Sequence
 
-from .archive import extract_tar, tar_directory
-from .audit import AuditSinkError, safe_stream_bytes, utc_timestamp
+from .archive import extract_tar, safe_publication_bytes, tar_directory
+from .audit import AuditSinkError, utc_timestamp
 from .guard import ParallelsGuard, VmGuardError
 from .guest import guest_command
 from .model import (
@@ -477,14 +477,19 @@ class ParallelsDriver:
         )
         self._require(result, f"copy {local} into selected VM '{self._target}' at {remote}")
 
-    def copy_out(self, remote: str, local: Path, *, root: Path | None = None) -> None:
+    def copy_out(self, remote: str, local: Path, *, root: Path | None = None) -> tuple[str, ...]:
         script = f"tar -C {shlex.quote(remote)} -c -f - ."
         result = self._exec_raw(
             ["sh", "-c", script],
             timeout=self._command_timeout_seconds,
         )
         self._require(result, f"copy {remote} out of selected VM '{self._target}'")
-        extract_tar(result.stdout, local, root=root, content_filter=safe_stream_bytes)
+        return extract_tar(
+            result.stdout,
+            local,
+            root=root,
+            content_filter=safe_publication_bytes,
+        )
 
     def destroy(self) -> None:
         if not self._provisioned:

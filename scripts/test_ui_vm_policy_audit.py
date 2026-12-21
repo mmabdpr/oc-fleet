@@ -26,7 +26,7 @@ from ui_vm.audit import (  # noqa: E402
     utc_timestamp,
 )
 from ui_vm.lock import VmRunLock  # noqa: E402
-from ui_vm.model import CommandResult, UiVmError  # noqa: E402
+from ui_vm.model import CommandResult, UiVmError, redact_text  # noqa: E402
 from ui_vm.policy import (  # noqa: E402
     PolicyFileReader,
     VmPolicyError,
@@ -389,7 +389,7 @@ class VmPolicyTests(TempMixin, unittest.TestCase):
         path = resolve_policy_path(main, {})
 
         # Assert
-        self.assertEqual(path, (main / ".fleet" / "vm-targets.json").resolve())
+        self.assertEqual(path, main / ".fleet" / "vm-targets.json")
 
     def test_resolve_policy_path_rejects_relative_environment_override(self) -> None:
         # Arrange
@@ -433,7 +433,7 @@ class VmPolicyTests(TempMixin, unittest.TestCase):
         path = resolve_policy_path(main, {"OC_FLEET_VM_TARGETS": ""})
 
         # Assert
-        self.assertEqual(path, (main / ".fleet" / "vm-targets.json").resolve())
+        self.assertEqual(path, main / ".fleet" / "vm-targets.json")
 
     def test_parse_policy_rejects_option_like_selected_name(self) -> None:
         # Arrange
@@ -575,6 +575,110 @@ class VmPolicyTests(TempMixin, unittest.TestCase):
         # Assert
         self.assertIn("driver must be 'parallels'", str(caught.exception))
 
+    def _policy_text(self, selected: str = "selected-vm") -> str:
+        return json.dumps(
+            {
+                "driver": "parallels",
+                "selected": selected,
+                "allowed": list(DEFAULT_ALLOWED),
+            }
+        )
+
+    def test_policy_file_reader_rejects_symlinked_policy_directory(self) -> None:
+        # Arrange
+        base = self.make_temp()
+        outside = self.make_temp()
+        (outside / "vm-targets.json").write_text(self._policy_text(), encoding="utf-8")
+        alias = base / "policy"
+        alias.symlink_to(outside, target_is_directory=True)
+        reader = PolicyFileReader(alias / "vm-targets.json")
+
+        # Act
+        with self.assertRaises(VmPolicyError) as caught:
+            reader.load()
+
+        # Assert
+        self.assertIn("must not be a symlink", str(caught.exception))
+
+    def test_policy_file_reader_rejects_non_directory_policy_parent(self) -> None:
+        # Arrange
+        base = self.make_temp()
+        parent = base / "not-a-directory"
+        parent.write_text("occupied", encoding="utf-8")
+        reader = PolicyFileReader(parent / "vm-targets.json")
+
+        # Act
+        with self.assertRaises(VmPolicyError) as caught:
+            reader.load()
+
+        # Assert
+        self.assertIn("is not a directory", str(caught.exception))
+
+    def test_policy_file_reader_rejects_symlinked_policy_file(self) -> None:
+        # Arrange
+        base = self.make_temp()
+        real = base / "real.json"
+        real.write_text(self._policy_text(), encoding="utf-8")
+        link = base / "vm-targets.json"
+        link.symlink_to(real)
+        reader = PolicyFileReader(link)
+
+        # Act
+        with self.assertRaises(VmPolicyError) as caught:
+            reader.load()
+
+        # Assert
+        self.assertIn("must not be a symlink", str(caught.exception))
+
+    def test_policy_file_reader_rejects_a_directory_policy_path(self) -> None:
+        # Arrange
+        path = self.make_temp() / "vm-targets.json"
+        path.mkdir()
+        reader = PolicyFileReader(path)
+
+        # Act
+        with self.assertRaises(VmPolicyError) as caught:
+            reader.load()
+
+        # Assert
+        self.assertIn("must be a regular file", str(caught.exception))
+
+    def test_policy_file_reader_reloads_after_atomic_path_replacement(self) -> None:
+        # Arrange
+        base = self.make_temp()
+        path = base / "vm-targets.json"
+        path.write_text(self._policy_text("selected-vm"), encoding="utf-8")
+        reader = PolicyFileReader(path)
+        self.assertEqual(reader.load().selected, "selected-vm")
+        replacement = base / "replacement.json"
+        replacement.write_text(self._policy_text("allowed-two"), encoding="utf-8")
+        os.replace(replacement, path)
+
+        # Act
+        loaded = reader.load()
+
+        # Assert
+        self.assertEqual(loaded.selected, "allowed-two")
+
+    def test_policy_file_reader_rejects_a_symlink_replacement_after_loading(self) -> None:
+        # Arrange
+        base = self.make_temp()
+        path = base / "vm-targets.json"
+        path.write_text(self._policy_text(), encoding="utf-8")
+        reader = PolicyFileReader(path)
+        self.assertEqual(reader.load().selected, "selected-vm")
+        outside = base / "outside.json"
+        outside.write_text(self._policy_text("allowed-two"), encoding="utf-8")
+        path.unlink()
+        path.symlink_to(outside)
+
+        # Act
+        with self.assertRaises(VmPolicyError) as caught:
+            reader.load()
+
+        # Assert
+        self.assertIn("must not be a symlink", str(caught.exception))
+
 
 class AuditRecordTests(TempMixin, unittest.TestCase):
     def test_utc_timestamp_is_iso_utc_with_milliseconds_and_z_suffix(self) -> None:
@@ -655,6 +759,96 @@ class AuditRecordTests(TempMixin, unittest.TestCase):
         self.assertNotIn("hunter2", text or "")
         self.assertNotIn("abc.def", text or "")
         self.assertNotIn("top-secret", text or "")
+
+    def test_encode_stream_redacts_escaped_multiword_json_document(self) -> None:
+        # Arrange
+        payload = b'{"password": "alpha \\"beta\\" gamma"}'
+
+        # Act
+        text, withheld, redacted = audit._encode_stream(payload)
+
+        # Assert
+        self.assertFalse(withheld)
+        self.assertTrue(redacted)
+        assert text is not None
+        self.assertIn("<redacted>", text)
+        for secret in ("alpha", "beta", "gamma"):
+            self.assertNotIn(secret, text)
+
+    def test_encode_stream_redacts_escaped_multiword_json_fragment(self) -> None:
+        # Arrange
+        payload = b'event {"token": "multi \\"word\\" secret"} end'
+
+        # Act
+        text, withheld, redacted = audit._encode_stream(payload)
+
+        # Assert
+        self.assertFalse(withheld)
+        self.assertTrue(redacted)
+        assert text is not None
+        self.assertIn("<redacted>", text)
+        for secret in ("multi", "word", "secret"):
+            self.assertNotIn(secret, text)
+
+    def test_encode_stream_withholds_ambiguous_nested_json_credentials(self) -> None:
+        # Arrange
+        payload = b'prefix {"password": {"nested": "secret"}}'
+
+        # Act
+        text, withheld, redacted = audit._encode_stream(payload)
+
+        # Assert
+        self.assertIsNone(text)
+        self.assertTrue(withheld)
+        self.assertFalse(redacted)
+
+    def test_encode_stream_withholds_missing_json_credential_value(self) -> None:
+        # Arrange
+        payload = b'prefix {"password": }'
+
+        # Act
+        text, withheld, redacted = audit._encode_stream(payload)
+
+        # Assert
+        self.assertIsNone(text)
+        self.assertTrue(withheld)
+        self.assertFalse(redacted)
+
+    def test_encode_stream_falls_back_when_json_document_is_malformed(self) -> None:
+        # Arrange
+        payload = b'{"password": "unterminated}'
+
+        # Act
+        text, withheld, redacted = audit._encode_stream(payload)
+
+        # Assert
+        self.assertFalse(withheld)
+        self.assertTrue(redacted)
+        assert text is not None
+        self.assertIn("<redacted>", text)
+        self.assertNotIn("unterminated", text)
+
+    def test_encode_stream_preserves_unchanged_json_document_text(self) -> None:
+        # Arrange
+        payload = b'{ "State": "running" }'
+
+        # Act
+        text, withheld, redacted = audit._encode_stream(payload)
+
+        # Assert
+        self.assertEqual(text, payload.decode("utf-8"))
+        self.assertFalse(withheld)
+        self.assertFalse(redacted)
+
+    def test_redact_text_replaces_ambiguous_credential_output(self) -> None:
+        # Arrange
+        text = 'prefix {"password": {"nested": "secret"}}'
+
+        # Act
+        redacted = redact_text(text)
+
+        # Assert
+        self.assertEqual(redacted, "<redacted>")
 
     def test_safe_stream_bytes_withholds_opaque_metadata(self) -> None:
         # Act

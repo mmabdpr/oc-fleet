@@ -881,10 +881,16 @@ The main checkout's `.fleet/vm-targets.json` is the sole assignment authority.
 audit preparation, or driver construction. VM names must be normal non-empty
 names without leading dashes, surrounding whitespace, control characters,
 non-space internal whitespace, or base-template markers; ordinary internal
-ASCII spaces are allowed because the assigned VM names contain them. The exact
-three-name inventory plus one selected member is
-re-read before every guard dispatch; drift from the snapshot bound by the
-composition root latches the guard and blocks all further VM commands.
+ASCII spaces are allowed because the assigned VM names contain them. Every
+policy load opens the authoritative `.fleet` directory and `vm-targets.json`
+fresh with no-follow and regular-file checks, so a symlinked directory, a
+symlinked policy file, a non-regular path, or a path replaced during a run is
+rejected or observed on the next load. The exact three-name inventory plus one
+selected member is re-read before a command is rendered, again after the
+synchronous intent record is synced, and immediately before execution. Drift
+from the snapshot bound by the composition root latches the guard, records the
+already-synced intent with a matching not-dispatched outcome, and blocks all
+further VM commands before `prlctl` is invoked.
 `OC_FLEET_VM_DRIVER` may be unset or `parallels`, and `OC_FLEET_VM_BASE` must
 be unset. `--driver` accepts only `parallels` (or omission); `--base`, `auto`,
 QEMU driver settings, SSH keys, and legacy QEMU options are rejected before
@@ -892,8 +898,9 @@ any policy, audit, or VM work.
 
 Every operation fails closed before invoking `prlctl` when:
 
-- the policy path is overridden through the environment, the policy is missing,
-  unreadable, invalid UTF-8, invalid JSON, has missing or extra keys, uses a
+- the policy path is overridden through the environment, its directory or file
+  is a symlink or non-regular path, the policy is missing, unreadable, invalid
+  UTF-8, invalid JSON, has missing or extra keys, uses a
   driver other than `parallels`, contains option-like names, surrounding or
   non-space internal whitespace, control characters, or template names, does
   not list exactly three distinct non-empty allowed names, or selects a name
@@ -963,11 +970,20 @@ selected VM cannot be queried, or its state is unknown.
 Only `scripts/ui_vm/parallels.py` dispatches `prlctl`, through a typed
 allowlisted executor. The operation set is limited to selected-VM state query,
 hardening, start, stop, suspend, resume, and guest exec. The guard reloads and
-validates the local policy before every dispatch, requires the exact selected
-target, validates the complete host argv for that operation, and rejects any
-other target or command before the executor is touched. A static regression
-test scans tracked production files and fails if `prlctl` is invoked outside
-the guarded adapter.
+validates the local policy before rendering a command, after synchronously
+syncing its intent record, and immediately before execution; it requires the
+exact selected target, validates the complete host argv for that operation,
+and rejects any other target or command before the executor is touched. A
+static regression test scans tracked production files, executable harness
+code, and shell scripts (excluding fixtures, test cases, and baselines) and
+fails if `prlctl` is invoked outside the guarded adapter.
+
+`stop --drop-state` is authorized only after a fresh audited read-only query
+observed the selected VM in `suspended` state. Unknown, paused, running, or
+stale observations — including a previously suspended observation invalidated
+by any later mutating dispatch — reject the command before intent or executor
+dispatch. A query observation becomes fresh only after its own outcome record
+is durably synced.
 
 Runs are serialized by one checkout-wide lock file at
 `.fleet/locks/ui-vm-run.lock` (the lock directory is private and the file is
@@ -1008,15 +1024,27 @@ JSON records:
   flag, error message when any, pre- and post-power states, and safe captured
   stdout and stderr. Credential-bearing structured argv, error text, and text
   streams are redacted before rendering, including quoted and multiword
-  credential values. Safe UTF-8 text without NUL bytes is stored as
-  `stdout`/`stderr` (redacted as needed); opaque streams with invalid UTF-8 or
-  NUL bytes are withheld rather than logged, including no base64 copy, with
+  credential values and JSON string values containing escaped quotes or
+  multiple words. Complete valid JSON documents are redacted recursively by
+  credential-bearing key; JSON fragments use escape-aware matching. Safe UTF-8
+  text without NUL bytes is stored as `stdout`/`stderr` (redacted as needed).
+  Opaque streams with invalid UTF-8 or NUL bytes, and ambiguous
+  credential-bearing JSON output (for example an unparseable fragment whose
+  credential key holds a nested value or has no safely matchable value), are
+  withheld rather than logged, including no base64 copy, with
   `stdout_withheld`/`stderr_withheld`, byte counts in
   `stdout_bytes`/`stderr_bytes`, redaction flags in
   `stdout_redacted`/`stderr_redacted`, and null base64 fields. Command
-  evidence files and collected guest artifacts are filtered through the same
-  redaction/withheld policy before publication; credentials are retrieved at
-  runtime only and never written to logs, argv records, or evidence.
+  evidence `.stdout.txt`/`.stderr.txt` files use the same withholding notice
+  for unsafe streams. Collected guest artifacts preserve required binary
+  screenshots: a `.png` file is published only when it is a structurally valid
+  PNG (signature, IHDR/IDAT/IEND chunk framing, CRC checks, and no trailing
+  bytes), in which case its exact bytes are kept; other artifacts must be
+  UTF-8 text without NUL bytes and are credential-redacted. Opaque files,
+  malformed PNGs, and ambiguous credential-bearing artifacts are omitted
+  instead of being published as notices under their original filenames, and
+  the omitted relative paths are logged. Credentials are retrieved at runtime
+  only and never written to logs, argv records, or evidence.
 
 Preparing the log creates missing local directories privately and fsyncs each
 new directory entry, the containing directory, and the new private audit file
@@ -1037,7 +1065,13 @@ record: the guard latches, preserves the original interruption, and the
 runner stops all further VM work, including channel revocation, collection,
 and teardown, flags the unmatched `intent_id` for recovery, reports that
 guest run lease expiry is pending without claiming it has already expired,
-and exits nonzero.
+and exits nonzero. If an interrupted dispatch also fails while constructing
+or recording its outcome, the guard latches and reports the audit failure
+while preserving the original interruption as the raised exception with the
+audit failure as its cause. If the guard records an interrupted command
+outcome successfully and does not latch, the runner treats it as a healthy
+audited interruption: it still attempts audited channel revocation, artifact
+collection, and teardown, then re-raises the original interruption.
 
 Inspect the latest log and find unmatched intents with any JSON-lines tool:
 
@@ -1092,9 +1126,10 @@ before a subsequent run; do not use unaudited direct VM controls.
   with a guarded probe, restores the initial state, and verifies the restored
   state with an audited query. Restoring an initially stopped VM that is
   currently suspended uses the exact guarded `prlctl stop <selected-vm>
-  --drop-state` transition; that flag is accepted only from suspended state on
-  the selected VM. Unknown, paused, or mismatched restored states fail teardown
-  and are recorded in the audit log.
+  --drop-state` transition; that flag is accepted only after a fresh audited
+  query observed the selected VM in suspended state, and any later mutating
+  dispatch invalidates that observation. Unknown, paused, running, stale, or
+  mismatched restored states fail teardown and are recorded in the audit log.
 - `--keep` skips VM power teardown and leaves the selected VM in its post-run
   power state for inspection, but the runner still attempts audited revocation
   of the guest attestation channel on a healthy suite exit or partial channel
@@ -1104,8 +1139,10 @@ before a subsequent run; do not use unaudited direct VM controls.
   initial state. Do not use unaudited direct VM controls.
 - Reviewed visual baseline updates run only inside the selected VM through:
   `python3 scripts/run_ui_tests_vm.py --update-baselines --review-note "..."`.
-  On success the reviewed baselines are copied back to the worktree; on failure
-  they are not.
+  On success the reviewed baselines are copied back to the worktree only if
+  every baseline artifact can be safely published; an invalid PNG, opaque
+  file, or ambiguous credential-bearing file is omitted and fails the baseline
+  update instead of overwriting tracked baselines with a notice.
 
 ### Board app native window checks
 
@@ -1188,12 +1225,19 @@ run lock, and subprocess command runner. It covers:
   storage, and per-VM locks;
 - collaboration tests proving rejected targets and disallowed operations
   produce zero executor calls and zero audit records, and every allowed call
-  writes intent then outcome;
+  writes intent then outcome; they also cover checkout-lock selection swaps,
+  policy drift after intent sync and immediately before execution, combined
+  interruption plus audit faults, fresh suspended observations for
+  `--drop-state`, and healthy-interruption revocation;
 - fake `prlctl` subprocess contract tests for exit codes, stderr and partial
-  output, timeouts, malformed JSON, unexpected or unknown state, and
-  zero-invocation assertions for rejected targets;
-- a static production-file scan and adapter AST check proving `prlctl` is
-  dispatched only by `scripts/ui_vm/parallels.py`; and
+  output, timeouts, malformed JSON, unexpected or unknown state, spaced VM
+  names as one argv element, credential-redacted and withheld escaped JSON
+  streams, valid PNG preservation and unsafe artifact omission, exact
+  suspended-state restoration, and zero-invocation assertions for rejected
+  targets;
+- a static production-file scan (including executable harness code and shell
+  scripts while excluding fixtures, tests, and baselines) and adapter AST check
+  proving `prlctl` is dispatched only by `scripts/ui_vm/parallels.py`; and
 - the `scripts/check_ui_vm_coverage.sh` gate enforcing 100% statements and
   branches for every declared runner module and the board isolation guard.
 

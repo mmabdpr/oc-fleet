@@ -9,6 +9,7 @@ contract tests at the owned adapter boundary. No test contacts a real VM.
 from __future__ import annotations
 
 import base64
+import binascii
 import io
 import json
 import os
@@ -300,6 +301,7 @@ class FakeVmDriver:
         copy_in_error: Exception | None = None,
         copy_out_error: Exception | None = None,
         destroy_error: Exception | None = None,
+        copy_out_omitted: Sequence[str] = (),
         exec_hook: Callable[[], None] | None = None,
     ) -> None:
         self._status = DriverStatus(self.name, available, detail)
@@ -311,6 +313,7 @@ class FakeVmDriver:
         self._copy_in_error = copy_in_error
         self._copy_out_error = copy_out_error
         self._destroy_error = destroy_error
+        self._copy_out_omitted = tuple(copy_out_omitted)
         self._exec_hook = exec_hook
         self.executed: list[Executed] = []
         self.root_executed: list[Executed] = []
@@ -381,10 +384,11 @@ class FakeVmDriver:
         if self._copy_in_error is not None:
             raise self._copy_in_error
 
-    def copy_out(self, remote: str, local: Path, *, root: Path | None = None) -> None:
+    def copy_out(self, remote: str, local: Path, *, root: Path | None = None) -> tuple[str, ...]:
         self.copy_outs.append((remote, local, root))
         if self._copy_out_error is not None:
             raise self._copy_out_error
+        return self._copy_out_omitted
 
     def destroy(self) -> None:
         if not self.active:
@@ -1060,6 +1064,29 @@ class SubprocessProcessRunnerTests(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 
+
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+VALID_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+)
+
+
+def make_png(
+    chunks: Sequence[tuple[bytes, bytes]],
+    *,
+    signature: bytes = PNG_SIGNATURE,
+    trailing: bytes = b"",
+) -> bytes:
+    payload = bytearray(signature)
+    for kind, data in chunks:
+        payload.extend(len(data).to_bytes(4, "big"))
+        payload.extend(kind)
+        payload.extend(data)
+        payload.extend((binascii.crc32(kind + data) & 0xFFFFFFFF).to_bytes(4, "big"))
+    payload.extend(trailing)
+    return bytes(payload)
+
+
 class ArchiveTests(TempMixin, unittest.TestCase):
     def test_tar_directory_skips_excluded_prefixes(self) -> None:
         # Arrange
@@ -1304,6 +1331,187 @@ class ArchiveTests(TempMixin, unittest.TestCase):
         self.assertIn("symlinked destination component", str(caught.exception))
 
 
+    def test_extract_tar_content_filter_reports_omitted_files(self) -> None:
+        # Arrange
+        directory = self.make_temp()
+        payload = make_tar([("keep.txt", b"keep secret"), ("drop.bin", b"opaque")])
+        seen: list[Path] = []
+
+        def filter_file(relative: Path, content: bytes) -> bytes | None:
+            seen.append(relative)
+            if relative.name == "drop.bin":
+                return None
+            return content.replace(b"secret", b"<redacted>")
+
+        # Act
+        omitted = extract_tar(payload, directory, content_filter=filter_file)
+
+        # Assert
+        self.assertEqual(omitted, ("drop.bin",))
+        self.assertEqual(set(seen), {Path("keep.txt"), Path("drop.bin")})
+        self.assertEqual((directory / "keep.txt").read_text(encoding="utf-8"), "keep <redacted>")
+        self.assertFalse((directory / "drop.bin").exists())
+
+    def test_safe_publication_preserves_a_valid_png_exactly(self) -> None:
+        # Act
+        published = archive.safe_publication_bytes(Path("screenshots/shot.png"), VALID_PNG)
+
+        # Assert
+        self.assertEqual(published, VALID_PNG)
+
+    def test_safe_publication_accepts_an_uppercase_png_suffix(self) -> None:
+        # Act
+        published = archive.safe_publication_bytes(Path("screenshots/shot.PNG"), VALID_PNG)
+
+        # Assert
+        self.assertEqual(published, VALID_PNG)
+
+    def test_safe_publication_omits_a_non_png_with_a_png_suffix(self) -> None:
+        # Act
+        published = archive.safe_publication_bytes(Path("screenshots/shot.png"), b"not a png")
+
+        # Assert
+        self.assertIsNone(published)
+
+    def test_safe_publication_omits_a_truncated_png_header(self) -> None:
+        # Arrange
+        payload = PNG_SIGNATURE + b"\x00\x00"
+
+        # Act
+        published = archive.safe_publication_bytes(Path("shot.png"), payload)
+
+        # Assert
+        self.assertIsNone(published)
+
+    def test_safe_publication_omits_a_png_chunk_beyond_the_payload(self) -> None:
+        # Arrange
+        payload = PNG_SIGNATURE + (99).to_bytes(4, "big") + b"IDAT" + b"data" + b"\x00\x00\x00\x00"
+
+        # Act
+        published = archive.safe_publication_bytes(Path("shot.png"), payload)
+
+        # Assert
+        self.assertIsNone(published)
+
+    def test_safe_publication_omits_a_png_with_a_bad_crc(self) -> None:
+        # Arrange
+        corrupted = VALID_PNG[:-1] + bytes([VALID_PNG[-1] ^ 0xFF])
+
+        # Act
+        published = archive.safe_publication_bytes(Path("shot.png"), corrupted)
+
+        # Assert
+        self.assertIsNone(published)
+
+    def test_safe_publication_omits_a_png_not_starting_with_ihdr(self) -> None:
+        # Arrange
+        payload = make_png([(b"IDAT", b"data"), (b"IEND", b"")])
+
+        # Act
+        published = archive.safe_publication_bytes(Path("shot.png"), payload)
+
+        # Assert
+        self.assertIsNone(published)
+
+    def test_safe_publication_omits_a_png_with_a_wrong_ihdr_length(self) -> None:
+        # Arrange
+        payload = make_png([(b"IHDR", b"x"), (b"IDAT", b"data"), (b"IEND", b"")])
+
+        # Act
+        published = archive.safe_publication_bytes(Path("shot.png"), payload)
+
+        # Assert
+        self.assertIsNone(published)
+
+    def test_safe_publication_omits_a_png_without_idat(self) -> None:
+        # Arrange
+        payload = make_png([(b"IHDR", b"\x00" * 13), (b"IEND", b"")])
+
+        # Act
+        published = archive.safe_publication_bytes(Path("shot.png"), payload)
+
+        # Assert
+        self.assertIsNone(published)
+
+    def test_safe_publication_omits_a_png_with_nonempty_iend(self) -> None:
+        # Arrange
+        payload = make_png([(b"IHDR", b"\x00" * 13), (b"IDAT", b"data"), (b"IEND", b"x")])
+
+        # Act
+        published = archive.safe_publication_bytes(Path("shot.png"), payload)
+
+        # Assert
+        self.assertIsNone(published)
+
+    def test_safe_publication_omits_a_png_with_trailing_bytes(self) -> None:
+        # Arrange
+        payload = make_png(
+            [(b"IHDR", b"\x00" * 13), (b"IDAT", b"data"), (b"IEND", b"")],
+            trailing=b"tail",
+        )
+
+        # Act
+        published = archive.safe_publication_bytes(Path("shot.png"), payload)
+
+        # Assert
+        self.assertIsNone(published)
+
+    def test_safe_publication_omits_a_png_missing_iend(self) -> None:
+        # Arrange
+        payload = make_png([(b"IHDR", b"\x00" * 13), (b"IDAT", b"data")])
+
+        # Act
+        published = archive.safe_publication_bytes(Path("shot.png"), payload)
+
+        # Assert
+        self.assertIsNone(published)
+
+    def test_safe_publication_omits_nul_text(self) -> None:
+        # Act
+        published = archive.safe_publication_bytes(Path("artifact.txt"), b"a\x00b")
+
+        # Assert
+        self.assertIsNone(published)
+
+    def test_safe_publication_omits_invalid_utf8_text(self) -> None:
+        # Act
+        published = archive.safe_publication_bytes(Path("artifact.txt"), b"\xff\xfe")
+
+        # Assert
+        self.assertIsNone(published)
+
+    def test_safe_publication_omits_ambiguous_json_credentials(self) -> None:
+        # Arrange
+        payload = b'prefix {"password": {"nested": "secret"}}'
+
+        # Act
+        published = archive.safe_publication_bytes(Path("artifact.txt"), payload)
+
+        # Assert
+        self.assertIsNone(published)
+
+    def test_safe_publication_redacts_escaped_json_credentials_in_text(self) -> None:
+        # Arrange
+        payload = b'{"password": "artifact \\"fieldmarker\\" secret"}'
+
+        # Act
+        published = archive.safe_publication_bytes(Path("artifact.json"), payload)
+
+        # Assert
+        assert published is not None
+        text = published.decode("utf-8")
+        self.assertIn("<redacted>", text)
+        for secret in ("artifact", "multi", "fieldmarker", "secret"):
+            self.assertNotIn(secret, text)
+
+    def test_safe_publication_keeps_safe_utf8_text(self) -> None:
+        # Act
+        published = archive.safe_publication_bytes(Path("artifact.txt"), b"measured value")
+
+        # Assert
+        self.assertEqual(published, b"measured value")
+
+
 # ---------------------------------------------------------------------------
 # Guest command construction
 # ---------------------------------------------------------------------------
@@ -1384,7 +1592,7 @@ class IsolationChannelLaunchTests(unittest.TestCase):
     )
     LOG_PATH = "/tmp/oc-fleet-ui-attest-run-1.log"
 
-    def test_rendered_launch_is_valid_posix_shell(self) -> None:
+    def test_rendered_launch_parses_as_valid_posix_shell(self) -> None:
         # Arrange
         launch = isolation_channel_launch(self.AGENT, self.LOG_PATH)
 
@@ -1393,20 +1601,8 @@ class IsolationChannelLaunchTests(unittest.TestCase):
 
         # Assert
         self.assertEqual(parsed.returncode, 0, parsed.stderr)
-        self.assertNotIn("&;", launch)
 
-    def test_setup_runs_synchronously_before_the_detached_agent(self) -> None:
-        # Arrange / Act
-        launch = isolation_channel_launch(self.AGENT, self.LOG_PATH)
-
-        # Assert
-        detached_at = launch.index("nohup /usr/local/bin/node")
-        self.assertEqual(launch[detached_at - 2 : detached_at], "; ")
-        self.assertLess(launch.index("rm -f /var/run/oc-fleet-ui-isolation/attest.sock"), detached_at)
-        self.assertIn("2>&1 & i=0; while", launch)
-        self.assertTrue(launch.endswith("done; exit 4"))
-
-    def test_rendered_cleanup_kills_recorded_agent_and_removes_channel_files(self) -> None:
+    def test_rendered_cleanup_parses_as_valid_posix_shell(self) -> None:
         # Arrange
         cleanup = isolation_channel_cleanup()
 
@@ -1415,6 +1611,29 @@ class IsolationChannelLaunchTests(unittest.TestCase):
 
         # Assert
         self.assertEqual(parsed.returncode, 0, parsed.stderr)
+
+    def test_rendered_launch_runs_setup_synchronously_before_polling_readiness(self) -> None:
+        # Arrange
+        agent = self.AGENT
+        log_path = self.LOG_PATH
+
+        # Act
+        launch = isolation_channel_launch(agent, log_path)
+
+        # Assert
+        detached_at = launch.index("nohup /usr/local/bin/node")
+        self.assertEqual(launch[detached_at - 2 : detached_at], "; ")
+        self.assertLess(launch.index("rm -f /var/run/oc-fleet-ui-isolation/attest.sock"), detached_at)
+        self.assertIn("2>&1 & i=0; while", launch)
+        self.assertTrue(launch.endswith("done; exit 4"))
+        self.assertNotIn("&;", launch)
+
+    def test_rendered_cleanup_kills_recorded_agent_and_removes_channel_files(self) -> None:
+        # Arrange
+        # Act
+        cleanup = isolation_channel_cleanup()
+
+        # Assert
         self.assertIn("kill -TERM", cleanup)
         self.assertIn("kill -KILL", cleanup)
         self.assertIn("rm -f /var/run/oc-fleet-ui-isolation/agent.pid", cleanup)
@@ -1425,17 +1644,14 @@ class IsolationChannelLaunchTests(unittest.TestCase):
 
     def test_rendered_launch_records_agent_pid_for_revocation(self) -> None:
         # Arrange
-        launch = isolation_channel_launch(
-            self.AGENT,
-            self.LOG_PATH,
-            pid_path="/var/run/oc-fleet-ui-isolation/agent.pid",
-        )
+        agent = self.AGENT
+        log_path = self.LOG_PATH
+        pid_path = "/var/run/oc-fleet-ui-isolation/agent.pid"
 
         # Act
-        parsed = subprocess.run(["sh", "-n", "-c", launch], capture_output=True, text=True)
+        launch = isolation_channel_launch(agent, log_path, pid_path=pid_path)
 
         # Assert
-        self.assertEqual(parsed.returncode, 0, parsed.stderr)
         self.assertIn("nohup /usr/local/bin/node", launch)
         self.assertIn(" echo $! > /var/run/oc-fleet-ui-isolation/agent.pid;", launch)
 
@@ -3804,7 +4020,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
         self.assertIn("guest run lease expiry is pending", log)
         self.assertNotIn("attestation is expired", log)
 
-    def test_run_interruption_during_suite_stops_all_later_vm_dispatch(self) -> None:
+    def test_run_audited_interruption_revokes_collects_tears_down_and_reraises(self) -> None:
         # Arrange
         workspace, artifacts = self.make_paths()
         exec_results, root_results = channel_queues()
@@ -3818,12 +4034,128 @@ class RunnerTests(TempMixin, unittest.TestCase):
 
         # Assert
         self.assertIn("interrupted during outcome append", str(caught.exception))
+        self.assertEqual(driver.root_executed[-1].argv, ("sh", "-c", isolation_channel_cleanup()))
+        self.assertEqual(len(driver.copy_outs), 1)
+        self.assertEqual(driver.destroyed, 1)
+        log = (artifacts / "run-1" / "run.log").read_text(encoding="utf-8")
+        self.assertIn("revoked guest isolation channel attestation", log)
+        self.assertIn("collected artifacts/e2e", log)
+        self.assertIn("restored selected VM teardown power state", log)
+        self.assertNotIn("all VM dispatch stopped", log)
+        self.assertNotIn("expiry is pending", log)
+
+    def test_run_latched_guard_interruption_stops_all_later_vm_dispatch(self) -> None:
+        # Arrange
+        workspace, artifacts = self.make_paths()
+        exec_results, root_results = channel_queues()
+        exec_results.append(KeyboardInterrupt("interrupted with latched outcome"))
+        driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
+
+        class LatchedGuardStatus:
+            blocked_reason = "could not record audit outcome; unmatched intent requires recovery"
+
+        runner_object = UiVmRunner(
+            driver,
+            driver,
+            run_id_factory=lambda: "run-1",
+            guard_status=LatchedGuardStatus(),
+        )
+
+        # Act
+        with self.assertRaises(KeyboardInterrupt) as caught:
+            runner_object.run(make_config(workspace, artifacts))
+
+        # Assert
+        self.assertIn("interrupted with latched outcome", str(caught.exception))
         self.assertEqual(len(driver.root_executed), 2)
         self.assertEqual(driver.copy_outs, [])
         self.assertEqual(driver.destroyed, 0)
         log = (artifacts / "run-1" / "run.log").read_text(encoding="utf-8")
-        self.assertIn("run interrupted; all VM dispatch stopped", log)
-        self.assertIn("expiry is pending", log)
+        self.assertIn("audit failure latched; all VM dispatch stopped", log)
+        self.assertIn("guest run lease expiry is pending", log)
+
+    def test_run_audited_interruption_preserves_interruption_when_teardown_fails(self) -> None:
+        # Arrange
+        workspace, artifacts = self.make_paths()
+        exec_results, root_results = channel_queues()
+        exec_results.append(KeyboardInterrupt("interrupted before teardown"))
+        driver = FakeVmDriver(
+            exec_results=exec_results,
+            root_results=root_results,
+            destroy_error=RuntimeError("teardown also failed"),
+        )
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
+
+        # Act
+        with self.assertRaises(KeyboardInterrupt) as caught:
+            runner_object.run(make_config(workspace, artifacts))
+
+        # Assert
+        self.assertIn("interrupted before teardown", str(caught.exception))
+        self.assertTrue(
+            any("teardown also failed" in note for note in caught.exception.__notes__)
+        )
+        self.assertEqual(driver.destroyed, 1)
+
+    def test_run_rejects_incomplete_baseline_update_when_files_are_omitted(self) -> None:
+        # Arrange
+        workspace, artifacts = self.make_paths()
+        exec_results, root_results = channel_queues()
+        exec_results.append(ok())
+        driver = FakeVmDriver(
+            exec_results=exec_results,
+            root_results=root_results,
+            copy_out_omitted=("screenshots/missing.png",),
+        )
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
+        config = make_config(
+            workspace,
+            artifacts,
+            test_suites=(Suite("baseline update", ("npm", "run", "test:visual:update")),),
+            artifact_paths=(),
+            update_baselines=True,
+        )
+
+        # Act
+        with self.assertRaises(UiVmError) as caught:
+            runner_object.run(config)
+
+        # Assert
+        self.assertIn("refusing to update reviewed visual baselines", str(caught.exception))
+        self.assertIn("screenshots/missing.png", str(caught.exception))
+        self.assertEqual(len(driver.copy_outs), 1)
+        self.assertEqual(driver.destroyed, 1)
+
+    def test_run_collection_logs_omitted_unsafe_artifact_files(self) -> None:
+        # Arrange
+        workspace, artifacts = self.make_paths()
+        exec_results, root_results = channel_queues()
+        exec_results.extend([ok(), ok()])
+        driver = FakeVmDriver(
+            exec_results=exec_results,
+            root_results=root_results,
+            copy_out_omitted=("artifact.txt", "opaque.bin"),
+        )
+        log_lines: list[str] = []
+        runner_object = UiVmRunner(
+            driver,
+            driver,
+            run_id_factory=lambda: "run-1",
+            logger=log_lines.append,
+        )
+
+        # Act
+        exit_code = runner_object.run(make_config(workspace, artifacts))
+
+        # Assert
+        self.assertEqual(exit_code, 0)
+        self.assertTrue(
+            any(
+                "omitted unsafe or invalid artifact files from artifacts/e2e: artifact.txt, opaque.bin" in line
+                for line in log_lines
+            )
+        )
+        self.assertEqual(driver.destroyed, 1)
 
     def test_runner_requires_a_separately_injected_query_port(self) -> None:
         # Arrange

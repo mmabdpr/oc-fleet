@@ -15,6 +15,7 @@ staging directory after every archive member is validated.
 
 from __future__ import annotations
 
+import binascii
 import io
 import os
 import shutil
@@ -23,7 +24,7 @@ import tempfile
 from pathlib import Path, PurePosixPath
 from typing import Callable, Sequence
 
-from .model import UiVmError
+from .model import UiVmError, redact_text_status
 
 
 def _excluded(name: str, excludes: Sequence[PurePosixPath]) -> bool:
@@ -118,19 +119,81 @@ def _validated_members(archive: tarfile.TarFile) -> None:
             raise UiVmError(f"refusing to extract a non-regular archive member: {member.name}")
 
 
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+
+
+def _valid_png(payload: bytes) -> bool:
+    if not payload.startswith(PNG_SIGNATURE):
+        return False
+    offset = len(PNG_SIGNATURE)
+    first = True
+    saw_idat = False
+    while offset + 12 <= len(payload):
+        length = int.from_bytes(payload[offset : offset + 4], "big")
+        kind = payload[offset + 4 : offset + 8]
+        end = offset + 12 + length
+        if end > len(payload):
+            return False
+        data = payload[offset + 8 : offset + 8 + length]
+        crc = int.from_bytes(payload[offset + 8 + length : end], "big")
+        if binascii.crc32(kind + data) & 0xFFFFFFFF != crc:
+            return False
+        if first:
+            if kind != b"IHDR" or length != 13:
+                return False
+            first = False
+        if kind == b"IDAT":
+            saw_idat = True
+        if kind == b"IEND":
+            return length == 0 and saw_idat and end == len(payload)
+        offset = end
+    return False
+
+
+def safe_publication_bytes(relative: Path, payload: bytes) -> bytes | None:
+    """Return safe bytes for one copied artifact, or ``None`` to omit it.
+
+    PNG screenshots are required binary artifacts: only structurally valid PNG
+    files are published, with their exact pixels preserved. Other artifacts
+    must be UTF-8 text without NUL bytes and are credential-redacted before
+    publication; opaque, malformed, or ambiguous credential-bearing files are
+    omitted instead of publishing a placeholder under the original name.
+    """
+    if relative.suffix.lower() == ".png":
+        return payload if _valid_png(payload) else None
+    if b"\x00" in payload:
+        return None
+    try:
+        text = payload.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    safe, ambiguous = redact_text_status(text)
+    if ambiguous:
+        return None
+    return safe.encode("utf-8")
+
+
 def _stage_archive(
     payload: bytes,
     staging: Path,
-    content_filter: Callable[[bytes], bytes] | None,
-) -> None:
+    content_filter: Callable[[Path, bytes], bytes | None] | None,
+) -> tuple[str, ...]:
     with tarfile.open(fileobj=io.BytesIO(payload), mode="r:*") as archive:
         _validated_members(archive)
         archive.extractall(staging, filter="data")
+    omitted: list[str] = []
     if content_filter is not None:
         for root, _, files in os.walk(staging, followlinks=False):
             for name in files:
                 path = Path(root) / name
-                path.write_bytes(content_filter(path.read_bytes()))
+                relative = path.relative_to(staging)
+                filtered = content_filter(relative, path.read_bytes())
+                if filtered is None:
+                    path.unlink()
+                    omitted.append(relative.as_posix())
+                else:
+                    path.write_bytes(filtered)
+    return tuple(omitted)
 
 
 def _publish(staging: Path, destination: Path) -> None:
@@ -149,8 +212,8 @@ def extract_tar(
     directory: Path,
     *,
     root: Path | None = None,
-    content_filter: Callable[[bytes], bytes] | None = None,
-) -> None:
+    content_filter: Callable[[Path, bytes], bytes | None] | None = None,
+) -> tuple[str, ...]:
     """Extract a trusted guest archive after validating it in a fresh directory.
 
     ``root`` names the approved host directory the caller selected for this
@@ -173,7 +236,7 @@ def extract_tar(
         destination.parent.mkdir(parents=True, exist_ok=True)
         staging = Path(tempfile.mkdtemp(prefix=f".{destination.name}-extract-", dir=destination.parent))
         try:
-            _stage_archive(payload, staging, content_filter)
+            omitted = _stage_archive(payload, staging, content_filter)
             _publish(staging, destination)
         finally:
             shutil.rmtree(staging, ignore_errors=True)
@@ -181,3 +244,4 @@ def extract_tar(
         raise
     except (tarfile.TarError, OSError) as error:
         raise UiVmError(f"cannot extract archive into {directory}: {error}") from error
+    return omitted

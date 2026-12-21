@@ -110,6 +110,15 @@ class VmQueryPort(Protocol):
         ...
 
 
+class VmGuardStatus(Protocol):
+    """Narrow read-only view of a guard latch for runner orchestration."""
+
+    @property
+    def blocked_reason(self) -> str | None:
+        """Return the latched failure reason, or ``None`` while healthy."""
+        ...
+
+
 class VmDriver(Protocol):
     """Mutation-capable port for one selected assigned guest.
 
@@ -159,12 +168,14 @@ class VmDriver(Protocol):
         """Copy a host directory tree into the guest directory."""
         ...
 
-    def copy_out(self, remote: str, local: Path, *, root: Path | None = None) -> None:
-        """Copy a guest directory tree onto the host.
+    def copy_out(self, remote: str, local: Path, *, root: Path | None = None) -> tuple[str, ...]:
+        """Copy a guest directory tree onto the host and report omitted files.
 
         ``root`` is the canonical approved destination root; when supplied the
         driver must reject a destination whose components below ``root`` are
-        symlinks so guest evidence cannot be published outside it.
+        symlinks so guest evidence cannot be published outside it. Unsafe,
+        opaque, or malformed files are omitted rather than published under
+        their original names; their relative paths are returned.
         """
         ...
 
