@@ -45,6 +45,19 @@ when `OC_FLEET_STRICT_PERF=1` is set on the dedicated performance runner.
 | Enabled admission | accepted p99 at most 20 µs | strict run; 20 ms CI ceiling otherwise |
 | Filtered admission | p99 at most 20 µs | strict run; 20 ms CI ceiling otherwise |
 | Sink throughput | at least 2,000 records per second | asserted on every run; sustained batches with a flush per batch |
+| Producer CPU | at most 250 µs per record in a strict run; 5 ms CI ceiling | `Process.TotalProcessorTime` over 20,000 records with chunked flushes |
+| Drained managed memory | at most 512 KiB retained in a strict run; 8 MiB CI ceiling | `GC.GetTotalMemory(true)` after warmup and flush with the no-op sink |
+| Stalled-sink retention | queue hard-capped at 512 records / 1 MiB; retained managed heap at most 2 MiB strict, 16 MiB CI | blocked sink; excess admissions are counted drops |
+| Store append CPU | at most 5 ms per record in a strict run; 20 ms CI ceiling | `Process.TotalProcessorTime` over 2,048 records in 64 KiB segments |
+| Store retained bytes | at most 768 KiB in a strict run; 2 MiB accounted ceiling in CI | append, idle seal, and retention with at most 4 sealed segments |
+| Store retained managed memory | at most 2 MiB in a strict run; 16 MiB CI ceiling | `GC.GetTotalMemory(true)` after seal and retention |
+| Store segment bound | no open segment and at most 4 sealed segments after retention | 64 KiB policy with a 512 KiB sealed-byte budget and 2 MiB accounted budget |
+
+The queue hard limit is always 512 records and 1 MiB for the producer lane, with
+64 reserved records and 128 KiB reserved bytes; the stalled-sink test asserts
+those limits rather than trusting them. Retention also bounds the sealed
+segment count to the configured policy maximum and removes every open segment
+after an idle seal.
 
 These are design ceilings, not a claim that every host meets the final
 production budget. The benchmark prints measured values so a regression is
@@ -58,6 +71,49 @@ abandoned at the shutdown cutoff is counted as `ShutdownAbandoned`, and a batch
 that the pump had already dequeued when the cutoff arrived is counted as
 `ShutdownInFlight`. A sink failure after the cutoff never masks the unknown
 outcome of that in-flight batch.
+
+The producer path never throws for a sink fault. `TryEmit` returns the admission
+decision, and the pump retries a failed batch within the pipeline's configured
+attempts, delay, and retry budget. When retries are exhausted or the budget
+expires, the batch is dropped and counted against `SinkFailure` or
+`SinkTimeout`; queue pressure is counted against `QueueFull` or
+`QueueContention`, filtering against `BelowMinimumLevel` or `InvalidEvent`, and
+shutdown against `Stopped`, `ShutdownAbandoned`, or `ShutdownInFlight`. This
+holds for real-filesystem faults as well as logical sink failures: a read-only
+segments directory, a store root replaced by a file, and a retention policy
+that cannot meet its pressure budget all become counted drops without an
+exception on the producer path.
+
+`LogPipeline.Stats()` reports accepted, filtered, dropped, batch, sink-failure,
+queue, and per-reason drop counters. `LogStorageCounters.Snapshot()` reports
+storage-side pressure, revalidation, duplicate, identity rejection, pinned
+retention, corrupt segment, and post-commit failure counts. These counters are
+the operational surface for a host embedding the pipeline; no separate log
+query or maintenance CLI is required.
+
+## Operations and retention controls
+
+An embedding host configures storage at its composition root with
+`LogStoreComposition.Create`, optionally supplying a `LogRetentionPolicy`; the
+engine uses `LogStoreLayout` defaults and the default retention policy. A host
+may tighten segment size, active identity or byte limits, sealed segment count
+or bytes, accounted bytes, transient headroom, the hard store cap, maximum
+receipt age, or idle seal age through that policy without changing the read
+path. Pipeline limits, retry attempts, retry delay, retry budget, shutdown drain,
+and minimum level are likewise supplied through `LogPipelineOptions` to
+`LoggingComposition.CreatePipeline`.
+
+Retention runs during admission and idle sealing. Sealed segments are deleted
+strictly oldest-first; active segments are never deleted to satisfy a budget, a
+segment leased by an open query page is skipped, and the retention floor
+advances only after unlinks are durable. When the policy still cannot be met,
+the sink throws `LogStorePressureException`, the pipeline counts a sink failure,
+and the batch is eventually dropped without reaching the producer. If the
+engine cannot open its store or lock at startup, it falls back to the no-op sink
+and standard-error notice described below instead of failing requests. An
+operator diagnosing a full or damaged store inspects the counters and the
+standard-error fallback notice rather than expecting a command to repair,
+prune, or migrate the store; storage is only written by the single writer lease.
 
 ## Engine host instrumentation
 
@@ -197,6 +253,34 @@ the embedding host. The store contains `collector.lock`, `segments/`,
 `positions.state`, and a `retired` marker when an old epoch is refused. It
 never shares the board database, EF context, backups, or sync state.
 
+### Query port and read-only layout
+
+`ILogQuery.ReadPage(LogFilter filter, LogCursor? cursor, int limit)` returns an
+immutable `LogPage(Records, Next, Status)` and is the only read port for
+persisted records. `LogStoreComposition.Create` wires the real
+`JsonlLogQuery` over the same root as the writer; callers use the returned
+`.Query` component directly. There is no log-query CLI or engine method in
+this boundary, and the read port adds none.
+
+`LogFilter` narrows by `MinimumLevel`, `Subsystem`, `CorrelationId`, `TaskRef`,
+`Since`, and `Until`. `limit` is 1 to 500 records. `LogPage.Status` is
+`Available` for an ordinary page, `Expired` when a cursor is below the
+retention floor, above the published watermark, or bound to another store
+epoch, `Busy` for a transient listing race retried once, and `Unavailable` for
+permission, sharing, or other I/O failures. A missing store returns an empty
+`Available` page. `Next` is an opaque cursor over storage order; pass it back
+to continue after the last returned position.
+
+The persisted layout read by the query is the store root's `segments/`
+directory (`<segment>.ndjson[.open]` data files and `<segment>.meta.json`
+sidecars) plus the root's `positions.state` watermark, retention floor, and
+store epoch. Reads require no writer lease, take shared read access, and
+snapshot no mutable state: a query never emits, starts a writer, creates a
+directory or file, repairs or prunes metadata, rotates or seals a segment,
+migrates storage, or changes `positions.state`. The read-path tests snapshot
+segment bytes, sidecars, and `positions.state` before and after `ReadPage` and
+assert that every byte is unchanged.
+
 ### Segments and sidecar metadata
 
 - Each producer identity has one active segment named
@@ -309,15 +393,66 @@ so a crash can leave it lower than the true boundary but never higher.
 
 ### Performance gates
 
-`LogStorageBenchmarkTests` measures append throughput (at least 2,000 records
-per second), commit visibility p95 (at most 250 ms), first page (at most
-500 ms), selective query p95 (at most 150 ms over a 200 MiB store), and bounded
-store bytes. CI runs a smaller fixture; the dedicated performance runner sets
-`OC_FLEET_STRICT_STORAGE_PERF=1` for the absolute matrix:
+`LoggingBenchmarkTests` and `LogStorageBenchmarkTests` carry the
+`Category=Benchmark` trait. Their default run asserts CI-safe ceilings on every
+push. The workflow runs the default benchmark gate after the coverage test
+step:
 
 ```sh
+dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-build --filter "Category=Benchmark" --logger "trx;LogFileName=benchmark.trx" --results-directory artifacts/benchmark
+```
+
+The workflow counts tests recorded in `artifacts/benchmark/**/*.trx` and fails
+when the filter matched zero tests, so a renamed or missing benchmark cannot
+silently disable the gate. Strict budgets are reserved for the dedicated
+performance runner and are never enabled in CI:
+
+```sh
+OC_FLEET_STRICT_PERF=1 dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-build --filter "FullyQualifiedName~LoggingBenchmark"
 OC_FLEET_STRICT_STORAGE_PERF=1 dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-build --filter "FullyQualifiedName~LogStorageBenchmark"
 ```
+
+The logging benchmarks measure disabled, enabled, and filtered admission p99,
+sustained sink throughput, producer CPU per record from
+`Process.TotalProcessorTime`, drained managed memory from
+`GC.GetTotalMemory(true)`, and a stalled-sink queue bounded to 512 records /
+1 MiB with retained managed memory bounded. The storage benchmarks measure
+append throughput (at least 2,000 records per second), commit visibility p95
+(at most 250 ms), first page (at most 500 ms), selective query p95 (at most
+150 ms over a 200 MiB store), append CPU per record, retained bytes and managed
+memory, and a bounded sealed segment count with no open segment after idle
+seal and retention. The exact strict and CI ceilings are listed in the
+performance budget table above and in the log messages each benchmark prints.
+
+The focused real-sink and engine-process gate exercises failure and process
+boundaries that do not belong in the benchmark filter:
+
+```sh
+dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-build --filter "FullyQualifiedName~LoggingRealSink|FullyQualifiedName~EngineLoggingProcess"
+```
+
+`LoggingRealSinkStressTests` runs concurrent producers through the real
+`LoggingComposition.CreatePipeline` into a real `LogStoreComposition.Create`
+store on a temporary root, reads mixed-severity records back in order through
+`ILogQuery.ReadPage`, and asserts the queue bounds, drop counters, and read-path
+byte stability. Its real-filesystem fault cases cover a read-only segments
+directory, a store root replaced by a file, and a tiny retention policy that
+rotates segments and forces `LogStorePressureException`; each asserts the
+producer path observed no exception and the drop was counted.
+
+`EngineLoggingProcessTests` is the local-install verification resolution for
+persisted engine records. It starts the built `oc-fleet-engine.dll` over stdio
+with `HOME` and `XDG_STATE_HOME` pointed at temporary directories, so
+`LogStoreLayout` resolves the engine's default store inside the test's
+isolated user state instead of the operator's real log directory. It sends one
+`ping` query and one `loop_pause` command, closes standard input, and asserts
+exit code zero. It then reopens the resolved default root with
+`LogStoreComposition.Create(...).Query` and asserts that the `ping` request
+persisted its default-level debug `engine.query.dispatch` record alongside the
+command dispatch record. This verifies the default local engine logging path
+without adding a log-query CLI command; the process variant is skipped on
+Windows because that platform's default root is local application data rather
+than `HOME`/`XDG_STATE_HOME`.
 
 The full coverage gate for the storage slice uses the core test project and the
 board app test project, because the coverage checker pins the complete assembly
