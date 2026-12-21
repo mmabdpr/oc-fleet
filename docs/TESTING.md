@@ -825,7 +825,7 @@ VM-only or disposable-CI gates and must not run against the host desktop. The ha
 a marker, environment variable, or self-issued proof file alone is refused, and
 the guard fails with `HostUiExecutionError` or
 `HostUiIsolationUnverifiedError` asynchronously before resolving any executable
-or spawning anything. Run those gates only through the disposable VM runner
+or spawning anything. Run those gates only through the selected-VM isolated runner
 described below (or in the disposable CI environment). The plugin CI job starts
 the same root-owned channel on its GitHub-hosted runner and runs the suites; it
 also runs the runner's headless fixtures with enforced branch coverage.
@@ -833,150 +833,222 @@ also runs the runner's headless fixtures with enforced branch coverage.
 ## Isolated VM runner for real UI and end-to-end tests
 
 `scripts/run_ui_tests_vm.py` is the reproducible local gate for the real TUI,
-Desktop GUI, visual-regression, and click-through suites. It provisions a
-disposable guest, copies the worktree, starts a root-owned live isolation
-channel inside the guest, installs dependencies, runs the selected suite as a
-non-root user with `OC_FLEET_UI_ISOLATION=vm`, copies evidence back, and
-destroys the guest. The host process only drives the VM CLI; it never launches
-a browser, Desktop app, or terminal TUI, and the guest receives only the copied
-worktree rather than host home, OpenCode profile, layout, session, or
-`drafts.sqlite` state.
+Desktop GUI, visual-regression, click-through, and native board suites. It
+drives only the single selected VM from the local assigned-VM policy over
+Parallels. The selected VM must already exist: the runner never creates,
+clones, deletes, or renames a VM, never falls back to QEMU or another
+environment, and never targets a base template, another assigned VM, or an
+unassigned VM. It copies the worktree into the selected VM, starts a
+root-owned live isolation channel there, installs dependencies, runs the
+selected suite as a non-root user with `OC_FLEET_UI_ISOLATION=vm`, copies
+evidence back, and restores the VM's initial power state on teardown. The host
+process only drives the guarded Parallels adapter; it never launches a browser,
+Desktop app, terminal TUI, or native board window. The guest receives only the
+copied worktree rather than host home, OpenCode profile, layout, session,
+`drafts.sqlite`, or host credentials.
 
-Prerequisites for either driver:
+### Selected-VM policy
+
+The runner reads a gitignored local policy file from the main project checkout:
+
+```json
+{
+  "driver": "parallels",
+  "selected": "selected-assigned-vm",
+  "allowed": [
+    "selected-assigned-vm",
+    "assigned-vm-two",
+    "assigned-vm-three"
+  ]
+}
+```
+
+Place it at `.fleet/vm-targets.json` in the main checkout. The schema is exact:
+`driver` must be `parallels`; `allowed` must contain exactly three distinct,
+non-empty VM names, which are the user's assigned VMs for this workstation;
+and `selected` must be one of those three names. Use the real local names only
+in the gitignored policy file, never in tracked files, documentation, commit
+messages, test fixtures, or logs committed to the repository. The file is
+resolved to the main checkout even when the runner is launched from a linked
+git worktree, using the worktree's git directory and common git directory.
+
+`OC_FLEET_VM_TARGETS` may name an alternate local policy file for automation:
+a relative value is resolved against the main checkout and an absolute value
+is used as-is. It changes only which local file is read; schema and target
+validation are never bypassed. `OC_FLEET_VM_DRIVER` may be unset or
+`parallels`, and `OC_FLEET_VM_BASE` must be unset. `--driver` accepts only
+`parallels` (or omission); `--base`, `auto`, QEMU driver settings, SSH keys,
+and legacy QEMU options are rejected before any policy, audit, or VM work.
+
+Every operation fails closed before invoking `prlctl` when:
+
+- the policy is missing, unreadable, invalid UTF-8, invalid JSON, has missing
+  or extra keys, uses a driver other than `parallels`, does not list exactly
+  three distinct non-empty allowed names, or selects a name outside `allowed`;
+- the requested target is not the selected VM, even if it is another allowed
+  assigned VM;
+- an operation is a clone, create, delete, rename, global probe, base-template
+  operation, or any other operation outside the fixed allowlist;
+- the exact host command for the selected VM is malformed;
+- the durable audit intent record cannot be written, or a per-VM run lock is
+  already held by another runner.
+
+### Prerequisites for the selected assigned VM
+
+The operator prepares the selected assigned VM ahead of time. The runner does
+not provision or clone it.
 
 - Node.js 22.6 or newer and npm in the guest (the runner runs `npm ci` by
   default and the guest-side channel uses `--experimental-strip-types`).
+- Parallels Tools installed so `prlctl exec` works, and `prlctl` on the host
+  PATH.
+- A POSIX-capable guest: the runner copies files with `tar` and executes
+  commands through `sh`, so Windows guests are not supported for the real UI
+  gates.
+- A Chrome/Chromium-family browser reachable by the Desktop harness (or
+  `OPENCODE_GUI_BROWSER`/`CHROME_PATH` inside the guest).
 - The .NET SDK 11 and `python3` in the guest for `--suite board`; Avalonia's
   native libraries and fonts must be present in the guest. The board suite
   publishes its own artifacts and does not use a browser.
-- A Chrome/Chromium-family browser reachable by the Desktop harness (or
-  `OPENCODE_GUI_BROWSER`/`CHROME_PATH` inside the guest).
-- A macOS or Linux guest. The runner copies and runs commands through POSIX
-  `sh` and `tar`; the real TUI and Desktop suites also require macOS or Linux.
-  Windows guests are not supported by the real UI gates: they cannot satisfy
-  the kernel virtualization check and the POSIX copy protocol. Headless unit,
-  component, and harness tests remain host tests and are not run on a Windows
-  guest.
 - A non-root guest test user with passwordless sudo (`sudo -n true` succeeds)
-  so the runner can start the channel agent as root. Both Parallels and QEMU
-  use the same documented mechanism. The runner fails closed with setup
-  guidance when root access or the non-root user is missing, or when the test
-  user itself is root.
-- A guest account that matches the driver's login. The Parallels driver runs
-  commands as the current host user (`prlctl exec --current-user`) unless
-  `--vm-user` names another account. The QEMU driver connects over SSH as the
-  guest user `ocfleet` unless `--ssh-user` names another account. Create that
-  user in the base VM or pass the matching flag; both drivers still require the
-  passwordless `sudo` described above.
+  so the runner can start the channel agent as root. The guest user is the
+  current host user through `prlctl exec --current-user` unless `--vm-user`
+  names another account. The runner refuses to run as root and fails closed
+  with setup guidance when the account or root access is missing.
+- If a guest login or sudo flow requires a credential, retrieve it only at
+  runtime from the operator's OS login keychain. Never put a password or other
+  secret in repository files, the policy file, command-line arguments, logs,
+  audit records, evidence artifacts, or exceptions.
 
-Parallels: create a clean base VM (for example `oc-fleet-ui-template`) with
-the prerequisites and no live OpenCode state; install Parallels Tools so
-`prlctl exec` can run commands in the guest, then let the runner clone it. The
-runner renders every guest command as one shell-quoted line because
-`prlctl exec` forwards the command text for the guest shell to reparse; this
-preserves argument boundaries for `sh -c` payloads, paths with spaces, and
-environment assignments, and tar copies still stream over binary standard
-input. The runner disables every sharing channel and selects headless startup with one
-documented `prlctl set` call (`--shf-host off`, host-defined sharing, guest
-folders, shared profile, both application-sharing directions, clipboard, smart
-mount, cloud, keystroke forwarding, share-host-location, and
+Parallels isolation is verified before boot: the runner issues one guarded
+hardening call against only the selected VM with the fixed headless settings
+(`--shf-host off`, host-defined sharing off, guest folders off, shared profile
+off, both application-sharing directions off, clipboard off, smart mount off,
+cloud off, keystroke forwarding off, share-host-location off, and
 `--startup-view headless`). It then re-reads structured
-`prlctl list --info --json` output and refuses to boot unless the startup view
-is `headless` and every sharing field reports the disabled state. The guest is
-started with plain `prlctl start` (the start command has no `--headless`
-option), so it never opens the base VM's window. The runner refuses to clone
-when a VM with the disposable run name already exists, and a failed clone is
-polled until a bounded visibility timeout and reconciled by backend UUID, so a
-slow allocation is either removed or left to the operator without deleting a
-pre-existing VM. `prlctl` must be on the host PATH.
+`prlctl list --info --json` output for the selected VM and refuses to boot
+unless the startup view is headless and every sharing field reports disabled.
+Unknown or malformed power states are recorded explicitly as `unknown` and
+fail closed before any power-changing call. Guest commands are rendered as
+shell-quoted command text because `prlctl exec` forwards that text to the guest
+shell; tar copies stream over standard input.
 
 ```sh
-python3 scripts/run_ui_tests_vm.py --check --driver parallels --base oc-fleet-ui-template
-python3 scripts/run_ui_tests_vm.py --driver parallels --base oc-fleet-ui-template
-python3 scripts/run_ui_tests_vm.py --driver parallels --base oc-fleet-ui-template --suite all
+python3 scripts/run_ui_tests_vm.py --check
+python3 scripts/run_ui_tests_vm.py
+python3 scripts/run_ui_tests_vm.py --suite all
+python3 scripts/run_ui_tests_vm.py --suite board
 ```
 
-QEMU: prepare a qcow2 base image with the prerequisites and an SSH server, and
-trust a dedicated test key. The runner creates an overlay, boots the guest
-headless in the foreground with an SSH port forward, and tears the overlay down
-by waiting for exactly the QEMU process it started; a numeric PID is never
-rediscovered or signalled, and recovery files are kept when exit cannot be
-confirmed. Before the first guest command, the runner verifies that the
-listening socket on the forwarded loopback port belongs to that exact QEMU
-process, reads the guest host key once, and checks ownership again after the
-key scan so a listener that exited during the scan cannot have its key pinned.
-Only then is the key written to a run-scoped known-hosts file, and every later
-SSH invocation requires the owned process to still be alive and uses only that
-pinned identity. Every SSH invocation disables system and per-user
-configuration, agent multiplexing, and host-key updates, so ambient routing
-cannot redirect a guest command. Only structured `--qemu-machine`,
-`--qemu-cpu`, and `--qemu-firmware` settings are exposed; arbitrary QEMU
-arguments, and therefore host directory sharing or a display device, cannot be
-added to a guest the guard accepted.
+`--check` performs only a guarded state query of the selected VM and reports
+whether its power state is known and available; it does not harden, start,
+stop, or suspend the VM. It exits nonzero when the policy is invalid, the
+selected VM cannot be queried, or its state is unknown.
 
-On Intel hosts the default binary is `qemu-system-x86_64` and the firmware
-usually comes from the base image's bootloader setup. On Apple Silicon the
-runner defaults to `qemu-system-aarch64`. A `-cpu host` model requires hardware
-acceleration, so select it through the machine setting as `accel=hvf`; without
-acceleration QEMU falls back to TCG and refuses the host CPU model. For
-example:
+### Guarded dispatch and serialization
+
+Only `scripts/ui_vm/parallels.py` dispatches `prlctl`, through a typed
+allowlisted executor. The operation set is limited to selected-VM state query,
+hardening, start, stop, suspend, resume, and guest exec. The guard reloads and
+validates the local policy before every dispatch, requires the exact selected
+target, validates the complete host argv for that operation, and rejects any
+other target or command before the executor is touched. A static regression
+test scans tracked production files and fails if `prlctl` is invoked outside
+the guarded adapter.
+
+Runs are serialized per selected VM with a lock file under
+`.fleet/locks/` (a hash of the selected VM name forms the file name; the lock
+directory is private and the file is `0600`). A second runner for the same
+selected VM exits nonzero before invoking `prlctl` or touching the audit log.
+Locks release when the run exits; a leftover empty lock file is harmless.
+
+### Durable per-run audit log
+
+Each run writes an append-only JSON Lines audit file in the main checkout at:
+
+```text
+.fleet/logs/ui-vm/<run-id>.jsonl
+```
+
+The `.fleet` directory is gitignored local state. Preparing the audit log
+happens before the first VM interaction: the runner creates the directory with
+private permissions and opens a fresh log file with exclusive create, no
+follow, append-only, and `0600` permissions. Existing files are never
+truncated or reused. If the directory or file cannot be prepared, or if writing
+or syncing a record fails, the run fails closed and stops.
+
+Every VM operation writes two complete JSON records:
+
+- `intent` is written and synced synchronously **before** dispatch. It contains
+  the UTC timestamp, run id, sequence `intent_id`, selected VM name, operation,
+  host argv, guest argv when applicable, timeout, and pre-dispatch power state.
+  If this record cannot be written, `prlctl` is never invoked.
+- `outcome` is written and synced after dispatch, including failures and
+  timeouts. It contains the UTC timestamp, run id, matching `intent_id`,
+  selected VM name, operation, host and guest argv, exit code, duration in
+  milliseconds, timeout flag, error message when any, pre- and post-power
+  states, and the full captured stdout and stderr. Safe UTF-8 streams without
+  NUL bytes are stored as `stdout`/`stderr` text; binary or otherwise unsafe
+  streams are stored in full as `stdout_base64`/`stderr_base64`.
+
+State probes are audited as ordinary `query` operations without recursive
+logging. An unrecognized or malformed state is recorded explicitly as
+`"unknown"` and never treated as healthy. Failures and timeouts include their
+exit code (`124` for a timeout), partial captured streams, and error detail.
+If writing the outcome fails after dispatch, there may be a dispatched command
+with only an `intent` record: the runner stops, reports the unmatched
+`intent_id`, and exits nonzero.
+
+Inspect the latest log and find unmatched intents with any JSON-lines tool:
 
 ```sh
-python3 scripts/run_ui_tests_vm.py --driver qemu \
-  --base path/to/base-arm64.qcow2 \
-  --ssh-key path/to/id_ed25519 \
-  --qemu-machine virt,accel=hvf --qemu-cpu host \
-  --qemu-firmware /opt/homebrew/share/qemu/edk2-aarch64-code.fd
+ls -1t .fleet/logs/ui-vm/*.jsonl | head -n 1
+tail -n 20 .fleet/logs/ui-vm/<run-id>.jsonl
+grep -c '"event":"intent"' .fleet/logs/ui-vm/<run-id>.jsonl
+grep -c '"event":"outcome"' .fleet/logs/ui-vm/<run-id>.jsonl
 ```
 
-On a host without HVF, omit `accel=hvf` and pass a TCG-compatible ARM CPU model
-(for example `--qemu-cpu cortex-a72`). Adjust the firmware path to the edk2
-package installed on the host; the runner checks that the firmware file exists
-and refuses to boot when it does not.
+For recovery, do not edit, truncate, or delete the log. Pair each outcome with
+its `intent_id`; an `intent` without a matching `outcome` means the selected
+VM command may have been dispatched but its result could not be persisted. A
+sink failure or unmatched intent exits before continuing; inspect the selected
+VM's power state with a new guarded `--check` query, check evidence and guest
+files as needed, and only then rerun. Preserve the original log as local
+diagnostic history. If a run was started with `--keep`, teardown did not
+restore power; inspect the VM and restore it before a subsequent run.
 
-The guest-side guard is satisfied only by kernel-reported virtualization: a
-macOS guest must report `kern.hv_vmm_present=1`, and a Linux guest must report
-a hypervisor through its DMI product name (QEMU guests report `QEMU`),
-`/sys/hypervisor/type`, or the CPU hypervisor flag. The adapter never fakes
-these facts, and the offline suite does not boot a guest; run the opt-in
-lifecycle gate on the target base image to confirm that its kernel exposes
-them.
-
-```sh
-python3 scripts/run_ui_tests_vm.py --check --driver qemu --base path/to/base.qcow2 --ssh-key path/to/id_ed25519
-python3 scripts/run_ui_tests_vm.py --driver qemu --base path/to/base.qcow2 --ssh-key path/to/id_ed25519
-```
-
-The QEMU driver also needs `lsof` and OpenSSH's `ssh-keyscan` on the host PATH
-to verify the forwarded endpoint and pin the guest host key.
-
-Set `OC_FLEET_VM_DRIVER`, `OC_FLEET_VM_BASE`, and optionally `--ssh-key` to
-avoid repeating options. `--driver auto` (the default) uses the first driver
-whose CLI and base are usable; `--check` reports availability and exits
-nonzero when none are usable.
-
-Selection and evidence:
+### Suites, evidence, and power restoration
 
 - `--suite e2e` (default) runs `npm run test:e2e`.
 - `--suite visual` runs `npm run test:visual`.
 - `--suite coverage` runs `npm run test:coverage` (includes the real UI suites).
 - `--suite all` runs e2e then coverage.
 - `--suite board` runs the native board app launch check, measurement, and
-  packaged smoke launch in the guest. It skips the plugin dependency install,
-  writes evidence under `artifacts/board-prototype`, and is described under
-  Board app native window checks below.
+  packaged smoke launch in the selected VM. It skips the plugin dependency
+  install, writes evidence under `artifacts/board-prototype`, and is described
+  under Board app native window checks below.
 - `--skip-setup` skips `npm ci` when the guest is prepared to resolve
   dependencies another way (the default copy excludes `node_modules`).
 - Evidence is written to a fresh `artifacts/ui-vm/<run-id>/` directory for each
   run, including `run.log`, one `.stdout.txt`/`.stderr.txt` pair per setup or
   test command under `commands/`, and any available `artifacts/e2e`,
-  `plugin/coverage`, and visual evidence. A command log or run log that cannot
-  be published fails the run even when the suite itself passed, while teardown
-  still completes. The guest runs with `OC_FLEET_E2E_KEEP_ARTIFACTS=1` so
-  click-through evidence survives a successful run.
-- `--keep` keeps the guest for inspection; otherwise the runner deletes the
-  clone or overlay even when a suite fails.
-- Reviewed visual baseline updates run only inside the guest:
+  `plugin/coverage`, visual, or board evidence. A command log or run log that
+  cannot be published fails the run even when the suite itself passed, while
+  teardown still completes. The guest runs with `OC_FLEET_E2E_KEEP_ARTIFACTS=1`
+  so click-through evidence survives a successful run.
+- The runner queries the selected VM's initial power state before hardening.
+  `running`, `stopped`, and `suspended` are accepted; an unknown state fails
+  before mutation. Start resumes a suspended VM or starts a stopped VM, and is
+  a no-op when already running. On teardown the runner queries the current
+  state with a guarded probe and restores the initial state (for example,
+  suspends a VM that started stopped and is now running, or stops it if it is
+  now suspended and was initially stopped). Unknown states or restore failures
+  fail teardown and are recorded in the audit log.
+- `--keep` intentionally skips teardown and leaves the selected VM in its
+  post-run state for inspection; use the VM's normal controls or a later run to
+  inspect it, and remember that the next run treats the then-current power
+  state as its initial state.
+- Reviewed visual baseline updates run only inside the selected VM:
   `python3 scripts/run_ui_tests_vm.py --update-baselines --review-note "..."`.
   On success the reviewed baselines are copied back to the worktree; on failure
   they are not.
@@ -988,7 +1060,8 @@ window checks: `scripts/launch-check.sh` renders the default and
 filtered/detail boards and verifies decoded screenshot palettes, `measure.sh`
 samples startup, idle, and refresh resource use, and `package.py --smoke`
 launches a packaged release archive. All three start a native window, so they
-are subject to the same VM-only rule as the browser and terminal suites.
+are subject to the same selected-VM-only rule as the browser and terminal
+suites.
 
 Each path begins with `apps/board-prototype/scripts/isolation_guard.py`, which
 mirrors the plugin guard: it accepts only the `vm` or `ci` marker, requires the
@@ -1027,11 +1100,11 @@ environment with the pinned `coverage` version) can run the same commands. The
 repository coverage gate described above runs these guard tests and enforces
 100% statements and branches for the guard alongside the VM runner sources.
 
-Run the real window checks through the disposable runner:
+Run the real window checks through the selected-VM isolated runner:
 
 ```sh
-python3 scripts/run_ui_tests_vm.py --check --driver parallels --base oc-fleet-ui-template
-python3 scripts/run_ui_tests_vm.py --driver parallels --base oc-fleet-ui-template --suite board
+python3 scripts/run_ui_tests_vm.py --check
+python3 scripts/run_ui_tests_vm.py --suite board
 ```
 
 The board suite executes from the copied worktree root with the runner's
@@ -1043,59 +1116,38 @@ marker, channel, and run id already exported:
 
 The runner collects `artifacts/board-prototype` from the guest into
 `artifacts/ui-vm/<run-id>/artifacts/board-prototype/` alongside the command
-logs and `run.log`. Evidence is real guest output; a failed or skipped suite
-does not produce fabricated screenshots or measurements. Without a prepared
-base VM image, `--check` exits nonzero with the missing-base guidance (`pass
---base or set OC_FLEET_VM_BASE`) and no guest boots. The opt-in lifecycle gate
-described below remains the only proof of a real in-guest run, and a checkout
-without a backend reports that case as skipped rather than claiming a VM run.
+logs, `run.log`, and the durable local audit log. Evidence is real guest
+output; a failed or skipped suite does not produce fabricated screenshots or
+measurements. Without a valid local selected-VM policy, `--check` exits nonzero
+with fail-closed policy guidance and no VM is contacted.
 
-Real backend lifecycle gate: the offline suite never provisions a guest. Every
-owned port is backed by a shared contract suite: the same `VmDriver` cases run
-against the in-memory driver and both production adapters, and the
-`CommandRunner` and `ProcessRunner` contracts run against their scripted doubles
-and the real subprocess adapters. Per-adapter collaboration tests additionally
-cover the exact CLI argument contracts, hardening verification, and fail-closed
-launch behavior. To verify the real provision/copy/run/collect/teardown
-lifecycle on a host with a disposable backend, point the test at a prepared base
-and run the opt-in integration case:
+### Offline contract tests and headless gates
 
-```sh
-OC_FLEET_VM_INTEGRATION=1 \
-OC_FLEET_VM_DRIVER=parallels \
-OC_FLEET_VM_BASE=oc-fleet-ui-template \
-python3 -m unittest scripts.test_ui_vm.RealVmLifecycleTests -v
+Host unit, contract, and headless gates never contact a real VM. The offline
+VM runner suite uses owned doubles for the policy reader, executor, audit sink,
+run lock, and subprocess command runner. It covers:
 
-OC_FLEET_VM_INTEGRATION=1 \
-OC_FLEET_VM_DRIVER=qemu \
-OC_FLEET_VM_BASE=path/to/base.qcow2 \
-OC_FLEET_VM_SSH_KEY=path/to/id_ed25519 \
-python3 -m unittest scripts.test_ui_vm.RealVmLifecycleTests -v
-```
+- state-based unit tests for policy validation, main-checkout resolution from
+  linked worktrees, audit record building and append-only private JSONL
+  storage, and per-VM locks;
+- collaboration tests proving rejected targets and disallowed operations
+  produce zero executor calls and zero audit records, and every allowed call
+  writes intent then outcome;
+- fake `prlctl` subprocess contract tests for exit codes, stderr and partial
+  output, timeouts, malformed JSON, unexpected or unknown state, and
+  zero-invocation assertions for rejected targets;
+- a static production-file scan and adapter AST check proving `prlctl` is
+  dispatched only by `scripts/ui_vm/parallels.py`; and
+- the `scripts/check_ui_vm_coverage.sh` gate enforcing 100% statements and
+  branches for every declared runner module and the board isolation guard.
 
-The gate copies the real isolation agent, its CLI helper, and the probe program
-into the fixture workspace, creates a `plugin` working directory, runs a suite
-that writes generated evidence and performs a live nonce handshake with the
-root-owned channel, collects the evidence directory from the guest, asserts the
-per-command output, the generated file, and the channel attestation, and then
-verifies teardown on the backend itself: a Parallels run confirms that no
-clone with the disposable run name is listed, and a QEMU run confirms that the
-owned process handle is clear and that the overlay, PID, pinned known-hosts,
-and QEMU log files are removed. The QEMU fixture accepts
-`OC_FLEET_VM_QEMU_MACHINE`, `OC_FLEET_VM_QEMU_CPU`,
-`OC_FLEET_VM_QEMU_FIRMWARE`, `OC_FLEET_VM_QEMU_BINARY`,
-`OC_FLEET_VM_SSH_USER`, and `OC_FLEET_VM_PARALLELS_USER` so it can boot the
-same configurations the CLI documents. It is intentionally not part of the
-offline suite because it requires a provisioned VM; a checkout without a
-backend reports the case as skipped rather than pretending it ran.
-
-Environment limitation: a development host may have the Parallels or QEMU
-binaries but no prepared macOS/Linux base VM, and the hosted CI runners in this
-repository do not boot a nested VM. In that case the offline suite still proves
-the driver contract, the guard rejection paths, and the evidence policy, but it
-does not prove an in-guest UI run. The opt-in lifecycle gate above is the only
-evidence for a real guest; do not claim a successful VM UI run unless that gate
-and a real suite have both run.
+No real UI interaction, end-to-end, screenshot, or native-window test may run
+on the host desktop. Run them only inside the selected assigned VM through the
+runner (or in the disposable CI isolation environment described below). A
+development host without Parallels or a prepared selected VM can still run all
+headless and offline gates; do not claim a real VM UI run unless the guarded
+runner actually ran the suite in the selected VM and produced its evidence and
+audit log.
 
 The runner sets `OC_FLEET_UI_ISOLATION=vm`, `OC_FLEET_UI_ISOLATION_RUN`, and
 `OC_FLEET_UI_ISOLATION_CHANNEL` inside the guest, and starts the root-owned
@@ -1252,15 +1304,17 @@ with `OC_FLEET_E2E_KEEP_ARTIFACTS=1` to keep passing screenshots/logs).
 
 ### Running the workflow suite
 
-From the repository root, run the suite through the disposable VM runner:
+From the repository root, run the suite through the selected-VM isolated runner:
 
 ```sh
 python3 scripts/run_ui_tests_vm.py --suite e2e
 ```
 
-The runner provisions the guest, runs `npm ci`, executes
-`npm run test:e2e` with `OC_FLEET_UI_ISOLATION=vm`, copies evidence to
-`artifacts/ui-vm/<run-id>/`, and destroys the guest. To run one surface while
+The runner validates local selected-VM policy, acquires the per-VM run lock,
+prepares its durable audit log, hardens and verifies the selected assigned VM,
+runs `npm ci`, executes `npm run test:e2e` with `OC_FLEET_UI_ISOLATION=vm`,
+copies evidence to `artifacts/ui-vm/<run-id>/`, and restores the VM's initial
+power state. To run one surface while
 iterating, start the runner with `--keep` and use the guest shell; the following
 commands are guest-only because they launch a browser or terminal UI:
 
@@ -1655,7 +1709,7 @@ The gate is proven against seeded regression fixtures:
 ### Running the visual gate and updating baselines
 
 Run the visual/layout regression gate from the repository root through the
-disposable VM runner:
+selected-VM isolated runner:
 
 ```sh
 python3 scripts/run_ui_tests_vm.py --suite visual
