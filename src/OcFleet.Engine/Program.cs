@@ -99,93 +99,101 @@ internal sealed class EngineHost(
                 using (request)
                 {
                     var id = ReadId(request.RootElement);
-                    OperationContext? operation = null;
-                    string? method = null;
-                    string? logMethod = null;
-                    var kind = EngineDispatchKind.Command;
-                    var dispatchStarted = Stopwatch.GetTimestamp();
-                    try
+                    if (IsLogIngestRequest(request.RootElement))
                     {
-                        var correlationId = ReadCorrelationId(request.RootElement);
-                        method = RequiredString(request.RootElement, "method");
-                        logMethod = method;
-                        var parameters = request.RootElement.TryGetProperty("params", out var value)
-                            ? value
-                            : default;
-                        var dispatchClass = EngineMethods.ClassifyRequest(method, parameters);
-                        kind = dispatchClass.Kind;
-                        logMethod = dispatchClass.Method;
-                        var requestRoot = ResolveRequestRoot(paths, request.RootElement, parameters, defaultRoot);
-                        var loggingParameters = EngineMethods.LoggingParameters(method, parameters);
-                        operation = logging.Log.NewOperation(
-                            correlationId,
-                            requestRoot,
-                            EngineMethods.TaskIdentifier(logMethod, loggingParameters),
-                            EngineMethods.SessionIdentifier(method, parameters, loggingParameters));
-                        var engine = EngineFor(enginesByRoot, engines, requestRoot);
-                        var result = engine.Dispatch(method, parameters);
-                        RecordDispatch(
-                            logging,
-                            operation,
-                            kind,
-                            logMethod,
-                            LogOutcome.Ok,
-                            null,
-                            dispatchStarted);
-                        await WriteAsync(output, new { id, result }).ConfigureAwait(false);
-                    }
-                    catch (FleetException exception)
-                    {
-                        RecordFailure(
-                            logging,
-                            operation ??= logging.Log.NewOperation(),
-                            method,
-                            logMethod,
-                            kind,
-                            exception.Code,
-                            dispatchStarted);
-                        await WriteAsync(
-                            output,
-                            new { id, error = new { message = exception.Message, code = exception.Code } })
+                        await HandleLogIngestAsync(output, id, request.RootElement, defaultRoot)
                             .ConfigureAwait(false);
                     }
-                    catch (JsonException exception)
+                    else
                     {
-                        RecordFailure(
-                            logging,
-                            operation ??= logging.Log.NewOperation(),
-                            method,
-                            logMethod,
-                            kind,
-                            "invalid_request",
-                            dispatchStarted);
-                        await WriteAsync(
-                            output,
-                            new
-                            {
-                                id,
-                                error = new
+                        OperationContext? operation = null;
+                        string? method = null;
+                        string? logMethod = null;
+                        var kind = EngineDispatchKind.Command;
+                        var dispatchStarted = Stopwatch.GetTimestamp();
+                        try
+                        {
+                            var correlationId = ReadCorrelationId(request.RootElement);
+                            method = RequiredString(request.RootElement, "method");
+                            logMethod = method;
+                            var parameters = request.RootElement.TryGetProperty("params", out var value)
+                                ? value
+                                : default;
+                            var dispatchClass = EngineMethods.ClassifyRequest(method, parameters);
+                            kind = dispatchClass.Kind;
+                            logMethod = dispatchClass.Method;
+                            var requestRoot = ResolveRequestRoot(paths, request.RootElement, parameters, defaultRoot);
+                            var loggingParameters = EngineMethods.LoggingParameters(method, parameters);
+                            operation = logging.Log.NewOperation(
+                                correlationId,
+                                requestRoot,
+                                EngineMethods.TaskIdentifier(logMethod, loggingParameters),
+                                EngineMethods.SessionIdentifier(method, parameters, loggingParameters));
+                            var engine = EngineFor(enginesByRoot, engines, requestRoot);
+                            var result = engine.Dispatch(method, parameters);
+                            RecordDispatch(
+                                logging,
+                                operation,
+                                kind,
+                                logMethod,
+                                LogOutcome.Ok,
+                                null,
+                                dispatchStarted);
+                            await WriteAsync(output, new { id, result }).ConfigureAwait(false);
+                        }
+                        catch (FleetException exception)
+                        {
+                            RecordFailure(
+                                logging,
+                                operation ??= logging.Log.NewOperation(),
+                                method,
+                                logMethod,
+                                kind,
+                                exception.Code,
+                                dispatchStarted);
+                            await WriteAsync(
+                                output,
+                                new { id, error = new { message = exception.Message, code = exception.Code } })
+                                .ConfigureAwait(false);
+                        }
+                        catch (JsonException exception)
+                        {
+                            RecordFailure(
+                                logging,
+                                operation ??= logging.Log.NewOperation(),
+                                method,
+                                logMethod,
+                                kind,
+                                "invalid_request",
+                                dispatchStarted);
+                            await WriteAsync(
+                                output,
+                                new
                                 {
-                                    message = $"invalid request: {exception.Message}",
-                                    code = "invalid_request",
-                                },
-                            })
-                            .ConfigureAwait(false);
-                    }
-                    catch (Exception exception)
-                    {
-                        RecordFailure(
-                            logging,
-                            operation ??= logging.Log.NewOperation(),
-                            method,
-                            logMethod,
-                            kind,
-                            "internal_error",
-                            dispatchStarted);
-                        await WriteAsync(
-                            output,
-                            new { id, error = new { message = exception.Message, code = "engine_error" } })
-                            .ConfigureAwait(false);
+                                    id,
+                                    error = new
+                                    {
+                                        message = $"invalid request: {exception.Message}",
+                                        code = "invalid_request",
+                                    },
+                                })
+                                .ConfigureAwait(false);
+                        }
+                        catch (Exception exception)
+                        {
+                            RecordFailure(
+                                logging,
+                                operation ??= logging.Log.NewOperation(),
+                                method,
+                                logMethod,
+                                kind,
+                                "internal_error",
+                                dispatchStarted);
+                            await WriteAsync(
+                                output,
+                                new { id, error = new { message = exception.Message, code = "engine_error" } })
+                                .ConfigureAwait(false);
+                        }
                     }
                 }
 
@@ -259,6 +267,40 @@ internal sealed class EngineHost(
         if (kind == EngineDispatchKind.Command)
         {
             logging.Log.UserAction(operation, method, outcome);
+        }
+    }
+
+    private static bool IsLogIngestRequest(JsonElement request) =>
+        request.TryGetProperty("method", out var method)
+        && method.ValueKind == JsonValueKind.String
+        && string.Equals(method.GetString(), "log_ingest", StringComparison.Ordinal);
+
+    private async Task HandleLogIngestAsync(
+        Stream output,
+        string? id,
+        JsonElement request,
+        string defaultRoot)
+    {
+        try
+        {
+            var parameters = request.TryGetProperty("params", out var value) ? value : default;
+            var requestRoot = ResolveRequestRoot(paths, request, parameters, defaultRoot);
+            var acknowledgment = logging.Ingest(parameters, requestRoot);
+            await WriteAsync(output, new { id, result = acknowledgment }).ConfigureAwait(false);
+        }
+        catch (FleetException exception)
+        {
+            await WriteAsync(
+                output,
+                new { id, error = new { message = exception.Message, code = exception.Code } })
+                .ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            await WriteAsync(
+                output,
+                new { id, error = new { message = exception.Message, code = "engine_error" } })
+                .ConfigureAwait(false);
         }
     }
 
@@ -590,6 +632,7 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
             initialized = ports.Paths.HasBoard(_root),
             version = EngineVersion,
             protocol = EngineProtocol,
+            capabilities = new[] { "log_ingest" },
         },
         "init" => Init(parameters),
         "status" => Status(parameters),

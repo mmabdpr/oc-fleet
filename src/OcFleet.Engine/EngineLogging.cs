@@ -1,6 +1,7 @@
 using System.Collections.Frozen;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using OcFleet.Core;
 using OcFleet.Core.Logging;
 using OcFleet.Diagnostics;
@@ -242,7 +243,31 @@ internal interface IEngineLogging
     /// <summary>Reports drop totals collected since the previous report.</summary>
     void ReportDrops();
 
+    /// <summary>
+    /// Validates and admits one bounded ingress batch through the write-only
+    /// ingress port. Returns counters only; no client payload is echoed.
+    /// </summary>
+    EngineLogIngressResult Ingest(JsonElement parameters, string workspaceRoot);
+
     ValueTask StopAsync(int protocol, TimeSpan uptime);
+}
+
+/// <summary>Counters-only acknowledgment for one ingress batch.</summary>
+internal sealed record EngineLogIngressResult(
+    int Accepted,
+    int Filtered,
+    int Dropped,
+    bool Stored,
+    string MinLevel);
+
+/// <summary>
+/// Write-only engine ingress port. It is the single engine-owned holder of the
+/// write and reference-hashing ports for external log ingestion; handlers and
+/// query paths never receive this port.
+/// </summary>
+internal interface IEngineLogIngress
+{
+    EngineLogIngressResult Ingest(JsonElement parameters, string workspaceRoot);
 }
 
 /// <summary>
@@ -591,7 +616,430 @@ internal sealed class NullEngineLogging : IEngineLogging
     {
     }
 
+    public EngineLogIngressResult Ingest(JsonElement parameters, string workspaceRoot) =>
+        new(
+            Accepted: 0,
+            Filtered: 0,
+            Dropped: 0,
+            Stored: false,
+            MinLevel: "debug");
+
     public ValueTask StopAsync(int protocol, TimeSpan uptime) => ValueTask.CompletedTask;
+}
+
+/// <summary>
+/// Validates a closed bounded ingress batch and admits each cataloged record
+/// through the owned write port at most once. The engine stamps process,
+/// instance, build, timestamp, and sequence; the request only supplies its
+/// closed origin, validated raw references, and client tracing fields.
+/// </summary>
+internal sealed class EngineLogIngress : IEngineLogIngress
+{
+    private static readonly FrozenSet<string> RequestFields = new[]
+    {
+        "root",
+        "origin",
+        "records",
+    }.ToFrozenSet(StringComparer.Ordinal);
+
+    private static readonly FrozenSet<string> RecordFields = new[]
+    {
+        "event",
+        "level",
+        "outcome",
+        "dur_us",
+        "corr",
+        "span",
+        "parent",
+        "task",
+        "session",
+        "attrs",
+    }.ToFrozenSet(StringComparer.Ordinal);
+
+    private static readonly FrozenDictionary<string, LogLevel> Levels = Enum.GetValues<LogLevel>()
+        .ToFrozenDictionary(level => LevelText(level), level => level, StringComparer.Ordinal);
+
+    private static readonly FrozenDictionary<string, LogOutcome> Outcomes = Enum.GetValues<LogOutcome>()
+        .ToFrozenDictionary(
+            outcome => JsonNamingPolicy.SnakeCaseLower.ConvertName(outcome.ToString()),
+            outcome => outcome,
+            StringComparer.Ordinal);
+
+    private static readonly Regex TaskPattern = new(
+        @"\A[A-Za-z0-9._-]{1,32}\z",
+        RegexOptions.CultureInvariant);
+
+    private static readonly Regex SessionPattern = new(
+        @"\A[A-Za-z0-9._:-]{1,64}\z",
+        RegexOptions.CultureInvariant);
+
+    private readonly ILogWrite write;
+    private readonly ILogRefHasher refHasher;
+    private readonly LogCatalog catalog;
+    private readonly bool stored;
+
+    internal EngineLogIngress(
+        ILogWrite write,
+        ILogRefHasher refHasher,
+        LogCatalog catalog,
+        ILogSink sink)
+    {
+        ArgumentNullException.ThrowIfNull(write);
+        ArgumentNullException.ThrowIfNull(refHasher);
+        ArgumentNullException.ThrowIfNull(catalog);
+        ArgumentNullException.ThrowIfNull(sink);
+        this.write = write;
+        this.refHasher = refHasher;
+        this.catalog = catalog;
+        stored = sink is not NullLogSink;
+    }
+
+    public EngineLogIngressResult Ingest(JsonElement parameters, string workspaceRoot)
+    {
+        ValidateBatch(parameters);
+        var origin = RequiredOrigin(parameters);
+        var records = parameters.GetProperty("records");
+        var accepted = 0;
+        var filtered = 0;
+        var dropped = 0;
+        foreach (var record in records.EnumerateArray())
+        {
+            var admission = Admit(record, origin, workspaceRoot);
+            if (admission == LogAdmission.Accepted)
+            {
+                accepted++;
+            }
+            else if (admission == LogAdmission.Filtered)
+            {
+                filtered++;
+            }
+            else
+            {
+                dropped++;
+            }
+        }
+
+        return new EngineLogIngressResult(accepted, filtered, dropped, stored, MinimumLevel());
+    }
+
+    private static void ValidateBatch(JsonElement parameters)
+    {
+        if (parameters.ValueKind != JsonValueKind.Object)
+        {
+            throw Invalid("log_ingest parameters must be a JSON object");
+        }
+
+        if (Encoding.UTF8.GetByteCount(parameters.GetRawText()) > LogLimits.PayloadMaxBytes)
+        {
+            throw Invalid("log_ingest payload exceeds the 65532 byte limit");
+        }
+
+        if (!HasOnlyAllowedFields(parameters, RequestFields))
+        {
+            throw Invalid("log_ingest parameters contain unknown or duplicate fields");
+        }
+
+        if (parameters.TryGetProperty("root", out var root) && root.ValueKind != JsonValueKind.String)
+        {
+            throw Invalid("log_ingest root must be a string");
+        }
+
+        if (!parameters.TryGetProperty("records", out var records)
+            || records.ValueKind != JsonValueKind.Array)
+        {
+            throw Invalid("log_ingest records must be an array");
+        }
+
+        if (records.GetArrayLength() > LogLimits.BatchMaxRecords)
+        {
+            throw Invalid("log_ingest accepts at most 64 records");
+        }
+    }
+
+    private static string RequiredOrigin(JsonElement parameters)
+    {
+        if (!parameters.TryGetProperty("origin", out var origin)
+            || origin.ValueKind != JsonValueKind.String)
+        {
+            throw Invalid("log_ingest origin must be a string");
+        }
+
+        var value = origin.GetString()!;
+        if (value is not ("plugin" or "gui" or "tui"))
+        {
+            throw Invalid("log_ingest origin must be plugin, gui, or tui");
+        }
+
+        return value;
+    }
+
+    private LogAdmission Admit(JsonElement record, string origin, string workspaceRoot)
+    {
+        if (record.ValueKind != JsonValueKind.Object
+            || Encoding.UTF8.GetByteCount(record.GetRawText()) > LogLimits.RecordMaxBytes)
+        {
+            return LogAdmission.Dropped;
+        }
+
+        if (!TryReadRecord(
+                record,
+                origin,
+                out var spec,
+                out var correlationId,
+                out var spanId,
+                out var parentSpanId,
+                out var task,
+                out var session))
+        {
+            return LogAdmission.Dropped;
+        }
+
+        var context = LogCorrelation.FromIngress(
+            correlationId,
+            spanId,
+            parentSpanId,
+            refHasher.Hash(LogRefKind.Workspace, workspaceRoot),
+            HashRaw(LogRefKind.Task, task),
+            HashRaw(LogRefKind.Session, session));
+        return write.TryEmit(spec!, context);
+    }
+
+    private string? HashRaw(LogRefKind kind, string? raw) =>
+        raw is null ? null : refHasher.Hash(kind, raw);
+
+    private bool TryReadRecord(
+        JsonElement record,
+        string origin,
+        out LogEventSpec? spec,
+        out string? correlationId,
+        out string? spanId,
+        out string? parentSpanId,
+        out string? task,
+        out string? session)
+    {
+        spec = null;
+        correlationId = ReadTraceField(record, "corr");
+        spanId = ReadTraceField(record, "span");
+        parentSpanId = ReadTraceField(record, "parent");
+        task = null;
+        session = null;
+        if (!HasOnlyAllowedFields(record, RecordFields))
+        {
+            return false;
+        }
+
+        if (!record.TryGetProperty("event", out var eventValue)
+            || eventValue.ValueKind != JsonValueKind.String)
+        {
+            return false;
+        }
+
+        var code = eventValue.GetString()!;
+        if (!catalog.TryGet(code, out var definition))
+        {
+            return false;
+        }
+
+        if (!record.TryGetProperty("attrs", out var attrs)
+            || attrs.ValueKind != JsonValueKind.Object)
+        {
+            return false;
+        }
+
+        if (!TryReadFields(attrs, origin, out var fields)
+            || !definition.AcceptsFields(fields))
+        {
+            return false;
+        }
+
+        if (!TryReadLevel(record, definition.DefaultLevel, out var level)
+            || !TryReadOutcome(record, definition, out var outcome)
+            || !TryReadDuration(record, out var duration)
+            || !TryReadRawId(record, "task", TaskPattern, out task)
+            || !TryReadRawId(record, "session", SessionPattern, out session))
+        {
+            return false;
+        }
+
+        spec = new LogEventSpec(code, level, outcome, duration, attempt: 1, errorCode: null, fields: fields);
+        return true;
+    }
+
+    private static string? ReadTraceField(JsonElement record, string name)
+    {
+        if (!record.TryGetProperty(name, out var value))
+        {
+            return null;
+        }
+
+        return value.ValueKind == JsonValueKind.String ? value.GetString() : string.Empty;
+    }
+
+    private static bool TryReadFields(JsonElement attrs, string origin, out LogFields fields)
+    {
+        fields = LogFields.Empty;
+        var pairs = new List<KeyValuePair<string, LogValue>>();
+        foreach (var property in attrs.EnumerateObject())
+        {
+            if (string.Equals(property.Name, "origin", StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            var value = ReadValue(property.Value);
+            if (value is null)
+            {
+                return false;
+            }
+
+            pairs.Add(new KeyValuePair<string, LogValue>(property.Name, value));
+        }
+
+        pairs.Add(new KeyValuePair<string, LogValue>("origin", LogValue.FromText(origin)));
+        try
+        {
+            fields = new LogFields(pairs);
+            return true;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    private static LogValue? ReadValue(JsonElement value)
+    {
+        return value.ValueKind switch
+        {
+            JsonValueKind.Number when value.TryGetInt64(out var number) => LogValue.FromInteger(number),
+            JsonValueKind.Number => null,
+            JsonValueKind.String => ReadText(value.GetString()!),
+            JsonValueKind.True => LogValue.FromBoolean(true),
+            JsonValueKind.False => LogValue.FromBoolean(false),
+            _ => null,
+        };
+    }
+
+    private static LogValue? ReadText(string text) =>
+        text.Length > LogLimits.TextMaxLength ? null : LogValue.FromText(text);
+
+    private static bool TryReadLevel(JsonElement record, LogLevel defaultLevel, out LogLevel level)
+    {
+        level = defaultLevel;
+        if (!record.TryGetProperty("level", out var value))
+        {
+            return true;
+        }
+
+        if (value.ValueKind != JsonValueKind.String
+            || !Levels.TryGetValue(value.GetString()!, out var parsed))
+        {
+            return false;
+        }
+
+        level = parsed;
+        return true;
+    }
+
+    private static bool TryReadOutcome(
+        JsonElement record,
+        LogEventDefinition definition,
+        out LogOutcome? outcome)
+    {
+        outcome = null;
+        if (!record.TryGetProperty("outcome", out var value))
+        {
+            return true;
+        }
+
+        if (value.ValueKind != JsonValueKind.String
+            || !Outcomes.TryGetValue(value.GetString()!, out var parsed)
+            || !definition.AllowsOutcome(parsed))
+        {
+            return false;
+        }
+
+        outcome = parsed;
+        return true;
+    }
+
+    private static bool TryReadDuration(JsonElement record, out long? duration)
+    {
+        duration = null;
+        if (!record.TryGetProperty("dur_us", out var value))
+        {
+            return true;
+        }
+
+        if (value.ValueKind != JsonValueKind.Number
+            || !value.TryGetInt64(out var parsed)
+            || parsed < 0)
+        {
+            return false;
+        }
+
+        duration = parsed;
+        return true;
+    }
+
+    private static bool TryReadRawId(
+        JsonElement record,
+        string name,
+        Regex pattern,
+        out string? identifier)
+    {
+        identifier = null;
+        if (!record.TryGetProperty(name, out var value))
+        {
+            return true;
+        }
+
+        if (value.ValueKind != JsonValueKind.String)
+        {
+            return false;
+        }
+
+        var raw = value.GetString()!;
+        if (!pattern.IsMatch(raw))
+        {
+            return false;
+        }
+
+        identifier = raw;
+        return true;
+    }
+
+    private static bool HasOnlyAllowedFields(JsonElement element, FrozenSet<string> allowed)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var property in element.EnumerateObject())
+        {
+            if (!allowed.Contains(property.Name) || !seen.Add(property.Name))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private string MinimumLevel()
+    {
+        foreach (var level in Enum.GetValues<LogLevel>())
+        {
+            if (write.IsEnabled(level))
+            {
+                return LevelText(level);
+            }
+        }
+
+        return LevelText(LogLevel.Fatal);
+    }
+
+    private static string LevelText(LogLevel level) =>
+        JsonNamingPolicy.SnakeCaseLower.ConvertName(level.ToString());
+
+    private static FleetException Invalid(string message) => new(message, "invalid_params");
 }
 
 /// <summary>
@@ -610,6 +1058,10 @@ internal sealed record EngineLoggingBackend(
     string? FallbackReason)
 {
     public ILogRefHasher RefHasher { get; init; } = new MissingLogRefHasher();
+
+    public LogCatalog Catalog { get; init; } = LogCatalog.CreateCore();
+
+    public ILogSink Sink { get; init; } = new NullLogSink();
 }
 
 /// <summary>
@@ -624,6 +1076,7 @@ internal sealed class EngineLoggingRuntime : IEngineLogging
     private readonly Func<ILogStoreLayout, EngineLoggingBackend> open;
     private LogPipeline? pipeline;
     private EngineLog? engineLog;
+    private EngineLogIngress? ingress;
     private IDisposable? store;
 
     internal EngineLoggingRuntime(ILogStoreLayout layout)
@@ -661,6 +1114,13 @@ internal sealed class EngineLoggingRuntime : IEngineLogging
         engineLog.ReportDrops(pipeline!.Stats().Drops);
     }
 
+    public EngineLogIngressResult Ingest(JsonElement parameters, string workspaceRoot)
+    {
+        var activeIngress = ingress
+            ?? throw new InvalidOperationException("engine logging has not started");
+        return activeIngress.Ingest(parameters, workspaceRoot);
+    }
+
     public async ValueTask StartAsync(int protocol)
     {
         if (pipeline is not null)
@@ -673,6 +1133,7 @@ internal sealed class EngineLoggingRuntime : IEngineLogging
         store = backend.Store;
         FallbackReason = backend.FallbackReason;
         engineLog = new EngineLog(pipeline, backend.RefHasher);
+        ingress = new EngineLogIngress(pipeline, backend.RefHasher, backend.Catalog, backend.Sink);
         engineLog.PipelineStarted();
         await FlushQuietlyAsync(pipeline).ConfigureAwait(false);
         engineLog.HostStarted(protocol);
@@ -699,6 +1160,7 @@ internal sealed class EngineLoggingRuntime : IEngineLogging
         store?.Dispose();
         pipeline = null;
         engineLog = null;
+        ingress = null;
         store = null;
         FallbackReason = null;
     }
@@ -771,6 +1233,8 @@ internal static class EngineLoggingComposition
         return new EngineLoggingBackend(pipeline, store, fallbackReason)
         {
             RefHasher = refHasher,
+            Catalog = catalog,
+            Sink = sink,
         };
     }
 

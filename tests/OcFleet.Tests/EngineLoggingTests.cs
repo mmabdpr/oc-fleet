@@ -1200,6 +1200,127 @@ public sealed class EngineLoggingTests
         Assert.Equal("unexpected", exception.Message);
     }
 
+    // Test kind: state-based unit test. The null logging facade accepts an
+    // ingress batch with zero counters and reports not stored.
+    [Fact]
+    public void NullEngineLoggingIngestReturnsEmptyNotStoredAcknowledgment()
+    {
+        // Arrange
+        var logging = new NullEngineLogging();
+        using var document = JsonDocument.Parse("{\"origin\":\"plugin\",\"records\":[]}");
+
+        // Act
+        var result = logging.Ingest(document.RootElement, "/workspace");
+
+        // Assert
+        Assert.Equal(0, result.Accepted);
+        Assert.Equal(0, result.Filtered);
+        Assert.Equal(0, result.Dropped);
+        Assert.False(result.Stored);
+        Assert.Equal("debug", result.MinLevel);
+    }
+
+    // Test kind: state-based unit test. Ingest before the runtime starts is
+    // rejected like every other runtime access.
+    [Fact]
+    public void RuntimeIngestRejectsAnUnstartedRuntime()
+    {
+        // Arrange
+        var runtime = new EngineLoggingRuntime(
+            new LogStoreLayout("engine-runtime-ingest-before-start"),
+            _ => Backend(new TestLogSink()));
+        using var document = JsonDocument.Parse("{\"origin\":\"plugin\",\"records\":[]}");
+
+        // Act
+        var exception = Assert.Throws<InvalidOperationException>(
+            () => runtime.Ingest(document.RootElement, "/workspace"));
+
+        // Assert
+        Assert.Equal("engine logging has not started", exception.Message);
+    }
+
+    // Test kind: collaboration test. The runtime routes ingress through the
+    // engine pipeline, stamping engine-owned record fields and hashed refs
+    // with no dispatch, user-action, or rejection self-events.
+    [Fact]
+    public async Task RuntimeIngestStampsRecordsAndUsesBackendHasherAndCatalog()
+    {
+        // Arrange
+        var sink = new TestLogSink();
+        var options = new LogPipelineOptions
+        {
+            Instance = LogPipelineOptions.NewInstanceId(),
+            Build = "0.8.1",
+            Process = LogProcess.Engine,
+            MinimumLevel = LogLevel.Debug,
+        };
+        var hasher = new RecordingLogRefHasher();
+        var runtime = new EngineLoggingRuntime(
+            new LogStoreLayout("engine-runtime-ingest"),
+            _ => Backend(sink, options: options) with { RefHasher = hasher });
+        await runtime.StartAsync(12);
+        EngineLogIngressResult result;
+        try
+        {
+            using var document = JsonDocument.Parse(
+                $$"""
+                {
+                  "root": "/repo",
+                  "origin": "gui",
+                  "records": [
+                    {
+                      "event": "plugin.rpc.call",
+                      "corr": "0123456789abcdef0123456789abcdef",
+                      "span": "0123456789abcdef",
+                      "parent": "fedcba9876543210",
+                      "task": "raw-task-id",
+                      "session": "raw-session-id",
+                      "attrs": { "method": "fleet.status" }
+                    }
+                  ]
+                }
+                """);
+
+            // Act
+            result = runtime.Ingest(document.RootElement, "/repo/root");
+        }
+        finally
+        {
+            await runtime.StopAsync(12, TimeSpan.Zero);
+        }
+
+        // Assert
+        Assert.Equal(1, result.Accepted);
+        Assert.Equal(0, result.Filtered);
+        Assert.Equal(0, result.Dropped);
+        Assert.True(result.Stored);
+        Assert.Equal("debug", result.MinLevel);
+        var records = sink.Snapshot();
+        var record = Assert.Single(records, item => item.Event == "plugin.rpc.call");
+        Assert.Equal(LogProcess.Engine, record.Process);
+        Assert.Equal(options.Instance, record.Instance);
+        Assert.Equal("0.8.1", record.Build);
+        Assert.Equal(LoggingFixtures.Timestamp, record.Timestamp);
+        Assert.True(record.Sequence >= 1);
+        Assert.Equal(LogSubsystem.Rpc, record.Subsystem);
+        Assert.Equal(LogLevel.Info, record.Level);
+        Assert.Equal("gui", record.Attributes.Values["origin"].Text);
+        Assert.Equal("fleet.status", record.Attributes.Values["method"].Text);
+        Assert.Equal("0123456789abcdef0123456789abcdef", record.CorrelationId);
+        Assert.Equal("0123456789abcdef", record.SpanId);
+        Assert.Equal("fedcba9876543210", record.ParentSpanId);
+        Assert.Equal("11111111111111111111111111111111", record.WorkspaceRef);
+        Assert.Equal("22222222222222222222222222222222", record.TaskRef);
+        Assert.Equal("33333333333333333333333333333333", record.SessionRef);
+        var serialized = LogRecordJson.SerializeToString(record);
+        Assert.DoesNotContain("raw-task-id", serialized, StringComparison.Ordinal);
+        Assert.DoesNotContain("raw-session-id", serialized, StringComparison.Ordinal);
+        Assert.DoesNotContain("/repo/root", serialized, StringComparison.Ordinal);
+        Assert.DoesNotContain(records, item => item.Event == "engine.command.dispatch");
+        Assert.DoesNotContain(records, item => item.Event == "engine.user.action");
+        Assert.DoesNotContain(records, item => item.Event == "engine.request.rejected");
+    }
+
     // Test kind: collaboration test. The composition root rejects an empty
     // layout before touching the file system.
     [Fact]
@@ -1217,7 +1338,8 @@ public sealed class EngineLoggingTests
         TestLogSink sink,
         IDisposable? store = null,
         string? fallbackReason = null,
-        LogPipelineOptions? options = null)
+        LogPipelineOptions? options = null,
+        LogCatalog? catalog = null)
     {
         var pipeline = LoggingComposition.CreatePipeline(
             options ?? new LogPipelineOptions
@@ -1228,7 +1350,11 @@ public sealed class EngineLoggingTests
             },
             sink,
             TestClocks.Fixed(LoggingFixtures.Timestamp));
-        return new EngineLoggingBackend(pipeline, store, fallbackReason);
+        return new EngineLoggingBackend(pipeline, store, fallbackReason)
+        {
+            Sink = sink,
+            Catalog = catalog ?? LogCatalog.CreateCore(),
+        };
     }
 
     private static LogFields ProtocolFields() =>

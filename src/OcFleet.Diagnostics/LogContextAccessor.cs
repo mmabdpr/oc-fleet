@@ -81,4 +81,33 @@ public static class LogCorrelation
             parent.TaskRef,
             parent.SessionRef);
     }
+
+    /// <summary>
+    /// Builds the context for an ingested record from optional client trace
+    /// fields and already-hashed references. Missing or invalid trace fields
+    /// start a fresh root with the same references.
+    /// </summary>
+    public static OperationContext FromIngress(
+        string? correlationId,
+        string? spanId,
+        string? parentSpanId = null,
+        string? workspaceRef = null,
+        string? taskRef = null,
+        string? sessionRef = null)
+    {
+        try
+        {
+            return new OperationContext(
+                correlationId ?? string.Empty,
+                spanId ?? string.Empty,
+                parentSpanId,
+                workspaceRef,
+                taskRef,
+                sessionRef);
+        }
+        catch (ArgumentException)
+        {
+            return NewRoot(workspaceRef, taskRef, sessionRef);
+        }
+    }
 }

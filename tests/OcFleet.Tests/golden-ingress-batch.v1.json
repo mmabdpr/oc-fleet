@@ -1,0 +1,89 @@
+{
+  "schema_version": 1,
+  "batches": [
+    {
+      "root": "workspace",
+      "origin": "plugin",
+      "records": [
+        {
+          "event": "plugin.rpc.call",
+          "level": "info",
+          "outcome": "ok",
+          "dur_us": 123,
+          "corr": "0123456789abcdef0123456789abcdef",
+          "span": "0123456789abcdef",
+          "parent": "fedcba9876543210",
+          "task": "task-1",
+          "session": "session:1",
+          "attrs": {
+            "method": "fleet.status"
+          }
+        },
+        {
+          "event": "plugin.engine.lifecycle",
+          "attrs": {
+            "action": "spawn"
+          }
+        },
+        {
+          "event": "plugin.tick",
+          "attrs": {
+            "action": "tick"
+          }
+        },
+        {
+          "event": "plugin.port.call",
+          "level": "trace",
+          "attrs": {
+            "port": "engine",
+            "method": "call"
+          }
+        },
+        {
+          "event": "logging.ingress.dropped",
+          "attrs": {
+            "reason": "queue_full",
+            "count": 2
+          }
+        }
+      ]
+    },
+    {
+      "root": "workspace",
+      "origin": "gui",
+      "records": [
+        {
+          "event": "ui.action.invoke",
+          "attrs": {
+            "action": "claim"
+          }
+        },
+        {
+          "event": "ui.view.open",
+          "attrs": {
+            "view": "board"
+          }
+        },
+        {
+          "event": "ui.error",
+          "attrs": {
+            "operation": "claim",
+            "code": "fleet_error"
+          }
+        }
+      ]
+    },
+    {
+      "root": "workspace",
+      "origin": "tui",
+      "records": [
+        {
+          "event": "ui.view.open",
+          "attrs": {
+            "view": "board"
+          }
+        }
+      ]
+    }
+  ]
+}

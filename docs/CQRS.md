@@ -65,32 +65,57 @@ queue lock. The collector side depends on the owned `ILogSink` port. Concrete
 queue, pipeline, and redaction adapters are wired only at the logging
 composition root in `OcFleet.Diagnostics`.
 
-A command or query handler must not take `ILogWrite`, `ILogSink`, or
-`ILogQueue`. Logging records are emitted by the producer pipeline through the
-owned `ILogWrite` port; a handler is not a logging producer, and handing it a
-logging port would let it emit outside its own command or query path. The
-collector ports `ILogSink` and `ILogQueue` remain owner-only as well. The
-architecture guardrail rejects any handler that depends on a logging port and
-pins `LogPipeline`, `NullLogSink`, `JsonlSegmentSink`, and `EngineLog` to the
-separate logging-producer rule.
+A command or query handler must not take `ILogWrite`, `ILogSink`,
+`ILogQueue`, `ILogMaintenance`, `ILogRefHasher`, `IEngineLog`, or
+`IEngineLogIngress`. Logging records are emitted by the producer pipeline
+through the owned `ILogWrite` port; a handler is not a logging producer, and
+handing it a logging port would let it emit outside its own command or query
+path. The collector ports `ILogSink` and `ILogQueue` remain owner-only as well.
+The architecture guardrail rejects any handler that depends on a logging port
+and pins `LogPipeline`, `NullLogSink`, `JsonlSegmentSink`, `EngineLog`, and
+`EngineLogIngress` to the separate logging-producer rule.
+
+`IEngineLogIngress` is the engine-owned write-only ingress port for external
+log batches. It is the single engine holder of both `ILogWrite` and
+`ILogRefHasher` for ingestion: `IEngineLogging.Ingest` delegates to it, it
+validates a closed bounded request and records against the catalog, hashes raw
+workspace/task/session references through `ILogRefHasher`, and calls
+`ILogWrite.TryEmit` at most once per record. Query paths and handlers never
+receive the ingress port, `ILogWrite`, or `ILogRefHasher`; `ILogQuery` remains
+read-only.
 
 #### Engine host composition root
 
-The engine host is the observation point for engine requests. `EngineHost`
-takes an engine-owned `IEngineLogging` facade, not `ILogWrite`, `ILogSink`,
-`ILogQueue`, or `ILogMaintenance`; the runtime behind the facade owns the one
-pipeline and the JSONL store and is built by `Composition.CreateHost`. The
-`EngineLog` adapter is the logging producer: it converts host lifecycle,
-dispatch outcome, rejection, fallback, and drop accounting into cataloged
-`LogEventSpec` records through `ILogWrite`.
+`EngineHost` takes an engine-owned `IEngineLogging` facade, not `ILogWrite`,
+`ILogSink`, `ILogQueue`, `ILogRefHasher`, `IEngineLogIngress`, or
+`ILogMaintenance`; the runtime behind the facade owns the one pipeline and the
+JSONL store and is built by `Composition.CreateHost`. The `EngineLog` adapter
+is the logging producer: it converts host lifecycle, dispatch outcome,
+rejection, fallback, and drop accounting into cataloged `LogEventSpec` records
+through `ILogWrite`.
 
-The guardrail classifies `IEngineLog` as a logging write port. A query or
-command handler that takes `IEngineLog` is rejected exactly like one that takes
-`ILogWrite`, and the engine host composition root is checked separately: it may
-take `IEngineLogging` but never a terminal logging port (`ILogWrite`, `ILogSink`,
-`ILogMaintenance`, `ILogQueue`, `ILogSegmentReader`, `ILogQuery`, or
-`IEngineLog`). `EngineLog` is pinned as a logging producer, so it can reach only
-owned logging ports and the ambient clock.
+The write-only `log_ingest` command is handled by the host request loop before
+request dispatch classification, so it never reaches `FleetEngine.Dispatch`
+and never emits dispatch, user-action, or rejection records of its own. It
+returns counters only, validates the closed bounded batch against the catalog,
+stamps engine-owned record fields, and emits records through the engine-owned
+`IEngineLogIngress` behind `IEngineLogging.Ingest`; that port is the single
+holder of `ILogWrite` and `ILogRefHasher` for ingress. `log_ingest` is not a
+query method, and `ping` advertises it additively in its capabilities list
+while the engine protocol stays at version 12. A second engine that cannot
+acquire the store writer lease keeps its no-op sink, so its ingress reports
+`stored: false` and drops records without forwarding or opening a second
+writer.
+
+The guardrail classifies `IEngineLog` and `IEngineLogIngress` as logging write
+ports and `ILogRefHasher` as a logging port. A query or command handler that
+takes any of them is rejected exactly like one that takes `ILogWrite`, and the
+engine host composition root is checked separately: it may take `IEngineLogging`
+but never a terminal logging port (`ILogWrite`, `ILogSink`, `ILogMaintenance`,
+`ILogQueue`, `ILogSegmentReader`, `ILogQuery`, `ILogRefHasher`, `IEngineLog`,
+or `IEngineLogIngress`). `EngineLog` and `EngineLogIngress` are pinned as
+logging producers, so they can reach only owned logging ports and the ambient
+clock.
 
 `EngineHost` reads requests and dispatches them, then labels each call as a
 query or command and writes only the outcome. The generic `tool` wrapper is
@@ -226,6 +251,8 @@ production assemblies:
 1. Every query handler's constructor dependencies must be query ports.
 2. Every command handler must have at least one command port and may add only
    command or coordination ports; a logging port fails the handler rule.
+   Logging ports include `ILogWrite`, `ILogSink`, `ILogMaintenance`, `ILogQueue`,
+   `ILogRedactor`, `ILogRefHasher`, `IEngineLog`, and `IEngineLogIngress`.
 3. The handler set and the coordination-port consumers are pinned. A production
    type is guardrail-relevant when its name ends in `CommandHandler` or
    `QueryHandler`, or when its constructor takes a query, command, or
@@ -241,6 +268,9 @@ production assemblies:
 4. Every catalog port must be implemented by a concrete production type: the
    port interface itself and an abstract class do not count, so the catalog
    cannot become a list of dead types.
+5. Composition roots are checked separately: the engine host may take the
+   `IEngineLogging` facade but never a terminal logging port, including
+   `IEngineLogIngress` and `ILogRefHasher`.
 
 The dependency rule is behavior-based, not a naming convention. It inspects the
 actual constructor dependency graph, and the deliberate probe types run through
