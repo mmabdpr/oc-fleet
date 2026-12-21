@@ -6,11 +6,12 @@ namespace OcFleet.Diagnostics.LogStorage;
 
 /// <summary>
 /// Read-only query adapter over the segmented JSONL store. It reads
-/// <c>positions.state</c> before any segment metadata, merges segments by
-/// durable position, and never emits, creates storage, starts a collector,
-/// repairs, prunes, or touches the board store. A missing store is an empty
-/// available page; a retired epoch, a cursor below the retention floor, or a
-/// cursor above the published watermark is expired.
+/// <c>positions.state</c> before listing segments and again after listing,
+/// before any segment metadata, merges segments by durable position, and
+/// never emits, creates storage, starts a collector, repairs, prunes, or
+/// touches the board store. A missing store is an empty available page; a
+/// retired epoch, a cursor below the retention floor, or a cursor above the
+/// published watermark is expired.
 /// </summary>
 public sealed class JsonlLogQuery : ILogQuery
 {
@@ -63,8 +64,13 @@ public sealed class JsonlLogQuery : ILogQuery
 
     private LogPage ReadPageOnce(LogFilter filter, LogCursor? cursor, int pageLimit)
     {
-        var state = reader.ReadState(store);
+        // Read state before listing to preserve the committed-state ordering,
+        // then re-read it after listing so a concurrent retention floor update
+        // that deleted segments before the listing expires the cursor against
+        // the new floor instead of returning Available for a removed position.
+        _ = reader.ReadState(store);
         var segments = reader.List(store);
+        var state = reader.ReadState(store);
         if (state is null)
         {
             if (segments.Count > 0)

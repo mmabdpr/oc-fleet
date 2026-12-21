@@ -3216,6 +3216,69 @@ public sealed class LogStorageSealedGhostRetryTests
 /// <summary>Test kind: bounded dedupe high-water after retention.</summary>
 public sealed class LogStorageDedupeBoundTests
 {
+    // Test kind: state-based unit test. Budget pressure retention deletes an
+    // old sealed instance while admitting a new batch; the provisional dedupe
+    // copy must not restore the pruned instance's high-water after commit.
+    [Fact]
+    public async Task PressureRetentionDoesNotRestoreAProvisionalHighWater()
+    {
+        // Arrange
+        var root = LogStorageFixtures.NewRoot();
+        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        var layout = new LogStoreLayout(root);
+        var first = new JsonlSegmentSink(
+            clock,
+            layout,
+            LogStorageFixtures.Catalog(),
+            new FleetRedactor(),
+            policy: LogStorageFixtures.Policy());
+        JsonlSegmentSink? sink = null;
+        try
+        {
+            await first.AppendBatchAsync(
+                new[] { LogStorageFixtures.Record(1) },
+                CancellationToken.None);
+            clock.Advance(TimeSpan.FromMinutes(6));
+            await first.SealStaleAsync(CancellationToken.None);
+            first.Dispose();
+            clock.Advance(TimeSpan.FromHours(2));
+            var accounted = Directory.GetFiles(layout.SegmentsDirectory)
+                .Sum(path => new FileInfo(path).Length);
+            if (File.Exists(layout.PositionsStatePath))
+            {
+                accounted += new FileInfo(layout.PositionsStatePath).Length;
+            }
+
+            var incomingRecord = LogStorageFixtures.Record(
+                2,
+                instance: LogStorageFixtures.InstanceB);
+            var incoming = LogRecordJson.Serialize(
+                incomingRecord with { ReceiptTimestamp = clock.UtcNow }).Length + 1;
+            sink = new JsonlSegmentSink(
+                clock,
+                layout,
+                LogStorageFixtures.Catalog(),
+                new FleetRedactor(),
+                policy: LogStorageFixtures.Policy(maxAccountedBytes: accounted + incoming - 1));
+
+            // Act
+            await sink.AppendBatchAsync(
+                new[] { incomingRecord },
+                CancellationToken.None);
+
+            // Assert
+            Assert.Equal(0, sink.CommittedSequence(LogStorageFixtures.InstanceA));
+            Assert.Equal(2, sink.CommittedSequence(LogStorageFixtures.InstanceB));
+            Assert.Equal(2, sink.PublishedThrough);
+        }
+        finally
+        {
+            sink?.Dispose();
+            first.Dispose();
+            LogStorageFixtures.DeleteQuietly(root);
+        }
+    }
+
     // Test kind: state-based unit test.
     [Fact]
     public async Task RetentionRemovesTheDedupeHighWaterForDeletedInstances()
