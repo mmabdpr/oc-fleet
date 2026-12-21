@@ -436,10 +436,52 @@ public sealed class EngineQuotaDiagnosticsTests : IDisposable
     }
 
     // Test kind: collaboration test proving the host-owned drain is bounded
-    // while the sink remains stalled and drains all accepted entries once the
-    // sink is released.
+    // while the sink remains stalled.
     [Fact]
-    public async Task DrainReturnsFalseWhileTheSinkIsStalledThenCompletesAfterRelease()
+    public void DrainReturnsFalseWhileTheSinkIsStalled()
+    {
+        // Arrange
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var files = new RecordingFileSystem
+        {
+            BeforeAppendAllText = _ =>
+            {
+                entered.Set();
+                release.Wait();
+            },
+        };
+        var log = new EngineQuotaDiagnosticsLog(files);
+        var plan = new QuotaPlan
+        {
+            GeneratedAt = "2026-12-08T00:00:00Z",
+            ProbeOk = true,
+        };
+        log.Record(_root, new QuotaProbeDiagnostics(plan, 1));
+        if (!entered.Wait(TimeSpan.FromSeconds(5)))
+        {
+            throw new TimeoutException("background diagnostic write did not start");
+        }
+
+        try
+        {
+            // Act
+            var drainedWhileStalled = log.Drain(50);
+
+            // Assert
+            Assert.False(drainedWhileStalled);
+        }
+        finally
+        {
+            release.Set();
+            log.Flush();
+        }
+    }
+
+    // Test kind: collaboration test proving the host-owned drain writes every
+    // accepted entry once the stalled sink is released.
+    [Fact]
+    public void DrainCompletesAfterTheStalledSinkIsReleased()
     {
         // Arrange
         using var entered = new ManualResetEventSlim();
@@ -465,24 +507,15 @@ public sealed class EngineQuotaDiagnosticsTests : IDisposable
             throw new TimeoutException("background diagnostic write did not start");
         }
 
-        try
-        {
-            // Act
-            var drainedWhileStalled = log.Drain(50);
-            release.Set();
-            var drainedAfterRelease = log.Drain(5_000);
+        release.Set();
 
-            // Assert
-            Assert.False(drainedWhileStalled);
-            Assert.True(drainedAfterRelease);
-            var line = Assert.Single(File.ReadAllLines(path));
-            Assert.Contains("\"attempts\":1", line, StringComparison.Ordinal);
-        }
-        finally
-        {
-            release.Set();
-            await Task.Run(log.Flush).WaitAsync(TimeSpan.FromSeconds(5));
-        }
+        // Act
+        var drained = log.Drain(5_000);
+
+        // Assert
+        Assert.True(drained);
+        var line = Assert.Single(File.ReadAllLines(path));
+        Assert.Contains("\"attempts\":1", line, StringComparison.Ordinal);
     }
 
     // Test kind: state-based unit test of Flush with no queued work.

@@ -826,9 +826,11 @@ public sealed class FleetQuotaDiagnosticsRegressionTests
 
     // Test kind: collaboration test driving the real engine host and its
     // tool route with owned console, process, and monotonic-clock fakes for a
-    // stalled first attempt followed by a healthy direct probe. The complete
-    // flushed reply, cache, and diagnostics must arrive within the tool
-    // deadline.
+    // stalled first attempt followed by a healthy direct probe. The normal
+    // plugin stop closes stdin, so the one-line-then-EOF console is the
+    // production lifecycle path. The complete flushed reply, cache, and
+    // diagnostics must arrive within the 45-second quota budget, leaving ample
+    // margin under the plugin client's 600-second default transport deadline.
     [Fact]
     public async Task ColdQuotaToolRouteReturnsHealthyPrimaryWithinDeadlineAndPreservesCacheAndDiagnostics()
     {
@@ -927,8 +929,9 @@ public sealed class FleetQuotaDiagnosticsRegressionTests
     // Test kind: collaboration test driving the real engine host and tool
     // route with owned console, process, and monotonic-clock fakes when both
     // attempts stall at their deadlines with partial timeout diagnostics. The
-    // flushed reply must arrive timely with the exact primary error and
-    // preserve cache and diagnostics.
+    // flushed reply must arrive within the 45-second quota budget (well inside
+    // the plugin client's 600-second transport deadline) with the exact primary
+    // error and preserve cache and diagnostics.
     [Fact]
     public async Task ColdQuotaToolRouteSurfacesTransientPrimaryTimeoutWithinDeadlineAndPreservesDiagnostics()
     {
