@@ -141,12 +141,36 @@ The host records these cataloged events:
 
 Each request starts one correlation context, and every dispatch, rejection, and
 user-action event recorded for that request shares it; lifecycle events use a
-separate process context. The generic `tool` method is a wrapper over the
+separate process context. A request may supply an optional top-level
+`correlation_id` string containing 32 lowercase nonzero hexadecimal
+characters; when present, that value becomes the request correlation id so an
+upstream caller can join its trace to the engine events. An absent, null, or
+blank property receives a fresh 128-bit trace id, and a malformed or all-zero
+value is rejected as `invalid_request` before any engine dispatch. The generic
+`tool` method is a wrapper over the
 `fleet_*` operations: the host resolves `params.name` before labeling the
 request, so a tool-wrapped command still emits a command dispatch and a user
 action under the inner method token, while a tool-wrapped read stays a query
 dispatch. Malformed wrappers stay labeled `tool` and are rejected as invalid
 parameters.
+
+Dispatch, user-action, and rejection records also carry the top-level
+`WorkspaceRef`, `TaskRef`, and `SessionRef` pseudonyms when the request
+identifies a workspace root, a task-scoped method's task id (or `task_id` for
+`assume`, including an unwrapped tool input), or an optional `session`
+parameter. These identifiers are never recorded raw and never become event
+attributes: the engine logging facade hashes them through the owned
+`ILogRefHasher` port. The diagnostics adapter stores a 32-byte random
+installation salt in `refs.salt` under the log store root, owned by the same
+single writer that opens the store. Hashing uses domain-separated
+HMAC-SHA256 inputs for workspace, task, and session refs and truncates the MAC
+to 128 bits rendered as 32 lowercase hexadecimal characters; an all-zero
+digest is omitted. The writer reuses the existing salt when present and
+creates it owner-only only while holding the store lease. A missing salt
+produces no reference (never a raw identifier or an in-memory fallback key),
+and non-writer readers may only read an existing salt. Corrupt salts or other
+non-missing read failures surface the unavailable store fallback instead of
+silently rotating the key.
 
 Dispatch events carry only the method name, outcome, bounded duration, and a
 closed error code from the catalog; request parameters, exception messages,
@@ -178,8 +202,8 @@ paths never take a logging write port: the
 engine dispatch classifier is a pure query/command label, and the host observes
 outcomes outside the engine graph. The guardrail in
 `ArchitectureGuardrailTests` rejects any handler that depends on `ILogWrite`,
-`IEngineLog`, or another logging port, and pins `EngineLog` to the logging
-producer dependency rule.
+`ILogRefHasher`, `IEngineLog`, or another logging port, and pins `EngineLog`
+to the logging producer dependency rule.
 
 ## Quota probe diagnostics and retry policy
 
@@ -250,8 +274,10 @@ backups, and sync state. The default root is:
 
 `LogStoreLayout` owns path resolution; an explicit root may be supplied by
 the embedding host. The store contains `collector.lock`, `segments/`,
-`positions.state`, and a `retired` marker when an old epoch is refused. It
-never shares the board database, EF context, backups, or sync state.
+`positions.state`, `refs.salt` (the 32-byte owner-only reference-hash salt
+created only by the writer on successful store open), and a `retired` marker
+when an old epoch is refused. It never shares the board database, EF context,
+backups, or sync state.
 
 ### Query port and read-only layout
 
@@ -277,7 +303,8 @@ sidecars) plus the root's `positions.state` watermark, retention floor, and
 store epoch. Reads require no writer lease, take shared read access, and
 snapshot no mutable state: a query never emits, starts a writer, creates a
 directory or file, repairs or prunes metadata, rotates or seals a segment,
-migrates storage, or changes `positions.state`. The read-path tests snapshot
+migrates storage, changes `positions.state`, or reads or creates `refs.salt`.
+The read-path tests snapshot
 segment bytes, sidecars, and `positions.state` before and after `ReadPage` and
 assert that every byte is unchanged.
 

@@ -207,6 +207,31 @@ public sealed class LoggingRedactionTests
         Assert.DoesNotContain(sanitized, value => value.Contains("eyJ", StringComparison.Ordinal));
     }
 
+    // Test kind: contract test. Raw workspace, task, and session identifiers
+    // are rejected wherever the record schema expects a 32-hex pseudonym.
+    [Theory]
+    [InlineData("workspace", "/tmp/raw-workspace")]
+    [InlineData("task", "T-0001")]
+    [InlineData("session", "session-raw")]
+    public void RecordValidationRejectsRawReferenceIdentifiers(string kind, string raw)
+    {
+        // Arrange
+        var catalog = LogCatalog.CreateCore();
+        var record = LoggingFixtures.CatalogRecord();
+        record = kind switch
+        {
+            "workspace" => record with { WorkspaceRef = raw },
+            "task" => record with { TaskRef = raw },
+            _ => record with { SessionRef = raw },
+        };
+
+        // Act
+        var valid = LogRecordValidator.IsValid(record, catalog);
+
+        // Assert
+        Assert.False(valid);
+    }
+
     [Fact]
     public void DropCountersTrackEveryLevelAndReason()
     {

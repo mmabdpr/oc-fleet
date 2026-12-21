@@ -516,6 +516,57 @@ public sealed class EngineTests
         Assert.Equal("invalid_request", rejected.Detail);
     }
 
+    // Test kind: collaboration test. A root-resolution failure raised while
+    // shaping the request still records its rejection and response with a
+    // fresh operation context.
+    [Fact]
+    public async Task Host_PathResolutionJsonException_ReportsInvalidRequestWithFreshOperation()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        var logging = new RecordingEngineLogging();
+        harness.Logging = logging;
+        harness.Paths.Resolver = root =>
+            root == "/bad" ? throw new JsonException("bad root") : root;
+        harness.Console.Enqueue("{\"id\":\"x\",\"method\":\"ping\",\"root\":\"/bad\"}");
+
+        // Act
+        var code = await harness.Run();
+
+        // Assert
+        Assert.Equal(0, code);
+        var error = harness.Console.Responses().Single().GetProperty("error");
+        Assert.Equal("invalid_request", error.GetProperty("code").GetString());
+        var dispatch = Assert.Single(logging.Events.Events, call => call.Event == "query");
+        Assert.Equal("invalid_request", dispatch.Detail);
+        Assert.Single(logging.Events.Events, call => call.Event == "rejected");
+    }
+
+    // Test kind: collaboration test. An unexpected root-resolution failure is
+    // contained as an internal error with a fresh operation context.
+    [Fact]
+    public async Task Host_PathResolutionFailure_ReportsInternalErrorWithFreshOperation()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        var logging = new RecordingEngineLogging();
+        harness.Logging = logging;
+        harness.Paths.Resolver = root =>
+            root == "/bad" ? throw new InvalidOperationException("bad root") : root;
+        harness.Console.Enqueue("{\"id\":\"x\",\"method\":\"ping\",\"root\":\"/bad\"}");
+
+        // Act
+        var code = await harness.Run();
+
+        // Assert
+        Assert.Equal(0, code);
+        var error = harness.Console.Responses().Single().GetProperty("error");
+        Assert.Equal("engine_error", error.GetProperty("code").GetString());
+        var dispatch = Assert.Single(logging.Events.Events, call => call.Event == "query");
+        Assert.Equal("internal_error", dispatch.Detail);
+        Assert.DoesNotContain(logging.Events.Events, call => call.Event == "rejected");
+    }
+
     // Test kind: collaboration test. The generic tool wrapper is labeled by
     // its wrapped fleet_* command, so a tool-wrapped mutation still produces a
     // command dispatch and a user action under the inner method token.
@@ -634,6 +685,139 @@ public sealed class EngineTests
         var queries = logging.Events.Events.Where(call => call.Event == "query").ToArray();
         Assert.Same(logging.Events.Operations[0], queries[0].Operation);
         Assert.Same(logging.Events.Operations[1], queries[1].Operation);
+    }
+
+    // Test kind: collaboration test. The host forwards the validated request
+    // context to one operation shared by every event for that request.
+    [Fact]
+    public async Task Host_RequestContext_PropagatesCorrelationAndRawIdentifiers()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        var logging = new RecordingEngineLogging();
+        harness.Logging = logging;
+        const string correlation = "0123456789abcdef0123456789abcdef";
+        harness.Console.Enqueue(
+            "{\"id\":\"x\",\"correlation_id\":\"" + correlation
+            + "\",\"method\":\"show\",\"params\":{\"root\":\"/workspace\","
+            + "\"id\":\"task-raw\",\"session\":\"session-raw\"}}");
+
+        // Act
+        var code = await harness.Run();
+
+        // Assert
+        Assert.Equal(0, code);
+        var request = Assert.Single(logging.Events.OperationRequests);
+        Assert.Equal((correlation, "/workspace", "task-raw", "session-raw"), request);
+        var operation = Assert.Single(logging.Events.Operations);
+        Assert.Equal(correlation, operation.CorrelationId);
+        var dispatch = Assert.Single(logging.Events.Events, call => call.Event == "query");
+        Assert.Same(operation, dispatch.Operation);
+    }
+
+    // Test kind: collaboration test. A tool wrapper unwraps the nested input
+    // for the task identifier while accepting a session inside the input.
+    [Fact]
+    public async Task Host_ToolRequest_UsesNestedInputTaskAndSession()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        var logging = new RecordingEngineLogging();
+        harness.Logging = logging;
+        const string correlation = "fedcba9876543210fedcba9876543210";
+        harness.Console.Enqueue(
+            "{\"id\":\"x\",\"correlation_id\":\"" + correlation
+            + "\",\"method\":\"tool\",\"params\":{\"root\":\"/workspace\","
+            + "\"session\":\"top-session\",\"name\":\"fleet_show\","
+            + "\"input\":{\"id\":\"task-tool\",\"session\":\"input-session\"}}}");
+
+        // Act
+        var code = await harness.Run();
+
+        // Assert
+        Assert.Equal(0, code);
+        var request = Assert.Single(logging.Events.OperationRequests);
+        Assert.Equal(
+            (correlation, "/workspace", "task-tool", "input-session"),
+            request);
+    }
+
+    // Test kind: collaboration test. A tool wrapper uses the top-level session
+    // parameter when the nested input does not carry one, and assumes task_id
+    // names the task for fleet_assume.
+    [Fact]
+    public async Task Host_ToolRequest_FallsBackToTopLevelSessionAndTaskIdName()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        var logging = new RecordingEngineLogging();
+        harness.Logging = logging;
+        harness.Console.Enqueue(
+            "{\"id\":\"x\",\"method\":\"tool\",\"params\":{\"root\":\"/workspace\","
+            + "\"session\":\"top-session\",\"name\":\"fleet_assume\","
+            + "\"input\":{\"task_id\":\"task-assume\"}}}");
+
+        // Act
+        var code = await harness.Run();
+
+        // Assert
+        Assert.Equal(0, code);
+        var request = Assert.Single(logging.Events.OperationRequests);
+        Assert.Equal((null, "/workspace", "task-assume", "top-session"), request);
+    }
+
+    // Test kind: collaboration test. A null or blank correlation_id is treated
+    // as absent and receives a fresh generated correlation.
+    [Theory]
+    [InlineData("\"correlation_id\":null,")]
+    [InlineData("\"correlation_id\":\"   \",")]
+    public async Task Host_NullOrBlankCorrelation_UsesAFreshCorrelation(string field)
+    {
+        // Arrange
+        var harness = new HostHarness();
+        var logging = new RecordingEngineLogging();
+        harness.Logging = logging;
+        harness.Console.Enqueue(
+            "{\"id\":\"x\"," + field + "\"method\":\"ping\"}");
+
+        // Act
+        var code = await harness.Run();
+
+        // Assert
+        Assert.Equal(0, code);
+        var request = Assert.Single(logging.Events.OperationRequests);
+        Assert.Null(request.CorrelationId);
+        var operation = Assert.Single(logging.Events.Operations);
+        Assert.Matches("^[0-9a-f]{32}$", operation.CorrelationId);
+        Assert.NotEqual(new string('0', 32), operation.CorrelationId);
+    }
+
+    // Test kind: collaboration test. A malformed inbound correlation_id is a
+    // request-shape rejection and never reaches an engine dispatch.
+    [Theory]
+    [InlineData("\"correlation_id\":7,")]
+    [InlineData("\"correlation_id\":\"not-hex\",")]
+    [InlineData("\"correlation_id\":\"00000000000000000000000000000000\",")]
+    public async Task Host_InvalidCorrelation_IsRejectedBeforeDispatch(string field)
+    {
+        // Arrange
+        var harness = new HostHarness();
+        var logging = new RecordingEngineLogging();
+        harness.Logging = logging;
+        harness.Console.Enqueue(
+            "{\"id\":\"x\"," + field + "\"method\":\"ping\"}");
+
+        // Act
+        var code = await harness.Run();
+
+        // Assert
+        Assert.Equal(0, code);
+        var rejected = Assert.Single(logging.Events.Events, call => call.Event == "rejected");
+        Assert.Null(rejected.Method);
+        Assert.Equal("invalid_request", rejected.Detail);
+        Assert.DoesNotContain(
+            logging.Events.Events,
+            call => call.Event is "command" or "query" or "user");
     }
 
     [Fact]
@@ -7604,9 +7788,20 @@ public sealed class EngineTests
 
         public List<OperationContext> Operations { get; } = [];
 
-        public OperationContext NewOperation()
+        public List<(string? CorrelationId, string? Workspace, string? TaskId, string? SessionId)>
+            OperationRequests
+        { get; } = [];
+
+        public OperationContext NewOperation(
+            string? correlationId = null,
+            string? workspace = null,
+            string? taskId = null,
+            string? sessionId = null)
         {
-            var operation = LogCorrelation.NewRoot();
+            OperationRequests.Add((correlationId, workspace, taskId, sessionId));
+            var operation = string.IsNullOrWhiteSpace(correlationId)
+                ? LogCorrelation.NewRoot()
+                : new OperationContext(correlationId, LogCorrelation.NewSpanId());
             Operations.Add(operation);
             return operation;
         }

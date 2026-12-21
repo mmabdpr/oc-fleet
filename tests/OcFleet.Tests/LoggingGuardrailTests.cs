@@ -193,6 +193,18 @@ public sealed class LoggingGuardrailTests
         Assert.Contains(typeof(IBoardWritePort), violations);
     }
 
+    // Test kind: architecture guardrail; negative probe proves a query-side
+    // implementation cannot take the logging reference hasher port either.
+    [Fact]
+    public void QueryImplementationGuardrailRejectsAReferenceHasherProbe()
+    {
+        // Act
+        var violations = WriteDependencyViolations([typeof(ForbiddenQueryHasherProbe)]);
+
+        // Assert
+        Assert.Contains(typeof(ILogRefHasher), violations);
+    }
+
     // Test kind: architecture guardrail. The read-only adapters contain no
     // storage write call and no write port or board dependency.
     [Fact]
@@ -367,6 +379,7 @@ public sealed class LoggingGuardrailTests
             typeof(ILogWrite),
             typeof(ILogSink),
             typeof(ILogQueue),
+            typeof(ILogRefHasher),
             typeof(LogPipeline),
             typeof(IBoardWritePort),
             typeof(FleetBoard),
@@ -397,6 +410,14 @@ public sealed class LoggingGuardrailTests
             new(Array.Empty<LogRecord>(), null, LogPageStatus.Unavailable);
 
         public FleetTask Add(AddTaskRequest request) => write.AddTask(request);
+    }
+
+    private sealed class ForbiddenQueryHasherProbe(ILogRefHasher refHasher) : ILogQuery
+    {
+        public LogPage ReadPage(LogFilter filter, LogCursor? cursor, int limit) =>
+            new(Array.Empty<LogRecord>(), null, LogPageStatus.Unavailable);
+
+        public string? HashTask() => refHasher.Hash(LogRefKind.Task, "raw-task");
     }
 
     private sealed class ForbiddenQueryAdapterProbe(

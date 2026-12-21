@@ -67,6 +67,7 @@ public sealed class ArchitectureGuardrailTests
         typeof(ILogMaintenance),
         typeof(ILogQueue),
         typeof(ILogRedactor),
+        typeof(ILogRefHasher),
         typeof(OcFleet.Engine.IEngineLog),
     ];
 
@@ -119,6 +120,7 @@ public sealed class ArchitectureGuardrailTests
         typeof(ILogQueue),
         typeof(ILogSegmentReader),
         typeof(ILogQuery),
+        typeof(ILogRefHasher),
         typeof(OcFleet.Engine.IEngineLog),
     ];
 
